@@ -1,4 +1,5 @@
 """Native paired checkpoint and retirement of pre-release ENV recovery."""
+
 import subprocess
 from pathlib import Path
 
@@ -34,7 +35,9 @@ def test_legacy_env_lifecycle_retired_before_target_context():
 def test_lifecycle_shell_syntax():
     result = subprocess.run(
         ['bash', '-n', str(ROOT / 'scripts/devcontainer/lifecycle.sh')],
-        capture_output=True, text=True, check=False,
+        capture_output=True,
+        text=True,
+        check=False,
     )
     assert result.returncode == 0, result.stderr
 
@@ -90,7 +93,22 @@ def test_native_recovery_preparation_never_starts_provider():
     assert 'exit 0' in recovery
     assert 'up -d' not in recovery
     compose = (ROOT / 'scripts/devcontainer/fresh-compose.sh').read_text()
-    assert '[[ "$mode" = native || "$mode" = native-recovery ]]' in compose
+    common = (ROOT / 'scripts/devcontainer/fresh-common.sh').read_text()
+    guard = common.split('require_native_target() {', 1)[1].split('\n}\n', 1)[0]
+
+    assert 'source "$(dirname -- "${BASH_SOURCE[0]}")/fresh-common.sh"' in compose
+    assert 'mode=$(cat "$state/install-mode")' in guard
+    assert '[[ "$mode" = native || "$mode" = native-recovery ]]' in guard
+    assert 'legacy ENV Compose target retired; native target required' in guard
+    assert 'target belongs to another checkout' in guard
+    assert 'invalid native target receipt' in guard
+
+    assert compose.index('fresh_context "$1"') < compose.index('require_native_target')
+    assert compose.index('require_native_target') < compose.index('require_native_db_credentials')
+    assert compose.index('require_native_db_credentials') < compose.index('docker_local compose')
+
+    assert source.index(': > "$state/recovery-prepared"') < source.index('stage provider-start')
+    assert source.index('exit 0', source.index(': > "$state/recovery-prepared"')) < source.index('stage provider-start')
 
 
 def test_native_material_recovery_preserves_original_identity():
@@ -117,7 +135,9 @@ def test_native_recovery_admission_requires_role_and_registration_before_publica
     assert action.index('native-runtime-reconcile --reconcile-runtime') < action.index('up -d --no-deps workspace')
     assert action.index('verify_app') < action.index('native-recovery-admitted')
     assert action.index('verify_registration') < action.index('native-recovery-admitted')
-    assert action.index('installed-source.tmp" "$state/installed-source"') < action.index('rm -- "$state/native-restore-pending"')
+    assert action.index('installed-source.tmp" "$state/installed-source"') < action.index(
+        'rm -- "$state/native-restore-pending"'
+    )
     assert 'life bootstrap' not in action
     assert 'db-first-run' not in action
     assert 'up -d --no-deps workspace' in action
@@ -143,9 +163,13 @@ def test_native_upgrade_retains_paired_checkpoint_and_requires_compatibility():
     assert action.index('qualify_native_checkpoint_material') < action.index('stop_writers')
     assert action.index('\n    checkpoint\n') < action.index('git -C "$root" switch --detach')
     assert 'db-bootstrap sh scripts/devcontainer/bootstrap-db.sh --upgrade-only' in action
-    assert action.index('NATIVE_MIGRATION_GRAPH=PASS') < action.index('db-bootstrap sh scripts/devcontainer/bootstrap-db.sh --upgrade-only')
+    assert action.index('NATIVE_MIGRATION_GRAPH=PASS') < action.index(
+        'db-bootstrap sh scripts/devcontainer/bootstrap-db.sh --upgrade-only'
+    )
     assert 'current <= ancestry' in action
-    assert action.index('verify_registration', action.index('unseal_existing_native')) < action.index('installed-source.tmp')
+    assert action.index('verify_registration', action.index('unseal_existing_native')) < action.index(
+        'installed-source.tmp'
+    )
     assert 'worker-recreate-pending' in action
 
 
@@ -169,6 +193,7 @@ def test_partial_recovery_shutdown_preserves_receipts_and_data():
     assert 'docker_local rm' not in action
     assert 'rm --' not in action
     assert 'no retry or deletion authorized' in action
+
 
 def test_native_registration_never_uses_legacy_direct_login():
     source = (ROOT / 'scripts/devcontainer/lifecycle.sh').read_text()

@@ -153,7 +153,9 @@ def test_storage_overview_uses_dense_two_by_two_information_grid_without_duplica
 
 def test_storage_posture_follows_each_workspace_and_overview_has_one_shell() -> None:
     source = read('app/templates/reports/storage/index.html')
-    posture = source.split("{% if payload.workspace == 'integrity' %}", 1)[1].split('data-storage-posture="summary"', 1)[0]
+    posture = source.split("{% if payload.workspace == 'integrity' %}", 1)[1].split(
+        'data-storage-posture="summary"', 1
+    )[0]
     assert 'Storage Integrity Posture' in posture
     assert 'Report Lifecycle Posture' in posture
     assert 'Report Storage Posture' in posture
@@ -187,7 +189,8 @@ def test_unified_storage_overview_refines_sections_without_standalone_cards() ->
     assert 'data-storage-object-key-contract="readable"' in overview
     assert 'data-report-domain-policy' in ownership
     assert 'data-storage-ownership-layout="compact-band"' in ownership
-    assert 'sm:grid-cols-2 xl:grid-cols-4' in ownership
+    assert 'sm:grid-cols-2' in ownership
+    assert 'xl:grid-cols-4' in ownership
     assert 'data-report-defaults-layout="compact-form"' in ownership
     assert 'xl:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,1.2fr)_auto]' in ownership
     assert 'sm:grid-cols-[14rem_minmax(0,1fr)]' not in ownership
@@ -201,7 +204,10 @@ def test_configuration_ownership_and_defaults_share_one_separate_panel() -> None
     source = read('app/templates/reports/storage/index.html')
     ownership = read('app/templates/reports/storage/_configuration_ownership.html')
     assert source.count("{% include 'reports/storage/_configuration_ownership.html' %}") == 1
-    assert "        </div>\n        {% if payload.workspace == 'overview' %}\n            {% include 'reports/storage/_configuration_ownership.html' %}" in source
+    assert (
+        "        </div>\n        {% if payload.workspace == 'overview' %}\n            {% include 'reports/storage/_configuration_ownership.html' %}"
+        in source
+    )
     assert ownership.count('table_ui.block_classes()') == 1
     assert 'data-storage-configuration-ownership' in ownership
     assert 'data-report-domain-policy' in ownership

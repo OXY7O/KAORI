@@ -125,14 +125,17 @@ def test_authentication_activity_is_full_width_with_guide_evidence_boundary() ->
     assert "metadata.get('result_reason')" not in activity
     assert "table_label.status_indicator_label('Success', 'normal')" in activity
     assert "kind == 'sign_out'" in activity
-    assert "authentication_event_kind(event)" in activity
+    assert 'authentication_event_kind(event)' in activity
     assert "table_label.status_indicator_label('Expired', 'warning')" in activity
     assert "table_label.metadata_label('Recorded', 'check')" in activity
     assert 'data-authentication-summary="compact-strip"' in activity
     assert 'data-authentication-event-feed="primary"' in activity
     assert 'Event Summary' in activity
     assert 'Personal Event History' in activity
-    assert 'Based on {{ activity_summary.total }} displayed events (up to {{ activity_page.per_page }} per page), not full history' in activity
+    assert (
+        'Based on {{ activity_summary.total }} displayed events (up to {{ activity_page.per_page }} per page), not full history'
+        in activity
+    )
     assert 'sm:grid-cols-4 sm:divide-x sm:divide-y-0' in activity
     assert 'bg-status-normal-soft text-status-normal-text' in activity
     assert 'bg-status-critical-soft text-status-critical-text' in activity
@@ -339,7 +342,10 @@ def test_personal_activity_uses_shared_get_filter_and_pagination() -> None:
     assert "{% if activity_page.status != 'all' or activity_page.time_range != 'all' %}" in activity
     assert 'name="tab" value="activity"' in activity
     assert 'name="status"' in activity and 'name="time_range"' in activity
-    assert "activity_page.pagination, {'tab': 'activity', 'status': activity_page.status, 'time_range': activity_page.time_range}" in activity
+    assert (
+        "activity_page.pagination, {'tab': 'activity', 'status': activity_page.status, 'time_range': activity_page.time_range}"
+        in activity
+    )
     assert 'activity_page.per_page_options' in activity
     assert 'noscript_submit=true' in activity
     assert 'Apply Rows' in registry.split('{% if noscript_submit %}', 1)[1].split('{% endif %}', 1)[0]

@@ -33,21 +33,46 @@ def candidate(tmp_path, monkeypatch):
     for path, value in ((directory / 'secret-id', 'old-private'), (pending / (CONSUMER + '.secret-id'), 'new-private')):
         path.write_text(value + '\n')
         path.chmod(0o600)
-    receipt = {'consumer': CONSUMER, 'delivery_ref': NEW, 'accessor': 'new-accessor',
-               'observed_at': 'synthetic', 'expires_at': 'synthetic'}
-    write(pending / 'intent.json', {
-        'scope': 'ldap-1', 'cluster_id': CLUSTER, 'generation_ref': GEN,
-        'prior_refs': {CONSUMER: OLD}, 'successor_refs': {CONSUMER: NEW}, 'consumers': [CONSUMER],
-    })
-    write(pending / 'staged.json', {
-        'scope': 'ldap-1', 'cluster_id': CLUSTER, 'generation_ref': GEN, 'consumers': [receipt],
-    })
+    receipt = {
+        'consumer': CONSUMER,
+        'delivery_ref': NEW,
+        'accessor': 'new-accessor',
+        'observed_at': 'synthetic',
+        'expires_at': 'synthetic',
+    }
+    write(
+        pending / 'intent.json',
+        {
+            'scope': 'ldap-1',
+            'cluster_id': CLUSTER,
+            'generation_ref': GEN,
+            'prior_refs': {CONSUMER: OLD},
+            'successor_refs': {CONSUMER: NEW},
+            'consumers': [CONSUMER],
+        },
+    )
+    write(
+        pending / 'staged.json',
+        {
+            'scope': 'ldap-1',
+            'cluster_id': CLUSTER,
+            'generation_ref': GEN,
+            'consumers': [receipt],
+        },
+    )
     write(pending / (CONSUMER + '.verified.json'), receipt)
     target = '/run/kaori/identity-openbao/1'
     data = {
-        'Id': 'd' * 64, 'Name': '/kaori-dev-fresh-fixture-workspace-1', 'State': {'Running': True},
-        'Config': {'Labels': {'com.docker.compose.project': 'kaori-dev-fresh-fixture', 'com.docker.compose.service': 'workspace',
-                              'com.docker.compose.container-number': '1'}},
+        'Id': 'd' * 64,
+        'Name': '/kaori-dev-fresh-fixture-workspace-1',
+        'State': {'Running': True},
+        'Config': {
+            'Labels': {
+                'com.docker.compose.project': 'kaori-dev-fresh-fixture',
+                'com.docker.compose.service': 'workspace',
+                'com.docker.compose.container-number': '1',
+            }
+        },
         'Mounts': [{'Destination': target, 'Source': '/daemon/exact/consumer', 'RW': False, 'Type': 'bind'}],
     }
 
@@ -72,10 +97,15 @@ def candidate(tmp_path, monkeypatch):
         return True
 
     args = {
-        'root': root, 'project': 'kaori-dev-fresh-fixture', 'scope': 'ldap-1', 'cluster_id': CLUSTER,
-        'current': {CONSUMER: cutover.DirectoryDelivery(CONSUMER, directory, '/daemon/exact/consumer',
-                                                       OLD, 'old-accessor')},
-        'observe': observe, 'verify_consumer': Mock(side_effect=verify),
+        'root': root,
+        'project': 'kaori-dev-fresh-fixture',
+        'scope': 'ldap-1',
+        'cluster_id': CLUSTER,
+        'current': {
+            CONSUMER: cutover.DirectoryDelivery(CONSUMER, directory, '/daemon/exact/consumer', OLD, 'old-accessor')
+        },
+        'observe': observe,
+        'verify_consumer': Mock(side_effect=verify),
     }
     return args, directory, pending, data
 
@@ -95,8 +125,9 @@ def test_new_inode_same_container_and_private_backup(candidate):
 
 def test_nested_file_mount_is_denied_before_change(candidate):
     args, directory, pending, data = candidate
-    data['Mounts'].append({'Destination': '/run/kaori/identity-openbao/1/secret-id',
-                           'Source': '/old/file', 'RW': False, 'Type': 'bind'})
+    data['Mounts'].append(
+        {'Destination': '/run/kaori/identity-openbao/1/secret-id', 'Source': '/old/file', 'RW': False, 'Type': 'bind'}
+    )
     with pytest.raises(ValueError, match='reconcile actual delivery'):
         cutover.publish_directory_successors(**args)
     assert (directory / 'secret-id').read_text() == 'old-private\n'
@@ -134,9 +165,20 @@ def test_file_retirement_reuses_cutover_and_cleans_only_private_staging(candidat
     args, directory, pending, _ = candidate
     assert cutover.publish_directory_successors(**args) == GEN
     active = args['root'] / 'ldap-1.active.json'
-    active.write_text(json.dumps(retire._receipt('ldap-1', CLUSTER, {
-        CONSUMER: {'delivery_ref': OLD, 'accessor': 'old-accessor'},
-    }), sort_keys=True, separators=(',', ':')) + '\n')
+    active.write_text(
+        json.dumps(
+            retire._receipt(
+                'ldap-1',
+                CLUSTER,
+                {
+                    CONSUMER: {'delivery_ref': OLD, 'accessor': 'old-accessor'},
+                },
+            ),
+            sort_keys=True,
+            separators=(',', ':'),
+        )
+        + '\n'
+    )
     active.chmod(0o600)
     monkeypatch.setattr(retire, 'acquire_operator_token', Mock(return_value='synthetic-token'))
     monkeypatch.setattr(retire, '_native_role', Mock())
@@ -145,8 +187,12 @@ def test_file_retirement_reuses_cutover_and_cleans_only_private_staging(candidat
 
     def request(path, **kwargs):
         if path.endswith('/lookup'):
-            return 200, {'data': {'secret_id_accessor': 'new-accessor',
-                                  'metadata': {'kaori_consumer': CONSUMER, 'kaori_delivery_ref': NEW}}}
+            return 200, {
+                'data': {
+                    'secret_id_accessor': 'new-accessor',
+                    'metadata': {'kaori_consumer': CONSUMER, 'kaori_delivery_ref': NEW},
+                }
+            }
         if kwargs.get('method') == 'LIST':
             return 200, {'data': {'keys': sorted(keys)}}
         assert path.endswith('/destroy')
@@ -193,7 +239,8 @@ def test_stopped_unrelated_container_cannot_mount_parent(candidate, monkeypatch)
     args, directory, pending, data = candidate
     original = cutover._docker
     other = {
-        'Id': 'e' * 64, 'State': {'Running': False},
+        'Id': 'e' * 64,
+        'State': {'Running': False},
         'Mounts': [{'Type': 'bind', 'Source': '/daemon/exact', 'Destination': '/exposed', 'RW': False}],
     }
 

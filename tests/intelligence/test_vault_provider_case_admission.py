@@ -383,7 +383,18 @@ def test_no_http_celery_provider_io_or_delivery_activation():
         encoding='utf-8',
     )
     assert 'with_for_update()' in code
-    assert 'KAORI_VAULT_PROVIDER_CASE_ADMISSION_ENABLED' in code
+    from app.intelligence.alert_intelligence import (
+        vault_provider_admission,
+        vault_provider_operator,
+        vault_provider_plan,
+    )
+
+    gate = vault_provider_plan.VAULT_PROVIDER_CASE_ADMISSION_ENV
+
+    assert gate == 'KAORI_VAULT_PROVIDER_CASE_ADMISSION_ENABLED'
+    assert vault_provider_admission._ENABLE_ENV == gate
+    assert vault_provider_operator._ENABLE_ENV == gate
+    assert 'os.getenv(_ENABLE_ENV)' in code
     assert 'get_alerts(' not in code
     assert 'create_notification(' not in code
     assert 'mark_case_source_resolved(' not in code
@@ -933,7 +944,9 @@ def test_delivery_preflight_never_admits_transport_even_with_matching_policy(sco
     from app.intelligence.alert_intelligence import vault_provider_delivery as delivery
 
     case, policy, channel = _delivery_candidate(scope)
-    monkeypatch.setattr('app.intelligence.alert_intelligence.vault_provider_delivery.domain_event_allowed', lambda *_: False)
+    monkeypatch.setattr(
+        'app.intelligence.alert_intelligence.vault_provider_delivery.domain_event_allowed', lambda *_: False
+    )
     assert _delivery_preflight(scope, case, policy, channel) == 'catalog_unqualified'
     monkeypatch.setattr(delivery, 'domain_event_allowed', lambda *_: True)
     assert _delivery_preflight(scope, case, policy, channel) == 'target_authority_unqualified'

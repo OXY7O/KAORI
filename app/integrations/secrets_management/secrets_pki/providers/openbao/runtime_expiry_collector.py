@@ -79,10 +79,7 @@ def collect_development_runtime_expiry(
     actual current file delivery and validate its private receipt/mount. Call only under operator lifecycle
     exclusion. No caller-selected provider paths or credential digests.
     """
-    if (
-        str(UUID(cluster_id)) != cluster_id
-        or not active_scopes <= _DEVELOPMENT_SCOPES.keys()
-    ):
+    if str(UUID(cluster_id)) != cluster_id or not active_scopes <= _DEVELOPMENT_SCOPES.keys():
         raise ValueError('Development expiry inventory is unqualified.')
     roster = {
         consumer: scope
@@ -133,9 +130,7 @@ def collect_development_runtime_expiry(
     for consumer in tuple(observed):
         try:
             latest = read_current(consumer)
-            if not _valid_delivery(latest, ref=refs[consumer]) or not _same_delivery(
-                private[consumer], latest
-            ):
+            if not _valid_delivery(latest, ref=refs[consumer]) or not _same_delivery(private[consumer], latest):
                 observed.pop(consumer)
         except Exception:
             observed.pop(consumer, None)
@@ -148,9 +143,8 @@ def collect_development_runtime_expiry(
             cluster_id,
             refs[consumer],
             observation
-            if expiry_state(
-                observation, scope=scope, cluster_id=cluster_id, delivery_ref=refs[consumer], now=now
-            ) != 'unknown'
+            if expiry_state(observation, scope=scope, cluster_id=cluster_id, delivery_ref=refs[consumer], now=now)
+            != 'unknown'
             else None,
         )
         for consumer, scope in roster.items()
@@ -178,17 +172,16 @@ def lifetime_readiness(
     Local/inactive readers are excluded only by that independently qualified
     inventory; missing evidence never silently removes an active consumer.
     """
-    if (
-        not expected
-        or len(rows) != len(expected)
-        or {row.consumer for row in rows} != set(expected)
-    ):
+    if not expected or len(rows) != len(expected) or {row.consumer for row in rows} != set(expected):
         return LifetimeReadiness('unknown', ())
     roster = {consumer: scope for scope, consumers in _DEVELOPMENT_SCOPES.items() for consumer in consumers}
     if any(roster.get(consumer) != scope for consumer, (scope, _) in expected.items()):
         return LifetimeReadiness('unknown', ())
-    if any(not set(consumers) <= expected.keys() for consumers in _DEVELOPMENT_SCOPES.values()
-           if set(consumers) & expected.keys()):
+    if any(
+        not set(consumers) <= expected.keys()
+        for consumers in _DEVELOPMENT_SCOPES.values()
+        if set(consumers) & expected.keys()
+    ):
         return LifetimeReadiness('unknown', ())
     states = []
     for row in rows:
@@ -196,10 +189,14 @@ def lifetime_readiness(
         state: ExpiryState = 'unknown'
         if row.scope == scope and row.delivery_ref == ref and row.cluster_id == cluster_id:
             state = expiry_state(
-                row.observation, scope=scope, cluster_id=cluster_id, delivery_ref=ref, now=now,
+                row.observation,
+                scope=scope,
+                cluster_id=cluster_id,
+                delivery_ref=ref,
+                now=now,
             )
         states.append((row.consumer, state))
     # Any expired reader is actionable even if another is unknown.
     priority: tuple[ExpiryState, ...] = ('expired', 'unknown', 'rotation_due', 'healthy')
-    result = next(state for state in priority if any(value == state for _, value in states))
+    result: ExpiryState = next(candidate for candidate in priority if any(value == candidate for _, value in states))
     return LifetimeReadiness(result, tuple(states))

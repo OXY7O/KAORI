@@ -12,8 +12,10 @@ _NAMESPACE = '00000000-0000-4000-8000-000000000002'
 _ORIGIN = 'https://cluster.fixture:6443'
 _NODES = tuple(
     service.ExpectedPilotNode(
-        f'00000000-0000-4000-8000-{index:012d}', f'node-{index}',
-        f'10.0.0.{index}', 'control_plane' if index == 1 else 'worker',
+        f'00000000-0000-4000-8000-{index:012d}',
+        f'node-{index}',
+        f'10.0.0.{index}',
+        'control_plane' if index == 1 else 'worker',
     )
     for index in range(1, 4)
 )
@@ -29,12 +31,16 @@ def _node(target, index):
     conditions.extend(Obj(type=kind, status='False') for kind in ('MemoryPressure', 'DiskPressure', 'PIDPressure'))
     return Obj(
         metadata=_metadata(
-            target.name, f'00000000-0000-4000-8000-{index + 10:012d}',
+            target.name,
+            f'00000000-0000-4000-8000-{index + 10:012d}',
             labels={'node-role.kubernetes.io/control-plane': ''} if target.role == 'control_plane' else {},
         ),
         status=Obj(
-            addresses=[Obj(type='InternalIP', address=target.address)], conditions=conditions,
-            node_info=Obj(operating_system='linux', kubelet_version='v1.36.1', container_runtime_version='containerd://2.1.0'),
+            addresses=[Obj(type='InternalIP', address=target.address)],
+            conditions=conditions,
+            node_info=Obj(
+                operating_system='linux', kubelet_version='v1.36.1', container_runtime_version='containerd://2.1.0'
+            ),
         ),
         spec=Obj(unschedulable=False),
     )
@@ -63,10 +69,12 @@ def provider(monkeypatch):
             metadata=_metadata(name, namespace=namespace),
             spec=Obj(node_name='node-1'),
             status=Obj(
-                phase='Running', conditions=[Obj(type='Ready', status='True')],
+                phase='Running',
+                conditions=[Obj(type='Ready', status='True')],
                 container_statuses=[Obj(ready=True)],
             ),
         )
+
     dns_ports = [Obj(protocol='UDP', port=53), Obj(protocol='TCP', port=53)]
     service_uid = '00000000-0000-4000-8000-000000000020'
     dns_service = Obj(
@@ -76,9 +84,14 @@ def provider(monkeypatch):
     endpoints = [
         Obj(
             conditions=Obj(ready=True, terminating=False, serving=True),
-            target_ref=Obj(kind='Pod', namespace='kube-system', name=f'coredns-fixture-{index}',
-                           uid=f'00000000-0000-4000-8000-{index + 30:012d}'),
-            node_name=f'node-{index}', addresses=[f'10.244.0.{index}'],
+            target_ref=Obj(
+                kind='Pod',
+                namespace='kube-system',
+                name=f'coredns-fixture-{index}',
+                uid=f'00000000-0000-4000-8000-{index + 30:012d}',
+            ),
+            node_name=f'node-{index}',
+            addresses=[f'10.244.0.{index}'],
         )
         for index in (1, 2)
     ]
@@ -88,16 +101,23 @@ def provider(monkeypatch):
             metadata=_metadata(target.name, target.uid, namespace='kube-system'),
             spec=Obj(node_name=endpoint.node_name),
             status=Obj(
-                pod_ip=endpoint.addresses[0], phase='Running',
+                pod_ip=endpoint.addresses[0],
+                phase='Running',
                 conditions=[Obj(type='Ready', status='True')],
                 container_statuses=[Obj(ready=True)],
             ),
         )
     endpoint_slice = Obj(
-        metadata=_metadata('kube-dns-fixture', '00000000-0000-4000-8000-000000000021',
-                           namespace='kube-system', labels={'kubernetes.io/service-name': 'kube-dns'},
-                           owner_references=[Obj(kind='Service', name='kube-dns', uid=service_uid)]),
-        address_type='IPv4', ports=dns_ports, endpoints=endpoints,
+        metadata=_metadata(
+            'kube-dns-fixture',
+            '00000000-0000-4000-8000-000000000021',
+            namespace='kube-system',
+            labels={'kubernetes.io/service-name': 'kube-dns'},
+            owner_references=[Obj(kind='Service', name='kube-dns', uid=service_uid)],
+        ),
+        address_type='IPv4',
+        ports=dns_ports,
+        endpoints=endpoints,
     )
     slices = Obj(metadata=Obj(_continue=None), items=[endpoint_slice])
     core = Obj(
@@ -118,22 +138,37 @@ def provider(monkeypatch):
     apps = Obj(api_client=api_client, read_namespaced_deployment=lambda *args, **kwargs: deployment)
     version = Obj(api_client=api_client, get_code=lambda **kwargs: Obj(major='1', minor='36'))
     discovery = Obj(api_client=api_client, list_namespaced_endpoint_slice=lambda *args, **kwargs: slices)
-    client = Obj(core_api=lambda: core, apps_api=lambda: apps, version_api=lambda: version,
-                 discovery_api=lambda: discovery)
+    client = Obj(
+        core_api=lambda: core, apps_api=lambda: apps, version_api=lambda: version, discovery_api=lambda: discovery
+    )
     monkeypatch.setattr(service, 'get_integration', lambda key: Obj(execute=lambda *args: client))
     binding = Obj(
-        id=43, integration_instance_id=42, asset_type='kubernetes_cluster',
-        asset_key=_CLUSTER, binding_role='primary', enabled=True,
+        id=43,
+        integration_instance_id=42,
+        asset_type='kubernetes_cluster',
+        asset_key=_CLUSTER,
+        binding_role='primary',
+        enabled=True,
     )
     instance = Obj(
-        id=42, integration_type='container_orchestrator', provider_key='kubernetes',
-        adapter_key='kubernetes_api', environment='laboratory', enabled=True,
-        lifecycle_status='active', bindings=[binding],
+        id=42,
+        integration_type='container_orchestrator',
+        provider_key='kubernetes',
+        adapter_key='kubernetes_api',
+        environment='laboratory',
+        enabled=True,
+        lifecycle_status='active',
+        bindings=[binding],
     )
     connection = Obj(
-        id=41, integration_instance_id=42, integration_instance=instance,
-        cluster_id=_CLUSTER, cluster=Obj(id=_CLUSTER, environment='laboratory'), verify_ssl=True,
-        allow_weak_tls=False, server=_ORIGIN,
+        id=41,
+        integration_instance_id=42,
+        integration_instance=instance,
+        cluster_id=_CLUSTER,
+        cluster=Obj(id=_CLUSTER, environment='laboratory'),
+        verify_ssl=True,
+        allow_weak_tls=False,
+        server=_ORIGIN,
     )
     return connection, core, nodes, namespace, deployment, api_client, calls
 
@@ -168,10 +203,25 @@ def test_independent_readback_remains_partial_not_run_acceptance(provider):
     assert calls == [('GET', '/readyz'), ('GET', '/readyz/etcd')] * 2
 
 
-@pytest.mark.parametrize('drift', [
-    'wrong_namespace', 'missing_node', 'extra_node', 'pagination', 'wrong_ip', 'not_ready',
-    'wrong_role', 'duplicate_uid', 'pressure', 'dns', 'etcd', 'origin', 'tls', 'core_pod',
-])
+@pytest.mark.parametrize(
+    'drift',
+    [
+        'wrong_namespace',
+        'missing_node',
+        'extra_node',
+        'pagination',
+        'wrong_ip',
+        'not_ready',
+        'wrong_role',
+        'duplicate_uid',
+        'pressure',
+        'dns',
+        'etcd',
+        'origin',
+        'tls',
+        'core_pod',
+    ],
+)
 def test_wrong_or_unhealthy_api_observation_denies(provider, drift):
     connection, core, nodes, namespace, deployment, api, _ = provider
     if drift == 'wrong_namespace':
@@ -234,11 +284,24 @@ def test_cross_cluster_or_production_denied_before_provider(provider):
         service.observe_independent_pilot_api(connection, _INTENT)
 
 
-@pytest.mark.parametrize('drift', [
-    'kubelet', 'runtime', 'os', 'dns_service', 'dns_port', 'dns_owner',
-    'dns_endpoint_not_ready', 'dns_endpoint_duplicate', 'dns_endpoint_wrong_node',
-    'dns_endpoint_paginated', 'dns_endpoint_missing', 'runtime_second_read', 'dns_second_read',
-])
+@pytest.mark.parametrize(
+    'drift',
+    [
+        'kubelet',
+        'runtime',
+        'os',
+        'dns_service',
+        'dns_port',
+        'dns_owner',
+        'dns_endpoint_not_ready',
+        'dns_endpoint_duplicate',
+        'dns_endpoint_wrong_node',
+        'dns_endpoint_paginated',
+        'dns_endpoint_missing',
+        'runtime_second_read',
+        'dns_second_read',
+    ],
+)
 def test_runtime_and_dns_endpoint_drift_denies(provider, drift):
     connection, core, nodes, _, _, _, _ = provider
     dns = core.fixture_service
@@ -292,10 +355,22 @@ def test_runtime_and_dns_endpoint_drift_denies(provider, drift):
         service.observe_independent_pilot_api(connection, _INTENT)
 
 
-@pytest.mark.parametrize('drift', [
-    'uid', 'address', 'node', 'namespace', 'name', 'phase', 'readiness',
-    'container', 'deleted', 'missing', 'second_read',
-])
+@pytest.mark.parametrize(
+    'drift',
+    [
+        'uid',
+        'address',
+        'node',
+        'namespace',
+        'name',
+        'phase',
+        'readiness',
+        'container',
+        'deleted',
+        'missing',
+        'second_read',
+    ],
+)
 def test_actual_dns_target_pod_must_match_endpoint(provider, drift):
     connection, core, *_ = provider
     name = 'coredns-fixture-1'
@@ -429,11 +504,14 @@ def test_exact_network_and_origin_readback_denies(provider, change):
         service.observe_independent_pilot_api(connection, _INTENT)
 
 
-@pytest.mark.parametrize('pod,service_cidr', [
-    ('10.244.0.0/16', '10.244.0.0/16'),
-    ('10.0.0.0/24', '10.96.0.0/16'),
-    ('8.8.8.0/24', '10.96.0.0/16'),
-])
+@pytest.mark.parametrize(
+    'pod,service_cidr',
+    [
+        ('10.244.0.0/16', '10.244.0.0/16'),
+        ('10.0.0.0/24', '10.96.0.0/16'),
+        ('8.8.8.0/24', '10.96.0.0/16'),
+    ],
+)
 def test_unqualified_network_intent_denies_before_provider(provider, monkeypatch, pod, service_cidr):
     connection, *_ = provider
     monkeypatch.setattr(service, 'get_integration', lambda *_: pytest.fail('Provider must not be called'))

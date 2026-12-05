@@ -23,16 +23,25 @@ def adapter(monkeypatch):
     monkeypatch.setattr(native, '_authority', Mock())
     monkeypatch.setattr(native, '_require_current_cluster', Mock())
     instance = native.NativeRuntimeIssuer(
-        scope='ldap-1', cluster_id=CLUSTER, issuer_token='synthetic-issuer', inspection_token='synthetic-inspector',
+        scope='ldap-1',
+        cluster_id=CLUSTER,
+        issuer_token='synthetic-issuer',
+        inspection_token='synthetic-inspector',
     )
     return instance, transport
 
 
 def test_single_exact_native_issue(adapter):
     instance, transport = adapter
-    transport._request.return_value = (200, {'data': {
-        'secret_id': 'synthetic-secret', 'secret_id_accessor': 'synthetic-accessor',
-    }})
+    transport._request.return_value = (
+        200,
+        {
+            'data': {
+                'secret_id': 'synthetic-secret',
+                'secret_id_accessor': 'synthetic-accessor',
+            }
+        },
+    )
     delivered = instance.issue(CONSUMER, REF)
     assert delivered.accessor == 'synthetic-accessor'
     transport._request.assert_called_once()
@@ -63,9 +72,15 @@ def test_accessor_metadata_mismatch_denied(adapter, monkeypatch):
     instance, transport = adapter
     observe = Mock()
     monkeypatch.setattr(native, 'observe_runtime_expiry', observe)
-    transport._request.return_value = (200, {'data': {
-        'secret_id_accessor': 'synthetic-accessor', 'metadata': {'kaori_delivery_ref': 'wrong'},
-    }})
+    transport._request.return_value = (
+        200,
+        {
+            'data': {
+                'secret_id_accessor': 'synthetic-accessor',
+                'metadata': {'kaori_delivery_ref': 'wrong'},
+            }
+        },
+    )
     with pytest.raises(SecretProviderError):
         instance.verify(CONSUMER, REF, IssuedDelivery('synthetic-secret', 'synthetic-accessor'))
     observe.assert_not_called()
@@ -77,9 +92,15 @@ def test_exact_metadata_and_independent_inspection(adapter, monkeypatch):
     observation = RuntimeExpiryObservation('ldap-1', CLUSTER, REF, now, now + timedelta(hours=24))
     observe = Mock(return_value=observation)
     monkeypatch.setattr(native, 'observe_runtime_expiry', observe)
-    transport._request.return_value = (200, {'data': {
-        'secret_id_accessor': 'synthetic-accessor', 'metadata': native._metadata(CONSUMER, REF),
-    }})
+    transport._request.return_value = (
+        200,
+        {
+            'data': {
+                'secret_id_accessor': 'synthetic-accessor',
+                'metadata': native._metadata(CONSUMER, REF),
+            }
+        },
+    )
     assert instance.verify(CONSUMER, REF, IssuedDelivery('synthetic-secret', 'synthetic-accessor')) == observation
     assert observe.call_args.kwargs['token'] == 'synthetic-inspector'
     assert observe.call_args.kwargs['expected_accessor'] == 'synthetic-accessor'

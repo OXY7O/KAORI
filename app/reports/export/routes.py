@@ -56,9 +56,12 @@ def generate_report_output(report_id: int) -> ResponseReturnValue:
     artifact_format = get_report_artifact_format(report.output_format)
     if getattr(report, 'storage_disconnect', None) is not None:
         queue_transient_feedback(
-            status='error', title='Report Generation Not Available',
+            status='error',
+            title='Report Generation Not Available',
             message='Historical storage was disconnected. Create a new report instead.',
-            action_url=detail_url, action_label='View report', action_icon='file-text',
+            action_url=detail_url,
+            action_label='View report',
+            action_icon='file-text',
         )
         return redirect(detail_url)
     if report.status not in {'requested', 'failed', 'ready'}:
@@ -76,15 +79,22 @@ def generate_report_output(report_id: int) -> ResponseReturnValue:
         report = prepare_publication_revision(report_id, actor_id=getattr(current_user, 'id', None))
     except ReportRevisionError as exc:
         queue_transient_feedback(
-            status='error', title='Report Generation Not Available', message=str(exc),
-            action_url=detail_url, action_label='View report', action_icon='file-text',
+            status='error',
+            title='Report Generation Not Available',
+            message=str(exc),
+            action_url=detail_url,
+            action_label='View report',
+            action_icon='file-text',
         )
         return redirect(detail_url)
     except (StorageRuntimeBusy, StorageRuntimeFenced):
         queue_transient_feedback(
-            status='error', title='Report Generation Not Available',
+            status='error',
+            title='Report Generation Not Available',
             message='Report storage is busy. Retry after the current storage operation completes.',
-            action_url=detail_url, action_label='View report', action_icon='file-text',
+            action_url=detail_url,
+            action_label='View report',
+            action_icon='file-text',
         )
         return redirect(detail_url)
     report_id = report.id

@@ -270,9 +270,7 @@ def validate_automation_pilot(
     return errors
 
 
-def validate_development_activation(
-    run_services: list[str], lifecycle: str, canonical_services: set[str]
-) -> list[str]:
+def validate_development_activation(run_services: list[str], lifecycle: str, canonical_services: set[str]) -> list[str]:
     """The portable editor owns workspace only; guarded resume owns the fleet."""
     errors: list[str] = []
     if run_services != ['workspace']:

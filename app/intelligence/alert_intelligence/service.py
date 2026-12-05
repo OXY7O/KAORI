@@ -44,17 +44,19 @@ def get_alert_overview_payload() -> dict[str, Any]:
     from app.intelligence.alert_intelligence.provider_coverage import provider_coverage_rows
 
     domains = ('kubernetes', 'object_storage', 'registry')
-    cases = AlertCase.query.filter(
-        AlertCase.domain.in_(domains), AlertCase.source_type == 'recommendation'
-    )
+    cases = AlertCase.query.filter(AlertCase.domain.in_(domains), AlertCase.source_type == 'recommendation')
     now = datetime.now(UTC)
-    silenced = AlertSilence.query.join(AlertCase, AlertCase.id == AlertSilence.case_id).filter(
-        AlertCase.domain.in_(domains),
-        AlertCase.source_type == 'recommendation',
-        AlertSilence.starts_at <= now,
-        AlertSilence.ends_at > now,
-        AlertSilence.revoked_at.is_(None),
-    ).count()
+    silenced = (
+        AlertSilence.query.join(AlertCase, AlertCase.id == AlertSilence.case_id)
+        .filter(
+            AlertCase.domain.in_(domains),
+            AlertCase.source_type == 'recommendation',
+            AlertSilence.starts_at <= now,
+            AlertSilence.ends_at > now,
+            AlertSilence.revoked_at.is_(None),
+        )
+        .count()
+    )
     channels = notification_channel_summary()
     return {
         'tab': 'overview',
@@ -339,7 +341,7 @@ def build_channel_readiness(
         row
         for row in rows
         if (readiness == 'all' or row['eligible'] == (readiness == 'eligible'))
-        and (not search or search.casefold() in f"{row['name']} {row['provider']}".casefold())
+        and (not search or search.casefold() in f'{row["name"]} {row["provider"]}'.casefold())
     ]
     page, pagination = paginate_sequence(
         filtered, page=args.get('channel_page', 1), per_page=args.get('channel_per_page', 5)

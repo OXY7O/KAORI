@@ -25,16 +25,22 @@ def test_scope_accepts_exact_prefix():
 def test_adapter_owns_exact_generation_and_closes_client(monkeypatch, tmp_path, domain):
     revision = 'a' * 32
     row = SimpleNamespace(
-        revision=revision, bucket=domain + '-bucket', region='us-east-1',
-        endpoint_url='https://objects.example.invalid', prefix=domain, force_path_style=False,
+        revision=revision,
+        bucket=domain + '-bucket',
+        region='us-east-1',
+        endpoint_url='https://objects.example.invalid',
+        prefix=domain,
+        force_path_style=False,
     )
     load = Mock(return_value=row)
     monkeypatch.setattr(adapter, 'require_custodied_generation', load)
     monkeypatch.setattr(adapter, '_qualified_pair', lambda *_: ('synthetic-access', 'synthetic-secret'))
+
     def ca(_domain, _row, directory):
         path = directory / 'storage-ca.pem'
         path.write_bytes(b'synthetic')
         return str(path)
+
     monkeypatch.setattr(adapter, 'materialize_custodied_ca', ca)
     storage = Mock()
     factory = Mock(return_value=storage)
@@ -54,8 +60,13 @@ def test_adapter_owns_exact_generation_and_closes_client(monkeypatch, tmp_path, 
 
 
 def test_client_cleanup_on_operation_failure(monkeypatch, tmp_path):
-    row = SimpleNamespace(bucket='bucket', region='us-east-1', endpoint_url='https://s3.example.invalid',
-                          prefix='reports', force_path_style=True)
+    row = SimpleNamespace(
+        bucket='bucket',
+        region='us-east-1',
+        endpoint_url='https://s3.example.invalid',
+        prefix='reports',
+        force_path_style=True,
+    )
     monkeypatch.setattr(adapter, 'require_custodied_generation', lambda *a, **k: row)
     monkeypatch.setattr(adapter, '_qualified_pair', lambda *_: ('access', 'secret'))
     monkeypatch.setattr(adapter, 'materialize_custodied_ca', lambda *_: None)
@@ -69,10 +80,16 @@ def test_client_cleanup_on_operation_failure(monkeypatch, tmp_path):
 
 def test_missing_custodied_ca_cannot_use_legacy_trust(monkeypatch):
     from flask import Flask
+
     app = Flask(__name__)
     row = SimpleNamespace(
-        revision='a' * 32, endpoint_url='https://objects.example.invalid', bucket='report-bucket',
-        region='us-east-1', prefix='reports', force_path_style=True, approved_ca_bundle=None,
+        revision='a' * 32,
+        endpoint_url='https://objects.example.invalid',
+        bucket='report-bucket',
+        region='us-east-1',
+        prefix='reports',
+        force_path_style=True,
+        approved_ca_bundle=None,
     )
     row.approved_target_digest = row.verified_target_digest = cutover._profile_digest('report', row, 'old-custom-ca')
     monkeypatch.delenv('AWS_CA_BUNDLE', raising=False)
@@ -86,23 +103,34 @@ def test_missing_custodied_ca_cannot_use_legacy_trust(monkeypatch):
 
 def test_strict_transport_denies_ambient_credentials(monkeypatch, tmp_path):
     import boto3
+
     client = Mock()
     monkeypatch.setattr(boto3, 'client', client)
     with pytest.raises(ValueError, match='explicit credentials'):
-        S3ArtifactStorage(bucket='report-bucket', cache_dir=tmp_path,
-                          endpoint_url='https://objects.example.invalid',
-                          explicit_tls_trust=True, strict_profile=True)
+        S3ArtifactStorage(
+            bucket='report-bucket',
+            cache_dir=tmp_path,
+            endpoint_url='https://objects.example.invalid',
+            explicit_tls_trust=True,
+            strict_profile=True,
+        )
     client.assert_not_called()
 
 
 def test_strict_transport_sets_virtual_addressing_and_tls(monkeypatch, tmp_path):
     import boto3
+
     client = Mock()
     monkeypatch.setattr(boto3, 'client', client)
-    S3ArtifactStorage(bucket='report-bucket', cache_dir=tmp_path,
-                      endpoint_url='https://objects.example.invalid',
-                      access_key_id='access', secret_access_key='secret',
-                      explicit_tls_trust=True, strict_profile=True)
+    S3ArtifactStorage(
+        bucket='report-bucket',
+        cache_dir=tmp_path,
+        endpoint_url='https://objects.example.invalid',
+        access_key_id='access',
+        secret_access_key='secret',
+        explicit_tls_trust=True,
+        strict_profile=True,
+    )
     kwargs = client.call_args.kwargs
     assert kwargs['verify'] is True
     assert kwargs['config'].s3['addressing_style'] == 'virtual'
@@ -117,10 +145,16 @@ def test_committed_object_scope_denies_transport(monkeypatch, tmp_path, operatio
     client = Mock()
     monkeypatch.setattr(boto3, 'client', Mock(return_value=client))
     storage = adapter.CommittedS3Storage(
-        domain='report', writable=True, bucket='report-bucket', cache_dir=tmp_path,
-        endpoint_url='https://objects.example.invalid', prefix='reports',
-        access_key_id='access', secret_access_key='secret',
-        explicit_tls_trust=True, strict_profile=True,
+        domain='report',
+        writable=True,
+        bucket='report-bucket',
+        cache_dir=tmp_path,
+        endpoint_url='https://objects.example.invalid',
+        prefix='reports',
+        access_key_id='access',
+        secret_access_key='secret',
+        explicit_tls_trust=True,
+        strict_profile=True,
     )
     with pytest.raises(ValueError):
         getattr(storage, operation)('outside/key')
@@ -133,10 +167,15 @@ def test_read_only_adapter_denies_provider_mutation(monkeypatch, tmp_path):
     client = Mock()
     monkeypatch.setattr(boto3, 'client', Mock(return_value=client))
     storage = adapter.CommittedS3Storage(
-        domain='archive', bucket='archive-bucket', cache_dir=tmp_path,
-        endpoint_url='https://objects.example.invalid', prefix='archives',
-        access_key_id='access', secret_access_key='secret',
-        explicit_tls_trust=True, strict_profile=True,
+        domain='archive',
+        bucket='archive-bucket',
+        cache_dir=tmp_path,
+        endpoint_url='https://objects.example.invalid',
+        prefix='archives',
+        access_key_id='access',
+        secret_access_key='secret',
+        explicit_tls_trust=True,
+        strict_profile=True,
     )
     with pytest.raises(RuntimeError, match='read-only'):
         storage.save_file(tmp_path / 'source', 'archives/key')
@@ -150,8 +189,13 @@ def test_custodied_generation_does_not_read_own_legacy_destination(monkeypatch):
 
     app = Flask(__name__)
     row = SimpleNamespace(
-        revision='a' * 32, endpoint_url='https://objects.example.invalid', bucket='report-bucket',
-        region='us-east-1', prefix='reports', force_path_style=True, approved_ca_bundle=None,
+        revision='a' * 32,
+        endpoint_url='https://objects.example.invalid',
+        bucket='report-bucket',
+        region='us-east-1',
+        prefix='reports',
+        force_path_style=True,
+        approved_ca_bundle=None,
     )
     row.approved_target_digest = row.verified_target_digest = cutover._profile_digest('report', row, 'system')
     monkeypatch.delenv('AWS_CA_BUNDLE', raising=False)

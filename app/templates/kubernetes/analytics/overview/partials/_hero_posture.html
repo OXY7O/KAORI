@@ -17,6 +17,6 @@ posture_tone,
 'Open Cluster Integrations',
 url_for('integrations.kubernetes'),
 'server-cog',
-            integration_endpoint='integrations.kubernetes',
-            integration_permitted=current_user.is_authenticated and current_user.has_permission('integrations.manage')
+integration_endpoint='integrations.kubernetes',
+integration_permitted=current_user.is_authenticated and current_user.has_permission('integrations.manage')
 ) }}

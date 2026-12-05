@@ -100,28 +100,40 @@ def test_shared_capability_modal_renders_decision_fields_and_remediation():
             assert status_label in html
             assert ('Controlled remediation step' in html) == (not available)
             assert 'Provider boundary' in html
-            assert html.index('Validation Evidence') < html.index('Operational Decision') < html.index('Evidence Boundary')
+            assert (
+                html.index('Validation Evidence') < html.index('Operational Decision') < html.index('Evidence Boundary')
+            )
 
 
 def test_shared_verification_panel_preserves_visible_evidence_and_copy_boundaries():
     environment = Environment(loader=FileSystemLoader(str(ROOT / 'app/templates')), autoescape=True)
-    panel = environment.get_template('integrations/components/_provider_capability_detail.html').module.verification_panel
-    html = str(panel(
-        'Technical Verification',
-        'Registered technical evidence',
-        value='actions: read, metadata: read',
-        metadata=['App Read Permission Contract'],
-        status_label='Permission Verified',
-        status_tone='ready',
-        evidence='Committed observation',
-        observed_series='7',
-        observed_value='42',
-        error_detail='Example provider error',
-    ))
+    panel = environment.get_template(
+        'integrations/components/_provider_capability_detail.html'
+    ).module.verification_panel
+    html = str(
+        panel(
+            'Technical Verification',
+            'Registered technical evidence',
+            value='actions: read, metadata: read',
+            metadata=['App Read Permission Contract'],
+            status_label='Permission Verified',
+            status_tone='ready',
+            evidence='Committed observation',
+            observed_series='7',
+            observed_value='42',
+            error_detail='Example provider error',
+        )
+    )
     for text in (
-        'actions: read, metadata: read', 'App Read Permission Contract', 'Permission Verified',
-        'Committed observation', 'Observed Series:', 'Observed Value:', 'Example provider error',
-        'x-ref="script"', 'navigator.clipboard.writeText',
+        'actions: read, metadata: read',
+        'App Read Permission Contract',
+        'Permission Verified',
+        'Committed observation',
+        'Observed Series:',
+        'Observed Value:',
+        'Example provider error',
+        'x-ref="script"',
+        'navigator.clipboard.writeText',
     ):
         assert text in html
     assert '<details' not in html and '<summary' not in html
@@ -147,15 +159,17 @@ def test_shared_capability_content_keeps_distinct_registered_queries_visible():
         'impact': 'Operational impact',
         'next_action': 'Next operator action',
         'remediation': [],
-        'technical_checks': [{
-            'label': 'Technical check',
-            'status_label': 'Verified',
-            'tone': 'normal',
-            'icon': 'circle-check',
-            'evidence': 'Committed observation text',
-            'query': 'observed_expression',
-            'registered_query': 'registered_expression',
-        }],
+        'technical_checks': [
+            {
+                'label': 'Technical check',
+                'status_label': 'Verified',
+                'tone': 'normal',
+                'icon': 'circle-check',
+                'evidence': 'Committed observation text',
+                'query': 'observed_expression',
+                'registered_query': 'registered_expression',
+            }
+        ],
     }
     for provider in ('GitHub', 'Metrics Source', 'Alertmanager', 'Harbor', 'MinIO'):
         html = str(render(row, provider, 'Owner', 'Technical evidence', 'Provider boundary'))

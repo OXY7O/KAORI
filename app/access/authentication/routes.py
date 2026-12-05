@@ -47,6 +47,7 @@ from app.access.authentication.services import (
     credential_failure_message,
     load_pending_mfa_user,
     record_successful_authentication,
+    rollback_authentication_attempt,
 )
 from app.access.authentication.session import (
     AuthSessionError,
@@ -58,9 +59,9 @@ from app.access.authentication.session import (
 from app.access.authentication.session_lifecycle import (
     SessionDeadlines,
     SessionPolicy,
+    commit_logout,
     read_session_policy,
     refresh_activity,
-    revoke_generation,
     session_deadlines,
 )
 from app.access.authentication.sso import (
@@ -69,7 +70,6 @@ from app.access.authentication.sso import (
     find_enabled_sso_provider,
     resolve_sso_identity,
 )
-from app.extensions.db import db
 from app.extensions.limiter import limiter
 from app.models import User
 from app.platform_operations.notifications.service import queue_transient_feedback
@@ -219,7 +219,7 @@ def login():
             else:
                 result = authenticate(username, password, protection=protection)
         except (SQLAlchemyError, ValueError, TypeError, LoginProtectionUnavailable):
-            db.session.rollback()
+            rollback_authentication_attempt()
             return DATABASE_UNAVAILABLE_MESSAGE, 503, {'Cache-Control': 'no-store'}
 
         if result.success and result.user:
@@ -230,7 +230,7 @@ def login():
                     next_url=form.next.data,
                 )
             except SQLAlchemyError:
-                db.session.rollback()
+                rollback_authentication_attempt()
                 result = AuthResult(
                     False,
                     'database_unavailable',
@@ -239,7 +239,7 @@ def login():
                     message=DATABASE_UNAVAILABLE_MESSAGE,
                 )
             except AuthSessionError:
-                db.session.rollback()
+                rollback_authentication_attempt()
                 result = AuthResult(
                     False,
                     'access_not_permitted',
@@ -620,7 +620,7 @@ def mfa_challenge():
     try:
         decision = mfa_decision(user)
     except (SQLAlchemyError, CredentialEncryptionError, MfaPolicyError):
-        db.session.rollback()
+        rollback_authentication_attempt()
         session.pop(MFA_PENDING_SESSION_KEY, None)
         return redirect(url_for('auth.login'))
     if decision.gate not in (MfaGate.CHALLENGE, MfaGate.ENROLLMENT_REQUIRED):
@@ -690,7 +690,7 @@ def mfa_challenge():
             try:
                 pending_setup_owned = has_owned_pending_setup(user.id, pending['version'], authenticated=False)
             except SQLAlchemyError:
-                db.session.rollback()
+                rollback_authentication_attempt()
                 enrollment_error = 'Authentication is temporarily unavailable.'
         response = current_app.make_response(
             render_template(
@@ -787,7 +787,7 @@ def session_activity():
             abort(401)
         return _session_lifecycle_payload(deadlines, policy)
     except SQLAlchemyError:
-        db.session.rollback()
+        rollback_authentication_attempt()
         return jsonify({'status': 'authentication_unavailable'}), 503, {'Cache-Control': 'no-store'}
     except (TypeError, ValueError):
         abort(401)
@@ -806,23 +806,12 @@ def logout():
         user_id, generation = parse_authenticated_user_identifier(session.get('_user_id'))
         if generation is None or user_id != user.id:
             abort(401)
-        if revoke_generation(user_id, generation):
-            record_authentication_activity(
-                action='logout',
-                username=user.username,
-                source=source,
-                result='success',
-                reason='user_initiated',
-                user=user,
-                commit=False,
-            )
-            db.session.commit()
-        else:
-            # Another successful login already revoked this browser. Do not
-            # advance the newer generation or claim to have ended it.
-            db.session.rollback()
+        commit_logout(
+            user=user,
+            generation=generation,
+            source=source,
+        )
     except SQLAlchemyError:
-        db.session.rollback()
         logout_user()
         clear_authenticated_session()
         return (

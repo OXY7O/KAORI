@@ -51,18 +51,32 @@ def _deny() -> ValueError:
 def _lock_eligible(archive_id: str, domain_name: str, retention_days: int) -> ArchiveArtifact:
     if runtime_selection('archive').source != 'committed' or domain_name in _BLOCKED_DOMAINS:
         raise _deny()
-    policy = db.session.scalars(select(DataLifecyclePolicy).where(
-        DataLifecyclePolicy.domain == domain_name,
-    ).with_for_update().execution_options(populate_existing=True)).one_or_none()
+    policy = db.session.scalars(
+        select(DataLifecyclePolicy)
+        .where(
+            DataLifecyclePolicy.domain == domain_name,
+        )
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    ).one_or_none()
     if policy is None or not policy.enabled:
         raise _deny()
     cutoff = datetime.now(UTC) - timedelta(days=max(int(policy.archive_retention_days), retention_days, 1))
-    artifact = db.session.scalars(select(ArchiveArtifact).where(
-        ArchiveArtifact.id == archive_id, ArchiveArtifact.domain == domain_name,
-        ArchiveArtifact.status.in_([ARCHIVE_STATUS_READY, ARCHIVE_STATUS_CLEANUP_PARTIAL, ARCHIVE_STATUS_PURGE_FAILED]),
-        ArchiveArtifact.completed_at.is_not(None), ArchiveArtifact.completed_at < cutoff,
-        ArchiveArtifact.purged_at.is_(None),
-    ).with_for_update().execution_options(populate_existing=True)).one_or_none()
+    artifact = db.session.scalars(
+        select(ArchiveArtifact)
+        .where(
+            ArchiveArtifact.id == archive_id,
+            ArchiveArtifact.domain == domain_name,
+            ArchiveArtifact.status.in_(
+                [ARCHIVE_STATUS_READY, ARCHIVE_STATUS_CLEANUP_PARTIAL, ARCHIVE_STATUS_PURGE_FAILED]
+            ),
+            ArchiveArtifact.completed_at.is_not(None),
+            ArchiveArtifact.completed_at < cutoff,
+            ArchiveArtifact.purged_at.is_(None),
+        )
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    ).one_or_none()
     if artifact is None or artifact.storage_binding is None or artifact.verified_at is None:
         raise _deny()
     if (artifact.metadata_json or {}).get('report_source_cleanup_pending') is not None:
@@ -83,8 +97,10 @@ def _objects(artifact: ArchiveArtifact) -> list[tuple[str, int, str]]:
     if (
         artifact.data_uri != f'{backend}:{artifact.data_object_key}'
         or artifact.manifest_uri != f'{backend}:{artifact.manifest_object_key}'
-        or any(item.get('storage_backend') != backend or item.get('uri') != f"{backend}:{item.get('object_key')}"
-               for item in supplements)
+        or any(
+            item.get('storage_backend') != backend or item.get('uri') != f'{backend}:{item.get("object_key")}'
+            for item in supplements
+        )
     ):
         raise _deny()
     raw = [
@@ -99,16 +115,25 @@ def _objects(artifact: ArchiveArtifact) -> list[tuple[str, int, str]]:
 
 
 def _require_no_other_references(
-    artifact: ArchiveArtifact, keys: set[str], *, local_root: Path | None = None,
+    artifact: ArchiveArtifact,
+    keys: set[str],
+    *,
+    local_root: Path | None = None,
 ) -> None:
     """Conservative full-registry check, including unbound historical references.
 
     Different targets with identical keys also deny purge. Never sample.
     External writers and pre-existing readers must be excluded by admission.
     """
-    rows = db.session.scalars(select(ArchiveArtifact).where(
-        ArchiveArtifact.id != artifact.id,
-    ).order_by(ArchiveArtifact.id).limit(_MAX_REGISTRY_ROWS + 1).execution_options(populate_existing=True)).all()
+    rows = db.session.scalars(
+        select(ArchiveArtifact)
+        .where(
+            ArchiveArtifact.id != artifact.id,
+        )
+        .order_by(ArchiveArtifact.id)
+        .limit(_MAX_REGISTRY_ROWS + 1)
+        .execution_options(populate_existing=True)
+    ).all()
     if len(rows) > _MAX_REGISTRY_ROWS:
         raise _deny()
     for row in rows:
@@ -152,9 +177,12 @@ def _require_independent_local_root(root: Path) -> None:
     selection = runtime_status_selection('report')
     roots: list[Path] = []
     if selection is None or selection.source != 'committed':
-        roots.append(resolve_app_path(
-            current_app.config.get('REPORT_LOCAL_STORAGE_DIR'), Path(current_app.instance_path),
-        ))
+        roots.append(
+            resolve_app_path(
+                current_app.config.get('REPORT_LOCAL_STORAGE_DIR'),
+                Path(current_app.instance_path),
+            )
+        )
     if peer is not None:
         roots.append(Path(require_local_profile('report').root_dir))
     elif selection is not None and selection.source == 'committed' and selection.backend == 'local':
@@ -165,13 +193,16 @@ def _require_independent_local_root(root: Path) -> None:
 
 @contextmanager
 def _open_target(
-    artifact: ArchiveArtifact, objects: list[tuple[str, int, str]], cache: Path,
+    artifact: ArchiveArtifact,
+    objects: list[tuple[str, int, str]],
+    cache: Path,
 ) -> Iterator[tuple[ArtifactStorageBackend, dict[str, Any]]]:
     backend = artifact.storage_backend
     if backend not in {'local', 's3'}:
         raise _deny()
-    binding = require_exact_binding('archive', backend, artifact.storage_binding,
-                                    object_keys=[key for key, _, _ in objects])
+    binding = require_exact_binding(
+        'archive', backend, artifact.storage_binding, object_keys=[key for key, _, _ in objects]
+    )
     locator = (artifact.metadata_json or {}).get('storage_locator')
     if backend == 'local':
         profile = require_local_profile('archive')
@@ -185,19 +216,30 @@ def _open_target(
         profile = require_custodied_generation('archive', binding['revision'])
         _match_locator(locator, _locator(profile, 'archive'))
         with open_committed_s3(
-            'archive', binding['revision'], expected_digest=binding['target_digest'], writable=True, cache_root=cache,
+            'archive',
+            binding['revision'],
+            expected_digest=binding['target_digest'],
+            writable=True,
+            cache_root=cache,
         ) as storage:
             yield storage, binding
 
 
 def _identity(artifact: ArchiveArtifact, binding: dict[str, Any], objects: list[tuple[str, int, str]]) -> str:
-    return hashlib.sha256(json.dumps(
-        [artifact.id, artifact.domain, binding, objects], sort_keys=True, separators=(',', ':'),
-    ).encode()).hexdigest()
+    return hashlib.sha256(
+        json.dumps(
+            [artifact.id, artifact.domain, binding, objects],
+            sort_keys=True,
+            separators=(',', ':'),
+        ).encode()
+    ).hexdigest()
 
 
 def _verify_remaining(
-    backend: ArtifactStorageBackend, objects: list[tuple[str, int, str]], *, allow_missing: bool,
+    backend: ArtifactStorageBackend,
+    objects: list[tuple[str, int, str]],
+    *,
+    allow_missing: bool,
 ) -> None:
     # Validate every remaining object before deleting any of them.
     from app.platform_operations.data_lifecycle.retention.service import _verify_stored_file
@@ -212,9 +254,12 @@ def _verify_remaining(
 
 def _require_receipt(receipt: object, fingerprint: str) -> None:
     if (
-        not isinstance(receipt, dict) or set(receipt) != {'schema_version', 'fingerprint', 'started_at'}
-        or type(receipt['schema_version']) is not int or receipt['schema_version'] != 1
-        or receipt['fingerprint'] != fingerprint or not isinstance(receipt['started_at'], str)
+        not isinstance(receipt, dict)
+        or set(receipt) != {'schema_version', 'fingerprint', 'started_at'}
+        or type(receipt['schema_version']) is not int
+        or receipt['schema_version'] != 1
+        or receipt['fingerprint'] != fingerprint
+        or not isinstance(receipt['started_at'], str)
     ):
         raise _deny()
     try:
@@ -247,7 +292,8 @@ def _purge_locked(archive_id: str, domain_name: str, retention_days: int) -> Arc
         cache = Path(directory)
         with _open_target(artifact, objects, cache) as (backend, binding):
             _require_no_other_references(
-                artifact, {key for key, _, _ in objects},
+                artifact,
+                {key for key, _, _ in objects},
                 local_root=backend.root_dir if isinstance(backend, CommittedLocalStorage) else None,
             )
             fingerprint = _identity(artifact, binding, objects)
@@ -256,7 +302,8 @@ def _purge_locked(archive_id: str, domain_name: str, retention_days: int) -> Arc
             if receipt is None:
                 _verify_remaining(backend, objects, allow_missing=False)
                 metadata[_RECEIPT_KEY] = {
-                    'schema_version': 1, 'fingerprint': fingerprint,
+                    'schema_version': 1,
+                    'fingerprint': fingerprint,
                     'started_at': datetime.now(UTC).isoformat(),
                 }
                 artifact.metadata_json = metadata
@@ -273,7 +320,8 @@ def _purge_locked(archive_id: str, domain_name: str, retention_days: int) -> Arc
         objects = _objects(artifact)
         with _open_target(artifact, objects, cache) as (backend, binding):
             _require_no_other_references(
-                artifact, {key for key, _, _ in objects},
+                artifact,
+                {key for key, _, _ in objects},
                 local_root=backend.root_dir if isinstance(backend, CommittedLocalStorage) else None,
             )
             if artifact.status != ARCHIVE_STATUS_PURGE_FAILED:

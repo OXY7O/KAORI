@@ -17,7 +17,7 @@ from flask_wtf.csrf import validate_csrf
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from wtforms.validators import ValidationError
 
-from app.access.authentication.lockout_governance import GovernanceEvidence, stage_manual_unlock
+from app.access.authentication.lockout_governance import GovernanceEvidence, commit_manual_unlock
 from app.access.authentication.login_protection import LoginProtectionUnavailable
 from app.access.authentication.session import parse_authenticated_user_identifier
 from app.access.rbac.decorators import permission_required
@@ -52,7 +52,6 @@ from app.access.users.service import (
     user_version_matches,
     user_version_token,
 )
-from app.extensions.db import db
 from app.extensions.limiter import limiter
 from app.models import User
 from app.platform_operations.notifications.feedback import (
@@ -459,28 +458,40 @@ def unlock(user_id: int):
     except (ValidationError, ValueError, TypeError):
         abort(400)
     try:
-        stage_manual_unlock(
-            actor_id=actor_id, generation=generation, target_id=user_id, expected_revision=revision,
-            expected_deadline=deadline, evidence=evidence, password=request.form.get('current_password', ''),
+        commit_manual_unlock(
+            actor_id=actor_id,
+            generation=generation,
+            target_id=user_id,
+            expected_revision=revision,
+            expected_deadline=deadline,
+            evidence=evidence,
+            password=request.form.get('current_password', ''),
             code=request.form.get('verification_code', ''),
         )
-        db.session.commit()
     except (ValueError, LoginProtectionUnavailable):
-        db.session.rollback()
         queue_transient_feedback(
-            status='warning', title='Account not unlocked',
+            status='warning',
+            title='Account not unlocked',
             message='Verify administrator assurance, permission and the current committed lock.',
         )
         return redirect(url_for('users.index'))
     except (SQLAlchemyError, CredentialEncryptionError):
-        db.session.rollback()
         queue_transient_feedback(
-            status='error', title='Account not unlocked', message='The security change could not be committed.',
+            status='error',
+            title='Account not unlocked',
+            message='The security change could not be committed.',
         )
         return redirect(url_for('users.index'))
-    queue_operational_feedback(build_operational_feedback(OperationalFeedbackSpec(
-        status='success', title='Account unlocked',
-        message='The local sign-in lock was cleared. Password, MFA and account lifecycle are unchanged.',
-        activity_audit_saved=True, notification_deck_visible=False, delivery_policy=OperationalDeliveryPolicy.AUDIT_ONLY,
-    )))
+    queue_operational_feedback(
+        build_operational_feedback(
+            OperationalFeedbackSpec(
+                status='success',
+                title='Account unlocked',
+                message='The local sign-in lock was cleared. Password, MFA and account lifecycle are unchanged.',
+                activity_audit_saved=True,
+                notification_deck_visible=False,
+                delivery_policy=OperationalDeliveryPolicy.AUDIT_ONLY,
+            )
+        )
+    )
     return redirect(url_for('users.index'))

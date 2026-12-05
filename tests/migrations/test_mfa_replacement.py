@@ -16,7 +16,9 @@ def test_replacement_upgrade_and_downgrade_preserve_active_factor(monkeypatch) -
                 'CREATE TABLE authentication_mfa_factors (id INTEGER PRIMARY KEY, enabled BOOLEAN, totp_secret TEXT)'
             )
         )
-        connection.execute(sa.text("INSERT INTO authentication_mfa_factors VALUES (1, true, 'existing-test-ciphertext')"))
+        connection.execute(
+            sa.text("INSERT INTO authentication_mfa_factors VALUES (1, true, 'existing-test-ciphertext')")
+        )
         monkeypatch.setattr(migration, 'op', Operations(MigrationContext.configure(connection)))
         migration.upgrade()
         assert connection.execute(
@@ -24,7 +26,9 @@ def test_replacement_upgrade_and_downgrade_preserve_active_factor(monkeypatch) -
         ).one() == (None, None)
         connection.execute(sa.text("UPDATE authentication_mfa_factors SET replacement_totp_secret = 'pending-test'"))
         migration.downgrade()
-        assert connection.execute(
-            sa.text('SELECT id, enabled, totp_secret FROM authentication_mfa_factors')
-        ).one() == (1, 1, 'existing-test-ciphertext')
+        assert connection.execute(sa.text('SELECT id, enabled, totp_secret FROM authentication_mfa_factors')).one() == (
+            1,
+            1,
+            'existing-test-ciphertext',
+        )
     engine.dispose()

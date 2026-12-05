@@ -55,8 +55,13 @@ def recover_bot_protection_command() -> None:
     code = click.prompt('Unused authenticator code', hide_input=True)
     try:
         result = recover_bot_protection(
-            username=username, operator=operator, ticket=ticket, reason=reason,
-            password=password, code=code, acknowledged=True,
+            username=username,
+            operator=operator,
+            ticket=ticket,
+            reason=reason,
+            password=password,
+            code=code,
+            acknowledged=True,
         )
     except (SQLAlchemyError, RuntimeError, ValueError):
         # Do not expose SQL parameters, credentials, or underlying provider errors.
@@ -93,8 +98,14 @@ def recover_login_protection_command() -> None:
     code = click.prompt('Unused authenticator code', hide_input=True)
     try:
         result = recover_login_protection(
-            username=username, operator=operator, ticket=ticket, reason=reason,
-            password=password, code=code, acknowledged=True, expected_revision=expected_revision,
+            username=username,
+            operator=operator,
+            ticket=ticket,
+            reason=reason,
+            password=password,
+            code=code,
+            acknowledged=True,
+            expected_revision=expected_revision,
         )
     except (SQLAlchemyError, RuntimeError, ValueError):
         raise click.ClickException('Recovery did not complete; no successful transition is asserted.') from None

@@ -33,19 +33,42 @@ def _recover(*, revision: int = 7, acknowledged: bool = True):
 
 @pytest.mark.parametrize(
     'case',
-    ('enforced', 'monitor_only', 'disabled', 'stale', 'missing_policy', 'unauthorized',
-     'web', 'no_ack', 'unknown', 'external', 'regular', 'inactive', 'bad_password', 'replay', 'audit', 'commit'),
+    (
+        'enforced',
+        'monitor_only',
+        'disabled',
+        'stale',
+        'missing_policy',
+        'unauthorized',
+        'web',
+        'no_ack',
+        'unknown',
+        'external',
+        'regular',
+        'inactive',
+        'bad_password',
+        'replay',
+        'audit',
+        'commit',
+    ),
 )
 def test_rollback_revision_proof_and_audit(monkeypatch: pytest.MonkeyPatch, case: str) -> None:
     actor = User(
-        id=42, username='fixture-admin', email='admin@example.invalid',
+        id=42,
+        username='fixture-admin',
+        email='admin@example.invalid',
         auth_source='ldap' if case == 'external' else 'database',
-        is_super_admin=case != 'regular', account_is_active=case != 'inactive',
-        auth_session_version=9, password_hash='fixture',
+        is_super_admin=case != 'regular',
+        account_is_active=case != 'inactive',
+        auth_session_version=9,
+        password_hash='fixture',
     )
     factor = AuthenticationMfaFactor(
-        user_id=42, enabled=True, totp_secret='fixture-seed',
-        recovery_hashes=['fixture-hash'], last_accepted_step=1,
+        user_id=42,
+        enabled=True,
+        totp_secret='fixture-seed',
+        recovery_hashes=['fixture-hash'],
+        last_accepted_step=1,
     )
     store = Mock()
     store.execute.return_value.scalar_one_or_none.return_value = None if case == 'unknown' else actor
@@ -63,7 +86,8 @@ def test_rollback_revision_proof_and_audit(monkeypatch: pytest.MonkeyPatch, case
     app = Flask(__name__)
     app.config.update(
         AUTH_BREAK_GLASS_RECOVERY_ALLOWED=case != 'unauthorized',
-        RATELIMIT_ENABLED=True, RATELIMIT_STORAGE_URI='redis://unreachable.invalid:6379/2',
+        RATELIMIT_ENABLED=True,
+        RATELIMIT_STORAGE_URI='redis://unreachable.invalid:6379/2',
         AUTH_LOGIN_RATE_LIMIT='5 per minute',
     )
     before = dict(app.config)

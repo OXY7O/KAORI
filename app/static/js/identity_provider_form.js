@@ -37,7 +37,8 @@
     const invalidateRegistrationTest = (event) => {
         if (!registrationProof) return
         // The server revalidates submitted secrets on Save; the proof covers configuration only.
-        if (['csrf_token', 'connection_test_proof', 'bind_password', 'client_secret'].includes(event.target?.name)) return
+        if (['csrf_token', 'connection_test_proof', 'bind_password', 'client_secret'].includes(event.target?.name))
+            return
         registrationProof.value = ''
         syncRegistrationGate()
     }

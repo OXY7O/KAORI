@@ -31,11 +31,14 @@ def actor(*, privileged: bool = False, issued_minutes: int = 0, idle_minutes: in
     ),
 )
 def test_deadlines_deny_at_exact_boundary(privileged, idle_minutes, issued_minutes, reason) -> None:
-    assert lifecycle.session_deadlines(
-        actor(privileged=privileged, issued_minutes=issued_minutes, idle_minutes=idle_minutes),
-        lifecycle.SessionPolicy(),
-        NOW,
-    ) == reason
+    assert (
+        lifecycle.session_deadlines(
+            actor(privileged=privileged, issued_minutes=issued_minutes, idle_minutes=idle_minutes),
+            lifecycle.SessionPolicy(),
+            NOW,
+        )
+        == reason
+    )
 
 
 def test_active_session_payload_and_no_absolute_reset() -> None:
@@ -131,3 +134,58 @@ def test_logout_revocation_only_stages_exact_generation(monkeypatch) -> None:
     assert lifecycle.revoke_generation(42, 8)
     assert 'users.auth_session_version =' in store.statements[0]
     assert store.commits == 0
+
+
+def test_logout_transaction_preserves_exact_generation(monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    import pytest
+    from sqlalchemy.exc import SQLAlchemyError
+
+    from app.access.authentication import session_lifecycle
+
+    user = SimpleNamespace(id=42, username='fixture')
+
+    for outcome in ('success', 'stale', 'audit_failure', 'commit_failure'):
+        store = Mock()
+        revoke = Mock(return_value=outcome != 'stale')
+        audit = Mock()
+
+        if outcome == 'audit_failure':
+            audit.side_effect = SQLAlchemyError('Audit failed')
+        elif outcome == 'commit_failure':
+            store.commit.side_effect = SQLAlchemyError('Commit failed')
+
+        monkeypatch.setattr(session_lifecycle, 'db', SimpleNamespace(session=store))
+        monkeypatch.setattr(session_lifecycle, 'revoke_generation', revoke)
+        monkeypatch.setattr(session_lifecycle, 'record_authentication_activity', audit)
+
+        def execute():
+            session_lifecycle.commit_logout(
+                user=user,
+                generation=8,
+                source='database',
+            )
+
+        if outcome in ('audit_failure', 'commit_failure'):
+            with pytest.raises(SQLAlchemyError):
+                execute()
+        else:
+            execute()
+
+        revoke.assert_called_once_with(42, 8)
+
+        if outcome == 'stale':
+            audit.assert_not_called()
+        else:
+            audit.assert_called_once()
+            assert audit.call_args.kwargs['commit'] is False
+
+        if outcome == 'success':
+            store.commit.assert_called_once_with()
+            store.rollback.assert_not_called()
+        else:
+            store.rollback.assert_called_once_with()
+            if outcome != 'commit_failure':
+                store.commit.assert_not_called()

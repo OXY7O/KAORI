@@ -89,7 +89,9 @@ class MinioInstanceForm(FlaskForm):
     )
     enabled = BooleanField('Allow KAORI to Use This Connection', default=True)
     ca_trust_mode = RadioField(
-        'TLS Trust', choices=[('system', 'System CA Trust'), ('custom', 'Custom CA Trust')], default='system',
+        'TLS Trust',
+        choices=[('system', 'System CA Trust'), ('custom', 'Custom CA Trust')],
+        default='system',
     )
     ca_file = FileField('Custom CA Certificate File')
 

@@ -20,9 +20,9 @@ _REVISIONS = (
 def schema(monkeypatch):
     engine = sa.create_engine('sqlite+pysqlite:///:memory:')
     with engine.begin() as connection:
-        connection.execute(sa.text(
-            'CREATE TABLE identity_providers (id INTEGER PRIMARY KEY, configuration_json JSON NOT NULL)'
-        ))
+        connection.execute(
+            sa.text('CREATE TABLE identity_providers (id INTEGER PRIMARY KEY, configuration_json JSON NOT NULL)')
+        )
         connection.execute(sa.text("INSERT INTO identity_providers VALUES (1, '{}')"))
         operations = Operations(MigrationContext.configure(connection))
         modules = [importlib.import_module(f'migrations.versions.{name}') for name in _REVISIONS]
@@ -36,9 +36,16 @@ def schema(monkeypatch):
 def _insert_candidate(connection, domain, row_id=1, revision='a' * 32, proof=None):
     table = sa.Table(f'{domain}_storage_candidates', sa.MetaData(), autoload_with=connection)
     values = dict(
-        id=row_id, revision=revision, endpoint_url='https://s3.example.invalid', bucket=domain,
-        region='us-east-1', prefix=domain, force_path_style=True, access_key_id='enc:v1:fixture-a',
-        secret_access_key='enc:v1:fixture-b', updated_at=datetime.now(UTC),
+        id=row_id,
+        revision=revision,
+        endpoint_url='https://s3.example.invalid',
+        bucket=domain,
+        region='us-east-1',
+        prefix=domain,
+        force_path_style=True,
+        access_key_id='enc:v1:fixture-a',
+        secret_access_key='enc:v1:fixture-b',
+        updated_at=datetime.now(UTC),
     )
     if 'verified_target_digest' in table.c:
         values['verified_target_digest'] = proof

@@ -142,11 +142,23 @@ def test_development_image_owns_private_fontconfig_cache() -> None:
     source = read(DOCKERFILE)
     development = source.split('FROM base AS development\n', 1)[1].split('FROM node:', 1)[0]
     assert 'ENV XDG_CACHE_HOME=/tmp/.cache' in development
-    assert development.index('useradd --create-home --uid 1000') < development.index(
-        'install -d -o vscode -g vscode -m 0700 /tmp/.cache'
-    ) < development.index('USER vscode')
+    assert (
+        development.index('useradd --create-home --uid 1000')
+        < development.index('install -d -o vscode -g vscode -m 0700 /tmp/.cache')
+        < development.index('USER vscode')
+    )
     assert 'FROM development AS development-editor' in source
-    assert 'XDG_CACHE_HOME' not in source.split('FROM base AS production', 1)[1]
+    production = source.split('FROM base AS production', 1)[1]
+    assert 'ENV XDG_CACHE_HOME=/tmp/.cache' in production
+    assert 'install -d -o vscode' not in production
+    assert 'USER kaori' in production
+
+    production_compose = read(ROOT / 'compose.production.yml')
+    assert 'XDG_CACHE_HOME: /tmp/.cache' in production_compose
+    reports_worker = service_section(production_compose, 'reports-worker')
+    assert 'read_only: true' in reports_worker
+    assert 'tmpfs:' in reports_worker
+    assert '/tmp:rw,noexec,nosuid' in reports_worker
 
 
 def test_development_image_keeps_recursive_dev_requirements_available() -> None:
@@ -192,10 +204,16 @@ def test_development_docs_define_one_canonical_compose_boundary() -> None:
     running = read(ROOT / 'docs' / 'RUNNING.md')
     combined = development + '\n' + running
 
-    assert 'kaori-dev' in combined
-    assert 'shutdownAction' in combined
-    assert 'docker compose -f compose.yml -f .devcontainer/compose.devcontainer.yml' in combined
-    assert 'Do not use plain `docker compose down`' in combined
+    config = json.loads(read(DEVCONTAINER))
+    assert config['shutdownAction'] == 'none'
+    assert config['runServices'] == ['workspace']
+    assert config['dockerComposeFile'] == ['../secrets/devcontainer/compose.vscode-workspace.json']
+
+    assert 'workspace-only Compose model' in combined
+    assert 'shutdownAction' in development
+    assert 'native host lifecycle' in development
+    assert 'Do not use plain `docker compose down`' in development
+    assert 'docker compose -f compose.yml -f .devcontainer/compose.devcontainer.yml' not in development
 
 
 def test_devcontainer_beat_uses_shared_worker_readiness_before_starting() -> None:
@@ -252,7 +270,9 @@ def test_default_native_devcontainer_uses_host_lifecycle_and_existing_f5() -> No
 def test_native_postgres_image_admits_actual_bootstrap_reader() -> None:
     image = read(ROOT / '.devcontainer/Dockerfile.postgres')
     native = image.split('FROM application AS native', 1)[1]
-    assert native.index('install -d -o root -g root -m 0755 /opt/kaori-secret-store') < native.index('COPY --chmod=0644')
+    assert native.index('install -d -o root -g root -m 0755 /opt/kaori-secret-store') < native.index(
+        'COPY --chmod=0644'
+    )
     assert native.index('COPY --chmod=0644') < native.index('RUN chmod 0755 /opt/kaori-secret-store')
     assert native.index('RUN chmod 0755 /opt/kaori-secret-store') < native.index('USER postgres')
     checks = native.split('USER postgres', 1)[1].split('USER root', 1)[0]
@@ -260,8 +280,12 @@ def test_native_postgres_image_admits_actual_bootstrap_reader() -> None:
     for script in ('01-kaori-roles.sh', '02-kaori-secret-store-fresh.sh'):
         assert f'test -r /docker-entrypoint-initdb.d/{script}' in checks
         assert f'test -x /docker-entrypoint-initdb.d/{script}' in checks
-    for asset in ('prepare-storage-database.sql', 'provision-storage-schema.sql',
-                  'verify-storage-schema.sql', 'verify-storage-transport.sql'):
+    for asset in (
+        'prepare-storage-database.sql',
+        'provision-storage-schema.sql',
+        'verify-storage-schema.sql',
+        'verify-storage-transport.sql',
+    ):
         assert asset in checks
     assert 'test -r "/opt/kaori-secret-store/$asset"' in checks
     assert 'head -c 1 "/opt/kaori-secret-store/$asset" >/dev/null' in checks

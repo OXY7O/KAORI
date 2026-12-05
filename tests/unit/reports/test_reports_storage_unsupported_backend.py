@@ -18,6 +18,18 @@ def test_unsupported_backend_never_resolves_to_local():
 
 
 def test_unknown_backend_does_not_project_local_target():
-    template = (Path(__file__).resolve().parents[3] / 'app/templates/reports/storage/index.html').read_text()
-    assert "elif payload.active_backend == 'local'" in template
-    assert 'Unsupported configured backend. Artifact publication is paused' in template
+    root = Path(__file__).resolve().parents[3]
+
+    template = (root / 'app/templates/reports/storage/index.html').read_text()
+
+    service = (root / 'app/reports/storage/service.py').read_text()
+
+    assert "payload.active_backend == 's3' and payload.s3" in template
+    assert "elif payload.active_backend == 'local' and payload.local" in template
+
+    assert (
+        'Active destination unavailable. Publication remains paused until storage authority is qualified.'
+    ) in template
+
+    assert "backend_status.get('state') == 'unsupported'" in service
+    assert 'All new artifact writes remain paused.' in service

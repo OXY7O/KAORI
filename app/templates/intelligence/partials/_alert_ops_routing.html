@@ -61,7 +61,8 @@
     </section>
     {% include 'intelligence/partials/_alert_delivery_mode.html' %}
     {% set readiness = payload.channel_readiness %}
-    <section class="{{ table_ui.block_classes() }}" data-alert-channel-readiness-summary>
+    <section class="{{ table_ui.block_classes() }}"
+             data-alert-channel-readiness-summary>
         <header class="{{ table_ui.block_header_classes() }}">
             <div class="flex min-w-0 items-start gap-3">
                 <span class="{{ table_ui.block_icon_classes() }}" aria-hidden="true">
@@ -96,12 +97,15 @@
                 ('circle-help', 'Unavailable', readiness.unavailable, 'Not eligible for this domain')
                 ] %}
                 <div class="flex min-w-0 items-start gap-3 bg-surface-card px-5 py-4 sm:px-6">
-                    <span class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-kaori-soft text-kaori-primary" aria-hidden="true">
+                    <span class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-kaori-soft text-kaori-primary"
+                          aria-hidden="true">
                         <i data-lucide="{{ icon }}" class="h-4 w-4"></i>
                     </span>
                     <div class="min-w-0">
                         <dt class="text-xs font-medium leading-5 text-content-muted">{{ label }}</dt>
-                        <dd class="mt-1 text-xl font-semibold leading-6 text-content-primary tabular-nums">{{ value }}</dd>
+                        <dd class="mt-1 text-xl font-semibold leading-6 text-content-primary tabular-nums">
+                            {{ value }}
+                        </dd>
                         <p class="mt-1 text-xs leading-5 text-content-muted">{{ helper }}</p>
                     </div>
                 </div>
@@ -121,7 +125,7 @@
                             <h3 class="{{ table_ui.block_title_classes() }}">Policy Registry</h3>
                             {{ table_label.result_count(payload.routing_pagination.total_items) }}
                             {{ info_tip.render('alert-policy-registry-guide', 'Policy Registry',
-                                'Review governed routing policies.', items=['Scope and channel bindings determine which cases may use a policy.', 'Cadence describes notification repetition, not source evaluation.', 'Channel configuration and validation remain in Integrations.'], variant='guide') }}
+                                                        'Review governed routing policies.', items=['Scope and channel bindings determine which cases may use a policy.', 'Cadence describes notification repetition, not source evaluation.', 'Channel configuration and validation remain in Integrations.'], variant='guide') }}
                         </div>
                         <p class="{{ table_ui.block_description_classes() }}">Review routing ownership at a glance. Expand a policy only when you need matcher, channel, and delivery-behavior detail.</p>
                     </div>

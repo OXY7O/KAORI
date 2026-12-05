@@ -282,14 +282,22 @@ def test_integrated_workspace_client_and_server_share_visual_tokens_and_navigati
     from jinja2 import Environment
 
     component = Environment(autoescape=True).from_string(_read('app/templates/components/workspace_tabs.html')).module
-    client = component.render([
-        ('overview', 'Overview', 'layout-dashboard', '2', '/overview'),
-        ('activity', 'Activity', 'history', '3'),
-    ], prefix='peer')
-    server = component.render_navigation([
-        ('overview', 'Overview', 'layout-dashboard', '2', '/overview'),
-        ('activity', 'Activity', 'history', '3', '/activity'),
-    ], 'overview', prefix='peer', hx_target='#workspace')
+    client = component.render(
+        [
+            ('overview', 'Overview', 'layout-dashboard', '2', '/overview'),
+            ('activity', 'Activity', 'history', '3'),
+        ],
+        prefix='peer',
+    )
+    server = component.render_navigation(
+        [
+            ('overview', 'Overview', 'layout-dashboard', '2', '/overview'),
+            ('activity', 'Activity', 'history', '3', '/activity'),
+        ],
+        'overview',
+        prefix='peer',
+        hx_target='#workspace',
+    )
     for html in (client, server):
         assert str(component.rail_classes()) in html
         assert str(component.item_classes()) in html
@@ -320,12 +328,16 @@ def test_header_integrated_navigation_preserves_page_owned_boundaries() -> None:
     lifecycle = _read('app/templates/secrets_pki/_lifecycle_navigation.html')
     assert 'group-has-[#global-flash-messages]/page-content:mt-0' in shared
     assert layout.index('_flash_messages.html') < layout.index('{% block page_capability_navigation %}')
-    assert notification.index('id="notification-channels-workspace"') < notification.index('workspace_tabs.header_band_classes()')
+    assert notification.index('id="notification-channels-workspace"') < notification.index(
+        'workspace_tabs.header_band_classes()'
+    )
     assert notification.index('workspace_tabs.header_band_classes()') < notification.index('page_hero.shell_classes()')
     assert "hx_target='#notification-channels-workspace'" in notification
     assert "hx_select='#notification-channels-workspace'" in notification
     kubernetes_admin = _read('app/templates/platform_operations/kubernetes/index.html')
-    assert kubernetes_admin.index('workspace_tabs.header_band_classes()') < kubernetes_admin.index('page_hero.shell_classes()')
+    assert kubernetes_admin.index('workspace_tabs.header_band_classes()') < kubernetes_admin.index(
+        'page_hero.shell_classes()'
+    )
     assert 'workspace_tabs.render(' in kubernetes_admin
     assert 'kubernetes:load-secret-reveal from:window once' in kubernetes_admin
     assert 'window.history.replaceState' in kubernetes_admin
@@ -340,8 +352,16 @@ def test_level_three_minimal_focus_navigation_is_count_free_and_preserves_routes
 
     component = Environment(autoescape=True).from_string(_read('app/templates/components/workspace_tabs.html')).module
     labels = (
-        'Overview', 'Topology', 'Nodes', 'Namespaces', 'Workloads',
-        'Pods', 'Services', 'Ingresses', 'Storage', 'Configuration',
+        'Overview',
+        'Topology',
+        'Nodes',
+        'Namespaces',
+        'Workloads',
+        'Pods',
+        'Services',
+        'Ingresses',
+        'Storage',
+        'Configuration',
     )
     tabs = [(label.lower(), label, 'box', 'Review Required', '/' + label.lower()) for label in labels]
     html = component.render_navigation(tabs, 'nodes', prefix='inventory', header=True, hx_target='#workspace')
@@ -384,7 +404,6 @@ def test_retired_hero_navigation_pilot_has_no_remaining_shared_hooks() -> None:
     assert notification.index('workspace_tabs.render_navigation(') < notification.index('page_hero.shell_classes()')
 
 
-
 def test_client_header_navigation_shares_server_minimal_focus_without_changing_local_tabs() -> None:
     from jinja2 import Environment
 
@@ -395,8 +414,12 @@ def test_client_header_navigation_shares_server_minimal_focus_without_changing_l
     ]
     header = component.render(tabs, prefix='admin', header=True)
     local = component.render(tabs, prefix='local')
-    for classes in (component.rail_classes(True), component.header_item_classes(),
-                    component.header_active_classes(), component.header_inactive_classes()):
+    for classes in (
+        component.rail_classes(True),
+        component.header_item_classes(),
+        component.header_active_classes(),
+        component.header_inactive_classes(),
+    ):
         assert str(classes) in header
     assert 'min-w-max gap-1' in header
     assert 'border-b-2' not in header and 'border-kaori-primary' not in header
@@ -421,8 +444,10 @@ def test_direct_above_hero_integrated_tab_consumers_use_header_mode() -> None:
         hero = re.search(r'page_hero\.(?:shell_classes|operational_dashboard)\(', source)
         if not hero:
             continue
-        before_hero = source[:hero.start()]
-        for call in re.finditer(r'\{\{\s*workspace_tabs\.(?:render|render_navigation)\(.*?\}\}', before_hero, re.DOTALL):
+        before_hero = source[: hero.start()]
+        for call in re.finditer(
+            r'\{\{\s*workspace_tabs\.(?:render|render_navigation)\(.*?\}\}', before_hero, re.DOTALL
+        ):
             if 'header=true' not in call.group() or 'workspace_tabs.header_band_classes()' not in before_hero:
                 offenders.append(str(path.relative_to(ROOT)))
     assert not offenders, f'Above-Hero integrated navigation must use shared header mode: {offenders}'

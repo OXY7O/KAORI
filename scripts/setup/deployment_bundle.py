@@ -1,4 +1,5 @@
 """Build and verify the source-less, isolated fresh qualification installer (#5636)."""
+
 from __future__ import annotations
 
 import argparse
@@ -23,11 +24,20 @@ DIGEST = re.compile(r'[A-Za-z0-9][A-Za-z0-9._:/-]*@sha256:[0-9a-f]{64}')
 RELEASE = re.compile(r'v[0-9]+\.[0-9]+\.[0-9]+(?:-rc\.[0-9]+)?')
 PLAN_KEYS = ('release', 'image', 'postgres_image', 'redis_image', 'provider_image')
 PATHS = (
-    'VERSION', 'kaori', '.env.production.example', 'compose.production.yml', 'deploy/env', 'deploy/server',
-    'scripts/setup', 'scripts/devcontainer/fresh-common.sh',
-    'scripts/devcontainer/cli-presentation.sh', 'scripts/verify_environment_contract.py',
-    'app/templates/setup/wizard.html', 'app/templates/components/action_button.html',
-    'app/templates/components/form_field.html', 'app/templates/components/table_label.html',
+    'VERSION',
+    'kaori',
+    '.env.production.example',
+    'compose.production.yml',
+    'deploy/env',
+    'deploy/server',
+    'scripts/setup',
+    'scripts/devcontainer/fresh-common.sh',
+    'scripts/devcontainer/cli-presentation.sh',
+    'scripts/verify_environment_contract.py',
+    'app/templates/setup/wizard.html',
+    'app/templates/components/action_button.html',
+    'app/templates/components/form_field.html',
+    'app/templates/components/table_label.html',
     'app/static/css/output-IISM032483.css',
     'app/static/fonts/inter/inter-latin-wght-normal.woff2',
 )
@@ -48,15 +58,21 @@ def digest(data: bytes) -> str:
 
 def safe_name(name: str) -> bool:
     path = PurePosixPath(name)
-    return (bool(name) and path.as_posix() == name and not path.is_absolute()
-            and all(part not in ('.', '..') for part in path.parts)
-            and '\\' not in name and any(name == p or name.startswith(p + '/') for p in PATHS))
+    return (
+        bool(name)
+        and path.as_posix() == name
+        and not path.is_absolute()
+        and all(part not in ('.', '..') for part in path.parts)
+        and '\\' not in name
+        and any(name == p or name.startswith(p + '/') for p in PATHS)
+    )
 
 
 def trusted_directory(path: Path) -> None:
     info = path.lstat()
-    require(stat.S_ISDIR(info.st_mode) and info.st_uid == 0
-            and not info.st_mode & 0o022, 'Untrusted deployment directory')
+    require(
+        stat.S_ISDIR(info.st_mode) and info.st_uid == 0 and not info.st_mode & 0o022, 'Untrusted deployment directory'
+    )
 
 
 def trusted_path(path: Path) -> None:
@@ -75,11 +91,17 @@ def ensure_directory(path: Path) -> None:
 def validate_plan(plan: dict | None) -> None:
     if plan is None:
         return
-    require(isinstance(plan, dict) and set(plan) == set(PLAN_KEYS)
-            and all(isinstance(value, str) for value in plan.values()), 'Invalid pinned release plan')
-    require(RELEASE.fullmatch(plan['release']) is not None and all(
-        '/' in plan[key] and DIGEST.fullmatch(plan[key]) is not None for key in PLAN_KEYS[1:]
-    ), 'Immutable release and infrastructure image digests required')
+    require(
+        isinstance(plan, dict)
+        and set(plan) == set(PLAN_KEYS)
+        and all(isinstance(value, str) for value in plan.values()),
+        'Invalid pinned release plan',
+    )
+    require(
+        RELEASE.fullmatch(plan['release']) is not None
+        and all('/' in plan[key] and DIGEST.fullmatch(plan[key]) is not None for key in PLAN_KEYS[1:]),
+        'Immutable release and infrastructure image digests required',
+    )
 
 
 def parse_manifest(raw: bytes) -> dict:
@@ -91,22 +113,36 @@ def parse_manifest(raw: bytes) -> dict:
         return result
 
     value = json.loads(raw, object_pairs_hook=unique)
-    require(isinstance(value, dict) and set(value) == {'schema', 'source', 'files', 'release_plan'}
-            and value['schema'] == 1 and isinstance(value['source'], str)
-            and SHA.fullmatch(value['source']) is not None and isinstance(value['files'], dict)
-            and bool(value['files']), 'Invalid deployment manifest')
+    require(
+        isinstance(value, dict)
+        and set(value) == {'schema', 'source', 'files', 'release_plan'}
+        and value['schema'] == 1
+        and isinstance(value['source'], str)
+        and SHA.fullmatch(value['source']) is not None
+        and isinstance(value['files'], dict)
+        and bool(value['files']),
+        'Invalid deployment manifest',
+    )
     for name, entry in value['files'].items():
-        require(safe_name(name) and isinstance(entry, dict) and set(entry) == {'sha256', 'mode'}
-                and isinstance(entry['sha256'], str) and re.fullmatch(r'[0-9a-f]{64}', entry['sha256'])
-                is not None and entry['mode'] in (0o644, 0o755), 'Invalid deployment entry')
+        require(
+            safe_name(name)
+            and isinstance(entry, dict)
+            and set(entry) == {'sha256', 'mode'}
+            and isinstance(entry['sha256'], str)
+            and re.fullmatch(r'[0-9a-f]{64}', entry['sha256']) is not None
+            and entry['mode'] in (0o644, 0o755),
+            'Invalid deployment entry',
+        )
     validate_plan(value['release_plan'])
     return value
 
 
 def protected_file(path: Path, mode: int) -> bytes:
     info = path.lstat()
-    require(stat.S_ISREG(info.st_mode) and info.st_uid == 0 and info.st_nlink == 1
-            and stat.S_IMODE(info.st_mode) == mode, 'Untrusted deployment file')
+    require(
+        stat.S_ISREG(info.st_mode) and info.st_uid == 0 and info.st_nlink == 1 and stat.S_IMODE(info.st_mode) == mode,
+        'Untrusted deployment file',
+    )
     return path.read_bytes()
 
 
@@ -114,8 +150,7 @@ def verify(root: Path, expected: str = '') -> str:
     trusted_path(root)
     manifest = parse_manifest(protected_file(root / MANIFEST, 0o644))
     source = manifest['source']
-    require(root == INSTALL_ROOT / source and (not expected or expected == source),
-            'Deployment bundle source mismatch')
+    require(root == INSTALL_ROOT / source and (not expected or expected == source), 'Deployment bundle source mismatch')
     files = manifest['files']
     actual = set()
     expected_dirs = {p.as_posix() for name in files for p in PurePosixPath(name).parents if p.as_posix() != '.'}
@@ -145,6 +180,7 @@ def plan_lines(root: Path) -> list[str]:
 
 def pack(root: Path, plan: dict | None = None) -> bytes:
     validate_plan(plan)
+
     def git(*args: str) -> bytes:
         return subprocess.check_output(['git', '-C', str(root), *args])
 
@@ -153,22 +189,38 @@ def pack(root: Path, plan: dict | None = None) -> bytes:
     raw = git('archive', '--format=tar', source, '--', *PATHS)
     files = {}
     output = io.BytesIO()
-    with tarfile.open(fileobj=io.BytesIO(raw), mode='r:') as archive, zipfile.ZipFile(
-        output, 'w', compression=zipfile.ZIP_DEFLATED,
-    ) as bundle:
+    with (
+        tarfile.open(fileobj=io.BytesIO(raw), mode='r:') as archive,
+        zipfile.ZipFile(
+            output,
+            'w',
+            compression=zipfile.ZIP_DEFLATED,
+        ) as bundle,
+    ):
         for member in archive:
             if member.isdir():
                 continue
-            require(member.isfile() and safe_name(member.name) and member.name not in files,
-                    'Unsupported deployment archive entry')
+            require(
+                member.isfile() and safe_name(member.name) and member.name not in files,
+                'Unsupported deployment archive entry',
+            )
             handle = archive.extractfile(member)
             assert handle is not None
             data = handle.read()
             files[member.name] = {'sha256': digest(data), 'mode': 0o755 if member.mode & 0o111 else 0o644}
             bundle.writestr(member.name, data)
-        bundle.writestr(MANIFEST, json.dumps({
-            'schema': 1, 'source': source, 'files': files, 'release_plan': plan,
-        }, sort_keys=True))
+        bundle.writestr(
+            MANIFEST,
+            json.dumps(
+                {
+                    'schema': 1,
+                    'source': source,
+                    'files': files,
+                    'release_plan': plan,
+                },
+                sort_keys=True,
+            ),
+        )
     return output.getvalue()
 
 
@@ -176,8 +228,11 @@ def build(root: Path, output: Path, plan: dict | None = None) -> None:
     payload = base64.b64encode(pack(root, plan)).decode('ascii')
     code = Path(__file__).read_text(encoding='utf-8')
     # Embed the same installer implementation and deployment-only payload.
-    script = ("#!/usr/bin/env bash\nset -Eeuo pipefail\nexec python3 -I - \"$@\" 3<&0 <<'KAORI_INSTALL_PY'\n"
-              + code + '\nKAORI_INSTALL_PY\n')
+    script = (
+        '#!/usr/bin/env bash\nset -Eeuo pipefail\nexec python3 -I - "$@" 3<&0 <<\'KAORI_INSTALL_PY\'\n'
+        + code
+        + '\nKAORI_INSTALL_PY\n'
+    )
     script = script.replace('\nEMBEDDED_PAYLOAD = None\n', f'\nEMBEDDED_PAYLOAD = {payload!r}\n', 1)
     with output.open('x', encoding='utf-8') as handle:
         handle.write(script)
@@ -237,23 +292,32 @@ def main() -> None:
         if sys.argv[1:] == ['--describe']:
             with zipfile.ZipFile(io.BytesIO(payload)) as bundle:
                 manifest = parse_manifest(bundle.read(MANIFEST))
-            print(json.dumps({
-                'purpose': 'isolated-qualification',
-                'source': manifest['source'],
-                'release_plan': manifest['release_plan'],
-            }, sort_keys=True))
+            print(
+                json.dumps(
+                    {
+                        'purpose': 'isolated-qualification',
+                        'source': manifest['source'],
+                        'release_plan': manifest['release_plan'],
+                    },
+                    sort_keys=True,
+                )
+            )
             return
         options = sys.argv[1:]
         if options == ['--help']:
             print('Usage: bash kaori-install.sh [--qualification [--web] | --describe | --help]')
             print('Without options, stage the bundle only. Qualification starts guided installation.')
             return
-        require(options in ([], ['--qualification'], ['--qualification', '--web']),
-                'Only explicit isolated qualification is admitted')
+        require(
+            options in ([], ['--qualification'], ['--qualification', '--web']),
+            'Only explicit isolated qualification is admitted',
+        )
         sys.stdin = os.fdopen(3)
         os.umask(0o022)
-        require(all(s.isatty() for s in (sys.stdin, sys.stdout, sys.stderr)),
-                'Run the verified installer in a private host terminal')
+        require(
+            all(s.isatty() for s in (sys.stdin, sys.stdout, sys.stderr)),
+            'Run the verified installer in a private host terminal',
+        )
         require(os.geteuid() == 0, 'Host administrator required')
         # Explicit guided launch stages only the verified bundle. Services
         # still require private instance-bound installation authorization.
@@ -264,8 +328,12 @@ def main() -> None:
             ensure_directory(Path(path))
         print(f'Deployment bundle staged: {root}')
         if options:
-            command = [sys.executable, '-I', str(root / 'scripts/setup/release_selection.py'),
-                       '--local-qualification-handoff']
+            command = [
+                sys.executable,
+                '-I',
+                str(root / 'scripts/setup/release_selection.py'),
+                '--local-qualification-handoff',
+            ]
             if '--web' in options:
                 command.append('--web')
             try:

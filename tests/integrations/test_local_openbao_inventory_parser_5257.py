@@ -37,10 +37,17 @@ def test_inventory_compiler_fixed_groups_no_credentials():
 def test_openbao_runtime_never_uses_vault_observation(monkeypatch):
     monkeypatch.setattr(presentation, 'local_provider_enabled', lambda: True)
     identity = SimpleNamespace(
-        id=91, enabled=True, lifecycle_status='active', health_status='connected',
-        readiness_status='degraded', last_error=None, bindings=[],
+        id=91,
+        enabled=True,
+        lifecycle_status='active',
+        health_status='connected',
+        readiness_status='degraded',
+        last_error=None,
+        bindings=[],
     )
-    row = SimpleNamespace(id=3, name='fixture', ownership='internal', integration_instance=identity, last_validated_at=None)
+    row = SimpleNamespace(
+        id=3, name='fixture', ownership='internal', integration_instance=identity, last_validated_at=None
+    )
     foreign = SimpleNamespace(integration_instance_id=91, provider_key='vault', adapter_key='vault_http_v1')
     result = presentation._runtime_row(row, foreign)
     assert result['health_status'] == 'not_observed'

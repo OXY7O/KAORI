@@ -78,7 +78,8 @@
                         </label>
                     {% endfor %}
                 </div>
-                <div id="timezone-mode-errors" {% if timezone_form.timezone_mode.errors %}role="alert"{% endif %}>
+                <div id="timezone-mode-errors"
+                     {% if timezone_form.timezone_mode.errors %}role="alert"{% endif %}>
                     {% for error in timezone_form.timezone_mode.errors %}
                         <p class="mt-2 text-xs font-semibold text-status-critical-text">{{ error }}</p>
                     {% endfor %}
@@ -147,7 +148,8 @@
                     </p>
                 </section>
             </div>
-            <div id="timezone-value-errors" {% if timezone_form.timezone.errors %}role="alert"{% endif %}>
+            <div id="timezone-value-errors"
+                 {% if timezone_form.timezone.errors %}role="alert"{% endif %}>
                 {% for error in timezone_form.timezone.errors %}
                     <p class="rounded-xl border {{ operational_callout.semantic_surface_classes('critical') }} px-4 py-3 text-sm font-semibold text-status-critical-text">{{ error }}</p>
                 {% endfor %}

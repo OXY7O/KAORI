@@ -145,7 +145,9 @@ _EXTERNAL_URL = (
 def test_external_candidate_has_distinct_schema_and_strict_tls():
     payload = material.external_database_payload(_EXTERNAL_URL, expected_system_id=_EXTERNAL_SYSTEM_ID)
     raw = material.qualify_external_database_payload(
-        payload, expected_system_id=_EXTERNAL_SYSTEM_ID, expected_identity=_EXTERNAL_IDENTITY,
+        payload,
+        expected_system_id=_EXTERNAL_SYSTEM_ID,
+        expected_identity=_EXTERNAL_IDENTITY,
     )
     assert raw == _EXTERNAL_URL + '&gssencmode=disable&ssl_min_protocol_version=TLSv1.2'
     assert set(payload) == {'schema', 'DATABASE_URL', 'system_identifier'}
@@ -153,13 +155,29 @@ def test_external_candidate_has_distinct_schema_and_strict_tls():
         material.qualify_database_payload(payload)
     with pytest.raises(material.RuntimeConnectionMaterialError):
         material.qualify_external_database_payload(
-            _database_payload(), expected_system_id=_EXTERNAL_SYSTEM_ID, expected_identity=_EXTERNAL_IDENTITY,
+            _database_payload(),
+            expected_system_id=_EXTERNAL_SYSTEM_ID,
+            expected_identity=_EXTERNAL_IDENTITY,
         )
 
 
-@pytest.mark.parametrize('scenario', [
-    'system', 'schema', 'tls', 'gss', 'min-tls', 'extra', 'missing', 'host', 'port', 'database', 'login', 'ca',
-])
+@pytest.mark.parametrize(
+    'scenario',
+    [
+        'system',
+        'schema',
+        'tls',
+        'gss',
+        'min-tls',
+        'extra',
+        'missing',
+        'host',
+        'port',
+        'database',
+        'login',
+        'ca',
+    ],
+)
 def test_external_candidate_refuses_changed_authority(scenario):
     payload = material.external_database_payload(_EXTERNAL_URL, expected_system_id=_EXTERNAL_SYSTEM_ID)
     if scenario == 'system':
@@ -187,7 +205,9 @@ def test_external_candidate_refuses_changed_authority(scenario):
         del payload['system_identifier']
     with pytest.raises(material.RuntimeConnectionMaterialError) as exc:
         material.qualify_external_database_payload(
-            payload, expected_system_id=_EXTERNAL_SYSTEM_ID, expected_identity=_EXTERNAL_IDENTITY,
+            payload,
+            expected_system_id=_EXTERNAL_SYSTEM_ID,
+            expected_identity=_EXTERNAL_IDENTITY,
         )
     assert 'synthetic' not in str(exc.value) and 'private-test-value' not in str(exc.value)
 

@@ -9,7 +9,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from hmac import compare_digest
 
-from app.security.credentials import CredentialEncryptionError, _fernet_for, normalize_keyring
+from app.security.credential_crypto import CredentialEncryptionError, _fernet_for, normalize_keyring
 from app.security.protected_startup_material import parse_version, read_protected_material
 
 SCHEMA = 'kaori.secrets.kv2.integration_credential_keyring.v1'

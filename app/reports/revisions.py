@@ -46,8 +46,10 @@ def prepare_publication_revision(report_id: int, *, actor_id: int | None) -> Rep
                         {'key': f'kaori:report-series:{series}'},
                     )
                 latest = db.session.scalar(
-                    select(Report.id).where(Report.revision_series == series)
-                    .order_by(Report.revision_number.desc()).limit(1)
+                    select(Report.id)
+                    .where(Report.revision_series == series)
+                    .order_by(Report.revision_number.desc())
+                    .limit(1)
                 )
                 if latest != source.id:
                     raise ReportRevisionError('Open the latest revision to generate again.')
@@ -55,18 +57,30 @@ def prepare_publication_revision(report_id: int, *, actor_id: int | None) -> Rep
                 # A failed or unstarted request can be retried without creating
                 # another publication identity.
                 return source
-            if db.session.scalar(select(JobExecution.id).where(
-                JobExecution.job_type == 'report_generation',
-                JobExecution.resource_group == f'report:{source.id}',
-                JobExecution.status.in_(_ACTIVE_JOB_STATUSES),
-            ).limit(1)) is not None:
+            if (
+                db.session.scalar(
+                    select(JobExecution.id)
+                    .where(
+                        JobExecution.job_type == 'report_generation',
+                        JobExecution.resource_group == f'report:{source.id}',
+                        JobExecution.status.in_(_ACTIVE_JOB_STATUSES),
+                    )
+                    .limit(1)
+                )
+                is not None
+            ):
                 raise ReportRevisionError('A generation job is already active for this report.')
             if series is None:
                 series = uuid4().hex
                 # Lineage adoption is not artifact mutation or a retention-age reset.
-                db.session.execute(update(Report).where(Report.id == source.id).values(
-                    revision_series=series, updated_at=Report.updated_at,
-                ))
+                db.session.execute(
+                    update(Report)
+                    .where(Report.id == source.id)
+                    .values(
+                        revision_series=series,
+                        updated_at=Report.updated_at,
+                    )
+                )
             successor = _build_successor(source, series=series, actor_id=actor_id)
             db.session.add(successor)
             db.session.commit()
@@ -78,12 +92,21 @@ def prepare_publication_revision(report_id: int, *, actor_id: int | None) -> Rep
 
 def _build_successor(source: Report, *, series: str, actor_id: int | None) -> Report:
     successor = Report(
-        name=source.name, report_type=source.report_type, report_domain=source.report_domain,
-        source_kind=source.source_kind, cluster_id=source.cluster_id, namespace=source.namespace,
-        scope_asset_type=source.scope_asset_type, scope_asset_id=source.scope_asset_id,
-        scope_asset_label_snapshot=source.scope_asset_label_snapshot, period=source.period,
-        output_format=source.output_format, sections=list(source.sections_as_list()),
-        status='requested', generated_by_id=actor_id, revision_series=series,
+        name=source.name,
+        report_type=source.report_type,
+        report_domain=source.report_domain,
+        source_kind=source.source_kind,
+        cluster_id=source.cluster_id,
+        namespace=source.namespace,
+        scope_asset_type=source.scope_asset_type,
+        scope_asset_id=source.scope_asset_id,
+        scope_asset_label_snapshot=source.scope_asset_label_snapshot,
+        period=source.period,
+        output_format=source.output_format,
+        sections=list(source.sections_as_list()),
+        status='requested',
+        generated_by_id=actor_id,
+        revision_series=series,
         revision_number=source.revision_number + 1,
     )
     if actor_id is not None:
@@ -101,11 +124,23 @@ def revision_history(report: Report, *, page: Any = 1) -> dict[str, Any]:
         return {}
     statement = select(Report).where(Report.revision_series == report.revision_series)
     # Defense in depth: never expose a sibling outside the persisted source scope.
-    for field in ('report_type', 'report_domain', 'source_kind', 'cluster_id', 'namespace',
-                  'scope_asset_type', 'scope_asset_id', 'period', 'output_format'):
+    for field in (
+        'report_type',
+        'report_domain',
+        'source_kind',
+        'cluster_id',
+        'namespace',
+        'scope_asset_type',
+        'scope_asset_id',
+        'period',
+        'output_format',
+    ):
         statement = statement.where(getattr(Report, field) == getattr(report, field))
     rows, pagination = paginate_select(
-        db.session, statement.order_by(Report.revision_number.desc()), page=page, allowed_per_page=(5,),
+        db.session,
+        statement.order_by(Report.revision_number.desc()),
+        page=page,
+        allowed_per_page=(5,),
     )
     latest_id = db.session.scalar(
         statement.with_only_columns(Report.id).order_by(Report.revision_number.desc()).limit(1)

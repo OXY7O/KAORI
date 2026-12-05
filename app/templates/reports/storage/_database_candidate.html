@@ -3,9 +3,9 @@
 {% set candidate_selected_backend = request.args.get('configure_backend', candidate_active_backend) %}
 {% set candidate_local_url = url_for('reports.storage', workspace='overview', configure_backend='local', open_configuration='1') %}
 {% set candidate_s3_url = url_for('reports.storage', workspace='overview', configure_backend='s3', open_configuration='1') %}
-{% set candidate_domain_label = 'Report Storage' %}
+{% set candidate_domain_label = "Report Storage" %}
 {% set candidate_modal_open = request.args.get('open_configuration') == '1' or configuration_job|default(none) or configuration_result|default(none) %}
-{% set candidate_title_id = 'report-database-candidate-title' %}
+{% set candidate_title_id = "report-database-candidate-title" %}
 {% set candidate_local_location = local_apply.get('root_dir', managed_local_root) if simple_storage_configuration|default(false) else (payload.local.root_path if payload.configuration_authority == 'committed' and payload.local else managed_local_root) %}
 {% set candidate_local_apply = local_apply|default({}) %}
 {% set candidate_local_controls = true %}
@@ -13,18 +13,17 @@
 {% set candidate_local_is_committed = payload.configuration_authority == 'committed' and payload.active_backend == 'local' %}
 {% set candidate_local_verify_url = url_for('reports.verify_storage') %}
 {% set candidate_local_active_location = payload.local.root_path if payload.active_backend == 'local' and payload.local else none %}
-{% set candidate_local_location_label = 'Managed Destination' %}
+{% set candidate_local_location_label = "Managed Destination" %}
 {% set candidate_local_readiness = payload.storage_posture.status_label if payload.active_backend == 'local' else 'Local is not active. Apply Configuration to verify and select it.' %}
 {% set candidate_local_verify_href = url_for('reports.storage', workspace='integrity') %}
-{% set candidate_local_verify_label = 'Open Verification' %}
-{% set candidate_description = 'Configure an independent S3 destination and encrypted access credentials.' %}
+{% set candidate_local_verify_label = "Open Verification" %}
+{% set candidate_description = "Configure an independent S3 destination and encrypted access credentials." %}
 {% set candidate_save_url = url_for('reports.save_database_storage_candidate') %}
 {% set candidate_verify_url = url_for('reports.verify_database_storage_candidate') %}
-{% set candidate_bucket_placeholder = 'kaori-reports' %}
-{% set candidate_prefix_placeholder = 'reports' %}
-{% set candidate_approval_message = 'Verify & Save checks the independently admitted destination and TLS trust before activation.' %}
+{% set candidate_bucket_placeholder = "kaori-reports" %}
+{% set candidate_prefix_placeholder = "reports" %}
+{% set candidate_approval_message = "Verify & Save checks the independently admitted destination and TLS trust before activation." %}
 {% set candidate_recovery_url = url_for('reports.apply_database_storage_recovery') %}
 {% set candidate_configuration_committed = payload.configuration_authority == 'committed' %}
 {% set candidate_embedded = true %}
 {% include 'components/storage_candidate_form.html' %}
-

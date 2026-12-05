@@ -34,12 +34,22 @@ _INTENT = PilotVerificationIntent(_PLAN, _CLUSTER, _NAMESPACE, _NODES, '10.244.0
 @pytest.fixture
 def readback():
     return PilotReadback(
-        digest({
-            'schema': 'kaori.kubespray.native_cluster_identity.v2',
-            'cluster_id': _CLUSTER, 'namespace_uid': _NAMESPACE,
-            'kubernetes_connection_id': 41, 'integration_instance_id': 42, 'primary_binding_id': 43,
-        }),
-        'b' * 64, _PLAN, datetime.now(UTC), 'c' * 64, 'd' * 64, verification_intent_fingerprint(_INTENT),
+        digest(
+            {
+                'schema': 'kaori.kubespray.native_cluster_identity.v2',
+                'cluster_id': _CLUSTER,
+                'namespace_uid': _NAMESPACE,
+                'kubernetes_connection_id': 41,
+                'integration_instance_id': 42,
+                'primary_binding_id': 43,
+            }
+        ),
+        'b' * 64,
+        _PLAN,
+        datetime.now(UTC),
+        'c' * 64,
+        'd' * 64,
+        verification_intent_fingerprint(_INTENT),
     )
 
 
@@ -51,20 +61,36 @@ def test_intent_fingerprint_is_order_independent_and_exact(readback):
     assert verification_intent_fingerprint(replace(_INTENT, nodes=changed)) != readback.intent_fingerprint
 
 
-@pytest.mark.parametrize('changes', [
-    {'plan_fingerprint': 'f' * 64}, {'intent_fingerprint': 'f' * 64},
-    {'cluster_identity_fingerprint': 'f' * 64}, {'node_identity_fingerprint': 'invalid'},
-    {'node_runtime_fingerprint': None}, {'dns_endpoint_fingerprint': 'invalid'},
-    {'node_count': True}, {'node_count': 4}, {'control_plane_count': 2}, {'worker_count': 1},
-    {'api_ready': False}, {'api_etcd_ready': False}, {'core_components_ready': False},
-    {'dns_deployment_ready': False}, {'provisioning_verified': True}, {'mutation_authorized': True},
-])
+@pytest.mark.parametrize(
+    'changes',
+    [
+        {'plan_fingerprint': 'f' * 64},
+        {'intent_fingerprint': 'f' * 64},
+        {'cluster_identity_fingerprint': 'f' * 64},
+        {'node_identity_fingerprint': 'invalid'},
+        {'node_runtime_fingerprint': None},
+        {'dns_endpoint_fingerprint': 'invalid'},
+        {'node_count': True},
+        {'node_count': 4},
+        {'control_plane_count': 2},
+        {'worker_count': 1},
+        {'api_ready': False},
+        {'api_etcd_ready': False},
+        {'core_components_ready': False},
+        {'dns_deployment_ready': False},
+        {'provisioning_verified': True},
+        {'mutation_authorized': True},
+    ],
+)
 def test_unqualified_observation_denied(readback, changes):
     now = readback.observed_at
     with pytest.raises(service.VerificationEvidenceDenied):
         service._qualify_observation(
-            replace(readback, **changes), _INTENT, started_at=now - timedelta(minutes=5),
-            now=now, target=_TARGET,
+            replace(readback, **changes),
+            _INTENT,
+            started_at=now - timedelta(minutes=5),
+            now=now,
+            target=_TARGET,
         )
 
 
@@ -73,20 +99,32 @@ def test_stale_or_future_observation_denied(readback, offset):
     now = readback.observed_at
     with pytest.raises(service.VerificationEvidenceDenied):
         service._qualify_observation(
-            replace(readback, observed_at=now + timedelta(seconds=offset)), _INTENT,
-            started_at=now - timedelta(minutes=5), now=now, target=_TARGET,
+            replace(readback, observed_at=now + timedelta(seconds=offset)),
+            _INTENT,
+            started_at=now - timedelta(minutes=5),
+            now=now,
+            target=_TARGET,
         )
 
 
 @pytest.fixture
 def staging(monkeypatch, readback):
-    plan = Obj(public_id=str(uuid4()), integration_instance_id=31,
-               result_summary_json={
-                   'host_registry_fingerprint': 'e' * 64,
-                   'network_intent_fingerprint': network_intent_fingerprint(_INTENT.pod_cidr, _INTENT.service_cidr),
-               })
-    run = Obj(public_id=str(uuid4()), status='running', attempt_count=1, cancel_requested_at=None,
-              started_at=readback.observed_at - timedelta(seconds=30), result_summary_json=None)
+    plan = Obj(
+        public_id=str(uuid4()),
+        integration_instance_id=31,
+        result_summary_json={
+            'host_registry_fingerprint': 'e' * 64,
+            'network_intent_fingerprint': network_intent_fingerprint(_INTENT.pod_cidr, _INTENT.service_cidr),
+        },
+    )
+    run = Obj(
+        public_id=str(uuid4()),
+        status='running',
+        attempt_count=1,
+        cancel_requested_at=None,
+        started_at=readback.observed_at - timedelta(seconds=30),
+        result_summary_json=None,
+    )
     ansible = Obj(id=31, enabled=True, environment='laboratory')
     assignments = [
         Obj(host=Obj(id=node.asset_id, name=node.name, address=node.address), role=node.role) for node in _NODES
@@ -99,17 +137,28 @@ def staging(monkeypatch, readback):
     monkeypatch.setattr(service, 'local_security_review_enabled', lambda: True)
     monkeypatch.setattr(service, 'lock_explicit_permissions', lambda *args: True)
     monkeypatch.setattr(service, '_lock_adopted_run', lambda *args: (plan, run, _PLAN))
-    monkeypatch.setattr(service, 'preview_inventory_intent', lambda *args: Obj(
-        inventory_fingerprint='e' * 64, host_count=3,
-    ))
+    monkeypatch.setattr(
+        service,
+        'preview_inventory_intent',
+        lambda *args: Obj(
+            inventory_fingerprint='e' * 64,
+            host_count=3,
+        ),
+    )
     monkeypatch.setattr(service, '_reservation_rows', lambda *args: claims)
     monkeypatch.setattr(service, '_candidate_audits', lambda *args: audits)
     monkeypatch.setattr(service, 'canonical_pilot_target', lambda *args, **kwargs: _TARGET)
     monkeypatch.setattr(service, 'db', Obj(session=Obj(add=audits.append, flush=lambda: events.append('flush'))))
     kwargs = dict(
-        reservation_id=str(uuid4()), actor_id=9, ansible=ansible, assignments=assignments,
-        kubernetes=Obj(cluster=Obj(environment='laboratory'), verify_ssl=True,
-                       allow_weak_tls=False, server='https://fixture:6443'), intent=_INTENT, readback=readback,
+        reservation_id=str(uuid4()),
+        actor_id=9,
+        ansible=ansible,
+        assignments=assignments,
+        kubernetes=Obj(
+            cluster=Obj(environment='laboratory'), verify_ssl=True, allow_weak_tls=False, server='https://fixture:6443'
+        ),
+        intent=_INTENT,
+        readback=readback,
     )
     return Obj(run=run, kwargs=kwargs, claims=claims, audits=audits, events=events)
 
@@ -121,8 +170,7 @@ def test_stage_only_preserves_run_state_and_stages_audit(staging):
     for flag in ('provisioning_verified', 'reservation_released', 'execution_authorized', 'mutation_authorized'):
         assert evidence[flag] is False
     assert staging.run.result_summary_json == {service._SLOT: evidence}
-    assert all(getattr(staging.run, key) == value for key, value in previous.items()
-               if key != 'result_summary_json')
+    assert all(getattr(staging.run, key) == value for key, value in previous.items() if key != 'result_summary_json')
     assert staging.audits[0].metadata_json == evidence
     assert staging.events == ['flush']
     assert '10.0.0.' not in str(evidence)
@@ -132,11 +180,29 @@ def test_stage_only_preserves_run_state_and_stages_audit(staging):
     assert len(staging.audits) == 1
 
 
-@pytest.mark.parametrize('failure', [
-    'permission', 'disabled_review', 'queued', 'terminal', 'canceled', 'attempt', 'pre_start',
-    'recovery_hold', 'registry', 'foreign_host', 'missing_host', 'claim', 'target', 'environment',
-    'invalid_reservation', 'tls', 'weak_tls', 'origin',
-])
+@pytest.mark.parametrize(
+    'failure',
+    [
+        'permission',
+        'disabled_review',
+        'queued',
+        'terminal',
+        'canceled',
+        'attempt',
+        'pre_start',
+        'recovery_hold',
+        'registry',
+        'foreign_host',
+        'missing_host',
+        'claim',
+        'target',
+        'environment',
+        'invalid_reservation',
+        'tls',
+        'weak_tls',
+        'origin',
+    ],
+)
 def test_stage_denies_before_write(staging, monkeypatch, failure):
     run = staging.run
     observed = staging.kwargs['readback'].observed_at
@@ -155,9 +221,14 @@ def test_stage_denies_before_write(staging, monkeypatch, failure):
     elif failure == 'recovery_hold':
         run.result_summary_json = {'recovery_hold': {}}
     elif failure == 'registry':
-        monkeypatch.setattr(service, 'preview_inventory_intent', lambda *args: Obj(
-            inventory_fingerprint='f' * 64, host_count=3,
-        ))
+        monkeypatch.setattr(
+            service,
+            'preview_inventory_intent',
+            lambda *args: Obj(
+                inventory_fingerprint='f' * 64,
+                host_count=3,
+            ),
+        )
     elif failure == 'foreign_host':
         staging.kwargs['assignments'][0].host.name = 'foreign'
     elif failure == 'missing_host':
@@ -211,11 +282,27 @@ def test_candidate_readback_matches_exact_audit_without_writes(staging, monkeypa
     assert len(staging.audits) == 1
 
 
-@pytest.mark.parametrize('failure', [
-    'missing', 'duplicate', 'audit_actor', 'audit_drift', 'record_extra', 'schema_bool',
-    'nested_extra', 'authority', 'record_future', 'record_before_observation',
-    'missing_readback', 'stale', 'permission', 'recovery_hold', 'target', 'canceled',
-])
+@pytest.mark.parametrize(
+    'failure',
+    [
+        'missing',
+        'duplicate',
+        'audit_actor',
+        'audit_drift',
+        'record_extra',
+        'schema_bool',
+        'nested_extra',
+        'authority',
+        'record_future',
+        'record_before_observation',
+        'missing_readback',
+        'stale',
+        'permission',
+        'recovery_hold',
+        'target',
+        'canceled',
+    ],
+)
 def test_current_candidate_denies_unqualified_record_or_context(staging, monkeypatch, failure):
     evidence = service.stage_partial_verification_evidence(**staging.kwargs)
     rows = list(staging.audits)
@@ -244,6 +331,7 @@ def test_current_candidate_denies_unqualified_record_or_context(staging, monkeyp
     elif failure == 'missing_readback':
         del candidate['readback']
     elif failure == 'stale':
+
         class FutureClock(datetime):
             @classmethod
             def now(cls, tz=None):
@@ -251,7 +339,9 @@ def test_current_candidate_denies_unqualified_record_or_context(staging, monkeyp
 
         monkeypatch.setattr(service, 'datetime', FutureClock)
         # Use real datetime type for parsing/awareness checks in this clock test.
-        monkeypatch.setattr(service, '_aware', lambda value: isinstance(value, datetime) and value.utcoffset() is not None)
+        monkeypatch.setattr(
+            service, '_aware', lambda value: isinstance(value, datetime) and value.utcoffset() is not None
+        )
     elif failure == 'permission':
         monkeypatch.setattr(service, 'lock_explicit_permissions', lambda *args: False)
     elif failure == 'target':
@@ -260,8 +350,13 @@ def test_current_candidate_denies_unqualified_record_or_context(staging, monkeyp
         staging.run.cancel_requested_at = datetime.now(UTC)
     # Even recomputed fingerprints and matching audit mirrors cannot extend the schema.
     if failure in (
-        'record_extra', 'schema_bool', 'nested_extra', 'authority',
-        'record_future', 'record_before_observation', 'missing_readback',
+        'record_extra',
+        'schema_bool',
+        'nested_extra',
+        'authority',
+        'record_future',
+        'record_before_observation',
+        'missing_readback',
     ):
         material = {key: value for key, value in candidate.items() if key != 'evidence_fingerprint'}
         candidate['evidence_fingerprint'] = service.payload_fingerprint(material)
@@ -295,23 +390,29 @@ def test_candidate_audit_lookup_is_scoped_and_bounded(monkeypatch):
         run = str(uuid4())
         with engine.begin() as connection:
             metadata.create_all(connection)
-            connection.execute(insert(table), [
-                {
-                    'id': index,
-                    'target_type': target_type,
-                    'target_id': target_id,
-                    'action': action,
-                    'summary': 'fixture',
-                }
-                for index, (target_type, target_id, action) in enumerate((
-                    ('other', run, service._ACTION),
-                    ('job_execution', run, service._ACTION),
-                    ('job_execution', str(uuid4()), service._ACTION),
-                    ('job_execution', run, 'other'),
-                    ('job_execution', run, service._ACTION),
-                    ('job_execution', run, service._ACTION),
-                ), start=1)
-            ])
+            connection.execute(
+                insert(table),
+                [
+                    {
+                        'id': index,
+                        'target_type': target_type,
+                        'target_id': target_id,
+                        'action': action,
+                        'summary': 'fixture',
+                    }
+                    for index, (target_type, target_id, action) in enumerate(
+                        (
+                            ('other', run, service._ACTION),
+                            ('job_execution', run, service._ACTION),
+                            ('job_execution', str(uuid4()), service._ACTION),
+                            ('job_execution', run, 'other'),
+                            ('job_execution', run, service._ACTION),
+                            ('job_execution', run, service._ACTION),
+                        ),
+                        start=1,
+                    )
+                ],
+            )
         with Session(engine) as session:
             monkeypatch.setattr(service, 'AuditEvent', Obj(id=AuditEvent.id, query=session.query(AuditEvent)))
             assert [row.id for row in service._candidate_audits(run)] == [2, 5]

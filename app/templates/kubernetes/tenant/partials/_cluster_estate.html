@@ -6,7 +6,7 @@
 {% set pagination = tenant_overview_cluster_pagination %}
 {% set summary = "Committed Tenant posture by cluster." %}
 {% set estate_labels %}
-    {{ table_label.metadata_label(table_label.count_text(pagination.total_items, 'Cluster'), icon='server') }}
+    {{ table_label.metadata_label(table_label.count_text(pagination.total_items, 'Cluster') , icon='server') }}
     {{ info_tip.render('tenant-cluster-estate-guide', 'Tenant Estate by Cluster', 'Review committed Tenant and Namespace coverage alongside snapshot and capacity evidence.', ['Snapshot and capacity are separate evidence states.', 'Stale or unknown capacity does not establish available headroom.'], placement='right', variant='guide') }}
 {% endset %}
 {% call operational_section_card.render(

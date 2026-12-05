@@ -23,15 +23,28 @@ def bound_candidate(monkeypatch):
             monkeypatch.delenv(f'{domain}_S3_{suffix}', raising=False)
     monkeypatch.delenv('AWS_CA_BUNDLE', raising=False)
     row = SimpleNamespace(
-        revision='a' * 32, endpoint_url='https://storage.example.invalid',
-        bucket='report-bucket', region='us-east-1', prefix='reports',
-        force_path_style=True, approved_target_digest=None, approved_ca_bundle=None, verified_target_digest=None,
+        revision='a' * 32,
+        endpoint_url='https://storage.example.invalid',
+        bucket='report-bucket',
+        region='us-east-1',
+        prefix='reports',
+        force_path_style=True,
+        approved_target_digest=None,
+        approved_ca_bundle=None,
+        verified_target_digest=None,
     )
     session = Mock()
     session.execute.return_value.all.return_value = []
-    monkeypatch.setattr(cutover, 'db', SimpleNamespace(session=session, engine=SimpleNamespace(
-        dialect=SimpleNamespace(name='postgresql'),
-    )))
+    monkeypatch.setattr(
+        cutover,
+        'db',
+        SimpleNamespace(
+            session=session,
+            engine=SimpleNamespace(
+                dialect=SimpleNamespace(name='postgresql'),
+            ),
+        ),
+    )
     monkeypatch.setattr(cutover, 'latest_candidate', Mock(return_value=row))
     return app, row, session
 
@@ -39,8 +52,11 @@ def bound_candidate(monkeypatch):
 def test_commit_exact_destination_then_verify_without_destination_env(bound_candidate):
     app, row, session = bound_candidate
     app.config.update(
-        REPORT_S3_ENDPOINT_URL=row.endpoint_url, REPORT_S3_BUCKET=row.bucket,
-        REPORT_S3_REGION=row.region, REPORT_S3_PREFIX=row.prefix, REPORT_S3_FORCE_PATH_STYLE=True,
+        REPORT_S3_ENDPOINT_URL=row.endpoint_url,
+        REPORT_S3_BUCKET=row.bucket,
+        REPORT_S3_REGION=row.region,
+        REPORT_S3_PREFIX=row.prefix,
+        REPORT_S3_FORCE_PATH_STYLE=True,
     )
     with app.app_context():
         assert cutover.stage_candidate_target('report', row.revision) is True
@@ -79,7 +95,9 @@ def test_bound_authority_rejects_peer_and_legacy_conflicts(bound_candidate):
 
 
 def test_unbound_candidate_cannot_grant_new_destination(bound_candidate):
-    app, row, _ = bound_candidate
+    app, row, session = bound_candidate
+    row.id = 1
+    session.scalars.return_value.first.return_value = None
     with app.app_context(), pytest.raises(ValueError):
         cutover.stage_candidate_target('report', row.revision)
     assert row.approved_target_digest is None
@@ -90,8 +108,11 @@ def test_bound_archive_survives_removal_of_independent_target_declarations(bound
     row.bucket = 'archive-bucket'
     row.prefix = 'archives'
     fields = {
-        'ENDPOINT_URL': row.endpoint_url, 'BUCKET': row.bucket,
-        'REGION': row.region, 'PREFIX': row.prefix, 'FORCE_PATH_STYLE': True,
+        'ENDPOINT_URL': row.endpoint_url,
+        'BUCKET': row.bucket,
+        'REGION': row.region,
+        'PREFIX': row.prefix,
+        'FORCE_PATH_STYLE': True,
     }
     for key, value in fields.items():
         name = f'ARCHIVE_S3_{key}'
@@ -130,8 +151,11 @@ def test_committed_target_does_not_fall_back_from_custom_ca(bound_candidate, tmp
 def test_unbound_legacy_cannot_reuse_peer_committed_destination(bound_candidate):
     app, row, session = bound_candidate
     app.config.update(
-        REPORT_S3_ENDPOINT_URL=row.endpoint_url, REPORT_S3_BUCKET=row.bucket,
-        REPORT_S3_REGION=row.region, REPORT_S3_PREFIX=row.prefix, REPORT_S3_FORCE_PATH_STYLE=True,
+        REPORT_S3_ENDPOINT_URL=row.endpoint_url,
+        REPORT_S3_BUCKET=row.bucket,
+        REPORT_S3_REGION=row.region,
+        REPORT_S3_PREFIX=row.prefix,
+        REPORT_S3_FORCE_PATH_STYLE=True,
     )
     session.execute.return_value.all.return_value = [(row.endpoint_url, row.bucket)]
     with app.app_context(), pytest.raises(ValueError, match='independent'):
@@ -144,11 +168,16 @@ def public_ca_pem():
     name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, 'KAORI Synthetic Test CA')])
     now = datetime.now(UTC)
     return (
-        x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(key.public_key())
-        .serial_number(x509.random_serial_number()).not_valid_before(now - timedelta(days=1))
+        x509.CertificateBuilder()
+        .subject_name(name)
+        .issuer_name(name)
+        .public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - timedelta(days=1))
         .not_valid_after(now + timedelta(days=1))
         .add_extension(x509.BasicConstraints(ca=True, path_length=0), critical=True)
-        .sign(key, hashes.SHA256()).public_bytes(serialization.Encoding.PEM)
+        .sign(key, hashes.SHA256())
+        .public_bytes(serialization.Encoding.PEM)
     )
 
 
@@ -157,8 +186,11 @@ def test_private_ca_custody_survives_legacy_file_removal(bound_candidate, tmp_pa
     ca = tmp_path / 'legacy-ca.pem'
     ca.write_bytes(public_ca_pem)
     app.config.update(
-        REPORT_S3_ENDPOINT_URL=row.endpoint_url, REPORT_S3_BUCKET=row.bucket,
-        REPORT_S3_REGION=row.region, REPORT_S3_PREFIX=row.prefix, REPORT_S3_FORCE_PATH_STYLE=True,
+        REPORT_S3_ENDPOINT_URL=row.endpoint_url,
+        REPORT_S3_BUCKET=row.bucket,
+        REPORT_S3_REGION=row.region,
+        REPORT_S3_PREFIX=row.prefix,
+        REPORT_S3_FORCE_PATH_STYLE=True,
         REPORT_S3_CA_BUNDLE=str(ca),
     )
     with app.app_context():
@@ -182,8 +214,11 @@ def test_legacy_ca_backfill_denies_mixed_pem(bound_candidate, tmp_path, public_c
     ca = tmp_path / 'mixed.pem'
     ca.write_bytes(public_ca_pem + b'-----BEGIN PRIVATE KEY-----\nsynthetic\n-----END PRIVATE KEY-----\n')
     app.config.update(
-        REPORT_S3_ENDPOINT_URL=row.endpoint_url, REPORT_S3_BUCKET=row.bucket,
-        REPORT_S3_REGION=row.region, REPORT_S3_PREFIX=row.prefix, REPORT_S3_FORCE_PATH_STYLE=True,
+        REPORT_S3_ENDPOINT_URL=row.endpoint_url,
+        REPORT_S3_BUCKET=row.bucket,
+        REPORT_S3_REGION=row.region,
+        REPORT_S3_PREFIX=row.prefix,
+        REPORT_S3_FORCE_PATH_STYLE=True,
         REPORT_S3_CA_BUNDLE=str(ca),
     )
     with app.app_context(), pytest.raises(ValueError, match='only PEM certificates'):
@@ -241,9 +276,13 @@ def test_stale_peer_env_does_not_override_committed_peer_custody(bound_candidate
 def test_dev_report_new_bucket_reuses_exact_deployment_origin_and_not_legacy_destination(bound_candidate, monkeypatch):
     app, row, _ = bound_candidate
     app.config.update(
-        REPORT_S3_ENDPOINT_URL=row.endpoint_url, REPORT_S3_BUCKET='legacy',
-        REPORT_S3_REGION=row.region, REPORT_S3_PREFIX='reports', REPORT_S3_FORCE_PATH_STYLE=True,
-        ARCHIVE_S3_ENDPOINT_URL=row.endpoint_url, ARCHIVE_S3_BUCKET='legacy',
+        REPORT_S3_ENDPOINT_URL=row.endpoint_url,
+        REPORT_S3_BUCKET='legacy',
+        REPORT_S3_REGION=row.region,
+        REPORT_S3_PREFIX='reports',
+        REPORT_S3_FORCE_PATH_STYLE=True,
+        ARCHIVE_S3_ENDPOINT_URL=row.endpoint_url,
+        ARCHIVE_S3_BUCKET='legacy',
     )
     monkeypatch.setattr(cutover, '_development_report_target_admission', lambda domain: domain == 'report')
     admission = Mock(side_effect=AssertionError('unexpected new origin'))
@@ -262,8 +301,11 @@ def test_dev_report_new_bucket_reuses_exact_deployment_origin_and_not_legacy_des
 def test_dev_report_changed_origin_or_virtual_host_requires_independent_policy(bound_candidate, monkeypatch, changed):
     app, row, _ = bound_candidate
     app.config.update(
-        REPORT_S3_ENDPOINT_URL=row.endpoint_url, REPORT_S3_BUCKET='legacy',
-        REPORT_S3_REGION=row.region, REPORT_S3_PREFIX=row.prefix, REPORT_S3_FORCE_PATH_STYLE=True,
+        REPORT_S3_ENDPOINT_URL=row.endpoint_url,
+        REPORT_S3_BUCKET='legacy',
+        REPORT_S3_REGION=row.region,
+        REPORT_S3_PREFIX=row.prefix,
+        REPORT_S3_FORCE_PATH_STYLE=True,
     )
     setattr(row, changed, 'https://other.example.invalid' if changed == 'endpoint_url' else False)
     monkeypatch.setattr(cutover, '_development_report_target_admission', lambda domain: domain == 'report')
@@ -278,9 +320,13 @@ def test_dev_report_changed_origin_or_virtual_host_requires_independent_policy(b
 def test_dev_report_new_candidate_cannot_use_peer_bucket(bound_candidate, monkeypatch):
     app, row, _ = bound_candidate
     app.config.update(
-        REPORT_S3_ENDPOINT_URL=row.endpoint_url, REPORT_S3_BUCKET='legacy',
-        REPORT_S3_REGION=row.region, REPORT_S3_PREFIX=row.prefix, REPORT_S3_FORCE_PATH_STYLE=True,
-        ARCHIVE_S3_ENDPOINT_URL=row.endpoint_url, ARCHIVE_S3_BUCKET=row.bucket,
+        REPORT_S3_ENDPOINT_URL=row.endpoint_url,
+        REPORT_S3_BUCKET='legacy',
+        REPORT_S3_REGION=row.region,
+        REPORT_S3_PREFIX=row.prefix,
+        REPORT_S3_FORCE_PATH_STYLE=True,
+        ARCHIVE_S3_ENDPOINT_URL=row.endpoint_url,
+        ARCHIVE_S3_BUCKET=row.bucket,
     )
     monkeypatch.setattr(cutover, '_development_report_target_admission', lambda domain: domain == 'report')
     with app.app_context(), pytest.raises(ValueError, match='independent'):
@@ -297,33 +343,34 @@ def test_staged_historical_reader_does_not_reserve_bucket_until_verified(bound_c
     try:
         with engine.begin() as connection, app.app_context():
             # Exercise the actual reservation predicates without loading any credential material.
-            connection.execute(text(
-                'CREATE TABLE report_storage_candidates (endpoint_url TEXT, bucket TEXT, '
-                'retained_read_only BOOLEAN, approved_target_digest TEXT, verified_target_digest TEXT)'
-            ))
-            connection.execute(text(
-                'CREATE TABLE archive_storage_candidates (endpoint_url TEXT, bucket TEXT, approved_target_digest TEXT)'
-            ))
             connection.execute(
                 text(
-                    'INSERT INTO report_storage_candidates VALUES '
-                    '(:endpoint, :bucket, true, :approved, NULL)'
-                ),
+                    'CREATE TABLE report_storage_candidates (endpoint_url TEXT, bucket TEXT, '
+                    'retained_read_only BOOLEAN, approved_target_digest TEXT, verified_target_digest TEXT)'
+                )
+            )
+            connection.execute(
+                text(
+                    'CREATE TABLE archive_storage_candidates (endpoint_url TEXT, bucket TEXT, approved_target_digest TEXT)'
+                )
+            )
+            connection.execute(
+                text('INSERT INTO report_storage_candidates VALUES (:endpoint, :bucket, true, :approved, NULL)'),
                 {'endpoint': row.endpoint_url, 'bucket': row.bucket, 'approved': 'a' * 64},
             )
             session.execute.side_effect = connection.execute
             cutover._require_independent_committed_target(domain, row)
 
-            connection.execute(text(
-                'UPDATE report_storage_candidates SET verified_target_digest = approved_target_digest'
-            ))
+            connection.execute(
+                text('UPDATE report_storage_candidates SET verified_target_digest = approved_target_digest')
+            )
             with pytest.raises(ValueError, match='reserved|independent'):
                 cutover._require_independent_committed_target(domain, row)
 
             # An admitted writer reserves its bucket before worker verification.
-            connection.execute(text(
-                'UPDATE report_storage_candidates SET retained_read_only = false, verified_target_digest = NULL'
-            ))
+            connection.execute(
+                text('UPDATE report_storage_candidates SET retained_read_only = false, verified_target_digest = NULL')
+            )
             if domain == 'archive':
                 with pytest.raises(ValueError, match='independent'):
                     cutover._require_independent_committed_target(domain, row)
@@ -359,6 +406,19 @@ def test_dev_report_adopts_private_ca_on_legacy_origin(bound_candidate, monkeypa
         app.config.pop('REPORT_S3_CA_BUNDLE', None)
         ambient.unlink()
         assert cutover.candidate_qualification_digest('report', row) == proof
+        # Ambient trust remains forbidden outside qualified runtime.
+        monkeypatch.setattr(
+            'app.artifact_storage.runtime_lock.storage_configuration_available',
+            lambda: False,
+        )
+        with pytest.raises(ValueError, match='Unexpected ambient AWS trust'):
+            cutover.custodied_generation_digest('report', row)
+
+        # Model the admitted PostgreSQL committed storage runtime.
+        monkeypatch.setattr(
+            'app.artifact_storage.runtime_lock.storage_configuration_available',
+            lambda: True,
+        )
         assert cutover.custodied_generation_digest('report', row) == proof
         directory = tmp_path / 'worker'
         directory.mkdir()
@@ -423,11 +483,21 @@ def test_non_dev_ambient_ca_fence_unchanged(bound_candidate, monkeypatch, domain
 
 @pytest.mark.parametrize(
     ('mode', 'private_ca', 'accepted'),
-    [('system', False, True), ('custom', True, True),
-     ('system', True, False), ('custom', False, False), ('disabled', False, False)],
+    [
+        ('system', False, True),
+        ('custom', True, True),
+        ('system', True, False),
+        ('custom', False, False),
+        ('disabled', False, False),
+    ],
 )
 def test_explicit_tls_mode_matches_only_admitted_trust(
-    bound_candidate, monkeypatch, public_ca_pem, mode, private_ca, accepted,
+    bound_candidate,
+    monkeypatch,
+    public_ca_pem,
+    mode,
+    private_ca,
+    accepted,
 ):
     app, row, _ = bound_candidate
     material = public_ca_pem if private_ca else None
@@ -439,7 +509,9 @@ def test_explicit_tls_mode_matches_only_admitted_trust(
             assert cutover.stage_candidate_target('report', row.revision, trust_mode=mode)
             assert row.approved_ca_bundle == material
             assert row.approved_target_digest == cutover._profile_digest(
-                'report', row, cutover._trust_digest(material),
+                'report',
+                row,
+                cutover._trust_digest(material),
             )
         else:
             with pytest.raises(ValueError, match='TLS trust mode'):
@@ -453,9 +525,13 @@ def test_explicit_tls_mode_matches_only_admitted_trust(
 def test_tls_mode_cannot_admit_unknown_origin(bound_candidate, monkeypatch, mode):
     app, row, _ = bound_candidate
     monkeypatch.setattr(cutover, '_prior_custodied_target', Mock(side_effect=cutover.NoPriorStorageTarget))
-    monkeypatch.setattr(cutover, 'require_new_target_trust', Mock(
-        side_effect=ValueError('Storage endpoint is outside approved outbound origins.'),
-    ))
+    monkeypatch.setattr(
+        cutover,
+        'require_new_target_trust',
+        Mock(
+            side_effect=ValueError('Storage endpoint is outside approved outbound origins.'),
+        ),
+    )
     with app.app_context(), pytest.raises(ValueError, match='outside approved outbound origins'):
         cutover.stage_candidate_target('report', row.revision, trust_mode=mode)
     assert row.approved_target_digest is None
@@ -479,21 +555,30 @@ def test_custom_ca_upload_is_evidence_not_authority(bound_candidate, monkeypatch
     monkeypatch.setattr(cutover, '_prior_custodied_target', Mock(side_effect=cutover.NoPriorStorageTarget))
     monkeypatch.setattr(cutover, 'require_new_target_trust', Mock(return_value=material))
     uploaded = {
-        'missing': None, 'matched': public_ca_pem, 'different': public_ca_pem + b'\n',
+        'missing': None,
+        'matched': public_ca_pem,
+        'different': public_ca_pem + b'\n',
         'mixed': public_ca_pem + b'-----BEGIN PRIVATE KEY-----\nabc\n-----END PRIVATE KEY-----\n',
         'system_upload': public_ca_pem,
     }[case]
     with app.app_context():
         if case == 'matched':
             assert cutover.stage_candidate_target(
-                'report', row.revision, trust_mode='custom', uploaded_ca=uploaded, require_custom_ca_file=True,
+                'report',
+                row.revision,
+                trust_mode='custom',
+                uploaded_ca=uploaded,
+                require_custom_ca_file=True,
             )
             assert row.approved_ca_bundle == material
         else:
             with pytest.raises(ValueError):
                 cutover.stage_candidate_target(
-                    'report', row.revision, trust_mode='system' if case == 'system_upload' else 'custom',
-                    uploaded_ca=uploaded, require_custom_ca_file=True,
+                    'report',
+                    row.revision,
+                    trust_mode='system' if case == 'system_upload' else 'custom',
+                    uploaded_ca=uploaded,
+                    require_custom_ca_file=True,
                 )
             assert row.approved_target_digest is None
             assert row.approved_ca_bundle is None
@@ -504,7 +589,10 @@ def test_exact_prior_ca_can_be_reused_without_new_upload(bound_candidate, monkey
     monkeypatch.setattr(cutover, '_prior_custodied_target', Mock(return_value=public_ca_pem))
     with app.app_context():
         assert cutover.stage_candidate_target(
-            'report', row.revision, trust_mode='custom', require_custom_ca_file=True,
+            'report',
+            row.revision,
+            trust_mode='custom',
+            require_custom_ca_file=True,
         )
         assert row.approved_ca_bundle == public_ca_pem
 
@@ -515,21 +603,31 @@ def test_upload_cannot_admit_unknown_origin(bound_candidate, monkeypatch, public
     monkeypatch.setattr(cutover, 'require_new_target_trust', Mock(side_effect=ValueError('Unapproved origin.')))
     with app.app_context(), pytest.raises(ValueError, match='Unapproved origin'):
         cutover.stage_candidate_target(
-            'report', row.revision, trust_mode='custom', uploaded_ca=public_ca_pem, require_custom_ca_file=True,
+            'report',
+            row.revision,
+            trust_mode='custom',
+            uploaded_ca=public_ca_pem,
+            require_custom_ca_file=True,
         )
     assert row.approved_target_digest is None
 
 
 @pytest.mark.parametrize('approved', [True, False])
 def test_dev_archive_requires_independent_ca_even_with_ambient_trust(
-    bound_candidate, monkeypatch, public_ca_pem, approved,
+    bound_candidate,
+    monkeypatch,
+    public_ca_pem,
+    approved,
 ):
     app, row, _ = bound_candidate
     row.bucket = 'archive-bucket'
     row.prefix = 'archives'
     fields = {
-        'ENDPOINT_URL': row.endpoint_url, 'BUCKET': row.bucket,
-        'REGION': row.region, 'PREFIX': row.prefix, 'FORCE_PATH_STYLE': True,
+        'ENDPOINT_URL': row.endpoint_url,
+        'BUCKET': row.bucket,
+        'REGION': row.region,
+        'PREFIX': row.prefix,
+        'FORCE_PATH_STYLE': True,
     }
     for key, value in fields.items():
         name = f'ARCHIVE_S3_{key}'
@@ -537,24 +635,47 @@ def test_dev_archive_requires_independent_ca_even_with_ambient_trust(
         monkeypatch.setenv(name, 'true' if value is True else value)
     monkeypatch.setenv('AWS_CA_BUNDLE', '/unrelated/report-ca.pem')
     monkeypatch.setattr(cutover, '_development_archive_target_admission', lambda domain: domain == 'archive')
-    admission = Mock(return_value=public_ca_pem) if approved else Mock(
-        side_effect=ValueError('Independent storage outbound authority is unavailable.'),
+    admission = (
+        Mock(return_value=public_ca_pem)
+        if approved
+        else Mock(
+            side_effect=ValueError('Independent storage outbound authority is unavailable.'),
+        )
     )
     monkeypatch.setattr(cutover, 'require_new_target_trust', admission)
     with app.app_context():
         if approved:
             assert cutover.stage_candidate_target(
-                'archive', row.revision, trust_mode='custom', uploaded_ca=public_ca_pem,
+                'archive',
+                row.revision,
+                trust_mode='custom',
+                uploaded_ca=public_ca_pem,
                 require_custom_ca_file=True,
             )
             assert row.approved_ca_bundle == public_ca_pem
             assert cutover.candidate_qualification_digest('archive', row) == row.approved_target_digest
             row.verified_target_digest = row.approved_target_digest
+            # Ambient trust remains forbidden outside qualified runtime.
+            monkeypatch.setattr(
+                'app.artifact_storage.runtime_lock.storage_configuration_available',
+                lambda: False,
+            )
+            with pytest.raises(ValueError, match='Unexpected ambient AWS trust'):
+                cutover.custodied_generation_digest('archive', row)
+
+            # Model the admitted PostgreSQL committed storage runtime.
+            monkeypatch.setattr(
+                'app.artifact_storage.runtime_lock.storage_configuration_available',
+                lambda: True,
+            )
             assert cutover.custodied_generation_digest('archive', row) == row.verified_target_digest
         else:
             with pytest.raises(ValueError, match='outbound authority'):
                 cutover.stage_candidate_target(
-                    'archive', row.revision, trust_mode='custom', uploaded_ca=public_ca_pem,
+                    'archive',
+                    row.revision,
+                    trust_mode='custom',
+                    uploaded_ca=public_ca_pem,
                     require_custom_ca_file=True,
                 )
             assert row.approved_target_digest is None
@@ -581,29 +702,43 @@ def test_missing_policy_reuses_qualified_origin_for_new_bucket(bound_candidate, 
     row.bucket = 'new-bucket'
     peer = 'archive' if domain == 'report' else 'report'
     previous = SimpleNamespace(
-        id=2, revision='b' * 32, endpoint_url=row.endpoint_url, bucket='peer-bucket',
-        region='us-east-1', prefix='peer', force_path_style=True,
-        approved_ca_bundle=public_ca_pem, retained_read_only=False,
+        id=2,
+        revision='b' * 32,
+        endpoint_url=row.endpoint_url,
+        bucket='peer-bucket',
+        region='us-east-1',
+        prefix='peer',
+        force_path_style=True,
+        approved_ca_bundle=public_ca_pem,
+        retained_read_only=False,
     )
     previous.approved_target_digest = cutover._profile_digest(
-        peer, previous, cutover._trust_digest(public_ca_pem),
+        peer,
+        previous,
+        cutover._trust_digest(public_ca_pem),
     )
     previous.verified_target_digest = previous.approved_target_digest
     # Query order is Report then Archive, with the new domain excluded by id.
-    session.scalars.return_value.first.side_effect = (
-        [None, previous] if domain == 'report' else [previous, None]
-    )
+    session.scalars.return_value.first.side_effect = [None, previous] if domain == 'report' else [previous, None]
     monkeypatch.setattr(cutover, '_prior_custodied_target', Mock(side_effect=cutover.NoPriorStorageTarget))
-    monkeypatch.setattr(cutover, 'require_new_target_trust', Mock(
-        side_effect=cutover.StorageOutboundPolicyAbsent('Independent storage outbound authority is unavailable.'),
-    ))
+    monkeypatch.setattr(
+        cutover,
+        'require_new_target_trust',
+        Mock(
+            side_effect=cutover.StorageOutboundPolicyAbsent('Independent storage outbound authority is unavailable.'),
+        ),
+    )
     qualification = Mock(return_value=previous.verified_target_digest)
     monkeypatch.setattr(cutover, 'custodied_generation_digest', qualification)
     from app.artifact_storage import runtime_lock
+
     monkeypatch.setattr(runtime_lock, 'storage_configuration_available', lambda: True)
     with app.app_context():
         assert cutover.stage_candidate_target(
-            domain, row.revision, trust_mode='custom', uploaded_ca=public_ca_pem,
+            domain,
+            row.revision,
+            trust_mode='custom',
+            uploaded_ca=public_ca_pem,
             require_custom_ca_file=True,
         )
     qualification.assert_called_once_with(peer, previous)
@@ -611,11 +746,14 @@ def test_missing_policy_reuses_qualified_origin_for_new_bucket(bound_candidate, 
     assert row.verified_target_digest is None
 
 
-@pytest.mark.parametrize('message', [
-    'Storage endpoint is outside approved outbound origins.',
-    'Independent storage outbound authority is unavailable.',
-    'Storage outbound trust material differs.',
-])
+@pytest.mark.parametrize(
+    'message',
+    [
+        'Storage endpoint is outside approved outbound origins.',
+        'Independent storage outbound authority is unavailable.',
+        'Storage outbound trust material differs.',
+    ],
+)
 def test_existing_policy_rejection_never_uses_origin_history(bound_candidate, monkeypatch, message):
     _, row, _ = bound_candidate
     monkeypatch.setattr(cutover, 'require_new_target_trust', Mock(side_effect=ValueError(message)))

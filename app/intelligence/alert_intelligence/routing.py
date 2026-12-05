@@ -6,7 +6,7 @@ from typing import Any
 from app.extensions.db import db
 from app.integrations.delivery.notification_channels.catalog import domain_event_allowed
 from app.integrations.delivery.notification_channels.providers import get_notification_provider
-from app.intelligence.alert_intelligence.delivery_mode import (
+from app.intelligence.alert_intelligence.routing_mode import (
     CHANNEL_DEFAULTS,
     DELIVERY_DISABLED,
     effective_routing_mode,
@@ -162,7 +162,11 @@ def upsert_routing_policy(
         raise ValueError('Select at least one validated Notification Channel.')
     interval = max(5, min(int(config.repeat_interval_minutes or 60), 1440))
     ack_timeout = max(5, min(int(config.acknowledgement_timeout_minutes or 60), 10080))
-    row = None if policy_id is None else db.session.get(AlertRoutingPolicy, policy_id, populate_existing=True, with_for_update=True)
+    row = (
+        None
+        if policy_id is None
+        else db.session.get(AlertRoutingPolicy, policy_id, populate_existing=True, with_for_update=True)
+    )
     if row is not None and is_provider_origin_policy(row):
         raise ValueError('Provider routing requires its authorized instance workspace.')
     if row is None:

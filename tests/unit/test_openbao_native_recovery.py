@@ -1,4 +1,5 @@
 """Source regression for independent native operator authority; no live provider."""
+
 import base64
 import os
 from io import StringIO
@@ -11,8 +12,10 @@ from scripts import openbao_native_recovery as recovery
 
 def test_operator_policy_is_exact_and_does_not_grant_root_or_workload_access():
     assert {path for path, _ in recovery.RULES} == {
-        'auth/token/lookup-self', 'auth/token/revoke-self',
-        'sys/generate-root-token/attempt', 'sys/generate-root-token/update',
+        'auth/token/lookup-self',
+        'auth/token/revoke-self',
+        'sys/generate-root-token/attempt',
+        'sys/generate-root-token/update',
     }
     assert '*' not in recovery.POLICY_TEXT and 'sudo' not in recovery.POLICY_TEXT
     assert recovery.USER_SETTINGS['token_no_default_policy'] is True
@@ -22,7 +25,9 @@ def test_operator_policy_is_exact_and_does_not_grant_root_or_workload_access():
 @pytest.mark.parametrize('scenario', ['valid', 'wrong-length', 'invalid-base64', 'legacy-otp'])
 def test_native_encoded_token_modern_format(scenario):
     token, otp = 'x' * 24, 'A' * 24
-    encoded = base64.b64encode(bytes(a ^ b for a, b in zip(token.encode(), otp.encode(), strict=True))).decode().rstrip('=')
+    encoded = (
+        base64.b64encode(bytes(a ^ b for a, b in zip(token.encode(), otp.encode(), strict=True))).decode().rstrip('=')
+    )
     if scenario == 'wrong-length':
         otp = 'A' * 25
     elif scenario == 'invalid-base64':
@@ -56,22 +61,28 @@ def test_quorum_status_requires_idle_three_share_attempt(scenario):
             recovery.require_idle(transport, 'synthetic')
 
 
-@pytest.mark.parametrize(('anonymous', 'legacy', 'policy', 'accepted'), [
-    (403, 405, 403, True),  # Actual pinned OpenBao 2.7.3 behavior.
-    (403, 403, 403, True),
-    (404, 404, 403, True),
-    (405, 405, 403, False),
-    (200, 405, 403, False),
-    (403, 200, 403, False),
-    (403, 500, 403, False),
-    (403, 405, 405, False),
-    (403, 405, 200, False),
-])
+@pytest.mark.parametrize(
+    ('anonymous', 'legacy', 'policy', 'accepted'),
+    [
+        (403, 405, 403, True),  # Actual pinned OpenBao 2.7.3 behavior.
+        (403, 403, 403, True),
+        (404, 404, 403, True),
+        (405, 405, 403, False),
+        (200, 405, 403, False),
+        (403, 200, 403, False),
+        (403, 500, 403, False),
+        (403, 405, 405, False),
+        (403, 405, 200, False),
+    ],
+)
 def test_operator_boundary_accepts_only_legacy_disabled_route_405(anonymous, legacy, policy, accepted):
     status = {'started': False, 'complete': False, 'progress': 0, 'required': 3, 'otp_length': 26}
     transport = Mock()
     transport._request.side_effect = [
-        (200, {'data': status}), (anonymous, {}), (legacy, {}), (policy, {}),
+        (200, {'data': status}),
+        (anonymous, {}),
+        (legacy, {}),
+        (policy, {}),
     ]
     if accepted:
         assert recovery.verify_operator_boundary(transport, 'synthetic-token') == status
@@ -91,8 +102,24 @@ def test_revoke_requires_authoritative_denial():
         recovery.revoke(transport, 'synthetic')
 
 
-@pytest.mark.parametrize('scenario', ['success', 'duplicate', 'insufficient', 'provider-rejected', 'early-complete', 'nonce-drift', 'legacy-open',
-     'identity-success', 'identity-failure', 'material-success', 'material-failure', 'cert-success', 'cert-failure'])
+@pytest.mark.parametrize(
+    'scenario',
+    [
+        'success',
+        'duplicate',
+        'insufficient',
+        'provider-rejected',
+        'early-complete',
+        'nonce-drift',
+        'legacy-open',
+        'identity-success',
+        'identity-failure',
+        'material-success',
+        'material-failure',
+        'cert-success',
+        'cert-failure',
+    ],
+)
 def test_native_quorum_does_not_export_root_and_fails_closed(monkeypatch, scenario):
     from uuid import UUID
 
@@ -124,8 +151,14 @@ def test_native_quorum_does_not_export_root_and_fails_closed(monkeypatch, scenar
             if method == 'DELETE':
                 state.update(started=False, progress=0)
                 return 204, {}
-            return 200, {'data': {**idle, 'started': state['started'], 'progress': state['progress'],
-                                  'nonce': nonce if state['started'] else ''}}
+            return 200, {
+                'data': {
+                    **idle,
+                    'started': state['started'],
+                    'progress': state['progress'],
+                    'nonce': nonce if state['started'] else '',
+                }
+            }
         if path == recovery.UPDATE:
             updates.append(payload)
             if scenario == 'provider-rejected':
@@ -135,15 +168,30 @@ def test_native_quorum_does_not_export_root_and_fails_closed(monkeypatch, scenar
             complete = progress == 3
             encoded = ''
             if complete:
-                encoded = base64.b64encode(bytes(a ^ b for a, b in zip(
-                    generated_root.encode(), state['otp'].encode(), strict=True,
-                ))).decode().rstrip('=')
+                encoded = (
+                    base64.b64encode(
+                        bytes(
+                            a ^ b
+                            for a, b in zip(
+                                generated_root.encode(),
+                                state['otp'].encode(),
+                                strict=True,
+                            )
+                        )
+                    )
+                    .decode()
+                    .rstrip('=')
+                )
                 state.update(started=False, progress=0)
-            return 200, {'data': {
-                'nonce': 'other' if scenario == 'nonce-drift' else nonce,
-                'required': 3, 'progress': progress,
-                'complete': complete or scenario == 'early-complete', 'encoded_token': encoded,
-            }}
+            return 200, {
+                'data': {
+                    'nonce': 'other' if scenario == 'nonce-drift' else nonce,
+                    'required': 3,
+                    'progress': progress,
+                    'complete': complete or scenario == 'early-complete',
+                    'encoded_token': encoded,
+                }
+            }
         if path == recovery.LOOKUP:
             assert token == generated_root
             return (403, {}) if state['revoked'] else (200, {'data': {'policies': ['root']}})
@@ -165,15 +213,28 @@ def test_native_quorum_does_not_export_root_and_fails_closed(monkeypatch, scenar
     references = ['synthetic'] if scenario.startswith('material-') else None
     fingerprints = ['a' * 64, 'b' * 64, 'c' * 64, 'd' * 64] if scenario.startswith('cert-') else None
     if scenario in ('success', 'duplicate', 'insufficient', 'identity-success', 'material-success', 'cert-success'):
-        assert recovery.prove_quorum(
-            transport, cluster, 'scoped-operator', prompt, verify_identity=verify_identity, startup_references=references,
+        assert (
+            recovery.prove_quorum(
+                transport,
+                cluster,
+                'scoped-operator',
+                prompt,
+                verify_identity=verify_identity,
+                startup_references=references,
                 certificate_fingerprints=fingerprints,
-        ) is None
+            )
+            is None
+        )
         assert state['revoked'] and len(updates) == 3
     else:
         with pytest.raises(ValueError):
             recovery.prove_quorum(
-                transport, cluster, 'scoped-operator', prompt, verify_identity=verify_identity, startup_references=references,
+                transport,
+                cluster,
+                'scoped-operator',
+                prompt,
+                verify_identity=verify_identity,
+                startup_references=references,
                 certificate_fingerprints=fingerprints,
             )
         assert state['revoked'] is (scenario in ('identity-failure', 'material-failure', 'cert-failure'))
@@ -212,10 +273,21 @@ def test_independent_operator_compose_only_mounts_public_ca():
     assert mount['bind']['create_host_path'] is False
     assert model['networks']['kaori_production']['external'] is True
 
-@pytest.mark.parametrize('scenario', [
-    'valid', 'wrong-target', 'mismatch', 'same-secret', 'extra-field',
-    'missing-newline', 'oversized-root', 'short-password', 'terminal',
-])
+
+@pytest.mark.parametrize(
+    'scenario',
+    [
+        'valid',
+        'wrong-target',
+        'mismatch',
+        'same-secret',
+        'extra-field',
+        'missing-newline',
+        'oversized-root',
+        'short-password',
+        'terminal',
+    ],
+)
 def test_installer_handoff_requires_exact_private_frame(scenario):
     target = 'kaori-app-isolated'
     root, password = 'R' * 24, 'P' * 40
@@ -257,8 +329,13 @@ def test_installer_entrypoint_enrolls_only_from_valid_pipe(monkeypatch, capsys, 
     monkeypatch.setenv(recovery.OpenBaoClient.allowed_origins_env, 'https://secret-store:8200')
     monkeypatch.setenv(recovery.OpenBaoClient.ca_bundle_env, '/run/kaori/operator-ca.crt')
     for key in (
-        'BAO_TOKEN', 'VAULT_TOKEN', 'DATABASE_URL', 'KAORI_DB_MIGRATION_URL',
-        'BAO_PG_CONNECTION_URL', 'ADMIN_PASSWORD', 'REDIS_PASSWORD',
+        'BAO_TOKEN',
+        'VAULT_TOKEN',
+        'DATABASE_URL',
+        'KAORI_DB_MIGRATION_URL',
+        'BAO_PG_CONNECTION_URL',
+        'ADMIN_PASSWORD',
+        'REDIS_PASSWORD',
     ):
         monkeypatch.delenv(key, raising=False)
     monkeypatch.setattr(recovery.sys, 'argv', ['operator', 'enroll-installer-stdin', cluster])
@@ -348,7 +425,8 @@ def test_independent_recovery_helpers_reuse_locked_operator_without_activation()
     assert 'compose.native-recovery-operator.yml' in model
     assert 'config --services' in model and 'config --volumes' in model
     before = source.split('independent_recovery_before_retirement() (', 1)[1].split(
-        'independent_recovery_after_retirement() (', 1,
+        'independent_recovery_after_retirement() (',
+        1,
     )[0]
     assert before.index('independent_recovery_model') < before.index('read -r -s')
     assert before.index('enroll-installer-stdin') < before.rindex('unset recovery_password recovery_confirmation')
@@ -357,16 +435,29 @@ def test_independent_recovery_helpers_reuse_locked_operator_without_activation()
     assert 'export recovery_password' not in before
 
 
-@pytest.mark.parametrize('scenario', [
-    'valid', 'guided', 'technical', 'target-drift', 'cluster-drift', 'extra-service', 'volume-present', 'inventory-failure',
-])
+@pytest.mark.parametrize(
+    'scenario',
+    [
+        'valid',
+        'guided',
+        'technical',
+        'target-drift',
+        'cluster-drift',
+        'extra-service',
+        'volume-present',
+        'inventory-failure',
+    ],
+)
 def test_independent_recovery_model_checks_locked_identity(tmp_path, scenario):
     import subprocess
     from pathlib import Path
 
     source = Path(__file__).resolve().parents[2] / 'deploy/server/native-recovery.sh'
-    result = subprocess.run([
-        'bash', '-c', r'''
+    result = subprocess.run(
+        [
+            'bash',
+            '-c',
+            r"""
 set -Eeuo pipefail
 source "$1"
 KAORI_STATE_DIR="$2"
@@ -415,8 +506,16 @@ else
   [[ "${recovery_operator[0]}" = docker && ${#recovery_presentation[@]} = 0 ]]
 fi
 echo MODEL_OK
-''', 'fixture', str(source), str(tmp_path), scenario,
-    ], capture_output=True, text=True, check=False)
+""",
+            'fixture',
+            str(source),
+            str(tmp_path),
+            scenario,
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
     if scenario in ('valid', 'guided', 'technical'):
         assert result.returncode == 0, result.stderr
         assert result.stdout.strip() == 'MODEL_OK'
@@ -425,10 +524,19 @@ echo MODEL_OK
         assert 'MODEL_OK' not in result.stdout
 
 
-@pytest.mark.parametrize('scenario', [
-    'valid', 'wrong-mode', 'legacy-mount', 'legacy-key', 'legacy-policy', 'missing-envelope',
-    'extra-envelope', 'comparison-failure',
-])
+@pytest.mark.parametrize(
+    'scenario',
+    [
+        'valid',
+        'wrong-mode',
+        'legacy-mount',
+        'legacy-key',
+        'legacy-policy',
+        'missing-envelope',
+        'extra-envelope',
+        'comparison-failure',
+    ],
+)
 def test_startup_recovery_reuses_existing_delivery_and_exact_compare(monkeypatch, tmp_path, capsys, scenario):
     from app.integrations.secrets_management.secrets_pki.providers.openbao import native_checkpoint
     from scripts.devcontainer import provision_native_startup as startup
@@ -436,8 +544,13 @@ def test_startup_recovery_reuses_existing_delivery_and_exact_compare(monkeypatch
     cluster = '12345678-1234-4234-9234-123456789abc'
     root = 'synthetic-root'
     refs = ['synthetic-reference']
-    versions = {'flask-signing': 1, 'integration-keyring': 1, 'resolver-signing': 1,
-                'postgresql-runtime': 1, 'redis-clients': 1}
+    versions = {
+        'flask-signing': 1,
+        'integration-keyring': 1,
+        'resolver-signing': 1,
+        'postgresql-runtime': 1,
+        'redis-clients': 1,
+    }
     transport = Mock()
     transport._request.side_effect = [
         (200 if scenario == 'legacy-key' else 404, {}),
@@ -478,9 +591,17 @@ def test_startup_recovery_reuses_existing_delivery_and_exact_compare(monkeypatch
     else:
         with pytest.raises(ValueError):
             recovery.recover_startup_material(transport, cluster, root, refs)
-        expected = 2 if scenario == 'comparison-failure' else 1 if scenario in (
-            'missing-envelope', 'extra-envelope',
-        ) else 0
+        expected = (
+            2
+            if scenario == 'comparison-failure'
+            else 1
+            if scenario
+            in (
+                'missing-envelope',
+                'extra-envelope',
+            )
+            else 0
+        )
         assert delivery.call_count == expected
     assert not capsys.readouterr().out
 
@@ -494,10 +615,14 @@ def test_startup_recovery_preflight_precedes_root_issuance(monkeypatch, tmp_path
         (tmp_path / 'existing.json').touch()
     monkeypatch.setattr(startup, 'OUTPUT', tmp_path)
     monkeypatch.setattr(startup, '_server_target', Mock())
-    monkeypatch.setattr(startup, '_recovery_versions',
-                        Mock(side_effect=ValueError('version drift') if scenario == 'version-drift' else None))
-    db = Mock(return_value='KAORI_RUNTIME_PASSWORD=' + 'p' * 40
-              if scenario != 'bad-db-input' else 'POSTGRES_PASSWORD=wrong')
+    monkeypatch.setattr(
+        startup,
+        '_recovery_versions',
+        Mock(side_effect=ValueError('version drift') if scenario == 'version-drift' else None),
+    )
+    db = Mock(
+        return_value='KAORI_RUNTIME_PASSWORD=' + 'p' * 40 if scenario != 'bad-db-input' else 'POSTGRES_PASSWORD=wrong'
+    )
     redis = Mock()
     monkeypatch.setattr(startup, '_private_file', db)
     monkeypatch.setattr(startup, '_server_redis_password', redis)
@@ -508,8 +633,14 @@ def test_startup_recovery_preflight_precedes_root_issuance(monkeypatch, tmp_path
     else:
         transport = Mock()
         with pytest.raises(ValueError):
-            recovery.prove_quorum(transport, 'synthetic-cluster', 'synthetic-operator', Mock(),
-                                  verify_identity=True, startup_references=['synthetic'])
+            recovery.prove_quorum(
+                transport,
+                'synthetic-cluster',
+                'synthetic-operator',
+                Mock(),
+                verify_identity=True,
+                startup_references=['synthetic'],
+            )
         transport._request.assert_not_called()
         if scenario == 'bad-db-input':
             db.assert_called_once_with(startup.DB_ROOT)
@@ -524,7 +655,8 @@ def test_startup_candidate_stays_in_existing_fenced_restore_boundary():
     server = Path(__file__).resolve().parents[2] / 'deploy/server'
     source = (server / 'native-recovery.sh').read_text()
     helper = source.split('independent_recover_startup_candidate() (', 1)[1].split(
-        'native_proxy_fingerprints() {', 1,
+        'native_proxy_fingerprints() {',
+        1,
     )[0]
     assert helper.index('native-restore-data-ready') < helper.index('assert_no_writers')
     assert helper.index('native-restore-material-attempted') < helper.index('assert_no_writers')
@@ -543,15 +675,20 @@ def test_startup_candidate_stays_in_existing_fenced_restore_boundary():
     assert 'restore runtime admission fenced pending old-credential denial' in finish
 
 
-@pytest.mark.parametrize('scenario', ['valid', 'missing-lock', 'stale-receipt', 'insecure-receipt',
-                                     'source-running', 'inventory-failure', 'external'])
+@pytest.mark.parametrize(
+    'scenario',
+    ['valid', 'missing-lock', 'stale-receipt', 'insecure-receipt', 'source-running', 'inventory-failure', 'external'],
+)
 def test_startup_candidate_denies_unqualified_restore_boundary(tmp_path, scenario):
     import subprocess
     from pathlib import Path
 
     source = Path(__file__).resolve().parents[2] / 'deploy/server/native-recovery.sh'
-    result = subprocess.run([
-        'bash', '-c', r'''
+    result = subprocess.run(
+        [
+            'bash',
+            '-c',
+            r"""
 set -Eeuo pipefail
 umask 077
 source "$1"
@@ -594,8 +731,16 @@ fixture_compose() {
 }
 record() { (set -o noclobber; printf '%s\n' "$2" > "$1"); }
 independent_recover_startup_candidate
-''', 'fixture', str(source), str(tmp_path), scenario,
-    ], capture_output=True, text=True, check=False)
+""",
+            'fixture',
+            str(source),
+            str(tmp_path),
+            scenario,
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
     if scenario == 'valid':
         assert result.returncode == 0, result.stderr
         assert result.stdout.strip() == 'RECOVERY_DISPATCH'
@@ -622,10 +767,13 @@ def test_certificate_recovery_overlay_delivers_only_public_leaves():
     service = model['services']['native-recovery-operator']
     assert set(service) == {'volumes'}
     assert {entry['target'] for entry in service['volumes']} == {
-        '/run/kaori/checkpoint-public/client.crt', '/run/kaori/registration-public/client.crt',
+        '/run/kaori/checkpoint-public/client.crt',
+        '/run/kaori/registration-public/client.crt',
     }
-    assert all(entry['read_only'] and entry['bind']['create_host_path'] is False
-               and entry['source'].endswith('/client.crt') for entry in service['volumes'])
+    assert all(
+        entry['read_only'] and entry['bind']['create_host_path'] is False and entry['source'].endswith('/client.crt')
+        for entry in service['volumes']
+    )
 
 
 @pytest.mark.parametrize('scenario', ['success', 'failure'])
@@ -639,8 +787,9 @@ def test_certificate_operation_reuses_native_quorum_without_export(monkeypatch, 
     monkeypatch.setattr(recovery, '_require_current_cluster', verify)
     previous = ['a' * 64, 'b' * 64, 'c' * 64, 'd' * 64]
     with pytest.raises(ValueError):
-        recovery.prove_quorum(transport, cluster, 'operator', Mock(),
-                              verify_identity=True, certificate_fingerprints=previous)
+        recovery.prove_quorum(
+            transport, cluster, 'operator', Mock(), verify_identity=True, certificate_fingerprints=previous
+        )
     preflight.assert_called_once_with(previous)
     if scenario == 'success':
         verify.assert_called_once_with(transport, cluster_id=cluster)
@@ -649,11 +798,23 @@ def test_certificate_operation_reuses_native_quorum_without_export(monkeypatch, 
     transport._request.assert_not_called()
 
 
-@pytest.mark.parametrize('scenario', [
-    'valid', 'expired-old', 'second-fingerprint-drift', 'second-policy-drift',
-    'additional-role', 'binding-disabled', 'shared-key', 'role-constraint',
-    'first-write-failure', 'readback-drift', 'lease-residue', 'lease-list-failure',
-])
+@pytest.mark.parametrize(
+    'scenario',
+    [
+        'valid',
+        'expired-old',
+        'second-fingerprint-drift',
+        'second-policy-drift',
+        'additional-role',
+        'binding-disabled',
+        'shared-key',
+        'role-constraint',
+        'first-write-failure',
+        'readback-drift',
+        'lease-residue',
+        'lease-list-failure',
+    ],
+)
 def test_certificate_replacement_plans_both_exact_roles_before_mutation(monkeypatch, scenario):
     from datetime import UTC, datetime, timedelta
 
@@ -673,8 +834,11 @@ def test_certificate_replacement_plans_both_exact_roles_before_mutation(monkeypa
         now = datetime.now(UTC)
         subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, name)])
         certificate = (
-            x509.CertificateBuilder().subject_name(subject).issuer_name(subject)
-            .public_key(key.public_key()).serial_number(x509.random_serial_number())
+            x509.CertificateBuilder()
+            .subject_name(subject)
+            .issuer_name(subject)
+            .public_key(key.public_key())
+            .serial_number(x509.random_serial_number())
             .not_valid_before(now - timedelta(days=4))
             .not_valid_after(now + timedelta(days=-1 if expired else 4))
             .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
@@ -688,14 +852,14 @@ def test_certificate_replacement_plans_both_exact_roles_before_mutation(monkeypa
     keys = [ec.generate_private_key(ec.SECP256R1()) for _ in range(4)]
     original = [leaf(keys[i], f'old-{i}', expired=scenario == 'expired-old') for i in range(2)]
     replacements = [
-        leaf(keys[0] if scenario == 'shared-key' and i == 1 else keys[i + 2], f'new-{i}')[0]
-        for i in range(2)
+        leaf(keys[0] if scenario == 'shared-key' and i == 1 else keys[i + 2], f'new-{i}')[0] for i in range(2)
     ]
     previous = [fingerprint for _, fingerprint in original]
     if scenario == 'second-fingerprint-drift':
         previous[1] = 'f' * 64
-    previous.extend(native_registration.exact_registration_leaf(pem).fingerprint(hashes.SHA256()).hex()
-                    for pem in replacements)
+    previous.extend(
+        native_registration.exact_registration_leaf(pem).fingerprint(hashes.SHA256()).hex() for pem in replacements
+    )
     monkeypatch.setattr(recovery, 'certificate_recovery_inputs', Mock(return_value=tuple(replacements)))
     monkeypatch.setattr(recovery, '_require_current_cluster', Mock())
     monkeypatch.setattr(recovery, 'root_authority', Mock())
@@ -706,10 +870,18 @@ def test_certificate_replacement_plans_both_exact_roles_before_mutation(monkeypa
     for scope, _ in startup._startup_read_scopes(server=True).values():
         checkpoint_rules.extend([(scope.replace('/data/', '/metadata/'), ('read',)), (scope, ('read',))])
     specs = [
-        (native_checkpoint.MOUNT, native_checkpoint.ROLE, native_checkpoint.POLICY,
-         bootstrap._policy(*checkpoint_rules)),
-        (native_registration.REGISTRATION_AUTH_MOUNT, native_registration.REGISTRATION_ROLE,
-         native_registration.REGISTRATION_POLICY, bootstrap._policy(*rules)),
+        (
+            native_checkpoint.MOUNT,
+            native_checkpoint.ROLE,
+            native_checkpoint.POLICY,
+            bootstrap._policy(*checkpoint_rules),
+        ),
+        (
+            native_registration.REGISTRATION_AUTH_MOUNT,
+            native_registration.REGISTRATION_ROLE,
+            native_registration.REGISTRATION_POLICY,
+            bootstrap._policy(*rules),
+        ),
     ]
     mounts = {mount + '/': {'type': 'cert'} for mount, _, _, _ in specs}
     monkeypatch.setattr(recovery, '_read_metadata', Mock(return_value=mounts))
@@ -774,8 +946,21 @@ def test_certificate_replacement_plans_both_exact_roles_before_mutation(monkeypa
             assert writes == []
 
 
-@pytest.mark.parametrize('scenario', ['valid', 'wrong-source', 'wrong-cluster', 'wrong-hash', 'duplicate',
-                                     'invalid-fingerprint', 'extra-line', 'insecure', 'missing', 'symlink'])
+@pytest.mark.parametrize(
+    'scenario',
+    [
+        'valid',
+        'wrong-source',
+        'wrong-cluster',
+        'wrong-hash',
+        'duplicate',
+        'invalid-fingerprint',
+        'extra-line',
+        'insecure',
+        'missing',
+        'symlink',
+    ],
+)
 def test_checkpoint_certificate_evidence_exact_binding(tmp_path, scenario):
     import subprocess
     from pathlib import Path
@@ -802,14 +987,27 @@ def test_checkpoint_certificate_evidence_exact_binding(tmp_path, scenario):
         path.chmod(0o644 if scenario == 'insecure' else 0o600)
         if scenario == 'symlink':
             evidence.symlink_to(path)
-    result = subprocess.run([
-        'bash', '-c', r'''
+    result = subprocess.run(
+        [
+            'bash',
+            '-c',
+            r"""
 set -Eeuo pipefail
 source "$1"
 fail() { echo "$*" >&2; exit 1; }
 native_checkpoint_certificate_evidence "$2" "$3" "$4" "$5"
-''', 'fixture', str(source), str(evidence), project, cluster, digest,
-    ], capture_output=True, text=True, check=False)
+""",
+            'fixture',
+            str(source),
+            str(evidence),
+            project,
+            cluster,
+            digest,
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
     if scenario == 'valid':
         assert result.returncode == 0, result.stderr
         assert result.stdout.strip() == 'b' * 64 + ' ' + 'c' * 64
@@ -818,15 +1016,19 @@ native_checkpoint_certificate_evidence "$2" "$3" "$4" "$5"
         assert not result.stdout
 
 
-@pytest.mark.parametrize('scenario', ['valid', 'prior-leaf-reuse', 'missing-evidence', 'material-failure',
-                                     'certificate-failure'])
+@pytest.mark.parametrize(
+    'scenario', ['valid', 'prior-leaf-reuse', 'missing-evidence', 'material-failure', 'certificate-failure']
+)
 def test_ordered_candidate_preflights_certificate_plan_before_material(tmp_path, scenario):
     import subprocess
     from pathlib import Path
 
     source = Path(__file__).resolve().parents[2] / 'deploy/server/native-recovery.sh'
-    result = subprocess.run([
-        'bash', '-c', r'''
+    result = subprocess.run(
+        [
+            'bash',
+            '-c',
+            r"""
 set -Eeuo pipefail
 umask 077
 source "$1"
@@ -837,42 +1039,57 @@ project=kaori-app-target
 cluster=12345678-1234-4234-9234-123456789abc
 checkpoint_hash=$(printf '%064d' 1)
 KAORI_NATIVE_PROVIDER_USER=1000:1000
-old_checkpoint=$(printf '%064d' 2)
-old_registration=$(printf '%064d' 3)
-new_checkpoint=$(printf '%064d' 4)
-new_registration=$(printf '%064d' 5)
-if [[ "$scenario" = prior-leaf-reuse ]]; then new_registration="$old_checkpoint"; fi
+fixture_old_checkpoint=$(printf '%064d' 2)
+fixture_old_registration=$(printf '%064d' 3)
+fixture_new_checkpoint=$(printf '%064d' 4)
+fixture_new_registration=$(printf '%064d' 5)
+if [[ "$scenario" = prior-leaf-reuse ]]; then fixture_new_registration="$fixture_old_checkpoint"; fi
 if [[ "$scenario" != missing-evidence ]]; then
-  printf '%s\n' "$source_project $cluster $checkpoint_hash $old_checkpoint $old_registration" > \
+  printf '%s\n' "$source_project $cluster $checkpoint_hash $fixture_old_checkpoint $fixture_old_registration" > \
     "$source_state/native-checkpoint-certificates-$checkpoint_hash"
 fi
 exec 9<>"$source_state/native-lifecycle.lock"
 flock -n 9
 fail() { echo "$*" >&2; exit 1; }
 independent_recovery_model() { :; }
-native_proxy_fingerprints() { printf '%s %s\n' "$new_checkpoint" "$new_registration"; }
+native_proxy_fingerprints() { printf '%s %s\n' "$fixture_new_checkpoint" "$fixture_new_registration"; }
 independent_recover_startup_candidate() {
   echo MATERIAL
   if [[ "$scenario" = material-failure ]]; then return 1; fi
   return 0
 }
 independent_recover_certificates_candidate() {
-  [[ "$restore_certificate_plan" = "$old_checkpoint $old_registration $new_checkpoint $new_registration" ]]
+  [[ "$restore_certificate_plan" = "$fixture_old_checkpoint $fixture_old_registration $fixture_new_checkpoint $fixture_new_registration" ]]
   echo CERTIFICATES
   if [[ "$scenario" = certificate-failure ]]; then return 1; fi
   return 0
 }
 independent_restore_material_and_certificates_candidate
 echo COMPLETE
-''', 'fixture', str(source), str(tmp_path), scenario,
-    ], capture_output=True, text=True, check=False)
+""",
+            'fixture',
+            str(source),
+            str(tmp_path),
+            scenario,
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
     expected = {
         'valid': ['MATERIAL', 'CERTIFICATES', 'COMPLETE'],
-        'prior-leaf-reuse': [], 'missing-evidence': [],
-        'material-failure': ['MATERIAL'], 'certificate-failure': ['MATERIAL', 'CERTIFICATES'],
+        'prior-leaf-reuse': [],
+        'missing-evidence': [],
+        'material-failure': ['MATERIAL'],
+        'certificate-failure': ['MATERIAL', 'CERTIFICATES'],
     }
     assert result.stdout.splitlines() == expected[scenario]
     assert (result.returncode == 0) is (scenario == 'valid')
+
+    if scenario == 'prior-leaf-reuse':
+        assert 'previous certificate reuse refused' in result.stderr
+    elif scenario == 'missing-evidence':
+        assert 'checkpoint file is incomplete or not private' in result.stderr
 
 
 def test_checkpoint_capture_binds_public_evidence_before_eligibility_pointer():
@@ -904,9 +1121,13 @@ def test_certificate_input_matches_exact_host_fingerprint_plan(monkeypatch, scen
         now = datetime.now(UTC)
         subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, name)])
         cert = (
-            x509.CertificateBuilder().subject_name(subject).issuer_name(subject)
-            .public_key(key.public_key()).serial_number(x509.random_serial_number())
-            .not_valid_before(now - timedelta(days=1)).not_valid_after(now + timedelta(days=1))
+            x509.CertificateBuilder()
+            .subject_name(subject)
+            .issuer_name(subject)
+            .public_key(key.public_key())
+            .serial_number(x509.random_serial_number())
+            .not_valid_before(now - timedelta(days=1))
+            .not_valid_after(now + timedelta(days=1))
             .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
             .add_extension(x509.ExtendedKeyUsage([ExtendedKeyUsageOID.CLIENT_AUTH]), critical=False)
             .sign(key, hashes.SHA256())
@@ -938,24 +1159,44 @@ def test_certificate_host_dispatch_carries_both_original_and_replacement_fingerp
 
     source = (Path(__file__).resolve().parents[2] / 'deploy/server/native-recovery.sh').read_text()
     helper = source.split('independent_recover_certificates_candidate() (', 1)[1].split(
-        'independent_restore_material_and_certificates_candidate() (', 1,
+        'independent_restore_material_and_certificates_candidate() (',
+        1,
     )[0]
-    assert 'recover-certificates "$cluster" "$old_checkpoint" "$old_registration" "$new_checkpoint" "$new_registration"' in helper
+    assert (
+        'recover-certificates "$cluster" "$old_checkpoint" "$old_registration" "$new_checkpoint" "$new_registration"'
+        in helper
+    )
     assert helper.index('plan" = "$restore_certificate_plan') < helper.index('recover-certificates "$cluster"')
 
 
-@pytest.mark.parametrize('scenario', [
-    'valid', 'root-retained', 'missing-pre', 'stale-pre', 'insecure-pre',
-    'missing-attempt', 'wrong-pending', 'missing-marker', 'duplicate-marker',
-    'wrong-auth', 'already-proved', 'proof-failure', 'writer-running',
-])
+@pytest.mark.parametrize(
+    'scenario',
+    [
+        'valid',
+        'root-retained',
+        'missing-pre',
+        'stale-pre',
+        'insecure-pre',
+        'missing-attempt',
+        'wrong-pending',
+        'missing-marker',
+        'duplicate-marker',
+        'wrong-auth',
+        'already-proved',
+        'proof-failure',
+        'writer-running',
+    ],
+)
 def test_post_retirement_requires_exact_prior_receipts_and_native_proof(tmp_path, scenario):
     import subprocess
     from pathlib import Path
 
     source = Path(__file__).resolve().parents[2] / 'deploy/server/native-recovery.sh'
-    result = subprocess.run([
-        'bash', '-c', r'''
+    result = subprocess.run(
+        [
+            'bash',
+            '-c',
+            r"""
 set -Eeuo pipefail
 umask 077
 source "$1"
@@ -992,16 +1233,35 @@ independent_recovery_proof() {
 }
 record() { (set -o noclobber; printf '%s\n' "$2" > "$1"); }
 independent_recovery_after_retirement "$registration_result"
-''', 'fixture', str(source), str(tmp_path), scenario,
-    ], capture_output=True, text=True, check=False)
+""",
+            'fixture',
+            str(source),
+            str(tmp_path),
+            scenario,
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
     receipt = tmp_path / 'native-operator-post-retirement'
     if scenario == 'valid':
         assert result.returncode == 0, result.stderr
-        assert result.stdout.strip() == 'QUORUM'
+        assert result.stdout.splitlines() == [
+            'Recovery verification 2/2: independently prove access after retiring initial authority.',
+            'QUORUM',
+        ]
         assert receipt.read_text() == 'kaori-app-fixture source image profile 12345678-1234-4234-9234-123456789abc\n'
     else:
         assert result.returncode != 0
-        assert result.stdout.strip() == ('QUORUM' if scenario == 'proof-failure' else '')
+        expected = (
+            [
+                'Recovery verification 2/2: independently prove access after retiring initial authority.',
+                'QUORUM',
+            ]
+            if scenario == 'proof-failure'
+            else []
+        )
+        assert result.stdout.splitlines() == expected, result.stderr
         assert receipt.exists() is (scenario == 'already-proved')
 
 
@@ -1010,7 +1270,8 @@ def test_pre_retirement_attempt_and_proof_are_ordered_before_receipt():
 
     source = (Path(__file__).resolve().parents[2] / 'deploy/server/native-recovery.sh').read_text()
     before = source.split('independent_recovery_before_retirement() (', 1)[1].split(
-        'independent_recovery_after_retirement() (', 1,
+        'independent_recovery_after_retirement() (',
+        1,
     )[0]
     assert before.index('independent_retirement_binding') < before.index('read -r -s')
     assert before.index('record "$KAORI_STATE_DIR/native-operator-enrollment-attempted"') < before.index(
@@ -1021,18 +1282,35 @@ def test_pre_retirement_attempt_and_proof_are_ordered_before_receipt():
     )
 
 
-@pytest.mark.parametrize('scenario', [
-    'valid', 'missing-material', 'wrong-material', 'wrong-fence', 'missing-replacement',
-    'wrong-replacement', 'source-running', 'inventory-failure', 'writer-running',
-    'registration-failure', 'comparison-failure', 'plan-drift', 'already-verified', 'external',
-])
+@pytest.mark.parametrize(
+    'scenario',
+    [
+        'valid',
+        'missing-material',
+        'wrong-material',
+        'wrong-fence',
+        'missing-replacement',
+        'wrong-replacement',
+        'source-running',
+        'inventory-failure',
+        'writer-running',
+        'registration-failure',
+        'comparison-failure',
+        'plan-drift',
+        'already-verified',
+        'external',
+    ],
+)
 def test_restore_proxy_admission_preserves_exact_positive_evidence(tmp_path, scenario):
     import subprocess
     from pathlib import Path
 
     source = Path(__file__).resolve().parents[2] / 'deploy/server/native-recovery.sh'
-    result = subprocess.run([
-        'bash', '-c', r'''
+    result = subprocess.run(
+        [
+            'bash',
+            '-c',
+            r"""
 set -Eeuo pipefail
 umask 077
 source "$1"
@@ -1047,13 +1325,13 @@ source_state="$KAORI_STATE_DIR/source"
 mkdir "$source_state"
 pending="$KAORI_STATE_DIR/pending"
 qualified="$KAORI_STATE_DIR/qualified"
-plan='old-checkpoint old-registration new-checkpoint new-registration'
+fixture_certificate_plan='old-checkpoint old-registration new-checkpoint new-registration'
 for receipt in "$pending" "$KAORI_STATE_DIR/native-restore-data-ready" \
   "$KAORI_STATE_DIR/native-restore-material-attempted" "$KAORI_STATE_DIR/native-restore-material-recovered"; do
   printf '%s\n' "$recovery_binding" > "$receipt"
 done
 for receipt in native-restore-certificates-attempted native-restore-certificates-replaced; do
-  printf '%s\n' "$recovery_binding $plan" > "$KAORI_STATE_DIR/$receipt"
+  printf '%s\n' "$recovery_binding $fixture_certificate_plan" > "$KAORI_STATE_DIR/$receipt"
 done
 printf '%s\n' "$project $cluster $checkpoint_hash" > "$source_state/native-recovery-fence"
 exec 9<>"$source_state/native-lifecycle.lock"
@@ -1077,7 +1355,7 @@ docker() {
   return 0
 }
 native_restore_certificate_plan() {
-  if [[ "$scenario" = plan-drift && -e "$KAORI_STATE_DIR/compared" ]]; then echo stale; else echo "$plan"; fi
+  if [[ "$scenario" = plan-drift && -e "$KAORI_STATE_DIR/compared" ]]; then echo stale; else echo "$fixture_certificate_plan"; fi
 }
 verify_registration() {
   echo REGISTRATION
@@ -1090,13 +1368,23 @@ compare_startup_material() {
 }
 record() { (set -o noclobber; printf '%s\n' "$2" > "$1"); }
 independent_restore_proxy_admission_candidate
-''', 'fixture', str(source), str(tmp_path), scenario,
-    ], capture_output=True, text=True, check=False)
+""",
+            'fixture',
+            str(source),
+            str(tmp_path),
+            scenario,
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
     receipt = tmp_path / 'native-restore-proxy-verified'
     if scenario == 'valid':
         assert result.returncode == 0, result.stderr
         assert result.stdout.splitlines() == ['REGISTRATION', 'COMPARISON']
-        assert receipt.read_text() == 'fixture-binding old-checkpoint old-registration new-checkpoint new-registration\n'
+        assert (
+            receipt.read_text() == 'fixture-binding old-checkpoint old-registration new-checkpoint new-registration\n'
+        )
     else:
         assert result.returncode != 0
         assert receipt.exists() is (scenario == 'already-verified')
@@ -1106,6 +1394,25 @@ independent_restore_proxy_admission_candidate
             'plan-drift': ['REGISTRATION', 'COMPARISON'],
         }
         assert result.stdout.splitlines() == expected.get(scenario, [])
+
+    denied = {
+        'missing-material': 'checkpoint file is incomplete or not private',
+        'wrong-material': 'restore material admission binding differs',
+        'wrong-fence': 'restore source fence differs',
+        'missing-replacement': 'checkpoint file is incomplete or not private',
+        'wrong-replacement': 'restore certificate evidence differs',
+        'source-running': 'recovery source is not stopped',
+        'inventory-failure': 'recovery source inventory unavailable',
+        'writer-running': 'writer running',
+        'registration-failure': 'registration failed',
+        'comparison-failure': 'comparison failed',
+        'plan-drift': 'restore certificate plan changed',
+        'already-verified': 'restore Proxy admission already attempted',
+        'external': 'External restore authority not qualified',
+    }
+
+    if scenario != 'valid':
+        assert denied[scenario] in result.stderr
 
 
 def test_restore_dispatch_fenced_before_mutation_and_no_legacy_root_path():
@@ -1119,31 +1426,57 @@ def test_restore_dispatch_fenced_before_mutation_and_no_legacy_root_path():
     assert restore.index('native_restore_certificate_plan') < restore.index('set -o noclobber')
     assert resume.index('restore resume fenced') < resume.index('validate_native_checkpoint')
     steps = (
-        'unseal', 'native-restore-material-attempted', 'independent_restore_material_and_certificates_candidate',
-        'server_database_boundary grant', 'db-verify', 'independent_restore_proxy_admission_candidate',
-        'restore runtime admission fenced', 'up -d --no-deps --pull never --wait web', 'verify_before_beat',
+        'unseal',
+        'native-restore-material-attempted',
+        'independent_restore_material_and_certificates_candidate',
+        'server_database_boundary grant',
+        'db-verify',
+        'independent_restore_proxy_admission_candidate',
+        'restore runtime admission fenced',
+        'up -d --no-deps --pull never --wait web',
+        'verify_before_beat',
         'record "$qualified"',
     )
     # The attempt receipt is also checked at entry; require its create-only write.
-    steps = tuple('record "$KAORI_STATE_DIR/native-restore-material-attempted"' if step == 'native-restore-material-attempted'
-                  else step for step in steps)
+    steps = tuple(
+        'record "$KAORI_STATE_DIR/native-restore-material-attempted"'
+        if step == 'native-restore-material-attempted'
+        else step
+        for step in steps
+    )
     positions = [finish.index(step) for step in steps]
     assert positions == sorted(positions)
     assert 'native-startup-recover --server-recover' not in finish
 
 
-@pytest.mark.parametrize('scenario', [
-    'valid', 'missing-positive-proof', 'stale-positive-proof', 'attempt-exists',
-    'source-running', 'stop-failure', 'not-stopped', 'start-failure', 'unsealed-restart',
-    'container-drift', 'quorum-failure', 'registration-failure', 'comparison-failure',
-])
+@pytest.mark.parametrize(
+    'scenario',
+    [
+        'valid',
+        'missing-positive-proof',
+        'stale-positive-proof',
+        'attempt-exists',
+        'source-running',
+        'stop-failure',
+        'not-stopped',
+        'start-failure',
+        'unsealed-restart',
+        'container-drift',
+        'quorum-failure',
+        'registration-failure',
+        'comparison-failure',
+    ],
+)
 def test_restore_continuity_requires_same_sealed_provider_and_fresh_proofs(tmp_path, scenario):
     import subprocess
     from pathlib import Path
 
     source = Path(__file__).resolve().parents[2] / 'deploy/server/native-recovery.sh'
-    result = subprocess.run([
-        'bash', '-c', r'''
+    result = subprocess.run(
+        [
+            'bash',
+            '-c',
+            r"""
 set -Eeuo pipefail
 umask 077
 source "$1"
@@ -1158,13 +1491,13 @@ source_state="$KAORI_STATE_DIR/source"
 mkdir "$source_state"
 pending="$KAORI_STATE_DIR/pending"
 qualified="$KAORI_STATE_DIR/qualified"
-plan='old-checkpoint old-registration new-checkpoint new-registration'
+fixture_certificate_plan='old-checkpoint old-registration new-checkpoint new-registration'
 cid=aaaaaaaaaaaa
 for receipt in "$pending" "$KAORI_STATE_DIR/native-restore-data-ready" "$KAORI_STATE_DIR/native-restore-material-recovered"; do
   printf '%s\n' "$recovery_binding" > "$receipt"
 done
 for receipt in native-restore-certificates-replaced native-restore-proxy-verified; do
-  printf '%s\n' "$recovery_binding $plan" > "$KAORI_STATE_DIR/$receipt"
+  printf '%s\n' "$recovery_binding $fixture_certificate_plan" > "$KAORI_STATE_DIR/$receipt"
 done
 printf '%s\n' "$project $cluster $checkpoint_hash" > "$source_state/native-recovery-fence"
 exec 9<>"$source_state/native-lifecycle.lock"
@@ -1177,7 +1510,7 @@ esac
 fail() { echo "$*" >&2; exit 1; }
 independent_recovery_model() { :; }
 assert_no_writers() { :; }
-native_restore_certificate_plan() { echo "$plan"; }
+native_restore_certificate_plan() { echo "$fixture_certificate_plan"; }
 independent_restore_provider_id() {
   if [[ "$scenario" = container-drift && -e "$KAORI_STATE_DIR/started" ]]; then
     echo bbbbbbbbbbbb
@@ -1206,13 +1539,23 @@ verify_registration() { echo REGISTRATION; [[ "$scenario" != registration-failur
 compare_startup_material() { echo COMPARISON; [[ "$scenario" != comparison-failure ]] || fail 'comparison failure'; }
 record() { (set -o noclobber; printf '%s\n' "$2" > "$1"); }
 independent_restore_continuity_candidate
-''', 'fixture', str(source), str(tmp_path), scenario,
-    ], capture_output=True, text=True, check=False)
+""",
+            'fixture',
+            str(source),
+            str(tmp_path),
+            scenario,
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
     receipt = tmp_path / 'native-restore-continuity-verified'
     expected = {
         'valid': ['stop', 'start', 'UNSEAL', 'QUORUM', 'REGISTRATION', 'COMPARISON'],
-        'stop-failure': ['stop'], 'not-stopped': ['stop'],
-        'start-failure': ['stop', 'start'], 'unsealed-restart': ['stop', 'start'],
+        'stop-failure': ['stop'],
+        'not-stopped': ['stop'],
+        'start-failure': ['stop', 'start'],
+        'unsealed-restart': ['stop', 'start'],
         'container-drift': ['stop', 'start'],
         'quorum-failure': ['stop', 'start', 'UNSEAL', 'QUORUM'],
         'registration-failure': ['stop', 'start', 'UNSEAL', 'QUORUM', 'REGISTRATION'],
@@ -1224,28 +1567,55 @@ independent_restore_continuity_candidate
     if scenario == 'valid':
         assert receipt.read_text().endswith(' aaaaaaaaaaaa\n')
 
+    denied = {
+        'missing-positive-proof': 'checkpoint file is incomplete or not private',
+        'stale-positive-proof': 'restore positive identity evidence differs',
+        'attempt-exists': 'restore continuity already attempted',
+        'source-running': 'recovery source is not stopped',
+        'stop-failure': 'restore provider stop failed',
+        'not-stopped': 'restore provider stop not verified',
+        'start-failure': 'restore provider start failed',
+        'unsealed-restart': 'restore provider restart not sealed or identity changed',
+        'container-drift': 'restore provider restart not sealed or identity changed',
+        'quorum-failure': 'quorum failure',
+        'registration-failure': 'registration failure',
+        'comparison-failure': 'comparison failure',
+    }
+
+    if scenario != 'valid':
+        assert denied[scenario] in result.stderr
+
 
 def test_restore_continuity_does_not_recreate_provider_or_admit_application():
     from pathlib import Path
 
     source = (Path(__file__).resolve().parents[2] / 'deploy/server/native-recovery.sh').read_text()
     continuity = source.split('independent_restore_continuity_candidate() (', 1)[1].split(
-        'private_checkpoint_file() {', 1,
+        'private_checkpoint_file() {',
+        1,
     )[0]
     steps = (
-        'native-restore-proxy-verified', 'assert_no_writers',
+        'native-restore-proxy-verified',
+        'assert_no_writers',
         'record "$KAORI_STATE_DIR/native-restore-continuity-attempted"',
-        'stop secret-store', 'start secret-store', '"$sealed" = true', '\n  unseal\n',
-        'independent_recovery_proof', 'verify_registration', 'compare_startup_material',
+        'stop secret-store',
+        'start secret-store',
+        '"$sealed" = true',
+        '\n  unseal\n',
+        'independent_recovery_proof',
+        'verify_registration',
+        'compare_startup_material',
         'record "$KAORI_STATE_DIR/native-restore-continuity-verified"',
     )
     positions = [continuity.index(step) for step in steps]
     assert positions == sorted(positions)
     assert 'up -d' not in continuity and 'operator init' not in continuity
     finish = source.split('finish_native_recovery() {', 1)[1]
-    assert finish.index('independent_restore_proxy_admission_candidate') < finish.index(
-        'independent_restore_continuity_candidate'
-    ) < finish.index('restore runtime admission fenced')
+    assert (
+        finish.index('independent_restore_proxy_admission_candidate')
+        < finish.index('independent_restore_continuity_candidate')
+        < finish.index('restore runtime admission fenced')
+    )
 
 
 @pytest.mark.parametrize('scenario', ['valid', 'scope-failure', 'sql-failure', 'nonempty'])
@@ -1277,28 +1647,39 @@ def test_external_startup_preflight_requires_committed_sql_admission(monkeypatch
             sql.assert_not_called()
 
 
-@pytest.mark.parametrize('code,body,kind,expected', [
-    (400, {'errors': ['invalid certificate or no client certificate supplied']}, 'certificate', True),
-    (400, {'errors': ['no chain matching all constraints could be found for this login certificate']}, 'certificate', True),
-    (400, {'errors': ['generic failure']}, 'certificate', False),
-    (403, {'errors': ['permission denied']}, 'token', True),
-    (503, {'errors': ['permission denied']}, 'token', False),
-    (403, {}, 'token', False),
-    (400, {'errors': ['invalid accessor']}, 'accessor', True),
-    (400, {'errors': ['generic failure']}, 'accessor', False),
-])
+@pytest.mark.parametrize(
+    'code,body,kind,expected',
+    [
+        (400, {'errors': ['invalid certificate or no client certificate supplied']}, 'certificate', True),
+        (
+            400,
+            {'errors': ['no chain matching all constraints could be found for this login certificate']},
+            'certificate',
+            True,
+        ),
+        (400, {'errors': ['generic failure']}, 'certificate', False),
+        (403, {'errors': ['permission denied']}, 'token', True),
+        (503, {'errors': ['permission denied']}, 'token', False),
+        (403, {}, 'token', False),
+        (400, {'errors': ['invalid accessor']}, 'accessor', True),
+        (400, {'errors': ['generic failure']}, 'accessor', False),
+    ],
+)
 def test_restored_credential_rejection_requires_exact_provider_response(code, body, kind, expected):
     assert recovery.retired_credential_response(code, body, kind=kind) is expected
 
 
-@pytest.mark.parametrize('ttl,elapsed,expected', [(300, 20, True), (300, 295, False), (15, 0, False),
-                                                  (True, 0, False), (301, 0, False), (60, -1, False)])
+@pytest.mark.parametrize(
+    'ttl,elapsed,expected',
+    [(300, 20, True), (300, 295, False), (15, 0, False), (True, 0, False), (301, 0, False), (60, -1, False)],
+)
 def test_restored_previous_token_requires_unexpired_positive_control(ttl, elapsed, expected):
     assert recovery.previous_token_live(ttl, elapsed) is expected
 
 
-@pytest.mark.parametrize('scenario', ['valid', 'old-leaf-accepted', 'expired', 'accessor-live',
-                                     'replacement-denied', 'transport-failure'])
+@pytest.mark.parametrize(
+    'scenario', ['valid', 'old-leaf-accepted', 'expired', 'accessor-live', 'replacement-denied', 'transport-failure']
+)
 def test_native_role_retirement_requires_same_invocation_proof(monkeypatch, scenario):
     mount, role, policy = 'kaori-checkpoint-cert', 'checkpoint', 'kaori-checkpoint-native'
     old_pair, new_pair = ('old-cert', 'old-key'), ('new-cert', 'new-key')
@@ -1325,10 +1706,18 @@ def test_native_role_retirement_requires_same_invocation_proof(monkeypatch, scen
         if path == recovery.LOOKUP:
             if token not in live:
                 return 403, {'errors': ['permission denied']}
-            return 200, {'data': {
-                'accessor': live[token], 'path': f'auth/{mount}/login', 'policies': [policy],
-                'type': 'service', 'renewable': True, 'creation_ttl': 300, 'explicit_max_ttl': 900, 'ttl': 300,
-            }}
+            return 200, {
+                'data': {
+                    'accessor': live[token],
+                    'path': f'auth/{mount}/login',
+                    'policies': [policy],
+                    'type': 'service',
+                    'renewable': True,
+                    'creation_ttl': 300,
+                    'explicit_max_ttl': 900,
+                    'ttl': 300,
+                }
+            }
         if path == '/v1/auth/token/lookup-accessor':
             return (200, {'data': {}}) if scenario == 'accessor-live' else (400, {'errors': ['invalid accessor']})
         if path == '/v1/auth/token/revoke-accessor':
@@ -1388,44 +1777,58 @@ def test_recovery_confirmation_interrupt_is_not_retried(monkeypatch):
 
 
 def test_enrollment_failure_identifies_stage_without_echoing_input(monkeypatch):
-    monkeypatch.setattr(recovery, '_require_current_cluster', Mock(side_effect=ValueError('synthetic confidential input')))
-    with pytest.raises(recovery.RecoveryStageError, match='provider identity and initial authority verification') as error:
+    monkeypatch.setattr(
+        recovery, '_require_current_cluster', Mock(side_effect=ValueError('synthetic confidential input'))
+    )
+    with pytest.raises(
+        recovery.RecoveryStageError, match='provider identity and initial authority verification'
+    ) as error:
         recovery.enroll(Mock(), 'synthetic-cluster', 'R' * 24, 'P' * 40)
     assert 'synthetic confidential' not in str(error.value)
 
 
 def test_collect_shares_retries_format_and_duplicates_without_echo(capsys):
     first = '01' * 32
-    prompt = Mock(side_effect=['bad!', first, base64.b64encode(bytes.fromhex(first)).decode(),
-                               '02' * 32, '03' * 32])
-    assert recovery.collect_recovery_shares(prompt) == tuple(bytes.fromhex(x) for x in
-                                                           (first, '02' * 32, '03' * 32))
+    prompt = Mock(side_effect=['bad!', first, base64.b64encode(bytes.fromhex(first)).decode(), '02' * 32, '03' * 32])
+    assert recovery.collect_recovery_shares(prompt) == tuple(bytes.fromhex(x) for x in (first, '02' * 32, '03' * 32))
     captured = capsys.readouterr()
     assert 'Invalid share format' in captured.err and 'already entered' in captured.err
     assert first not in captured.out + captured.err
     assert prompt.call_count == 5
 
 
-@pytest.mark.parametrize(('action', 'target', 'accepted', 'confirmation_count'), [
-    ('verify-install-recovery', 'kaori-app-uat-example', True, 0),
-    ('verify-recovery', 'kaori-app-uat-example', True, 2),
-    ('verify-install-recovery', 'kaori-app-example', False, 0),
-])
-def test_install_recovery_keeps_provider_proof_and_authentication(monkeypatch, capsys, action, target, accepted, confirmation_count):
+@pytest.mark.parametrize(
+    ('action', 'target', 'accepted', 'confirmation_count'),
+    [
+        ('verify-install-recovery', 'kaori-app-uat-example', True, 0),
+        ('verify-recovery', 'kaori-app-uat-example', True, 2),
+        ('verify-install-recovery', 'kaori-app-example', False, 0),
+    ],
+)
+def test_install_recovery_keeps_provider_proof_and_authentication(
+    monkeypatch, capsys, action, target, accepted, confirmation_count
+):
     from types import SimpleNamespace
     from uuid import UUID
 
     cluster = str(UUID(int=2))
     tty = Mock()
     tty.isatty.return_value = True
-    monkeypatch.setattr(recovery, 'sys', SimpleNamespace(argv=['operator', action, cluster], stdin=tty, stdout=tty, stderr=tty))
+    monkeypatch.setattr(
+        recovery, 'sys', SimpleNamespace(argv=['operator', action, cluster], stdin=tty, stdout=tty, stderr=tty)
+    )
     monkeypatch.setenv('APP_ENV', 'production')
     monkeypatch.setenv('KAORI_SERVER_NATIVE_TARGET', target)
     monkeypatch.setenv(recovery.OpenBaoClient.allowed_origins_env, 'https://secret-store:8200')
     monkeypatch.setenv(recovery.OpenBaoClient.ca_bundle_env, '/run/kaori/operator-ca.crt')
     for key in (
-        'BAO_TOKEN', 'VAULT_TOKEN', 'DATABASE_URL', 'KAORI_DB_MIGRATION_URL',
-        'BAO_PG_CONNECTION_URL', 'ADMIN_PASSWORD', 'REDIS_PASSWORD',
+        'BAO_TOKEN',
+        'VAULT_TOKEN',
+        'DATABASE_URL',
+        'KAORI_DB_MIGRATION_URL',
+        'BAO_PG_CONNECTION_URL',
+        'ADMIN_PASSWORD',
+        'REDIS_PASSWORD',
     ):
         monkeypatch.delenv(key, raising=False)
     transport = Mock()
@@ -1438,10 +1841,15 @@ def test_install_recovery_keeps_provider_proof_and_authentication(monkeypatch, c
     proof = Mock()
     revoke_token = Mock()
     for name, replacement in (
-        ('confirm_recovery_input', confirms), ('KV2HTTPTransport', Mock(return_value=transport)),
-        ('_require_current_cluster', provider_identity), ('collect_recovery_shares', collect),
-        ('hidden', Mock(return_value='synthetic-password')), ('operator_login', login),
-        ('verify_operator_boundary', boundary), ('prove_quorum', proof), ('revoke', revoke_token),
+        ('confirm_recovery_input', confirms),
+        ('KV2HTTPTransport', Mock(return_value=transport)),
+        ('_require_current_cluster', provider_identity),
+        ('collect_recovery_shares', collect),
+        ('hidden', Mock(return_value='synthetic-password')),
+        ('operator_login', login),
+        ('verify_operator_boundary', boundary),
+        ('prove_quorum', proof),
+        ('revoke', revoke_token),
     ):
         monkeypatch.setattr(recovery, name, replacement)
     if accepted:
@@ -1451,8 +1859,14 @@ def test_install_recovery_keeps_provider_proof_and_authentication(monkeypatch, c
         login.assert_called_once_with(transport, 'synthetic-password')
         boundary.assert_called_once_with(transport, 'synthetic-token')
         proof.assert_called_once_with(
-            transport, cluster, 'synthetic-token', recovery.hidden, prepared_shares=shares,
-            verify_identity=True, startup_references=None, certificate_fingerprints=None,
+            transport,
+            cluster,
+            'synthetic-token',
+            recovery.hidden,
+            prepared_shares=shares,
+            verify_identity=True,
+            startup_references=None,
+            certificate_fingerprints=None,
         )
         revoke_token.assert_called_once_with(transport, 'synthetic-token')
     else:

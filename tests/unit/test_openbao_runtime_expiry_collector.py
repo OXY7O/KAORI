@@ -16,9 +16,7 @@ ROSTER = ('report-workspace', 'report-maintenance', 'report-worker')
 def candidate(monkeypatch):
     refs = {consumer: f'{index + 1:064x}' for index, consumer in enumerate(ROSTER)}
     values = {
-        consumer: collector.CurrentDelivery(
-            refs[consumer], f'synthetic-{consumer}', f'accessor-{consumer}'
-        )
+        consumer: collector.CurrentDelivery(refs[consumer], f'synthetic-{consumer}', f'accessor-{consumer}')
         for consumer in ROSTER
     }
 
@@ -109,10 +107,16 @@ def test_adapter_failure_does_not_leak_or_imply_expired(candidate):
 def test_fresh_local_no_file_readers_has_empty_roster(candidate):
     _, _, native = candidate
     reader = Mock()
-    assert collector.collect_development_runtime_expiry(
-        cluster_id=CLUSTER, active_scopes=frozenset(), delivery_refs={},
-        read_current=reader, token='synthetic-inspector',
-    ) == ()
+    assert (
+        collector.collect_development_runtime_expiry(
+            cluster_id=CLUSTER,
+            active_scopes=frozenset(),
+            delivery_refs={},
+            read_current=reader,
+            token='synthetic-inspector',
+        )
+        == ()
+    )
     reader.assert_not_called()
     native.assert_not_called()
 
@@ -121,7 +125,10 @@ def test_retired_registration_scope_denied(candidate):
     _, _, native = candidate
     with pytest.raises(ValueError, match='inventory is unqualified'):
         collector.collect_development_runtime_expiry(
-            cluster_id=CLUSTER, active_scopes=frozenset({'registration'}),
-            delivery_refs={}, read_current=Mock(), token='synthetic-inspector',
+            cluster_id=CLUSTER,
+            active_scopes=frozenset({'registration'}),
+            delivery_refs={},
+            read_current=Mock(),
+            token='synthetic-inspector',
         )
     native.assert_not_called()

@@ -530,9 +530,7 @@ def test_generate_wizard_visual_refinement_keeps_initial_and_runtime_geometry_al
     ):
         assert classes in source
         assert classes in runtime
-    summary = source.split('data-report-request-summary="true"', 1)[1].split(
-        'aria-label="Request readiness"', 1
-    )[0]
+    summary = source.split('data-report-request-summary="true"', 1)[1].split('aria-label="Request readiness"', 1)[0]
     assert 'truncate' not in summary
     for icon in ('file-text', 'crosshair', 'file-check-2', 'list-checks'):
         assert f'context_icon_marker("{icon}")' in summary
@@ -573,9 +571,7 @@ def test_generate_composition_uses_full_width_contracts_and_review() -> None:
     source = read(TEMPLATE)
     runtime = read(RUNTIME)
     for step in (1, 2, 5):
-        panel = source.split(f'data-wizard-panel="{step}">', 1)[1].split(
-            '</section>', 1
-        )[0]
+        panel = source.split(f'data-wizard-panel="{step}">', 1)[1].split('</section>', 1)[0]
         assert 'mt-5 space-y-4' in panel
         assert 'self-start' not in panel
         assert 'grid items-start gap-5 lg:grid-cols-3' not in panel

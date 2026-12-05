@@ -161,7 +161,7 @@
             <div>
                 <div class="flex flex-wrap items-center gap-2">
                     <h4 class="text-sm font-semibold text-content-primary">Recent Executions</h4>
-                    {{ table_label.metadata_label('Latest ' ~ table_label.count_text(selected_job.recent_jobs|length, 'Record'), icon='history') }}
+                    {{ table_label.metadata_label('Latest ' ~ table_label.count_text(selected_job.recent_jobs|length, 'Record') , icon='history') }}
                 </div>
                 <p class="mt-1 text-xs leading-5 text-content-muted">{{ definition.recent_execution_summary }}</p>
             </div>

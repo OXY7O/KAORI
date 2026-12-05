@@ -21,10 +21,13 @@ def test_create_and_edit_have_safe_database_failure_feedback() -> None:
         assert code is not None
         assert f'{operation}(' in code
         assert 'except IntegrityError:' in code
-        assert 'except SQLAlchemyError:' in code
-        block = code.split('except SQLAlchemyError:', 1)[1].split('else:', 1)[0]
+        handler = 'except (SQLAlchemyError, IdentityProviderEvidenceError):'
+        assert handler in code
+        block = code.split(handler, 1)[1].split('else:', 1)[0]
         assert 'rollback_identity_provider_transaction()' in block
-        assert 'current_app.logger.exception(' in block
+        assert 'current_app.logger.error(' in block
+        assert 'current_app.logger.exception(' not in block
+        assert 'exc_info=True' not in block
         assert 'form.key.errors' in block
         assert event_type in block
         assert 'No provider configuration' in block or 'No provider configuration changes' in block
@@ -37,8 +40,8 @@ def test_service_already_rolls_back_failed_create_update_commits() -> None:
         encoding='utf-8'
     )
     for method, handler in (
-        ('create_identity_provider', 'except SQLAlchemyError:'),
-        ('update_identity_provider', 'except (SQLAlchemyError, ProviderIdentityRebindError):'),
+        ('create_identity_provider', 'except Exception:'),
+        ('update_identity_provider', 'except Exception:'),
     ):
         source = service.split(f'def {method}(', 1)[1]
         source = source.split('\ndef ', 1)[0]

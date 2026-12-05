@@ -158,8 +158,13 @@ def test_connection_values(
 ) -> MinioConnectionResult:
     with minio_tls_verify(endpoint, verify_ssl, tls_ca_pem) as verify:
         return _test_connection_values_qualified(
-            endpoint=endpoint, access_key=access_key, secret_key=secret_key, region=region,
-            addressing_style=addressing_style, timeout=timeout, verify_ssl=verify,
+            endpoint=endpoint,
+            access_key=access_key,
+            secret_key=secret_key,
+            region=region,
+            addressing_style=addressing_style,
+            timeout=timeout,
+            verify_ssl=verify,
         )
 
 
@@ -604,8 +609,13 @@ def collect_bucket_inventory_values(
 ) -> MinioInventoryResult:
     with minio_tls_verify(endpoint, verify_ssl, tls_ca_pem) as verify:
         return _collect_bucket_inventory_values_qualified(
-            endpoint=endpoint, access_key=access_key, secret_key=secret_key, region=region,
-            addressing_style=addressing_style, timeout=timeout, verify_ssl=verify,
+            endpoint=endpoint,
+            access_key=access_key,
+            secret_key=secret_key,
+            region=region,
+            addressing_style=addressing_style,
+            timeout=timeout,
+            verify_ssl=verify,
             **options,
         )
 
@@ -722,7 +732,11 @@ def collect_instance_bucket_inventory(
 
 
 def probe_runtime_values(
-    *, endpoint: str, timeout: int = 5, verify_ssl: bool = True, product: str | None = None,
+    *,
+    endpoint: str,
+    timeout: int = 5,
+    verify_ssl: bool = True,
+    product: str | None = None,
     tls_ca_pem: str | None = None,
 ) -> MinioRuntimeProbeResult:
     """Run a lightweight provider health probe without collecting inventory."""

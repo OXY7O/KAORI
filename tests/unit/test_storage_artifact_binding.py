@@ -40,11 +40,18 @@ def test_binding_is_non_secret_and_exact(monkeypatch, tmp_path):
     monkeypatch.setattr(artifact_binding, 'require_local_profile', lambda *_: row)
     (tmp_path / 'report.pdf').write_bytes(b'content')
     binding = artifact_binding.build_artifact_binding(
-        'report', 'local', revision=row.revision, object_keys=['report.pdf'],
+        'report',
+        'local',
+        revision=row.revision,
+        object_keys=['report.pdf'],
     )
     assert set(binding) == {'schema_version', 'domain', 'backend', 'revision', 'target_digest', 'object_keys'}
     with artifact_binding.open_bound_reader(
-        'report', 'local', binding, object_keys=['report.pdf'], cache_root=tmp_path,
+        'report',
+        'local',
+        binding,
+        object_keys=['report.pdf'],
+        cache_root=tmp_path,
     ) as reader:
         assert reader.exists('report.pdf')
         with pytest.raises(ValueError):
@@ -56,22 +63,36 @@ def test_binding_is_non_secret_and_exact(monkeypatch, tmp_path):
         reader.exists('report.pdf')
 
 
-@pytest.mark.parametrize('change', [
-    {'target_digest': 'c' * 64}, {'revision': 'c' * 32}, {'domain': 'archive'},
-    {'object_keys': ['other.pdf']}, {'schema_version': True}, {'backend': 's3'},
-])
+@pytest.mark.parametrize(
+    'change',
+    [
+        {'target_digest': 'c' * 64},
+        {'revision': 'c' * 32},
+        {'domain': 'archive'},
+        {'object_keys': ['other.pdf']},
+        {'schema_version': True},
+        {'backend': 's3'},
+    ],
+)
 def test_binding_mismatch_denied_before_open(monkeypatch, tmp_path, change):
     monkeypatch.setattr(artifact_binding, 'require_runtime_lock', Mock())
     row = SimpleNamespace(revision='a' * 32, verified_digest='b' * 64, root_dir=str(tmp_path))
     monkeypatch.setattr(artifact_binding, 'require_local_profile', lambda *_: row)
     binding = artifact_binding.build_artifact_binding(
-        'report', 'local', revision=row.revision, object_keys=['report.pdf'],
+        'report',
+        'local',
+        revision=row.revision,
+        object_keys=['report.pdf'],
     )
     factory = Mock()
     monkeypatch.setattr(artifact_binding, 'CommittedLocalStorage', factory)
     with pytest.raises(ValueError):
         with artifact_binding.open_bound_reader(
-            'report', 'local', {**binding, **change}, object_keys=['report.pdf'], cache_root=tmp_path,
+            'report',
+            'local',
+            {**binding, **change},
+            object_keys=['report.pdf'],
+            cache_root=tmp_path,
         ):
             pytest.fail('Mismatched reader opened')
     factory.assert_not_called()
@@ -82,7 +103,10 @@ def test_s3_binding_rejects_foreign_prefix(monkeypatch):
     monkeypatch.setattr(artifact_binding, 'require_custodied_generation', lambda *_: row)
     with pytest.raises(ValueError):
         artifact_binding.build_artifact_binding(
-            'archive', 's3', revision='a' * 32, object_keys=['report/file'],
+            'archive',
+            's3',
+            revision='a' * 32,
+            object_keys=['report/file'],
         )
 
 
@@ -91,7 +115,11 @@ def test_reader_denied_without_runtime_ownership(monkeypatch, tmp_path):
     monkeypatch.setattr(artifact_binding, 'require_local_profile', load)
     with pytest.raises(runtime_lock.StorageRuntimeBusy):
         with artifact_binding.open_bound_reader(
-            'report', 'local', {}, object_keys=['report.pdf'], cache_root=tmp_path,
+            'report',
+            'local',
+            {},
+            object_keys=['report.pdf'],
+            cache_root=tmp_path,
         ):
             pytest.fail('Reader opened without runtime ownership')
     load.assert_not_called()

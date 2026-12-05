@@ -68,9 +68,7 @@ class ExternalOpenBaoClient(KV2HTTPClient):
     committed_provider = 'openbao'
 
 
-def _verify_inspection_authority(
-    transport: KV2HTTPTransport, token: str, *, max_ttl: int | None = None
-) -> None:
+def _verify_inspection_authority(transport: KV2HTTPTransport, token: str, *, max_ttl: int | None = None) -> None:
     status, response = transport._request('/v1/auth/token/lookup-self', token=token)
     data = response.get('data')
     if status != 200 or not isinstance(data, dict):

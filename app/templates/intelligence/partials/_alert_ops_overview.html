@@ -11,7 +11,7 @@
             </div>
             {{ table_label.status_label('Attention Required' if payload.summary.active or payload.summary.delivery_failures or payload.summary.postmortem_required else 'No Open Cases Recorded' if payload.global_overview else 'No Open Cases Observed' if payload.snapshot.available else 'Evidence Review Required',
                         'warning' if payload.summary.active or payload.summary.delivery_failures or payload.summary.postmortem_required or (not payload.global_overview and not payload.snapshot.available) else 'info',
-                        size='compact') }}
+            size='compact') }}
         </header>
         {% set open_case_tone = 'critical' if payload.summary.critical else 'warning' if payload.summary.active else 'normal' %}
         <div class="grid divide-y divide-outline-subtle sm:grid-cols-2 sm:divide-x sm:divide-y-0 xl:grid-cols-4">
@@ -102,9 +102,7 @@
                 </div>
             </dl>
             <div class="space-y-2 border-t border-outline-subtle px-4 py-3 sm:px-5"
-                 data-alert-readiness-actions>
-                {{ readiness_ui.readiness_actions() }}
-            </div>
+                 data-alert-readiness-actions>{{ readiness_ui.readiness_actions() }}</div>
         </aside>
     </div>
 </div>

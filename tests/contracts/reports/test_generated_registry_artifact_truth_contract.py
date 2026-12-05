@@ -26,15 +26,18 @@ def test_detail_keeps_exact_per_artifact_probe_and_authoritative_download() -> N
     assert "report.status == 'archived' and bool(artifact_access['reachable']) and file_exists" in src
 
 
-@pytest.mark.parametrize('state, exists, status, expected', [
-    ('unavailable', False, 'ready', 'Storage Unavailable'),
-    ('disconnected', False, 'ready', 'Storage Disconnected'),
-    ('referenced', False, 'ready', 'S3-Compatible Storage'),
-    ('retained_reference', False, 'ready', 'S3-Compatible Storage'),
-    ('not_generated', False, 'ready', 'No Retained Artifact'),
-    ('not_generated', False, 'queued', 'Artifact Pending'),
-    ('available', True, 'ready', 'S3-Compatible Storage'),
-])
+@pytest.mark.parametrize(
+    'state, exists, status, expected',
+    [
+        ('unavailable', False, 'ready', 'Storage Unavailable'),
+        ('disconnected', False, 'ready', 'Storage Disconnected'),
+        ('referenced', False, 'ready', 'S3-Compatible Storage'),
+        ('retained_reference', False, 'ready', 'S3-Compatible Storage'),
+        ('not_generated', False, 'ready', 'No Retained Artifact'),
+        ('not_generated', False, 'queued', 'Artifact Pending'),
+        ('available', True, 'ready', 'S3-Compatible Storage'),
+    ],
+)
 def test_registry_artifact_cell_distinguishes_unavailable_from_absent(state, exists, status, expected):
     page = (ROOT / 'app/templates/reports/generated/index.html').read_text()
     start = page.index('<div class="min-w-[9rem]">')
@@ -42,16 +45,20 @@ def test_registry_artifact_cell_distinguishes_unavailable_from_absent(state, exi
     cell = page[start:end]
     env = Environment(loader=FileSystemLoader(ROOT / 'app/templates'), autoescape=True)
     template = env.from_string('{% import "components/table_label.html" as table_label %}' + cell)
-    html = template.render(report={
-        'output_format': 'PDF',
-        'artifact_access': {'state': state},
-        'file_state': {'label': 'Storage Disconnected' if state == 'disconnected' else 'Storage Unavailable',
-                       'tone': 'gray' if state == 'disconnected' else 'amber'},
-        'file_exists': exists,
-        'raw_status': status,
-        'file_size': '128 KB',
-        'storage_backend_label': 'S3-Compatible Storage',
-    })
+    html = template.render(
+        report={
+            'output_format': 'PDF',
+            'artifact_access': {'state': state},
+            'file_state': {
+                'label': 'Storage Disconnected' if state == 'disconnected' else 'Storage Unavailable',
+                'tone': 'gray' if state == 'disconnected' else 'amber',
+            },
+            'file_exists': exists,
+            'raw_status': status,
+            'file_size': '128 KB',
+            'storage_backend_label': 'S3-Compatible Storage',
+        }
+    )
     assert expected in html
     assert ('data-generated-artifact-unavailable' in html) is (state == 'unavailable')
     if state == 'disconnected':

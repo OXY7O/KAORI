@@ -456,7 +456,9 @@ def test_bot_provider():
 @permission_required('identity_providers.manage')
 @limiter.limit(lambda: current_app.config.get('AUTH_LOGIN_RATE_LIMIT', '5 per minute'))
 def save_lockout_policy():
-    destination = url_for('access.authentication_security.index', tab='login-protection', _anchor='login-protection-control')
+    destination = url_for(
+        'access.authentication_security.index', tab='login-protection', _anchor='login-protection-control'
+    )
     try:
         validate_csrf(request.form.get('csrf_token'))
         if request.form.get('acknowledge_lockout_impact') != 'yes':
@@ -471,28 +473,43 @@ def save_lockout_policy():
         abort(400)
     try:
         changed = stage_policy_change(
-            actor_id=actor_id, generation=generation, requested=requested, expected_revision=revision,
-            evidence=evidence, password=request.form.get('current_password', ''),
+            actor_id=actor_id,
+            generation=generation,
+            requested=requested,
+            expected_revision=revision,
+            evidence=evidence,
+            password=request.form.get('current_password', ''),
             code=request.form.get('verification_code', ''),
         )
         db.session.commit()
     except (ValueError, LoginProtectionUnavailable):
         db.session.rollback()
         queue_transient_feedback(
-            status='warning', title='Login protection not saved',
+            status='warning',
+            title='Login protection not saved',
             message='Verify administrator assurance, current policy revision and activation prerequisites.',
         )
         return redirect(destination)
     except (SQLAlchemyError, CredentialEncryptionError):
         db.session.rollback()
         queue_transient_feedback(
-            status='error', title='Login protection not saved', message='The security change could not be committed.',
+            status='error',
+            title='Login protection not saved',
+            message='The security change could not be committed.',
         )
         return redirect(destination)
-    queue_operational_feedback(build_operational_feedback(OperationalFeedbackSpec(
-        status='success' if changed else 'info', title='Login protection updated' if changed else 'Policy unchanged',
-        message='Committed policy recorded. Existing authenticated sessions are unchanged.',
-        activity_audit_saved=True, notification_deck_visible=changed,
-        delivery_policy=OperationalDeliveryPolicy.PERSISTENT if changed else OperationalDeliveryPolicy.AUDIT_ONLY,
-    )))
+    queue_operational_feedback(
+        build_operational_feedback(
+            OperationalFeedbackSpec(
+                status='success' if changed else 'info',
+                title='Login protection updated' if changed else 'Policy unchanged',
+                message='Committed policy recorded. Existing authenticated sessions are unchanged.',
+                activity_audit_saved=True,
+                notification_deck_visible=changed,
+                delivery_policy=OperationalDeliveryPolicy.PERSISTENT
+                if changed
+                else OperationalDeliveryPolicy.AUDIT_ONLY,
+            )
+        )
+    )
     return redirect(destination)

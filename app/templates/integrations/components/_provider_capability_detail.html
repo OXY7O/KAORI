@@ -3,7 +3,8 @@
 {% from "integrations/components/_semantic_status.html" import integration_status %}
 {% macro contract(facts, status_tone, status_label, icon_tone, decision_title='', decision_message='', icon='box', decision_marker='', snapshot_marker='') -%}
     <section class="overflow-hidden rounded-xl border border-outline-default bg-surface-card"
-             data-kaori-provider-capability-contract{% if decision_marker %} {{ decision_marker }}{% endif %}>
+             data-kaori-provider-capability-contract
+             {% if decision_marker %}{{ decision_marker }}{% endif %}>
         <header class="flex flex-col gap-3 border-b border-outline-subtle px-4 py-4 sm:flex-row sm:items-start sm:justify-between sm:px-5">
             <div class="flex min-w-0 items-start gap-3">
                 {{ integration_ui.palette_icon(icon, icon_tone, size='lg', rounded='xl') }}
@@ -20,7 +21,8 @@
             </div>
             <span class="shrink-0">{{ integration_status(status_tone, status_label, display='text') }}</span>
         </header>
-        <dl class="grid gap-px bg-outline-subtle sm:grid-cols-2 lg:grid-cols-4"{% if snapshot_marker %} {{ snapshot_marker }}{% endif %}>
+        <dl class="grid gap-px bg-outline-subtle sm:grid-cols-2 lg:grid-cols-4"
+            {% if snapshot_marker %} {{ snapshot_marker }}{% endif %}>
             {% for label, value, helper in facts %}
                 <div class="min-w-0 bg-surface-card p-4">
                     <dt class="text-xs font-semibold text-content-muted">{{ label }}</dt>
@@ -39,7 +41,8 @@
 {%- endmacro %}
 {% macro grouped_section(title, icon, marker, description='', legacy_marker='') -%}
     <section class="overflow-hidden rounded-xl border border-outline-default bg-surface-card"
-             {{ marker }}{% if legacy_marker %} {{ legacy_marker }}{% endif %}>
+             {{ marker }}
+             {% if legacy_marker %}{{ legacy_marker }}{% endif %}>
         <header class="flex items-center gap-3 border-b border-outline-subtle px-4 py-3 sm:px-5">
             {{ integration_ui.palette_icon(icon, 'brand', size='md') }}
             <div class="min-w-0">
@@ -55,7 +58,8 @@
     </section>
 {%- endmacro %}
 {% macro field(label, marker='') -%}
-    <div class="flex min-w-0 flex-col gap-1 py-3 sm:flex-row sm:gap-4"{% if marker %} {{ marker }}{% endif %}>
+    <div class="flex min-w-0 flex-col gap-1 py-3 sm:flex-row sm:gap-4"
+         {% if marker %}{{ marker }}{% endif %}>
         <dt class="text-xs font-semibold leading-6 text-content-muted sm:w-36 sm:shrink-0">{{ label }}</dt>
         <dd class="min-w-0 flex-1 text-sm leading-6 text-content-secondary [overflow-wrap:anywhere]">
             {{ caller() }}
@@ -64,7 +68,8 @@
 {%- endmacro %}
 {% macro boundary(message, legacy_marker='') -%}
     <section class="rounded-xl border border-outline-subtle bg-surface-subtle p-4"
-             data-kaori-provider-capability-evidence-boundary{% if legacy_marker %} {{ legacy_marker }}{% endif %}>
+             data-kaori-provider-capability-evidence-boundary
+             {% if legacy_marker %}{{ legacy_marker }}{% endif %}>
         <div class="flex items-start gap-3">
             {{ integration_ui.palette_icon('shield-check', 'neutral', size='sm') }}
             <div class="min-w-0">
@@ -76,13 +81,18 @@
 {%- endmacro %}
 {% macro verification_panel(title, description, value='', copy_label='Copy', metadata=(), status_label='', status_tone='info', status_icon=none, evidence='', observed_series='', observed_value='', error_detail='', unavailable='', legacy_marker='', unavailable_marker='') -%}
     <section class="overflow-hidden rounded-xl border border-outline-default bg-surface-card"
-             data-kaori-provider-capability-technical-check{% if legacy_marker %} {{ legacy_marker }}{% endif %}{% if unavailable_marker and unavailable %} {{ unavailable_marker }}{% endif %}{% if value %} x-data="{ copied: false }"{% endif %}>
+             data-kaori-provider-capability-technical-check
+             {% if legacy_marker %}{{ legacy_marker }}{% endif %}
+             {% if unavailable_marker and unavailable %}{{ unavailable_marker }}{% endif %}
+             {% if value %}x-data="{ copied: false }"{% endif %}>
         <header class="flex flex-col gap-3 border-b border-outline-subtle px-5 py-4 sm:flex-row sm:items-start sm:justify-between">
             <div class="flex min-w-0 items-start gap-3">
                 {{ integration_ui.palette_icon('terminal-square', 'neutral' if unavailable else 'info', size='md') }}
                 <div class="min-w-0">
                     <h3 class="text-sm font-semibold text-content-primary">{{ title }}</h3>
-                    {% if description %}<p class="mt-1 text-xs leading-5 text-content-secondary [overflow-wrap:anywhere]">{{ description }}</p>{% endif %}
+                    {% if description %}
+                        <p class="mt-1 text-xs leading-5 text-content-secondary [overflow-wrap:anywhere]">{{ description }}</p>
+                    {% endif %}
                 </div>
             </div>
             {% if value %}
@@ -96,9 +106,7 @@
         </header>
         {% if metadata or status_label %}
             <div class="flex flex-wrap items-center gap-2 border-b border-outline-subtle bg-surface-subtle px-5 py-3">
-                {% for item in metadata %}
-                    {{ table_label.metadata_label(item) }}
-                {% endfor %}
+                {% for item in metadata %}{{ table_label.metadata_label(item) }}{% endfor %}
                 {% if status_label %}
                     {{ table_label.status_label(status_label, status_tone, status_icon) }}
                 {% endif %}
@@ -106,10 +114,18 @@
         {% endif %}
         {% if evidence or observed_series or observed_value or error_detail %}
             <div class="space-y-2 border-b border-outline-subtle px-5 py-3 text-xs leading-5 text-content-secondary [overflow-wrap:anywhere]">
-                {% if evidence %}<p>{{ evidence }}</p>{% endif %}
-                {% if observed_series %}<p><span class="font-semibold text-content-primary">Observed Series:</span> {{ observed_series }}</p>{% endif %}
-                {% if observed_value %}<p><span class="font-semibold text-content-primary">Observed Value:</span> {{ observed_value }}</p>{% endif %}
-                {% if error_detail %}<p><span class="font-semibold text-status-critical-text">Provider Error:</span> {{ error_detail }}</p>{% endif %}
+                {% if evidence %}
+                    <p>{{ evidence }}</p>
+                {% endif %}
+                {% if observed_series %}
+                    <p><span class="font-semibold text-content-primary">Observed Series:</span> {{ observed_series }}</p>
+                {% endif %}
+                {% if observed_value %}
+                    <p><span class="font-semibold text-content-primary">Observed Value:</span> {{ observed_value }}</p>
+                {% endif %}
+                {% if error_detail %}
+                    <p><span class="font-semibold text-status-critical-text">Provider Error:</span> {{ error_detail }}</p>
+                {% endif %}
             </div>
         {% endif %}
         {% if value %}
@@ -125,21 +141,25 @@
     {% set status_tone = 'ready' if row.available else ('validation_required' if row.status_key == 'unverified' else ('blocked' if row.required else 'degraded')) %}
     {% set icon_tone = 'normal' if row.available else ('info' if row.status_key == 'unverified' else ('critical' if row.required else 'warning')) %}
     {% set facts = [
-                        ('Category', row.category|title, provider_label ~ ' capability domain'),
-                        ('Requirement', 'Required' if row.required else 'Optional', 'Core contract' if row.required else 'Optional capability depth'),
-                        ('Evidence Owner', evidence_owner, 'Authoritative validation source'),
-                        ('Verification Coverage', row.technical_checks|length ~ ' Check' ~ ('' if row.technical_checks|length == 1 else 's'), 'Registered technical verification')
-                    ] %}
+            ('Category', row.category|title, provider_label ~ ' capability domain'),
+            ('Requirement', 'Required' if row.required else 'Optional', 'Core contract' if row.required else 'Optional capability depth'),
+            ('Evidence Owner', evidence_owner, 'Authoritative validation source'),
+            ('Verification Coverage', row.technical_checks|length ~ ' Check' ~ ('' if row.technical_checks|length == 1 else 's'), 'Registered technical verification')
+        ] %}
     <div class="space-y-4" data-kaori-provider-capability-modal-content>
         {{ contract(facts, status_tone, row.status_label, icon_tone) }}
         {% call grouped_section('Validation Evidence', 'file-check-2', 'data-kaori-provider-capability-evidence') %}
-            {% call field('Observation') %}{{ row.evidence }}{% endcall %}
+            {% call field('Observation') %}
+                {{ row.evidence }}
+            {% endcall %}
             {% call field('Success Criteria', 'data-kaori-provider-capability-success-criteria') %}
                 {{ row.success_criteria }}
             {% endcall %}
         {% endcall %}
         {% call grouped_section('Operational Decision', 'workflow', 'data-kaori-provider-capability-operational-decision') %}
-            {% call field('Impact', 'data-kaori-provider-capability-impact') %}{{ row.impact }}{% endcall %}
+            {% call field('Impact', 'data-kaori-provider-capability-impact') %}
+                {{ row.impact }}
+            {% endcall %}
             {% call field('Next Action', 'data-kaori-provider-capability-action') %}
                 <p>{{ row.next_action }}</p>
                 {% if not row.available and row.remediation %}
@@ -168,9 +188,9 @@
                         error_detail=check.error_detail) }}
             {% if check.registered_query and check.registered_query != check.query %}
                 {{ verification_panel('Registered Analytics Query',
-                            'Registered expression; distinct from the observed technical evidence.',
-                            value=check.registered_query,
-                            metadata=[check.label]) }}
+                                'Registered expression; distinct from the observed technical evidence.',
+                                value=check.registered_query,
+                                metadata=[check.label]) }}
             {% endif %}
         {% endfor %}
         {{ boundary(evidence_boundary) }}

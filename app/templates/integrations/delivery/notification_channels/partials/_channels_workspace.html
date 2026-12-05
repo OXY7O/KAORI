@@ -42,7 +42,7 @@
                     <div class="min-w-0">
                         <div class="flex flex-wrap items-center gap-2">
                             <h2 class="text-base font-semibold leading-6 text-content-primary">Channel Registry</h2>
-                            {{ table_label.metadata_label(table_label.count_text(payload.providers|length, 'Provider'), icon='network') }}
+                            {{ table_label.metadata_label(table_label.count_text(payload.providers|length, 'Provider') , icon='network') }}
                         </div>
                         <p class="mt-0.5 text-xs leading-5 text-content-muted">Configure reusable destinations, validate delivery, and control which KAORI capabilities may use each channel.</p>
                     </div>
@@ -167,7 +167,7 @@
                         'Consumers select eligible channels; KAORI owns credentials, delivery policy enforcement and committed evidence.'
                         ],
                         placement='right',
-                        variant='guide')) }}
+                        variant='guide') ) }}
             <div class="{{ table_block.inventory_filter_bar_classes() }}">
                 {% call table_registry.filter_form('notification_channels.index',
                     'notification-channel-registry',

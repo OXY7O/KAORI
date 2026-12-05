@@ -29,10 +29,14 @@ def test_database_source_and_revision_agree(
 ) -> None:
     source = f'{domain}_S3_CREDENTIAL_SOURCE'
     revision = f'{domain}_S3_DATABASE_REVISION'
-    assert select_storage_credential_source(
-        domain, {source: configured, revision: configured_revision},
-        {source: declared, revision: declared_revision},
-    ) == expected
+    assert (
+        select_storage_credential_source(
+            domain,
+            {source: configured, revision: configured_revision},
+            {source: declared, revision: declared_revision},
+        )
+        == expected
+    )
 
 
 def test_legacy_selection_preserves_authority() -> None:

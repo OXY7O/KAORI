@@ -19,9 +19,16 @@ REF = 'a' * 64
 def test_exact_boundaries(remaining, state):
     now = datetime(2026, 11, 30, tzinfo=UTC)
     observation = expiry.RuntimeExpiryObservation('report', CLUSTER, REF, now, now + timedelta(seconds=remaining))
-    assert expiry.expiry_state(
-        observation, scope='report', cluster_id=CLUSTER, delivery_ref=REF, now=now,
-    ) == state
+    assert (
+        expiry.expiry_state(
+            observation,
+            scope='report',
+            cluster_id=CLUSTER,
+            delivery_ref=REF,
+            now=now,
+        )
+        == state
+    )
 
 
 def test_unknown_for_missing_stale_future_or_mismatched_delivery():
@@ -35,9 +42,16 @@ def test_unknown_for_missing_stale_future_or_mismatched_delivery():
         expiry.RuntimeExpiryObservation('report', CLUSTER, REF, now + timedelta(seconds=1), now + timedelta(hours=1)),
         expiry.RuntimeExpiryObservation('report', CLUSTER, REF, now, now + timedelta(hours=25)),
     ):
-        assert expiry.expiry_state(
-            observation, scope='report', cluster_id=CLUSTER, delivery_ref=REF, now=now,
-        ) == 'unknown'
+        assert (
+            expiry.expiry_state(
+                observation,
+                scope='report',
+                cluster_id=CLUSTER,
+                delivery_ref=REF,
+                now=now,
+            )
+            == 'unknown'
+        )
 
 
 @pytest.fixture
@@ -73,8 +87,11 @@ def native(monkeypatch):
 
 def observe(scope='report'):
     return expiry.observe_runtime_expiry(
-        scope=scope, cluster_id=CLUSTER, delivery_ref=REF,
-        secret_id='synthetic-secret', token='synthetic-inspector',
+        scope=scope,
+        cluster_id=CLUSTER,
+        delivery_ref=REF,
+        secret_id='synthetic-secret',
+        token='synthetic-inspector',
     )
 
 
@@ -90,8 +107,10 @@ def test_native_lookup_exact_role_and_no_material_in_observation(native, scope, 
     transport, _, _ = native
     observation = observe(scope)
     transport._request.assert_any_call(
-        '/v1/auth/' + role + '/secret-id/lookup', method='POST',
-        token='synthetic-inspector', payload={'secret_id': 'synthetic-secret'},
+        '/v1/auth/' + role + '/secret-id/lookup',
+        method='POST',
+        token='synthetic-inspector',
+        payload={'secret_id': 'synthetic-secret'},
     )
     assert expiry._require_current_cluster.call_count == 2
     assert observation.scope == scope
@@ -154,19 +173,26 @@ def test_denied_native_lookup_does_not_infer_expired(native):
     with pytest.raises(SecretProviderError, match='expiry observation is unqualified'):
         observe()
 
+
 def test_expected_accessor_mismatch_denied(native):
     with pytest.raises(SecretProviderError, match='expiry observation is unqualified'):
         expiry.observe_runtime_expiry(
-            scope='report', cluster_id=CLUSTER, delivery_ref=REF,
-            secret_id='synthetic-secret', token='synthetic-inspector',
+            scope='report',
+            cluster_id=CLUSTER,
+            delivery_ref=REF,
+            secret_id='synthetic-secret',
+            token='synthetic-inspector',
             expected_accessor='wrong-accessor',
         )
 
 
 def test_expected_accessor_match_qualified(native):
     observation = expiry.observe_runtime_expiry(
-        scope='report', cluster_id=CLUSTER, delivery_ref=REF,
-        secret_id='synthetic-secret', token='synthetic-inspector',
+        scope='report',
+        cluster_id=CLUSTER,
+        delivery_ref=REF,
+        secret_id='synthetic-secret',
+        token='synthetic-inspector',
         expected_accessor='never-return-this-accessor',
     )
     assert observation.scope == 'report'

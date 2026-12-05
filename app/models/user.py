@@ -58,7 +58,10 @@ class User(UserMixin, db.Model):
     password_hash: Mapped[str] = mapped_column(db.String(255), nullable=False, default='')
 
     must_change_password: Mapped[bool] = mapped_column(
-        db.Boolean, nullable=False, default=False, server_default=db.false(),
+        db.Boolean,
+        nullable=False,
+        default=False,
+        server_default=db.false(),
     )
 
     auth_session_version: Mapped[int] = mapped_column(

@@ -25,6 +25,7 @@ def test_lightweight_local_readiness_never_scans_artifact_tree(monkeypatch, tmp_
     assert 'reports_file_count' not in result
     assert 'reports_total_size' not in result
 
+
 @pytest.mark.parametrize('credential_failure', [True, False])
 def test_readiness_distinguishes_credential_failure_from_connection_failure(monkeypatch, credential_failure):
     app = Flask(__name__)

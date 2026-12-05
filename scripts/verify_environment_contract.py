@@ -26,8 +26,12 @@ RELEASE_KEYS = {'KAORI_IMAGE', 'APP_VERSION', 'APP_BUILD_SHA', 'APP_BUILD_DATE'}
 # Existing adapters still own these process variables. Neither public
 # product example may expose them; this is not an exemption for unknown keys.
 PRODUCT_ADAPTER_OWNED_KEYS = {
-    'APP_ENV', 'REDIS_URL', 'CELERY_BROKER_URL', 'CELERY_RESULT_BACKEND',
-    'RATELIMIT_STORAGE_URI', 'KAORI_AUTOMATION_LOCALHOST_PILOT_ENABLED',
+    'APP_ENV',
+    'REDIS_URL',
+    'CELERY_BROKER_URL',
+    'CELERY_RESULT_BACKEND',
+    'RATELIMIT_STORAGE_URI',
+    'KAORI_AUTOMATION_LOCALHOST_PILOT_ENABLED',
 }
 PRODUCT_CAPACITY_KEYS = {'INVENTORY_WORKER_CONCURRENCY', 'REPORTS_WORKER_CONCURRENCY'}
 # These exact names have a mode-specific authority, not a public template input.
@@ -137,6 +141,7 @@ ISOLATED_PROFILE_KEYS = {
 }
 INSTALLER_SELECTION_KEYS = {
     'KAORI_DEV_RUNTIME_MODE',
+    'KAORI_POSTGRES_DEPLOYMENT_PROFILE',
     'KAORI_INTERNAL_SECRET_STORE_ENDPOINT',
     'KAORI_INTERNAL_SECRET_STORE_PROVIDER',
 }
@@ -150,12 +155,20 @@ SCOPED_PROVIDER_ORIGIN_KEYS = {
 }
 RETIRED_PROVIDER_ORIGIN_KEYS = {'INTEGRATION_HARBOR_ALLOWED_ORIGINS'}
 SHARED_PROVIDER_TRUST_KEYS = (
-    SCOPED_PROVIDER_CA_KEYS | SCOPED_PROVIDER_ORIGIN_KEYS | RETIRED_PROVIDER_ORIGIN_KEYS
+    SCOPED_PROVIDER_CA_KEYS
+    | SCOPED_PROVIDER_ORIGIN_KEYS
+    | RETIRED_PROVIDER_ORIGIN_KEYS
     | {'INTEGRATION_HARBOR_CA_BUNDLE', 'INTEGRATION_MINIO_CA_BUNDLE'}
 )
 MODE_SPECIFIC_KEYS = (
-    SHARED_PROVIDER_TRUST_KEYS | INSTALLER_SELECTION_KEYS | LEGACY_STORAGE_TARGET_KEYS | NATIVE_STARTUP_KEYS | NATIVE_STORAGE_KEYS | ISOLATED_PROFILE_KEYS
-    | LEGACY_STATIC_CREDENTIAL_KEYS | LEGACY_STORAGE_SELECTOR_KEYS
+    SHARED_PROVIDER_TRUST_KEYS
+    | INSTALLER_SELECTION_KEYS
+    | LEGACY_STORAGE_TARGET_KEYS
+    | NATIVE_STARTUP_KEYS
+    | NATIVE_STORAGE_KEYS
+    | ISOLATED_PROFILE_KEYS
+    | LEGACY_STATIC_CREDENTIAL_KEYS
+    | LEGACY_STORAGE_SELECTOR_KEYS
 )
 DEV_PRIVATE_KEYS = DEV_GENERATED_KEYS | LEGACY_STARTUP_KEYS
 COMPOSE_COMPAT_KEYS = {'KAORI_ENV_FILE', 'KAORI_BIND_ADDRESS', 'KAORI_PORT', 'KAORI_RELEASE_ENV_FILE'}
@@ -379,7 +392,9 @@ def verify_mode_specific_ownership(development_keys: set[str], persistent_sets: 
 
     leaked_development = sorted((owned | DEVCONTAINER_BOOTSTRAP_SECRET_KEYS) & development_keys)
     if leaked_development:
-        raise AssertionError('Private or mode-specific inputs in development template: ' + ', '.join(leaked_development))
+        raise AssertionError(
+            'Private or mode-specific inputs in development template: ' + ', '.join(leaked_development)
+        )
     persistent_union = set().union(*persistent_sets.values())
     leaked_production = sorted(MODE_SPECIFIC_KEYS & persistent_union)
     if leaked_production:
@@ -399,17 +414,25 @@ def verify_mode_specific_ownership(development_keys: set[str], persistent_sets: 
 def verify_fresh_storage_env(path: Path) -> None:
     """Reject obsolete storage inputs from a real fresh application ENV; never display values."""
     retired = (
-        LEGACY_STORAGE_SELECTOR_KEYS | LEGACY_STORAGE_TARGET_KEYS | NATIVE_STORAGE_KEYS
-        | RETIRED_REPORT_DOMAIN_KEYS | RETIRED_REPORT_RETENTION_KEYS
+        LEGACY_STORAGE_SELECTOR_KEYS
+        | LEGACY_STORAGE_TARGET_KEYS
+        | NATIVE_STORAGE_KEYS
+        | RETIRED_REPORT_DOMAIN_KEYS
+        | RETIRED_REPORT_RETENTION_KEYS
         | {key for key in LEGACY_STATIC_CREDENTIAL_KEYS if key.startswith(('REPORT_', 'ARCHIVE_'))}
         | {'AWS_CA_BUNDLE'}
     )
-    assignment = re.compile(r'''^[ \t]*(?:export[ \t]+)?['"]?([A-Z][A-Z0-9_]*)['"]?[ \t]*=''')
-    keys = {match.group(1) for line in path.read_text(encoding='utf-8-sig').splitlines()
-            if (match := assignment.match(line)) is not None}
+    assignment = re.compile(r"""^[ \t]*(?:export[ \t]+)?['"]?([A-Z][A-Z0-9_]*)['"]?[ \t]*=""")
+    keys = {
+        match.group(1)
+        for line in path.read_text(encoding='utf-8-sig').splitlines()
+        if (match := assignment.match(line)) is not None
+    }
     forbidden_provider = sorted(SHARED_PROVIDER_TRUST_KEYS & keys)
     if forbidden_provider:
-        raise AssertionError('Fresh application ENV contains retired provider trust inputs: ' + ', '.join(forbidden_provider))
+        raise AssertionError(
+            'Fresh application ENV contains retired provider trust inputs: ' + ', '.join(forbidden_provider)
+        )
     forbidden = sorted(retired & keys)
     if forbidden:
         raise AssertionError('Fresh application ENV contains retired storage inputs: ' + ', '.join(forbidden))
@@ -425,8 +448,11 @@ def verify_product_template_parity() -> None:
         raise AssertionError('Product ENV active keys or order differ')
     public_keys = documented_env_keys('.env.example') | documented_env_keys(PRODUCT_CAPACITY_TEMPLATE)
     private = (
-        RELEASE_KEYS | PRODUCT_ADAPTER_OWNED_KEYS | SENSITIVE_KEYS
-        | MODE_SPECIFIC_KEYS | DEVCONTAINER_BOOTSTRAP_SECRET_KEYS
+        RELEASE_KEYS
+        | PRODUCT_ADAPTER_OWNED_KEYS
+        | SENSITIVE_KEYS
+        | MODE_SPECIFIC_KEYS
+        | DEVCONTAINER_BOOTSTRAP_SECRET_KEYS
     ) & public_keys
     if private:
         raise AssertionError('Private or adapter-owned product ENV keys: ' + ', '.join(sorted(private)))
@@ -438,8 +464,12 @@ def verify_product_template_parity() -> None:
         key, separator, value = first.partition('=')
         other_key, other_separator, other_value = second.partition('=')
         if (
-            key != other_key or key not in PRODUCT_CAPACITY_KEYS or not separator or not other_separator
-            or not re.fullmatch(r'[1-9][0-9]*', value) or not re.fullmatch(r'[1-9][0-9]*', other_value)
+            key != other_key
+            or key not in PRODUCT_CAPACITY_KEYS
+            or not separator
+            or not other_separator
+            or not re.fullmatch(r'[1-9][0-9]*', value)
+            or not re.fullmatch(r'[1-9][0-9]*', other_value)
         ):
             raise AssertionError('Product ENV differs outside reviewed capacity recommendations')
     guide = read(OWNERSHIP_GUIDE)
@@ -470,8 +500,12 @@ def verify() -> None:
     persistent_sets = {relative: documented_env_keys(relative) for relative in PERSISTENT_PRODUCTION_TEMPLATES}
     mode_owned = verify_mode_specific_ownership(development_keys, persistent_sets)
     missing_development = sorted(
-        (common_keys | development_compose_keys) - DEVCONTAINER_BOOTSTRAP_SECRET_KEYS - mode_owned
-        - PRODUCT_ADAPTER_OWNED_KEYS - RELEASE_KEYS - development_keys
+        (common_keys | development_compose_keys)
+        - DEVCONTAINER_BOOTSTRAP_SECRET_KEYS
+        - mode_owned
+        - PRODUCT_ADAPTER_OWNED_KEYS
+        - RELEASE_KEYS
+        - development_keys
     )
     if missing_development:
         raise AssertionError('.env.example is missing environment contract keys: ' + ', '.join(missing_development))
@@ -514,7 +548,13 @@ def verify() -> None:
         shared_documented_keys=development_keys | persistent_union | rc_keys,
     )
     documented_runtime_inventory = (
-        development_keys | persistent_union | rc_keys | RELEASE_KEYS | COMPOSE_COMPAT_KEYS | worker_only_secrets | mode_owned
+        development_keys
+        | persistent_union
+        | rc_keys
+        | RELEASE_KEYS
+        | COMPOSE_COMPAT_KEYS
+        | worker_only_secrets
+        | mode_owned
         | PRODUCT_ADAPTER_OWNED_KEYS
     )
     undocumented_runtime = sorted(runtime_keys - documented_runtime_inventory)

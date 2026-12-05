@@ -13,7 +13,9 @@ def test_empty_plan_only_creates_reviewed_objects(monkeypatch):
     monkeypatch.setattr(bootstrap, '_read_metadata', lambda *args: {})
     monkeypatch.setattr(bootstrap, '_data', lambda *args: None)
     pending = bootstrap._plan(Mock(), 'fixture')
-    assert len(pending) == len(bootstrap.KV_MOUNTS) + len(bootstrap.AUTH_MOUNTS) + len(bootstrap.POLICIES) + len(bootstrap.ROLES)
+    assert len(pending) == len(bootstrap.KV_MOUNTS) + len(bootstrap.AUTH_MOUNTS) + len(bootstrap.POLICIES) + len(
+        bootstrap.ROLES
+    )
     assert {path for path, _ in pending} == (
         {f'/v1/sys/mounts/{name}' for name in bootstrap.KV_MOUNTS}
         | {f'/v1/sys/auth/{name}' for name in bootstrap.AUTH_MOUNTS}
@@ -25,7 +27,9 @@ def test_empty_plan_only_creates_reviewed_objects(monkeypatch):
 
 def test_existing_conflict_rejected_before_provider_write(monkeypatch):
     monkeypatch.setattr(bootstrap, '_verify_internal_audit', Mock())
-    monkeypatch.setattr(bootstrap, '_read_metadata', lambda *args: {'kaori-config/': {'type': 'kv', 'options': {'version': '1'}}})
+    monkeypatch.setattr(
+        bootstrap, '_read_metadata', lambda *args: {'kaori-config/': {'type': 'kv', 'options': {'version': '1'}}}
+    )
     transport = Mock()
     with pytest.raises(SecretProviderError):
         bootstrap._plan(transport, 'fixture')
@@ -100,8 +104,13 @@ def test_native_registration_has_no_direct_authentication_fallback():
     from app.integrations.secrets_management.secrets_pki.providers.openbao import service
 
     values = service.OpenBaoConnectionInput(
-        'KAORI Internal Secret Store', 'internal', bootstrap.ENDPOINT, 'fixture',
-        bootstrap.REGISTRATION_AUTH_MOUNT, bootstrap.REGISTRATION_PROXY_ROLE, '',
+        'KAORI Internal Secret Store',
+        'internal',
+        bootstrap.ENDPOINT,
+        'fixture',
+        bootstrap.REGISTRATION_AUTH_MOUNT,
+        bootstrap.REGISTRATION_PROXY_ROLE,
+        '',
     )
     with pytest.raises(SecretProviderError, match='does not expose'):
         service.authenticate_connection(values)
@@ -124,16 +133,28 @@ def test_bootstrap_does_not_provision_legacy_registration():
     assert bootstrap.REGISTRATION_PROXY_ROLE == 'registration'
 
 
-@pytest.mark.parametrize('change', [
-    {'token_policies': ['root']}, {'token_no_default_policy': False},
-    {'token_explicit_max_ttl': 0}, {'token_type': 'batch'},
-    {'token_period': 300}, {'token_num_uses': 1}, {'certificate': ''},
-])
+@pytest.mark.parametrize(
+    'change',
+    [
+        {'token_policies': ['root']},
+        {'token_no_default_policy': False},
+        {'token_explicit_max_ttl': 0},
+        {'token_type': 'batch'},
+        {'token_period': 300},
+        {'token_num_uses': 1},
+        {'certificate': ''},
+    ],
+)
 def test_native_registration_role_limits_are_exact(change):
     role = {
-        'token_policies': [bootstrap.REGISTRATION_POLICY], 'token_no_default_policy': True,
-        'token_type': 'service', 'token_ttl': 300, 'token_max_ttl': 900,
-        'token_explicit_max_ttl': 900, 'token_period': 0, 'token_num_uses': 0,
+        'token_policies': [bootstrap.REGISTRATION_POLICY],
+        'token_no_default_policy': True,
+        'token_type': 'service',
+        'token_ttl': 300,
+        'token_max_ttl': 900,
+        'token_explicit_max_ttl': 900,
+        'token_period': 0,
+        'token_num_uses': 0,
         'certificate': 'fixture-public-certificate',
     }
     assert bootstrap._role_matches_native_registration(role)
@@ -146,9 +167,9 @@ def test_native_certificate_enrollment_is_create_only(monkeypatch):
     monkeypatch.setattr(bootstrap, '_transport', lambda _: transport)
     monkeypatch.setattr(bootstrap, '_registered', lambda _: None)
     monkeypatch.setattr(bootstrap, '_read_metadata', lambda *args: {})
-    monkeypatch.setattr(bootstrap, '_data', lambda *args: (
-        {'policies': ['root']} if args[-1].endswith('lookup-self') else None
-    ))
+    monkeypatch.setattr(
+        bootstrap, '_data', lambda *args: {'policies': ['root']} if args[-1].endswith('lookup-self') else None
+    )
     monkeypatch.setattr(bootstrap, '_require_current_cluster', Mock())
     monkeypatch.setattr(bootstrap, '_require_native_registration_role', Mock())
     write = Mock()
@@ -173,11 +194,14 @@ def test_native_certificate_enrollment_denies_conflicting_mount(monkeypatch):
     write.assert_not_called()
 
 
-@pytest.mark.parametrize('change', [
-    {'tls_ca_pem': 'external-public-ca'},
-    {'secret_id': 'unexpected-credential'},
-    {'ownership': 'external'},
-])
+@pytest.mark.parametrize(
+    'change',
+    [
+        {'tls_ca_pem': 'external-public-ca'},
+        {'secret_id': 'unexpected-credential'},
+        {'ownership': 'external'},
+    ],
+)
 def test_combined_native_proxy_rejects_external_trust_and_credentials(monkeypatch, change):
     from dataclasses import replace
 
@@ -190,8 +214,13 @@ def test_combined_native_proxy_rejects_external_trust_and_credentials(monkeypatc
     observe = Mock()
     monkeypatch.setattr(service, 'verify_native_registration_proxy', observe)
     values = service.OpenBaoConnectionInput(
-        'KAORI Internal Secret Store', 'internal', bootstrap.ENDPOINT, 'fixture',
-        bootstrap.REGISTRATION_AUTH_MOUNT, bootstrap.REGISTRATION_PROXY_ROLE, '',
+        'KAORI Internal Secret Store',
+        'internal',
+        bootstrap.ENDPOINT,
+        'fixture',
+        bootstrap.REGISTRATION_AUTH_MOUNT,
+        bootstrap.REGISTRATION_PROXY_ROLE,
+        '',
     )
     with pytest.raises(SecretProviderError, match='identity is not qualified'):
         service.verify_native_registration_values(replace(values, **change))
@@ -208,8 +237,13 @@ def test_combined_native_proxy_requires_installer_ca(monkeypatch):
     observe = Mock()
     monkeypatch.setattr(service, 'verify_native_registration_proxy', observe)
     values = service.OpenBaoConnectionInput(
-        'KAORI Internal Secret Store', 'internal', bootstrap.ENDPOINT, 'fixture',
-        bootstrap.REGISTRATION_AUTH_MOUNT, bootstrap.REGISTRATION_PROXY_ROLE, '',
+        'KAORI Internal Secret Store',
+        'internal',
+        bootstrap.ENDPOINT,
+        'fixture',
+        bootstrap.REGISTRATION_AUTH_MOUNT,
+        bootstrap.REGISTRATION_PROXY_ROLE,
+        '',
     )
     with pytest.raises(SecretProviderError, match='identity is not qualified'):
         service.verify_native_registration_values(values)

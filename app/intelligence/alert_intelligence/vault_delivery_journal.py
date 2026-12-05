@@ -23,21 +23,25 @@ def firing_journal(case: AlertCase, *, lock: bool = False) -> list[NotificationD
         NotificationDelivery.query.filter(
             NotificationDelivery.event_type == 'alert_ops.firing',
             NotificationDelivery.event_key.startswith(f'alert-case:{case.public_id}:firing:', autoescape=True),
-        ).order_by(NotificationDelivery.id.asc()).limit(2)
+        )
+        .order_by(NotificationDelivery.id.asc())
+        .limit(2)
     )
     return (query.with_for_update() if lock else query).populate_existing().all()
 
 
 def claim_exists(case: AlertCase) -> bool:
-    return AuditEvent.query.filter_by(
-        target_type='alert_case', target_id=case.public_id, action=CLAIM_ACTION
-    ).first() is not None
+    return (
+        AuditEvent.query.filter_by(target_type='alert_case', target_id=case.public_id, action=CLAIM_ACTION).first()
+        is not None
+    )
 
 
 def _latest_audit(case: AlertCase, action: str) -> AuditEvent | None:
     return (
         AuditEvent.query.filter_by(target_type='alert_case', target_id=case.public_id, action=action)
-        .order_by(AuditEvent.id.desc()).first()
+        .order_by(AuditEvent.id.desc())
+        .first()
     )
 
 

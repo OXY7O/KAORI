@@ -73,7 +73,9 @@ class VaultConnectionForm(FlaskForm):
     pki_stored_certs_enabled = BooleanField('Enable Stored PKI Certificate Collection', default=False)
     connection_test_proof = StringField('Connection Test Proof', validators=[Optional()])
     ca_trust_mode = RadioField(
-        'TLS Trust', choices=[('system', 'System CA Trust'), ('custom', 'Custom CA Trust')], default='system',
+        'TLS Trust',
+        choices=[('system', 'System CA Trust'), ('custom', 'Custom CA Trust')],
+        default='system',
     )
     ca_file = FileField('Custom CA Certificate File')
     ca_pem = TextAreaField('Public CA material')

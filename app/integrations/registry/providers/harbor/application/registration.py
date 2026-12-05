@@ -29,13 +29,19 @@ _FINGERPRINT_FIELDS = (
 
 
 def issue_registration_proof(*, values: HarborRegistrationInput, user_id: int, origin_revision: int) -> str:
-    if type(origin_revision) is not int or origin_revision < 1 or (
-        require_origin_revision('harbor', values.endpoint) != origin_revision
+    if (
+        type(origin_revision) is not int
+        or origin_revision < 1
+        or (require_origin_revision('harbor', values.endpoint) != origin_revision)
     ):
         raise ValueError('Origin approval changed during testing. Run Test Connection again.')
-    return _serializer().dumps({
-        'user_id': int(user_id), 'fingerprint': _input_fingerprint(values), 'origin_revision': origin_revision,
-    })
+    return _serializer().dumps(
+        {
+            'user_id': int(user_id),
+            'fingerprint': _input_fingerprint(values),
+            'origin_revision': origin_revision,
+        }
+    )
 
 
 def verify_registration_proof(

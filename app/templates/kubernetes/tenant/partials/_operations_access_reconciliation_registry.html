@@ -43,7 +43,7 @@
         none,
         header_actions=header_actions,
         result_count=operations_access_pagination.total_items,
-        guide=info_tip.render('tenant-operations-access-reconciliation-guide', 'Access Reconciliation', 'Compare committed Access Grants with recorded Kubernetes RBAC reconciliation.', ['Grant state and reconciliation state are separate.', 'Use Access Grants for authorized changes; this registry is read-only.'], placement='right', variant='guide')) }}
+        guide=info_tip.render('tenant-operations-access-reconciliation-guide', 'Access Reconciliation', 'Compare committed Access Grants with recorded Kubernetes RBAC reconciliation.', ['Grant state and reconciliation state are separate.', 'Use Access Grants for authorized changes; this registry is read-only.'], placement='right', variant='guide') ) }}
     <div class="{{ table_ui.inventory_filter_bar_classes() }}">
         {% call registry_ui.filter_form(
             'tenant.operations',

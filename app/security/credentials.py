@@ -1,8 +1,5 @@
 from __future__ import annotations
 
-import base64
-import binascii
-import hashlib
 import os
 from typing import Any
 
@@ -11,11 +8,17 @@ from flask import Flask, current_app, has_app_context
 from sqlalchemy import Text
 from sqlalchemy.types import TypeDecorator
 
+from app.security.credential_crypto import (
+    CredentialEncryptionError as CredentialEncryptionError,
+)
+from app.security.credential_crypto import (
+    _fernet_for as _fernet_for,
+)
+from app.security.credential_crypto import (
+    normalize_keyring as normalize_keyring,
+)
+
 _PREFIX = 'enc:v1:'
-
-
-class CredentialEncryptionError(RuntimeError):
-    """Raised when KAORI cannot encrypt or decrypt an integration credential."""
 
 
 _KEYRING_EXTENSION = 'kaori_integration_keyring'
@@ -57,25 +60,6 @@ def _configured_secrets() -> tuple[str, ...]:
         previous_raw = os.getenv('INTEGRATION_CREDENTIAL_PREVIOUS_KEYS') or ''
 
     return normalize_keyring(configured, previous_raw)
-
-
-def normalize_keyring(current: str, previous_raw: str) -> tuple[str, ...]:
-    """Canonical effective legacy key ordering, shared with relocation checks."""
-    current = current.strip()
-    if not current:
-        raise CredentialEncryptionError('INTEGRATION_CREDENTIAL_KEY is required for integration credentials.')
-    previous = tuple(value.strip() for value in previous_raw.split(',') if value.strip())
-    return tuple(dict.fromkeys((current, *previous)))
-
-
-def _fernet_for(secret_value: str) -> Fernet:
-    secret = secret_value.encode('utf-8')
-    try:
-        decoded = base64.urlsafe_b64decode(secret)
-    except (ValueError, binascii.Error):
-        decoded = b''
-    key = secret if len(decoded) == 32 else base64.urlsafe_b64encode(hashlib.sha256(secret).digest())
-    return Fernet(key)
 
 
 def _fernet() -> Fernet:

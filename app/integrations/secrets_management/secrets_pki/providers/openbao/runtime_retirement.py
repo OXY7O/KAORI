@@ -8,7 +8,11 @@ import stat
 from typing import Any
 
 from app.integrations.secrets_management.secrets_pki.providers.kv2_http import KV2HTTPTransport
-from app.integrations.secrets_management.secrets_pki.providers.openbao.bootstrap import _policy, _role, _role_matches
+from app.integrations.secrets_management.secrets_pki.providers.openbao.policy_contract import (
+    _policy,
+    _role,
+    _role_matches,
+)
 from app.integrations.secrets_management.secrets_pki.providers.openbao.qualification import _require_current_cluster
 from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_expiry import _ROLE_PATHS, _printable
 from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_issuer_admission import _RUNTIME_POLICIES
@@ -37,7 +41,8 @@ def verify_retirement_token(transport: KV2HTTPTransport, token: str, *, scope: s
     code, response = transport._request('/v1/auth/token/lookup-self', token=token)
     data = response.get('data')
     if (
-        code != 200 or not isinstance(data, dict)
+        code != 200
+        or not isinstance(data, dict)
         or data.get('policies') != [f'kaori-runtime-{scope}-retirement-candidate']
         or data.get('identity_policies') not in (None, [])
         or data.get('renewable') is not False
@@ -52,15 +57,18 @@ def _read(fd: int, name: str) -> dict[str, Any]:
     with os.fdopen(file_fd, 'rb') as stream:
         info = os.fstat(stream.fileno())
         if (
-            not stat.S_ISREG(info.st_mode) or stat.S_IMODE(info.st_mode) != 0o600
-            or info.st_uid != os.geteuid() or info.st_nlink != 1 or not 0 < info.st_size <= 16384
+            not stat.S_ISREG(info.st_mode)
+            or stat.S_IMODE(info.st_mode) != 0o600
+            or info.st_uid != os.geteuid()
+            or info.st_nlink != 1
+            or not 0 < info.st_size <= 16384
         ):
             raise _deny()
         raw = stream.read(16385)
     value = json.loads(raw)
-    if not isinstance(value, dict) or raw != (
-        json.dumps(value, sort_keys=True, separators=(',', ':')) + '\n'
-    ).encode('ascii'):
+    if not isinstance(value, dict) or raw != (json.dumps(value, sort_keys=True, separators=(',', ':')) + '\n').encode(
+        'ascii'
+    ):
         raise _deny()
     return value
 
@@ -73,13 +81,18 @@ def _optional(fd: int, name: str) -> dict[str, Any] | None:
 
 
 def _native_role(
-    transport: KV2HTTPTransport, *, cluster_id: str, token: str, scope: str,
+    transport: KV2HTTPTransport,
+    *,
+    cluster_id: str,
+    token: str,
+    scope: str,
 ) -> None:
     _require_current_cluster(transport, cluster_id=cluster_id)
     verify_retirement_token(transport, token, scope=scope)
     code, response = transport._request('/v1/auth/' + _ROLE_PATHS[scope], token=token)
     if (
-        code != 200 or not isinstance(response.get('data'), dict)
+        code != 200
+        or not isinstance(response.get('data'), dict)
         or not _role_matches(response['data'], _role(_RUNTIME_POLICIES[scope], report=True))
     ):
         raise _deny()

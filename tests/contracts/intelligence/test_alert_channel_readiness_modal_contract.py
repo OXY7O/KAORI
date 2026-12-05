@@ -1,4 +1,5 @@
 """Read-only routing channel readiness, pagination, and modal isolation."""
+
 from pathlib import Path
 
 from flask import Flask
@@ -46,7 +47,9 @@ def test_readiness_is_scoped_paginated_and_redacted() -> None:
     assert registry['pagination']['page'] == 1
     assert all(row['eligible'] for row in registry['rows'])
 
-    empty = build_channel_readiness([], MultiDict({'channel_page': '999', 'channel_per_page': '999'}), domain='registry')
+    empty = build_channel_readiness(
+        [], MultiDict({'channel_page': '999', 'channel_per_page': '999'}), domain='registry'
+    )
     assert empty['rows'] == []
     assert empty['pagination']['page'] == 1
     assert empty['pagination']['per_page'] == 5
@@ -57,12 +60,16 @@ def test_channel_modal_renders_only_page_and_keeps_parent_history() -> None:
     app.add_url_rule('/intelligence/alert-intelligence', 'alert_intelligence.index', lambda: '')
     args = MultiDict({'channel_readiness': 'eligible'})
     result = build_channel_readiness(channel_options(), args, domain='kubernetes')
-    payload = {'channel_readiness': result, 'domain': 'kubernetes', 'domain_label': 'Kubernetes',
-               'selected_asset_key': 'cluster-1'}
+    payload = {
+        'channel_readiness': result,
+        'domain': 'kubernetes',
+        'domain_label': 'Kubernetes',
+        'selected_asset_key': 'cluster-1',
+    }
     with app.test_request_context('/intelligence/alert-intelligence?tab=routing'):
-        html = app.jinja_env.get_template(
-            'intelligence/partials/_alert_channel_readiness_dialog.html'
-        ).render(payload=payload)
+        html = app.jinja_env.get_template('intelligence/partials/_alert_channel_readiness_dialog.html').render(
+            payload=payload
+        )
     assert 'data-kaori-native-dialog' in html
     assert 'alert-channel-readiness-registry' in html
     assert html.count('data-kaori-dialog-close') == 2
@@ -84,7 +91,9 @@ def test_modal_refresh_returns_fragment_or_fails_closed(monkeypatch) -> None:
     app = Flask(__name__, template_folder=str(ROOT / 'app/templates'))
     app.add_url_rule('/intelligence/alert-intelligence', 'alert_intelligence.index', lambda: '')
     payload = {
-        'tab': 'routing', 'domain': 'kubernetes', 'selected_asset_key': 'cluster-1',
+        'tab': 'routing',
+        'domain': 'kubernetes',
+        'selected_asset_key': 'cluster-1',
         'channel_readiness': build_channel_readiness(channel_options(), MultiDict(), domain='kubernetes'),
     }
     monkeypatch.setattr(route_utils, 'get_alert_intelligence_payload', lambda args: payload)

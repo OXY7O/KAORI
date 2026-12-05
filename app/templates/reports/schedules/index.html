@@ -450,7 +450,7 @@
                     <div class="min-w-0">
                         <div class="flex flex-wrap items-center gap-2">
                             <h2 class="{{ table_ui.block_title_classes() }}">Schedule Automation Posture</h2>
-                            {{ table_label.metadata_label(table_label.count_text(payload.summary_cards|length, 'Indicator'), icon='layout-grid') }}
+                            {{ table_label.metadata_label(table_label.count_text(payload.summary_cards|length, 'Indicator') , icon='layout-grid') }}
                         </div>
                         <p class="{{ table_ui.block_description_classes() }}">Execution readiness, recurring definition volume, and the dependencies that govern unattended reporting.</p>
                     </div>
@@ -540,7 +540,7 @@
                                 <p class="text-xs font-semibold text-kaori-primary">Dependency Readiness</p>
                                 <h3 class="mt-1 text-sm font-semibold leading-5 text-content-primary">Automation Runtime Dependencies</h3>
                             </div>
-                            {{ table_label.metadata_label(table_label.count_text(payload.scheduler_context|length, 'Check'), icon='list-checks') }}
+                            {{ table_label.metadata_label(table_label.count_text(payload.scheduler_context|length, 'Check') , icon='list-checks') }}
                         </div>
                         <div class="mt-4 grid gap-x-6 gap-y-4 sm:grid-cols-2">
                             {% for item in payload.scheduler_context %}
@@ -573,8 +573,8 @@
         {% set runs_tab_query = payload.run_registry_query_params.copy() %}
         {% set _ = runs_tab_query.update({'run_page': payload.run_pagination.page, 'run_per_page': payload.run_pagination.per_page, 'workspace': 'runs'}) %}
         {{ section_intro.render('Reporting Automation',
-                                'Manage recurring report definitions and review retained schedule execution evidence.',
-                                id='reporting-automation-heading') }}
+                'Manage recurring report definitions and review retained schedule execution evidence.',
+                id='reporting-automation-heading') }}
         <section id="schedule-operations-workspace"
                  class="overflow-hidden rounded-2xl border border-outline-default bg-surface-card shadow-sm"
                  data-schedule-operations-workspace="framed-v3">
@@ -590,7 +590,7 @@
                 </div>
             </header>
             {{ framed_workspace_tabs.render_navigation([
-                        ('registry', 'Schedule Registry', 'calendar-range', url_for('reports.schedules', **registry_tab_query)),
+                        ('registry', 'Schedule Registry', 'calendar-range', url_for('reports.schedules', **registry_tab_query) ),
             ('runs', 'Recent Schedule Runs', 'history', url_for('reports.schedules', **runs_tab_query))
             ], payload.active_workspace, prefix='schedule-operations', aria_label='Schedule Operations Views', hx_target='#schedule-operations-workspace', hx_select='#schedule-operations-workspace') }}
             {% if payload.active_workspace == 'registry' %}
@@ -608,11 +608,11 @@
                                         <h3 class="text-base font-semibold leading-6 text-content-primary">Schedule Registry</h3>
                                         {{ table_label.result_count(payload.pagination.total_items) }}
                                         {{ info_tip.render('schedule-registry-guide',
-                                                           'Schedule Registry',
-                                                           'Review saved recurring report definitions. The result count follows the current filters across all pages.',
-                                                           items=['Definitions govern report scope, cadence, and delivery channels.', 'Run Now and unattended artifact execution depend on writable artifact storage and eligible execution controls.'],
-                                                           placement='right',
-                                                           variant='guide') }}
+                                                                                'Schedule Registry',
+                                                                                'Review saved recurring report definitions. The result count follows the current filters across all pages.',
+                                                                                items=['Definitions govern report scope, cadence, and delivery channels.', 'Run Now and unattended artifact execution depend on writable artifact storage and eligible execution controls.'],
+                                                                                placement='right',
+                                                                                variant='guide') }}
                                     </div>
                                     <p class="mt-1 text-sm leading-6 text-content-secondary">Filter and manage recurring report definitions, scope, timing, delivery, and execution state.</p>
                                 </div>
@@ -902,7 +902,9 @@
                                             class="{{ table_ui.action_classes() }}"><i data-lucide="trash-2" class="h-4 w-4" aria-hidden="true"></i>Delete</button>
                                     <form method="POST"
                                           action="{{ url_for('reports.run_schedule', schedule_id=schedule.id) }}">
-                                        {% if csrf_token is defined %}<input type="hidden" name="csrf_token" value="{{ csrf_token() }}">{% endif %}
+                                        {% if csrf_token is defined %}
+                                            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                                        {% endif %}
                                         <input type="hidden" name="next" value="{{ request.full_path.rstrip('?') }}">
                                         <button type="submit"
                                                 data-operation-submit
@@ -922,7 +924,9 @@
                                 <form method="POST"
                                       action="{{ url_for('reports.delete_schedule', schedule_id=schedule.id) }}"
                                       class="flex justify-end">
-                                    {% if csrf_token is defined %}<input type="hidden" name="csrf_token" value="{{ csrf_token() }}">{% endif %}
+                                    {% if csrf_token is defined %}
+                                        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                                    {% endif %}
                                     <input type="hidden" name="next" value="{{ request.full_path.rstrip('?') }}">
                                     <button type="submit"
                                             data-operation-submit
@@ -948,11 +952,11 @@
                                         <h3 class="text-base font-semibold leading-6 text-content-primary">Recent Schedule Runs</h3>
                                         {{ table_label.result_count(payload.run_pagination.total_items) }}
                                         {{ info_tip.render('schedule-runs-registry-guide',
-                                                           'Recent Schedule Runs',
-                                                           'Review retained Run Now and dispatcher lifecycle evidence. The result count follows the current run filters and period.',
-                                                           items=['Artifact generation and delivery outcomes are distinct evidence.', 'Retained run contract snapshots remain available after schedule deletion.'],
-                                                           placement='right',
-                                                           variant='guide') }}
+                                                                                'Recent Schedule Runs',
+                                                                                'Review retained Run Now and dispatcher lifecycle evidence. The result count follows the current run filters and period.',
+                                                                                items=['Artifact generation and delivery outcomes are distinct evidence.', 'Retained run contract snapshots remain available after schedule deletion.'],
+                                                                                placement='right',
+                                                                                variant='guide') }}
                                     </div>
                                     <p class="mt-1 text-sm leading-6 text-content-secondary">Search retained Run Now and dispatcher lifecycle evidence with server-backed filtering and pagination.</p>
                                 </div>

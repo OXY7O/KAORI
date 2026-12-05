@@ -36,9 +36,7 @@ def _unavailable(*, state: str = 'unavailable') -> dict[str, Any]:
     }
 
 
-def read_case_delivery_evidence(
-    case: AlertCase, *, retry_actor_id: int | None = None
-) -> dict[str, Any]:
+def read_case_delivery_evidence(case: AlertCase, *, retry_actor_id: int | None = None) -> dict[str, Any]:
     rows = firing_journal(case)
     if not rows:
         return _unavailable(state='unavailable' if claim_exists(case) else 'no_claim')
@@ -77,11 +75,12 @@ def read_case_delivery_evidence(
     return {
         'provider_delivery_qualified': True,
         'provider_delivery_state': {
-            'sent': 'sent', 'failed': 'rejected', 'review required': 'review_required',
+            'sent': 'sent',
+            'failed': 'rejected',
+            'review required': 'review_required',
         }[status],
         'provider_retry_due': bool(
-            due is not None and due <= datetime.now(UTC)
-            and row.attempt_count < notification_delivery_max_attempts()
+            due is not None and due <= datetime.now(UTC) and row.attempt_count < notification_delivery_max_attempts()
         ),
         '_retry_candidate': retry_candidate,
         'deliveries': [projected],
@@ -131,7 +130,9 @@ def _qualified(case: AlertCase, row: NotificationDelivery, claim: object) -> boo
         claim['case_id'] == case.public_id
         and claim['binding_id'] == case.evidence_json['source_binding_id']
         and claim['channel_id'] == row.channel_id
-        and all(type(claim[key]) is int and claim[key] > 0 for key in ('binding_id', 'policy_id', 'channel_id', 'maker_id'))
+        and all(
+            type(claim[key]) is int and claim[key] > 0 for key in ('binding_id', 'policy_id', 'channel_id', 'maker_id')
+        )
         and isinstance(claim['receipt_ref'], str)
         and _DIGEST.fullmatch(claim['receipt_ref'])
     )

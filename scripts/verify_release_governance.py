@@ -156,7 +156,9 @@ def verify() -> None:
         raise AssertionError('README Version badge must match the canonical VERSION product line')
 
     for relative, source in {
-        '.env.example': env_example, '.env.production.example': capacity_example, **persistent_sources,
+        '.env.example': env_example,
+        '.env.production.example': capacity_example,
+        **persistent_sources,
     }.items():
         for key in RELEASE_KEYS:
             reject_active_env_key(source, key, relative)

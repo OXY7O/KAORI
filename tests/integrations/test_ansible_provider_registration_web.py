@@ -321,11 +321,15 @@ def test_configure_preserves_superseded_version_choices(app):
 def test_update_superseded_source_preserves_identity_and_rejects_replay(app):
     with app.app_context():
         row = IntegrationInstance(
-            integration_type='configuration_automation', provider_key='ansible',
-            adapter_key='ansible_runner', name='Historical', environment='laboratory',
-            enabled=False, lifecycle_status='active', readiness_status='validation_required',
-            metadata_json={'source_sha': 'a' * 40, 'source_repository': REPOSITORY,
-                           'ansible_core_version': '2.19.3'},
+            integration_type='configuration_automation',
+            provider_key='ansible',
+            adapter_key='ansible_runner',
+            name='Historical',
+            environment='laboratory',
+            enabled=False,
+            lifecycle_status='active',
+            readiness_status='validation_required',
+            metadata_json={'source_sha': 'a' * 40, 'source_repository': REPOSITORY, 'ansible_core_version': '2.19.3'},
         )
         db.session.add(row)
         db.session.commit()
@@ -353,8 +357,11 @@ def test_update_superseded_source_preserves_identity_and_rejects_replay(app):
         assert not row.enabled
         assert row.metadata_json['mutation_authorized'] is False
         assert IntegrationInstance.query.count() == 1
-        db.session.add(IntegrationBinding(integration_instance_id=identity, asset_type='kubernetes_cluster',
-                                          asset_key='historical-cluster'))
+        db.session.add(
+            IntegrationBinding(
+                integration_instance_id=identity, asset_type='kubernetes_cluster', asset_key='historical-cluster'
+            )
+        )
         db.session.commit()
     blocked = client.get(url)
     assert b'data-kaori-ansible-immutable-configuration' in blocked.data

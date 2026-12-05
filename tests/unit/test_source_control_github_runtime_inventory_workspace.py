@@ -173,8 +173,8 @@ def test_github_runtime_history_has_one_framed_evidence_workspace():
     assert 'github-runtime-evidence-registry' in runtime
     assert 'github-runtime-evidence-panel-history' in runtime
     assert 'github-runtime-evidence-panel-deliveries' in runtime
-    assert "x-show=\"activeTab === 'history'\"" in runtime
-    assert "x-show=\"activeTab === 'deliveries'\"" in runtime
+    assert 'x-show="activeTab === \'history\'"' in runtime
+    assert 'x-show="activeTab === \'deliveries\'"' in runtime
     assert 'runtime_history_embedded=true' in runtime
     assert 'runtime_history_embedded=True' in routes
     assert 'Execution References' not in runtime
@@ -338,7 +338,7 @@ def test_committed_repository_registry_uses_kaori_full_table_and_spacing():
     assert 'inventory.total == 0' in registry
     assert 'matching_total == 0' in registry
     assert 'row.exact_default_branch_sha' in registry
-    assert 'observed_at.isoformat()' in registry
+    assert "inventory_datetime(observed_at, empty='Not Observed', include_seconds=true)" in registry
 
 
 def test_committed_repository_filters_preserve_installation_authority():
@@ -446,16 +446,16 @@ def test_github_runtime_uses_canonical_history_and_shared_evidence():
     for source in (runtime, harbor):
         assert 'runtime_evidence.render(' in source
         assert 'integrations/partials/_runtime_history.html' in source
-    assert "def runtime_history(installation_id: int)" in routes
-    assert "runtime_history_oob=True" in routes
-    assert "runtime_refresh_partial=True" in routes
+    assert 'def runtime_history(installation_id: int)' in routes
+    assert 'runtime_history_oob=True' in routes
+    assert 'runtime_refresh_partial=True' in routes
     assert "runtime_history_query('source_control', str(installation.id), **scope)" in projection
     assert "'integration_instance_id': installation.integration_instance_id" in projection
     assert "'provider_key': 'github'" in projection
     assert "'adapter_key': 'github_rest_v3'" in projection
-    assert "paginate_runtime_history(" in projection
-    assert "runtime_history_view(" in projection
-    assert "rows, pagination=pagination, job_public_ids=" in projection
+    assert 'paginate_runtime_history(' in projection
+    assert 'runtime_history_view(' in projection
+    assert 'rows, pagination=pagination, job_public_ids=' in projection
     assert "'runtime_view'" in runtime
     assert 'runtime_state.diagnostics' in runtime
     assert 'hx-include="#github-runtime-history [data-kaori-runtime-history-filters] form"' in runtime
@@ -490,31 +490,48 @@ def test_github_runtime_observations_are_exact_scope_and_never_inferred_from_job
             bind=db.engine, tables=[IntegrationInstance.__table__, IntegrationRuntimeObservation.__table__]
         )
         for identity in (21, 22):
-            db.session.execute(insert(IntegrationInstance.__table__).values(
-                id=identity, name=f'GitHub {identity}', integration_type='source_control',
-                provider_key='github', adapter_key='github_rest_v3', enabled=True,
-                lifecycle_status='active', readiness_status='ready',
-            ))
+            db.session.execute(
+                insert(IntegrationInstance.__table__).values(
+                    id=identity,
+                    name=f'GitHub {identity}',
+                    integration_type='source_control',
+                    provider_key='github',
+                    adapter_key='github_rest_v3',
+                    enabled=True,
+                    lifecycle_status='active',
+                    readiness_status='ready',
+                )
+            )
 
         def observation(identity, instance_id, offset, operation=None, health='healthy', provider='github'):
             snapshot = {'capabilities': [], 'metadata': {}}
             if operation:
                 snapshot.update(operation=operation, job_execution_id=11)
             return IntegrationRuntimeObservation(
-                integration_instance_id=identity, integration_type='source_control',
-                provider_key=provider, adapter_key='github_rest_v3', instance_id=str(instance_id),
-                instance_name='GitHub', trigger_type='scheduled', readiness='ready',
-                health_status=health, health_score=100 if health == 'healthy' else 0,
-                capability_snapshot=snapshot, diagnostics=[], observed_at=now + timedelta(minutes=offset),
+                integration_instance_id=identity,
+                integration_type='source_control',
+                provider_key=provider,
+                adapter_key='github_rest_v3',
+                instance_id=str(instance_id),
+                instance_name='GitHub',
+                trigger_type='scheduled',
+                readiness='ready',
+                health_status=health,
+                health_score=100 if health == 'healthy' else 0,
+                capability_snapshot=snapshot,
+                diagnostics=[],
+                observed_at=now + timedelta(minutes=offset),
             )
 
-        db.session.add_all([
-            observation(21, 7, -4),
-            observation(21, 7, -3, 'full_validation'),
-            observation(22, 7, -1, 'runtime_refresh'),
-            observation(21, 8, -1, 'runtime_refresh'),
-            observation(21, 7, -1, 'runtime_refresh', provider='other'),
-        ])
+        db.session.add_all(
+            [
+                observation(21, 7, -4),
+                observation(21, 7, -3, 'full_validation'),
+                observation(22, 7, -1, 'runtime_refresh'),
+                observation(21, 8, -1, 'runtime_refresh'),
+                observation(21, 7, -1, 'runtime_refresh', provider='other'),
+            ]
+        )
         db.session.commit()
         canonical = SimpleNamespace(readiness_status='ready', metadata_json={}, last_checked_at=now)
         installation = SimpleNamespace(id=7, integration_instance_id=21, integration_instance=canonical)
@@ -522,7 +539,8 @@ def test_github_runtime_observations_are_exact_scope_and_never_inferred_from_job
         assert state['runtime_health_label'] == 'Not Observed'
         assert state['runtime_history']['pagination']['total_items'] == 2
         assert {row['operation_label'] for row in state['runtime_history']['rows']} == {
-            'Full Validation', 'Unclassified',
+            'Full Validation',
+            'Unclassified',
         }
 
         db.session.add(observation(21, 7, -2, 'runtime_refresh', health='unhealthy'))
@@ -583,8 +601,14 @@ def test_runtime_job_reference_is_permission_gated_and_exact_scope(monkeypatch):
             **{
                 name: getattr(model, name)
                 for name in (
-                    'id', 'public_id', 'operation', 'integration_type', 'job_type',
-                    'scope_type', 'scope_key', 'integration_instance_id',
+                    'id',
+                    'public_id',
+                    'operation',
+                    'integration_type',
+                    'job_type',
+                    'scope_type',
+                    'scope_key',
+                    'integration_instance_id',
                 )
             },
         ),
@@ -607,10 +631,10 @@ def test_runtime_job_navigation_reuses_canonical_registry():
     presentation = _read(ROOT / 'app/platform_operations/jobs/presentation.py')
     projection = _read(RUNTIME_PRESENTATION)
     assert "current_user.has_permission('jobs.view')" in projection
-    assert "JobExecution.id.in_(candidates)" in projection
-    assert "candidates.get(job_id) == operation" in projection
+    assert 'JobExecution.id.in_(candidates)' in projection
+    assert 'candidates.get(job_id) == operation' in projection
     assert "url_for('jobs.executions', execution_tab='registry', search=row.job_execution_public_id)" in modal
-    assert "row.job_execution_public_id|default(none)" in modal
+    assert 'row.job_execution_public_id|default(none)' in modal
     assert "@permission_required('jobs.view')" in routes
     assert 'JobExecution.public_id.ilike(value)' in presentation
 
@@ -633,18 +657,21 @@ def test_github_nested_runtime_tabs_preserve_outer_navigation_and_oob_target():
 
 def test_github_repository_sync_uses_scoped_canonical_job_poll_and_oob_inventory():
     routes = _read(ROUTES)
+    sync_jobs = _read(ROOT / 'app/integrations/source_control/sync_jobs.py')
+    assert 'repository_sync_job as _repository_sync_job' in routes
+    assert "integration_type='source_control'" in sync_jobs
     inventory = _read(GITHUB / 'partials/_detail_inventory.html')
     registry = _read(GITHUB / '_inventory_table.html')
-    assert "sync_job, _created = enqueue_source_repository_sync(" in routes
-    assert "def synchronize_status(installation_id: int, job_id: int)" in routes
-    assert "job = _repository_sync_job(installation, job_id=job_id)" in routes
-    assert "job_type='source_control_repository_inventory'" in routes
-    assert "operation=REPOSITORY_SYNC_OPERATION" in routes
-    assert "scope_key=f'installation:{installation.id}'" in routes
-    assert "scope_type='source_control_installation'" in routes
-    assert "refresh_registry=job.is_terminal" in routes
+    assert 'sync_job, _created = enqueue_source_repository_sync(' in routes
+    assert 'def synchronize_status(installation_id: int, job_id: int)' in routes
+    assert 'job = _repository_sync_job(installation, job_id=job_id)' in routes
+    assert "job_type='source_control_repository_inventory'" in sync_jobs
+    assert 'operation=OPERATION' in sync_jobs
+    assert "scope_key=f'installation:{installation.id}'" in sync_jobs
+    assert "scope_type='source_control_installation'" in sync_jobs
+    assert 'refresh_registry=job.is_terminal' in routes
     assert 'validation_poll_response(response.get_data(as_text=True), snapshot=job_snapshot(job))' in routes
-    assert 'hx-post="{{ url_for(\'github_source_uat.synchronize\'' in inventory
+    assert "hx-post=\"{{ url_for('github_source_uat.synchronize'" in inventory
     assert 'validation_poller.render(sync_active,' in inventory
     assert 'components/operation_feedback_oob.html' in inventory
     assert 'operational_callout.render(' not in inventory
@@ -658,7 +685,7 @@ def test_github_repository_sync_uses_scoped_canonical_job_poll_and_oob_inventory
 def test_github_repository_detail_uses_committed_fields_and_shared_dialog():
     registry = _read(GITHUB / '_inventory_table.html')
     projection = _read(ROOT / 'app/integrations/source_control/repository_inventory.py')
-    assert 'record_actions.view_more(detail_id, role=\'repository\')' in registry
+    assert "record_actions.view_more(detail_id, role='repository')" in registry
     assert 'record_detail_modal.render(' in registry
     assert 'row.native_id' in registry and 'row.repository_id' in registry
     assert 'row.exact_default_branch_sha' in registry
@@ -687,9 +714,16 @@ def test_repository_revision_coverage_is_independent_of_registry_filter_and_live
     inventory = _read(GITHUB / 'partials/_detail_inventory.html')
     projection = _read(ROOT / 'app/integrations/source_control/repository_inventory.py')
     assert 'data-kaori-source-revision-coverage' in inventory
-    for field in ('current_granted_count', 'revision_eligible_count', 'revision_observed_count', 'revision_missing_count'):
+    for field in (
+        'current_granted_count',
+        'revision_eligible_count',
+        'revision_observed_count',
+        'revision_missing_count',
+    ):
         assert f'inventory.{field}' in inventory
     assert 'Selected Repositories' in inventory and 'All Repositories' in inventory
     assert 'not live freshness' in inventory
     assert "SourceRepositoryGrant.access_status == 'granted'" in projection
-    assert projection.index('granted_count, eligible_count, observed_revisions =') < projection.index('    filters = []')
+    assert projection.index('granted_count, eligible_count, observed_revisions =') < projection.index(
+        '    filters = []'
+    )

@@ -70,7 +70,8 @@ def test_permission_catalog_uses_kaori_hero_overview_tabs_tables_loading_and_pag
         assert 'pagination_ui.numeric_pages(' not in template
         assert 'hx-trigger=' not in template  # shared canonical interaction owner
 
-    assert 'hx-sync="closest section:replace"' in canonical
+    assert "sync='closest section:replace'" in canonical
+    assert 'hx-sync="{{ sync }}"' in canonical
     assert 'hx-select="#{{ registry_id }}"' in canonical
     assert 'data-kaori-canonical-registry-filter' in canonical
     assert 'data-kaori-canonical-registry-footer' in canonical
@@ -249,10 +250,7 @@ def test_permission_catalog_detail_uses_count_free_shared_modal_hierarchy() -> N
     detail = read('app/templates/access/permissions/partials/_permission_detail.html')
     shared = read('app/templates/components/details/_detail_content.html')
 
-    assert (
-        "url_for('access.permissions.index', view='registry'), summary.posture_label)"
-        in workspace
-    )
+    assert "url_for('access.permissions.index', view='registry'), summary.posture_label)" in workspace
     assert (
         "('coverage', 'Role Coverage', 'table-properties', url_for('access.permissions.index', view='coverage'))"
         in workspace
@@ -466,7 +464,7 @@ def test_permission_registry_tab_uses_posture_without_coverage_count(posture: st
         ]
     )
     environment = Environment(loader=loader, autoescape=True)
-    environment.globals['url_for'] = lambda endpoint, **kwargs: f"/{endpoint}?view={kwargs['view']}"
+    environment.globals['url_for'] = lambda endpoint, **kwargs: f'/{endpoint}?view={kwargs["view"]}'
     html = environment.get_template('access/permissions/partials/_workspace.html').render(
         active_view='registry', summary={'posture_label': posture, 'matching_count': 0}
     )

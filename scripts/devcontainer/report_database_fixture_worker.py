@@ -23,12 +23,16 @@ PROBE = 'kaori.disposable.report_consumer_probe'
 
 def configure_celery(app):
     app.config['CELERY'] = {
-        'broker_url': BROKER, 'result_backend': RESULTS,
-        'task_always_eager': False, 'task_serializer': 'json',
-        'result_serializer': 'json', 'accept_content': ['json'],
+        'broker_url': BROKER,
+        'result_backend': RESULTS,
+        'task_always_eager': False,
+        'task_serializer': 'json',
+        'result_serializer': 'json',
+        'accept_content': ['json'],
         'worker_prefetch_multiplier': 1,
         'imports': (
-            'app.reports.storage.tasks', 'app.reports.jobs.tasks',
+            'app.reports.storage.tasks',
+            'app.reports.jobs.tasks',
             'app.platform_operations.data_lifecycle.retention.tasks',
         ),
     }
@@ -41,7 +45,8 @@ def probe(revision, uris):
     """Read-only fixture task; not registered by the deployed application."""
     backend = get_configured_storage_backend_name()
     return {
-        'pid': os.getpid(), 'backend': backend,
+        'pid': os.getpid(),
+        'backend': backend,
         'proof': verify_database_runtime(revision, retained_reader=backend == 'local'),
         'hashes': [hashlib.sha256(build_report_download_path(uri).read_bytes()).hexdigest() for uri in uris],
     }
@@ -65,11 +70,19 @@ def main():
         celery.task(name='kaori.disposable.committed_storage_probe')(consumer_probe)
         celery.task(name='kaori.disposable.storage_lock_probe')(lock_probe)
     celery.loader.import_default_modules()
-    celery.worker_main([
-        'worker', '--pool=solo', '--concurrency=1', '--loglevel=WARNING',
-        '--without-gossip', '--without-mingle', '--without-heartbeat',
-        '--queues=' + spec['queue'], '--hostname=fixture-' + spec['queue'] + '@localhost',
-    ])
+    celery.worker_main(
+        [
+            'worker',
+            '--pool=solo',
+            '--concurrency=1',
+            '--loglevel=WARNING',
+            '--without-gossip',
+            '--without-mingle',
+            '--without-heartbeat',
+            '--queues=' + spec['queue'],
+            '--hostname=fixture-' + spec['queue'] + '@localhost',
+        ]
+    )
 
 
 def require_empty_broker():
@@ -100,13 +113,22 @@ def workers(celery, inputs, backend, revision, queues):
         for queue in queues:
             process = subprocess.Popen(
                 [sys.executable, '-m', 'scripts.devcontainer.report_database_fixture_worker'],
-                stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
             )
             processes[queue] = process
             assert process.stdin is not None
-            process.stdin.write(json.dumps({
-                'inputs': inputs, 'backend': backend, 'revision': revision, 'queue': queue,
-            }).encode())
+            process.stdin.write(
+                json.dumps(
+                    {
+                        'inputs': inputs,
+                        'backend': backend,
+                        'revision': revision,
+                        'queue': queue,
+                    }
+                ).encode()
+            )
             process.stdin.close()
         names = {'fixture-' + queue + '@localhost' for queue in queues}
         deadline = time.monotonic() + 45
@@ -115,15 +137,26 @@ def workers(celery, inputs, backend, revision, queues):
             inspector = celery.control.inspect(destination=sorted(names), timeout=2)
             registered = inspector.registered() or {}
             active_queues = inspector.active_queues() or {}
-            if (set(registered) == names and set(active_queues) == names
-                    and all(PROBE in registered[name]
-                            and 'app.reports.storage.tasks.verify_report_storage_task' in registered[name]
-                            and (backend != 'fixture-committed'
-                                 or {'app.reports.jobs.tasks.generate_report_job',
-                                     'app.platform_operations.data_lifecycle.retention.tasks.run_domain_retention',
-                                     'kaori.disposable.storage_lock_probe'} <= set(registered[name]))
-                            and {q['name'] for q in active_queues[name]} == {queue}
-                            for queue in queues for name in ['fixture-' + queue + '@localhost'])):
+            if (
+                set(registered) == names
+                and set(active_queues) == names
+                and all(
+                    PROBE in registered[name]
+                    and 'app.reports.storage.tasks.verify_report_storage_task' in registered[name]
+                    and (
+                        backend != 'fixture-committed'
+                        or {
+                            'app.reports.jobs.tasks.generate_report_job',
+                            'app.platform_operations.data_lifecycle.retention.tasks.run_domain_retention',
+                            'kaori.disposable.storage_lock_probe',
+                        }
+                        <= set(registered[name])
+                    )
+                    and {q['name'] for q in active_queues[name]} == {queue}
+                    for queue in queues
+                    for name in ['fixture-' + queue + '@localhost']
+                )
+            ):
                 break
             require(time.monotonic() < deadline)
             time.sleep(1)
@@ -170,22 +203,43 @@ def verify_transition_readiness(app, inputs, backend, revision, proof, *, previo
     for name in fingerprints:
         observed = get_shared_report_storage_status(name, allow_stale=True)
         if previous is not None and name == backend:
-            require(observed is not None and observed['checked_at'] == previous['checked_at']
-                    and observed['config_fingerprint'] == previous['config_fingerprint'])
-        stale[name] = observed if observed is not None else publish_shared_report_storage_status({
-            'backend': name, 'state': 'ready', 'available': True,
-            'read_available': True, 'write_available': True,
-        }, source='manual_verification')
+            require(
+                observed is not None
+                and observed['checked_at'] == previous['checked_at']
+                and observed['config_fingerprint'] == previous['config_fingerprint']
+            )
+        stale[name] = (
+            observed
+            if observed is not None
+            else publish_shared_report_storage_status(
+                {
+                    'backend': name,
+                    'state': 'ready',
+                    'available': True,
+                    'read_available': True,
+                    'write_available': True,
+                },
+                source='manual_verification',
+            )
+        )
     require(all(get_shared_report_storage_status(name, allow_stale=True) is not None for name in fingerprints))
     client = Redis.from_url(app.config['REDIS_URL'], socket_connect_timeout=2, socket_timeout=2)
     unrelated = 'kaori:reports:storage-readiness:unrelated-fixture'
     try:
         client.set(unrelated, 'preserve')
-        result = app.test_cli_runner().invoke(args=[
-            'report-credentials-store', '--action', 'invalidate-database-readiness', '--revision', revision,
-        ])
-        require(result.exit_code == 0 and result.output.strip() ==
-                f'REPORT_DATABASE_READINESS_INVALIDATED=PASS revision={revision} proof={proof}')
+        result = app.test_cli_runner().invoke(
+            args=[
+                'report-credentials-store',
+                '--action',
+                'invalidate-database-readiness',
+                '--revision',
+                revision,
+            ]
+        )
+        require(
+            result.exit_code == 0
+            and result.output.strip() == f'REPORT_DATABASE_READINESS_INVALIDATED=PASS revision={revision} proof={proof}'
+        )
         require(all(get_shared_report_storage_status(name, allow_stale=True) is None for name in fingerprints))
         require(client.get(unrelated) == b'preserve')
         with workers(celery, inputs, backend, revision, ('maintenance',)):
@@ -197,9 +251,12 @@ def verify_transition_readiness(app, inputs, backend, revision, proof, *, previo
             require(evidence.get('verified') is True and evidence.get('readback_verified') is True)
         db.session.remove()
         job = db.session.get(JobExecution, job_id)
-        require(job is not None and job.status == 'succeeded'
-                and (job.result_summary_json or {}).get('readback_verified') is True
-                and (job.payload_json or {}).get('config_fingerprint') == fingerprints[backend])
+        require(
+            job is not None
+            and job.status == 'succeeded'
+            and (job.result_summary_json or {}).get('readback_verified') is True
+            and (job.payload_json or {}).get('config_fingerprint') == fingerprints[backend]
+        )
         status = get_shared_report_storage_status(backend)
         require(status is not None and status['checked_at'] != stale[backend]['checked_at'])
         require_published_report_storage_status(status, expected_fingerprint=fingerprints[backend])
@@ -216,7 +273,8 @@ def verify_consumers(app, inputs, backend, revision, proof, uris, payloads):
 
     celery = configure_celery(app)
     expected = {
-        'backend': backend, 'proof': proof,
+        'backend': backend,
+        'proof': proof,
         'hashes': [hashlib.sha256(payload).hexdigest() for payload in payloads],
     }
     controller = probe(revision, uris)

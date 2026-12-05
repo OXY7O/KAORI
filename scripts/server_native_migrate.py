@@ -1,4 +1,5 @@
 """Dedicated one-shot native server schema migration, not a runtime entrypoint."""
+
 from __future__ import annotations
 
 import os
@@ -25,11 +26,18 @@ def external_main(cluster_id: str, source: str) -> None:
     )
 
     if (
-        os.getenv('APP_ENV') != 'production' or os.getenv('DATABASE_URL_SOURCE') != 'protected-file'
+        os.getenv('APP_ENV') != 'production'
+        or os.getenv('DATABASE_URL_SOURCE') != 'protected-file'
         or os.getenv('KAORI_CONFIG_ENV_MODE') != 'process'
-        or any(name in os.environ for name in (
-            'DATABASE_URL', 'KAORI_DB_MIGRATION_URL', 'POSTGRES_PASSWORD', 'KAORI_MIGRATOR_PASSWORD',
-        ))
+        or any(
+            name in os.environ
+            for name in (
+                'DATABASE_URL',
+                'KAORI_DB_MIGRATION_URL',
+                'POSTGRES_PASSWORD',
+                'KAORI_MIGRATOR_PASSWORD',
+            )
+        )
         or any(path.exists() or path.is_symlink() for path in (_EXTERNAL_INPUTS[0], _EXTERNAL_INPUTS[2]))
     ):
         raise RuntimeError('External migration operator custody is unqualified')
@@ -37,20 +45,30 @@ def external_main(cluster_id: str, source: str) -> None:
     system_id = authority['system_identifier']
     runtime_identity, migrator_identity, storage_identity = authority['identities']
     payload = read_protected_material(
-        os.environ['DATABASE_MATERIAL_FILE'], version=parse_version(os.getenv('DATABASE_OPENBAO_VERSION')),
+        os.environ['DATABASE_MATERIAL_FILE'],
+        version=parse_version(os.getenv('DATABASE_OPENBAO_VERSION')),
     )
     if os.getenv('DATABASE_OPENBAO_VERSION') != '1':
         raise RuntimeError('Fresh External migration requires exact version-1 runtime material')
     migration = _private_file(_EXTERNAL_INPUTS[1]).removesuffix('\n')
     runtime = qualify_external_database_payload(
-        payload, expected_system_id=system_id, expected_identity=runtime_identity,
+        payload,
+        expected_system_id=system_id,
+        expected_identity=runtime_identity,
     )
     external_migration_profile(
-        payload, migration, expected_system_id=system_id, expected_runtime_identity=runtime_identity,
+        payload,
+        migration,
+        expected_system_id=system_id,
+        expected_runtime_identity=runtime_identity,
         expected_migrator_identity=migrator_identity,
     )
-    connection_options = dict(system_id=system_id, runtime_identity=runtime_identity,
-                              migrator_identity=migrator_identity, storage_database=storage_identity[2])
+    connection_options = dict(
+        system_id=system_id,
+        runtime_identity=runtime_identity,
+        migrator_identity=migrator_identity,
+        storage_database=storage_identity[2],
+    )
     with closing(external_migrator_connection(migration, **connection_options)) as connection:
         with connection.cursor() as cursor:
             external_virgin_application_guard(cursor)
@@ -58,8 +76,11 @@ def external_main(cluster_id: str, source: str) -> None:
 
     from app import create_app
 
-    app = create_app('production', _migration_database_url=migration,
-                     _external_migration=(system_id, runtime_identity, migrator_identity, storage_identity[2]))
+    app = create_app(
+        'production',
+        _migration_database_url=migration,
+        _external_migration=(system_id, runtime_identity, migrator_identity, storage_identity[2]),
+    )
     with app.app_context():
         upgrade()
         from app.extensions import db
@@ -69,8 +90,13 @@ def external_main(cluster_id: str, source: str) -> None:
         with connection.cursor() as cursor:
             external_runtime_grants(cursor, database=runtime_identity[2], runtime_user=runtime_identity[3])
         connection.commit()
-    external_runtime_admission(runtime, system_id=system_id, runtime_identity=runtime_identity,
-                               storage_database=storage_identity[2], require_admin=False)
+    external_runtime_admission(
+        runtime,
+        system_id=system_id,
+        runtime_identity=runtime_identity,
+        storage_database=storage_identity[2],
+        require_admin=False,
+    )
     print('EXTERNAL_POSTGRES_MIGRATION=PASS; first administrator and normal runtime admission pending')
 
 

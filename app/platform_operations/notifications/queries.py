@@ -481,10 +481,7 @@ def get_notification_activity_context(
         .order_by(ranked_actors.c.actor_label.asc(), ranked_actors.c.actor_key.asc())
         .all()
     )
-    actor_options = [
-        {'key': str(row.actor_key), 'label': str(row.actor_label)}
-        for row in actor_rows
-    ]
+    actor_options = [{'key': str(row.actor_key), 'label': str(row.actor_label)} for row in actor_rows]
     if normalized_actor_key and not any(option['key'] == normalized_actor_key for option in actor_options):
         # A retained URL can reference an actor whose hot records were removed.
         # Preserve the exact filter without asserting any current identity.

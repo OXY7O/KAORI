@@ -160,8 +160,8 @@ def test_frontpage_choose_form_and_four_tab_detail_render_with_violet_components
     guide = allowed_configuration.split('id="ansible-minimum-validation-setup-dialog"', 1)[1].split('</dialog>', 1)[0]
     assert guide.count('data-kaori-provider-capability-technical-check') == 1
     assert guide.count('Registered Source Evidence') == 1
-    assert "x-show=\"activeTab === 'source'\"" in guide
-    assert "x-show=\"activeTab === 'execution'\"" in guide
+    assert 'x-show="activeTab === \'source\'"' in guide
+    assert 'x-show="activeTab === \'execution\'"' in guide
     assert 'Source &amp; Versions' not in detail
     assert 'Source & Versions' not in detail
     configuration_tab = detail.split('id="ansible-tab-configuration"', 1)[1].split('</button>', 1)[0]
@@ -288,9 +288,11 @@ def test_frontpage_choose_form_and_four_tab_detail_render_with_violet_components
     assert 'href="/integrations/ansible/connections/1/configure"' not in configuration
     assert 'data-kaori-ansible-minimum-validation-setup' in configuration
     assert 'Open Setup Guide' in configuration
-    assert configuration.index('data-kaori-provider-operational-context') < configuration.index(
-        'data-kaori-ansible-minimum-validation-setup'
-    ) < configuration.index('data-kaori-provider-immutable-connection')
+    assert (
+        configuration.index('data-kaori-provider-operational-context')
+        < configuration.index('data-kaori-ansible-minimum-validation-setup')
+        < configuration.index('data-kaori-provider-immutable-connection')
+    )
     assert 'data-kaori-authority-boundary-metadata' in configuration
     assert 'Execution · Blocked' in configuration
     assert 'Source validation does not authorize SSH or Kubernetes mutation.' in configuration

@@ -9,7 +9,6 @@ from wtforms.validators import ValidationError
 
 from app.access.rbac.decorators import permission_required
 from app.common.http import htmx_target, is_htmx_request
-from app.common.pagination import paginate_query
 from app.infrastructure_automation.kubernetes.execution_compatibility import (
     assess_kubespray_execution_compatibility,
 )
@@ -94,7 +93,7 @@ from app.integrations.orchestration.container_orchestrator.routes import (
 from app.integrations.orchestration.container_orchestrator.routes import (
     kubernetes_runtime_refresh_status as kubernetes_runtime_refresh_status,
 )
-from app.integrations.origin_approval import PROVIDERS, decide_origin
+from app.integrations.origin_approval import PROVIDERS, decide_origin, list_origin_approvals
 from app.integrations.overview_workspace import build_integrations_overview
 from app.integrations.provider_matrix import provider_kinds
 from app.integrations.route_common import integrations_bp
@@ -110,7 +109,7 @@ from app.integrations.source_control.source_control.providers.github.public_auto
     verify_public_kubespray_source,
 )
 from app.integrations.taxonomy import get_domain_definition
-from app.models.integration import IntegrationInstance, IntegrationOriginApproval
+from app.models.integration import IntegrationInstance
 from app.platform_operations.jobs.dispatcher import JobWorkerUnavailable
 from app.platform_operations.notifications.feedback import OperationalDeliveryPolicy
 from app.platform_operations.notifications.service import (
@@ -150,19 +149,25 @@ def origin_approvals() -> ResponseReturnValue:
             if action not in ('approve', 'revoke') or request.form.get('acknowledge') != 'yes':
                 raise ValueError('Explicit network admission acknowledgement is required.')
             decide_origin(
-                str(request.form.get('provider') or ''), str(request.form.get('origin') or ''),
-                approved=action == 'approve', evidence_reference=str(request.form.get('evidence_reference') or ''),
+                str(request.form.get('provider') or ''),
+                str(request.form.get('origin') or ''),
+                approved=action == 'approve',
+                evidence_reference=str(request.form.get('evidence_reference') or ''),
             )
         except (ValueError, ValidationError, SQLAlchemyError):
             error = 'Origin decision denied. Verify exact HTTPS origin, authority and evidence.'
         else:
             return redirect(url_for('integrations.origin_approvals'))
-    rows, pagination = paginate_query(
-        IntegrationOriginApproval.query.order_by(IntegrationOriginApproval.provider_key, IntegrationOriginApproval.origin),
-        page=request.args.get('page', 1, type=int) or 1, per_page=5,
+    rows, pagination = list_origin_approvals(
+        page=request.args.get('page', 1, type=int) or 1,
+        per_page=5,
     )
     return render_template(
-        'integrations/origin_approvals.html', rows=rows, pagination=pagination, providers=PROVIDERS, error=error,
+        'integrations/origin_approvals.html',
+        rows=rows,
+        pagination=pagination,
+        providers=PROVIDERS,
+        error=error,
     )
 
 
@@ -317,8 +322,11 @@ def _ansible_source_form(connection: IntegrationInstance | None = None) -> Respo
         ):
             # Historical choice is visible, but require_registration_policy still rejects it.
             old = str(persisted.get(field.name) or '')
-            if old and old not in {key for key, _ in field.choices or []}:
-                field.choices = [*(field.choices or []), (old, old + ' (historical)')]
+            choices = field.choices or []
+            if not isinstance(choices, list):
+                raise ValueError('Ansible registration choices are unqualified.')
+            if old and old not in {choice[0] for choice in choices}:
+                field.choices = [*choices, (old, old + ' (historical)')]
     proof = ''
     if request.method == 'POST':
         action = str(request.form.get('action') or '').strip()
@@ -416,10 +424,14 @@ def _ansible_source_form(connection: IntegrationInstance | None = None) -> Respo
                             record_operational_activity(
                                 user_id=int(current_user.id),
                                 event_type=(
-                                    'ansible_source_connection_updated' if scope else 'ansible_source_connection_registered'
+                                    'ansible_source_connection_updated'
+                                    if scope
+                                    else 'ansible_source_connection_registered'
                                 ),
                                 status='success',
-                                title='Ansible Source Connection Updated' if scope else 'Ansible Source Connection Registered',
+                                title='Ansible Source Connection Updated'
+                                if scope
+                                else 'Ansible Source Connection Registered',
                                 message='Git source was checked; remote execution and provider readiness are not enabled.',
                                 action_url=url_for('integrations.ansible_connection_detail', instance_id=connection.id),
                                 action_label='Open Ansible Connection',

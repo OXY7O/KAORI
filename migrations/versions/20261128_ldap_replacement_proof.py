@@ -17,9 +17,11 @@ def upgrade() -> None:
 
 def downgrade() -> None:
     # Old code must never inherit provider-authorized pending replacement.
-    op.execute(sa.text(
-        'UPDATE authentication_mfa_factors SET replacement_totp_secret = NULL, '
-        'replacement_generation = NULL, replacement_expires_at = NULL '
-        'WHERE replacement_provider_proof IS NOT NULL'
-    ))
+    op.execute(
+        sa.text(
+            'UPDATE authentication_mfa_factors SET replacement_totp_secret = NULL, '
+            'replacement_generation = NULL, replacement_expires_at = NULL '
+            'WHERE replacement_provider_proof IS NOT NULL'
+        )
+    )
     op.drop_column('authentication_mfa_factors', 'replacement_provider_proof')

@@ -87,9 +87,12 @@ def _valid_intent(intent: DeliveryIntent) -> bool:
 
 
 def _scope(actor_id: int, instance_id: int, *, now: datetime) -> bool:
-    return lock_explicit_permissions(actor_id, _PERMISSIONS) and evaluate_exact_vault_instance_operator_scope(
-        actor_user_id=actor_id, instance_id=instance_id, now=now
-    ).allowed
+    return (
+        lock_explicit_permissions(actor_id, _PERMISSIONS)
+        and evaluate_exact_vault_instance_operator_scope(
+            actor_user_id=actor_id, instance_id=instance_id, now=now
+        ).allowed
+    )
 
 
 def _qualify(intent: DeliveryIntent, *, now: datetime) -> _Target | None:
@@ -274,10 +277,16 @@ def _send_claimed(intent: DeliveryIntent, *, claim: tuple[int, int, str]) -> str
     outcome = 'sent' if result.success else ('rejected' if definitive else 'unconfirmed')
     db.session.add(
         AuditEvent(
-            actor_user_id=intent.actor_id, target_type='alert_case', target_id=intent.case_id,
-            action=OUTCOME_ACTION, summary='Scoped provider delivery outcome recorded.',
+            actor_user_id=intent.actor_id,
+            target_type='alert_case',
+            target_id=intent.case_id,
+            action=OUTCOME_ACTION,
+            summary='Scoped provider delivery outcome recorded.',
             metadata_json={
-                **_claim_metadata(intent, target), 'attempt': attempt, 'domain': 'secrets_pki', 'result': outcome
+                **_claim_metadata(intent, target),
+                'attempt': attempt,
+                'domain': 'secrets_pki',
+                'result': outcome,
             },
         )
     )
@@ -306,8 +315,7 @@ def execute_local_vault_delivery(intent: DeliveryIntent, *, retry: bool = False)
 def create_local_vault_policy(*, instance_id: int, binding_id: int, actor_id: int, channel_id: int) -> int | None:
     """Create one dedicated candidate; not a destination approval or generic policy."""
     if not local_reconcile_enabled() or any(
-        type(v) is not int or not 0 < v <= 2_147_483_647
-        for v in (instance_id, binding_id, actor_id, channel_id)
+        type(v) is not int or not 0 < v <= 2_147_483_647 for v in (instance_id, binding_id, actor_id, channel_id)
     ):
         return None
     try:
@@ -377,31 +385,49 @@ def _scoped_policies(instance_id: int, binding_id: int) -> list[AlertRoutingPoli
     if len(rows) > _MAX_POLICIES:
         return None
     return [
-        row for row in rows
-        if row.domains_json == ['secrets_pki'] and row.source_types_json == ['provider_alert']
+        row
+        for row in rows
+        if row.domains_json == ['secrets_pki']
+        and row.source_types_json == ['provider_alert']
         and row.matchers_json == {'vault_instance': str(instance_id), 'source_binding_id': str(binding_id)}
-        and isinstance(row.channel_ids_json, list) and len(row.channel_ids_json) == 1
-        and type(row.channel_ids_json[0]) is int and not row.send_resolved
+        and isinstance(row.channel_ids_json, list)
+        and len(row.channel_ids_json) == 1
+        and type(row.channel_ids_json[0]) is int
+        and not row.send_resolved
     ]
 
 
 def _policy_projection(policy: AlertRoutingPolicy) -> dict[str, Any]:
     channel_id = policy.channel_ids_json[0]
     # Do not load the credential-bearing channel entity for this display.
-    channel = db.session.query(
-        NotificationChannel.updated_at, NotificationChannel.last_tested_at,
-        NotificationChannel.enabled, NotificationChannel.lifecycle_state, NotificationChannel.test_status,
-    ).filter(NotificationChannel.id == channel_id).first()
+    channel = (
+        db.session.query(
+            NotificationChannel.updated_at,
+            NotificationChannel.last_tested_at,
+            NotificationChannel.enabled,
+            NotificationChannel.lifecycle_state,
+            NotificationChannel.test_status,
+        )
+        .filter(NotificationChannel.id == channel_id)
+        .first()
+    )
     revision = _persisted_utc(policy.updated_at)
     channel_revision = _persisted_utc(channel.updated_at) if channel is not None else None
     tested = _persisted_utc(channel.last_tested_at) if channel is not None else None
     return {
-        'id': policy.id, 'channel_id': channel_id, 'enabled': policy.enabled,
+        'id': policy.id,
+        'channel_id': channel_id,
+        'enabled': policy.enabled,
         'revision': revision.isoformat() if revision is not None else None,
         'channel_revision': channel_revision.isoformat() if channel_revision is not None else None,
         'channel_tested_at': tested.isoformat() if tested is not None else None,
-        'channel_ready': bool(channel is not None and channel.enabled and channel.lifecycle_state == 'active'
-                              and channel.test_status == 'success' and tested is not None),
+        'channel_ready': bool(
+            channel is not None
+            and channel.enabled
+            and channel.lifecycle_state == 'active'
+            and channel.test_status == 'success'
+            and tested is not None
+        ),
     }
 
 
@@ -423,8 +449,10 @@ def read_local_vault_policies(
             return None
         selected, pagination = paginate_sequence(rows, page=page, per_page=per_page)
         result = {
-            'rows': [_policy_projection(row) for row in selected], 'pagination': pagination,
-            'binding_id': binding_id, 'source_id': source.id,
+            'rows': [_policy_projection(row) for row in selected],
+            'pagination': pagination,
+            'binding_id': binding_id,
+            'source_id': source.id,
             'binding_revision': revision.binding_revision.isoformat(),
             'source_revision': revision.source_revision.isoformat(),
         }
@@ -433,11 +461,16 @@ def read_local_vault_policies(
             result['options'] = [
                 {'id': row['id'], 'channel_id': row['channel_id']} for row in projected if row['channel_ready']
             ]
-        db.session.add(AuditEvent(
-            actor_user_id=actor_id, target_type='integration_instance', target_id=str(instance_id),
-            action='vault_provider_routing_candidates_read', summary='Scoped routing candidates reviewed.',
-            metadata_json={'instance_id': instance_id, 'binding_id': binding_id},
-        ))
+        db.session.add(
+            AuditEvent(
+                actor_user_id=actor_id,
+                target_type='integration_instance',
+                target_id=str(instance_id),
+                action='vault_provider_routing_candidates_read',
+                summary='Scoped routing candidates reviewed.',
+                metadata_json={'instance_id': instance_id, 'binding_id': binding_id},
+            )
+        )
         db.session.commit()
         return result
     except (SQLAlchemyError, ValueError, TypeError, AttributeError):
@@ -463,11 +496,16 @@ def disable_local_vault_policy(*, instance_id: int, binding_id: int, actor_id: i
             return False
         policy.enabled = False
         policy.updated_by_user_id = actor_id
-        db.session.add(AuditEvent(
-            actor_user_id=actor_id, target_type='alert_routing_policy', target_id=str(policy_id),
-            action='vault_provider_routing_candidate_disabled', summary='Scoped routing candidate disabled.',
-            metadata_json={'instance_id': instance_id, 'binding_id': binding_id},
-        ))
+        db.session.add(
+            AuditEvent(
+                actor_user_id=actor_id,
+                target_type='alert_routing_policy',
+                target_id=str(policy_id),
+                action='vault_provider_routing_candidate_disabled',
+                summary='Scoped routing candidate disabled.',
+                metadata_json={'instance_id': instance_id, 'binding_id': binding_id},
+            )
+        )
         db.session.commit()
         return True
     except (SQLAlchemyError, ValueError, TypeError, AttributeError):

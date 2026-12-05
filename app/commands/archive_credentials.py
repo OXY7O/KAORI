@@ -16,7 +16,9 @@ from app.artifact_storage.openbao_credentials import (
 
 
 @click.command('archive-credentials-store')
-@click.option('--action', type=click.Choice(['verify-runtime', 'verify-candidate', 'verify-active']), default='verify-runtime')
+@click.option(
+    '--action', type=click.Choice(['verify-runtime', 'verify-candidate', 'verify-active']), default='verify-runtime'
+)
 @with_appcontext
 def archive_credentials_store(action: str) -> None:
     try:
@@ -31,11 +33,21 @@ def archive_credentials_store(action: str) -> None:
             if current_app.config.get('ARCHIVE_STORAGE_BACKEND') != 's3':
                 raise ValueError('Archive S3 required')
             if action == 'verify-candidate':
-                if (os.getenv('KAORI_ARCHIVE_NATIVE_CANDIDATE') != 'true'
-                        or db.session.scalar(select(ArchiveArtifact.id).where(or_(
-                            ArchiveArtifact.storage_backend == 's3',
-                            ArchiveArtifact.data_uri.like('s3:%'), ArchiveArtifact.manifest_uri.like('s3:%'),
-                        )).limit(1)) is not None):
+                if (
+                    os.getenv('KAORI_ARCHIVE_NATIVE_CANDIDATE') != 'true'
+                    or db.session.scalar(
+                        select(ArchiveArtifact.id)
+                        .where(
+                            or_(
+                                ArchiveArtifact.storage_backend == 's3',
+                                ArchiveArtifact.data_uri.like('s3:%'),
+                                ArchiveArtifact.manifest_uri.like('s3:%'),
+                            )
+                        )
+                        .limit(1)
+                    )
+                    is not None
+                ):
                     raise ValueError('Virgin Archive candidate required')
             elif os.getenv('KAORI_ARCHIVE_NATIVE_ACTIVE') != 'true':
                 raise ValueError('Admitted active Archive required')
@@ -54,5 +66,7 @@ def archive_credentials_store(action: str) -> None:
         else:
             resolve_runtime_credentials()
     except Exception:
-        raise click.ClickException('Archive credential runtime verification failed; check scoped access and exact version.') from None
+        raise click.ClickException(
+            'Archive credential runtime verification failed; check scoped access and exact version.'
+        ) from None
     click.echo(f'Archive credential store {action}: PASS (version {version}; material not displayed).')

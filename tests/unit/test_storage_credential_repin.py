@@ -11,17 +11,29 @@ from app.artifact_storage import credential_repin as repin
 
 def _generation(revision, **changes):
     fields = {
-        'revision': revision, 'endpoint_url': 'https://storage.example.test', 'bucket': 'reports',
-        'region': 'us-east-1', 'prefix': 'reports', 'force_path_style': True,
-        'approved_ca_bundle': b'trust', 'approved_target_digest': revision[0] * 64,
+        'revision': revision,
+        'endpoint_url': 'https://storage.example.test',
+        'bucket': 'reports',
+        'region': 'us-east-1',
+        'prefix': 'reports',
+        'force_path_style': True,
+        'approved_ca_bundle': b'trust',
+        'approved_target_digest': revision[0] * 64,
     }
     return SimpleNamespace(**{**fields, **changes})
 
 
-@pytest.mark.parametrize('change', [
-    {'endpoint_url': 'https://other.example.test'}, {'bucket': 'different'}, {'prefix': 'different'},
-    {'region': 'eu-west-1'}, {'force_path_style': False}, {'approved_ca_bundle': b'other-trust'},
-])
+@pytest.mark.parametrize(
+    'change',
+    [
+        {'endpoint_url': 'https://other.example.test'},
+        {'bucket': 'different'},
+        {'prefix': 'different'},
+        {'region': 'eu-west-1'},
+        {'force_path_style': False},
+        {'approved_ca_bundle': b'other-trust'},
+    ],
+)
 def test_rotation_cannot_change_destination_or_trust(change):
     assert not repin._same_destination('report', _generation('a' * 32), _generation('b' * 32, **change))
 
@@ -31,23 +43,43 @@ def estate(monkeypatch):
     old_revision, new_revision = 'a' * 32, 'b' * 32
     key = 'reports/report.pdf'
     generations = {old_revision: _generation(old_revision), new_revision: _generation(new_revision)}
-    row = SimpleNamespace(id=1, storage_binding={
-        'backend': 's3', 'revision': old_revision, 'target_digest': 'a' * 64, 'object_keys': [key],
-    })
+    row = SimpleNamespace(
+        id=1,
+        storage_binding={
+            'backend': 's3',
+            'revision': old_revision,
+            'target_digest': 'a' * 64,
+            'object_keys': [key],
+        },
+    )
     session = Mock()
     monkeypatch.setattr(repin, 'db', SimpleNamespace(session=session))
-    monkeypatch.setattr(repin, '_locked_authority', Mock(return_value=SimpleNamespace(
-        active_source='committed', requested_backend='s3', requested_revision=new_revision,
-    )))
+    monkeypatch.setattr(
+        repin,
+        '_locked_authority',
+        Mock(
+            return_value=SimpleNamespace(
+                active_source='committed',
+                requested_backend='s3',
+                requested_revision=new_revision,
+            )
+        ),
+    )
     monkeypatch.setattr(repin, 'require_custodied_generation', lambda domain, revision: generations[revision])
     monkeypatch.setattr(repin, '_registry_rows', Mock(return_value=[row]))
     monkeypatch.setattr(repin, '_require_no_pending_cleanup', Mock())
     monkeypatch.setattr(repin, 'bound_estate_fingerprint', Mock(side_effect=['before', 'before', 'after']))
     monkeypatch.setattr(repin.retained, '_report_inventory', Mock(return_value=[{'key': key, 'size': 6}]))
-    monkeypatch.setattr(repin, 'build_artifact_binding', lambda domain, backend, *, revision, object_keys: {
-        'backend': backend, 'revision': revision, 'target_digest': revision[0] * 64,
-        'object_keys': object_keys,
-    })
+    monkeypatch.setattr(
+        repin,
+        'build_artifact_binding',
+        lambda domain, backend, *, revision, object_keys: {
+            'backend': backend,
+            'revision': revision,
+            'target_digest': revision[0] * 64,
+            'object_keys': object_keys,
+        },
+    )
 
     @contextmanager
     def reader(domain, revision, **kwargs):
@@ -60,8 +92,13 @@ def estate(monkeypatch):
 
 def _stage(old, new):
     return repin.stage_historical_credential_repin(
-        'report', transition_id='token', expected_epoch=2, from_revision=old,
-        to_revision=new, expected_estate='before', actor_id=1,
+        'report',
+        transition_id='token',
+        expected_epoch=2,
+        from_revision=old,
+        to_revision=new,
+        expected_estate='before',
+        actor_id=1,
     )
 
 

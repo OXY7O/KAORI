@@ -24,7 +24,9 @@ def test_only_doctor_can_share_with_native_web():
 
 def test_existing_cli_delegates_native_doctor():
     cli = (ROOT / 'kaori').read_text()
-    doctor = cli.split('if [[ "$command_name" = doctor ]]; then', 1)[1].split('installation and lifecycle require a private interactive terminal', 1)[0]
+    doctor = cli.split('if [[ "$command_name" = doctor ]]; then', 1)[1].split(
+        'installation and lifecycle require a private interactive terminal', 1
+    )[0]
     assert 'life doctor' in doctor
     assert 'registration-workload' not in doctor
     script = (ROOT / 'scripts/devcontainer/lifecycle.sh').read_text()
@@ -50,9 +52,14 @@ def test_resume_and_web_require_native_proxy_admission():
 @pytest.mark.parametrize('receipt', ['absent', 'state', 'keys', 'dangling-state', 'dangling-keys'])
 def test_native_registration_admission_rejects_legacy(method, receipt, tmp_path):
     script = (ROOT / 'scripts/devcontainer/lifecycle.sh').read_text()
-    helper = 'require_native_registration_admission() {' + script.split(
-        'require_native_registration_admission() {', 1,
-    )[1].split('\n}', 1)[0] + '\n}'
+    helper = (
+        'require_native_registration_admission() {'
+        + script.split(
+            'require_native_registration_admission() {',
+            1,
+        )[1].split('\n}', 1)[0]
+        + '\n}'
+    )
     if receipt != 'absent':
         name = 'runtime-registration-keys' if receipt.endswith('keys') else 'runtime-registration-state'
         path = tmp_path / name
@@ -60,16 +67,28 @@ def test_native_registration_admission_rejects_legacy(method, receipt, tmp_path)
             path.symlink_to(tmp_path / 'missing')
         else:
             path.mkdir()
-    result = subprocess.run([
-        'bash', '-c', '''
+    result = subprocess.run(
+        [
+            'bash',
+            '-c',
+            """
 set -euo pipefail
 abort() { printf '%s\\n' "$*" >&2; exit 19; }
 state="$1"
 registration_result="REGISTRATION_AUTH_METHOD=$2"
-''' + helper + '''
+"""
+            + helper
+            + """
 require_native_registration_admission
-''', 'fixture', str(tmp_path), method,
-    ], capture_output=True, text=True, check=False)
+""",
+            'fixture',
+            str(tmp_path),
+            method,
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
     if method == 'native_proxy' and receipt == 'absent':
         assert result.returncode == 0
         assert result.stdout.strip() == 'REGISTRATION_LIFETIME=NATIVE_PROXY'
@@ -77,17 +96,27 @@ require_native_registration_admission
         assert result.returncode == 19
         assert result.stdout == ''
         expected = (
-            'conflicting legacy registration receipts; review required' if method == 'native_proxy'
+            'conflicting legacy registration receipts; review required'
+            if method == 'native_proxy'
             else 'native Proxy registration required for lifecycle admission'
         )
         assert result.stderr.strip() == expected
 
 
 @pytest.mark.parametrize('held_mode', ['unlocked', 'shared', 'exclusive'])
-@pytest.mark.parametrize('action', [
-    'doctor', 'registration-workload-cycle', 'registration-workload-status',
-    'start', 'stop', 'web', 'upgrade', 'config-apply',
-])
+@pytest.mark.parametrize(
+    'action',
+    [
+        'doctor',
+        'registration-workload-cycle',
+        'registration-workload-status',
+        'start',
+        'stop',
+        'web',
+        'upgrade',
+        'config-apply',
+    ],
+)
 def test_doctor_lock_compatibility(held_mode, action, tmp_path):
     script = (ROOT / 'scripts/devcontainer/lifecycle.sh').read_text()
     lock = script.split('exec 9>"$state/lifecycle.lock"', 1)[1].split('compose=(', 1)[0]
@@ -95,14 +124,25 @@ def test_doctor_lock_compatibility(held_mode, action, tmp_path):
     with path.open('w') as held:
         if held_mode != 'unlocked':
             fcntl.flock(held, fcntl.LOCK_SH if held_mode == 'shared' else fcntl.LOCK_EX)
-        result = subprocess.run([
-            'bash', '-c', '''
+        result = subprocess.run(
+            [
+                'bash',
+                '-c',
+                """
 set -euo pipefail
 abort() { printf '%s\\n' "$*" >&2; exit 19; }
 action="$1"
 exec 9>"$2"
-''' + lock, 'fixture', action, str(path),
-        ], capture_output=True, text=True, check=False)
+"""
+                + lock,
+                'fixture',
+                action,
+                str(path),
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
     allowed = held_mode == 'unlocked' or (held_mode == 'shared' and action == 'doctor')
     assert result.returncode == (0 if allowed else 19)
     if allowed:
@@ -111,29 +151,59 @@ exec 9>"$2"
         assert 'lifecycle action is active' in result.stderr or 'lifecycle command is active' in result.stderr
 
 
-@pytest.mark.parametrize('command', [
-    'registration-enroll', 'registration-cycle', 'registration-status',
-    'registration-schedule', 'registration-recover',
-])
+@pytest.mark.parametrize(
+    'command',
+    [
+        'registration-enroll',
+        'registration-cycle',
+        'registration-status',
+        'registration-schedule',
+        'registration-recover',
+    ],
+)
 @pytest.mark.parametrize('environment', ['development', 'staging', 'production'])
 def test_retired_product_registration_commands_fail_before_target(command, environment):
-    result = subprocess.run([
-        'bash', str(ROOT / 'kaori'), command, '--environment', environment,
-        '--project', 'not-a-valid-target',
-    ], capture_output=True, text=True, check=False)
+    result = subprocess.run(
+        [
+            'bash',
+            str(ROOT / 'kaori'),
+            command,
+            '--environment',
+            environment,
+            '--project',
+            'not-a-valid-target',
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
     assert result.returncode == 1
     assert 'legacy registration command retired' in result.stderr
     assert result.stdout == ''
 
 
-@pytest.mark.parametrize('action', [
-    'rotate-registration', 'registration-workload-enroll', 'registration-workload-cycle',
-    'registration-workload-status', 'registration-workload-schedule',
-])
+@pytest.mark.parametrize(
+    'action',
+    [
+        'rotate-registration',
+        'registration-workload-enroll',
+        'registration-workload-cycle',
+        'registration-workload-status',
+        'registration-workload-schedule',
+    ],
+)
 def test_retired_local_lifecycle_commands_fail_before_target(action):
-    result = subprocess.run([
-        'bash', str(ROOT / 'scripts/devcontainer/lifecycle.sh'), action, 'not-a-valid-target',
-    ], capture_output=True, text=True, check=False)
+    result = subprocess.run(
+        [
+            'bash',
+            str(ROOT / 'scripts/devcontainer/lifecycle.sh'),
+            action,
+            'not-a-valid-target',
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
     assert result.returncode == 1
     assert 'legacy registration command retired' in result.stderr
     assert result.stdout == ''
@@ -155,9 +225,7 @@ def test_retired_local_operator_has_no_compose_or_cron_executor():
 def test_retired_registration_commands_absent_from_application_registry():
     commands = (ROOT / 'app/commands/__init__.py').read_text()
     secret_store = (ROOT / 'app/commands/secret_store.py').read_text()
-    bootstrap = (
-        ROOT / 'app/integrations/secrets_management/secrets_pki/providers/openbao/bootstrap.py'
-    ).read_text()
+    bootstrap = (ROOT / 'app/integrations/secrets_management/secrets_pki/providers/openbao/bootstrap.py').read_text()
     assert 'registration_workload_candidate' not in commands
     assert 'rotate_internal_openbao_registration' not in commands
     assert "'registration-workload-candidate'" not in secret_store
@@ -173,16 +241,12 @@ def test_retired_registration_commands_absent_from_application_registry():
     assert not (
         ROOT / 'app/integrations/secrets_management/secrets_pki/providers/openbao/runtime_registration_retirement.py'
     ).exists()
-    assert (
-        ROOT / 'app/integrations/secrets_management/secrets_pki/providers/openbao/runtime_retirement.py'
-    ).is_file()
+    assert (ROOT / 'app/integrations/secrets_management/secrets_pki/providers/openbao/runtime_retirement.py').is_file()
 
 
 def test_internal_bootstrap_has_no_legacy_issuance_path():
     commands = (ROOT / 'app/commands/__init__.py').read_text()
-    bootstrap = (
-        ROOT / 'app/integrations/secrets_management/secrets_pki/providers/openbao/bootstrap.py'
-    ).read_text()
+    bootstrap = (ROOT / 'app/integrations/secrets_management/secrets_pki/providers/openbao/bootstrap.py').read_text()
     apply = bootstrap.split('def apply_bootstrap(', 1)[1].split('def enroll_runtime_readers(', 1)[0]
     assert 'register_internal_openbao' not in commands
     assert 'if not native_proxy:' in apply

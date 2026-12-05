@@ -32,17 +32,23 @@ def _payload(*, encryption=None):
     return {
         'schema': SCHEMA,
         'username': 'fixture',
-        'private_key': Ed25519PrivateKey.generate().private_bytes(
+        'private_key': Ed25519PrivateKey.generate()
+        .private_bytes(
             serialization.Encoding.PEM,
             serialization.PrivateFormat.OpenSSH,
             encryption or serialization.NoEncryption(),
-        ).decode('ascii'),
+        )
+        .decode('ascii'),
     }
 
 
 def _selector(provider='openbao'):
     return ProviderCredentialVersionSelector(
-        provider, 'a' * 64, 2, '00000000-0000-4000-8000-000000000001', 1,
+        provider,
+        'a' * 64,
+        2,
+        '00000000-0000-4000-8000-000000000001',
+        1,
         CredentialVersionSelector(3, '', 'kv', 'b' * 64, 7, _CREATED),
     )
 
@@ -71,8 +77,11 @@ def _native_data():
 @pytest.mark.parametrize('provider', ['vault', 'openbao'])
 def test_exact_current_native_version_and_schema(provider):
     material = qualify_exact_ssh_version(
-        _selector(provider), metadata_before=_metadata(), metadata_after=_metadata(),
-        data_response=_native_data(), now=_NOW,
+        _selector(provider),
+        metadata_before=_metadata(),
+        metadata_after=_metadata(),
+        data_response=_native_data(),
+        now=_NOW,
     )
     assert material.username == 'fixture'
     assert isinstance(material.private_key, Ed25519PrivateKey)
@@ -100,10 +109,20 @@ def test_encrypted_private_key_is_not_interactive_worker_credential():
         qualify_ssh_credential_payload(_payload(encryption=serialization.BestAvailableEncryption(b'fixture')))
 
 
-@pytest.mark.parametrize('drift', [
-    'rotated', 'destroyed', 'deleted', 'missing_deletion', 'created', 'wrong_version',
-    'bool_version', 'missing_native_state', 'wrong_schema',
-])
+@pytest.mark.parametrize(
+    'drift',
+    [
+        'rotated',
+        'destroyed',
+        'deleted',
+        'missing_deletion',
+        'created',
+        'wrong_version',
+        'bool_version',
+        'missing_native_state',
+        'wrong_schema',
+    ],
+)
 def test_native_version_drift_denies(drift):
     before, after, response = _metadata(), _metadata(), _native_data()
     if drift == 'rotated':
@@ -132,13 +151,20 @@ def test_native_version_drift_denies(drift):
 
 
 def _target(index):
-    public = Ed25519PrivateKey.generate().public_key().public_bytes(
-        serialization.Encoding.OpenSSH, serialization.PublicFormat.OpenSSH
-    ).decode('ascii')
+    public = (
+        Ed25519PrivateKey.generate()
+        .public_key()
+        .public_bytes(serialization.Encoding.OpenSSH, serialization.PublicFormat.OpenSSH)
+        .decode('ascii')
+    )
     digest = 'sha256:' + sha256(base64.b64decode(public.split(' ')[1])).hexdigest()
     return ephemeral_ssh.SSHMaterialTarget(
-        f'kaori-{index}', f'10.0.0.{index}', 2222 if index == 2 else 22,
-        public, digest, qualify_ssh_credential_payload(_payload()),
+        f'kaori-{index}',
+        f'10.0.0.{index}',
+        2222 if index == 2 else 22,
+        public,
+        digest,
+        qualify_ssh_credential_payload(_payload()),
     )
 
 
@@ -163,11 +189,17 @@ def test_private_files_exact_host_keys_and_cleanup(targets, monkeypatch, tmp_pat
         assert 'PasswordAuthentication no' in config
         assert 'ProxyCommand /bin/false' in config
         assert 'BEGIN OPENSSH PRIVATE KEY' not in config
-        expected = [f'10.0.0.1 {targets[0].host_key}', f'[10.0.0.2]:2222 {targets[1].host_key}',
-                    f'10.0.0.3 {targets[2].host_key}']
+        expected = [
+            f'10.0.0.1 {targets[0].host_key}',
+            f'[10.0.0.2]:2222 {targets[1].host_key}',
+            f'10.0.0.3 {targets[2].host_key}',
+        ]
         assert files.known_hosts.read_text().splitlines() == expected
         assert files.inventory.read_text().splitlines() == [
-            '[kaori_remote_pilot]', 'kaori-1', 'kaori-2', 'kaori-3',
+            '[kaori_remote_pilot]',
+            'kaori-1',
+            'kaori-2',
+            'kaori-3',
         ]
         assert 'ControlMaster=no' in files.ssh_args
         assert 'ControlPath=none' in files.ssh_args
@@ -198,10 +230,17 @@ def test_cleanup_on_consumer_and_partial_write_failure(targets, monkeypatch, tmp
     assert list(tmp_path.iterdir()) == []
 
 
-@pytest.mark.parametrize('changes', [
-    {'address': '8.8.8.8'}, {'address': '10.0.0.2'}, {'port': True},
-    {'alias': 'kaori-2'}, {'alias': 'kaori-1\nHost *'}, {'host_key_digest': 'sha256:' + '0' * 64},
-])
+@pytest.mark.parametrize(
+    'changes',
+    [
+        {'address': '8.8.8.8'},
+        {'address': '10.0.0.2'},
+        {'port': True},
+        {'alias': 'kaori-2'},
+        {'alias': 'kaori-1\nHost *'},
+        {'host_key_digest': 'sha256:' + '0' * 64},
+    ],
+)
 def test_target_drift_denies_before_artifact_creation(targets, monkeypatch, changes):
     monkeypatch.setattr(
         ephemeral_ssh, '_worker_tmpfs_root', lambda: pytest.fail('Unqualified target reached filesystem')

@@ -421,9 +421,12 @@ def verify_archive_storage_candidate_task(self, *, revision: str, job_execution_
 
     job = db.session.get(JobExecution, job_execution_id)
     if (
-        job is None or job.celery_task_id != str(self.request.id)
-        or job.job_type != 'data_lifecycle' or job.operation != 'verify_storage_candidate'
-        or job.scope_type != 'archive_storage_candidate' or job.scope_key != 's3'
+        job is None
+        or job.celery_task_id != str(self.request.id)
+        or job.job_type != 'data_lifecycle'
+        or job.operation != 'verify_storage_candidate'
+        or job.scope_type != 'archive_storage_candidate'
+        or job.scope_key != 's3'
         or (job.payload_json or {}).get('revision') != revision
     ):
         raise RuntimeError('Unqualified archive storage verification job.')
@@ -432,7 +435,11 @@ def verify_archive_storage_candidate_task(self, *, revision: str, job_execution_
     try:
         digest = verify_candidate(revision)
         return commit_verified_generation(
-            'archive', revision, digest, job_execution_id, task_id=str(self.request.id),
+            'archive',
+            revision,
+            digest,
+            job_execution_id,
+            task_id=str(self.request.id),
         )
     except Exception:
         db.session.rollback()

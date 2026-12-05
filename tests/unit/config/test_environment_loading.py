@@ -73,9 +73,7 @@ def test_dotenv_permission_failure_is_not_suppressed(monkeypatch: pytest.MonkeyP
 
 
 @pytest.mark.parametrize('app_env', ['development', 'production'])
-def test_archive_defaults_never_inherit_report_target(
-    monkeypatch: pytest.MonkeyPatch, app_env: str
-) -> None:
+def test_archive_defaults_never_inherit_report_target(monkeypatch: pytest.MonkeyPatch, app_env: str) -> None:
     monkeypatch.setenv('APP_ENV', app_env)
     monkeypatch.setenv('KAORI_CONFIG_ENV_MODE', 'process')
     report = {
@@ -122,9 +120,7 @@ def test_archive_defaults_never_inherit_report_target(
 
 
 @pytest.mark.parametrize('app_env', ['development', 'production'])
-def test_generated_report_retention_ignores_retired_aliases(
-    monkeypatch: pytest.MonkeyPatch, app_env: str
-) -> None:
+def test_generated_report_retention_ignores_retired_aliases(monkeypatch: pytest.MonkeyPatch, app_env: str) -> None:
     monkeypatch.setenv('APP_ENV', app_env)
     monkeypatch.setenv('KAORI_CONFIG_ENV_MODE', 'process')
     monkeypatch.setenv('REPORT_RETENTION_DAYS', '1')

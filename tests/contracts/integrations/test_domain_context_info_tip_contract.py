@@ -77,7 +77,10 @@ def test_integrations_overview_owns_authority_guidance_without_duplicate_panels(
     assert 'Coverage Boundary' not in overview
     assert "info_tip.render('integration-domain-coverage-guide'," in overview
     assert 'Register provider endpoints once and use explicit asset bindings where applicable.' in overview
-    assert 'External provider systems remain authoritative for configuration, runtime state, and lifecycle decisions.' in overview
+    assert (
+        'External provider systems remain authoritative for configuration, runtime state, and lifecycle decisions.'
+        in overview
+    )
 
 
 def test_shared_domain_template_has_no_duplicate_boundary_footer() -> None:

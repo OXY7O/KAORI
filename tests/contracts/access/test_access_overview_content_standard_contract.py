@@ -32,7 +32,7 @@ def test_access_overview_metric_labels_preserve_local_super_admin_semantics() ->
     assert "('users-round', 'Active Users', users['active'], 'Active Users')" in source
     assert "('contact-round', 'External Users', users['external'], 'External Users')" in source
     assert 'active Local DB break-glass admin' in source
-    assert "{% for icon, label, value, full_label in workspace.metrics %}" in template
+    assert '{% for icon, label, value, full_label in workspace.metrics %}' in template
     assert 'title="{{ full_label }}"' in template
     assert '<span class="min-w-0 break-words" aria-hidden="true">{{ label }}</span>' in template
     assert '<span class="sr-only">{{ full_label }}</span>' in template
@@ -51,9 +51,7 @@ def test_access_overview_metric_labels_preserve_local_super_admin_semantics() ->
     assert len(metric_groups) == 6
     assert all(isinstance(group, ast.Tuple) and len(group.elts) == 3 for group in metric_groups)
     assert all(
-        isinstance(metric, ast.Tuple) and len(metric.elts) == 4
-        for group in metric_groups
-        for metric in group.elts
+        isinstance(metric, ast.Tuple) and len(metric.elts) == 4 for group in metric_groups for metric in group.elts
     )
 
 
@@ -187,9 +185,7 @@ def test_authentication_security_summary_read_is_permission_scoped(permission_al
     from typing import Any
 
     source = ast.parse(read('app/access/overview/presentation.py'))
-    functions = [
-        node for node in source.body if isinstance(node, ast.FunctionDef) and node.name != '_can'
-    ]
+    functions = [node for node in source.body if isinstance(node, ast.FunctionDef) and node.name != '_can']
     reads: list[str] = []
 
     def security_summary() -> dict[str, str]:
@@ -244,37 +240,66 @@ def test_full_access_scope_has_six_sidebar_ordered_workspaces() -> None:
         'Any': Any,
         '_can': lambda _permission: True,
         'build_user_access_summary': lambda: {
-            'active': 4, 'total': 4, 'external': 1, 'active_super_admins': 1,
-            'access_review': 0, 'posture_label': 'Ready', 'posture_tone': 'normal',
+            'active': 4,
+            'total': 4,
+            'external': 1,
+            'active_super_admins': 1,
+            'access_review': 0,
+            'posture_label': 'Ready',
+            'posture_tone': 'normal',
         },
         'build_identity_provider_summary': lambda: {
-            'total': 1, 'enabled': 1, 'configured': 1, 'identity_links': 1,
-            'enabled_incomplete': 0, 'jit_policy_review': 0,
-            'posture_label': 'Enabled', 'posture_tone': 'normal',
+            'total': 1,
+            'enabled': 1,
+            'configured': 1,
+            'identity_links': 1,
+            'enabled_incomplete': 0,
+            'jit_policy_review': 0,
+            'posture_label': 'Enabled',
+            'posture_tone': 'normal',
         },
         'build_authentication_security_summary': lambda: {
-            'mfa': 'Optional', 'bot': 'Disabled', 'login_protection': 'Monitor Only',
-            'posture_label': 'Controls Enabled', 'posture_tone': 'info',
+            'mfa': 'Optional',
+            'bot': 'Disabled',
+            'login_protection': 'Monitor Only',
+            'posture_label': 'Controls Enabled',
+            'posture_tone': 'info',
         },
         'build_roles_overview_summary': lambda: {
-            'active_roles': 5, 'system_roles': 5, 'custom_roles': 0,
-            'baseline_drift_count': 0, 'inactive_assigned_users': 0,
-            'posture_label': 'Ready', 'posture_tone': 'normal',
+            'active_roles': 5,
+            'system_roles': 5,
+            'custom_roles': 0,
+            'baseline_drift_count': 0,
+            'inactive_assigned_users': 0,
+            'posture_label': 'Ready',
+            'posture_tone': 'normal',
         },
         'build_permission_registry_summary': lambda: {
-            'canonical_permissions': 72, 'control_modules': 20, 'drift_count': 0,
-            'role_mappings': 192, 'unused_contracts': 5,
-            'posture_label': 'Synchronized', 'posture_tone': 'normal',
+            'canonical_permissions': 72,
+            'control_modules': 20,
+            'drift_count': 0,
+            'role_mappings': 192,
+            'unused_contracts': 5,
+            'posture_label': 'Synchronized',
+            'posture_tone': 'normal',
         },
         'get_activity_audit_summary': lambda: {
-            'events_24h': 29, 'attention_24h': 15, 'actors_24h': 2,
-            'posture_label': 'Available', 'posture_tone': 'normal',
+            'events_24h': 29,
+            'attention_24h': 15,
+            'actors_24h': 2,
+            'posture_label': 'Available',
+            'posture_tone': 'normal',
         },
     }
     exec(compile(ast.Module(body=functions, type_ignores=[]), '<access-overview-full>', 'exec'), namespace)
     result = namespace['build_access_overview']()
     assert [row['label'] for row in result['workspaces']] == [
-        'Users', 'Identity Providers', 'Authentication Security', 'Roles', 'Permissions', 'Activity Audit'
+        'Users',
+        'Identity Providers',
+        'Authentication Security',
+        'Roles',
+        'Permissions',
+        'Activity Audit',
     ]
     assert result['workspace_count'] == 6
     assert len(result['boundaries']) == 4

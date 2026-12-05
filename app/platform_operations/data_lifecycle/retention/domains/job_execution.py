@@ -22,18 +22,22 @@ def _without_target_claims():
     # Otherwise retention could erase a child and make a prior attempt look
     # like a never-dispatched Plan to the review reservation release service.
     return and_(
-        ~select(AutomationRunTargetClaim.id).where(
+        ~select(AutomationRunTargetClaim.id)
+        .where(
             or_(
                 AutomationRunTargetClaim.plan_job_id == JobExecution.id,
                 AutomationRunTargetClaim.plan_job_id == JobExecution.parent_job_id,
             )
-        ).exists(),
-        ~select(AutomationRunReservationAdoption.id).where(
+        )
+        .exists(),
+        ~select(AutomationRunReservationAdoption.id)
+        .where(
             or_(
                 AutomationRunReservationAdoption.plan_job_id == JobExecution.id,
                 AutomationRunReservationAdoption.run_job_id == JobExecution.id,
             )
-        ).exists(),
+        )
+        .exists(),
     )
 
 
@@ -159,20 +163,28 @@ class JobExecutionArchiveDomain:
         parent_ids = select(candidate.c.parent_job_id).where(
             candidate.c.id.in_(record_ids), candidate.c.parent_job_id.is_not(None)
         )
-        locked_ids = db.session.execute(
-            select(JobExecution.id)
-            .where(or_(JobExecution.id.in_(record_ids), JobExecution.id.in_(parent_ids)))
-            .order_by(JobExecution.id)
-            .with_for_update(of=JobExecution)
-        ).scalars().all()
+        locked_ids = (
+            db.session.execute(
+                select(JobExecution.id)
+                .where(or_(JobExecution.id.in_(record_ids), JobExecution.id.in_(parent_ids)))
+                .order_by(JobExecution.id)
+                .with_for_update(of=JobExecution)
+            )
+            .scalars()
+            .all()
+        )
         # Lock-only parents are never added to the verified archive cleanup set.
         deletable_ids = sorted(set(locked_ids).intersection(record_ids))
-        deleted = db.session.query(JobExecution).filter(
-            JobExecution.id.in_(deletable_ids),
-            JobExecution.status.in_(TERMINAL_STATUSES),
-            JobExecution.active_deduplication_key.is_(None),
-            _without_target_claims(),
-        ).delete(synchronize_session=False)
+        deleted = (
+            db.session.query(JobExecution)
+            .filter(
+                JobExecution.id.in_(deletable_ids),
+                JobExecution.status.in_(TERMINAL_STATUSES),
+                JobExecution.active_deduplication_key.is_(None),
+                _without_target_claims(),
+            )
+            .delete(synchronize_session=False)
+        )
         db.session.commit()
         return int(deleted or 0)
 

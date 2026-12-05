@@ -15,7 +15,13 @@ def upgrade() -> None:
     op.create_table(
         'openbao_instances',
         sa.Column('id', sa.Integer(), primary_key=True),
-        sa.Column('integration_instance_id', sa.Integer(), sa.ForeignKey('integration_instances.id', ondelete='RESTRICT'), nullable=False, unique=True),
+        sa.Column(
+            'integration_instance_id',
+            sa.Integer(),
+            sa.ForeignKey('integration_instances.id', ondelete='RESTRICT'),
+            nullable=False,
+            unique=True,
+        ),
         sa.Column('ownership', sa.String(16), nullable=False),
         sa.Column('internal_slot', sa.String(16), nullable=True, unique=True),
         sa.Column('endpoint', sa.String(500), nullable=False, unique=True),

@@ -11,7 +11,7 @@ import hashlib
 import json
 import os
 import re
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -78,7 +78,7 @@ def _locator(row: Any, domain: str) -> dict[str, object]:
     }
 
 
-def _match_locator(actual: object, expected: dict[str, object]) -> None:
+def _match_locator(actual: object, expected: Mapping[str, object]) -> None:
     if not isinstance(actual, dict) or any(
         key not in actual or type(actual[key]) is not type(value) or actual[key] != value
         for key, value in expected.items()
@@ -126,7 +126,7 @@ def _report_inventory(
 
 
 def _archive_inventory(
-    expected: dict[str, object],
+    expected: Mapping[str, object],
     prefix: str,
     backend: str = 's3',
     *,

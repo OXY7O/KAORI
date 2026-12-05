@@ -27,7 +27,7 @@ def test_warning_is_server_deadline_backed_and_uses_native_dialog() -> None:
     assert "url_for('auth.logout')" in dialog
     assert 'name="csrf_token"' in dialog
     assert 'dialog.showModal()' in script
-    assert "event.isTrusted" in script
+    assert 'event.isTrusted' in script
     assert "if (document.visibilityState === 'visible') void synchronize()" in script
     assert 'void synchronize(true)' in script
     assert "method: activity ? 'POST' : 'GET'" in script

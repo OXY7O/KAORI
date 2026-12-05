@@ -83,11 +83,23 @@ def test_stream_matches_batch_projection_without_retaining_raw_events():
         stream.finish(status='successful', rc=0)
 
 
-@pytest.mark.parametrize('kind', [
-    'runner_on_failed', 'runner_on_unreachable', 'runner_on_skipped', 'runner_on_async_ok',
-    'runner_on_async_poll', 'runner_item_on_ok', 'runner_retry', 'runner_on_unknown',
-    'playbook_on_no_hosts_matched', 'playbook_on_include', 'playbook_on_handler_task_start', 'error',
-])
+@pytest.mark.parametrize(
+    'kind',
+    [
+        'runner_on_failed',
+        'runner_on_unreachable',
+        'runner_on_skipped',
+        'runner_on_async_ok',
+        'runner_on_async_poll',
+        'runner_item_on_ok',
+        'runner_retry',
+        'runner_on_unknown',
+        'playbook_on_no_hosts_matched',
+        'playbook_on_include',
+        'playbook_on_handler_task_start',
+        'error',
+    ],
+)
 def test_failed_or_unexpected_event_is_sticky(kind):
     stream = RemoteFactsStream(_TARGETS)
     _feed(stream, [{'event': kind, 'stdout': 'secret-marker'}])
@@ -98,10 +110,23 @@ def test_failed_or_unexpected_event_is_sticky(kind):
         stream.finish(status='successful', rc=0)
 
 
-@pytest.mark.parametrize('drift', [
-    'missing', 'duplicate', 'foreign', 'changed', 'other_action', 'bad_start', 'malformed',
-    'missing_recap', 'early_recap', 'duplicate_recap', 'post_recap_task', 'bad_recap',
-])
+@pytest.mark.parametrize(
+    'drift',
+    [
+        'missing',
+        'duplicate',
+        'foreign',
+        'changed',
+        'other_action',
+        'bad_start',
+        'malformed',
+        'missing_recap',
+        'early_recap',
+        'duplicate_recap',
+        'post_recap_task',
+        'bad_recap',
+    ],
+)
 def test_exact_results_and_recap_are_required(drift):
     events, recap = _events(), _recap()
     if drift == 'missing':
@@ -136,10 +161,17 @@ def test_exact_results_and_recap_are_required(drift):
     assert not stream._observed
 
 
-@pytest.mark.parametrize('status,rc', [
-    ('failed', 0), ('canceled', 0), ('timeout', 0), ('successful', 1), ('successful', False),
-    ('successful', '0'),
-])
+@pytest.mark.parametrize(
+    'status,rc',
+    [
+        ('failed', 0),
+        ('canceled', 0),
+        ('timeout', 0),
+        ('successful', 1),
+        ('successful', False),
+        ('successful', '0'),
+    ],
+)
 def test_successful_runner_status_and_exact_zero_required(status, rc):
     stream = RemoteFactsStream(_TARGETS)
     _feed(stream, [*_events(), _recap()])

@@ -91,7 +91,9 @@ def get_download_cache_path() -> Path:
 
 
 def build_local_storage_health(
-    *, include_artifact_inventory: bool = True, root_override: Path | None = None,
+    *,
+    include_artifact_inventory: bool = True,
+    root_override: Path | None = None,
 ) -> dict[str, Any]:
     """Check local readiness without recursive artifact census on hot read paths."""
     root_path = root_override if root_override is not None else get_local_storage_root_path()
@@ -191,9 +193,15 @@ def build_s3_storage_health() -> dict[str, Any]:
 
         database_ready = database_configuration_ready('report')
     provider_selected = source == 'openbao'
-    selector_configured = all(current_app.config.get(key) for key in (
-        'REPORT_OPENBAO_PROVIDER_ID', 'REPORT_OPENBAO_VERSION', 'REPORT_OPENBAO_ROLE_ID', 'REPORT_OPENBAO_SECRET_ID_FILE',
-    ))
+    selector_configured = all(
+        current_app.config.get(key)
+        for key in (
+            'REPORT_OPENBAO_PROVIDER_ID',
+            'REPORT_OPENBAO_VERSION',
+            'REPORT_OPENBAO_ROLE_ID',
+            'REPORT_OPENBAO_SECRET_ID_FILE',
+        )
+    )
     return {
         'bucket': bucket or 'Not configured',
         'bucket_configured': bool(
@@ -212,14 +220,20 @@ def build_s3_storage_health() -> dict[str, Any]:
             secret_key,
         ),
         'credential_mode': (
-            'Internal OpenBao — exact version (verify storage for readiness)' if provider_selected
-            else 'Encrypted PostgreSQL — exact verified revision' if source == 'database'
-            else 'Unsupported credential source' if source != 'env'
-            else 'Explicit access key from ENV' if explicit_credentials_configured
+            'Internal OpenBao — exact version (verify storage for readiness)'
+            if provider_selected
+            else 'Encrypted PostgreSQL — exact verified revision'
+            if source == 'database'
+            else 'Unsupported credential source'
+            if source != 'env'
+            else 'Explicit access key from ENV'
+            if explicit_credentials_configured
             else 'IAM role / ambient AWS credentials'
         ),
         'configuration_complete': bool(
-            bucket and boto3_available and (source == 'env' or database_ready or (provider_selected and selector_configured)),
+            bucket
+            and boto3_available
+            and (source == 'env' or database_ready or (provider_selected and selector_configured)),
         ),
         'bucket_reachability': 'Use Test Storage to verify bucket access.',
     }
@@ -235,8 +249,10 @@ def build_report_storage_configuration(backend_name: str) -> dict[str, Any]:
     selection = runtime_status_selection('report')
     source = selection.source if selection is not None else 'legacy'
     result: dict[str, Any] = {
-        'configuration_authority': source, 'configuration_source': 'Transition fenced',
-        'local': None, 's3': None,
+        'configuration_authority': source,
+        'configuration_source': 'Transition fenced',
+        'local': None,
+        's3': None,
     }
     if source == 'fenced':
         return result
@@ -249,15 +265,18 @@ def build_report_storage_configuration(backend_name: str) -> dict[str, Any]:
             if profile.verified_digest != selection.target_digest:
                 raise ValueError('Committed Local target differs.')
             result['local'] = build_local_storage_health(
-                include_artifact_inventory=False, root_override=Path(profile.root_dir),
+                include_artifact_inventory=False,
+                root_override=Path(profile.root_dir),
             )
         elif backend_name == 's3' and selection.revision is not None:
             target = require_custodied_generation('report', selection.revision)
             if target.approved_target_digest != selection.target_digest:
                 raise ValueError('Committed S3 target differs.')
             result['s3'] = {
-                'endpoint_url': target.endpoint_url, 'bucket': target.bucket,
-                'region': target.region, 'prefix': target.prefix or 'No prefix',
+                'endpoint_url': target.endpoint_url,
+                'bucket': target.bucket,
+                'region': target.region,
+                'prefix': target.prefix or 'No prefix',
                 'force_path_style': target.force_path_style,
                 'credential_mode': 'Encrypted PostgreSQL',
                 'configuration_complete': True,

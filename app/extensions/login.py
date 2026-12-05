@@ -75,7 +75,10 @@ def load_user(user_id: str):
                 db.session.refresh(user)
                 if user.auth_session_version == issued_session_version:
                     deadlines = session_deadlines(user, policy, datetime.now(UTC))
-                    if isinstance(deadlines, SessionDeadlines) and session_admission_reason(user, source=source) is None:
+                    if (
+                        isinstance(deadlines, SessionDeadlines)
+                        and session_admission_reason(user, source=source) is None
+                    ):
                         g.kaori_session_policy = policy
                         g.kaori_session_deadlines = deadlines
                         return user
@@ -146,7 +149,11 @@ def register_initial_password_gate(app: Flask) -> None:
         target = url_for('settings.initial_password')
         if request.headers.get('HX-Request') == 'true':
             return '', 403, {'HX-Redirect': target, 'Cache-Control': 'no-store'}
-        if request.method not in {'GET', 'HEAD'} or request.is_json or request.accept_mimetypes.best == 'application/json':
+        if (
+            request.method not in {'GET', 'HEAD'}
+            or request.is_json
+            or request.accept_mimetypes.best == 'application/json'
+        ):
             return jsonify({'status': 'password_change_required'}), 403, {'Cache-Control': 'no-store'}
         response = redirect(target)
         response.headers['Cache-Control'] = 'no-store, max-age=0'

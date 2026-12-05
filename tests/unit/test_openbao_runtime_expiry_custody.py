@@ -33,12 +33,14 @@ def delivery(tmp_path, monkeypatch):
                 'com.docker.compose.container-number': '1',
             },
         },
-        'Mounts': [{
-            'Destination': '/run/kaori/report-openbao/secret-id',
-            'Source': '/daemon/exact/source',
-            'RW': False,
-            'Type': 'bind',
-        }],
+        'Mounts': [
+            {
+                'Destination': '/run/kaori/report-openbao/secret-id',
+                'Source': '/daemon/exact/source',
+                'RW': False,
+                'Type': 'bind',
+            }
+        ],
     }
 
     def docker(*args):
@@ -54,8 +56,11 @@ def delivery(tmp_path, monkeypatch):
 
 def read(delivery):
     return custody.read_file_delivery(
-        project='kaori-dev', expected_ref=REF, expected_path=delivery.path,
-        expected_docker_source='/daemon/exact/source', delivery=delivery,
+        project='kaori-dev',
+        expected_ref=REF,
+        expected_path=delivery.path,
+        expected_docker_source='/daemon/exact/source',
+        delivery=delivery,
     )
 
 
@@ -77,7 +82,8 @@ def test_mount_mismatch_denied(delivery, field, value):
 def test_old_mounted_inode_denied(delivery, monkeypatch):
     receipt, data = delivery
     monkeypatch.setattr(
-        custody, '_docker',
+        custody,
+        '_docker',
         lambda *args: json.dumps([data]).encode() if args[0] == 'inspect' else b'old-secret\n',
     )
     with pytest.raises(ValueError, match='custody is unqualified'):
@@ -95,7 +101,10 @@ def test_insecure_file_denied(delivery):
 def test_file_lifetime_readiness(seconds, state):
     now = datetime.now(UTC)
     row = ConsumerExpiry(
-        'ldap-workspace', 'ldap-1', CLUSTER, REF,
+        'ldap-workspace',
+        'ldap-1',
+        CLUSTER,
+        REF,
         RuntimeExpiryObservation('ldap-1', CLUSTER, REF, now, now + timedelta(seconds=seconds)),
     )
     expected = {'ldap-workspace': ('ldap-1', REF)}

@@ -82,9 +82,7 @@ def test_provider_service_commits_revalidation_without_enabling_execution(monkey
         ),
     )
 
-    monkeypatch.setattr(
-        ansible_service, 'has_active_target_claim', lambda key: events.append(key) or reserved
-    )
+    monkeypatch.setattr(ansible_service, 'has_active_target_claim', lambda key: events.append(key) or reserved)
     ansible_service.commit_source_revalidation(connection, evidence=proof)
 
     assert events == ['lock', 'kubespray:connection:12', 'commit']
@@ -142,11 +140,17 @@ def test_positive_revalidation_denies_conflicts_without_persistence(monkeypatch,
         proof['revision'] = '0' * 40
     original = dict(locked.metadata_json)
     events = []
-    monkeypatch.setattr(ansible_service, 'db', SimpleNamespace(session=SimpleNamespace(
-        get=lambda *args, **kwargs: events.append('lock') or locked,
-        commit=lambda: events.append('commit'),
-        rollback=lambda: events.append('rollback'),
-    )))
+    monkeypatch.setattr(
+        ansible_service,
+        'db',
+        SimpleNamespace(
+            session=SimpleNamespace(
+                get=lambda *args, **kwargs: events.append('lock') or locked,
+                commit=lambda: events.append('commit'),
+                rollback=lambda: events.append('rollback'),
+            )
+        ),
+    )
     monkeypatch.setattr(ansible_service, 'has_active_target_claim', lambda key: reason == 'reserved')
     with pytest.raises(ansible_service.SourceRevalidationDenied):
         ansible_service.commit_source_revalidation(connection, evidence=proof)

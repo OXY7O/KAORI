@@ -13,23 +13,44 @@ from app.reports import revisions
 @pytest.fixture
 def source_report(monkeypatch):
     source = SimpleNamespace(
-        id=11, revision_series=None, revision_number=1, status='ready',
-        file_path='s3:reports/original.pdf', storage_disconnect=None,
-        storage_binding={'revision': 'a' * 32}, file_size_bytes=42, job_execution_id=9,
-        name='Capacity', report_type='capacity_analysis', report_domain='kubernetes',
-        source_kind='kubernetes', cluster_id='cluster', namespace=None,
-        scope_asset_type='kubernetes_cluster', scope_asset_id='cluster',
-        scope_asset_label_snapshot='Cluster', period='7d', output_format='pdf',
-        sections_as_list=lambda: ['overview'], generated_by_id=2,
+        id=11,
+        revision_series=None,
+        revision_number=1,
+        status='ready',
+        file_path='s3:reports/original.pdf',
+        storage_disconnect=None,
+        storage_binding={'revision': 'a' * 32},
+        file_size_bytes=42,
+        job_execution_id=9,
+        name='Capacity',
+        report_type='capacity_analysis',
+        report_domain='kubernetes',
+        source_kind='kubernetes',
+        cluster_id='cluster',
+        namespace=None,
+        scope_asset_type='kubernetes_cluster',
+        scope_asset_id='cluster',
+        scope_asset_label_snapshot='Cluster',
+        period='7d',
+        output_format='pdf',
+        sections_as_list=lambda: ['overview'],
+        generated_by_id=2,
     )
     session = Mock()
     session.scalar.side_effect = [source, None]
     session.get.return_value = SimpleNamespace(
-        username='operator', display_label='Operator', auth_source='local',
+        username='operator',
+        display_label='Operator',
+        auth_source='local',
     )
-    monkeypatch.setattr(revisions, 'db', SimpleNamespace(
-        session=session, engine=SimpleNamespace(dialect=SimpleNamespace(name='postgresql')),
-    ))
+    monkeypatch.setattr(
+        revisions,
+        'db',
+        SimpleNamespace(
+            session=session,
+            engine=SimpleNamespace(dialect=SimpleNamespace(name='postgresql')),
+        ),
+    )
     monkeypatch.setattr(revisions, 'storage_runtime_lock', lambda *_: nullcontext())
     monkeypatch.setattr(revisions, 'validate_report_instance', Mock())
     return source, session
@@ -113,11 +134,20 @@ def test_history_projects_only_metadata_for_selected_page(source_report, monkeyp
     source, session = source_report
     source.revision_series = 'a' * 32
     newer = SimpleNamespace(
-        id=12, revision_number=2, status='failed', storage_disconnect=None, file_path=None, created_at=None,
+        id=12,
+        revision_number=2,
+        status='failed',
+        storage_disconnect=None,
+        file_path=None,
+        created_at=None,
     )
     older = SimpleNamespace(
-        id=11, revision_number=1, status='ready', storage_disconnect=None,
-        file_path=source.file_path, created_at=None,
+        id=11,
+        revision_number=1,
+        status='ready',
+        storage_disconnect=None,
+        file_path=source.file_path,
+        created_at=None,
     )
     session.scalar.side_effect = [12]
     pagination = Mock(return_value=([newer, older], {'page': 1, 'total_items': 2, 'per_page': 5}))

@@ -29,9 +29,7 @@ def _archive_legacy_credentials() -> tuple[str | None, str | None]:
     )
 
 
-def select_storage_credential_source(
-    domain: str, config: Mapping[str, object], environ: Mapping[str, str]
-) -> str:
+def select_storage_credential_source(domain: str, config: Mapping[str, object], environ: Mapping[str, str]) -> str:
     """Reject inconsistent database source/revision declarations without legacy fallback.
 
     Preserve the existing legacy authority (Report config, Archive process ENV)

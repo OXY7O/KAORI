@@ -15,8 +15,20 @@ def upgrade() -> None:
 
 def downgrade() -> None:
     table = sa.table('storage_runtime_authority', sa.column('active_receipt'), sa.column('active_source'))
-    if op.get_bind().execute(sa.select(table.c.active_source).where(sa.or_(
-        table.c.active_receipt.is_not(None), table.c.active_source != 'legacy',
-    )).limit(1)).first() is not None:
+    if (
+        op.get_bind()
+        .execute(
+            sa.select(table.c.active_source)
+            .where(
+                sa.or_(
+                    table.c.active_receipt.is_not(None),
+                    table.c.active_source != 'legacy',
+                )
+            )
+            .limit(1)
+        )
+        .first()
+        is not None
+    ):
         raise RuntimeError('Committed storage authority requires explicit recovery before downgrade.')
     op.drop_column('storage_runtime_authority', 'active_receipt')

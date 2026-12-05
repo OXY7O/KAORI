@@ -22,9 +22,16 @@ def downgrade() -> None:
     # No silent loss of generations or proof when returning to singleton schema.
     for domain in ('report', 'archive'):
         table = sa.table(f'{domain}_storage_candidates', sa.column('id'), sa.column('verified_target_digest'))
-        if op.get_bind().execute(
-            sa.select(table.c.id).where(sa.or_(table.c.id != 1, table.c.verified_target_digest.is_not(None))).limit(1)
-        ).first() is not None:
+        if (
+            op.get_bind()
+            .execute(
+                sa.select(table.c.id)
+                .where(sa.or_(table.c.id != 1, table.c.verified_target_digest.is_not(None)))
+                .limit(1)
+            )
+            .first()
+            is not None
+        ):
             raise RuntimeError('Storage revision history requires explicit recovery migration.')
     for domain in ('report', 'archive'):
         with op.batch_alter_table(f'{domain}_storage_candidates') as batch:

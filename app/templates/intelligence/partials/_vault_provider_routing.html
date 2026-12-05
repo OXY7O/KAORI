@@ -4,14 +4,15 @@
 {% import "components/table_registry.html" as table_registry %}
 {% import "components/loading_bar.html" as loading_bar %}
 {% set routing = payload.local_routing %}
-<section id="alert-operations-vault-routing-registry" class="{{ table_ui.block_classes() }}">
+<section id="alert-operations-vault-routing-registry"
+         class="{{ table_ui.block_classes() }}">
     <header class="{{ table_ui.block_header_classes() }}">
         <div>
             <div class="flex min-h-6 flex-wrap items-center gap-1.5">
                 <h3 class="{{ table_ui.block_title_classes() }}">Scoped Firing Policies</h3>
                 {{ table_label.result_count(routing.pagination.total_items) }}
                 {{ info_tip.render('alert-scoped-routing-guide', 'Scoped Firing Policies',
-                    'Review exact-source local routing candidates.', items=['Candidate status is not destination approval.', 'Validated channel readiness alone does not authorize sending. Automatic routing remains disabled.'], variant='guide') }}
+                                'Review exact-source local routing candidates.', items=['Candidate status is not destination approval.', 'Validated channel readiness alone does not authorize sending. Automatic routing remains disabled.'], variant='guide') }}
             </div>
             <p class="{{ table_ui.block_description_classes() }}">Local review only. A candidate is not an approved destination; automatic routing remains disabled.</p>
         </div>
@@ -20,23 +21,50 @@
         <form method="post"
               action="{{ url_for('alert_intelligence.vault_case_local_routing') }}"
               hx-post="{{ url_for('alert_intelligence.vault_case_local_routing') }}"
-              hx-swap="none" hx-disabled-elt="find button"
+              hx-swap="none"
+              hx-disabled-elt="find button"
               class="flex flex-wrap items-end gap-2">
             <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-            <input type="hidden" name="instance_id" value="{{ payload.selected_asset_key }}">
+            <input type="hidden"
+                   name="instance_id"
+                   value="{{ payload.selected_asset_key }}">
             <label>
                 <span class="{{ table_ui.filter_label_classes() }}">Channel ID</span>
-                <input name="channel_id" type="number" min="1" required class="{{ table_ui.filter_select_classes() }}">
+                <input name="channel_id"
+                       type="number"
+                       min="1"
+                       required
+                       class="{{ table_ui.filter_select_classes() }}">
             </label>
             <button type="submit" class="{{ table_ui.action_classes() }}">Create Routing Candidate</button>
         </form>
         <details>
             <summary class="cursor-pointer text-xs font-semibold text-kaori-primary">Source approval context</summary>
             <dl class="mt-2 grid gap-2 text-xs text-content-secondary sm:grid-cols-2">
-                <div><dt>Binding ID</dt><dd>{{ routing.binding_id }}</dd></div>
-                <div><dt>Source ID</dt><dd>{{ routing.source_id }}</dd></div>
-                <div><dt>Binding revision (UTC)</dt><dd class="break-all font-mono">{{ routing.binding_revision }}</dd></div>
-                <div><dt>Source revision (UTC)</dt><dd class="break-all font-mono">{{ routing.source_revision }}</dd></div>
+                <div>
+                    <dt>Binding ID</dt>
+                    <dd>
+                        {{ routing.binding_id }}
+                    </dd>
+                </div>
+                <div>
+                    <dt>Source ID</dt>
+                    <dd>
+                        {{ routing.source_id }}
+                    </dd>
+                </div>
+                <div>
+                    <dt>Binding revision (UTC)</dt>
+                    <dd class="break-all font-mono">
+                        {{ routing.binding_revision }}
+                    </dd>
+                </div>
+                <div>
+                    <dt>Source revision (UTC)</dt>
+                    <dd class="break-all font-mono">
+                        {{ routing.source_revision }}
+                    </dd>
+                </div>
             </dl>
         </details>
     </div>
@@ -66,19 +94,38 @@
                             <details>
                                 <summary class="cursor-pointer text-xs font-semibold text-kaori-primary">Receipt fields</summary>
                                 <dl class="mt-2 space-y-1 text-xs">
-                                    <div><dt>Policy revision (UTC)</dt><dd class="break-all font-mono">{{ policy.revision or 'Unavailable' }}</dd></div>
-                                    <div><dt>Channel revision (UTC)</dt><dd class="break-all font-mono">{{ policy.channel_revision or 'Unavailable' }}</dd></div>
-                                    <div><dt>Channel tested at (UTC)</dt><dd class="break-all font-mono">{{ policy.channel_tested_at or 'Unavailable' }}</dd></div>
+                                    <div>
+                                        <dt>Policy revision (UTC)</dt>
+                                        <dd class="break-all font-mono">
+                                            {{ policy.revision or 'Unavailable' }}
+                                        </dd>
+                                    </div>
+                                    <div>
+                                        <dt>Channel revision (UTC)</dt>
+                                        <dd class="break-all font-mono">
+                                            {{ policy.channel_revision or 'Unavailable' }}
+                                        </dd>
+                                    </div>
+                                    <div>
+                                        <dt>Channel tested at (UTC)</dt>
+                                        <dd class="break-all font-mono">
+                                            {{ policy.channel_tested_at or 'Unavailable' }}
+                                        </dd>
+                                    </div>
                                 </dl>
                             </details>
                         </td>
                         <td class="{{ table_ui.cell_classes(true) }}">
                             {% if policy.enabled %}
-                                <form method="post" action="{{ url_for('alert_intelligence.vault_case_local_routing') }}"
+                                <form method="post"
+                                      action="{{ url_for('alert_intelligence.vault_case_local_routing') }}"
                                       hx-post="{{ url_for('alert_intelligence.vault_case_local_routing') }}"
-                                      hx-swap="none" hx-disabled-elt="find button">
+                                      hx-swap="none"
+                                      hx-disabled-elt="find button">
                                     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-                                    <input type="hidden" name="instance_id" value="{{ payload.selected_asset_key }}">
+                                    <input type="hidden"
+                                           name="instance_id"
+                                           value="{{ payload.selected_asset_key }}">
                                     <input type="hidden" name="policy_id" value="{{ policy.id }}">
                                     <button type="submit" class="{{ table_ui.action_classes() }}">Disable</button>
                                 </form>

@@ -12,10 +12,11 @@
                 <div class="{{ page_hero.content_classes() }}">
                     {% call page_hero.intro('shield-check', 'Integrations', 'network') %}
                         <h1 class="{{ page_hero.title_classes() }}">Origin Approvals</h1>
-                        <p class="{{ page_hero.description_classes() }}">Approve exact provider origins independently of connection credentials and TLS trust.</p>
+                        <p class="{{ page_hero.description_classes() }}">Govern exact provider origins apart from credentials and TLS trust.</p>
                     {% endcall %}
                 </div>
-                <a href="{{ url_for('integrations.overview') }}" class="{{ action_button.classes('secondary') }}">Back to Integrations</a>
+                <a href="{{ url_for('integrations.overview') }}"
+                   class="{{ action_button.classes('secondary') }}">Back to Integrations</a>
             </div>
         </section>
         {% if error %}
@@ -28,25 +29,40 @@
                 <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                 <label class="block text-sm font-semibold text-content-primary">
                     Provider
-                    <select name="provider" required class="mt-1 h-11 w-full rounded-lg border border-outline-default bg-surface-card px-3">
+                    <select name="provider"
+                            required
+                            class="mt-1 h-11 w-full rounded-lg border border-outline-default bg-surface-card px-3">
                         {% for provider in providers %}<option value="{{ provider }}">{{ provider|title }}</option>{% endfor %}
                     </select>
                 </label>
                 <label class="block text-sm font-semibold text-content-primary">
                     Exact HTTPS Origin
-                    <input name="origin" required maxlength="500" placeholder="https://provider.example.internal:8200" class="mt-1 h-11 w-full rounded-lg border border-outline-default bg-surface-card px-3">
+                    <input name="origin"
+                           required
+                           maxlength="500"
+                           placeholder="https://provider.example.internal:8200"
+                           class="mt-1 h-11 w-full rounded-lg border border-outline-default bg-surface-card px-3">
                 </label>
                 <label class="block text-sm font-semibold text-content-primary md:col-span-2">
                     Network admission evidence reference
-                    <input name="evidence_reference" required maxlength="500" class="mt-1 h-11 w-full rounded-lg border border-outline-default bg-surface-card px-3">
+                    <input name="evidence_reference"
+                           required
+                           maxlength="500"
+                           class="mt-1 h-11 w-full rounded-lg border border-outline-default bg-surface-card px-3">
                 </label>
                 <label class="flex items-start gap-2 text-sm text-content-primary md:col-span-2">
                     <input type="checkbox" name="acknowledge" value="yes" required>
                     I acknowledge the exact provider origin decision and the independent network policy boundary.
                 </label>
                 <div class="flex flex-wrap gap-3 md:col-span-2">
-                    <button type="submit" name="action" value="approve" class="{{ action_button.classes('primary') }}">Approve Origin</button>
-                    <button type="submit" name="action" value="revoke" class="{{ action_button.classes('secondary') }}">Revoke Origin</button>
+                    <button type="submit"
+                            name="action"
+                            value="approve"
+                            class="{{ action_button.classes('primary') }}">Approve Origin</button>
+                    <button type="submit"
+                            name="action"
+                            value="revoke"
+                            class="{{ action_button.classes('secondary') }}">Revoke Origin</button>
                 </div>
             </form>
         </section>
@@ -55,15 +71,27 @@
             <div class="overflow-x-auto">
                 <table class="w-full text-left text-sm">
                     <thead class="bg-surface-subtle text-content-secondary">
-                        <tr><th class="p-3" scope="col">Provider</th><th class="p-3" scope="col">Origin</th><th class="p-3" scope="col">Status</th><th class="p-3" scope="col">Revision</th><th class="p-3" scope="col">Evidence Reference</th></tr>
+                        <tr>
+                            <th class="p-3" scope="col">Provider</th>
+                            <th class="p-3" scope="col">Origin</th>
+                            <th class="p-3" scope="col">Status</th>
+                            <th class="p-3" scope="col">Revision</th>
+                            <th class="p-3" scope="col">Evidence Reference</th>
+                        </tr>
                     </thead>
                     <tbody>
                         {% for row in rows %}
                             <tr class="border-t border-outline-subtle text-content-primary">
-                                <td class="p-3">{{ row.provider_key|title }}</td><td class="p-3 break-all">{{ row.origin }}</td><td class="p-3">{{ "Approved" if row.approved else "Revoked" }}</td><td class="p-3">{{ row.revision }}</td><td class="p-3 break-all">{{ row.evidence_reference }}</td>
+                                <td class="p-3">{{ row.provider_key|title }}</td>
+                                <td class="p-3 break-all">{{ row.origin }}</td>
+                                <td class="p-3">{{ "Approved" if row.approved else "Revoked" }}</td>
+                                <td class="p-3">{{ row.revision }}</td>
+                                <td class="p-3 break-all">{{ row.evidence_reference }}</td>
                             </tr>
                         {% else %}
-                            <tr><td colspan="5" class="p-6 text-center text-content-muted">No committed origin decisions. External connections remain denied.</td></tr>
+                            <tr>
+                                <td colspan="5" class="p-6 text-center text-content-muted">No committed origin decisions. External connections remain denied.</td>
+                            </tr>
                         {% endfor %}
                     </tbody>
                 </table>

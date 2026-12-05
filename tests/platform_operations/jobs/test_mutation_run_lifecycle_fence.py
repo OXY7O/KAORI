@@ -13,23 +13,35 @@ from app.platform_operations.jobs import dispatcher, service
 def _candidate(status='queued', operation=KUBESPRAY_APPLY_OPERATION):
     timestamp = datetime.now(UTC) - timedelta(hours=3)
     return SimpleNamespace(
-        operation=operation, status=status, workload_class='analytics',
-        public_id='fixture', celery_task_id='fixture-task',
-        queued_at=timestamp, started_at=timestamp, heartbeat_at=timestamp,
-        cancel_requested_at=timestamp, expires_at=None,
-        active_deduplication_key='fixture-key', attempt_count=1,
-        error_code=None, error_message=None, progress_message='Pending',
+        operation=operation,
+        status=status,
+        workload_class='analytics',
+        public_id='fixture',
+        celery_task_id='fixture-task',
+        queued_at=timestamp,
+        started_at=timestamp,
+        heartbeat_at=timestamp,
+        cancel_requested_at=timestamp,
+        expires_at=None,
+        active_deduplication_key='fixture-key',
+        attempt_count=1,
+        error_code=None,
+        error_message=None,
+        progress_message='Pending',
     )
 
 
-@pytest.mark.parametrize('method,kwargs', [
-    ('mark_job_running', {}),
-    ('update_job_progress', {'current': 1, 'message': 'fixture'}),
-    ('mark_job_succeeded', {'result_summary': {'runner_rc': 0}}),
-    ('mark_job_failed', {'error': 'fixture'}),
-    ('mark_job_retrying', {'message': 'fixture'}),
-    ('mark_job_canceled', {}),
-])
+@pytest.mark.parametrize(
+    'method,kwargs',
+    [
+        ('mark_job_running', {}),
+        ('update_job_progress', {'current': 1, 'message': 'fixture'}),
+        ('mark_job_succeeded', {'result_summary': {'runner_rc': 0}}),
+        ('mark_job_failed', {'error': 'fixture'}),
+        ('mark_job_retrying', {'message': 'fixture'}),
+        ('mark_job_canceled', {}),
+    ],
+)
 @pytest.mark.parametrize('operation', [KUBESPRAY_APPLY_OPERATION, REMOTE_PREFLIGHT_FACTS_OPERATION])
 def test_mutation_refuses_generic_lifecycle_writes(monkeypatch, method, kwargs, operation):
     job = _candidate(operation=operation)
@@ -65,13 +77,20 @@ def test_stale_recovery_preserves_mutation_and_recovers_normal_job(monkeypatch, 
     normal.celery_task_id = 'normal-task'
     calls = []
     commits = []
-    app.extensions['celery'] = SimpleNamespace(control=SimpleNamespace(
-        revoke=lambda task_id, terminate: calls.append((task_id, terminate)),
-    ))
+    app.extensions['celery'] = SimpleNamespace(
+        control=SimpleNamespace(
+            revoke=lambda task_id, terminate: calls.append((task_id, terminate)),
+        )
+    )
     query = SimpleNamespace(filter=lambda *args: SimpleNamespace(all=lambda: [mutation, normal]))
-    monkeypatch.setattr(service, 'JobExecution', SimpleNamespace(
-        query=query, status=SimpleNamespace(in_=lambda *args: object()),
-    ))
+    monkeypatch.setattr(
+        service,
+        'JobExecution',
+        SimpleNamespace(
+            query=query,
+            status=SimpleNamespace(in_=lambda *args: object()),
+        ),
+    )
     monkeypatch.setattr(service.db, 'session', SimpleNamespace(commit=lambda: commits.append(True)))
 
     with app.app_context():

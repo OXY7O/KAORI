@@ -17,9 +17,13 @@ OPERATION = 'apply_archive_storage'
 def require_apply_job(job_id: int, task_id: str, *, lock: bool = False) -> JobExecution:
     job = db.session.get(JobExecution, job_id, with_for_update=lock, populate_existing=True)
     if (
-        job is None or job.celery_task_id != task_id or job.job_type != 'data_lifecycle'
-        or job.operation != OPERATION or job.scope_type != 'archive_storage_candidate'
-        or job.scope_key != 'apply' or job.requested_by_user_id is None
+        job is None
+        or job.celery_task_id != task_id
+        or job.job_type != 'data_lifecycle'
+        or job.operation != OPERATION
+        or job.scope_type != 'archive_storage_candidate'
+        or job.scope_key != 'apply'
+        or job.requested_by_user_id is None
         or job.status not in {'queued', 'running'}
         or not timedelta(0) <= datetime.now(UTC) - job.queued_at <= timedelta(minutes=5)
     ):

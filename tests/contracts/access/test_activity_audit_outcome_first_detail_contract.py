@@ -84,7 +84,8 @@ def test_warning_detail_uses_attention_not_an_implied_failure_or_retry() -> None
     assert "'Next Review Step' if item.status == 'error' else 'Review Guidance'" in detail
     assert "item.status == 'error' and item.failure_summary else item.message" in detail
     assert "{% elif item.status == 'error' %}" in detail
-    assert 'Recorded outcome and available evidence.' in detail
+    assert 'Normalized outcome and available evidence.' in detail
+    assert 'Normalized Recorded Outcome' in detail
     assert "'Recorded Failure Context' if item.status == 'error' else 'Recorded Context'" in detail
     assert 'Review recorded changes and trace references if further verification is needed.' in detail
     assert 'before deciding whether to retry.' in detail
@@ -104,7 +105,9 @@ def test_warning_preserves_recorded_evidence_and_error_review_guidance() -> None
 
 @pytest.mark.parametrize('status', ['success', 'info', 'warning', 'error'])
 @pytest.mark.parametrize('context_count', [0, 1, 3])
-def test_rendered_activity_detail_preserves_outcome_and_context_by_event_status(status: str, context_count: int) -> None:
+def test_rendered_activity_detail_preserves_outcome_and_context_by_event_status(
+    status: str, context_count: int
+) -> None:
     environment = Environment(
         loader=FileSystemLoader(ROOT / 'app/templates'),
         autoescape=True,

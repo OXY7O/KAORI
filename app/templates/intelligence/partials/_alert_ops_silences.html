@@ -29,7 +29,7 @@
                             <h3 class="{{ table_ui.block_title_classes() }}">Active Delivery Silences</h3>
                             {{ table_label.result_count(payload.silence_pagination.total_items) }}
                             {{ info_tip.render('alert-silence-registry-guide', 'Active Delivery Silences',
-                                'Review time-bounded delivery suppression.', items=['A silence suppresses KAORI delivery within its scope; it does not resolve the source alert.', 'Review the reason, owner and expiry before changing suppression.'], variant='guide') }}
+                                                        'Review time-bounded delivery suppression.', items=['A silence suppresses KAORI delivery within its scope; it does not resolve the source alert.', 'Review the reason, owner and expiry before changing suppression.'], variant='guide') }}
                         </div>
                         <p class="{{ table_ui.block_description_classes() }}">Review time-bounded notification suppression in the current operational scope. The underlying AlertCase remains active until its source state changes.</p>
                     </div>

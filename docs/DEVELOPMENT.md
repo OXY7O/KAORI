@@ -94,6 +94,15 @@ infrastructure service definitions and private infrastructure ENV. Do not
 run the base or legacy Compose files directly against a portable project.
 Host-specific Compose overrides are not admitted for this candidate.
 
+VS Code consumes the generated workspace-only Compose model with
+`runServices` limited to `workspace` and `shutdownAction` set to `none`.
+The native host lifecycle owns infrastructure startup and worker admission.
+Closing VS Code does not authorize infrastructure shutdown.
+
+The historical `kaori-dev` fixed-project Compose boundary is not the
+authority for portable native targets. Do not use plain `docker compose down`
+or historical fixed-project Compose commands against these targets.
+
 Reopen inspects the same target; rebuild must reuse the same database,
 provider and startup envelopes. Stopped/sealed infrastructure uses the
 existing guarded start path and original recovery shares. Incomplete
@@ -249,11 +258,14 @@ collection cannot consume inventory-worker capacity. The worker consumes
 The fleet job may run multiple Registry instances concurrently, but repository/artifact work remains inside
 the provider collector; KAORI does not create one Celery task per artifact.
 
-After pulling a change that adds or modifies this worker, rebuild/reopen the Dev Container. Useful checks:
+The native host lifecycle owns startup and admission of this worker.
+Use Reopen/Rebuild in Container through the guarded native lifecycle.
+Do not independently start infrastructure services with historical
+fixed-project Compose commands.
+
+From the admitted workspace, verify queue and task registration:
 
 ```bash
-docker compose -f compose.yml -f .devcontainer/compose.devcontainer.yml ps registry-security-worker
-docker compose -f compose.yml -f .devcontainer/compose.devcontainer.yml logs --tail=100 registry-security-worker
 celery --app celery_worker:celery_app inspect active_queues
 celery --app celery_worker:celery_app inspect registered
 ```
@@ -263,15 +275,13 @@ and advertising all Artifact Registry Security orchestration/source/finalization
 
 ## Reports worker
 
-The Dev Container starts a dedicated `reports-worker` service automatically. It consumes the queue configured by `REPORTS_CELERY_QUEUE` and identifies itself as `reports@<container-hostname>`. Manual generation, scheduled report dispatch, and generated artifact delivery all use this same queue contract.
+The native host lifecycle starts and admits the dedicated `reports-worker` service before normal workspace debugging. It consumes the queue configured by `REPORTS_CELERY_QUEUE` and identifies itself as `reports@<container-hostname>`. Manual generation, scheduled report dispatch, and generated artifact delivery all use this same queue contract.
 
-After pulling a change that adds or modifies worker services, run **Dev Containers: Rebuild and Reopen in Container**. To start or inspect the service directly from the host:
-
-```bash
-docker compose -f compose.yml -f .devcontainer/compose.devcontainer.yml up -d reports-worker
-docker compose -f compose.yml -f .devcontainer/compose.devcontainer.yml ps reports-worker
-docker compose -f compose.yml -f .devcontainer/compose.devcontainer.yml logs --tail=100 reports-worker
-```
+For worker lifecycle changes, follow the guarded native host lifecycle
+and preserve the admitted target identity. Use
+**Dev Containers: Rebuild and Reopen in Container** when applicable.
+VS Code manages the workspace projection, not independent worker startup.
+Do not run historical fixed-project Compose commands against a portable target.
 
 From the Dev Container terminal, verify the worker registration and queue subscription:
 

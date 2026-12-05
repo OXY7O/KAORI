@@ -6,9 +6,7 @@ from app.intelligence.alert_intelligence.provider_case_scope import _read_filter
 
 
 def test_resolved_does_not_inherit_active_workflow():
-    args = MultiDict(
-        {'source': 'recommendation', 'workflow': 'acknowledged', 'source_state': 'firing', 'q': ' case '}
-    )
+    args = MultiDict({'source': 'recommendation', 'workflow': 'acknowledged', 'source_state': 'firing', 'q': ' case '})
     assert _read_filters(args, tab='resolved') == {
         'severity': 'all',
         'workflow': 'all',
@@ -25,8 +23,6 @@ def test_active_does_not_inherit_recovery_workflow():
 
 
 def test_resolved_filters_preserve_verification_and_conflict():
-    filters = _read_filters(
-        MultiDict({'workflow': 'verification_pending', 'source_state': 'conflict'}), tab='resolved'
-    )
+    filters = _read_filters(MultiDict({'workflow': 'verification_pending', 'source_state': 'conflict'}), tab='resolved')
     assert filters['workflow'] == 'verification_pending'
     assert filters['source_state'] == 'conflict'

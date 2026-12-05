@@ -80,7 +80,8 @@ def local_policy_response() -> ResponseReturnValue:
         changed = policy is not None
         message = (
             f'Candidate policy {policy} available; independent destination approval required.'
-            if changed else 'No candidate available. Review exact scope and channel eligibility.'
+            if changed
+            else 'No candidate available. Review exact scope and channel eligibility.'
         )
     create_transient_feedback(
         status='success' if changed else 'warning',
@@ -100,8 +101,12 @@ def local_delivery_response(public_id: str) -> ResponseReturnValue:
     action = request.form.get('action')
     if action == 'review':
         status = preflight_vault_provider_firing(
-            binding_id=binding, instance_id=instance, public_id=public_id, actor_user_id=actor,
-            policy_id=intent.policy_id, channel_id=intent.channel_id,
+            binding_id=binding,
+            instance_id=instance,
+            public_id=public_id,
+            actor_user_id=actor,
+            policy_id=intent.policy_id,
+            channel_id=intent.channel_id,
         )
     elif action in ('send', 'retry'):
         status = execute_local_vault_delivery(intent, retry=action == 'retry')
@@ -121,7 +126,11 @@ def local_delivery_response(public_id: str) -> ResponseReturnValue:
     )
     return _redirect(
         url_for(
-            'alert_intelligence.case_details', public_id=public_id, domain='secrets_pki',
-            provider='vault', asset=instance, tab='active'
+            'alert_intelligence.case_details',
+            public_id=public_id,
+            domain='secrets_pki',
+            provider='vault',
+            asset=instance,
+            tab='active',
         )
     )

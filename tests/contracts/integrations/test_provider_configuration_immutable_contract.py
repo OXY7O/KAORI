@@ -104,9 +104,7 @@ def test_existing_editable_providers_retain_canonical_configure_route(provider_t
 )
 def test_setup_references_use_contract_slot_before_footer(provider_template: str) -> None:
     source = (ROOT / 'app/templates' / provider_template).read_text()
-    contract = (
-        ROOT / 'app/templates/integrations/components/_provider_configuration_contract.html'
-    ).read_text()
+    contract = (ROOT / 'app/templates/integrations/components/_provider_configuration_contract.html').read_text()
     assert 'setup_reference_template=' in source
     assert contract.index('operational_context.render(') < contract.index('{% include setup_reference_template %}')
     assert contract.index('{% include setup_reference_template %}') < contract.index('<footer')

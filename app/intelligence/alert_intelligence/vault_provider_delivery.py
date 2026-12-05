@@ -102,7 +102,8 @@ def preflight_vault_provider_firing(
         if binding.asset_key != str(instance_id):
             return 'source_unavailable'
         if not lock_explicit_permissions(
-            actor_user_id, {'integrations.manage', 'intelligence.view', 'intelligence.decisions.create', 'secrets_pki.view'}
+            actor_user_id,
+            {'integrations.manage', 'intelligence.view', 'intelligence.decisions.create', 'secrets_pki.view'},
         ):
             return 'forbidden'
         scope = evaluate_exact_vault_instance_operator_scope(

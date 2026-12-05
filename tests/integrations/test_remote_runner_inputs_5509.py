@@ -88,10 +88,24 @@ def test_fixed_inputs_without_environment_inheritance(artifacts, monkeypatch):
     assert not root.exists()
 
 
-@pytest.mark.parametrize('drift', [
-    'source_bytes', 'extra_source', 'extra_directory', 'source_mode', 'source_symlink', 'ssh_mode',
-    'ssh_symlink', 'extra_ssh', 'inventory', 'foreign_alias', 'topology', 'authorized', 'source_revision',
-])
+@pytest.mark.parametrize(
+    'drift',
+    [
+        'source_bytes',
+        'extra_source',
+        'extra_directory',
+        'source_mode',
+        'source_symlink',
+        'ssh_mode',
+        'ssh_symlink',
+        'extra_ssh',
+        'inventory',
+        'foreign_alias',
+        'topology',
+        'authorized',
+        'source_revision',
+    ],
+)
 def test_input_drift_denies(artifacts, drift):
     snapshot, ssh = artifacts
     targets = _TARGETS

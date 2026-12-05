@@ -36,7 +36,10 @@ def test_exact_independent_mount_and_finite_assertion(signing_key):
     assertion = identity._assertion(authority='report', cluster_id=CLUSTER, key=signing_key)
     header, claims, signature = assertion.split('.')
     signing_key.public_key().verify(
-        _decode(signature), f'{header}.{claims}'.encode(), padding.PKCS1v15(), hashes.SHA256(),
+        _decode(signature),
+        f'{header}.{claims}'.encode(),
+        padding.PKCS1v15(),
+        hashes.SHA256(),
     )
     decoded = json.loads(_decode(claims))
     assert decoded['exp'] - decoded['iat'] == 60
@@ -48,10 +51,28 @@ def test_exact_independent_mount_and_finite_assertion(signing_key):
 def test_reauthentication_does_not_require_prior_token(signing_key, monkeypatch):
     transport = Mock()
     transport._request.side_effect = [
-        (200, {'auth': {'policies': [identity._POLICIES['report']], 'renewable': False,
-                        'lease_duration': 300, 'client_token': 'synthetic-first'}}),
-        (200, {'auth': {'policies': [identity._POLICIES['report']], 'renewable': False,
-                        'lease_duration': 300, 'client_token': 'synthetic-second'}}),
+        (
+            200,
+            {
+                'auth': {
+                    'policies': [identity._POLICIES['report']],
+                    'renewable': False,
+                    'lease_duration': 300,
+                    'client_token': 'synthetic-first',
+                }
+            },
+        ),
+        (
+            200,
+            {
+                'auth': {
+                    'policies': [identity._POLICIES['report']],
+                    'renewable': False,
+                    'lease_duration': 300,
+                    'client_token': 'synthetic-second',
+                }
+            },
+        ),
     ]
     monkeypatch.setenv('INTEGRATION_OPENBAO_CA_BUNDLE', '/synthetic/ca')
     monkeypatch.setattr(identity, 'KV2HTTPTransport', Mock(return_value=transport))
@@ -65,13 +86,22 @@ def test_reauthentication_does_not_require_prior_token(signing_key, monkeypatch)
     assert 'token' not in first.kwargs and 'token' not in second.kwargs
 
 
-@pytest.mark.parametrize('patch', [
-    {'policies': ['root']}, {'renewable': True}, {'lease_duration': 301},
-])
+@pytest.mark.parametrize(
+    'patch',
+    [
+        {'policies': ['root']},
+        {'renewable': True},
+        {'lease_duration': 301},
+    ],
+)
 def test_wrong_native_token_rejected(signing_key, monkeypatch, patch):
     transport = Mock()
-    auth = {'policies': [identity._POLICIES['report']], 'renewable': False,
-            'lease_duration': 300, 'client_token': 'synthetic-private'}
+    auth = {
+        'policies': [identity._POLICIES['report']],
+        'renewable': False,
+        'lease_duration': 300,
+        'client_token': 'synthetic-private',
+    }
     transport._request.return_value = (200, {'auth': {**auth, **patch}})
     monkeypatch.setenv('INTEGRATION_OPENBAO_CA_BUNDLE', '/synthetic/ca')
     monkeypatch.setattr(identity, 'KV2HTTPTransport', Mock(return_value=transport))
@@ -97,8 +127,12 @@ def test_retired_registration_reader_cannot_issue_assertion(signing_key):
 
 def test_optional_reader_enrollment_is_exact_and_independent(signing_key):
     second = rsa.generate_private_key(public_exponent=65537, key_size=3072)
-    report = identity.reader_workload_enrollment(scope='report', cluster_id=CLUSTER, public_key=signing_key.public_key())
-    report_worker = identity.reader_workload_enrollment(scope='report', cluster_id=CLUSTER, public_key=second.public_key())
+    report = identity.reader_workload_enrollment(
+        scope='report', cluster_id=CLUSTER, public_key=signing_key.public_key()
+    )
+    report_worker = identity.reader_workload_enrollment(
+        scope='report', cluster_id=CLUSTER, public_key=second.public_key()
+    )
     archive = identity.reader_workload_enrollment(scope='archive', cluster_id=CLUSTER, public_key=second.public_key())
     ldap = identity.reader_workload_enrollment(scope='ldap-1', cluster_id=CLUSTER, public_key=second.public_key())
     assert len({report.mount, report_worker.mount, archive.mount, ldap.mount}) == 4
@@ -111,7 +145,9 @@ def test_optional_reader_enrollment_is_exact_and_independent(signing_key):
     with pytest.raises(SecretProviderError):
         identity.reader_contract('arbitrary')
     with pytest.raises(SecretProviderError):
-        identity.acquire_operator_token(authority=report.mount.removeprefix('kaori-runtime-').removesuffix('-jwt'), cluster_id=CLUSTER)
+        identity.acquire_operator_token(
+            authority=report.mount.removeprefix('kaori-runtime-').removesuffix('-jwt'), cluster_id=CLUSTER
+        )
 
 
 def test_report_publisher_is_not_a_runtime_reader(signing_key):
@@ -119,14 +155,23 @@ def test_report_publisher_is_not_a_runtime_reader(signing_key):
     assert enrollment.role_config['token_policies'] == [identity.REPORT_PUBLISHER_POLICY]
     assert enrollment.role_config['token_type'] == 'service'
     assert enrollment.role_config['token_explicit_max_ttl'] == 300
-    assert enrollment.mount != identity.reader_workload_enrollment(
-        scope='report', cluster_id=CLUSTER, public_key=signing_key.public_key(),
-    ).mount
+    assert (
+        enrollment.mount
+        != identity.reader_workload_enrollment(
+            scope='report',
+            cluster_id=CLUSTER,
+            public_key=signing_key.public_key(),
+        ).mount
+    )
 
 
 def test_ldap_publisher_is_bound_to_exact_instance(signing_key):
-    first = identity.storage_publisher_enrollment(scope='ldap-17', cluster_id=CLUSTER, public_key=signing_key.public_key())
-    second = identity.storage_publisher_enrollment(scope='ldap-18', cluster_id=CLUSTER, public_key=signing_key.public_key())
+    first = identity.storage_publisher_enrollment(
+        scope='ldap-17', cluster_id=CLUSTER, public_key=signing_key.public_key()
+    )
+    second = identity.storage_publisher_enrollment(
+        scope='ldap-18', cluster_id=CLUSTER, public_key=signing_key.public_key()
+    )
     assert first.mount != second.mount
     assert first.role_config['token_policies'] == ['kaori-identity-ldap-17-publish-jwt']
     assert first.role_config['token_explicit_max_ttl'] == 300

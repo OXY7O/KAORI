@@ -22,25 +22,41 @@ class ReportPolicyView(TypedDict):
 def get_report_domain_policy() -> ReportPolicyView:
     # Bare Flask helpers have no database, but a configured runtime must
     # propagate schema/database failures rather than fall back silently.
-    row = db.session.get(ReportDomainPolicy, 1, populate_existing=True) if 'sqlalchemy' in current_app.extensions else None
+    row = (
+        db.session.get(ReportDomainPolicy, 1, populate_existing=True)
+        if 'sqlalchemy' in current_app.extensions
+        else None
+    )
     if row is not None:
         return {
-            'source': 'committed', 'revision': row.revision,
-            'schedule_timezone': row.schedule_timezone, 'pdf_classification': row.pdf_classification,
+            'source': 'committed',
+            'revision': row.revision,
+            'schedule_timezone': row.schedule_timezone,
+            'pdf_classification': row.pdf_classification,
         }
     return {
-        'source': 'default', 'revision': 0,
+        'source': 'default',
+        'revision': 0,
         'schedule_timezone': 'Asia/Jakarta',
         'pdf_classification': 'Internal',
     }
 
 
 def stage_report_domain_policy(
-    *, expected_revision: int, schedule_timezone: str, pdf_classification: str,
+    *,
+    expected_revision: int,
+    schedule_timezone: str,
+    pdf_classification: str,
 ) -> ReportDomainPolicy:
     timezone = schedule_timezone.strip()
     classification = pdf_classification.strip()
-    if not timezone or len(timezone) > 128 or not classification or len(classification) > 64 or not classification.isprintable():
+    if (
+        not timezone
+        or len(timezone) > 128
+        or not classification
+        or len(classification) > 64
+        or not classification.isprintable()
+    ):
         raise ValueError('Invalid report domain policy.')
     try:
         ZoneInfo(timezone)

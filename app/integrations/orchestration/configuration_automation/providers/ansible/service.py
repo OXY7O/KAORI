@@ -100,21 +100,23 @@ def save_source_connection(values: AnsibleConnectionInput, *, evidence: dict[str
     return instance
 
 
-_SOURCE_FIELDS = frozenset({
-    'profile_key',
-    'source_provider',
-    'source_repository',
-    'source_sha',
-    'ansible_core_version',
-    'ansible_runner_version',
-    'kubespray_release',
-    'execution_environment_digest',
-    'source_validation',
-    'execution_enabled',
-    'mutation_authorized',
-    'inventory_status',
-    'configuration_history',
-})
+_SOURCE_FIELDS = frozenset(
+    {
+        'profile_key',
+        'source_provider',
+        'source_repository',
+        'source_sha',
+        'ansible_core_version',
+        'ansible_runner_version',
+        'kubespray_release',
+        'execution_environment_digest',
+        'source_validation',
+        'execution_enabled',
+        'mutation_authorized',
+        'inventory_status',
+        'configuration_history',
+    }
+)
 
 
 def source_update_scope(connection: IntegrationInstance) -> str:
@@ -261,7 +263,9 @@ def commit_source_revalidation(connection: IntegrationInstance, *, evidence: dic
                 metadata.get('source_validation') != previous.get('source_validation')
                 or committed_source_state({**metadata, 'source_validation': evidence}) != 'checked'
             ):
-                raise SourceRevalidationDenied('Source evidence changed or is no longer qualified. Revalidate the current source.')
+                raise SourceRevalidationDenied(
+                    'Source evidence changed or is no longer qualified. Revalidate the current source.'
+                )
         locked.metadata_json = {
             **metadata,
             'source_validation': evidence,

@@ -212,6 +212,7 @@ def runtime_history_view(
         diagnostics = _diagnostic_rows(row.diagnostics or [])
         lifecycle_context = _kubernetes_lifecycle_context(row.integration_type, metadata)
         effective_status = _effective_runtime_posture(row.health_status, row.readiness)
+        job_execution_id = snapshot.get('job_execution_id')
         rendered_rows.append(
             {
                 'id': row.id,
@@ -225,9 +226,9 @@ def runtime_history_view(
                     if row.integration_type == 'source_control' and row.provider_key == 'github'
                     else None
                 ),
-                'job_execution_id': snapshot.get('job_execution_id'),
-                'job_execution_public_id': (job_public_ids or {}).get(snapshot.get('job_execution_id'))
-                if isinstance(snapshot.get('job_execution_id'), int) and not isinstance(snapshot.get('job_execution_id'), bool)
+                'job_execution_id': job_execution_id,
+                'job_execution_public_id': (job_public_ids or {}).get(job_execution_id)
+                if isinstance(job_execution_id, int) and not isinstance(job_execution_id, bool)
                 else None,
                 'readiness': row.readiness,
                 'readiness_label': present_key_label(row.readiness),

@@ -19,8 +19,11 @@ _FLAGS = {
     'mutation_authorized': False,
 }
 _SCOPE = {
-    'connection_id': 31, 'maker_id': 7, 'checker_id': 9,
-    'request_fingerprint': 'a' * 64, 'worker_identity': 'automation@fixture',
+    'connection_id': 31,
+    'maker_id': 7,
+    'checker_id': 9,
+    'request_fingerprint': 'a' * 64,
+    'worker_identity': 'automation@fixture',
     'runtime_identity': 'container:fixture',
 }
 
@@ -28,24 +31,39 @@ _SCOPE = {
 @pytest.fixture
 def store(monkeypatch):
     request = {
-        **_FLAGS, 'connection_id': 31, 'requested_by': 7, 'request_fingerprint': 'a' * 64,
-        'profile_sha': SOURCE_CANDIDATE_SHA, 'remote_candidate_sha': REMOTE_CANDIDATE_SHA,
-        'execution_environment_digest': 'sha256:' + 'b' * 64, 'inventory_fingerprint': 'c' * 64,
-        'host_registry_fingerprint': 'd' * 64, 'access_fingerprint': 'e' * 64,
+        **_FLAGS,
+        'connection_id': 31,
+        'requested_by': 7,
+        'request_fingerprint': 'a' * 64,
+        'profile_sha': SOURCE_CANDIDATE_SHA,
+        'remote_candidate_sha': REMOTE_CANDIDATE_SHA,
+        'execution_environment_digest': 'sha256:' + 'b' * 64,
+        'inventory_fingerprint': 'c' * 64,
+        'host_registry_fingerprint': 'd' * 64,
+        'access_fingerprint': 'e' * 64,
         'expires_at': (_NOW + timedelta(minutes=2)).isoformat(),
     }
     ack = {
-        **_FLAGS, 'connection_id': 31, 'requested_by': 7, 'acknowledged_by': 9,
-        'request_fingerprint': 'a' * 64, 'acknowledgement_fingerprint': 'f' * 64,
-        'acknowledged_at': (_NOW - timedelta(seconds=30)).isoformat(), 'expires_at': request['expires_at'],
+        **_FLAGS,
+        'connection_id': 31,
+        'requested_by': 7,
+        'acknowledged_by': 9,
+        'request_fingerprint': 'a' * 64,
+        'acknowledgement_fingerprint': 'f' * 64,
+        'acknowledged_at': (_NOW - timedelta(seconds=30)).isoformat(),
+        'expires_at': request['expires_at'],
     }
     selector = service._selector(request, ack, **_SCOPE)
     assert selector is not None
     payload = {
-        'schema': service._SCHEMA, 'state': 'active', 'selector': selector,
+        'schema': service._SCHEMA,
+        'state': 'active',
+        'selector': selector,
         'measured_image_digest': request['execution_environment_digest'],
-        'measurement_evidence_ref': '1' * 64, 'provenance_evidence_ref': '2' * 64,
-        'target_authority_ref': '3' * 64, 'measurer_id': 11,
+        'measurement_evidence_ref': '1' * 64,
+        'provenance_evidence_ref': '2' * 64,
+        'target_authority_ref': '3' * 64,
+        'measurer_id': 11,
         'measured_at': (_NOW - timedelta(seconds=10)).isoformat(),
         'issued_at': (_NOW - timedelta(seconds=5)).isoformat(),
         'expires_at': (_NOW + timedelta(minutes=1)).isoformat(),
@@ -54,9 +72,12 @@ def store(monkeypatch):
     name = 'measurement-' + sha256(canonical_statement(selector)).hexdigest() + '.json'
 
     def sign(fields, signer=key):
-        return canonical_statement({
-            'payload': fields, 'signature': signer.sign(canonical_statement(fields)).hex(),
-        })
+        return canonical_statement(
+            {
+                'payload': fields,
+                'signature': signer.sign(canonical_statement(fields)).hex(),
+            }
+        )
 
     files = {'runtime-root.pub': key.public_key().public_bytes_raw().hex().encode('ascii'), name: sign(payload)}
     state = SimpleNamespace(request=request, ack=ack, payload=payload, sign=sign, files=files, name=name)
@@ -80,19 +101,27 @@ def test_signed_measurement_is_bounded_non_authorizing_evidence(store):
     assert result.mutation_authorized is False
 
 
-@pytest.mark.parametrize('changes', [
-    {'state': 'revoked'}, {'schema': 'kaori.automation.remote_worker_review.v1'},
-    {'measurer_id': 7}, {'measurer_id': 9}, {'measurer_id': True},
-    {'measured_image_digest': 'sha256:' + '0' * 64},
-    {'measurement_evidence_ref': ''}, {'provenance_evidence_ref': 'unknown'},
-    {'target_authority_ref': None}, {'selector': {}},
-    {'measured_at': (_NOW - timedelta(seconds=61)).isoformat()},
-    {'measured_at': (_NOW + timedelta(seconds=1)).isoformat()},
-    {'issued_at': (_NOW + timedelta(seconds=1)).isoformat()},
-    {'expires_at': _NOW.isoformat()},
-    {'expires_at': (_NOW + timedelta(minutes=3)).isoformat()},
-    {'execution_authorized': True},
-])
+@pytest.mark.parametrize(
+    'changes',
+    [
+        {'state': 'revoked'},
+        {'schema': 'kaori.automation.remote_worker_review.v1'},
+        {'measurer_id': 7},
+        {'measurer_id': 9},
+        {'measurer_id': True},
+        {'measured_image_digest': 'sha256:' + '0' * 64},
+        {'measurement_evidence_ref': ''},
+        {'provenance_evidence_ref': 'unknown'},
+        {'target_authority_ref': None},
+        {'selector': {}},
+        {'measured_at': (_NOW - timedelta(seconds=61)).isoformat()},
+        {'measured_at': (_NOW + timedelta(seconds=1)).isoformat()},
+        {'issued_at': (_NOW + timedelta(seconds=1)).isoformat()},
+        {'expires_at': _NOW.isoformat()},
+        {'expires_at': (_NOW + timedelta(minutes=3)).isoformat()},
+        {'execution_authorized': True},
+    ],
+)
 def test_even_signed_drift_or_invalid_measurement_denies(store, changes):
     store.files[store.name] = store.sign(store.payload | changes)
     assert _resolve() is None
@@ -106,11 +135,17 @@ def test_signature_and_separate_pin_are_required(store):
     assert _resolve() is None
 
 
-@pytest.mark.parametrize('changes', [
-    {'worker_identity': 'automation@other'}, {'runtime_identity': 'container:other'},
-    {'connection_id': 32}, {'checker_id': 8}, {'maker_id': 9},
-    {'request_fingerprint': '0' * 64},
-])
+@pytest.mark.parametrize(
+    'changes',
+    [
+        {'worker_identity': 'automation@other'},
+        {'runtime_identity': 'container:other'},
+        {'connection_id': 32},
+        {'checker_id': 8},
+        {'maker_id': 9},
+        {'request_fingerprint': '0' * 64},
+    ],
+)
 def test_receipt_cannot_transfer_to_other_scope(store, changes):
     assert _resolve(**changes) is None
 

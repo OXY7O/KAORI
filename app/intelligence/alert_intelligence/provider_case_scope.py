@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
-from dataclasses import dataclass
 from typing import Any
 
 from flask import abort
@@ -12,12 +10,19 @@ from flask_login import current_user
 from sqlalchemy.exc import SQLAlchemyError
 from werkzeug.datastructures import MultiDict
 
-from app.access.scope_policy import ScopeAdmission, evaluate_exact_vault_instance_case_scope
 from app.common.pagination import paginate_sequence
 from app.extensions.db import db
-from app.intelligence.alert_intelligence.vault_case_workspace import (
-    read_scoped_vault_cases,
-    vault_case_details_response,
+from app.intelligence.alert_intelligence.provider_case_registry import (
+    _ADAPTERS,
+)
+from app.intelligence.alert_intelligence.provider_case_registry import (
+    ProviderCaseAdapter as ProviderCaseAdapter,
+)
+from app.intelligence.alert_intelligence.provider_case_registry import (
+    is_provider_case_domain as is_provider_case_domain,
+)
+from app.intelligence.alert_intelligence.provider_case_registry import (
+    registered_provider_case_adapters as registered_provider_case_adapters,
 )
 from app.intelligence.alert_intelligence.vault_delivery_command import read_local_vault_policies
 from app.intelligence.alert_intelligence.vault_operator_service import (
@@ -36,36 +41,7 @@ DOMAIN_OPTIONS = [
 ]
 
 
-@dataclass(frozen=True, slots=True)
-class ProviderCaseAdapter:
-    label: str
-    permission: str
-    authorize: Callable[..., ScopeAdmission]
-    read: Callable[..., dict[str, Any]]
-    detail: Callable[..., ResponseReturnValue]
-
-
 # Registration is a read capability only, not provider admission or lifecycle activation.
-_ADAPTERS = {
-    'secrets_pki': {
-        'vault': ProviderCaseAdapter(
-            'HashiCorp Vault',
-            'secrets_pki.view',
-            evaluate_exact_vault_instance_case_scope,
-            read_scoped_vault_cases,
-            vault_case_details_response,
-        ),
-    },
-}
-
-
-def is_provider_case_domain(domain: str) -> bool:
-    return domain in _ADAPTERS
-
-
-def registered_provider_case_adapters() -> frozenset[tuple[str, str]]:
-    """Implementation registry only; does not establish source/runtime qualification."""
-    return frozenset((domain, provider) for domain, adapters in _ADAPTERS.items() for provider in adapters)
 
 
 def _authorized_instances(domain: str) -> list[dict[str, str]]:
@@ -150,9 +126,7 @@ def provider_scope_context(args: MultiDict[str, str]) -> dict[str, Any]:
 def _read_filters(args: MultiDict[str, str], *, tab: str) -> dict[str, str]:
     """Normalize tab-local filters without inheriting incompatible lifecycle states."""
     states = {'resolved', 'conflict'} if tab == 'resolved' else {'firing', 'unknown'}
-    workflows = (
-        {'verification_pending', 'closed'} if tab == 'resolved' else {'open', 'acknowledged', 'mitigating'}
-    )
+    workflows = {'verification_pending', 'closed'} if tab == 'resolved' else {'open', 'acknowledged', 'mitigating'}
 
     def choice(key: str, options: set[str]) -> str:
         value = str(args.get(key) or 'all')
@@ -178,13 +152,22 @@ def _case_record(row: dict[str, Any], scope: dict[str, Any]) -> dict[str, Any]:
         'severity_tone': row['severity'],
         'source_type_label': 'Provider Alert · ' + scope['provider_label'],
         'source_state_label': {
-            'firing': 'Fresh firing evidence', 'resolved': 'Committed recovery',
-            'conflict': 'Source evidence conflict', 'unknown': 'Source unknown'
+            'firing': 'Fresh firing evidence',
+            'resolved': 'Committed recovery',
+            'conflict': 'Source evidence conflict',
+            'unknown': 'Source unknown',
         }[row['source_state']],
-        'source_state_tone': {'firing': 'warning', 'resolved': 'normal', 'conflict': 'critical', 'unknown': 'unknown'}[row['source_state']],
+        'source_state_tone': {'firing': 'warning', 'resolved': 'normal', 'conflict': 'critical', 'unknown': 'unknown'}[
+            row['source_state']
+        ],
         'workflow_label': row['workflow_state'].replace('_', ' ').title(),
-        'workflow_tone': {'open': 'critical', 'acknowledged': 'info', 'mitigating': 'warning',
-                          'verification_pending': 'warning', 'closed': 'normal'}[row['workflow_state']],
+        'workflow_tone': {
+            'open': 'critical',
+            'acknowledged': 'info',
+            'mitigating': 'warning',
+            'verification_pending': 'warning',
+            'closed': 'normal',
+        }[row['workflow_state']],
         'owner': row['owner_label'],
         'duration': '—',
         'delivery_label': 'Explicit only',
@@ -233,8 +216,11 @@ def build_provider_case_payload(args: MultiDict[str, str], *, domain_options: li
         binding_id = resolve_operator_binding(instance_id)
         if binding_id is not None:
             routing = read_local_vault_policies(
-                instance_id=instance_id, binding_id=binding_id, actor_id=actor_id,
-                page=str(args.get('routing_page') or '1'), per_page=str(args.get('routing_per_page') or '5'),
+                instance_id=instance_id,
+                binding_id=binding_id,
+                actor_id=actor_id,
+                page=str(args.get('routing_page') or '1'),
+                per_page=str(args.get('routing_per_page') or '5'),
             )
     return {
         **scope,

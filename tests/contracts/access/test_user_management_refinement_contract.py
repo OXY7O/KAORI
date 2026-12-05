@@ -249,7 +249,8 @@ def test_reset_password_reuses_shared_security_surface_authority() -> None:
         assert direct_border not in template
 
     assert 'form.hidden_tag()' in template
-    assert 'Minimum 12 characters' in template
+    assert 'placeholder="Minimum " ~ form.password.flags.minlength ~ " characters"' in template
+    assert 'LOCAL_PASSWORD_MIN_LENGTH = 12' in read('app/access/authentication/password_policy.py')
     assert 'data-operation-submit' in template
     assert 'data-loading-label="Resetting password..."' in template
     assert 'sessions revoked on next request' in template
@@ -287,14 +288,20 @@ def test_reset_password_laptop_copy_density_preserves_security_semantics() -> No
     )
     for copy, budget in expected:
         assert len(copy) <= budget
-        assert template.count(copy) == 1
-        caption = re.search(r'<p class="([^"]+)">\s*' + re.escape(copy), template)
+        source_copy = copy.replace(
+            'Use 12+ characters',
+            'Use {{ form.password.flags.minlength }}+ characters',
+        )
+        assert template.count(source_copy) == 1
+        caption = re.search(r'<p class="([^"]+)">\s*' + re.escape(source_copy), template)
         assert caption, copy
         assert 'text-xs leading-5' in caption.group(1)
         assert not any(token in caption.group(1) for token in ('whitespace-nowrap', 'truncate', 'line-clamp'))
 
+    assert 'LOCAL_PASSWORD_MIN_LENGTH = 12' in read('app/access/authentication/password_policy.py')
+
     for preserved in (
-        'Minimum 12 characters',
+        'placeholder="Minimum " ~ form.password.flags.minlength ~ " characters"',
         'form.hidden_tag()',
         "operational_callout.semantic_surface_classes('warning')",
         "operational_callout.semantic_surface_classes('normal')",
@@ -412,13 +419,14 @@ def test_uat_review2_user_form_guide_and_delete_copy() -> None:
     assert "variant='guide'" in form
     assert "placement='right'" in form
     assert "if mode == 'create'" in form
-    assert 'Use at least 12 characters and a unique passphrase.' in form
+    assert ("'Use at least ' ~ form.password.flags.minlength ~ ' characters and a unique passphrase.'") in form
     assert 'Confirm the initial password exactly before creating the account.' in form
     assert '12+ characters; use a unique passphrase.</p>' not in form
     assert 'Repeat the initial password exactly before submitting the account.</p>' not in form
     assert 'autocomplete="new-password"' in form
     assert 'form.confirm_password(' in form
-    assert 'Minimum 12 characters' in form
+    assert 'placeholder="Minimum " ~ form.password.flags.minlength ~ " characters"' in form
+    assert 'LOCAL_PASSWORD_MIN_LENGTH = 12' in read('app/access/authentication/password_policy.py')
     assert 'form.password(' in form
     assert 'KAORI changes enter Activity Audit.' in form
     assert 'Manage external identity providers and admission.' in form

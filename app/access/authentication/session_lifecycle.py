@@ -8,7 +8,7 @@ from typing import Literal
 
 from sqlalchemy import case, select, update
 
-from app.access.authentication.audit import stage_session_expiry
+from app.access.authentication.audit import record_authentication_activity, stage_session_expiry
 from app.extensions.db import db
 from app.models.authentication_security import AuthenticationSecurityPolicy
 from app.models.user import User
@@ -169,3 +169,31 @@ def refresh_activity(user: User, generation: int, policy: SessionPolicy, now: da
         return False
     db.session.commit()
     return True
+
+
+def commit_logout(
+    *,
+    user: User,
+    generation: int,
+    source: str,
+) -> None:
+    """Commit exact-generation revocation and logout audit atomically."""
+    try:
+        if not revoke_generation(user.id, generation):
+            # Another successful login already revoked this browser.
+            # Never revoke or claim to have ended the newer generation.
+            db.session.rollback()
+            return
+        record_authentication_activity(
+            action='logout',
+            username=user.username,
+            source=source,
+            result='success',
+            reason='user_initiated',
+            user=user,
+            commit=False,
+        )
+        db.session.commit()
+    except Exception:
+        db.session.rollback()
+        raise

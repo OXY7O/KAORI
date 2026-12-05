@@ -188,9 +188,12 @@ def verify_report_storage_task(
     if backend_name == 's3-candidate':
         job = db.session.get(JobExecution, job_execution_id) if job_execution_id is not None else None
         if (
-            job is None or job.celery_task_id != str(self.request.id)
-            or job.job_type != 'report_storage' or job.operation != 'verify_backend'
-            or job.scope_type != 'report_storage_backend' or job.scope_key != 's3-candidate'
+            job is None
+            or job.celery_task_id != str(self.request.id)
+            or job.job_type != 'report_storage'
+            or job.operation != 'verify_backend'
+            or job.scope_type != 'report_storage_backend'
+            or job.scope_key != 's3-candidate'
             or (job.payload_json or {}).get('config_fingerprint') != config_fingerprint
         ):
             raise ReportStorageConfigurationChanged('Candidate verification job is unqualified.')
@@ -205,7 +208,9 @@ def verify_report_storage_task(
 
     if backend_name == 's3-candidate':
         return _verify_database_candidate(
-            lifecycle=lifecycle, revision=config_fingerprint, job_execution_id=job_execution_id,
+            lifecycle=lifecycle,
+            revision=config_fingerprint,
+            job_execution_id=job_execution_id,
             task_id=str(self.request.id),
         )
 
@@ -290,8 +295,11 @@ def verify_report_storage_task(
     }
     _store_verification_evidence(
         job_execution_id=job_execution_id,
-        evidence={'failure_class': None, 'verified': True,
-                  **({'readback_verified': True} if result.get('readback_verified') is True else {})},
+        evidence={
+            'failure_class': None,
+            'verified': True,
+            **({'readback_verified': True} if result.get('readback_verified') is True else {}),
+        },
     )
     lifecycle.succeed(
         result_type='report_storage_verification',
@@ -393,8 +401,11 @@ def _verify_database_candidate(
     """Bind candidate work to canonical job and exact revision, never active readiness."""
     job = db.session.get(JobExecution, job_execution_id) if job_execution_id is not None else None
     if (
-        job is None or job.job_type != 'report_storage' or job.operation != 'verify_backend'
-        or job.scope_type != 'report_storage_backend' or job.scope_key != 's3-candidate'
+        job is None
+        or job.job_type != 'report_storage'
+        or job.operation != 'verify_backend'
+        or job.scope_type != 'report_storage_backend'
+        or job.scope_key != 's3-candidate'
         or (job.payload_json or {}).get('config_fingerprint') != revision
     ):
         raise ReportStorageConfigurationChanged('Candidate verification job is unqualified.')
@@ -410,7 +421,11 @@ def _verify_database_candidate(
         if candidate_digest('report', revision) != digest:
             raise ReportStorageConfigurationChanged('Candidate target changed.')
         summary = commit_verified_generation(
-            'report', revision, digest, job_execution_id, task_id=task_id,
+            'report',
+            revision,
+            digest,
+            job_execution_id,
+            task_id=task_id,
             readback_verified=result['readback_verified'],
         )
         return {'status': 'healthy', **summary}
@@ -424,6 +439,7 @@ def _verify_database_candidate(
             error_code='report_storage_candidate_verification_failed',
         )
         raise ReportStorageVerificationIncomplete('Candidate storage verification failed.') from None
+
 
 def _verify_applied_report_storage(receipt: dict[str, Any]) -> bool:
     """Qualify the exact saved selection while holding shared runtime ownership."""
@@ -443,12 +459,16 @@ def _verify_applied_report_storage(receipt: dict[str, Any]) -> bool:
         if selection.source == 'legacy':
             fingerprint = get_storage_config_fingerprint('local')
             result = verify_report_storage_backend(
-                get_active_report_storage_backend(), 'local', require_readback=True,
+                get_active_report_storage_backend(),
+                'local',
+                require_readback=True,
             )
             if not all(result.get(key) is True for key in ('verified', 'readback_verified', 'cleanup_confirmed')):
                 raise ReportStorageVerificationIncomplete('Local content verification is incomplete.')
             readiness = refresh_report_storage_readiness(
-                'local', source='manual_verification', expected_fingerprint=fingerprint,
+                'local',
+                source='manual_verification',
+                expected_fingerprint=fingerprint,
             )
             require_published_report_storage_status(readiness, expected_fingerprint=fingerprint)
             return True
@@ -487,8 +507,10 @@ def recover_report_storage_task(self, *, job_execution_id: int | None = None) ->
         except Exception:
             db.session.rollback()
             logger.warning('Historical Report reconnect failed; original reference remains disconnected.')
-            lifecycle.fail('Original object or reader could not be qualified. Review credentials and storage policy.',
-                           error_code='report_historical_reconnect_failed')
+            lifecycle.fail(
+                'Original object or reader could not be qualified. Review credentials and storage policy.',
+                error_code='report_historical_reconnect_failed',
+            )
             raise ReportStorageVerificationIncomplete('Historical Report recovery failed.') from None
         return restored
     lifecycle.start(message='Verifying and applying the selected Report storage backend.')
@@ -502,8 +524,10 @@ def recover_report_storage_task(self, *, job_execution_id: int | None = None) ->
     except RetainedReportQualificationRequired:
         db.session.rollback()
         logger.warning('Report transition rejected: original retained S3 estate requires qualification.')
-        lifecycle.fail('Original retained S3 reader requires qualification.',
-                       error_code='report_retained_s3_qualification_required')
+        lifecycle.fail(
+            'Original retained S3 reader requires qualification.',
+            error_code='report_retained_s3_qualification_required',
+        )
         raise ReportStorageVerificationIncomplete('Original retained S3 reader requires qualification.') from None
     except ReportLocalRelocationError as exc:
         db.session.rollback()
@@ -520,7 +544,9 @@ def recover_report_storage_task(self, *, job_execution_id: int | None = None) ->
             code = configuration_failure_code(exc)
             frames = extract_tb(exc.__traceback__)
             location = f'{frames[-1].name}:{frames[-1].lineno}' if frames else 'unknown'
-            logger.warning('REPORT_STORAGE_APPLY=FAIL reason=%s error=%s location=%s', code, type(exc).__name__, location)
+            logger.warning(
+                'REPORT_STORAGE_APPLY=FAIL reason=%s error=%s location=%s', code, type(exc).__name__, location
+            )
             lifecycle.fail(configuration_failure_message(code), error_code=code)
         else:
             logger.warning('Report same-target recovery did not complete; inspect committed authority before retry.')
@@ -539,9 +565,19 @@ def recover_report_storage_task(self, *, job_execution_id: int | None = None) ->
         db.session.rollback()
         logger.warning('Report configuration was committed but active readiness could not be verified.')
     lifecycle.succeed(
-        result_type='report_storage_recovery', result_reference=receipt['target_revision'],
-        result_summary={'backend': receipt['backend'], 'revision': receipt['revision'], 'epoch': receipt['epoch'],
-                        'outcome': 'committed', 'active_verification_required': not readiness_verified,
-                        'disconnected_count': receipt.get('disconnected_count', 0)},
+        result_type='report_storage_recovery',
+        result_reference=receipt['target_revision'],
+        result_summary={
+            'backend': receipt['backend'],
+            'revision': receipt['revision'],
+            'epoch': receipt['epoch'],
+            'outcome': 'committed',
+            'active_verification_required': not readiness_verified,
+            'disconnected_count': receipt.get('disconnected_count', 0),
+        },
     )
-    return {'status': 'committed', 'revision': receipt['revision'], 'active_verification_required': not readiness_verified}
+    return {
+        'status': 'committed',
+        'revision': receipt['revision'],
+        'active_verification_required': not readiness_verified,
+    }

@@ -107,9 +107,7 @@ def test_reports_overview_surfaces_object_storage_without_overclaiming_generate_
 
     object_storage = next(item for item in coverage['domains'] if item['key'] == 'object_storage')
     assert object_storage['status'] == 'Published'
-    assert object_storage['description'] == (
-        'Published object storage contracts; evidence-ready analytics candidates.'
-    )
+    assert object_storage['description'] == ('Published object storage contracts; evidence-ready analytics candidates.')
     assert 'Object Storage Inventory Report' not in {item['name'] for item in object_storage['items']}
     assert 'Object Storage Forecast Report' in {item['name'] for item in object_storage['items']}
     assert "'status': 'Published'" in service

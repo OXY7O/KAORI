@@ -1,4 +1,5 @@
 """Explicit one-shot Report publication IPC; no credential persistence."""
+
 from __future__ import annotations
 
 import json
@@ -49,8 +50,9 @@ def intent() -> PublicationIntent | None:
         expires = datetime.fromisoformat(data['expires'])
         if expires.utcoffset() != timedelta(0):
             return None
-        result = PublicationIntent(data['operation'], data['cluster'], data['actor'],
-                                   data['web_uid'], data['writer_uid'], expires)
+        result = PublicationIntent(
+            data['operation'], data['cluster'], data['actor'], data['web_uid'], data['writer_uid'], expires
+        )
         return result if result.current() else None
     except (ValueError, TypeError, KeyError, AttributeError, RecursionError):
         return None
@@ -99,9 +101,13 @@ def read_frame(connection: socket.socket) -> dict[str, object]:
 def socket_ready(approved: PublicationIntent) -> bool:
     try:
         info = SOCKET_PATH.lstat()
-        return (approved.current() and os.geteuid() == approved.web_uid and
-                stat.S_ISSOCK(info.st_mode) and info.st_uid == approved.writer_uid
-                and stat.S_IMODE(info.st_mode) == 0o660)
+        return (
+            approved.current()
+            and os.geteuid() == approved.web_uid
+            and stat.S_ISSOCK(info.st_mode)
+            and info.st_uid == approved.writer_uid
+            and stat.S_IMODE(info.st_mode) == 0o660
+        )
     except OSError:
         return False
 
@@ -117,4 +123,9 @@ def submit(approved: PublicationIntent, payload: dict[str, object]) -> bool:
             raise ValueError('Publication peer unqualified')
         send_frame(connection, {'operation': approved.operation, 'actor': approved.actor, 'payload': payload})
         response = read_frame(connection)
-        return response == {'operation': approved.operation, 'cluster': approved.cluster, 'version': 1, 'status': 'published'}
+        return response == {
+            'operation': approved.operation,
+            'cluster': approved.cluster,
+            'version': 1,
+            'status': 'published',
+        }

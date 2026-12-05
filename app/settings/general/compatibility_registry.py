@@ -52,7 +52,9 @@ def build_compatibility_registry(
 
     qualifications = tuple(selected.get('profiles', ())) if selected else ()
     qualification_total = len(qualifications)
-    profile_window = build_pagination_window(total_items=qualification_total, page=profile_page, allowed_per_page=(PAGE_SIZE,))
+    profile_window = build_pagination_window(
+        total_items=qualification_total, page=profile_page, allowed_per_page=(PAGE_SIZE,)
+    )
     qualification_pages = profile_window.total_pages
     current_profile_page = profile_window.page
     profile_offset = profile_window.offset

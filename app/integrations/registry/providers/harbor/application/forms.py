@@ -76,7 +76,9 @@ class HarborInstanceForm(FlaskForm):
     verify_ssl = BooleanField('Verify TLS Certificate', default=True)
     enabled = BooleanField('Allow KAORI to Use This Connection', default=True)
     ca_trust_mode = RadioField(
-        'TLS Trust', choices=[('system', 'System CA Trust'), ('custom', 'Custom CA Trust')], default='system',
+        'TLS Trust',
+        choices=[('system', 'System CA Trust'), ('custom', 'Custom CA Trust')],
+        default='system',
     )
     ca_file = FileField('Custom CA Certificate File')
 
@@ -136,7 +138,8 @@ class HarborInstanceForm(FlaskForm):
                 'Choose System CA or upload valid public PEM CA certificates (up to 128 KiB).'
             ) from exc
         if (
-            current is not None and self.auth_type.data == 'basic'
+            current is not None
+            and self.auth_type.data == 'basic'
             and (current.endpoint != endpoint or current.tls_ca_pem != self._qualified_ca_pem)
             and not self.password.data
         ):

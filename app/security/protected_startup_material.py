@@ -23,10 +23,10 @@ def parse_version(value: object) -> int:
         or not str(value).isascii()
         or not str(value).isdigit()
         or len(str(value)) > 10
-        or not 1 <= int(value) <= 2_147_483_647
+        or not 1 <= int(str(value)) <= 2_147_483_647
     ):
         raise _deny()
-    return int(value)
+    return int(str(value))
 
 
 def _unique_object(pairs: list[tuple[str, object]]) -> dict[str, object]:

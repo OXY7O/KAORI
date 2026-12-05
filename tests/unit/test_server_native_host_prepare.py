@@ -1,4 +1,5 @@
 """Synthetic host preparation contracts; no privileged writes or Docker."""
+
 import importlib.util
 from pathlib import Path
 
@@ -13,8 +14,12 @@ spec.loader.exec_module(prepare)
 
 def test_native_templates_use_local_storage_and_exact_selectors():
     text = prepare.app_config('kaori.test.internal', 'admin@test.internal')
-    for key in ('REPORT_STORAGE_BACKEND', 'ARCHIVE_STORAGE_BACKEND',
-                'REPORT_LOCAL_STORAGE_DIR', 'ARCHIVE_LOCAL_STORAGE_DIR'):
+    for key in (
+        'REPORT_STORAGE_BACKEND',
+        'ARCHIVE_STORAGE_BACKEND',
+        'REPORT_LOCAL_STORAGE_DIR',
+        'ARCHIVE_LOCAL_STORAGE_DIR',
+    ):
         assert not any(line.startswith(key + '=') for line in text.splitlines())
     assert 'KAORI_PUBLIC_BASE_URL=https://kaori.test.internal\n' in text
     assert 'ADMIN_EMAIL=admin@test.internal\n' in text
@@ -30,21 +35,31 @@ def test_generated_deploy_env_rejects_shell_interpolation():
     assert prepare.env_text({'KEY': 'safe-value'}) == 'KEY=safe-value\n'
 
 
-@pytest.mark.parametrize(('uid', 'authorized', 'checkpoint', 'custody', 'target', 'accepted'), [
-    (0, 'kaori-app-uat-example', None, None, 'kaori-app-uat-example', True),
-    (1000, 'kaori-app-uat-example', None, None, 'kaori-app-uat-example', False),
-    (0, 'kaori-app-uat-other', None, None, 'kaori-app-uat-example', False),
-    (0, 'kaori-app-uat-example', '/checkpoint', '/custody', 'kaori-app-uat-example', False),
-    (0, 'kaori-app-example', None, None, 'kaori-app-example', False),
-])
-def test_delegated_host_preparation_requires_root_exact_fresh_target(monkeypatch, uid, authorized, checkpoint, custody, target, accepted):
+@pytest.mark.parametrize(
+    ('uid', 'authorized', 'checkpoint', 'custody', 'target', 'accepted'),
+    [
+        (0, 'kaori-app-uat-example', None, None, 'kaori-app-uat-example', True),
+        (1000, 'kaori-app-uat-example', None, None, 'kaori-app-uat-example', False),
+        (0, 'kaori-app-uat-other', None, None, 'kaori-app-uat-example', False),
+        (0, 'kaori-app-uat-example', '/checkpoint', '/custody', 'kaori-app-uat-example', False),
+        (0, 'kaori-app-example', None, None, 'kaori-app-example', False),
+    ],
+)
+def test_delegated_host_preparation_requires_root_exact_fresh_target(
+    monkeypatch, uid, authorized, checkpoint, custody, target, accepted
+):
     from types import SimpleNamespace
     from unittest.mock import Mock
 
     args = SimpleNamespace(
-        target=target, authorized_install_target=authorized, hostname='example.invalid',
-        admin_email='admin@kaori.cloud', source='a' * 40, release='v0.3.0',
-        checkpoint=checkpoint, custody_dir=custody,
+        target=target,
+        authorized_install_target=authorized,
+        hostname='example.invalid',
+        admin_email='admin@kaori.cloud',
+        source='a' * 40,
+        release='v0.3.0',
+        checkpoint=checkpoint,
+        custody_dir=custody,
     )
     tty = Mock()
     tty.isatty.return_value = True
@@ -81,15 +96,24 @@ _STORAGE_URL = (
 
 def _provider_fixture():
     image = {
-        'Id': _IMAGE_ID, 'RepoDigests': [_PROVIDER_IMAGE],
+        'Id': _IMAGE_ID,
+        'RepoDigests': [_PROVIDER_IMAGE],
         'Config': {'Entrypoint': ['/entrypoint'], 'Env': ['PATH=/bin'], 'Volumes': {'/openbao/file': {}}},
     }
     container = {
-        'Id': 'c' * 64, 'Image': _IMAGE_ID,
+        'Id': 'c' * 64,
+        'Image': _IMAGE_ID,
         'Config': {
-            'Image': _PROVIDER_IMAGE, 'Entrypoint': ['/entrypoint'], 'Cmd': ['server'], 'User': '100:100',
+            'Image': _PROVIDER_IMAGE,
+            'Entrypoint': ['/entrypoint'],
+            'Cmd': ['server'],
+            'User': '100:100',
             'Labels': {'com.docker.compose.project': _TARGET, 'com.docker.compose.service': 'secret-store'},
-            'Env': ['PATH=/bin', 'SKIP_CHOWN=1', 'BAO_PG_CONNECTION_URL=' + _STORAGE_URL + '&application_name=' + _TARGET],
+            'Env': [
+                'PATH=/bin',
+                'SKIP_CHOWN=1',
+                'BAO_PG_CONNECTION_URL=' + _STORAGE_URL + '&application_name=' + _TARGET,
+            ],
         },
         'State': {'Running': True, 'Restarting': False},
         'Mounts': [
@@ -103,11 +127,31 @@ def _provider_fixture():
     return container, image
 
 
-@pytest.mark.parametrize('scenario', [
-    'valid', 'image', 'target', 'oneoff', 'stopped', 'entrypoint', 'command', 'user',
-    'dsn', 'marker', 'duplicate-env', 'config-override', 'writable-config', 'nested-mount',
-    'foreign-config', 'audit', 'privileged', 'published-port', 'network', 'image-override',
-])
+@pytest.mark.parametrize(
+    'scenario',
+    [
+        'valid',
+        'image',
+        'target',
+        'oneoff',
+        'stopped',
+        'entrypoint',
+        'command',
+        'user',
+        'dsn',
+        'marker',
+        'duplicate-env',
+        'config-override',
+        'writable-config',
+        'nested-mount',
+        'foreign-config',
+        'audit',
+        'privileged',
+        'published-port',
+        'network',
+        'image-override',
+    ],
+)
 def test_external_provider_configuration_binds_actual_container(scenario):
     container, image = _provider_fixture()
     config = container['Config']
@@ -152,14 +196,23 @@ def test_external_provider_configuration_binds_actual_container(scenario):
 
     def qualify():
         return prepare.external_provider_configuration_guard(
-            container, image, target=_TARGET, provider_image=_PROVIDER_IMAGE,
-            provider_user='100:100', config_dir=Path('/config'), audit_dir=Path('/audit'),
+            container,
+            image,
+            target=_TARGET,
+            provider_image=_PROVIDER_IMAGE,
+            provider_user='100:100',
+            config_dir=Path('/config'),
+            audit_dir=Path('/audit'),
             storage_url=_STORAGE_URL,
         )
 
     if scenario == 'valid':
-        assert qualify() == {'target': _TARGET, 'container_id': 'c' * 64,
-                             'image_id': _IMAGE_ID, 'provider_image': _PROVIDER_IMAGE}
+        assert qualify() == {
+            'target': _TARGET,
+            'container_id': 'c' * 64,
+            'image_id': _IMAGE_ID,
+            'provider_image': _PROVIDER_IMAGE,
+        }
     else:
         with pytest.raises(RuntimeError) as exc:
             qualify()
@@ -168,7 +221,8 @@ def test_external_provider_configuration_binds_actual_container(scenario):
 
 def _preinit_fixture():
     return {
-        'target': _TARGET, 'system_identifier': '7450000000000000001',
+        'target': _TARGET,
+        'system_identifier': '7450000000000000001',
         'identities': [
             ['db.invalid', 5432, 'appdb', 'app_login', '/openbao/config/tls/postgres-ca.pem'],
             ['db.invalid', 5432, 'appdb', 'ddl_login', '/openbao/config/tls/postgres-ca.pem'],
@@ -177,8 +231,20 @@ def _preinit_fixture():
     }
 
 
-@pytest.mark.parametrize('scenario', ['valid', 'target', 'system', 'duplicate-login', 'same-database',
-                                      'different-host', 'ca', 'unexpected-field', 'boolean-port'])
+@pytest.mark.parametrize(
+    'scenario',
+    [
+        'valid',
+        'target',
+        'system',
+        'duplicate-login',
+        'same-database',
+        'different-host',
+        'ca',
+        'unexpected-field',
+        'boolean-port',
+    ],
+)
 def test_external_preinit_authority_exact_nonsecret_contract(scenario):
     value = _preinit_fixture()
     if scenario == 'target':
@@ -206,10 +272,29 @@ def test_external_preinit_authority_exact_nonsecret_contract(scenario):
         assert 'synthetic-secret' not in str(exc.value)
 
 
-@pytest.mark.parametrize('scenario', ['success', 'provider-drift', 'storage-drift', 'already-delivered',
-                                      'operator-image-drift', 'prepared-uid-drift', 'prepared-ca-drift', 'inherited-lock', 'recheck-success', 'recheck-db-drift', 'recheck-provider-drift',
-                                      'recovery-same', 'recovery-restart', 'recovery-new-container',
-                                      'recovery-authority-drift', 'recovery-post-witness-drift', 'recovery-no-lock'])
+@pytest.mark.parametrize(
+    'scenario',
+    [
+        'success',
+        'provider-drift',
+        'storage-drift',
+        'already-delivered',
+        'operator-image-drift',
+        'prepared-uid-drift',
+        'prepared-ca-drift',
+        'inherited-lock',
+        'recheck-success',
+        'recheck-db-drift',
+        'recheck-provider-drift',
+        'recovery-same',
+        'recovery-restart',
+        'recovery-new-container',
+        'recovery-authority-drift',
+        'recovery-post-witness-drift',
+        'recovery-no-lock',
+        'recovery-parent-mode',
+    ],
+)
 def test_external_authority_phase_handoff_is_create_only(tmp_path, monkeypatch, scenario):
     import json
     from unittest.mock import Mock
@@ -220,10 +305,17 @@ def test_external_authority_phase_handoff_is_create_only(tmp_path, monkeypatch, 
     (cfg / 'trust').mkdir()
     (cfg / 'trust/postgres-ca.pem').write_bytes(b'approved-ca')
     import hashlib
+
     app_image = 'registry.invalid/kaori@sha256:' + 'a' * 64
-    prepared = {'target': _TARGET, 'source': 'd' * 40, 'application_image': app_image,
-                'application_uid': 1000, 'provider_image': _PROVIDER_IMAGE, 'provider_user': '100:100',
-                'ca_sha256': hashlib.sha256(b'approved-ca').hexdigest()}
+    prepared = {
+        'target': _TARGET,
+        'source': 'd' * 40,
+        'application_image': app_image,
+        'application_uid': 1000,
+        'provider_image': _PROVIDER_IMAGE,
+        'provider_user': '100:100',
+        'ca_sha256': hashlib.sha256(b'approved-ca').hexdigest(),
+    }
     (state / 'external-postgres-host-prepared.json').write_text(json.dumps(prepared))
     (state / 'host-prepared').write_text(f'{_TARGET} {prepared["source"]} {app_image}\n')
     (state / 'candidate-release.env').write_text(f'KAORI_IMAGE={app_image}\nAPP_BUILD_SHA={prepared["source"]}\n')
@@ -232,34 +324,55 @@ def test_external_authority_phase_handoff_is_create_only(tmp_path, monkeypatch, 
     (cfg / 'external-postgres-storage.input').write_text(_STORAGE_URL + '\n')
     monkeypatch.setattr(prepare, '_external_authority_state', lambda target: (cfg, state))
     from types import SimpleNamespace
+
     real_fstat = prepare.os.fstat
-    monkeypatch.setattr(prepare.os, 'fstat', lambda fd: SimpleNamespace(
-        st_mode=real_fstat(fd).st_mode, st_uid=0, st_nlink=real_fstat(fd).st_nlink,
-        st_dev=real_fstat(fd).st_dev, st_ino=real_fstat(fd).st_ino,
-    ))
+    monkeypatch.setattr(
+        prepare.os,
+        'fstat',
+        lambda fd: SimpleNamespace(
+            st_mode=real_fstat(fd).st_mode,
+            st_uid=0,
+            st_nlink=real_fstat(fd).st_nlink,
+            st_dev=real_fstat(fd).st_dev,
+            st_ino=real_fstat(fd).st_ino,
+        ),
+    )
     monkeypatch.setattr(prepare, '_provider_public_file', lambda path, **kwargs: path.read_bytes())
     monkeypatch.setattr(prepare, 'source_file', lambda path, **kwargs: path.read_bytes())
-    proof = {'target': _TARGET, 'container_id': 'c' * 64, 'image_id': _IMAGE_ID,
-             'provider_image': _PROVIDER_IMAGE, 'source': 'd' * 40, 'config_sha256': 'e' * 64,
-             'ca_sha256': 'f' * 64, 'started_at': '2026-12-03T10:00:00Z'}
+    proof = {
+        'target': _TARGET,
+        'container_id': 'c' * 64,
+        'image_id': _IMAGE_ID,
+        'provider_image': _PROVIDER_IMAGE,
+        'source': 'd' * 40,
+        'config_sha256': 'e' * 64,
+        'ca_sha256': 'f' * 64,
+        'started_at': '2026-12-03T10:00:00Z',
+    }
     witness = Mock(return_value=proof)
     monkeypatch.setattr(prepare, 'inspect_external_provider_binding', witness)
     cluster = '11111111-1111-4111-8111-111111111111'
-    monkeypatch.setattr(prepare, '_external_provider_status', lambda _, *, phase: None if phase == 'pre-init' else cluster)
+    monkeypatch.setattr(
+        prepare, '_external_provider_status', lambda _, *, phase: None if phase == 'pre-init' else cluster
+    )
+
     def record_binding(value, *, phase):
         (state / f'external-postgres-provider-{phase}.json').write_text(json.dumps({'phase': phase, **value}))
 
     binding = Mock(side_effect=record_binding)
     monkeypatch.setattr(prepare, 'record_external_provider_binding', binding)
+
     # Existing write/directory are exclusive. Avoid privileged chown in unit test.
     def write(path, content, owner=(0, 0), mode=0o600):
         with path.open('x') as stream:
             stream.write(content)
         path.chmod(mode)
+
     monkeypatch.setattr(prepare, 'write', write)
     monkeypatch.setattr(prepare, 'directory', lambda path, mode=0o700: path.mkdir(mode=mode))
-    kwargs = dict(target=_TARGET, source='d' * 40, provider_image=_PROVIDER_IMAGE,
-                  provider_user='100:100', application_uid=1000)
+    kwargs = dict(
+        target=_TARGET, source='d' * 40, provider_image=_PROVIDER_IMAGE, provider_user='100:100', application_uid=1000
+    )
     if scenario == 'operator-image-drift':
         preinit['application_image'] = 'registry.invalid/other@sha256:' + 'a' * 64
     if scenario == 'prepared-uid-drift':
@@ -277,6 +390,7 @@ def test_external_authority_phase_handoff_is_create_only(tmp_path, monkeypatch, 
         # deadlocking on a second independent file description.
         import fcntl
         import os
+
         lock = state / 'native-lifecycle.lock'
         with lock.open('w+b') as held:
             lock.chmod(0o600)
@@ -353,6 +467,37 @@ def test_external_authority_phase_handoff_is_create_only(tmp_path, monkeypatch, 
             return info
 
         monkeypatch.setattr(Path, 'lstat', root_lstat)
+        # Model a trusted host ancestry without changing /tmp
+        # or weakening the actual canonical() implementation.
+        import stat
+
+        cfg.chmod(0o700)
+        tmp_path.chmod(0o700)
+
+        if scenario == 'recovery-parent-mode':
+            cfg.chmod(0o770)
+
+        original_stat = Path.stat
+        parents = set(delivery.parent.parents)
+        host_ancestors = set(tmp_path.parents)
+
+        def root_stat(path, *args, **kwargs):
+            info = original_stat(path, *args, **kwargs)
+
+            if path not in parents:
+                return info
+
+            metadata = list(info)
+            metadata[stat.ST_UID] = 0
+
+            # Only ancestors outside the synthetic target represent
+            # the trusted host filesystem. Preserve actual fixture modes.
+            if path in host_ancestors:
+                metadata[stat.ST_MODE] &= ~0o022
+
+            return os.stat_result(metadata)
+
+        monkeypatch.setattr(Path, 'stat', root_stat)
         snapshot = {path: path.read_bytes() for path in (*state.iterdir(), delivery)}
         with (state / 'native-lifecycle.lock').open('r+b') as held:
             fcntl.flock(held.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -361,9 +506,18 @@ def test_external_authority_phase_handoff_is_create_only(tmp_path, monkeypatch, 
             if scenario in ('recovery-same', 'recovery-restart'):
                 prepare.bind_external_deployment_authority(**kwargs, phase='recheck-recovery', lifecycle_lock_fd=8)
             else:
-                with pytest.raises(RuntimeError):
+                expected = {
+                    'recovery-new-container': 'Recovery provider immutable witness differs',
+                    'recovery-authority-drift': 'Committed recovery deployment authority differs',
+                    'recovery-post-witness-drift': 'Committed recovery provider witness differs',
+                    'recovery-no-lock': 'Recovery witness requires inherited lifecycle lock and committed authority',
+                    'recovery-parent-mode': 'Unsafe host parent ownership or permissions',
+                }[scenario]
+
+                with pytest.raises(RuntimeError, match=expected):
                     prepare.bind_external_deployment_authority(
-                        **kwargs, phase='recheck-recovery',
+                        **kwargs,
+                        phase='recheck-recovery',
                         lifecycle_lock_fd=None if scenario == 'recovery-no-lock' else 8,
                     )
         assert snapshot == {path: path.read_bytes() for path in (*state.iterdir(), delivery)}
@@ -378,8 +532,12 @@ def test_external_host_preparation_imports_only_independent_custody(tmp_path, mo
     custody = tmp_path / 'custody'
     custody.mkdir(mode=0o700)
     urls = [
-        _STORAGE_URL.replace('bao_login:synthetic-storage', 'app_login:synthetic-runtime').replace('/baodb?', '/appdb?'),
-        _STORAGE_URL.replace('bao_login:synthetic-storage', 'ddl_login:synthetic-migration').replace('/baodb?', '/appdb?'),
+        _STORAGE_URL.replace('bao_login:synthetic-storage', 'app_login:synthetic-runtime').replace(
+            '/baodb?', '/appdb?'
+        ),
+        _STORAGE_URL.replace('bao_login:synthetic-storage', 'ddl_login:synthetic-migration').replace(
+            '/baodb?', '/appdb?'
+        ),
         _STORAGE_URL,
     ]
     if scenario == 'shared-password':
@@ -387,7 +545,9 @@ def test_external_host_preparation_imports_only_independent_custody(tmp_path, mo
     for name, value in zip(prepare.EXTERNAL_DB_FILES, urls, strict=True):
         (custody / name).write_text(value + '\n')
         (custody / name).chmod(0o600)
-    (custody / prepare.EXTERNAL_SYSTEM_FILE).write_text('0\n' if scenario == 'invalid-system' else '7450000000000000001\n')
+    (custody / prepare.EXTERNAL_SYSTEM_FILE).write_text(
+        '0\n' if scenario == 'invalid-system' else '7450000000000000001\n'
+    )
     ca = b'-----BEGIN CERTIFICATE-----\nsynthetic\n-----END CERTIFICATE-----\n'
     if scenario == 'ca-private-key':
         ca += b'-----BEGIN PRIVATE KEY-----\n'
@@ -403,6 +563,7 @@ def test_external_host_preparation_imports_only_independent_custody(tmp_path, mo
         if path == custody:
             return SimpleNamespace(st_uid=0, st_mode=info.st_mode)
         return info
+
     monkeypatch.setattr(Path, 'lstat', lstat)
     verify_ca = Mock()
     monkeypatch.setattr(prepare, 'run', verify_ca)
@@ -414,12 +575,22 @@ def test_external_host_preparation_imports_only_independent_custody(tmp_path, mo
         monkeypatch.setattr(prepare, 'write', writes)
         cfg = tmp_path / 'target'
         prepare.write_external_postgres_inputs(
-            cfg, _TARGET, inputs, approved_ca, app_owner=(1000, 1000), bao_owner=(100, 100),
+            cfg,
+            _TARGET,
+            inputs,
+            approved_ca,
+            app_owner=(1000, 1000),
+            bao_owner=(100, 100),
             redis_password='independent-redis',
         )
         paths = {str(call.args[0].relative_to(cfg)) for call in writes.call_args_list}
-        assert paths == {*prepare.EXTERNAL_DB_FILES, prepare.EXTERNAL_SYSTEM_FILE,
-                         'trust/postgres-ca.pem', 'secret-store/tls/postgres-ca.pem', 'secret-store.env'}
+        assert paths == {
+            *prepare.EXTERNAL_DB_FILES,
+            prepare.EXTERNAL_SYSTEM_FILE,
+            'trust/postgres-ca.pem',
+            'secret-store/tls/postgres-ca.pem',
+            'secret-store.env',
+        }
         env = next(call.args[1] for call in writes.call_args_list if call.args[0].name == 'secret-store.env')
         assert env == 'BAO_PG_CONNECTION_URL=' + _STORAGE_URL + '&application_name=' + _TARGET + '\n'
         verify_ca.assert_called_once()
@@ -429,10 +600,19 @@ def test_external_host_preparation_imports_only_independent_custody(tmp_path, mo
         assert 'synthetic-runtime' not in str(exc.value)
 
 
-@pytest.mark.parametrize('scenario', [
-    'v1', 'v2', 'unknown', 'v2-missing-catalog', 'v1-extra-catalog',
-    'v2-catalog-drift', 'v2-manifest-order', 'v2-insecure-catalog',
-])
+@pytest.mark.parametrize(
+    'scenario',
+    [
+        'v1',
+        'v2',
+        'unknown',
+        'v2-missing-catalog',
+        'v1-extra-catalog',
+        'v2-catalog-drift',
+        'v2-manifest-order',
+        'v2-insecure-catalog',
+    ],
+)
 def test_recovery_inputs_accept_exact_existing_checkpoint_versions(tmp_path, monkeypatch, scenario):
     import hashlib
     from types import SimpleNamespace
@@ -441,27 +621,40 @@ def test_recovery_inputs_accept_exact_existing_checkpoint_versions(tmp_path, mon
     checkpoint.mkdir(mode=0o700)
     custody.mkdir(mode=0o700)
     args = SimpleNamespace(
-        checkpoint=str(checkpoint), custody_dir=str(custody),
-        source='d' * 40, image='fixture/app@sha256:' + 'a' * 64,
+        checkpoint=str(checkpoint),
+        custody_dir=str(custody),
+        source='d' * 40,
+        image='fixture/app@sha256:' + 'a' * 64,
         provider_image='fixture/openbao@sha256:' + 'b' * 64,
         postgres_image='fixture/postgres@sha256:' + 'c' * 64,
         redis_image='fixture/redis@sha256:' + 'e' * 64,
-        target='kaori-app-destination', hostname='kaori.test.internal',
+        target='kaori-app-destination',
+        hostname='kaori.test.internal',
         admin_email='admin@test.internal',
     )
     application = b'KAORI_PUBLIC_BASE_URL=https://kaori.test.internal\nADMIN_EMAIL=admin@test.internal\n'
     runtime, redis = 'r' * 40, 's' * 40
     values = {
-        'kaori.dump': b'fixture', 'openbao.dump': b'fixture', 'instance.tar': b'fixture',
-        'source-project': b'kaori-app-source\n', 'source-sha': (args.source + '\n').encode(),
+        'kaori.dump': b'fixture',
+        'openbao.dump': b'fixture',
+        'instance.tar': b'fixture',
+        'source-project': b'kaori-app-source\n',
+        'source-sha': (args.source + '\n').encode(),
         'app-image': (args.image + '\n').encode(),
         'provider-image': (args.provider_image + '\n').encode(),
         'postgres-image': (args.postgres_image + '\n').encode(),
         'redis-image': (args.redis_image + '\n').encode(),
         'cluster-id': b'12345678-1234-4234-9234-123456789abc\n',
-        'startup-versions': ''.join(f'{scope}_OPENBAO_VERSION=1\n' for scope in (
-            'FLASK', 'INTEGRATION', 'RESOLVER', 'DATABASE', 'REDIS',
-        )).encode(),
+        'startup-versions': ''.join(
+            f'{scope}_OPENBAO_VERSION=1\n'
+            for scope in (
+                'FLASK',
+                'INTEGRATION',
+                'RESOLVER',
+                'DATABASE',
+                'REDIS',
+            )
+        ).encode(),
         'app-config.sha256': (hashlib.sha256(application).hexdigest() + '\n').encode(),
         'checkpoint-format': b'native-server-v2\n' if scenario.startswith('v2') else b'native-server-v1\n',
     }
@@ -504,7 +697,10 @@ def test_recovery_inputs_accept_exact_existing_checkpoint_versions(tmp_path, mon
     monkeypatch.setattr(Path, 'stat', lambda path, *a, **kw: root_owned(real_stat(path, *a, **kw)))
     if scenario in ('v1', 'v2'):
         assert prepare.recovery_inputs(args) == (
-            application.decode(), runtime, redis, hashlib.sha256(manifest).hexdigest(),
+            application.decode(),
+            runtime,
+            redis,
+            hashlib.sha256(manifest).hexdigest(),
         )
     else:
         with pytest.raises(RuntimeError):
@@ -523,48 +719,98 @@ def _external_lineage_fixture():
     database = {**_preinit_fixture(), 'target': source_project}
     target_db = {**database, 'target': target}
     original = {
-        'schema': prepare.EXTERNAL_AUTHORITY_SCHEMA, **database, 'openbao_cluster_id': cluster,
-        'application_image': application, 'provider_binding': {
-            'target': source_project, 'source': source, 'provider_image': _PROVIDER_IMAGE,
-            'container_id': 'c' * 64, 'image_id': _IMAGE_ID, 'config_sha256': 'e' * 64,
-            'ca_sha256': 'f' * 64, 'started_at': '2026-12-03T10:00:00Z',
+        'schema': prepare.EXTERNAL_AUTHORITY_SCHEMA,
+        **database,
+        'openbao_cluster_id': cluster,
+        'application_image': application,
+        'provider_binding': {
+            'target': source_project,
+            'source': source,
+            'provider_image': _PROVIDER_IMAGE,
+            'container_id': 'c' * 64,
+            'image_id': _IMAGE_ID,
+            'config_sha256': 'e' * 64,
+            'ca_sha256': 'f' * 64,
+            'started_at': '2026-12-03T10:00:00Z',
         },
     }
     raw = json.dumps(original, sort_keys=True).encode()
     checkpoint = {
-        'schema': prepare.EXTERNAL_CHECKPOINT_SCHEMA, 'source_project': source_project,
-        'source': source, 'application_image': application, 'provider_image': _PROVIDER_IMAGE,
-        'redis_image': redis, 'openbao_cluster_id': cluster,
-        'authority_sha256': hashlib.sha256(raw).hexdigest(), 'app_config_sha256': '1' * 64,
-        'instance_sha256': '2' * 64, 'startup_versions': dict.fromkeys(
-            ('FLASK', 'INTEGRATION', 'RESOLVER', 'DATABASE', 'REDIS'), 1,
-        ), 'certificate_fingerprints': ['3' * 64, '4' * 64],
-        'pair_id': 'PAIR-1', 'quiescence_id': 'FENCE-1', 'backups': {
+        'schema': prepare.EXTERNAL_CHECKPOINT_SCHEMA,
+        'source_project': source_project,
+        'source': source,
+        'application_image': application,
+        'provider_image': _PROVIDER_IMAGE,
+        'redis_image': redis,
+        'openbao_cluster_id': cluster,
+        'authority_sha256': hashlib.sha256(raw).hexdigest(),
+        'app_config_sha256': '1' * 64,
+        'instance_sha256': '2' * 64,
+        'startup_versions': dict.fromkeys(
+            ('FLASK', 'INTEGRATION', 'RESOLVER', 'DATABASE', 'REDIS'),
+            1,
+        ),
+        'certificate_fingerprints': ['3' * 64, '4' * 64],
+        'pair_id': 'PAIR-1',
+        'quiescence_id': 'FENCE-1',
+        'backups': {
             'application': {'database': 'appdb', 'backup_id': 'BACKUP-APP', 'sha256': '5' * 64},
             'openbao': {'database': 'baodb', 'backup_id': 'BACKUP-BAO', 'sha256': '6' * 64},
         },
     }
     restore = {
-        'schema': prepare.EXTERNAL_RESTORE_SCHEMA, 'checkpoint_sha256': '',
-        'pair_id': 'PAIR-1', 'quiescence_id': 'FENCE-1', 'target_database': target_db,
-        'openbao_cluster_id': cluster, 'dba_change_ref': 'CHG-1', 'source_write_fence_ref': 'FENCE-DBA-1',
-        'restores': {
-            key: {**value, 'restore_id': 'RESTORE-' + key} for key, value in checkpoint['backups'].items()
-        },
+        'schema': prepare.EXTERNAL_RESTORE_SCHEMA,
+        'checkpoint_sha256': '',
+        'pair_id': 'PAIR-1',
+        'quiescence_id': 'FENCE-1',
+        'target_database': target_db,
+        'openbao_cluster_id': cluster,
+        'dba_change_ref': 'CHG-1',
+        'source_write_fence_ref': 'FENCE-DBA-1',
+        'restores': {key: {**value, 'restore_id': 'RESTORE-' + key} for key, value in checkpoint['backups'].items()},
     }
-    kwargs = dict(source_project=source_project, target=target, source=source,
-                  application_image=application, provider_image=_PROVIDER_IMAGE, redis_image=redis,
-                  target_database=target_db, target_ca_sha256='f' * 64)
+    kwargs = dict(
+        source_project=source_project,
+        target=target,
+        source=source,
+        application_image=application,
+        provider_image=_PROVIDER_IMAGE,
+        redis_image=redis,
+        target_database=target_db,
+        target_ca_sha256='f' * 64,
+    )
     return checkpoint, restore, raw, kwargs
 
 
-@pytest.mark.parametrize('scenario', [
-    'valid', 'same-target', 'checkpoint-hash', 'source-authority-hash', 'source-drift',
-    'unknown-schema', 'cluster-drift', 'boolean-version', 'missing-version', 'duplicate-leaf',
-    'missing-backup', 'same-backup', 'backup-database-drift', 'pair-drift', 'quiescence-drift',
-    'restore-artifact-drift', 'missing-restore', 'same-restore', 'missing-fence-ref',
-    'target-system-drift', 'target-role-drift', 'target-ca-drift', 'secret-field', 'duplicate-json',
-])
+@pytest.mark.parametrize(
+    'scenario',
+    [
+        'valid',
+        'same-target',
+        'checkpoint-hash',
+        'source-authority-hash',
+        'source-drift',
+        'unknown-schema',
+        'cluster-drift',
+        'boolean-version',
+        'missing-version',
+        'duplicate-leaf',
+        'missing-backup',
+        'same-backup',
+        'backup-database-drift',
+        'pair-drift',
+        'quiescence-drift',
+        'restore-artifact-drift',
+        'missing-restore',
+        'same-restore',
+        'missing-fence-ref',
+        'target-system-drift',
+        'target-role-drift',
+        'target-ca-drift',
+        'secret-field',
+        'duplicate-json',
+    ],
+)
 def test_external_recovery_lineage_requires_exact_paired_dba_metadata(scenario):
     import copy
     import hashlib
@@ -649,15 +895,21 @@ def test_borrow_recovery_lock_requires_exact_existing_private_inode(tmp_path, mo
     else:
         lock.touch(mode=0o644 if scenario == 'insecure-lock' else 0o600)
         lock.chmod(0o644 if scenario == 'insecure-lock' else 0o600)
-    monkeypatch.setattr(prepare, 'canonical', lambda path: prepare.require(
-        path.resolve() == path, 'Noncanonical path',
-    ))
+    monkeypatch.setattr(
+        prepare,
+        'canonical',
+        lambda path: prepare.require(
+            path.resolve() == path,
+            'Noncanonical path',
+        ),
+    )
     actual_fstat = os.fstat
 
     def root_owned(fd):
         info = actual_fstat(fd)
-        return SimpleNamespace(st_mode=info.st_mode, st_uid=0, st_nlink=info.st_nlink,
-                               st_dev=info.st_dev, st_ino=info.st_ino)
+        return SimpleNamespace(
+            st_mode=info.st_mode, st_uid=0, st_nlink=info.st_nlink, st_dev=info.st_dev, st_ino=info.st_ino
+        )
 
     monkeypatch.setattr(prepare.os, 'fstat', root_owned)
     with (other if scenario == 'wrong-inode' else lock).open('r+b') as handle, ExitStack() as stack:
@@ -672,26 +924,42 @@ def test_borrow_recovery_lock_requires_exact_existing_private_inode(tmp_path, mo
 def test_external_cross_target_witness_is_read_only_and_undispatched():
     source = (ROOT / 'deploy/server/prepare-native-host.py').read_text()
     witness = source.split('def inspect_external_recovery_binding(', 1)[1].split(
-        'def bind_external_deployment_authority(', 1,
+        'def bind_external_deployment_authority(',
+        1,
     )[0]
     steps = (
-        '_borrow_recovery_lock(stack, state', '_borrow_recovery_lock(stack, original_state',
-        '_recovery_host_prepared', 'qualify_external_recovery_lineage',
-        'host-recovery-intent', 'native-recovery-fence', 'external-postgres-bootstrap-qualified',
-        'Original source is not fully stopped', 'Recovery target infrastructure inventory differs',
-        'inspect_external_provider_binding(', '_external_provider_status',
-        'Recovery provider or writer inventory changed', 'External recovery evidence changed',
+        '_borrow_recovery_lock(stack, state',
+        '_borrow_recovery_lock(stack, original_state',
+        '_recovery_host_prepared',
+        'qualify_external_recovery_lineage',
+        'host-recovery-intent',
+        'native-recovery-fence',
+        'external-postgres-bootstrap-qualified',
+        'Original source is not fully stopped',
+        'Recovery target infrastructure inventory differs',
+        'inspect_external_provider_binding(',
+        '_external_provider_status',
+        'Recovery provider or writer inventory changed',
+        'External recovery evidence changed',
         "return {'lineage': lineage",
     )
     positions = [witness.index(step) for step in steps]
     # The target denylist mentions the fence and qualification receipt
     # before the exact protected receipt read; inspect the specific reads.
     assert positions[:4] == sorted(positions[:4])
-    assert witness.index("source_file(state / 'host-recovery-intent'") < witness.index(
-        "source_file(original_state / 'native-recovery-fence'"
-    ) < witness.index('Original source is not fully stopped')
+    assert (
+        witness.index("source_file(state / 'host-recovery-intent'")
+        < witness.index("source_file(original_state / 'native-recovery-fence'")
+        < witness.index('Original source is not fully stopped')
+    )
     assert positions[7:] == sorted(positions[7:])
-    for forbidden in ('write(', 'directory(', 'docker compose up', 'operator init', 'record_external_provider_binding('):
+    for forbidden in (
+        'write(',
+        'directory(',
+        'docker compose up',
+        'operator init',
+        'record_external_provider_binding(',
+    ):
         assert forbidden not in witness
     assert 'inspect_external_recovery_binding' not in source.split('def main()', 1)[1]
     assert 'inspect_external_recovery_binding' not in (ROOT / 'deploy/server/native-lifecycle.sh').read_text()
@@ -711,11 +979,16 @@ def test_external_recovery_profile_matches_existing_lifecycle_hash(tmp_path, mon
     env = {
         'KAORI_SERVER_SECRET_MODE': 'native-candidate',
         'KAORI_POSTGRES_DEPLOYMENT_PROFILE': 'external',
-        'KAORI_COMPOSE_PROJECT': target, 'KAORI_NETWORK_NAME': target,
-        'KAORI_STATE_DIR': str(state), 'KAORI_DEPLOY_ENV_FILE': str(paths[0]),
-        'KAORI_APP_ENV_FILE': str(paths[1]), 'KAORI_NATIVE_STARTUP_ENV_FILE': str(paths[2]),
-        'KAORI_SECRET_STORE_IMAGE': _PROVIDER_IMAGE, 'KAORI_REDIS_IMAGE': redis,
-        'KAORI_BUNDLED_FRESH_BOOTSTRAP': 'false', 'KAORI_BUNDLED_SCHEMA_CUTOVER': 'false',
+        'KAORI_COMPOSE_PROJECT': target,
+        'KAORI_NETWORK_NAME': target,
+        'KAORI_STATE_DIR': str(state),
+        'KAORI_DEPLOY_ENV_FILE': str(paths[0]),
+        'KAORI_APP_ENV_FILE': str(paths[1]),
+        'KAORI_NATIVE_STARTUP_ENV_FILE': str(paths[2]),
+        'KAORI_SECRET_STORE_IMAGE': _PROVIDER_IMAGE,
+        'KAORI_REDIS_IMAGE': redis,
+        'KAORI_BUNDLED_FRESH_BOOTSTRAP': 'false',
+        'KAORI_BUNDLED_SCHEMA_CUTOVER': 'false',
     }
     if scenario == 'bundled':
         env['KAORI_POSTGRES_IMAGE'] = 'unexpected'
@@ -725,9 +998,9 @@ def test_external_recovery_profile_matches_existing_lifecycle_hash(tmp_path, mon
         env['KAORI_STATE_DIR'] = '/other'
     elif scenario == 'wrong-target':
         env['KAORI_COMPOSE_PROJECT'] = 'kaori-app-other'
-    paths[0].write_text(prepare.env_text(env) + (
-        'KAORI_COMPOSE_PROJECT=kaori-app-recovered\n' if scenario == 'duplicate-key' else ''
-    ))
+    paths[0].write_text(
+        prepare.env_text(env) + ('KAORI_COMPOSE_PROJECT=kaori-app-recovered\n' if scenario == 'duplicate-key' else '')
+    )
     for path in paths[1:]:
         path.write_text('synthetic\n')
     monkeypatch.setattr(prepare, 'source_file', lambda path, **kw: path.read_bytes())
@@ -760,13 +1033,19 @@ def test_external_instance_archive_digest_rejects_unsafe_payload(tmp_path, monke
     archive.chmod(0o644 if scenario == 'insecure' else 0o600)
     monkeypatch.setattr(prepare, 'canonical', lambda path: None)
     from types import SimpleNamespace
+
     real_fstat = prepare.os.fstat
 
     def root_owned(fd):
         info = real_fstat(fd)
-        return SimpleNamespace(st_mode=info.st_mode, st_uid=0, st_nlink=info.st_nlink,
-                               st_size=info.st_size, st_mtime_ns=info.st_mtime_ns,
-                               st_ctime_ns=info.st_ctime_ns)
+        return SimpleNamespace(
+            st_mode=info.st_mode,
+            st_uid=0,
+            st_nlink=info.st_nlink,
+            st_size=info.st_size,
+            st_mtime_ns=info.st_mtime_ns,
+            st_ctime_ns=info.st_ctime_ns,
+        )
 
     monkeypatch.setattr(prepare.os, 'fstat', root_owned)
     if scenario == 'valid':
@@ -782,20 +1061,37 @@ def test_external_recovery_preparation_uses_existing_writer_without_public_dispa
     assert wrapper.index('_borrow_recovery_lock') < wrapper.index('prepare(args, external_recovery=')
     assert 'source_lock_fd == 9' in wrapper
     preparation = source.split('def prepare(args:', 1)[1].split('def main()', 1)[0]
-    steps = ('external_recovery_preparation_inputs(', 'len(set(replacement_fingerprints',
-             "require(input('Confirmation: ') == expected, 'Target not confirmed')", 'directory(cfg)',
-             'write_external_postgres_inputs', "write(state / 'deploy-state/host-recovery-intent'",
-             "write(state / 'deploy-state/external-postgres-dba-restore.json'",
-             "(state / 'deploy-state/host-prepare-pending').unlink()")
+    steps = (
+        'external_recovery_preparation_inputs(',
+        'len(set(replacement_fingerprints',
+        "require(input('Confirmation: ') == expected, 'Target not confirmed')",
+        'directory(cfg)',
+        'write_external_postgres_inputs',
+        "write(state / 'deploy-state/host-recovery-intent'",
+        "write(state / 'deploy-state/external-postgres-dba-restore.json'",
+        "(state / 'deploy-state/host-prepare-pending').unlink()",
+    )
     positions = [preparation.index(step) for step in steps]
     assert positions == sorted(positions)
     assert 'prepare_external_recovery_candidate' not in source.split('def main()', 1)[1]
 
 
-@pytest.mark.parametrize('scenario', [
-    'matching', 'reordered', 'missing', 'extra', 'changed', 'scheduler-replay',
-    'duplicate', 'traversal', 'symlink', 'wrong-digest', 'file-parent',
-])
+@pytest.mark.parametrize(
+    'scenario',
+    [
+        'matching',
+        'reordered',
+        'missing',
+        'extra',
+        'changed',
+        'scheduler-replay',
+        'duplicate',
+        'traversal',
+        'symlink',
+        'wrong-digest',
+        'file-parent',
+    ],
+)
 def test_external_instance_restore_requires_exact_payload(tmp_path, monkeypatch, scenario):
     import hashlib
     import io
@@ -820,8 +1116,13 @@ def test_external_instance_restore_requires_exact_payload(tmp_path, monkeypatch,
         buffer.seek(0)
         return buffer
 
-    original = [('.', None), ('reports', None), ('reports/result', b'original'),
-                ('celery-beat', None), ('celery-beat/schedule', b'old')]
+    original = [
+        ('.', None),
+        ('reports', None),
+        ('reports/result', b'original'),
+        ('celery-beat', None),
+        ('celery-beat/schedule', b'old'),
+    ]
     observed = [('.', None), ('reports', None), ('reports/result', b'original')]
     if scenario == 'reordered':
         observed.reverse()
@@ -850,9 +1151,14 @@ def test_external_instance_restore_requires_exact_payload(tmp_path, monkeypatch,
 
     def root_owned(fd):
         info = real_fstat(fd)
-        return SimpleNamespace(st_mode=info.st_mode, st_uid=0, st_nlink=info.st_nlink,
-                               st_size=info.st_size, st_mtime_ns=info.st_mtime_ns,
-                               st_ctime_ns=info.st_ctime_ns)
+        return SimpleNamespace(
+            st_mode=info.st_mode,
+            st_uid=0,
+            st_nlink=info.st_nlink,
+            st_size=info.st_size,
+            st_mtime_ns=info.st_mtime_ns,
+            st_ctime_ns=info.st_ctime_ns,
+        )
 
     monkeypatch.setattr(prepare.os, 'fstat', root_owned)
     digest = hashlib.sha256(source_archive.read_bytes()).hexdigest()
@@ -868,12 +1174,19 @@ def test_external_instance_restore_requires_exact_payload(tmp_path, monkeypatch,
 def test_external_instance_readback_remains_undispatched_and_read_only():
     source = (ROOT / 'deploy/server/prepare-native-host.py').read_text()
     reader = source.split('def verify_external_instance_restore_candidate(', 1)[1].split(
-        'def _external_instance_attempt_bytes(', 1,
+        'def _external_instance_attempt_bytes(',
+        1,
     )[0]
-    steps = ('_borrow_recovery_lock(stack, state', '_borrow_recovery_lock(stack, original_state',
-             'witness = recovery_witness()', 'original_volume = volume_binding()',
-             'tempfile.TemporaryFile', 'verify_external_instance_archive_contents(',
-             'volume_binding() == original_volume', 'return witness')
+    steps = (
+        '_borrow_recovery_lock(stack, state',
+        '_borrow_recovery_lock(stack, original_state',
+        'witness = recovery_witness()',
+        'original_volume = volume_binding()',
+        'tempfile.TemporaryFile',
+        'verify_external_instance_archive_contents(',
+        'volume_binding() == original_volume',
+        'return witness',
+    )
     positions = [reader.index(step) for step in steps]
     assert positions == sorted(positions)
     assert 'target=/data,readonly' in reader and "'--network', 'none'" in reader
@@ -881,10 +1194,20 @@ def test_external_instance_readback_remains_undispatched_and_read_only():
     assert 'write(' not in reader and 'directory(' not in reader
 
 
-@pytest.mark.parametrize('scenario', [
-    'attempt', 'complete', 'existing-attempt', 'existing-volume', 'existing-complete',
-    'missing-attempt', 'different-attempt', 'payload-failure', 'witness-drift',
-])
+@pytest.mark.parametrize(
+    'scenario',
+    [
+        'attempt',
+        'complete',
+        'existing-attempt',
+        'existing-volume',
+        'existing-complete',
+        'missing-attempt',
+        'different-attempt',
+        'payload-failure',
+        'witness-drift',
+    ],
+)
 def test_external_instance_restore_receipt_boundary(tmp_path, monkeypatch, scenario):
     cfg, state, original = (tmp_path / name for name in ('cfg', 'state', 'original'))
     for path in (cfg, state, original):
@@ -895,7 +1218,9 @@ def test_external_instance_restore_receipt_boundary(tmp_path, monkeypatch, scena
     expected = prepare._external_instance_attempt_bytes(witness)
     attempt = state / 'external-postgres-instance-restore-attempted.json'
     complete = state / 'external-postgres-instance-restored.json'
-    phase = 'attempt' if scenario in ('attempt', 'existing-attempt', 'existing-volume', 'existing-complete') else 'complete'
+    phase = (
+        'attempt' if scenario in ('attempt', 'existing-attempt', 'existing-volume', 'existing-complete') else 'complete'
+    )
     if scenario in ('existing-attempt', 'complete', 'payload-failure', 'witness-drift'):
         attempt.write_bytes(expected)
     elif scenario == 'different-attempt':
@@ -904,15 +1229,20 @@ def test_external_instance_restore_receipt_boundary(tmp_path, monkeypatch, scena
         complete.write_bytes(b'existing')
     (cfg / 'deploy.env').write_text(f'KAORI_INSTANCE_VOLUME={target}-instance\n')
     monkeypatch.setattr(prepare, 'local_docker', lambda: None)
-    monkeypatch.setattr(prepare, '_external_authority_state',
-                        lambda project: (cfg, state if project == target else original))
+    monkeypatch.setattr(
+        prepare, '_external_authority_state', lambda project: (cfg, state if project == target else original)
+    )
     monkeypatch.setattr(prepare, '_borrow_recovery_lock', lambda *args: None)
     monkeypatch.setattr(prepare, 'source_file', lambda path, private=False: path.read_bytes())
     monkeypatch.setattr(prepare, '_recovery_host_prepared', lambda *args: {'application_uid': 100})
     monkeypatch.setattr(prepare, 'image_user', lambda image: (100, 100))
-    monkeypatch.setattr(prepare, 'run', lambda *args: (
-        f'{target}-instance' if scenario == 'existing-volume' else ''
-    ) if args[1] == 'volume' else 'c' * 40)
+    monkeypatch.setattr(
+        prepare,
+        'run',
+        lambda *args: (
+            (f'{target}-instance' if scenario == 'existing-volume' else '') if args[1] == 'volume' else 'c' * 40
+        ),
+    )
     observations = []
 
     def inspect(**kwargs):
@@ -928,15 +1258,25 @@ def test_external_instance_restore_receipt_boundary(tmp_path, monkeypatch, scena
 
     monkeypatch.setattr(prepare, 'inspect_external_recovery_binding', inspect)
     monkeypatch.setattr(prepare, 'verify_external_instance_restore_candidate', verify)
+
     # The real exclusive writer uses root ownership; preserve O_EXCL in this synthetic fixture.
     def write(path, content):
         with path.open('xb') as handle:
             handle.write(content)
 
     monkeypatch.setattr(prepare, 'write', write)
-    args = dict(phase=phase, source_project=source_project, target=target, source='c' * 40,
-                application_image='app', provider_image='provider', redis_image='redis',
-                checkpoint_sha256='f' * 64, lifecycle_lock_fd=8, source_lock_fd=9)
+    args = dict(
+        phase=phase,
+        source_project=source_project,
+        target=target,
+        source='c' * 40,
+        application_image='app',
+        provider_image='provider',
+        redis_image='redis',
+        checkpoint_sha256='f' * 64,
+        lifecycle_lock_fd=8,
+        source_lock_fd=9,
+    )
     if scenario in ('attempt', 'complete'):
         prepare.external_instance_restore_phase(**args)
         assert attempt.read_bytes() == expected
@@ -980,10 +1320,14 @@ def test_external_recovery_authority_binds_exact_instance_receipts(scenario):
 
     witness = {
         'lineage': {
-            'target_database': {'target': 'kaori-app-target', 'system_identifier': '7450000000000000001',
-                                'identities': [['db.invalid', 5432, 'appdb', 'runtime', '/ca']]},
+            'target_database': {
+                'target': 'kaori-app-target',
+                'system_identifier': '7450000000000000001',
+                'identities': [['db.invalid', 5432, 'appdb', 'runtime', '/ca']],
+            },
             'openbao_cluster_id': '12345678-1234-4234-9234-123456789abc',
-            'source_project': 'kaori-app-original', 'checkpoint_sha256': 'a' * 64,
+            'source_project': 'kaori-app-original',
+            'checkpoint_sha256': 'a' * 64,
             'dba_restore_sha256': 'b' * 64,
         },
         'provider_binding': {'target': 'kaori-app-target'},
@@ -991,9 +1335,9 @@ def test_external_recovery_authority_binds_exact_instance_receipts(scenario):
         'target_profile_sha256': 'c' * 64,
         'instance_volume_sha256': 'd' * 64,
     }
-    attempt = prepare._external_instance_attempt_bytes({
-        key: value for key, value in witness.items() if key != 'instance_volume_sha256'
-    })
+    attempt = prepare._external_instance_attempt_bytes(
+        {key: value for key, value in witness.items() if key != 'instance_volume_sha256'}
+    )
     restored = prepare._external_instance_attempt_bytes(witness)
     if scenario == 'attempt-drift':
         attempt += b' '
@@ -1012,9 +1356,17 @@ def test_external_recovery_authority_binds_exact_instance_receipts(scenario):
             prepare.external_recovery_authority_candidate(witness, attempt, restored)
 
 
-@pytest.mark.parametrize('scenario', [
-    'candidate', 'publish', 'wrong-digest', 'existing-pending', 'existing-delivery', 'receipt-drift',
-])
+@pytest.mark.parametrize(
+    'scenario',
+    [
+        'candidate',
+        'publish',
+        'wrong-digest',
+        'existing-pending',
+        'existing-delivery',
+        'receipt-drift',
+    ],
+)
 def test_external_recovery_authority_publication_requires_exact_sql_evidence(tmp_path, monkeypatch, scenario):
     import hashlib
     import json
@@ -1027,18 +1379,24 @@ def test_external_recovery_authority_publication_requires_exact_sql_evidence(tmp
     pending = state / 'external-postgres-recovery-authority-pending.json'
     witness = {
         'lineage': {
-            'target_database': {'target': target, 'system_identifier': '7450000000000000001',
-                                'identities': [['db.invalid', 5432, 'appdb', 'runtime', '/ca']]},
+            'target_database': {
+                'target': target,
+                'system_identifier': '7450000000000000001',
+                'identities': [['db.invalid', 5432, 'appdb', 'runtime', '/ca']],
+            },
             'openbao_cluster_id': '12345678-1234-4234-9234-123456789abc',
-            'source_project': 'kaori-app-original', 'checkpoint_sha256': 'a' * 64,
+            'source_project': 'kaori-app-original',
+            'checkpoint_sha256': 'a' * 64,
             'dba_restore_sha256': 'b' * 64,
         },
-        'provider_binding': {'target': target}, 'application_image': 'image',
-        'target_profile_sha256': 'c' * 64, 'instance_volume_sha256': 'd' * 64,
+        'provider_binding': {'target': target},
+        'application_image': 'image',
+        'target_profile_sha256': 'c' * 64,
+        'instance_volume_sha256': 'd' * 64,
     }
-    attempt = prepare._external_instance_attempt_bytes({
-        key: value for key, value in witness.items() if key != 'instance_volume_sha256'
-    })
+    attempt = prepare._external_instance_attempt_bytes(
+        {key: value for key, value in witness.items() if key != 'instance_volume_sha256'}
+    )
     restored = prepare._external_instance_attempt_bytes(witness)
     raw = prepare.external_recovery_authority_candidate(witness, attempt, restored)
     (state / 'external-postgres-instance-restore-attempted.json').write_bytes(attempt)
@@ -1051,8 +1409,9 @@ def test_external_recovery_authority_publication_requires_exact_sql_evidence(tmp
         delivery.mkdir()
         (delivery / 'postgresql.json').write_bytes(b'existing')
     monkeypatch.setattr(prepare, 'local_docker', lambda: None)
-    monkeypatch.setattr(prepare, '_external_authority_state',
-                        lambda project: (cfg, state if project == target else original))
+    monkeypatch.setattr(
+        prepare, '_external_authority_state', lambda project: (cfg, state if project == target else original)
+    )
     monkeypatch.setattr(prepare, '_borrow_recovery_lock', lambda *args: None)
     monkeypatch.setattr(prepare, 'source_file', lambda path, private=False: path.read_bytes())
     monkeypatch.setattr(prepare, 'verify_external_instance_restore_candidate', lambda **kwargs: witness)
@@ -1065,13 +1424,23 @@ def test_external_recovery_authority_publication_requires_exact_sql_evidence(tmp
     monkeypatch.setattr(prepare, 'write', write)
     monkeypatch.setattr(prepare, 'directory', lambda path, mode: path.mkdir(mode=mode))
     digest = hashlib.sha256(raw).hexdigest()
-    args = dict(phase='candidate' if scenario == 'candidate' else 'publish',
-                source_project='kaori-app-original', target=target, source='a' * 40,
-                application_image='image', provider_image='provider', redis_image='redis',
-                checkpoint_sha256='a' * 64, lifecycle_lock_fd=8, source_lock_fd=9,
-                sql_evidence=b'' if scenario == 'candidate' else (
-                    'EXTERNAL_POSTGRES_RECOVERY_SQL_SHA256=' + ('0' * 64 if scenario == 'wrong-digest' else digest)
-                ).encode('ascii'))
+    args = dict(
+        phase='candidate' if scenario == 'candidate' else 'publish',
+        source_project='kaori-app-original',
+        target=target,
+        source='a' * 40,
+        application_image='image',
+        provider_image='provider',
+        redis_image='redis',
+        checkpoint_sha256='a' * 64,
+        lifecycle_lock_fd=8,
+        source_lock_fd=9,
+        sql_evidence=b''
+        if scenario == 'candidate'
+        else ('EXTERNAL_POSTGRES_RECOVERY_SQL_SHA256=' + ('0' * 64 if scenario == 'wrong-digest' else digest)).encode(
+            'ascii'
+        ),
+    )
     if scenario == 'candidate':
         assert prepare.external_recovery_authority_phase(**args) == raw
         assert not pending.exists() and not delivery.exists()
@@ -1096,7 +1465,8 @@ def test_external_recovery_authority_publication_requires_exact_sql_evidence(tmp
 def test_external_material_recovery_receipts_bind_committed_authority():
     source = (ROOT / 'deploy/server/prepare-native-host.py').read_text()
     phase = source.split('def external_material_recovery_phase(', 1)[1].split(
-        'def external_certificate_recovery_phase(', 1,
+        'def external_certificate_recovery_phase(',
+        1,
     )[0]
     assert 'committed=True' in phase
     assert phase.index('verify_committed_external_recovery_authority') < phase.index('write(attempt, receipt)')
@@ -1108,7 +1478,8 @@ def test_external_material_recovery_receipts_bind_committed_authority():
 def test_external_certificate_receipt_requires_completed_material_and_distinct_leaves():
     source = (ROOT / 'deploy/server/prepare-native-host.py').read_text()
     phase = source.split('def external_certificate_recovery_phase(', 1)[1].split(
-        'def commit_external_paired_checkpoint(', 1,
+        'def commit_external_paired_checkpoint(',
+        1,
     )[0]
     assert phase.index("phase='verify'") < phase.index('write(attempt, receipt)')
     assert 'len(set(original + replacement)) == 4' in phase
@@ -1118,8 +1489,20 @@ def test_external_certificate_receipt_requires_completed_material_and_distinct_l
     assert 'os.fsync(fd)' in phase
 
 
-@pytest.mark.parametrize('scenario', ['plan', 'attempt', 'complete', 'proxy-verified', 'same-leaf',
-                                     'missing-material', 'wrong-checkpoint', 'missing-attempt', 'missing-complete'])
+@pytest.mark.parametrize(
+    'scenario',
+    [
+        'plan',
+        'attempt',
+        'complete',
+        'proxy-verified',
+        'same-leaf',
+        'missing-material',
+        'wrong-checkpoint',
+        'missing-attempt',
+        'missing-complete',
+    ],
+)
 def test_external_certificate_recovery_phase_receipt_boundary(tmp_path, monkeypatch, scenario):
     import hashlib
     import json
@@ -1134,10 +1517,18 @@ def test_external_certificate_recovery_phase_receipt_boundary(tmp_path, monkeypa
     material = b'qualified material receipt'
     (state / 'external-postgres-material-recovered.json').write_bytes(material)
     digest = 'e' * 64
-    receipt = (json.dumps({
-        'authority_sha256': digest, 'material_receipt_sha256': hashlib.sha256(material).hexdigest(),
-        'original_fingerprints': previous, 'replacement_fingerprints': replacement,
-    }, sort_keys=True) + '\n').encode()
+    receipt = (
+        json.dumps(
+            {
+                'authority_sha256': digest,
+                'material_receipt_sha256': hashlib.sha256(material).hexdigest(),
+                'original_fingerprints': previous,
+                'replacement_fingerprints': replacement,
+            },
+            sort_keys=True,
+        )
+        + '\n'
+    ).encode()
     attempt = state / 'external-postgres-certificates-attempted.json'
     complete = state / 'external-postgres-certificates-replaced.json'
     proxy = state / 'external-postgres-proxy-verified.json'
@@ -1145,8 +1536,11 @@ def test_external_certificate_recovery_phase_receipt_boundary(tmp_path, monkeypa
         attempt.write_bytes(receipt)
     if scenario == 'proxy-verified':
         complete.write_bytes(receipt)
-    monkeypatch.setattr(prepare, '_external_authority_state',
-                        lambda project: (cfg, state if project == 'kaori-app-target' else original_state))
+    monkeypatch.setattr(
+        prepare,
+        '_external_authority_state',
+        lambda project: (cfg, state if project == 'kaori-app-target' else original_state),
+    )
     monkeypatch.setattr(prepare, '_borrow_recovery_lock', lambda *args: None)
 
     def material_phase(**kwargs):
@@ -1160,23 +1554,39 @@ def test_external_certificate_recovery_phase_receipt_boundary(tmp_path, monkeypa
     monkeypatch.setattr(prepare, '_unique_json', json.loads)
     monkeypatch.setattr(prepare, '_recovery_host_prepared', lambda *args: {'provider_user': '100:100'})
     monkeypatch.setattr(prepare, '_provider_public_file', lambda *args, **kwargs: b'public leaf')
-    monkeypatch.setattr(prepare, 'run', lambda *args: 'SHA256=' + (
-        replacement[0] if '/checkpoint/' in args[3] else replacement[1]
-    ))
+    monkeypatch.setattr(
+        prepare, 'run', lambda *args: 'SHA256=' + (replacement[0] if '/checkpoint/' in args[3] else replacement[1])
+    )
 
     def write(path, content):
         with path.open('xb') as handle:
             handle.write(content)
 
     monkeypatch.setattr(prepare, 'write', write)
-    phase = scenario if scenario in ('plan', 'attempt', 'complete', 'proxy-verified') else (
-        'complete' if scenario == 'missing-attempt' else 'proxy-verified' if scenario == 'missing-complete' else 'attempt'
+    phase = (
+        scenario
+        if scenario in ('plan', 'attempt', 'complete', 'proxy-verified')
+        else (
+            'complete'
+            if scenario == 'missing-attempt'
+            else 'proxy-verified'
+            if scenario == 'missing-complete'
+            else 'attempt'
+        )
     )
-    args = dict(phase=phase, source_project='kaori-app-original', target='kaori-app-target',
-                source='f' * 40, application_image='app', provider_image='provider', redis_image='redis',
-                checkpoint_sha256='0' * 64 if scenario == 'wrong-checkpoint' else hashlib.sha256(checkpoint).hexdigest(),
-                lifecycle_lock_fd=8, source_lock_fd=9,
-                replacement=[previous[0], replacement[1]] if scenario == 'same-leaf' else replacement)
+    args = dict(
+        phase=phase,
+        source_project='kaori-app-original',
+        target='kaori-app-target',
+        source='f' * 40,
+        application_image='app',
+        provider_image='provider',
+        redis_image='redis',
+        checkpoint_sha256='0' * 64 if scenario == 'wrong-checkpoint' else hashlib.sha256(checkpoint).hexdigest(),
+        lifecycle_lock_fd=8,
+        source_lock_fd=9,
+        replacement=[previous[0], replacement[1]] if scenario == 'same-leaf' else replacement,
+    )
     if scenario in ('plan', 'attempt', 'complete', 'proxy-verified'):
         assert prepare.external_certificate_recovery_phase(**args) == ' '.join(previous + replacement)
         assert attempt.exists() == (scenario != 'plan')
@@ -1191,13 +1601,30 @@ def test_external_certificate_recovery_phase_receipt_boundary(tmp_path, monkeypa
         assert not proxy.exists() and not complete.exists()
 
 
-@pytest.mark.parametrize('scenario', ['valid', 'same-start', 'earlier-start', 'container-drift',
-                                     'image-drift', 'config-drift', 'ca-drift', 'invalid-time', 'extra-field'])
+@pytest.mark.parametrize(
+    'scenario',
+    [
+        'valid',
+        'same-start',
+        'earlier-start',
+        'container-drift',
+        'image-drift',
+        'config-drift',
+        'ca-drift',
+        'invalid-time',
+        'extra-field',
+    ],
+)
 def test_external_restart_binding_requires_same_provider_and_later_start(scenario):
     before = {
-        'target': 'kaori-app-target', 'container_id': 'a' * 64, 'image_id': 'sha256:' + 'b' * 64,
-        'provider_image': 'registry.invalid/openbao@sha256:' + 'c' * 64, 'source': 'd' * 40,
-        'config_sha256': 'e' * 64, 'ca_sha256': 'f' * 64, 'started_at': '2026-12-03T10:00:00.123456789Z',
+        'target': 'kaori-app-target',
+        'container_id': 'a' * 64,
+        'image_id': 'sha256:' + 'b' * 64,
+        'provider_image': 'registry.invalid/openbao@sha256:' + 'c' * 64,
+        'source': 'd' * 40,
+        'config_sha256': 'e' * 64,
+        'ca_sha256': 'f' * 64,
+        'started_at': '2026-12-03T10:00:00.123456789Z',
     }
     after = before | {'started_at': '2026-12-03T10:01:00.987654321Z'}
     changes = {
@@ -1219,15 +1646,19 @@ def test_external_restart_binding_requires_same_provider_and_later_start(scenari
             prepare.qualify_external_restart_binding(before, after)
 
 
-@pytest.mark.parametrize('scenario', ['valid', 'missing-attempt', 'missing-complete', 'wrong-certificate', 'fixture-marker'])
+@pytest.mark.parametrize(
+    'scenario', ['valid', 'missing-attempt', 'missing-complete', 'wrong-certificate', 'fixture-marker']
+)
 def test_external_negative_receipt_rejects_unbound_or_disposable_evidence(tmp_path, monkeypatch, scenario):
     import hashlib
 
     certificate = b'exact replacement receipt'
-    receipt = prepare._external_instance_attempt_bytes({
-        'certificate_receipt_sha256': hashlib.sha256(certificate).hexdigest(),
-        'proof': 'original-leaf-valid-before-and-denied-after-v1',
-    })
+    receipt = prepare._external_instance_attempt_bytes(
+        {
+            'certificate_receipt_sha256': hashlib.sha256(certificate).hexdigest(),
+            'proof': 'original-leaf-valid-before-and-denied-after-v1',
+        }
+    )
     (tmp_path / 'external-postgres-certificates-replaced.json').write_bytes(
         b'drift' if scenario == 'wrong-certificate' else certificate,
     )
@@ -1251,30 +1682,40 @@ def test_external_runtime_candidate_requires_exact_completed_continuity(scenario
 
     authority = b'authority'
     cid, negative = 'a' * 64, 'b' * 64
-    continuity = prepare._external_instance_attempt_bytes({
-        'authority_sha256': 'c' * 64 if scenario == 'wrong-authority' else hashlib.sha256(authority).hexdigest(),
-        'negative_receipt_sha256': 'd' * 64 if scenario == 'negative-drift' else negative,
-        'after': {'container_id': 'e' * 64 if scenario == 'container-drift' else cid},
-    })
+    continuity = prepare._external_instance_attempt_bytes(
+        {
+            'authority_sha256': 'c' * 64 if scenario == 'wrong-authority' else hashlib.sha256(authority).hexdigest(),
+            'negative_receipt_sha256': 'd' * 64 if scenario == 'negative-drift' else negative,
+            'after': {'container_id': 'e' * 64 if scenario == 'container-drift' else cid},
+        }
+    )
     restarted = b'drift' if scenario == 'restart-drift' else continuity
     args = (authority, continuity, restarted, negative, cid)
     if scenario == 'valid':
-        expected = hashlib.sha256(prepare._external_instance_attempt_bytes({
-            'authority_sha256': hashlib.sha256(authority).hexdigest(),
-            'continuity_sha256': hashlib.sha256(continuity).hexdigest(),
-            'negative_receipt_sha256': negative, 'container_id': cid,
-        })).hexdigest()
+        expected = hashlib.sha256(
+            prepare._external_instance_attempt_bytes(
+                {
+                    'authority_sha256': hashlib.sha256(authority).hexdigest(),
+                    'continuity_sha256': hashlib.sha256(continuity).hexdigest(),
+                    'negative_receipt_sha256': negative,
+                    'container_id': cid,
+                }
+            )
+        ).hexdigest()
         assert prepare.external_runtime_candidate_digest(*args) == expected
     else:
         with pytest.raises(RuntimeError):
             prepare.external_runtime_candidate_digest(*args)
 
 
-@pytest.mark.parametrize(('project', 'database_dns'), [
-    ('kaori-dev-fresh-pki', 'db'),
-    ('kaori-app-uat-pki', 'postgres'),
-    ('kaori-app-uat-pki', '-'),
-])
+@pytest.mark.parametrize(
+    ('project', 'database_dns'),
+    [
+        ('kaori-dev-fresh-pki', 'db'),
+        ('kaori-app-uat-pki', 'postgres'),
+        ('kaori-app-uat-pki', '-'),
+    ],
+)
 def test_shared_fresh_pki_real_certificates(tmp_path, project, database_dns):
     import shutil
     import subprocess
@@ -1285,28 +1726,61 @@ def test_shared_fresh_pki_real_certificates(tmp_path, project, database_dns):
     pg = tmp_path / 'postgres'
     bao = tmp_path / 'openbao'
     proxy = tmp_path / 'proxy'
-    args = ['bash', str(ROOT / 'scripts/setup/internal-pki.sh'), project, str(ca),
-            '-' if database_dns == '-' else str(pg), database_dns, str(bao), str(proxy)]
+    args = [
+        'bash',
+        str(ROOT / 'scripts/setup/internal-pki.sh'),
+        project,
+        str(ca),
+        '-' if database_dns == '-' else str(pg),
+        database_dns,
+        str(bao),
+        str(proxy),
+    ]
     subprocess.run(args, check=True)
 
     def verify(*options):
-        return subprocess.run(['openssl', 'verify', *options, '-CAfile', str(ca / 'ca.crt'),
-                               str(bao / 'server.crt')], capture_output=True, check=False).returncode
+        return subprocess.run(
+            ['openssl', 'verify', *options, '-CAfile', str(ca / 'ca.crt'), str(bao / 'server.crt')],
+            capture_output=True,
+            check=False,
+        ).returncode
 
     assert verify('-purpose', 'sslserver', '-verify_hostname', 'secret-store') == 0
     assert verify('-purpose', 'sslserver', '-verify_hostname', 'wrong') != 0
     assert verify('-purpose', 'sslclient') != 0
     assert (ca / 'ca.key').stat().st_mode & 0o777 == 0o600
     for scope in ('registration', 'checkpoint'):
-        subprocess.run(['openssl', 'verify', '-purpose', 'sslclient', '-CAfile', str(ca / 'ca.crt'),
-                        str(proxy / scope / 'client.crt')], check=True)
+        subprocess.run(
+            [
+                'openssl',
+                'verify',
+                '-purpose',
+                'sslclient',
+                '-CAfile',
+                str(ca / 'ca.crt'),
+                str(proxy / scope / 'client.crt'),
+            ],
+            check=True,
+        )
         assert (proxy / scope / 'client.key').stat().st_mode & 0o777 == 0o600
     assert (proxy / 'registration/client.key').read_bytes() != (proxy / 'checkpoint/client.key').read_bytes()
     if database_dns == '-':
         assert not pg.exists()
     else:
-        subprocess.run(['openssl', 'verify', '-purpose', 'sslserver', '-verify_hostname', database_dns,
-                        '-CAfile', str(ca / 'ca.crt'), str(pg / 'server.crt')], check=True)
+        subprocess.run(
+            [
+                'openssl',
+                'verify',
+                '-purpose',
+                'sslserver',
+                '-verify_hostname',
+                database_dns,
+                '-CAfile',
+                str(ca / 'ca.crt'),
+                str(pg / 'server.crt'),
+            ],
+            check=True,
+        )
     original = (ca / 'ca.crt').read_bytes()
     assert subprocess.run(args, capture_output=True, check=False).returncode != 0
     assert (ca / 'ca.crt').read_bytes() == original
@@ -1329,27 +1803,35 @@ def test_fresh_customer_env_projection():
     assert prepare.parse_customer_env(runtime)['INVENTORY_WORKER_CONCURRENCY'] == '3'
 
 
-@pytest.mark.parametrize('mutate', [
-    lambda value: value + 'SECRET_KEY=forbidden\n',
-    lambda value: value + 'APP_VERSION=v1.0.0\n',
-    lambda value: value + 'ADMIN_EMAIL=duplicate@test.internal\n',
-    lambda value: value.replace('REDIS_PORT=6379', 'REDIS_PORT=6380'),
-    lambda value: value.replace('WAIT_FOR_DB=true', 'WAIT_FOR_DB=false'),
-    lambda value: value.replace('PROXY_FIX_ENABLED=true', 'PROXY_FIX_ENABLED=false'),
-    lambda value: value.replace('AUTOMATION_EXECUTION_ENABLED=false', 'AUTOMATION_EXECUTION_ENABLED=true'),
-    lambda value: value.replace('REPORT_DOWNLOAD_CACHE_DIR=instance/report-download-cache', 'REPORT_DOWNLOAD_CACHE_DIR=/tmp'),
-    lambda value: value.replace('INVENTORY_WORKER_CONCURRENCY=4', 'INVENTORY_WORKER_CONCURRENCY=$(id)'),
-    lambda value: value.replace('ADMIN_EMAIL=admin@test.internal', 'ADMIN_EMAIL=other@test.internal'),
-    lambda value: value.replace('ADMIN_USERNAME=super\n', ''),
-])
+@pytest.mark.parametrize(
+    'mutate',
+    [
+        lambda value: value + 'SECRET_KEY=forbidden\n',
+        lambda value: value + 'APP_VERSION=v1.0.0\n',
+        lambda value: value + 'ADMIN_EMAIL=duplicate@test.internal\n',
+        lambda value: value.replace('REDIS_PORT=6379', 'REDIS_PORT=6380'),
+        lambda value: value.replace('WAIT_FOR_DB=true', 'WAIT_FOR_DB=false'),
+        lambda value: value.replace('PROXY_FIX_ENABLED=true', 'PROXY_FIX_ENABLED=false'),
+        lambda value: value.replace('AUTOMATION_EXECUTION_ENABLED=false', 'AUTOMATION_EXECUTION_ENABLED=true'),
+        lambda value: value.replace(
+            'REPORT_DOWNLOAD_CACHE_DIR=instance/report-download-cache', 'REPORT_DOWNLOAD_CACHE_DIR=/tmp'
+        ),
+        lambda value: value.replace('INVENTORY_WORKER_CONCURRENCY=4', 'INVENTORY_WORKER_CONCURRENCY=$(id)'),
+        lambda value: value.replace('ADMIN_EMAIL=admin@test.internal', 'ADMIN_EMAIL=other@test.internal'),
+        lambda value: value.replace('ADMIN_USERNAME=super\n', ''),
+    ],
+)
 def test_fresh_customer_env_refuses_unsafe_or_conflicting_input(mutate):
     customer, _ = prepare.customer_config('kaori.test.internal', 'admin@test.internal')
     with pytest.raises(RuntimeError):
         prepare.customer_config('kaori.test.internal', 'admin@test.internal', mutate(customer))
 
+
 def test_local_customer_env_preserves_https_and_disables_forwarded_trust():
     product, runtime = prepare.customer_config(
-        'kaori-app-uat-example.invalid', 'admin@test.internal', local_port=5501,
+        'kaori-app-uat-example.invalid',
+        'admin@test.internal',
+        local_port=5501,
     )
     for raw in (product, runtime):
         values = prepare.parse_customer_env(raw)

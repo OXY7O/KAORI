@@ -37,18 +37,11 @@ _ACTIONS = {
 
 
 def _require_inventory(cluster_id: str, expected: Mapping[str, tuple[str, str]]) -> None:
-    roster = {
-        consumer: scope
-        for scope, consumers in _DEVELOPMENT_SCOPES.items()
-        for consumer in consumers
-    }
+    roster = {consumer: scope for scope, consumers in _DEVELOPMENT_SCOPES.items() for consumer in consumers}
     if (
         str(UUID(cluster_id)) != cluster_id
         or not expected
-        or any(
-            roster.get(consumer) != scope or not _REF.fullmatch(ref)
-            for consumer, (scope, ref) in expected.items()
-        )
+        or any(roster.get(consumer) != scope or not _REF.fullmatch(ref) for consumer, (scope, ref) in expected.items())
         or any(
             not set(consumers) <= expected.keys()
             for consumers in _DEVELOPMENT_SCOPES.values()
@@ -79,14 +72,16 @@ def stage_lifetime_observation(
         state = states.get(consumer, 'unknown')
         row = by_consumer.get(consumer)
         observation = row.observation if row is not None and state != 'unknown' else None
-        evidence.append({
-            'consumer': consumer,
-            'scope': scope,
-            'delivery_ref': ref,
-            'state': state,
-            'observed_at': observation.observed_at.isoformat() if observation else None,
-            'expires_at': observation.expires_at.isoformat() if observation else None,
-        })
+        evidence.append(
+            {
+                'consumer': consumer,
+                'scope': scope,
+                'delivery_ref': ref,
+                'state': state,
+                'observed_at': observation.observed_at.isoformat() if observation else None,
+                'expires_at': observation.expires_at.isoformat() if observation else None,
+            }
+        )
     stage_operational_activity(
         user_id=None,
         event_type=_ACTIVITY,
@@ -161,24 +156,26 @@ def build_latest_lifetime_warnings(
         # A warning and later expiration have distinct delivery identities.
         asset_key = f'{cluster_id}:{consumer}'
         severity = 'critical' if state == 'expired' else 'warning'
-        events.append(NotificationEvent(
-            event_type=_EVENT,
-            domain='secrets_pki',
-            asset_type='openbao_runtime_consumer',
-            asset_key=asset_key,
-            severity=severity,
-            event_key=f'{_EVENT}:{asset_key}:{ref}:{state}',
-            message=NotificationMessage(
-                title='OpenBao runtime credential attention required',
-                body=f'Consumer: {consumer}. Lifetime state: {state}. {_ACTIONS[state]}',
+        events.append(
+            NotificationEvent(
+                event_type=_EVENT,
+                domain='secrets_pki',
+                asset_type='openbao_runtime_consumer',
+                asset_key=asset_key,
                 severity=severity,
-            ),
-            payload={
-                'cluster_id': cluster_id,
-                'consumer': consumer,
-                'scope': scope,
-                'delivery_ref': ref,
-                'state': state,
-            },
-        ))
+                event_key=f'{_EVENT}:{asset_key}:{ref}:{state}',
+                message=NotificationMessage(
+                    title='OpenBao runtime credential attention required',
+                    body=f'Consumer: {consumer}. Lifetime state: {state}. {_ACTIONS[state]}',
+                    severity=severity,
+                ),
+                payload={
+                    'cluster_id': cluster_id,
+                    'consumer': consumer,
+                    'scope': scope,
+                    'delivery_ref': ref,
+                    'state': state,
+                },
+            )
+        )
     return tuple(events)

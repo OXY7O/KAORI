@@ -1,4 +1,5 @@
 """Retained-reader content qualification cannot silently admit a new target."""
+
 from contextlib import contextmanager
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -11,9 +12,14 @@ from app.artifact_storage import retained_readers as readers
 
 def _row():
     return SimpleNamespace(
-        revision='a' * 32, endpoint_url='https://storage.example.invalid',
-        bucket='report-bucket', region='us-east-1', prefix='reports',
-        force_path_style=True, approved_target_digest='approved', verified_target_digest='approved',
+        revision='a' * 32,
+        endpoint_url='https://storage.example.invalid',
+        bucket='report-bucket',
+        region='us-east-1',
+        prefix='reports',
+        force_path_style=True,
+        approved_target_digest='approved',
+        verified_target_digest='approved',
     )
 
 
@@ -35,7 +41,9 @@ def test_out_of_scope_object_denied(key):
         readers._key(key, 'reports')
 
 
-@pytest.mark.parametrize('change', [{'s3_bucket': 'foreign'}, {'s3_force_path_style': 1}, {'s3_endpoint_url': 'https://foreign.invalid'}])
+@pytest.mark.parametrize(
+    'change', [{'s3_bucket': 'foreign'}, {'s3_force_path_style': 1}, {'s3_endpoint_url': 'https://foreign.invalid'}]
+)
 def test_archive_locator_must_match_exact_typed_target(change):
     expected = readers._locator(_row(), 'archive')
     with pytest.raises(ValueError):

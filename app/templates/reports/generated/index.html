@@ -79,11 +79,11 @@
             </section>
         {% endif %}
         {% set posture_cards = [
-            ('files', 'Total Reports', payload.summary_cards[0].value, 'All report records'),
-            ('circle-check-big', 'Ready', payload.summary_cards[1].value, 'Ready lifecycle state'),
-            ('clock-3', 'In Progress', payload.summary_cards[2].value, 'Requested, queued or generating'),
-            ('triangle-alert', 'Needs Review', payload.summary_cards[3].value, 'Failed generation')
-            ] %}
+                    ('files', 'Total Reports', payload.summary_cards[0].value, 'All report records'),
+                    ('circle-check-big', 'Ready', payload.summary_cards[1].value, 'Ready lifecycle state'),
+                    ('clock-3', 'In Progress', payload.summary_cards[2].value, 'Requested, queued or generating'),
+                    ('triangle-alert', 'Needs Review', payload.summary_cards[3].value, 'Failed generation')
+                ] %}
         <section class="overflow-hidden rounded-2xl border border-outline-default bg-surface-card shadow-sm"
                  data-generated-registry-posture="true">
             <header class="flex flex-col gap-3 border-b border-outline-subtle px-5 py-4 sm:flex-row sm:items-start sm:justify-between">
@@ -95,7 +95,7 @@
                     <div class="min-w-0">
                         <div class="flex flex-wrap items-center gap-2">
                             <h2 class="text-base font-semibold leading-6 text-content-primary">Generated Reporting Posture</h2>
-                            {{ table_label.metadata_label(table_label.count_text(posture_cards|length, 'Indicator'), icon='layout-grid') }}
+                            {{ table_label.metadata_label(table_label.count_text(posture_cards|length, 'Indicator') , icon='layout-grid') }}
                         </div>
                         <p class="mt-1 text-sm leading-6 text-content-secondary">
                             Current report volume, delivery readiness, active generation, and review demand.
@@ -121,7 +121,9 @@
             </div>
             <footer class="flex flex-col gap-2 border-t border-outline-subtle bg-surface-subtle/60 px-5 py-3 text-xs text-content-muted sm:flex-row sm:items-center sm:justify-between">
                 <div class="flex min-w-0 items-center gap-2">
-                    <i data-lucide="shield-check" class="h-4 w-4 shrink-0 text-kaori-primary" aria-hidden="true"></i>
+                    <i data-lucide="shield-check"
+                       class="h-4 w-4 shrink-0 text-kaori-primary"
+                       aria-hidden="true"></i>
                     <span>Metadata-first registry; artifact verification remains on demand.</span>
                 </div>
                 {% if current_user.has_permission('platform_operations.view_data_lifecycle') %}
@@ -134,8 +136,8 @@
             </footer>
         </section>
         {{ section_intro.render('Report Artifact Management',
-                                'Review generated reports and manage retained artifact lifecycle evidence.',
-                                id='report-artifact-management-heading') }}
+                'Review generated reports and manage retained artifact lifecycle evidence.',
+                id='report-artifact-management-heading') }}
         <section id="generated-report-registry" data-generated-report-registry="true" x-data="{ selectedCount: 0, selectableCount: 0, syncSelection(root) { const items = Array.from(root.querySelectorAll('.generated-report-checkbox:not(:disabled)')); this.selectableCount = items.length; this.selectedCount = items.filter((item) => item.checked).length; } }" x-init="$nextTick(() => syncSelection($root))" hx-sync="this:abort"
             {% if payload.has_pending_reports %} hx-get="{{ url_for('reports.generated_reports', scope=payload.selected_filters.scope, report_type=payload.selected_filters.report_type, status=payload.selected_filters.status, output_format=payload.selected_filters.output_format, period=payload.selected_filters.period, focus=payload.selected_filters.focus, search=payload.selected_filters.search, per_page=payload.selected_filters.per_page, page=payload.pagination.page) }}" hx-trigger="every {{ payload.poll_interval_seconds }}s" hx-target="this" hx-select="#generated-report-registry" hx-swap="outerHTML" hx-on::before-request="if (event.detail.elt === this && this.querySelector('.generated-report-checkbox:checked')) event.preventDefault()" {% endif %}
             class="{{ table_ui.block_classes() }}">
@@ -150,11 +152,11 @@
                                 <h2 class="{{ table_ui.block_title_classes() }}">Artifact Registry</h2>
                                 {{ table_label.result_count(payload.pagination.total_items) }}
                                 {{ info_tip.render('generated-artifact-registry-guide',
-                                                   'Artifact Registry',
-                                                   'Review retained report records. The result count follows current filters across all pages.',
-                                                   items=['Ready is a report lifecycle state, not proof of artifact existence. Open details for artifact verification.', 'Downloads are storage-aware and evaluated per artifact.', 'Active generation refreshes silently without probing every stored object. Archiving remains permission- and lifecycle-scoped.'],
-                                                   placement='right',
-                                                   variant='guide') }}
+                                                                'Artifact Registry',
+                                                                'Review retained report records. The result count follows current filters across all pages.',
+                                                                items=['Ready is a report lifecycle state, not proof of artifact existence. Open details for artifact verification.', 'Downloads are storage-aware and evaluated per artifact.', 'Active generation refreshes silently without probing every stored object. Archiving remains permission- and lifecycle-scoped.'],
+                                                                placement='right',
+                                                                variant='guide') }}
                                 {% if payload.has_pending_reports %}
                                     {{ table_label.status_indicator_label('Live Updates', 'info') }}
                                 {% endif %}
@@ -238,8 +240,7 @@
                 </label>
                 <label class="block min-w-0">
                     <span class="{{ table_ui.filter_label_classes() }}">Report Type</span>
-                    <select name="report_type"
-                            class="{{ table_ui.filter_select_classes() }}">
+                    <select name="report_type" class="{{ table_ui.filter_select_classes() }}">
                         {% for option in payload.filter_options.report_types %}
                             <option value="{{ option.value }}"
                                     {% if payload.selected_filters.report_type == option.value %}selected{% endif %}>{{ option.label }}</option>
@@ -257,8 +258,7 @@
                 </label>
                 <label class="block min-w-0">
                     <span class="{{ table_ui.filter_label_classes() }}">Format</span>
-                    <select name="output_format"
-                            class="{{ table_ui.filter_select_classes() }}">
+                    <select name="output_format" class="{{ table_ui.filter_select_classes() }}">
                         {% for option in payload.filter_options.output_formats %}
                             <option value="{{ option.value }}"
                                     {% if payload.selected_filters.output_format == option.value %}selected{% endif %}>{{ option.label }}</option>

@@ -186,7 +186,8 @@ def _append_authentication_context_items(
             'label': 'Action',
             'value': (
                 _display_event_label(access_action.replace('_', ' '))
-                if access_action and access_action.startswith(('mfa_', 'bot_', 'session_', 'lockout_', 'identity_budget_'))
+                if access_action
+                and access_action.startswith(('mfa_', 'bot_', 'session_', 'lockout_', 'identity_budget_'))
                 else 'Sign out'
                 if access_action == 'logout'
                 else 'Sign in'

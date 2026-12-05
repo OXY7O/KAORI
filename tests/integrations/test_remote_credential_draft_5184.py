@@ -15,7 +15,9 @@ def test_provider_proof_resolver_preserves_operation_separation(monkeypatch, rem
     monkeypatch.setattr(credential_evidence, 'exact_credential_target_current', lambda *args, **kwargs: not remote)
     monkeypatch.setattr(credential_evidence, 'exact_remote_credential_draft_current', lambda *args, **kwargs: remote)
     monkeypatch.setattr(
-        credential_evidence, '_resolve_qualified_credential_evidence', lambda *args, **kwargs: calls.append('proof') or 'proof'
+        credential_evidence,
+        '_resolve_qualified_credential_evidence',
+        lambda *args, **kwargs: calls.append('proof') or 'proof',
     )
     now = datetime.now(UTC)
     assert credential_evidence.resolve_current_credential_evidence(policy, target, now=now) == (
@@ -27,14 +29,21 @@ def test_provider_proof_resolver_preserves_operation_separation(monkeypatch, rem
     assert calls == ['proof']
 
 
-@pytest.mark.parametrize('failure', [None, 'active', 'duplicate', 'expired', 'revoked', 'approved', 'proof', 'revision'])
+@pytest.mark.parametrize(
+    'failure', [None, 'active', 'duplicate', 'expired', 'revoked', 'approved', 'proof', 'revision']
+)
 def test_remote_draft_qualifies_latest_exact_draft_only(monkeypatch, failure):
     now = datetime.now(UTC)
     policy = SimpleNamespace(id='draft', current_revision=1)
     revision = SimpleNamespace(
-        revision_number=1, lifecycle_status='draft', effective_from=now - timedelta(minutes=1),
-        effective_until=now + timedelta(minutes=5), requested_by_user_id=8,
-        approved_by_user_id=None, approved_at=None, credential_evidence_ref=None,
+        revision_number=1,
+        lifecycle_status='draft',
+        effective_from=now - timedelta(minutes=1),
+        effective_until=now + timedelta(minutes=5),
+        requested_by_user_id=8,
+        approved_by_user_id=None,
+        approved_at=None,
+        credential_evidence_ref=None,
     )
     evidence = SimpleNamespace(issued_at=now - timedelta(minutes=2), expires_at=now + timedelta(minutes=10))
     policies = [policy]
@@ -51,12 +60,19 @@ def test_remote_draft_qualifies_latest_exact_draft_only(monkeypatch, failure):
     monkeypatch.setattr(credential_grants, 'local_security_review_enabled', lambda: True)
     monkeypatch.setattr(credential_grants, 'lock_explicit_permissions', lambda *args: True)
     monkeypatch.setattr(credential_grants, '_latest_revision', lambda identity: revision)
-    monkeypatch.setattr(credential_grants, 'db', SimpleNamespace(session=SimpleNamespace(
-        execute=lambda statement: SimpleNamespace(scalars=lambda: SimpleNamespace(all=lambda: policies)),
-        get=lambda *args, **kwargs: object(),
-    )))
     monkeypatch.setattr(
-        credential_grants, 'resolve_remote_draft_credential_evidence',
+        credential_grants,
+        'db',
+        SimpleNamespace(
+            session=SimpleNamespace(
+                execute=lambda statement: SimpleNamespace(scalars=lambda: SimpleNamespace(all=lambda: policies)),
+                get=lambda *args, **kwargs: object(),
+            )
+        ),
+    )
+    monkeypatch.setattr(
+        credential_grants,
+        'resolve_remote_draft_credential_evidence',
         lambda *args, **kwargs: None if failure == 'proof' else evidence,
     )
     result = credential_grants.review_remote_credential_draft(
@@ -75,7 +91,10 @@ def test_remote_access_requires_distinct_draft_and_matching_proof(monkeypatch, f
     evidence = SimpleNamespace(evidence_ref='a' * 64, expires_at=now + timedelta(minutes=10))
     grant = SimpleNamespace(policy_id='local', revision=2, evidence=evidence, expires_at=now + timedelta(minutes=9))
     draft = SimpleNamespace(
-        policy_id='draft', revision=1, evidence=evidence, expires_at=now + timedelta(minutes=4),
+        policy_id='draft',
+        revision=1,
+        evidence=evidence,
+        expires_at=now + timedelta(minutes=4),
         execution_authorized=False,
     )
     if failure == 'wrong_proof':
@@ -83,22 +102,34 @@ def test_remote_access_requires_distinct_draft_and_matching_proof(monkeypatch, f
     elif failure == 'same_policy':
         draft.policy_id = grant.policy_id
     policy = SimpleNamespace(current_revision=2)
-    target = SimpleNamespace(ansible_connection_id=31, assignment_id=1, host_revision='b' * 64,
-                             reference_fingerprint='c' * 64)
+    target = SimpleNamespace(
+        ansible_connection_id=31, assignment_id=1, host_revision='b' * 64, reference_fingerprint='c' * 64
+    )
     trust = SimpleNamespace(
-        expires_at=now + timedelta(minutes=8), target=SimpleNamespace(revision_number=1),
+        expires_at=now + timedelta(minutes=8),
+        target=SimpleNamespace(revision_number=1),
         evidence_ref='d' * 64,
     )
     monkeypatch.setattr(remote_access_evidence, 'review_current_credential_grant', lambda **kwargs: grant)
     monkeypatch.setattr(
-        remote_access_evidence, 'review_remote_credential_draft',
+        remote_access_evidence,
+        'review_remote_credential_draft',
         lambda **kwargs: None if failure == 'missing_draft' else draft,
     )
-    monkeypatch.setattr(remote_access_evidence, 'db', SimpleNamespace(session=SimpleNamespace(
-        get=lambda model, *args, **kwargs: policy if model is remote_access_evidence.ScopeAccessPolicy else target,
-    )))
     monkeypatch.setattr(
-        remote_access_evidence, 'review_current_console_trust',
+        remote_access_evidence,
+        'db',
+        SimpleNamespace(
+            session=SimpleNamespace(
+                get=lambda model, *args, **kwargs: (
+                    policy if model is remote_access_evidence.ScopeAccessPolicy else target
+                ),
+            )
+        ),
+    )
+    monkeypatch.setattr(
+        remote_access_evidence,
+        'review_current_console_trust',
         lambda *args, **kwargs: None if failure == 'missing_trust' else trust,
     )
     result = remote_access_evidence.review_remote_access_evidence(

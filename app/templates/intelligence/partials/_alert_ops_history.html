@@ -67,7 +67,7 @@
                             <h3 class="{{ table_ui.block_title_classes() }}">Resolved Alerts</h3>
                             {{ table_label.result_count(payload.history_pagination.total_items) }}
                             {{ info_tip.render('alert-history-registry-guide', 'Resolved Alerts',
-                                'Review retained recovery and closure evidence.', items=['Source recovery is separate from verified operator closure.', 'Archive Policy controls eligible historical records, not source recovery.'], variant='guide') }}
+                                                        'Review retained recovery and closure evidence.', items=['Source recovery is separate from verified operator closure.', 'Archive Policy controls eligible historical records, not source recovery.'], variant='guide') }}
                         </div>
                         <p class="{{ table_ui.block_description_classes() }}">Recovered, withdrawn, and source-retired cases remain here as governed historical evidence.</p>
                     </div>
@@ -144,9 +144,11 @@
                                 {{ table_label.status_label(case.severity_label, case.severity_tone, size='compact') }}
                             </td>
                             <td class="{{ table_ui.cell_classes() }} w-[18%] max-w-0">
-                                <p class="truncate text-sm font-medium leading-5 text-content-primary" title="{{ case.asset_name }}">{{ case.asset_name }}</p>
+                                <p class="truncate text-sm font-medium leading-5 text-content-primary"
+                                   title="{{ case.asset_name }}">{{ case.asset_name }}</p>
                                 {% if case.namespace != '-' %}
-                                    <p class="mt-0.5 truncate text-xs leading-5 text-content-muted" title="{{ case.namespace }}">{{ case.namespace }}</p>
+                                    <p class="mt-0.5 truncate text-xs leading-5 text-content-muted"
+                                       title="{{ case.namespace }}">{{ case.namespace }}</p>
                                 {% endif %}
                             </td>
                             <td class="{{ table_ui.cell_classes() }}">{{ case.duration }}</td>

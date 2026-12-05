@@ -54,13 +54,17 @@ def test_ambiguous_or_missing_binding_rejected(count: int, monkeypatch: pytest.M
 
 def test_proof_contains_no_password_and_revalidates_exact_binding(monkeypatch: pytest.MonkeyPatch) -> None:
     link = ExternalIdentityLink(id=11, provider_id=7, user_id=42, subject='stable', distinguished_name='cn=fixture')
-    provider = IdentityProvider(id=7, provider_key='ldap_directory', adapter_key='ldap', enabled=True, authentication_revision=3)
+    provider = IdentityProvider(
+        id=7, provider_key='ldap_directory', adapter_key='ldap', enabled=True, authentication_revision=3
+    )
     store = Mock()
     store.execute.return_value.scalar_one_or_none.return_value = link
     monkeypatch.setattr(ldap, 'db', SimpleNamespace(session=store))
     monkeypatch.setattr(ldap, '_linked_directory', Mock(return_value=(link, provider)))
     bind = Mock(return_value=True)
-    monkeypatch.setattr(ldap, 'LdapDirectoryClient', Mock(return_value=SimpleNamespace(reauthenticate_linked_identity=bind)))
+    monkeypatch.setattr(
+        ldap, 'LdapDirectoryClient', Mock(return_value=SimpleNamespace(reauthenticate_linked_identity=bind))
+    )
     lock = Mock(return_value=provider)
     monkeypatch.setattr(ldap, 'lock_provider_revision', lock)
     proof = ldap.reauthenticate_ldap_account(42, 'test-only-password', expected_subject='stable')
@@ -85,7 +89,9 @@ def test_missing_provider_record_is_rejected() -> None:
 
 def test_directory_subject_mismatch_is_rejected_before_network(monkeypatch: pytest.MonkeyPatch) -> None:
     link = ExternalIdentityLink(id=11, provider_id=7, user_id=42, subject='other', distinguished_name='cn=fixture')
-    provider = IdentityProvider(id=7, provider_key='ldap_directory', adapter_key='ldap', enabled=True, authentication_revision=3)
+    provider = IdentityProvider(
+        id=7, provider_key='ldap_directory', adapter_key='ldap', enabled=True, authentication_revision=3
+    )
     monkeypatch.setattr(ldap, '_linked_directory', Mock(return_value=(link, provider)))
     client = Mock()
     monkeypatch.setattr(ldap, 'LdapDirectoryClient', client)
@@ -96,12 +102,16 @@ def test_directory_subject_mismatch_is_rejected_before_network(monkeypatch: pyte
 
 def test_invalid_directory_password_never_creates_proof(monkeypatch: pytest.MonkeyPatch) -> None:
     link = ExternalIdentityLink(id=11, provider_id=7, user_id=42, subject='stable', distinguished_name='cn=fixture')
-    provider = IdentityProvider(id=7, provider_key='ldap_directory', adapter_key='ldap', enabled=True, authentication_revision=3)
+    provider = IdentityProvider(
+        id=7, provider_key='ldap_directory', adapter_key='ldap', enabled=True, authentication_revision=3
+    )
     store = Mock()
     monkeypatch.setattr(ldap, 'db', SimpleNamespace(session=store))
     monkeypatch.setattr(ldap, '_linked_directory', Mock(return_value=(link, provider)))
     bind = Mock(return_value=False)
-    monkeypatch.setattr(ldap, 'LdapDirectoryClient', Mock(return_value=SimpleNamespace(reauthenticate_linked_identity=bind)))
+    monkeypatch.setattr(
+        ldap, 'LdapDirectoryClient', Mock(return_value=SimpleNamespace(reauthenticate_linked_identity=bind))
+    )
     with pytest.raises(ldap.LdapReauthenticationError):
         ldap.reauthenticate_ldap_account(42, 'wrong', expected_subject='stable')
     store.rollback.assert_called_once()

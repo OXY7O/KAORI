@@ -14,8 +14,12 @@ from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
 from app.integrations.secrets_management.secrets_pki.providers.kv2_http import KV2HTTPTransport, SecretProviderError
-from app.integrations.secrets_management.secrets_pki.providers.openbao.bootstrap import _policy, _role, _role_matches
 from app.integrations.secrets_management.secrets_pki.providers.openbao.client import OpenBaoClient
+from app.integrations.secrets_management.secrets_pki.providers.openbao.policy_contract import (
+    _policy,
+    _role,
+    _role_matches,
+)
 from app.integrations.secrets_management.secrets_pki.providers.openbao.qualification import _require_current_cluster
 from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_expiry import (
     _REF,

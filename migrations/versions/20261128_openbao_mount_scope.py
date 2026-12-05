@@ -27,7 +27,7 @@ def _replace_checks(*, include_openbao: bool) -> None:
         batch.create_check_constraint(
             'ck_access_scope_policy_exact_target',
             "(scope_level = 'instance' AND provider_namespace IS NULL AND mount IS NULL)"
-            f" OR (scope_level IN ({mounts})"
+            f' OR (scope_level IN ({mounts})'
             ' AND provider_namespace IS NOT NULL'
             " AND mount IS NOT NULL AND mount <> '' AND mount NOT LIKE '%*%')",
         )
@@ -44,9 +44,11 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    count = op.get_bind().execute(
-        sa.text("SELECT COUNT(*) FROM access_scope_policies WHERE scope_level = 'openbao_mount'")
-    ).scalar_one()
+    count = (
+        op.get_bind()
+        .execute(sa.text("SELECT COUNT(*) FROM access_scope_policies WHERE scope_level = 'openbao_mount'"))
+        .scalar_one()
+    )
     if count:
         raise RuntimeError('OpenBao scope policy history must be retained before downgrade.')
     _replace_checks(include_openbao=False)

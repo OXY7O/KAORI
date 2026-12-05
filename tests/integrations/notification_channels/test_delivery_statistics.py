@@ -37,7 +37,7 @@ def journal() -> Iterator[Session]:
         )
         connection.execute(
             text(
-                "INSERT INTO notification_deliveries VALUES "
+                'INSERT INTO notification_deliveries VALUES '
                 "(1, 1, 'a', 'kubernetes', 'warning', 'sent', 1), "
                 "(2, 1, 'b', 'kubernetes', 'critical', 'failed', 2), "
                 "(3, 2, 'c', 'registry', 'info', 'queued', 1), "

@@ -1,12 +1,13 @@
 // Shared password reveal and optional confirmation guidance. No credential persistence.
-(() => {
+;(() => {
     const toggleSelector = '[data-password-toggle]'
     const inputSelector = '[data-password-input]'
 
     const controlledInput = (button) => {
         const input = document.getElementById(button.getAttribute('aria-controls') || '')
-        return input instanceof HTMLInputElement && input.matches(inputSelector) &&
-            input.form === button.form ? input : null
+        return input instanceof HTMLInputElement && input.matches(inputSelector) && input.form === button.form
+            ? input
+            : null
     }
 
     const setVisibility = (button, input, visible) => {
@@ -26,13 +27,15 @@
         const hint = form.querySelector('[data-password-confirmation-feedback]')
         const password = form.querySelector('[data-password-new]')
         const confirmation = form.querySelector('[data-password-confirm]')
-        if (!hint || !(password instanceof HTMLInputElement) ||
-            !(confirmation instanceof HTMLInputElement)) return
+        if (!hint || !(password instanceof HTMLInputElement) || !(confirmation instanceof HTMLInputElement)) return
 
         const complete = password.value.length > 0 && confirmation.value.length > 0
         const matches = complete && password.value === confirmation.value
-        const message = !complete ? 'Repeat the new password exactly.' :
-            matches ? 'Passwords match.' : 'Passwords do not match.'
+        const message = !complete
+            ? 'Repeat the new password exactly.'
+            : matches
+              ? 'Passwords match.'
+              : 'Passwords do not match.'
         if (hint.textContent.trim() !== message) hint.textContent = message
         hint.classList.toggle('text-content-muted', !complete)
         hint.classList.toggle('text-status-normal-text', matches)
@@ -65,14 +68,22 @@
 
     const onInput = (event) => {
         const field = event.target
-        if (field instanceof HTMLInputElement && field.matches('[data-password-new], [data-password-confirm]') &&
-            field.form?.matches('[data-local-password-action]')) updateConfirmation(field.form)
+        if (
+            field instanceof HTMLInputElement &&
+            field.matches('[data-password-new], [data-password-confirm]') &&
+            field.form?.matches('[data-local-password-action]')
+        )
+            updateConfirmation(field.form)
     }
     document.addEventListener('input', onInput)
     document.addEventListener('change', onInput)
-    document.addEventListener('submit', (event) => {
-        if (event.target instanceof HTMLFormElement) maskPasswords(event.target)
-    }, true)
+    document.addEventListener(
+        'submit',
+        (event) => {
+            if (event.target instanceof HTMLFormElement) maskPasswords(event.target)
+        },
+        true
+    )
     document.addEventListener('htmx:beforeHistorySave', () => maskPasswords(document))
     document.addEventListener('htmx:afterSwap', initialize)
     window.addEventListener('pageshow', (event) => {

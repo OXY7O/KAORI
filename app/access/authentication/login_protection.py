@@ -109,7 +109,7 @@ def _shared_storage_configuration() -> tuple[str, str | bytes]:
 def _shared_budget(uri: str, bucket: str, *, limit: int) -> bool:
     try:
         with Redis.from_url(uri, socket_connect_timeout=2, socket_timeout=2) as client:
-            count = client.eval(_INCREMENT, 1, bucket, WINDOW_SECONDS, limit)
+            count = client.eval(_INCREMENT, 1, bucket, str(WINDOW_SECONDS), str(limit))
         if type(count) is not int or not 1 <= count <= limit + 1:
             raise LoginProtectionUnavailable('Shared login protection returned an invalid result.')
         return count > limit

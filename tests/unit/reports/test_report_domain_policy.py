@@ -30,11 +30,15 @@ def test_default_and_committed_policy_ignore_environment(policy_app, monkeypatch
     monkeypatch.setenv('REPORT_PDF_CLASSIFICATION', 'Changed')
     policy_app.config.update(REPORT_SCHEDULE_TIMEZONE='UTC', REPORT_PDF_CLASSIFICATION='Changed')
     assert get_report_domain_policy() == {
-        'source': 'default', 'revision': 0, 'schedule_timezone': 'Asia/Jakarta',
+        'source': 'default',
+        'revision': 0,
+        'schedule_timezone': 'Asia/Jakarta',
         'pdf_classification': 'Internal',
     }
     row = stage_report_domain_policy(
-        expected_revision=0, schedule_timezone='Europe/London', pdf_classification='Restricted',
+        expected_revision=0,
+        schedule_timezone='Europe/London',
+        pdf_classification='Restricted',
     )
     assert row.revision == 1
     db.session.commit()
@@ -54,7 +58,7 @@ def test_stale_save_cannot_replace_policy(policy_app):
     assert get_report_domain_policy()['schedule_timezone'] == 'UTC'
 
 
-@pytest.mark.parametrize('timezone,classification', [('Invalid/Zone', 'Internal'), ('UTC', ''), ('UTC', 'a'*65)])
+@pytest.mark.parametrize('timezone,classification', [('Invalid/Zone', 'Internal'), ('UTC', ''), ('UTC', 'a' * 65)])
 def test_invalid_policy_does_not_persist(policy_app, timezone, classification):
     with pytest.raises(ValueError):
         stage_report_domain_policy(expected_revision=0, schedule_timezone=timezone, pdf_classification=classification)

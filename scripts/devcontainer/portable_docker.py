@@ -4,6 +4,7 @@ Only the temporary operator uses Docker authority. Do not use this module
 inside the application workspace. The original Compose fragments remain
 the service/configuration authority; no private ENV is exported to VS Code.
 """
+
 from __future__ import annotations
 
 import json
@@ -43,15 +44,27 @@ LONG_BIND = re.compile(
     r'(?P<body>(?:(?P=indent)(?:target|read_only):[^\n]*\n)+)'
     r'(?P=indent)bind:\n(?P=indent)  create_host_path: false\n'
 )
-SHORT_BIND = re.compile(r'(?m)^(?P<indent> *)- (?P<source>\.(?:/[A-Za-z0-9_./-]+)?):(?P<target>/[A-Za-z0-9_./-]+)(?P<ro>:ro)?$')
+SHORT_BIND = re.compile(
+    r'(?m)^(?P<indent> *)- (?P<source>\.(?:/[A-Za-z0-9_./-]+)?):(?P<target>/[A-Za-z0-9_./-]+)(?P<ro>:ro)?$'
+)
 BLANK_SECRETS = {
-    'DATABASE_URL', 'SECRET_KEY', 'INTEGRATION_CREDENTIAL_KEY',
-    'INTEGRATION_CREDENTIAL_PREVIOUS_KEYS', 'RESOLVER_TOKEN_SIGNING_KEY',
-    'REDIS_URL', 'CELERY_BROKER_URL', 'CELERY_RESULT_BACKEND',
-    'RATELIMIT_STORAGE_URI', 'ADMIN_PASSWORD', 'REPORT_S3_ACCESS_KEY_ID',
-    'REPORT_S3_SECRET_ACCESS_KEY', 'ARCHIVE_S3_ACCESS_KEY_ID',
-    'ARCHIVE_S3_SECRET_ACCESS_KEY', 'KAORI_LDAP_BIND_PASSWORD',
-    'KAORI_GOOGLE_CLIENT_SECRET', 'KAORI_GITHUB_CLIENT_SECRET',
+    'DATABASE_URL',
+    'SECRET_KEY',
+    'INTEGRATION_CREDENTIAL_KEY',
+    'INTEGRATION_CREDENTIAL_PREVIOUS_KEYS',
+    'RESOLVER_TOKEN_SIGNING_KEY',
+    'REDIS_URL',
+    'CELERY_BROKER_URL',
+    'CELERY_RESULT_BACKEND',
+    'RATELIMIT_STORAGE_URI',
+    'ADMIN_PASSWORD',
+    'REPORT_S3_ACCESS_KEY_ID',
+    'REPORT_S3_SECRET_ACCESS_KEY',
+    'ARCHIVE_S3_ACCESS_KEY_ID',
+    'ARCHIVE_S3_SECRET_ACCESS_KEY',
+    'KAORI_LDAP_BIND_PASSWORD',
+    'KAORI_GOOGLE_CLIENT_SECRET',
+    'KAORI_GITHUB_CLIENT_SECRET',
 }
 WORKSPACE_PRIVATE = {
     '/run/kaori/startup/flask-signing.json': 'startup/flask-signing.json',
@@ -64,16 +77,34 @@ WORKSPACE_PRIVATE = {
     '/workspace/kaori/app/static/fonts': 'frontend/fonts',
 }
 WORKSPACE_ENV = BLANK_SECRETS | {
-    'APP_ENV', 'POSTGRES_HOST', 'POSTGRES_INTERNAL_PORT', 'WAIT_FOR_DB',
-    'KAORI_CONFIG_ENV_MODE', 'FLASK_SKIP_DOTENV', 'KAORI_DEV_VSCODE_NATIVE',
-    'KAORI_INTERNAL_SECRET_STORE_PROVIDER', 'KAORI_INTERNAL_SECRET_STORE_ENDPOINT',
-    'REPORT_S3_CREDENTIAL_SOURCE', 'ARCHIVE_S3_CREDENTIAL_SOURCE',
-    'SECRET_KEY_SOURCE', 'FLASK_OPENBAO_VERSION', 'FLASK_SIGNING_KEY_FILE',
-    'INTEGRATION_CREDENTIAL_KEY_SOURCE', 'INTEGRATION_OPENBAO_VERSION', 'INTEGRATION_KEYRING_FILE',
-    'RESOLVER_TOKEN_SIGNING_KEY_SOURCE', 'RESOLVER_OPENBAO_VERSION', 'RESOLVER_SIGNING_KEY_FILE',
-    'DATABASE_URL_SOURCE', 'DATABASE_OPENBAO_VERSION', 'DATABASE_MATERIAL_FILE',
-    'REDIS_CONNECTION_SOURCE', 'REDIS_OPENBAO_VERSION', 'REDIS_MATERIAL_FILE',
-    'KAORI_DEV_SESSION_NAMESPACE', 'INTEGRATION_OPENBAO_ALLOWED_ORIGINS',
+    'APP_ENV',
+    'POSTGRES_HOST',
+    'POSTGRES_INTERNAL_PORT',
+    'WAIT_FOR_DB',
+    'KAORI_CONFIG_ENV_MODE',
+    'FLASK_SKIP_DOTENV',
+    'KAORI_DEV_VSCODE_NATIVE',
+    'KAORI_INTERNAL_SECRET_STORE_PROVIDER',
+    'KAORI_INTERNAL_SECRET_STORE_ENDPOINT',
+    'REPORT_S3_CREDENTIAL_SOURCE',
+    'ARCHIVE_S3_CREDENTIAL_SOURCE',
+    'SECRET_KEY_SOURCE',
+    'FLASK_OPENBAO_VERSION',
+    'FLASK_SIGNING_KEY_FILE',
+    'INTEGRATION_CREDENTIAL_KEY_SOURCE',
+    'INTEGRATION_OPENBAO_VERSION',
+    'INTEGRATION_KEYRING_FILE',
+    'RESOLVER_TOKEN_SIGNING_KEY_SOURCE',
+    'RESOLVER_OPENBAO_VERSION',
+    'RESOLVER_SIGNING_KEY_FILE',
+    'DATABASE_URL_SOURCE',
+    'DATABASE_OPENBAO_VERSION',
+    'DATABASE_MATERIAL_FILE',
+    'REDIS_CONNECTION_SOURCE',
+    'REDIS_OPENBAO_VERSION',
+    'REDIS_MATERIAL_FILE',
+    'KAORI_DEV_SESSION_NAMESPACE',
+    'INTEGRATION_OPENBAO_ALLOWED_ORIGINS',
     'INTEGRATION_OPENBAO_CA_BUNDLE',
 }
 
@@ -90,8 +121,10 @@ def require(condition: bool, message: str) -> None:
 def private_subpath(project: str, relative: str) -> str:
     require(PROJECT.fullmatch(project) is not None, 'invalid portable project')
     path = posixpath.normpath(project + '/' + relative)
-    require(path.startswith(project + '/') and re.fullmatch(r'[A-Za-z0-9_./-]+', path) is not None,
-            'invalid portable private subpath')
+    require(
+        path.startswith(project + '/') and re.fullmatch(r'[A-Za-z0-9_./-]+', path) is not None,
+        'invalid portable private subpath',
+    )
     return path
 
 
@@ -100,22 +133,30 @@ def windows_source(source: str) -> bool:
 
 
 def source_path(source: str, relative: str) -> str:
-    require(not any(char in source for char in ('$', ',', '\n', '\r', '\0', '"')),
-            'invalid daemon checkout path')
-    require(not relative.startswith(('/', '\\')) and not ntpath.splitdrive(relative)[0]
-            and '\\' not in relative, 'invalid relative checkout mount')
+    require(not any(char in source for char in ('$', ',', '\n', '\r', '\0', '"')), 'invalid daemon checkout path')
+    require(
+        not relative.startswith(('/', '\\')) and not ntpath.splitdrive(relative)[0] and '\\' not in relative,
+        'invalid relative checkout mount',
+    )
     if windows_source(source):
         canonical = ntpath.normpath(source)
         _, tail = ntpath.splitdrive(canonical)
-        require(tail != '\\' and canonical == source.replace('/', '\\')
-                and ':' not in tail, 'invalid Windows checkout path')
+        require(
+            tail != '\\' and canonical == source.replace('/', '\\') and ':' not in tail, 'invalid Windows checkout path'
+        )
         path = ntpath.normpath(ntpath.join(canonical, relative))
-        require(ntpath.commonpath([canonical, path]).casefold() == canonical.casefold(),
-                'checkout mount escaped source')
+        require(
+            ntpath.commonpath([canonical, path]).casefold() == canonical.casefold(), 'checkout mount escaped source'
+        )
         return path
-    require(source.startswith('/') and not source.startswith('//') and source != '/'
-            and posixpath.normpath(source) == source and '\\' not in source,
-            'invalid daemon checkout path')
+    require(
+        source.startswith('/')
+        and not source.startswith('//')
+        and source != '/'
+        and posixpath.normpath(source) == source
+        and '\\' not in source,
+        'invalid daemon checkout path',
+    )
     path = posixpath.normpath(source + '/' + relative)
     require(path == source or path.startswith(source + '/'), 'checkout mount escaped source')
     return path
@@ -131,13 +172,17 @@ def same_source(left: str, right: str) -> bool:
 
 def checkout_candidates(mounts: list[dict], host_root: str) -> list[str]:
     checkout = [m for m in mounts if m.get('Destination') == str(ROOT)]
-    require(len(checkout) == 1 and checkout[0].get('Type') == 'bind' and checkout[0].get('RW') is True,
-            'daemon checkout mount path unavailable')
+    require(
+        len(checkout) == 1 and checkout[0].get('Type') == 'bind' and checkout[0].get('RW') is True,
+        'daemon checkout mount path unavailable',
+    )
     source = source_path(checkout[0]['Source'], '.')
     if not windows_source(source):
         return [source]
-    require(windows_source(host_root) and same_source(source, host_root),
-            'Windows checkout mount does not match host binding')
+    require(
+        windows_source(host_root) and same_source(source, host_root),
+        'Windows checkout mount does not match host binding',
+    )
     drive, tail = ntpath.splitdrive(source)
     # Desktop may expose a Linux VM file-sharing path to in-VM callers.
     # This is only a candidate: never trust it without the live mount
@@ -150,14 +195,35 @@ def verify_checkout_source(source: str, image: str, marker: Path, payload: str) 
     # Probe both a directory and a file bind. No socket, provider material,
     # credentials, writes or external network in the child.
     file_source = source_path(source, marker.name)
-    mount = {'type': 'bind', 'source': source, 'target': '/probe',
-             'read_only': True, 'bind': {'create_host_path': False}}
+    mount = {
+        'type': 'bind',
+        'source': source,
+        'target': '/probe',
+        'read_only': True,
+        'bind': {'create_host_path': False},
+    }
     file_mount = dict(mount, source=file_source, target='/probe-file')
     model = {'services': {'probe': {'image': image, 'volumes': [mount, file_mount]}}}
     resolved = subprocess.run(
-        ['docker', 'compose', '--project-directory', str(ROOT), '--env-file', '/dev/null',
-         '--project-name', 'kaori-portable-path-probe', '-f', '-', 'config', '--format', 'json'],
-        input=json.dumps(model), capture_output=True, text=True, check=False,
+        [
+            'docker',
+            'compose',
+            '--project-directory',
+            str(ROOT),
+            '--env-file',
+            '/dev/null',
+            '--project-name',
+            'kaori-portable-path-probe',
+            '-f',
+            '-',
+            'config',
+            '--format',
+            'json',
+        ],
+        input=json.dumps(model),
+        capture_output=True,
+        text=True,
+        check=False,
     )
     kind = 'windows-native' if windows_source(source) else 'posix'
     if resolved.returncode != 0:
@@ -179,16 +245,38 @@ def verify_checkout_source(source: str, image: str, marker: Path, payload: str) 
         print(f'PORTABLE_CHECKOUT_CANDIDATE={kind}; COMPOSE_MODEL=REJECTED', file=sys.stderr)
         return False
     result = subprocess.run(
-        ['docker', 'run', '--rm', '--pull', 'never', '--network', 'none',
-         '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges:true',
-         '--user', '1000:1000', '--entrypoint', 'python3',
-         '--mount', 'type=bind,source=' + source + ',target=/probe,readonly',
-         '--mount', 'type=bind,source=' + file_source + ',target=/probe-file,readonly',
-         image, '-I', '-c',
-         'from pathlib import Path; import sys; '
-         'sys.exit(not (Path("/probe", sys.argv[1]).read_text() == sys.argv[2] '
-         '== Path("/probe-file").read_text()))', marker.name, payload],
-        capture_output=True, text=True, check=False,
+        [
+            'docker',
+            'run',
+            '--rm',
+            '--pull',
+            'never',
+            '--network',
+            'none',
+            '--cap-drop',
+            'ALL',
+            '--security-opt',
+            'no-new-privileges:true',
+            '--user',
+            '1000:1000',
+            '--entrypoint',
+            'python3',
+            '--mount',
+            'type=bind,source=' + source + ',target=/probe,readonly',
+            '--mount',
+            'type=bind,source=' + file_source + ',target=/probe-file,readonly',
+            image,
+            '-I',
+            '-c',
+            'from pathlib import Path; import sys; '
+            'sys.exit(not (Path("/probe", sys.argv[1]).read_text() == sys.argv[2] '
+            '== Path("/probe-file").read_text()))',
+            marker.name,
+            payload,
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
     )
     if result.returncode != 0:
         print(f'PORTABLE_CHECKOUT_CANDIDATE={kind}; CHILD_BIND=REJECTED', file=sys.stderr)
@@ -198,12 +286,12 @@ def verify_checkout_source(source: str, image: str, marker: Path, payload: str) 
 
 
 def resolve_checkout_source(name: str) -> str:
-    require(re.fullmatch(r'kaori-portable-operator-[a-f0-9]{16}', name) is not None,
-            'invalid operator identity')
+    require(re.fullmatch(r'kaori-portable-operator-[a-f0-9]{16}', name) is not None, 'invalid operator identity')
 
     def inspect_field(field: str) -> str:
-        result = subprocess.run(['docker', 'inspect', '--format', field, name],
-                                capture_output=True, text=True, check=False)
+        result = subprocess.run(
+            ['docker', 'inspect', '--format', field, name], capture_output=True, text=True, check=False
+        )
         require(result.returncode == 0, 'operator mount inspection failed')
         return result.stdout.strip()
 
@@ -234,9 +322,23 @@ def translate_fragment(text: str, project: str, source: str) -> str:
         require(key in PRIVATE, 'unknown private mount selector')
         subpath = private_subpath(project, PRIVATE[key] + match['suffix'])
         indent = match['indent']
-        return (match['lead'] + 'type: volume\n' + indent + 'source: ' + VOLUME_KEY + '\n'
-                + match['body'] + indent + 'volume:\n' + indent + '  nocopy: true\n'
-                + indent + '  subpath: ' + subpath + '\n')
+        return (
+            match['lead']
+            + 'type: volume\n'
+            + indent
+            + 'source: '
+            + VOLUME_KEY
+            + '\n'
+            + match['body']
+            + indent
+            + 'volume:\n'
+            + indent
+            + '  nocopy: true\n'
+            + indent
+            + '  subpath: '
+            + subpath
+            + '\n'
+        )
 
     text = LONG_BIND.sub(private, text)
     # All reviewed long binds are private. Unknown changes fail closed.
@@ -245,14 +347,32 @@ def translate_fragment(text: str, project: str, source: str) -> str:
     def checkout(match: re.Match[str]) -> str:
         indent = match['indent']
         path = source_path(source, match['source'])
-        return (indent + '- type: bind\n' + indent + '  source: ' + json.dumps(path) + '\n'
-                + indent + '  target: ' + match['target'] + '\n'
-                + indent + '  read_only: ' + ('true' if match['ro'] else 'false') + '\n'
-                + indent + '  bind:\n' + indent + '    create_host_path: false')
+        return (
+            indent
+            + '- type: bind\n'
+            + indent
+            + '  source: '
+            + json.dumps(path)
+            + '\n'
+            + indent
+            + '  target: '
+            + match['target']
+            + '\n'
+            + indent
+            + '  read_only: '
+            + ('true' if match['ro'] else 'false')
+            + '\n'
+            + indent
+            + '  bind:\n'
+            + indent
+            + '    create_host_path: false'
+        )
 
     text = SHORT_BIND.sub(checkout, text)
-    require(re.search(r'(?m)^\s*- \.?\.?/[^\n]*:/', text) is None
-            and re.search(r'(?m)^\s*- \.:/', text) is None, 'unreviewed short bind mount')
+    require(
+        re.search(r'(?m)^\s*- \.?\.?/[^\n]*:/', text) is None and re.search(r'(?m)^\s*- \.:/', text) is None,
+        'unreviewed short bind mount',
+    )
     return text
 
 
@@ -265,23 +385,30 @@ def translate_mount(mount: str, project: str, source: str) -> str:
     path = paths[0]
     state = str(PARENT / project)
     if path.startswith(state + '/'):
-        subpath = private_subpath(project, path[len(state) + 1:])
+        subpath = private_subpath(project, path[len(state) + 1 :])
         fields = [field for field in fields if not field.startswith('source=') and field != 'type=bind']
         return ','.join(['type=volume', 'source=' + VOLUME, 'volume-nocopy', 'volume-subpath=' + subpath, *fields])
     if path == str(ROOT) or path.startswith(str(ROOT) + '/'):
-        mapped = source_path(source, path[len(str(ROOT)):].lstrip('/'))
+        mapped = source_path(source, path[len(str(ROOT)) :].lstrip('/'))
         return ','.join('source=' + mapped if field.startswith('source=') else field for field in fields)
     raise ValueError('unreviewed operator bind path')
 
 
 def workspace_model(model: dict, project: str, source: str, host_root: str) -> dict:
     host = PureWindowsPath(host_root) if re.match(r'^[A-Za-z]:[\\/]', host_root) else PurePosixPath(host_root)
-    require(host.is_absolute() and not any(char in host_root for char in ('$', ',', '\n', '\r')),
-            'invalid editor checkout path')
+    require(
+        host.is_absolute() and not any(char in host_root for char in ('$', ',', '\n', '\r')),
+        'invalid editor checkout path',
+    )
     require(model.get('name') == project, 'unexpected editor project')
     workspace = model['services']['workspace']
-    require(not workspace.get('privileged') and not workspace.get('devices')
-            and not workspace.get('cap_add') and not workspace.get('network_mode'), 'unreviewed editor privilege')
+    require(
+        not workspace.get('privileged')
+        and not workspace.get('devices')
+        and not workspace.get('cap_add')
+        and not workspace.get('network_mode'),
+        'unreviewed editor privilege',
+    )
     environment = workspace['environment']
     require(set(environment) <= WORKSPACE_ENV, 'unreviewed editor environment key')
     require(all(environment.get(key, '') == '' for key in BLANK_SECRETS), 'private editor environment value')
@@ -290,8 +417,10 @@ def workspace_model(model: dict, project: str, source: str, host_root: str) -> d
         path = item if isinstance(item, str) else item['path']
         require(path == str(ROOT / '.env'), 'unreviewed editor environment file')
     workspace['env_file'] = [{'path': str(host / '.env'), 'required': True}]
-    require(workspace['build']['context'] == str(ROOT)
-            and workspace['build']['target'] == 'development-editor', 'unexpected editor build')
+    require(
+        workspace['build']['context'] == str(ROOT) and workspace['build']['target'] == 'development-editor',
+        'unexpected editor build',
+    )
     workspace['build']['context'] = str(host)
     workspace['build']['dockerfile'] = 'Dockerfile'
     workspace.pop('depends_on', None)
@@ -299,32 +428,47 @@ def workspace_model(model: dict, project: str, source: str, host_root: str) -> d
     private_targets = set()
     for mount in workspace['volumes']:
         if mount['type'] == 'bind':
-            require(same_source(mount['source'], source) and mount['target'] == '/workspace/kaori',
-                    'unreviewed editor bind')
+            require(
+                same_source(mount['source'], source) and mount['target'] == '/workspace/kaori', 'unreviewed editor bind'
+            )
             mount['source'] = str(host)
         else:
             require(mount['type'] == 'volume', 'unreviewed editor mount type')
             key = mount['source']
             expected = VOLUME if key == VOLUME_KEY else project + '_' + key
-            require(key in {VOLUME_KEY, 'kaori_instance_data', 'kaori_node_modules'}
-                    and model['volumes'][key]['name'] == expected, 'unreviewed editor volume')
+            require(
+                key in {VOLUME_KEY, 'kaori_instance_data', 'kaori_node_modules'}
+                and model['volumes'][key]['name'] == expected,
+                'unreviewed editor volume',
+            )
             if key == VOLUME_KEY:
                 subpath = mount['volume']['subpath']
                 target = mount['target']
-                require(target in WORKSPACE_PRIVATE and target not in private_targets
-                        and subpath == private_subpath(project, WORKSPACE_PRIVATE[target])
-                        and mount.get('read_only') is True and mount['volume'].get('nocopy') is True,
-                        'unreviewed editor private mount')
+                require(
+                    target in WORKSPACE_PRIVATE
+                    and target not in private_targets
+                    and subpath == private_subpath(project, WORKSPACE_PRIVATE[target])
+                    and mount.get('read_only') is True
+                    and mount['volume'].get('nocopy') is True,
+                    'unreviewed editor private mount',
+                )
                 private_targets.add(target)
             else:
-                require(mount['target'] == {
-                    'kaori_instance_data': '/workspace/kaori/instance',
-                    'kaori_node_modules': '/workspace/kaori/node_modules',
-                }[key], 'unexpected editor data mount')
+                require(
+                    mount['target']
+                    == {
+                        'kaori_instance_data': '/workspace/kaori/instance',
+                        'kaori_node_modules': '/workspace/kaori/node_modules',
+                    }[key],
+                    'unexpected editor data mount',
+                )
             volume_names[key] = {'name': expected, 'external': True}
     require(private_targets == set(WORKSPACE_PRIVATE), 'incomplete editor material delivery')
-    require(set(workspace.get('networks', {})) == {'default'}
-            and model['networks']['default']['name'] == project + '_default', 'unexpected editor network')
+    require(
+        set(workspace.get('networks', {})) == {'default'}
+        and model['networks']['default']['name'] == project + '_default',
+        'unexpected editor network',
+    )
     result = {
         'name': project,
         'services': {'workspace': workspace},
@@ -354,8 +498,7 @@ def write_editor(model: dict) -> None:
 
 
 def compose_prefix(project: str) -> list[str]:
-    prefix = ['compose', '--project-directory', str(ROOT), '--env-file',
-              str(ROOT / '.env'), '--project-name', project]
+    prefix = ['compose', '--project-directory', str(ROOT), '--env-file', str(ROOT / '.env'), '--project-name', project]
     for item in FRAGMENTS:
         prefix.extend(['-f', str(ROOT / item)])
     return prefix
@@ -365,17 +508,32 @@ def split_compose_command(args: list[str], project: str) -> tuple[list[str], lis
     # Match only the canonical global prefix emitted by fresh-compose.sh.
     # Everything after the command (e.g. psql -f) belongs to the consumer.
     prefix = compose_prefix(project)
-    require(args[:len(prefix)] == prefix, 'unreviewed Compose global prefix')
-    suffix = args[len(prefix):]
+    require(args[: len(prefix)] == prefix, 'unreviewed Compose global prefix')
+    suffix = args[len(prefix) :]
     profile = []
     if suffix[:2] == ['--profile', 'operator-bootstrap']:
         profile, suffix = suffix[:2], suffix[2:]
-    require(bool(suffix) and suffix[0] in {
-        'ps', 'exec', 'logs', 'config', 'up', 'stop', 'restart', 'run', 'start', 'build',
-    }, 'unreviewed Compose operation')
+    require(
+        bool(suffix)
+        and suffix[0]
+        in {
+            'ps',
+            'exec',
+            'logs',
+            'config',
+            'up',
+            'stop',
+            'restart',
+            'run',
+            'start',
+            'build',
+        },
+        'unreviewed Compose operation',
+    )
     if suffix[0] == 'build':
-        require(profile == ['--profile', 'operator-bootstrap'] and suffix == ['build'],
-                'unreviewed portable image prebuild')
+        require(
+            profile == ['--profile', 'operator-bootstrap'] and suffix == ['build'], 'unreviewed portable image prebuild'
+        )
     return profile, suffix
 
 
@@ -404,7 +562,9 @@ def compose(args: list[str], project: str, source: str) -> int:
             require(operation == ['config', '--no-env-resolution', '--format', 'json'], 'invalid editor operation')
             process = subprocess.run(command, capture_output=True, text=True, check=False)
             require(process.returncode == 0, 'editor Compose model unavailable')
-            write_editor(workspace_model(json.loads(process.stdout), project, source, os.environ['KAORI_PORTABLE_HOST_ROOT']))
+            write_editor(
+                workspace_model(json.loads(process.stdout), project, source, os.environ['KAORI_PORTABLE_HOST_ROOT'])
+            )
             return 0
         return subprocess.call(command)
 

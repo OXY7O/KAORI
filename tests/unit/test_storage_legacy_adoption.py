@@ -1,4 +1,5 @@
 """Legacy adoption copies only an exact independently declared active target."""
+
 import pytest
 from flask import Flask
 
@@ -12,10 +13,14 @@ def test_explicit_env_adoption_is_complete_and_metadata_never_contains_keys(monk
     for peer in ('report', 'archive'):
         prefix = peer.upper()
         config = {
-            'STORAGE_BACKEND': 's3', 'S3_ENDPOINT_URL': 'https://storage.example.invalid',
-            'S3_BUCKET': peer + '-bucket', 'S3_REGION': 'us-east-1',
-            'S3_PREFIX': peer, 'S3_FORCE_PATH_STYLE': True,
-            'S3_CREDENTIAL_SOURCE': 'env', 'S3_ACCESS_KEY_ID': peer + '-synthetic-access',
+            'STORAGE_BACKEND': 's3',
+            'S3_ENDPOINT_URL': 'https://storage.example.invalid',
+            'S3_BUCKET': peer + '-bucket',
+            'S3_REGION': 'us-east-1',
+            'S3_PREFIX': peer,
+            'S3_FORCE_PATH_STYLE': True,
+            'S3_CREDENTIAL_SOURCE': 'env',
+            'S3_ACCESS_KEY_ID': peer + '-synthetic-access',
             'S3_SECRET_ACCESS_KEY': peer + '-synthetic-secret',
         }
         for key, value in config.items():

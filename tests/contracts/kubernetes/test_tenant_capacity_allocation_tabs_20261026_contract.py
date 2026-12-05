@@ -128,7 +128,7 @@ def test_budget_filters_are_server_backed_and_preserved_in_pagination() -> None:
     assert "per_page_param='capacity_per_page'" in registry
     assert 'capacity_items, capacity_pagination = paginate_sequence(' in capacity
     assert "capacity_rows = [item for item in capacity_rows if item['state'] == capacity_state]" in capacity
-    assert "selected is not None" in capacity
+    assert 'selected is not None' in capacity
     assert "page=args.get('capacity_page', 1, type=int) or 1" in capacity
     assert "per_page=args.get('capacity_per_page', 5, type=int) or 5" in capacity
 
@@ -154,7 +154,7 @@ def test_capacity_workspace_refreshes_overview_and_budget_count_together() -> No
     assert "hx_target='#resource-profile-workspace'" in workspace
     assert 'hx-select="#resource-profile-workspace"' in overview
     assert "'resource-profile-workspace'," in registry
-    assert "guide=title_info" in registry
+    assert 'guide=title_info' in registry
     assert overview.index("table_label.count_text(allocation_overview.bars|length, 'Indicator')") < overview.index(
         'tenant-allocation-overview-guide'
     )

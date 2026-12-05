@@ -124,7 +124,7 @@ Executable bootstrap and recovery instructions must use `components/terminal_com
 - Non-super-admin sessions require an active role, and provider ownership is revalidated both at login and by the Flask-Login user loader on later requests.
 - The `super_admin` break-glass authority is valid only through the Local Database provider.
 - Logout is POST-only and CSRF-protected. The Flask-Login remember-cookie revocation marker is preserved during session cleanup so logout cannot silently recreate the session.
-- Persistent login remains disabled for super administrators unless `AUTH_ALLOW_SUPER_ADMIN_REMEMBER_ME=true` is explicitly configured.
+- Persistent login is denied for all privileged human accounts, including super administrators. The legacy super-admin remember-me configuration does not grant a runtime override. Ordinary-account Remember Me is governed by committed session policy and server-side idle and absolute deadlines (#5282).
 - Normal remember-me persistence defaults to 7 days and is bounded to 1-30 days by `AUTH_REMEMBER_ME_DAYS`.
 - Local Database sessions are bound to `User.auth_session_version` through the Flask-Login user identifier. Password changes/resets advance the generation so older sessions and remember cookies fail closed on their next request.
 - Self-service password change refreshes only the current browser onto the new generation and clears its remember cookie; administrator or CLI password reset preserves no target session.
@@ -197,9 +197,9 @@ For another credential provider, implement `CredentialAuthAdapter` and register 
 
 Authentication Surface v1 is final-locked for the unauthenticated **Login** and **Database Setup Required** presentation surfaces. The lock preserves the compact 14-inch presentation contract, KAORI Violet identity, light/dark mode, accessible password visibility and theme controls, generic failure copy, and provider-neutral pre-authentication messaging.
 
-Security ownership remains unchanged: `app/access/authentication/routes.py` owns login/SSO/logout HTTP boundaries, `app/access/authentication/session.py` owns safe redirect and session persistence policy, provider adapters own protocol validation, and Activity Audit owns authentication evidence. The final lock specifically preserves safe redirect handling, POST-only CSRF-protected logout, bounded remember-me persistence, default-deny super-admin remember-me, SSO state/nonce/TTL validation, and actor-versus-target audit semantics.
+Security ownership remains unchanged: `app/access/authentication/routes.py` owns login/SSO/logout HTTP boundaries, `app/access/authentication/session.py` owns safe redirect and session persistence policy, provider adapters own protocol validation, and Activity Audit owns authentication evidence. The final lock specifically preserves safe redirect handling, POST-only CSRF-protected logout, bounded remember-me persistence, mandatory denial of privileged persistent sessions, SSO state/nonce/TTL validation, and actor-versus-target audit semantics.
 
-The interactive password/theme runtime is owned by `app/static/js/auth_login.js`. Only the early pre-paint theme bootstrap remains inline in `layouts/auth.html`; this is intentional to prevent a light-theme flash before CSS is applied. Authentication templates may not reintroduce arbitrary text sizes, arbitrary tracking, `font-extrabold`, uppercase presentation utilities, or inline DOM handlers.
+Password visibility uses the shared `components/form_field.html` component and `app/static/js/password_fields.js` runtime. Theme interaction is owned by `app/static/js/auth_login.js`. Only the early pre-paint theme bootstrap remains inline in `layouts/auth.html`; this is intentional to prevent a light-theme flash before CSS is applied. Authentication templates may not reintroduce arbitrary text sizes, arbitrary tracking, `font-extrabold`, uppercase presentation utilities, or inline DOM handlers.
 
 Permanent release evidence:
 

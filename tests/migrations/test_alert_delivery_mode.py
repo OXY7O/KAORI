@@ -19,7 +19,7 @@ def test_alert_delivery_mode_migration_seed_constraints_and_downgrade(monkeypatc
             assert tuple(row) == (1, 'channel_defaults', 1)
             for statement in (
                 "UPDATE alert_delivery_modes SET mode = 'invalid'",
-                "UPDATE alert_delivery_modes SET revision = 0",
+                'UPDATE alert_delivery_modes SET revision = 0',
                 "INSERT INTO alert_delivery_modes VALUES (2, 'channel_defaults', 1, CURRENT_TIMESTAMP)",
             ):
                 with pytest.raises(sa.exc.IntegrityError), connection.begin_nested():

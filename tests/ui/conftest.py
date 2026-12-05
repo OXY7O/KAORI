@@ -283,9 +283,13 @@ def kaori_authenticated_base_url() -> Iterator[str]:
     app = create_app('testing')
     app.config['AUTH_LOGIN_RATE_LIMIT'] = '1000 per minute'
     auth_result = AuthResult(
-        True, 'success', source='database', user=user,
+        True,
+        'success',
+        source='database',
+        user=user,
         local_credential_proof=LocalCredentialProof('browser-fixture-only', 1),
     )
+
     def load_browser_user(_user_id: str) -> User:
         # Deterministic read-only browser fixture, not real admission evidence.
         now = datetime.now(UTC)
@@ -319,14 +323,28 @@ def kaori_authenticated_base_url() -> Iterator[str]:
         # Deterministic Account view: no live audit/history DB query.
         patch.multiple(
             'app.settings.routes',
-            personal_authentication_history=Mock(side_effect=lambda user_id, *, page, per_page, status, time_range: PersonalActivityPage(
-                items=[], page=1, total=0, total_pages=1, status=status, time_range=time_range, capped=False, per_page=per_page,
-            )),
+            personal_authentication_history=Mock(
+                side_effect=lambda user_id, *, page, per_page, status, time_range: PersonalActivityPage(
+                    items=[],
+                    page=1,
+                    total=0,
+                    total_pages=1,
+                    status=status,
+                    time_range=time_range,
+                    capped=False,
+                    per_page=per_page,
+                )
+            ),
             account_mfa_factor=Mock(return_value=None),
             mfa_policy_mode=Mock(return_value='disabled'),
-            read_personal_security_posture=Mock(return_value=build_personal_security_posture(
-                mode='disabled', enrolled=False, privileged=True, session_policy=SessionPolicy(),
-            )),
+            read_personal_security_posture=Mock(
+                return_value=build_personal_security_posture(
+                    mode='disabled',
+                    enrolled=False,
+                    privileged=True,
+                    session_policy=SessionPolicy(),
+                )
+            ),
         ),
         patch.object(login_manager, '_user_callback', load_browser_user),
         patch.multiple(

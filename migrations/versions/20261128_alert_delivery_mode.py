@@ -25,10 +25,12 @@ def upgrade() -> None:
         ),
         sa.CheckConstraint('revision >= 1', name='ck_alert_delivery_mode_revision'),
     )
-    op.execute(sa.text(
-        "INSERT INTO alert_delivery_modes (id, mode, revision, updated_at) "
-        "VALUES (1, 'channel_defaults', 1, CURRENT_TIMESTAMP)"
-    ))
+    op.execute(
+        sa.text(
+            'INSERT INTO alert_delivery_modes (id, mode, revision, updated_at) '
+            "VALUES (1, 'channel_defaults', 1, CURRENT_TIMESTAMP)"
+        )
+    )
 
 
 def downgrade() -> None:

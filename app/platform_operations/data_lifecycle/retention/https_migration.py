@@ -79,9 +79,7 @@ def _target(old_endpoint: str) -> dict[str, object]:
     return target
 
 
-def _candidate_locator(
-    locator: dict[str, object], target: dict[str, object], old_endpoint: str
-) -> dict[str, object]:
+def _candidate_locator(locator: dict[str, object], target: dict[str, object], old_endpoint: str) -> dict[str, object]:
     if (
         locator.get('s3_endpoint_url') != old_endpoint
         or locator.get('s3_force_path_style') is not False
@@ -150,9 +148,12 @@ def migrate_archive_https(
             # Offline writer drain is mandatory. The table lock additionally
             # excludes concurrent registry writes; it cannot fence provider I/O.
             db.session.execute(text('LOCK TABLE archive_artifacts IN SHARE ROW EXCLUSIVE MODE NOWAIT'))
-            if db.session.scalar(
-                select(ArchiveArtifact.id).where(ArchiveArtifact.status.in_(ACTIVE_ARCHIVE_STATUSES)).limit(1)
-            ) is not None:
+            if (
+                db.session.scalar(
+                    select(ArchiveArtifact.id).where(ArchiveArtifact.status.in_(ACTIVE_ARCHIVE_STATUSES)).limit(1)
+                )
+                is not None
+            ):
                 raise _deny()
 
         rows = db.session.scalars(
@@ -171,13 +172,15 @@ def migrate_archive_https(
             updated = _candidate_locator(locator, target, old_endpoint)
             objects = _object_evidence(row, prefix)
             candidates.append((row, locator, updated, objects))
-            evidence.append({
-                'id': row.id,
-                'updated_at': str(row.updated_at),
-                'metadata': metadata,
-                'status': row.status,
-                'objects': objects,
-            })
+            evidence.append(
+                {
+                    'id': row.id,
+                    'updated_at': str(row.updated_at),
+                    'metadata': metadata,
+                    'status': row.status,
+                    'objects': objects,
+                }
+            )
         count = len(candidates)
         if not 1 <= count <= _MAX_ROWS:
             raise _deny()

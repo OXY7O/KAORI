@@ -13,14 +13,25 @@ from app.reports.storage import historical_recovery as recovery
 @pytest.fixture
 def disconnected(monkeypatch):
     profile = {
-        'endpoint_url': 'https://storage.example.invalid', 'bucket': 'old-bucket',
-        'region': 'us-east-1', 'prefix': 'reports', 'force_path_style': True,
+        'endpoint_url': 'https://storage.example.invalid',
+        'bucket': 'old-bucket',
+        'region': 'us-east-1',
+        'prefix': 'reports',
+        'force_path_style': True,
     }
     row = SimpleNamespace(
-        id=7, status='ready', file_path=None, storage_binding=None, file_size_bytes=42,
+        id=7,
+        status='ready',
+        file_path=None,
+        storage_binding=None,
+        file_size_bytes=42,
         storage_disconnect={
-            'schema_version': 1, 'mode': 'disconnect', 'original_destination': profile,
-            'original_uri': 's3:reports/old.pdf', 'original_size_bytes': 42, 'original_binding': None,
+            'schema_version': 1,
+            'mode': 'disconnect',
+            'original_destination': profile,
+            'original_uri': 's3:reports/old.pdf',
+            'original_size_bytes': 42,
+            'original_binding': None,
         },
     )
     monkeypatch.setattr(recovery, 'development_report_storage', lambda: True)
@@ -39,12 +50,15 @@ def test_original_identity_and_scope_are_preserved(disconnected):
     assert recovery._evidence(row)[4] != scope
 
 
-@pytest.mark.parametrize('field, value', [
-    ('original_uri', 's3:archives/other.pdf'),
-    ('original_uri', 's3:reports/../other.pdf'),
-    ('original_size_bytes', 43),
-    ('original_binding', None),
-])
+@pytest.mark.parametrize(
+    'field, value',
+    [
+        ('original_uri', 's3:archives/other.pdf'),
+        ('original_uri', 's3:reports/../other.pdf'),
+        ('original_size_bytes', 43),
+        ('original_binding', None),
+    ],
+)
 def test_reconnect_rejects_invalid_or_incomplete_evidence(disconnected, field, value):
     row, _ = disconnected
     if field == 'original_binding':
@@ -90,31 +104,47 @@ def test_reconnect_commits_exact_reader_and_job_or_rolls_back(disconnected, monk
 
     row, profile = disconnected
     binding = {
-        'revision': 'a' * 32, 'target_digest': 'b' * 64,
-        'domain': 'report', 'backend': 's3', 'object_keys': ['reports/old.pdf'],
+        'revision': 'a' * 32,
+        'target_digest': 'b' * 64,
+        'domain': 'report',
+        'backend': 's3',
+        'object_keys': ['reports/old.pdf'],
     }
     row.storage_disconnect['original_binding'] = binding if bound else None
     evidence = row.storage_disconnect
     scope = recovery._evidence(row)[4]
-    job = SimpleNamespace(status='running', requested_by_user_id=9, payload_json={
-        'reconnect_report_id': 7, 'reconnect_scope': scope, 'reader_revision': None if bound else binding['revision'],
-        'epoch': 5, 'auth_generation': 3, '_progress': {},
-    })
-    actor = SimpleNamespace(is_active=True, is_external=False, auth_session_version=3,
-                            has_permission=lambda _: True)
-    authority = SimpleNamespace(active_source='committed', phase='idle', epoch=5,
-                                active_backend='local', active_revision=None, active_receipt={})
+    job = SimpleNamespace(
+        status='running',
+        requested_by_user_id=9,
+        payload_json={
+            'reconnect_report_id': 7,
+            'reconnect_scope': scope,
+            'reader_revision': None if bound else binding['revision'],
+            'epoch': 5,
+            'auth_generation': 3,
+            '_progress': {},
+        },
+    )
+    actor = SimpleNamespace(is_active=True, is_external=False, auth_session_version=3, has_permission=lambda _: True)
+    authority = SimpleNamespace(
+        active_source='committed',
+        phase='idle',
+        epoch=5,
+        active_backend='local',
+        active_revision=None,
+        active_receipt={},
+    )
     session = Mock()
     session.get.side_effect = [actor, authority]
     monkeypatch.setattr(recovery, 'db', SimpleNamespace(session=session))
     monkeypatch.setattr(runtime_lock, 'storage_runtime_lock', lambda *a, **k: nullcontext())
     monkeypatch.setattr(recovery, 'require_exclusive_runtime_lock', Mock())
-    monkeypatch.setattr(runtime_state, 'require_committed_selection',
-                        lambda *a: RuntimeSelection('committed', 'local', None, 5))
+    monkeypatch.setattr(
+        runtime_state, 'require_committed_selection', lambda *a: RuntimeSelection('committed', 'local', None, 5)
+    )
     monkeypatch.setattr(apply_service, 'require_recovery_job', Mock(return_value=job))
     monkeypatch.setattr(recovery, 'require_exact_binding', Mock(return_value=binding))
-    monkeypatch.setattr(recovery.cutover, 'require_custodied_generation',
-                        Mock(return_value=SimpleNamespace(**profile)))
+    monkeypatch.setattr(recovery.cutover, 'require_custodied_generation', Mock(return_value=SimpleNamespace(**profile)))
     backend = Mock()
     monkeypatch.setattr(recovery, 'open_committed_s3', lambda *a, **k: nullcontext(backend))
     readback = Mock(return_value='digest') if readback_ok else Mock(side_effect=ValueError('missing object'))

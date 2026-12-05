@@ -43,9 +43,7 @@ def _row(*, status: str, rejected: bool):
         ('failed', 'unconfirmed', True, None),
     ],
 )
-def test_canonical_status_requires_matching_committed_outcome(
-    monkeypatch, journal_status, outcome, rejected, expected
-):
+def test_canonical_status_requires_matching_committed_outcome(monkeypatch, journal_status, outcome, rejected, expected):
     case = SimpleNamespace(
         public_id='CA-01',
         asset_key='23',

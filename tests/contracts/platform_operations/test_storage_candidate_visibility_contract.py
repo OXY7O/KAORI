@@ -1,4 +1,5 @@
 """Storage configuration visibility and fail-closed rendering (#5762)."""
+
 import ast
 from pathlib import Path
 from types import SimpleNamespace
@@ -36,6 +37,22 @@ def test_archive_storage_response_retains_permission_scoped_candidate(target, al
         'render_template': render,
         'make_response': lambda *args: args,
     }
+    candidate_service = ROOT / 'app/platform_operations/data_lifecycle/storage_candidate.py'
+    service_tree = ast.parse(candidate_service.read_text())
+    loader = next(
+        node
+        for node in service_tree.body
+        if isinstance(node, ast.FunctionDef) and node.name == 'load_archive_candidate_presentation'
+    )
+    loader.returns = None
+    exec(
+        compile(
+            ast.Module(body=[loader], type_ignores=[]),
+            str(candidate_service),
+            'exec',
+        ),
+        namespace,
+    )
     exec(compile(ast.Module(body=[index], type_ignores=[]), str(ROUTE), 'exec'), namespace)
     response = namespace['index']()
     assert response[0][0].endswith('/index.html')
@@ -52,28 +69,37 @@ def test_archive_storage_response_retains_permission_scoped_candidate(target, al
 
 
 def _storage_form_environment():
-    return Environment(loader=DictLoader({
-        'form': SHARED.read_text(),
-        'components/storage_tls_trust.html': (ROOT / 'app/templates/components/storage_tls_trust.html').read_text(),
-        'components/storage_s3_destination.html': (ROOT / 'app/templates/components/storage_s3_destination.html').read_text(),
-        'platform_operations/data_lifecycle/partials/_storage_configuration.html': (
-            ROOT / 'app/templates/platform_operations/data_lifecycle/partials/_storage_configuration.html'
-        ).read_text(),
-        'platform_operations/data_lifecycle/partials/_storage_cutoff.html': (
-            ROOT / 'app/templates/platform_operations/data_lifecycle/partials/_storage_cutoff.html'
-        ).read_text(),
-        'reports/storage/_historical_handling.html': (
-            ROOT / 'app/templates/reports/storage/_historical_handling.html'
-        ).read_text(),
-        'reports/storage/_configuration_rejection.html': (
-            ROOT / 'app/templates/reports/storage/_configuration_rejection.html'
-        ).read_text(),
-        'components/form_field.html': '{% macro label_row(label) %}{{ label }}{% endmacro %}{% macro input_classes() %}{% endmacro %}{% macro select_classes() %}{% endmacro %}',
-        'components/table_label.html': '{% macro status_label(label, tone) %}{{ label }}{% endmacro %}',
-        'integrations/components/_workspace.html': '{% macro palette_icon(icon, tone, size) %}{% endmacro %}',
-        'components/action_button.html': '{% macro classes(kind) %}{% endmacro %}',
-        'components/operational_callout.html': '{% macro render(title, description, icon, tone, extra_classes="", variant="neutral", compact_message=false) %}<article data-callout-variant="{{ variant }}" data-callout-compact="{{ compact_message|lower }}">{{ title }} {{ description }}</article>{% endmacro %}',
-    }), autoescape=True)
+    return Environment(
+        loader=DictLoader(
+            {
+                'form': SHARED.read_text(),
+                'components/storage_tls_trust.html': (
+                    ROOT / 'app/templates/components/storage_tls_trust.html'
+                ).read_text(),
+                'components/storage_s3_destination.html': (
+                    ROOT / 'app/templates/components/storage_s3_destination.html'
+                ).read_text(),
+                'platform_operations/data_lifecycle/partials/_storage_configuration.html': (
+                    ROOT / 'app/templates/platform_operations/data_lifecycle/partials/_storage_configuration.html'
+                ).read_text(),
+                'platform_operations/data_lifecycle/partials/_storage_cutoff.html': (
+                    ROOT / 'app/templates/platform_operations/data_lifecycle/partials/_storage_cutoff.html'
+                ).read_text(),
+                'reports/storage/_historical_handling.html': (
+                    ROOT / 'app/templates/reports/storage/_historical_handling.html'
+                ).read_text(),
+                'reports/storage/_configuration_rejection.html': (
+                    ROOT / 'app/templates/reports/storage/_configuration_rejection.html'
+                ).read_text(),
+                'components/form_field.html': '{% macro label_row(label) %}{{ label }}{% endmacro %}{% macro input_classes() %}{% endmacro %}{% macro select_classes() %}{% endmacro %}',
+                'components/table_label.html': '{% macro status_label(label, tone) %}{{ label }}{% endmacro %}',
+                'integrations/components/_workspace.html': '{% macro palette_icon(icon, tone, size) %}{% endmacro %}',
+                'components/action_button.html': '{% macro classes(kind) %}{% endmacro %}',
+                'components/operational_callout.html': '{% macro render(title, description, icon, tone, extra_classes="", variant="neutral", compact_message=false) %}<article data-callout-variant="{{ variant }}" data-callout-compact="{{ compact_message|lower }}">{{ title }} {{ description }}</article>{% endmacro %}',
+            }
+        ),
+        autoescape=True,
+    )
 
 
 @pytest.mark.parametrize(
@@ -89,18 +115,57 @@ def _storage_form_environment():
         ({'revision': '', 'status': 'Not configured'}, True, 'unknown', 'invalid', False),
     ],
 )
-def test_shared_form_distinguishes_configuration_choice_and_active_backend(candidate, editable, active, selected, has_form):
+def test_shared_form_distinguishes_configuration_choice_and_active_backend(
+    candidate, editable, active, selected, has_form
+):
     env = _storage_form_environment()
     html = env.get_template('form').render(
-        database_candidate=candidate, candidate_editable=editable,
-        candidate_title='S3 Configuration Candidate', candidate_title_id='candidate',
-        candidate_description='Inactive candidate', candidate_save_url='/save',
-        candidate_active_backend=active, candidate_selected_backend=selected,
-        candidate_local_url='/storage?configure_backend=local', candidate_s3_url='/storage?configure_backend=s3',
+        database_candidate=candidate,
+        candidate_editable=editable,
+        candidate_title='S3 Configuration Candidate',
+        candidate_title_id='candidate',
+        candidate_description='Inactive candidate',
+        candidate_save_url='/save',
+        candidate_active_backend=active,
+        candidate_selected_backend=selected,
+        candidate_local_url='/storage?configure_backend=local',
+        candidate_s3_url='/storage?configure_backend=s3',
         csrf_token=lambda: 'synthetic-csrf',
     )
     assert ('name="access_key_id"' in html) is has_form
     assert ('name="secret_access_key"' in html) is has_form
+
+    from html.parser import HTMLParser
+
+    class CredentialInputs(HTMLParser):
+        def __init__(self):
+            super().__init__()
+            self.fields = {}
+
+        def handle_starttag(self, tag, attrs):
+            values = dict(attrs)
+            if tag == 'input' and values.get('name') in {
+                'access_key_id',
+                'secret_access_key',
+            }:
+                self.fields.setdefault(values['name'], []).append(values)
+
+    parser = CredentialInputs()
+    parser.feed(html)
+
+    if has_form:
+        assert set(parser.fields) == {
+            'access_key_id',
+            'secret_access_key',
+        }
+        for fields in parser.fields.values():
+            assert len(fields) == 1
+            attributes = fields[0]
+            assert attributes['type'] == 'password'
+            assert 'required' in attributes
+            assert attributes.get('value', '') == ''
+    else:
+        assert not parser.fields
     assert ('Configuration unavailable' in html) is (candidate is None)
     assert 'data-storage-configuration-dialog' in html
     assert 'data-kaori-dialog-open' in html
@@ -111,7 +176,9 @@ def test_shared_form_distinguishes_configuration_choice_and_active_backend(candi
     assert 'data-storage-configuration-choice="s3"' in html
     assert 'href="/storage?configure_backend=local"' in html
     assert 'href="/storage?configure_backend=s3"' in html
-    assert ('Local Transition Required' in html) is ((selected if selected in ('local', 's3') else active) == 'local' and active != 'local')
+    assert ('Local Transition Required' in html) is (
+        (selected if selected in ('local', 's3') else active) == 'local' and active != 'local'
+    )
     assert ('Active: Local' in html) is (active == 'local')
     assert ('Active: S3-compatible' in html) is (active == 's3')
     assert ('Sign out from the account menu' in html) is (not editable and selected == 's3')
@@ -125,7 +192,7 @@ def test_shared_form_distinguishes_configuration_choice_and_active_backend(candi
 def test_both_storage_templates_include_defined_candidate_even_on_metadata_failure():
     report = (ROOT / 'app/templates/reports/storage/index.html').read_text()
     archive = (ROOT / 'app/templates/platform_operations/data_lifecycle/partials/_storage.html').read_text()
-    assert "{% if database_candidate is defined %}" in report
+    assert '{% if database_candidate is defined %}' in report
     assert "{% include 'reports/storage/_database_candidate.html' %}" in report
     assert '{% if lifecycle.database_candidate is defined %}' in archive
 
@@ -137,14 +204,52 @@ def test_configuration_choice_preserves_domain_routes_and_post_redirects():
         assert "request.args.get('configure_backend', candidate_active_backend)" in template
         assert "configure_backend='local'" in template
         assert "configure_backend='s3'" in template
-    assert "payload.active_backend" in report
+    assert 'payload.active_backend' in report
     assert 'lifecycle.storage.backend' in archive
     assert "config.get('ARCHIVE_STORAGE_BACKEND'" not in archive
     report_routes = (ROOT / 'app/reports/storage/routes.py').read_text()
     archive_routes = ROUTE.read_text()
-    assert report_routes.count("workspace='overview', configure_backend='s3'") == 2
-    assert archive_routes.count("tab='storage', configure_backend='s3'") >= 2
-    assert 'not login_fresh()' in report_routes and 'not login_fresh()' in archive_routes
+    report_tree = ast.parse(report_routes)
+
+    for name in (
+        '_configure_development_s3',
+        'save_database_storage_candidate',
+        'verify_database_storage_candidate',
+    ):
+        handler = next(node for node in report_tree.body if isinstance(node, ast.FunctionDef) and node.name == name)
+        destinations = [
+            node
+            for node in ast.walk(handler)
+            if isinstance(node, ast.Call)
+            and ast.unparse(node.func) == 'url_for'
+            and node.args
+            and ast.unparse(node.args[0]) == "'reports.storage'"
+            and {kw.arg: ast.unparse(kw.value) for kw in node.keywords}.get('workspace') == "'overview'"
+            and {kw.arg: ast.unparse(kw.value) for kw in node.keywords}.get('configure_backend') == "'s3'"
+        ]
+        assert destinations, f'Missing S3 destination: {name}'
+    archive_tree = ast.parse(archive_routes)
+
+    for name in (
+        'save_storage_candidate',
+        'verify_storage_candidate',
+    ):
+        handler = next(node for node in archive_tree.body if isinstance(node, ast.FunctionDef) and node.name == name)
+        destinations = [
+            node
+            for node in ast.walk(handler)
+            if isinstance(node, ast.Call)
+            and ast.unparse(node.func) == 'url_for'
+            and node.args
+            and ast.unparse(node.args[0]) == "'platform_operations.data_lifecycle.index'"
+            and {kw.arg: ast.unparse(kw.value) for kw in node.keywords}.get('tab') == "'storage'"
+            and {kw.arg: ast.unparse(kw.value) for kw in node.keywords}.get('configure_backend') == "'s3'"
+        ]
+        assert destinations, f'Missing Archive S3 destination: {name}'
+    assert 'fresh=login_fresh()' in report_routes
+    assert 'not fresh' in _report_service_function('_candidate_actor')
+    assert 'fresh=login_fresh()' in archive_routes
+    assert 'not fresh' in _archive_service_function('_storage_candidate_actor')
 
 
 @pytest.mark.parametrize(
@@ -160,21 +265,31 @@ def test_configuration_choice_preserves_domain_routes_and_post_redirects():
     ],
 )
 def test_saved_revision_verification_controls_are_authority_scoped(status, approved, editable, verify, refresh):
-    html = _storage_form_environment().get_template('form').render(
-        database_candidate={
-            'revision': 'a' * 32, 'selected_revision': 'b' * 32,
-            'status': status, 'target_approved': approved,
-            'endpoint_url': 'https://storage.example.test',
-            'bucket': 'candidate-bucket', 'region': 'us-east-1',
-        },
-        candidate_editable=editable,
-        candidate_title_id='candidate',
-        candidate_description='Inactive configuration',
-        candidate_save_url='/save', candidate_verify_url='/verify',
-        candidate_active_backend='local', candidate_selected_backend='s3',
-        candidate_local_url='/local', candidate_s3_url='/s3',
-        candidate_approval_message='Approval required.',
-        csrf_token=lambda: 'synthetic-csrf',
+    html = (
+        _storage_form_environment()
+        .get_template('form')
+        .render(
+            database_candidate={
+                'revision': 'a' * 32,
+                'selected_revision': 'b' * 32,
+                'status': status,
+                'target_approved': approved,
+                'endpoint_url': 'https://storage.example.test',
+                'bucket': 'candidate-bucket',
+                'region': 'us-east-1',
+            },
+            candidate_editable=editable,
+            candidate_title_id='candidate',
+            candidate_description='Inactive configuration',
+            candidate_save_url='/save',
+            candidate_verify_url='/verify',
+            candidate_active_backend='local',
+            candidate_selected_backend='s3',
+            candidate_local_url='/local',
+            candidate_s3_url='/s3',
+            candidate_approval_message='Approval required.',
+            csrf_token=lambda: 'synthetic-csrf',
+        )
     )
     assert ('action="/verify"' in html) is verify
     assert ('Refresh Verification' in html) is refresh
@@ -188,13 +303,21 @@ def test_saved_revision_verification_controls_are_authority_scoped(status, appro
 
 @pytest.mark.parametrize('active', ['local', 's3'])
 def test_local_view_only_exposes_active_verification_link(active):
-    html = _storage_form_environment().get_template('form').render(
-        database_candidate={'revision': '', 'status': 'Not configured'},
-        candidate_editable=True, candidate_title_id='candidate',
-        candidate_active_backend=active, candidate_selected_backend='local',
-        candidate_local_url='/local', candidate_s3_url='/s3',
-        candidate_local_location='/managed/storage' if active == 'local' else None,
-        candidate_local_verify_href='/evidence', candidate_local_verify_label='View Evidence',
+    html = (
+        _storage_form_environment()
+        .get_template('form')
+        .render(
+            database_candidate={'revision': '', 'status': 'Not configured'},
+            candidate_editable=True,
+            candidate_title_id='candidate',
+            candidate_active_backend=active,
+            candidate_selected_backend='local',
+            candidate_local_url='/local',
+            candidate_s3_url='/s3',
+            candidate_local_location='/managed/storage' if active == 'local' else None,
+            candidate_local_verify_href='/evidence',
+            candidate_local_verify_label='View Evidence',
+        )
     )
     assert 'Local Storage Configuration' in html
     assert ('href="/evidence"' in html) is (active == 'local')
@@ -206,9 +329,15 @@ def test_local_view_only_exposes_active_verification_link(active):
 def test_modal_feedback_preserves_atomic_save_and_sanitized_rejection():
     report = (ROOT / 'app/reports/storage/routes.py').read_text()
     archive = ROUTE.read_text()
-    assert 'feedback = stage_operational_activity(' in report
-    assert 'queue_operational_feedback(feedback)' in report
-    assert report.index('db.session.commit()', report.index('feedback = stage_operational_activity(')) < report.index('queue_operational_feedback(feedback)')
+    save = _report_service_function('save_report_storage_candidate')
+    handler = _report_route_function('save_database_storage_candidate')
+
+    assert save.index('feedback = stage_operational_activity(') < save.index('db.session.commit()')
+    assert save.index('db.session.commit()') < save.index('return feedback')
+    assert 'db.session.rollback()' in save
+    assert handler.index('feedback = save_report_storage_candidate(') < handler.index(
+        'queue_operational_feedback(feedback)'
+    )
     for source in (report, archive):
         assert "'outcome': 'save_rejected'" in source
         assert "'outcome': 'verification_rejected'" in source
@@ -216,16 +345,22 @@ def test_modal_feedback_preserves_atomic_save_and_sanitized_rejection():
         assert 'code=303' in source
     assert "'feedback_delivery': 'toast'" not in archive
     assert 'queue_feedback=True' not in archive
-    assert "with_for_update={'of': User}" in archive
+    assert "with_for_update={'of': User}" in _archive_service_function('_storage_candidate_actor')
 
 
 def test_archive_storage_dispatch_rejection_is_actionable_and_redacted():
     source = ast.parse(ROUTE.read_text())
-    helper = next(node for node in source.body if isinstance(node, ast.FunctionDef)
-                  and node.name == '_archive_submit_failure')
-    classes = {name: type(name, (RuntimeError,), {}) for name in (
-        'JobWorkerUnavailable', 'JobQuotaExceeded', 'StorageJobDispatchDeferred',
-    )}
+    helper = next(
+        node for node in source.body if isinstance(node, ast.FunctionDef) and node.name == '_archive_submit_failure'
+    )
+    classes = {
+        name: type(name, (RuntimeError,), {})
+        for name in (
+            'JobWorkerUnavailable',
+            'JobQuotaExceeded',
+            'StorageJobDispatchDeferred',
+        )
+    }
     namespace = {'current_app': SimpleNamespace(logger=Mock()), **classes}
     exec(compile(ast.Module(body=[helper], type_ignores=[]), 'routes.py', 'exec'), namespace)
     message = namespace['_archive_submit_failure']('dispatch', classes['JobWorkerUnavailable']('private-value'))
@@ -235,31 +370,46 @@ def test_archive_storage_dispatch_rejection_is_actionable_and_redacted():
 
 
 def test_legacy_adoption_is_explicit_and_uses_existing_atomic_save():
-    html = _storage_form_environment().get_template('form').render(
-        database_candidate={'revision': '', 'status': 'Not configured', 'legacy_adoption_available': True},
-        candidate_editable=True, candidate_title_id='candidate',
-        candidate_active_backend='s3', candidate_selected_backend='s3',
-        candidate_local_url='/local', candidate_s3_url='/s3', candidate_save_url='/save',
-        csrf_token=lambda: 'synthetic-csrf',
+    html = (
+        _storage_form_environment()
+        .get_template('form')
+        .render(
+            database_candidate={'revision': '', 'status': 'Not configured', 'legacy_adoption_available': True},
+            candidate_editable=True,
+            candidate_title_id='candidate',
+            candidate_active_backend='s3',
+            candidate_selected_backend='s3',
+            candidate_local_url='/local',
+            candidate_s3_url='/s3',
+            candidate_save_url='/save',
+            csrf_token=lambda: 'synthetic-csrf',
+        )
     )
     assert 'Adopt Existing Configuration' in html
     assert 'name="adopt_existing" value="true"' in html
-    for route in ('app/reports/storage/routes.py', 'app/platform_operations/data_lifecycle/routes.py'):
+    for route in ('app/reports/storage/configuration_service.py', 'app/platform_operations/data_lifecycle/service.py'):
         source = (ROOT / route).read_text()
-        assert "revision = save_candidate(legacy_adoption_values(" in source
+        assert 'revision = save_candidate(legacy_adoption_values(' in source
         assert "'legacy_adopted' if adopting else 'saved'" in source
 
 
 @pytest.mark.parametrize('active', ['local', 's3'])
 def test_report_managed_destination_is_visible_without_claiming_activation(active):
-    html = _storage_form_environment().get_template('form').render(
-        database_candidate={'revision': '', 'status': 'Not configured'},
-        candidate_editable=True, candidate_title_id='candidate',
-        candidate_active_backend=active, candidate_selected_backend='local',
-        candidate_local_url='/local', candidate_s3_url='/s3',
-        candidate_local_location='/instance/artifact-storage/report',
-        candidate_local_location_label='Managed Destination (Planned)',
-        candidate_local_active_location='/legacy' if active == 'local' else None,
+    html = (
+        _storage_form_environment()
+        .get_template('form')
+        .render(
+            database_candidate={'revision': '', 'status': 'Not configured'},
+            candidate_editable=True,
+            candidate_title_id='candidate',
+            candidate_active_backend=active,
+            candidate_selected_backend='local',
+            candidate_local_url='/local',
+            candidate_s3_url='/s3',
+            candidate_local_location='/instance/artifact-storage/report',
+            candidate_local_location_label='Managed Destination (Planned)',
+            candidate_local_active_location='/legacy' if active == 'local' else None,
+        )
     )
     assert '/instance/artifact-storage/report' in html
     assert 'Managed Destination (Planned)' in html
@@ -268,52 +418,88 @@ def test_report_managed_destination_is_visible_without_claiming_activation(activ
     assert 'Apply Backend' not in html
     assert 'name="access_key_id"' not in html
 
-@pytest.mark.parametrize('editable,active_job,committed', [(True, False, False), (False, False, False),
-                                                        (True, True, False), (True, False, True)])
+
+@pytest.mark.parametrize(
+    'editable,active_job,committed',
+    [(True, False, False), (False, False, False), (True, True, False), (True, False, True)],
+)
 def test_report_recovery_form_respects_verified_authority(editable, active_job, committed):
     candidate = {'revision': 'a' * 32, 'status': 'Verified candidate', 'target_approved': True}
     if not committed:
         candidate['same_target_recovery'] = {
-            'epoch': 0, 'references': [{'id': 3, 'key': 'reports/old.pdf', 'size': 10}],
-            'job_active': active_job, 'job_status': 'Running' if active_job else '',
+            'epoch': 0,
+            'references': [{'id': 3, 'key': 'reports/old.pdf', 'size': 10}],
+            'job_active': active_job,
+            'job_status': 'Running' if active_job else '',
         }
-    html = _storage_form_environment().get_template('form').render(
-        database_candidate=candidate, candidate_editable=editable, candidate_title_id='candidate',
-        candidate_active_backend='s3', candidate_selected_backend='s3',
-        candidate_local_url='/local', candidate_s3_url='/s3', candidate_save_url='/save',
-        candidate_verify_url='/verify', candidate_recovery_url='/recover',
-        candidate_configuration_committed=committed, csrf_token=lambda: 'synthetic-csrf',
+    html = (
+        _storage_form_environment()
+        .get_template('form')
+        .render(
+            database_candidate=candidate,
+            candidate_editable=editable,
+            candidate_title_id='candidate',
+            candidate_active_backend='s3',
+            candidate_selected_backend='s3',
+            candidate_local_url='/local',
+            candidate_s3_url='/s3',
+            candidate_save_url='/save',
+            candidate_verify_url='/verify',
+            candidate_recovery_url='/recover',
+            candidate_configuration_committed=committed,
+            csrf_token=lambda: 'synthetic-csrf',
+        )
     )
     assert ('action="/recover"' in html) is (editable and not active_job and not committed)
     assert 'name="sha256_3"' not in html
     assert ('Refresh Apply' in html) is active_job
     assert ('Committed Storage' in html) is committed
 
+
 @pytest.mark.parametrize('editable', [True, False])
 def test_local_operator_apply_control(editable):
-    html = _storage_form_environment().get_template('form').render(
-        database_candidate={'revision': '', 'status': 'Not configured'},
-        candidate_editable=editable, candidate_title_id='candidate',
-        candidate_active_backend='s3', candidate_selected_backend='local',
-        candidate_local_url='/local', candidate_s3_url='/s3', candidate_recovery_url='/apply',
-        candidate_local_apply={'epoch': 2}, csrf_token=lambda: 'synthetic-csrf',
+    html = (
+        _storage_form_environment()
+        .get_template('form')
+        .render(
+            database_candidate={'revision': '', 'status': 'Not configured'},
+            candidate_editable=editable,
+            candidate_title_id='candidate',
+            candidate_active_backend='s3',
+            candidate_selected_backend='local',
+            candidate_local_url='/local',
+            candidate_s3_url='/s3',
+            candidate_recovery_url='/apply',
+            candidate_local_apply={'epoch': 2},
+            csrf_token=lambda: 'synthetic-csrf',
+        )
     )
     assert ('action="/apply"' in html) is editable
     assert ('name="backend" value="local"' in html) is editable
     assert 'Local Transition Required' not in html
     assert 'name="access_key_id"' not in html
 
+
 @pytest.mark.parametrize('editable', [True, False])
 @pytest.mark.parametrize('posture', [{'epoch': 0}, {}])
 def test_report_local_controls_remain_visible_for_nonfresh_session(editable, posture):
-    html = _storage_form_environment().get_template('form').render(
-        database_candidate={'revision': '', 'status': 'Not configured'},
-        candidate_editable=editable, candidate_title_id='candidate',
-        candidate_active_backend='local', candidate_selected_backend='local',
-        candidate_local_url='/local', candidate_s3_url='/s3',
-        candidate_local_verify_url='/verify', candidate_recovery_url='/apply',
-        candidate_local_controls=True, candidate_local_apply=posture,
-        csrf_token=lambda: 'synthetic-csrf',
+    html = (
+        _storage_form_environment()
+        .get_template('form')
+        .render(
+            database_candidate={'revision': '', 'status': 'Not configured'},
+            candidate_editable=editable,
+            candidate_title_id='candidate',
+            candidate_active_backend='local',
+            candidate_selected_backend='local',
+            candidate_local_url='/local',
+            candidate_s3_url='/s3',
+            candidate_local_verify_url='/verify',
+            candidate_recovery_url='/apply',
+            candidate_local_controls=True,
+            candidate_local_apply=posture,
+            csrf_token=lambda: 'synthetic-csrf',
+        )
     )
     assert 'action="/verify"' in html
     assert 'Apply Configuration' in html
@@ -321,51 +507,92 @@ def test_report_local_controls_remain_visible_for_nonfresh_session(editable, pos
     assert ('Authentication Required' in html) is (not editable and bool(posture))
     assert ('Local Apply information could not be loaded' in html) is (not posture)
 
-@pytest.mark.parametrize('development,fresh,allowed,external,valid_password,accepted', [
-    (True, False, True, False, True, True),
-    (True, False, True, False, False, False),
-    (True, False, False, False, True, False),
-    (True, False, True, True, True, False),
-    (False, False, True, False, True, False),
-    (False, True, True, False, True, True),
-])
-def test_report_storage_dev_current_password_is_request_scoped(
-    development, fresh, allowed, external, valid_password, accepted,
-):
-    from datetime import UTC, datetime
 
-    source = ast.parse((ROOT / 'app/reports/storage/routes.py').read_text())
-    actor_function = next(node for node in source.body if isinstance(node, ast.FunctionDef)
-                          and node.name == '_candidate_actor')
-    actor_function.returns = None
-    actor = SimpleNamespace(id=1, is_active=True, is_external=external, auth_session_version=2,
-                            has_permission=lambda _: allowed)
+@pytest.mark.parametrize(
+    'development,fresh,allowed,external,valid_password,accepted',
+    [
+        (True, False, True, False, True, True),
+        (True, False, True, False, False, False),
+        (True, False, False, False, True, False),
+        (True, False, True, True, True, False),
+        (False, False, True, False, True, False),
+        (False, True, True, False, True, True),
+    ],
+)
+def test_report_storage_dev_current_password_is_request_scoped(
+    monkeypatch,
+    development,
+    fresh,
+    allowed,
+    external,
+    valid_password,
+    accepted,
+):
+    from flask import Flask, session
+    from werkzeug.datastructures import MultiDict
+
+    from app.reports.storage import configuration_service as service
+
+    actor = SimpleNamespace(
+        id=1,
+        is_active=True,
+        is_external=external,
+        auth_session_version=2,
+        has_permission=lambda permission: allowed and permission == 'reports.manage_storage',
+    )
+
+    store = Mock()
+    store.get.return_value = actor
     assure = Mock(side_effect=None if valid_password else ValueError('Wrong password'))
-    namespace = {
-        'validate_csrf': Mock(),
-        'request': SimpleNamespace(form={'csrf_token': 'synthetic', 'current_password': 'test'}),
-        'current_user': actor,
-        'session': {'_user_id': '1:2'},
-        'parse_authenticated_user_identifier': lambda _: (1, 2),
-        'db': SimpleNamespace(session=SimpleNamespace(get=lambda *_a, **_kw: actor)),
-        'User': object,
-        'login_fresh': lambda: fresh,
-        'development_report_storage': lambda: development,
-        'require_personal_factor_assurance': assure,
-        'datetime': datetime, 'UTC': UTC,
+
+    monkeypatch.setattr(service, 'db', SimpleNamespace(session=store))
+    monkeypatch.setattr(service, 'validate_csrf', Mock())
+    monkeypatch.setattr(service, 'development_report_storage', lambda: development)
+    monkeypatch.setattr(service, 'storage_configuration_available', lambda: development)
+    monkeypatch.setattr(service, 'require_personal_factor_assurance', assure)
+
+    app = Flask(__name__)
+    app.secret_key = 'synthetic-test-only'
+
+    with app.test_request_context():
+        session['_user_id'] = '1:2'
+        session['_fresh'] = fresh
+        original_session = dict(session)
+
+        def invoke(*, allow=False):
+            return service._candidate_actor(
+                actor_id=1,
+                session_identifier=session['_user_id'],
+                fresh=fresh,
+                values=MultiDict(
+                    {
+                        'csrf_token': 'synthetic',
+                        'current_password': 'test',
+                    }
+                ),
+                allow_development_reauthentication=allow,
+            )
+
+        if accepted:
+            assert invoke(allow=True) is actor
+            assert assure.call_args.kwargs['strict_primary'] is True
+            assert assure.call_args.args == (actor, 'test')
+        else:
+            with pytest.raises(ValueError):
+                invoke(allow=True)
+
+        if not fresh:
+            with pytest.raises(ValueError):
+                invoke()
+
+        assert dict(session) == original_session
+
+    assert store.get.call_args.kwargs == {
+        'with_for_update': {'of': service.User},
+        'populate_existing': True,
     }
-    exec(compile(ast.Module(body=[actor_function], type_ignores=[]), 'routes.py', 'exec'), namespace)
-    invoke = namespace['_candidate_actor']
-    if accepted:
-        assert invoke(allow_development_reauthentication=True) is actor
-        assert assure.call_args.kwargs['strict_primary'] is True
-    else:
-        with pytest.raises(ValueError):
-            invoke(allow_development_reauthentication=True)
-    if not fresh:
-        with pytest.raises(ValueError):
-            invoke()
-    assert namespace['session'] == {'_user_id': '1:2'}
+    store.commit.assert_not_called()
+
 
 @pytest.mark.parametrize('backend', ['local', 's3'])
 def test_development_report_storage_single_action(backend):
@@ -375,11 +602,18 @@ def test_development_report_storage_single_action(backend):
     ).read_text()
     html = env.get_template('form').render(
         database_candidate={'revision': '', 'status': 'Not configured'},
-        candidate_editable=True, candidate_title_id='candidate', candidate_simple_flow=True,
-        candidate_active_backend='local', candidate_selected_backend=backend,
-        candidate_local_url='/local', candidate_s3_url='/s3', candidate_save_url='/save',
-        candidate_recovery_url='/apply', candidate_local_apply={'epoch': 0},
-        candidate_local_location='/instance/artifact-storage/report', csrf_token=lambda: 'synthetic',
+        candidate_editable=True,
+        candidate_title_id='candidate',
+        candidate_simple_flow=True,
+        candidate_active_backend='local',
+        candidate_selected_backend=backend,
+        candidate_local_url='/local',
+        candidate_s3_url='/s3',
+        candidate_save_url='/save',
+        candidate_recovery_url='/apply',
+        candidate_local_apply={'epoch': 0},
+        candidate_local_location='/instance/artifact-storage/report',
+        csrf_token=lambda: 'synthetic',
     )
     assert 'Verify &amp; Save' in html
     assert 'data-storage-configuration-clean-url' in html
@@ -393,6 +627,7 @@ def test_development_report_storage_single_action(backend):
     assert 'Saved Revision' not in html
     assert ('name="access_key_id"' in html) is (backend == 's3')
     assert ('name="local_path"' in html) is (backend == 'local')
+
 
 def test_report_storage_modal_close_cleans_navigation_parameters():
     source = (ROOT / 'app/static/js/native_dialogs.js').read_text()
@@ -410,9 +645,14 @@ def test_report_storage_modal_waits_for_actual_worker_outcome():
     ).read_text()
     html = env.get_template('form').render(
         database_candidate={'revision': '', 'status': 'Not configured'},
-        candidate_editable=True, candidate_title_id='candidate', candidate_simple_flow=True,
-        candidate_active_backend='local', candidate_selected_backend='local',
-        candidate_local_url='/local', candidate_s3_url='/s3', candidate_local_apply={'epoch': 0},
+        candidate_editable=True,
+        candidate_title_id='candidate',
+        candidate_simple_flow=True,
+        candidate_active_backend='local',
+        candidate_selected_backend='local',
+        candidate_local_url='/local',
+        candidate_s3_url='/s3',
+        candidate_local_apply={'epoch': 0},
         configuration_job=SimpleNamespace(id=12, status='running'),
         url_for=lambda *_a, **_kw: '/status?job_id=12',
     )
@@ -422,24 +662,36 @@ def test_report_storage_modal_waits_for_actual_worker_outcome():
     assert 'Verify &amp; Save' not in html
     assert 'name="local_path"' not in html
 
-@pytest.mark.parametrize(('stage', 'exception', 'expected'), [
-    ('authorization', ValueError, 'session'),
-    ('input', ValueError, 'settings'),
-    ('selection', ValueError, 'Refresh'),
-    ('audit', RuntimeError, 'PostgreSQL'),
-    ('dispatch', RuntimeError, 'dispatcher'),
-    ('dispatch', type('JobWorkerUnavailable', (RuntimeError,), {}), 'maintenance worker'),
-    ('dispatch', type('JobQuotaExceeded', (RuntimeError,), {}), 'active job limit'),
-    ('dispatch', type('StorageJobDispatchDeferred', (RuntimeError,), {}), 'Storage is busy'),
-])
+
+@pytest.mark.parametrize(
+    ('stage', 'exception', 'expected'),
+    [
+        ('authorization', ValueError, 'session'),
+        ('input', ValueError, 'settings'),
+        ('selection', ValueError, 'Refresh'),
+        ('audit', RuntimeError, 'PostgreSQL'),
+        ('dispatch', RuntimeError, 'dispatcher'),
+        ('dispatch', type('JobWorkerUnavailable', (RuntimeError,), {}), 'maintenance worker'),
+        ('dispatch', type('JobQuotaExceeded', (RuntimeError,), {}), 'active job limit'),
+        ('dispatch', type('StorageJobDispatchDeferred', (RuntimeError,), {}), 'Storage is busy'),
+    ],
+)
 def test_report_configuration_submission_failure_is_actionable_and_redacted(stage, exception, expected):
     source = ast.parse((ROOT / 'app/reports/storage/routes.py').read_text())
-    helper = next(node for node in source.body if isinstance(node, ast.FunctionDef)
-                  and node.name == '_configuration_submit_failure')
+    helper = next(
+        node
+        for node in source.body
+        if isinstance(node, ast.FunctionDef) and node.name == '_configuration_submit_failure'
+    )
     logger = Mock()
-    classes = {name: type(name, (RuntimeError,), {}) for name in (
-        'JobWorkerUnavailable', 'JobQuotaExceeded', 'StorageJobDispatchDeferred',
-    )}
+    classes = {
+        name: type(name, (RuntimeError,), {})
+        for name in (
+            'JobWorkerUnavailable',
+            'JobQuotaExceeded',
+            'StorageJobDispatchDeferred',
+        )
+    }
     if exception.__name__ in classes:
         classes[exception.__name__] = exception
     namespace = {'logger': logger, **classes}
@@ -450,10 +702,13 @@ def test_report_configuration_submission_failure_is_actionable_and_redacted(stag
     assert 'synthetic-private-value' not in repr(logger.warning.call_args)
 
 
-@pytest.mark.parametrize('relative_path', [
-    'app/reports/storage/routes.py',
-    'app/reports/storage/recovery.py',
-])
+@pytest.mark.parametrize(
+    'relative_path',
+    [
+        'app/reports/storage/configuration_service.py',
+        'app/reports/storage/recovery.py',
+    ],
+)
 def test_report_storage_actor_lock_targets_only_users(relative_path):
     """PostgreSQL must not lock the nullable eager-loaded role join."""
     from sqlalchemy import event
@@ -464,11 +719,13 @@ def test_report_storage_actor_lock_targets_only_users(relative_path):
 
     tree = ast.parse((ROOT / relative_path).read_text())
     scope = tree
-    if relative_path.endswith('/routes.py'):
-        scope = next(node for node in tree.body if isinstance(node, ast.FunctionDef)
-                     and node.name == '_candidate_actor')
+    if relative_path.endswith('/configuration_service.py'):
+        scope = next(
+            node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == '_candidate_actor'
+        )
     actor_get = next(
-        node for node in ast.walk(scope)
+        node
+        for node in ast.walk(scope)
         if isinstance(node, ast.Call)
         and ast.unparse(node.func) == 'db.session.get'
         and len(node.args) >= 2
@@ -484,6 +741,7 @@ def test_report_storage_actor_lock_targets_only_users(relative_path):
         pass
 
     with Session() as store:
+
         @event.listens_for(store, 'do_orm_execute')
         def capture(state):
             sql = str(state.statement.compile(dialect=postgresql.dialect()))
@@ -495,20 +753,32 @@ def test_report_storage_actor_lock_targets_only_users(relative_path):
             store.get(User, 1, with_for_update={'of': User}, populate_existing=True)
 
 
-@pytest.mark.parametrize(('state', 'title'), [
-    ('success', 'Report Storage Saved'),
-    ('warning', 'Report Storage Verification Incomplete'),
-    ('failed', 'Report Storage Configuration Failed'),
-])
+@pytest.mark.parametrize(
+    ('state', 'title'),
+    [
+        ('success', 'Report Storage Saved'),
+        ('warning', 'Report Storage Verification Incomplete'),
+        ('failed', 'Report Storage Configuration Failed'),
+    ],
+)
 def test_report_storage_terminal_modal_stops_polling(state, title):
     env = _storage_form_environment()
     html = env.get_template('form').render(
-        candidate_title_id='candidate', candidate_simple_flow=True,
-        candidate_active_backend='local', candidate_selected_backend='local',
-        candidate_local_url='/local', candidate_s3_url='/s3',
-        candidate_local_apply={'epoch': 0}, candidate_editable=True,
-        configuration_result={'state': state, 'title': title, 'message': 'Persisted result',
-                              'icon': 'info', 'tone': 'info'},
+        candidate_title_id='candidate',
+        candidate_simple_flow=True,
+        candidate_active_backend='local',
+        candidate_selected_backend='local',
+        candidate_local_url='/local',
+        candidate_s3_url='/s3',
+        candidate_local_apply={'epoch': 0},
+        candidate_editable=True,
+        configuration_result={
+            'state': state,
+            'title': title,
+            'message': 'Persisted result',
+            'icon': 'info',
+            'tone': 'info',
+        },
     )
     assert title in html
     assert 'data-report-storage-configuration-terminal' in html
@@ -518,48 +788,68 @@ def test_report_storage_terminal_modal_stops_polling(state, title):
     assert ('Edit Settings' in html) is (state != 'success')
 
 
-@pytest.mark.parametrize(('status', 'summary', 'expected'), [
-    ('succeeded', {'outcome': 'committed', 'active_verification_required': False}, 'success'),
-    ('succeeded', {'outcome': 'committed', 'active_verification_required': True}, 'warning'),
-    ('succeeded', {'active_verification_required': False}, 'failed'),
-    ('failed', {}, 'failed'),
-])
+@pytest.mark.parametrize(
+    ('status', 'summary', 'expected'),
+    [
+        ('succeeded', {'outcome': 'committed', 'active_verification_required': False}, 'success'),
+        ('succeeded', {'outcome': 'committed', 'active_verification_required': True}, 'warning'),
+        ('succeeded', {'active_verification_required': False}, 'failed'),
+        ('failed', {}, 'failed'),
+    ],
+)
 def test_report_storage_terminal_result_requires_committed_evidence(status, summary, expected):
     source = ast.parse((ROOT / 'app/reports/storage/routes.py').read_text())
-    helper = next(node for node in source.body if isinstance(node, ast.FunctionDef)
-                  and node.name == '_configuration_result')
+    helper = next(
+        node for node in source.body if isinstance(node, ast.FunctionDef) and node.name == '_configuration_result'
+    )
     namespace = {'JobExecution': object}
     exec(compile(ast.Module(body=[helper], type_ignores=[]), 'routes.py', 'exec'), namespace)
-    result = namespace['_configuration_result'](SimpleNamespace(status=status, result_summary_json=summary, error_code=None))
+    result = namespace['_configuration_result'](
+        SimpleNamespace(status=status, result_summary_json=summary, error_code=None)
+    )
     assert result['state'] == expected
 
 
 def test_report_storage_capacity_feedback_uses_bounded_job_code():
     source = ast.parse((ROOT / 'app/reports/storage/routes.py').read_text())
-    helper = next(node for node in source.body if isinstance(node, ast.FunctionDef)
-                  and node.name == '_configuration_result')
+    helper = next(
+        node for node in source.body if isinstance(node, ast.FunctionDef) and node.name == '_configuration_result'
+    )
     namespace = {'JobExecution': object}
     exec(compile(ast.Module(body=[helper], type_ignores=[]), 'routes.py', 'exec'), namespace)
-    result = namespace['_configuration_result'](SimpleNamespace(
-        status='failed', result_summary_json={}, error_code='report_local_relocation_capacity',
-        error_message='synthetic-private-value',
-    ))
+    result = namespace['_configuration_result'](
+        SimpleNamespace(
+            status='failed',
+            result_summary_json={},
+            error_code='report_local_relocation_capacity',
+            error_message='synthetic-private-value',
+        )
+    )
     assert 'insufficient free space' in result['message']
     assert 'synthetic-private-value' not in repr(result)
 
 
-@pytest.mark.parametrize('epoch, revision, accepted', [
-    (3, 'new', True),
-    (4, 'new', False),
-    (3, 'old', False),
-])
+@pytest.mark.parametrize(
+    'epoch, revision, accepted',
+    [
+        (3, 'new', True),
+        (4, 'new', False),
+        (3, 'old', False),
+    ],
+)
 def test_report_configuration_post_commit_proof_matches_exact_local_identity(monkeypatch, epoch, revision, accepted):
     from app.artifact_storage import local_profile, runtime_lock
     from app.reports.storage import tasks
 
-    monkeypatch.setattr(runtime_lock, 'runtime_selection', lambda _: SimpleNamespace(
-        epoch=epoch, source='committed', revision=None,
-    ))
+    monkeypatch.setattr(
+        runtime_lock,
+        'runtime_selection',
+        lambda _: SimpleNamespace(
+            epoch=epoch,
+            source='committed',
+            revision=None,
+        ),
+    )
     monkeypatch.setattr(local_profile, 'require_local_profile', lambda _: SimpleNamespace(revision=revision))
     monkeypatch.setattr(tasks, 'get_configured_storage_backend_name', lambda: 'local')
     verify = Mock(return_value={'verified': True, 'readback_verified': True, 'cleanup_confirmed': True})
@@ -575,9 +865,10 @@ def test_report_configuration_post_commit_proof_matches_exact_local_identity(mon
 
 
 def test_invalid_local_path_is_checked_before_dispatch_and_rechecked_in_worker():
-    source = (ROOT / 'app/reports/storage/routes.py').read_text()
-    handler = source.split('def apply_database_storage_recovery()', 1)[1]
-    assert handler.index('validate_local_directory_boundary(local_path') < handler.index('enqueue_report_storage_recovery(')
+    handler = _report_service_function('submit_report_local_configuration')
+    assert handler.index('validate_local_directory_boundary(local_path') < handler.index(
+        'enqueue_report_storage_recovery('
+    )
     worker = (ROOT / 'app/reports/storage/local_configuration.py').read_text()
     assert 'root = validate_local_directory_boundary(value)' in worker
     assert worker.index('root = validate_local_directory_boundary(value)') < worker.index('root.mkdir(')
@@ -601,11 +892,18 @@ def test_degraded_report_configuration_keeps_both_backend_choices(active, select
     ).read_text()
     html = env.get_template('form').render(
         database_candidate={'revision': '', 'status': 'Not configured'},
-        candidate_editable=True, candidate_title_id='recovery', candidate_simple_flow=True,
-        candidate_active_backend=active, candidate_selected_backend=selected,
-        candidate_local_url='/local', candidate_s3_url='/s3', candidate_save_url='/save',
-        candidate_recovery_url='/apply', candidate_local_apply={'epoch': 0},
-        candidate_local_location='/instance/artifact-storage/report', csrf_token=lambda: 'synthetic',
+        candidate_editable=True,
+        candidate_title_id='recovery',
+        candidate_simple_flow=True,
+        candidate_active_backend=active,
+        candidate_selected_backend=selected,
+        candidate_local_url='/local',
+        candidate_s3_url='/s3',
+        candidate_save_url='/save',
+        candidate_recovery_url='/apply',
+        candidate_local_apply={'epoch': 0},
+        candidate_local_location='/instance/artifact-storage/report',
+        csrf_token=lambda: 'synthetic',
     )
     assert 'data-storage-configuration-choice="local"' in html
     assert 'data-storage-configuration-choice="s3"' in html
@@ -618,7 +916,29 @@ def test_degraded_report_configuration_keeps_both_backend_choices(active, select
 def test_degraded_backend_choice_uses_metadata_and_existing_save_route():
     source = (ROOT / 'app/reports/storage/routes.py').read_text()
     helper = source.split('def _development_storage_recovery_context(', 1)[1].split('@permission_required', 1)[0]
-    assert 'candidate_presentation()' in helper
+    assert 'load_report_recovery_metadata()' in helper
+
+    service_source = (ROOT / 'app/reports/storage/service.py').read_text()
+
+    service_tree = ast.parse(service_source)
+
+    recovery = next(
+        node
+        for node in service_tree.body
+        if isinstance(node, ast.FunctionDef) and node.name == 'load_report_recovery_metadata'
+    )
+
+    candidate = next(
+        node
+        for node in service_tree.body
+        if isinstance(node, ast.FunctionDef) and node.name == 'load_report_candidate_metadata'
+    )
+
+    recovery_code = ast.unparse(recovery)
+
+    assert 'load_report_candidate_metadata(recovery=True)' in recovery_code
+    assert 'candidate_presentation()' in ast.unparse(candidate)
+    assert 'get_report_storage_payload(' not in recovery_code
     assert "request.args.get('configure_backend', active_backend)" in helper
     assert "url_for('reports.save_database_storage_candidate')" in helper
     assert 'get_report_storage_payload(' not in helper
@@ -635,12 +955,20 @@ def test_storage_modal_rejection_keeps_compact_feedback_and_editable_form(backen
     ).read_text()
     html = env.get_template('form').render(
         database_candidate={'revision': '', 'status': 'Not configured'},
-        candidate_editable=True, candidate_title_id='recovery', candidate_simple_flow=True,
-        candidate_active_backend='local', candidate_selected_backend=backend,
-        candidate_local_url='/local', candidate_s3_url='/s3', candidate_save_url='/save',
-        candidate_recovery_url='/apply', candidate_local_apply={'epoch': 0},
-        candidate_local_location='/instance/artifact-storage/report', csrf_token=lambda: 'synthetic',
-        configuration_failed=True, configuration_failure_message='Review the destination.',
+        candidate_editable=True,
+        candidate_title_id='recovery',
+        candidate_simple_flow=True,
+        candidate_active_backend='local',
+        candidate_selected_backend=backend,
+        candidate_local_url='/local',
+        candidate_s3_url='/s3',
+        candidate_save_url='/save',
+        candidate_recovery_url='/apply',
+        candidate_local_apply={'epoch': 0},
+        candidate_local_location='/instance/artifact-storage/report',
+        csrf_token=lambda: 'synthetic',
+        configuration_failed=True,
+        configuration_failure_message='Review the destination.',
     )
     assert 'data-storage-configuration-feedback="rejected"' in html
     assert 'role="alert"' in html
@@ -666,11 +994,18 @@ def test_storage_backend_selection_swaps_only_dialog_content(backend, simple):
     ).read_text()
     html = env.get_template('form').render(
         database_candidate={'revision': '', 'status': 'Not configured'},
-        candidate_editable=True, candidate_title_id='candidate', candidate_simple_flow=simple,
-        candidate_active_backend='local', candidate_selected_backend=backend,
-        candidate_local_url='/local', candidate_s3_url='/s3', candidate_save_url='/save',
-        candidate_recovery_url='/apply', candidate_local_apply={'epoch': 0} if simple else {},
-        candidate_local_location='/instance/artifact-storage/report', csrf_token=lambda: 'synthetic',
+        candidate_editable=True,
+        candidate_title_id='candidate',
+        candidate_simple_flow=simple,
+        candidate_active_backend='local',
+        candidate_selected_backend=backend,
+        candidate_local_url='/local',
+        candidate_s3_url='/s3',
+        candidate_save_url='/save',
+        candidate_recovery_url='/apply',
+        candidate_local_apply={'epoch': 0} if simple else {},
+        candidate_local_location='/instance/artifact-storage/report',
+        csrf_token=lambda: 'synthetic',
     )
     assert html.count('id="candidate-content"') == 1
     assert 'data-storage-configuration-content' in html
@@ -678,7 +1013,13 @@ def test_storage_backend_selection_swaps_only_dialog_content(backend, simple):
     assert html.count('hx-target="#candidate-content"') == 2
     assert html.count('hx-select="#candidate-content"') == 2
     assert html.count('hx-swap="outerHTML show:none"') == 2
-    assert html.count('hx-push-url="false"') == 2
+    navigation = html.split('aria-label="Storage configuration backend">', 1)[1].split('</nav>', 1)[0]
+
+    assert navigation.count('hx-push-url="false"') == 2
+
+    if simple and backend == 's3':
+        submission = html.split('hx-post="/save"', 1)[1].split('>', 1)[0]
+        assert 'hx-push-url="false"' in submission
     assert html.count('hx-sync="closest dialog:replace"') == 2
     assert html.index('id="candidate-content"') < html.index('<footer') < html.index('</dialog>')
     assert ('name="secret_access_key"' in html) is (backend == 's3')
@@ -690,7 +1031,7 @@ def test_degraded_storage_htmx_selection_preserves_fragment_identity():
     assert "render_template('components/storage_candidate_form.html', **recovery_context)" in source
     assert "'candidate_title_id': 'report-database-candidate-title'" in source
     script = (ROOT / 'app/static/js/native_dialogs.js').read_text()
-    assert "[data-storage-configuration-choice][hx-get]" in script
+    assert '[data-storage-configuration-choice][hx-get]' in script
     assert "window.htmx?.trigger(choice, 'htmx:abort')" in script
 
 
@@ -704,10 +1045,17 @@ def test_simple_s3_form_defaults_path_style_without_overriding_saved_style(style
     if style is not None:
         candidate['force_path_style'] = style
     html = env.get_template('form').render(
-        database_candidate=candidate, candidate_editable=True, candidate_title_id='candidate',
-        candidate_simple_flow=True, candidate_active_backend='local', candidate_selected_backend='s3',
-        candidate_local_url='/local', candidate_s3_url='/s3', candidate_save_url='/save',
-        candidate_local_apply={'epoch': 0}, csrf_token=lambda: 'synthetic',
+        database_candidate=candidate,
+        candidate_editable=True,
+        candidate_title_id='candidate',
+        candidate_simple_flow=True,
+        candidate_active_backend='local',
+        candidate_selected_backend='s3',
+        candidate_local_url='/local',
+        candidate_s3_url='/s3',
+        candidate_save_url='/save',
+        candidate_local_apply={'epoch': 0},
+        csrf_token=lambda: 'synthetic',
     )
     assert f'<option value="{expected}" selected>' in html
     assert 'hx-post="/save"' in html
@@ -716,21 +1064,35 @@ def test_simple_s3_form_defaults_path_style_without_overriding_saved_style(style
     assert 'data-report-s3-configuration-submit' in html
 
 
-@pytest.mark.parametrize('reason, expected', [
-    ('Storage addressing style differs from the deployment target.', 'Addressing Style differs'),
-    ('Storage bucket differs from the deployment target.', 'Bucket differs'),
-    ('Storage endpoint is outside approved outbound origins.', 'approved outbound origin'),
-    ('Archive and Report targets must be independent.', 'separate buckets'),
-    ('synthetic-private-value', 'could not be qualified'),
-])
+@pytest.mark.parametrize(
+    'reason, expected',
+    [
+        ('Storage addressing style differs from the deployment target.', 'Addressing Style differs'),
+        ('Storage bucket differs from the deployment target.', 'Bucket differs'),
+        ('Storage endpoint is outside approved outbound origins.', 'approved outbound origin'),
+        ('Archive and Report targets must be independent.', 'separate buckets'),
+        ('synthetic-private-value', 'could not be qualified'),
+    ],
+)
 def test_s3_target_rejection_uses_allowlisted_public_reason(reason, expected):
     source = ast.parse((ROOT / 'app/reports/storage/routes.py').read_text())
-    helper = next(node for node in source.body if isinstance(node, ast.FunctionDef)
-                  and node.name == '_configuration_submit_failure')
+    helper = next(
+        node
+        for node in source.body
+        if isinstance(node, ast.FunctionDef) and node.name == '_configuration_submit_failure'
+    )
     logger = Mock()
-    namespace = {'logger': logger, **{name: type(name, (RuntimeError,), {}) for name in (
-        'JobWorkerUnavailable', 'JobQuotaExceeded', 'StorageJobDispatchDeferred',
-    )}}
+    namespace = {
+        'logger': logger,
+        **{
+            name: type(name, (RuntimeError,), {})
+            for name in (
+                'JobWorkerUnavailable',
+                'JobQuotaExceeded',
+                'StorageJobDispatchDeferred',
+            )
+        },
+    }
     exec(compile(ast.Module(body=[helper], type_ignores=[]), 'routes.py', 'exec'), namespace)
     message = namespace['_configuration_submit_failure']('candidate_target', ValueError(reason))
     assert expected in message
@@ -739,16 +1101,20 @@ def test_s3_target_rejection_uses_allowlisted_public_reason(reason, expected):
 
 
 def test_s3_precommit_rejection_swaps_feedback_without_echoing_form():
-    source = (ROOT / 'app/reports/storage/routes.py').read_text()
-    helper = source.split('def _configure_development_s3()', 1)[1].split('def _candidate_actor', 1)[0]
-    assert "stage = 'candidate_save'" in helper
-    assert "stage = 'candidate_target'" in helper
+    helper = _report_route_function('_configure_development_s3')
+    service = _report_service_function('submit_report_s3_configuration')
+    assert "stage = 'candidate_save'" in service
+    assert "stage = 'candidate_target'" in service
+    assert 'submit_report_s3_configuration(' in helper
+    assert 'stage, exc = (exc.stage, exc.error)' in helper or 'stage, exc = exc.stage, exc.error' in helper
     assert "if partial_feedback and stage not in {'audit', 'dispatch'}:" in helper
-    assert "'reports/storage/_configuration_rejection.html', configuration_failure_message=message" in helper
+    assert "'reports/storage/_configuration_rejection.html', configuration_failure_message=message" in ' '.join(
+        helper.split()
+    )
     assert "'HX-Redirect': destination" in helper
     script = (ROOT / 'app/static/js/native_dialogs.js').read_text()
-    assert "[data-report-s3-configuration-submit].htmx-request" in script
-    assert "form.querySelectorAll('input[type=\"password\"]')" in script
+    assert '[data-report-s3-configuration-submit].htmx-request' in script
+    assert 'form.querySelectorAll(\'input[type="password"]\')' in script
 
 
 def test_simple_s3_form_does_not_require_original_reader():
@@ -756,15 +1122,28 @@ def test_simple_s3_form_does_not_require_original_reader():
     env.loader.mapping['reports/storage/_simple_configuration.html'] = (
         ROOT / 'app/templates/reports/storage/_simple_configuration.html'
     ).read_text()
-    candidate = {'revision': '', 'status': 'Not configured', 'historical_reader': {
-        'required': True, 'endpoint_url': 'https://storage.example.invalid',
-        'bucket': 'old-bucket', 'prefix': 'reports',
-    }}
+    candidate = {
+        'revision': '',
+        'status': 'Not configured',
+        'historical_reader': {
+            'required': True,
+            'endpoint_url': 'https://storage.example.invalid',
+            'bucket': 'old-bucket',
+            'prefix': 'reports',
+        },
+    }
     html = env.get_template('form').render(
-        database_candidate=candidate, candidate_editable=True, candidate_title_id='candidate',
-        candidate_simple_flow=True, candidate_active_backend='local', candidate_selected_backend='s3',
-        candidate_local_url='/local', candidate_s3_url='/s3', candidate_save_url='/save',
-        candidate_local_apply={'epoch': 0}, csrf_token=lambda: 'synthetic',
+        database_candidate=candidate,
+        candidate_editable=True,
+        candidate_title_id='candidate',
+        candidate_simple_flow=True,
+        candidate_active_backend='local',
+        candidate_selected_backend='s3',
+        candidate_local_url='/local',
+        candidate_s3_url='/s3',
+        candidate_save_url='/save',
+        candidate_local_apply={'epoch': 0},
+        csrf_token=lambda: 'synthetic',
     )
     assert 'Original S3 Reports' not in html
     assert 'name="legacy_access_key_id"' not in html
@@ -779,15 +1158,27 @@ def test_configuration_does_not_present_historical_disposition(backend):
     env.loader.mapping['reports/storage/_simple_configuration.html'] = (
         ROOT / 'app/templates/reports/storage/_simple_configuration.html'
     ).read_text()
-    historical = {'count': 2, 'scope': 'a' * 64, 'endpoint_url': 'https://storage.example.invalid',
-                  'bucket': 'previous-bucket', 'prefix': 'reports'}
+    historical = {
+        'count': 2,
+        'scope': 'a' * 64,
+        'endpoint_url': 'https://storage.example.invalid',
+        'bucket': 'previous-bucket',
+        'prefix': 'reports',
+    }
     html = env.get_template('form').render(
         database_candidate={'revision': '', 'historical_handling': historical},
-        candidate_editable=True, candidate_title_id='candidate', candidate_simple_flow=True,
-        candidate_active_backend='s3', candidate_selected_backend=backend,
-        candidate_local_url='/local', candidate_s3_url='/s3', candidate_save_url='/save',
-        candidate_recovery_url='/apply', candidate_local_apply={'epoch': 1, 'historical_handling': historical},
-        candidate_local_location='/instance/artifact-storage/report', csrf_token=lambda: 'synthetic',
+        candidate_editable=True,
+        candidate_title_id='candidate',
+        candidate_simple_flow=True,
+        candidate_active_backend='s3',
+        candidate_selected_backend=backend,
+        candidate_local_url='/local',
+        candidate_s3_url='/s3',
+        candidate_save_url='/save',
+        candidate_recovery_url='/apply',
+        candidate_local_apply={'epoch': 1, 'historical_handling': historical},
+        candidate_local_location='/instance/artifact-storage/report',
+        csrf_token=lambda: 'synthetic',
     )
     assert 'Historical Artifact Handling' not in html
     assert 'name="historical_ack"' not in html
@@ -796,9 +1187,11 @@ def test_configuration_does_not_present_historical_disposition(backend):
 
 
 def test_s3_configuration_verifies_target_without_historical_acknowledgement():
-    source = ast.parse((ROOT / 'app/reports/storage/routes.py').read_text())
+    source = ast.parse((ROOT / 'app/reports/storage/configuration_service.py').read_text())
     configure = next(
-        node for node in source.body if isinstance(node, ast.FunctionDef) and node.name == '_configure_development_s3'
+        node
+        for node in source.body
+        if isinstance(node, ast.FunctionDef) and node.name == 'submit_report_s3_configuration'
     )
     calls = {
         node.func.id: node.lineno
@@ -812,10 +1205,11 @@ def test_s3_configuration_verifies_target_without_historical_acknowledgement():
 
 
 def test_local_configuration_validates_path_without_historical_acknowledgement():
-    source = ast.parse((ROOT / 'app/reports/storage/routes.py').read_text())
+    source = ast.parse((ROOT / 'app/reports/storage/configuration_service.py').read_text())
     configure = next(
-        node for node in source.body
-        if isinstance(node, ast.FunctionDef) and node.name == 'apply_database_storage_recovery'
+        node
+        for node in source.body
+        if isinstance(node, ast.FunctionDef) and node.name == 'submit_report_local_configuration'
     )
     calls = {
         node.func.id: node.lineno
@@ -830,7 +1224,9 @@ def test_local_configuration_validates_path_without_historical_acknowledgement()
 def test_acknowledgement_failure_uses_specific_redacted_feedback():
     source = ast.parse((ROOT / 'app/reports/storage/routes.py').read_text())
     helper = next(
-        node for node in source.body if isinstance(node, ast.FunctionDef) and node.name == '_configuration_submit_failure'
+        node
+        for node in source.body
+        if isinstance(node, ast.FunctionDef) and node.name == '_configuration_submit_failure'
     )
     logger = Mock()
     namespace = {
@@ -847,7 +1243,9 @@ def test_acknowledgement_failure_uses_specific_redacted_feedback():
     assert feedback('candidate_target', ValueError('Unexpected ambient AWS trust configuration.')) == (
         'Review the deployment AWS TLS trust configuration.'
     )
-    assert 'synthetic-private-value' not in feedback('historical_acknowledgement', ValueError('synthetic-private-value'))
+    assert 'synthetic-private-value' not in feedback(
+        'historical_acknowledgement', ValueError('synthetic-private-value')
+    )
 
 
 def test_native_dialog_acknowledgement_gate_uses_form_associated_submit_and_reset():
@@ -869,10 +1267,16 @@ def test_simple_s3_form_exposes_only_approved_tls_modes(mode):
     ).read_text()
     html = env.get_template('form').render(
         database_candidate={'revision': '', 'status': 'Not configured', 'trust_mode': mode},
-        candidate_editable=True, candidate_title_id='candidate', candidate_simple_flow=True,
-        candidate_active_backend='local', candidate_selected_backend='s3',
-        candidate_local_url='/local', candidate_s3_url='/s3', candidate_save_url='/save',
-        candidate_local_apply={'epoch': 0}, csrf_token=lambda: 'synthetic',
+        candidate_editable=True,
+        candidate_title_id='candidate',
+        candidate_simple_flow=True,
+        candidate_active_backend='local',
+        candidate_selected_backend='s3',
+        candidate_local_url='/local',
+        candidate_s3_url='/s3',
+        candidate_save_url='/save',
+        candidate_local_apply={'epoch': 0},
+        csrf_token=lambda: 'synthetic',
     )
     assert 'System CA Trust' in html and 'Custom CA Trust' in html
     assert 'Certificate and hostname verification are always required.' in html
@@ -894,12 +1298,19 @@ def test_simple_s3_form_exposes_only_approved_tls_modes(mode):
 
 def test_simple_s3_dispatch_passes_expected_trust_to_admission():
     source = (ROOT / 'app/reports/storage/routes.py').read_text()
-    helper = source.split('def _configure_development_s3()', 1)[1].split('def _candidate_actor', 1)[0]
-    assert "trust_mode=request.form['trust_mode']" in helper
-    assert 'uploaded_ca=uploaded_ca, require_custom_ca_file=True' in helper
-    assert helper.index('_submitted_storage_ca()') < helper.index('save_candidate(request.form)')
-    assert helper.index('stage_candidate_target(') < helper.index('enqueue_report_storage_recovery(')
-    assert "Storage TLS trust mode differs from approved endpoint trust." in source
+    route = _report_route_function('_configure_development_s3')
+    helper = _report_service_function('submit_report_s3_configuration')
+
+    assert 'load_uploaded_ca=_submitted_storage_ca' in route
+    assert "trust_mode=values['trust_mode']" in helper
+    assert 'uploaded_ca=uploaded_ca' in helper
+    assert 'require_custom_ca_file=True' in helper
+
+    assert helper.index('load_uploaded_ca()') < helper.index('save_candidate(values)')
+    assert helper.index('stage_candidate_target(') < helper.index('db.session.commit()')
+    assert helper.index('db.session.commit()') < helper.index('enqueue_report_storage_recovery(')
+
+    assert 'Storage TLS trust mode differs from approved endpoint trust.' in source
 
 
 def test_storage_file_control_is_reset_when_system_trust_selected():
@@ -911,33 +1322,54 @@ def test_storage_file_control_is_reset_when_system_trust_selected():
 
 
 def test_report_domain_policy_uses_password_proven_dev_reauthentication():
-    source = ast.parse((ROOT / 'app/reports/storage/routes.py').read_text())
-    route = next(
-        node for node in source.body
-        if isinstance(node, ast.FunctionDef) and node.name == 'save_report_domain_policy'
+    route = _report_route_function('save_report_domain_policy')
+    code = _report_service_function('save_report_policy_configuration')
+    tree = ast.parse(code)
+
+    actor = next(
+        node for node in ast.walk(tree) if isinstance(node, ast.Call) and ast.unparse(node.func) == '_candidate_actor'
     )
-    calls = [node for node in ast.walk(route) if isinstance(node, ast.Call)]
-    actor = next(node for node in calls if ast.unparse(node.func) == '_candidate_actor')
-    assert len(actor.keywords) == 1
-    assert actor.keywords[0].arg == 'allow_development_reauthentication'
-    assert isinstance(actor.keywords[0].value, ast.Constant) and actor.keywords[0].value.value is True
-    code = ast.unparse(route)
+
+    keywords = {kw.arg: ast.unparse(kw.value) for kw in actor.keywords}
+
+    assert keywords == {
+        'actor_id': 'actor_id',
+        'session_identifier': 'session_identifier',
+        'fresh': 'fresh',
+        'values': 'values',
+        'allow_development_reauthentication': 'True',
+    }
+
     assert "actor.has_permission('reports.manage_schedules')" in code
-    assert "expected_revision=int(request.form['revision'])" in code
-    assert 'REPORT_DOMAIN_POLICY_SAVE=FAIL stage=%s error=%s' in code
-    assert 'db.session.rollback()' in code and 'db.session.commit()' in code
+    assert "expected_revision=int(values['revision'])" in code
+    assert 'REPORT_DOMAIN_POLICY_SAVE=FAIL stage=%s error=%s' in route
+    assert 'save_report_policy_configuration(' in route
+    assert 'db.session.rollback()' in code
+    assert 'db.session.commit()' in code
+    assert code.index('stage_operational_activity(') < code.index('db.session.commit()')
 
 
 @pytest.mark.parametrize('mode', ['system', 'custom'])
 def test_archive_explicit_tls_reuses_shared_public_ca_controls(mode):
-    html = _storage_form_environment().get_template('form').render(
-        database_candidate={'revision': '', 'status': 'Not configured', 'trust_mode': mode},
-        candidate_editable=True, candidate_explicit_tls=True, candidate_archive_flow=True,
-        archive_apply_epoch=19, candidate_title_id='archive', candidate_domain_label='Archive Storage',
-        candidate_active_backend='s3', candidate_selected_backend='s3',
-        candidate_save_url='/save', candidate_verify_url='/verify',
-        candidate_local_url='/local', candidate_s3_url='/s3',
-        csrf_token=lambda: 'synthetic',
+    html = (
+        _storage_form_environment()
+        .get_template('form')
+        .render(
+            database_candidate={'revision': '', 'status': 'Not configured', 'trust_mode': mode},
+            candidate_editable=True,
+            candidate_explicit_tls=True,
+            candidate_archive_flow=True,
+            archive_apply_epoch=19,
+            candidate_title_id='archive',
+            candidate_domain_label='Archive Storage',
+            candidate_active_backend='s3',
+            candidate_selected_backend='s3',
+            candidate_save_url='/save',
+            candidate_verify_url='/verify',
+            candidate_local_url='/local',
+            candidate_s3_url='/s3',
+            csrf_token=lambda: 'synthetic',
+        )
     )
     assert 'enctype="multipart/form-data"' in html
     assert f'name="trust_mode" value="{mode}" required checked' in html
@@ -953,24 +1385,39 @@ def test_archive_explicit_tls_reuses_shared_public_ca_controls(mode):
 
 
 def test_archive_candidate_uses_runtime_backend_and_explicit_trust_before_commit():
-    source = (ROOT / 'app/platform_operations/data_lifecycle/routes.py').read_text()
-    handler = source.split('def save_storage_candidate()', 1)[1].split('def verify_storage_candidate()', 1)[0]
-    assert 'uploaded_ca = submitted_storage_ca() if explicit_tls else None' in handler
+    source = ROUTE.read_text()
+    handler = _archive_service_function('save_archive_storage_configuration')
+
+    assert 'load_uploaded_ca=submitted_storage_ca' in source
+    assert 'uploaded_ca = load_uploaded_ca() if explicit_tls else None' in handler
     assert handler.index('stage_candidate_target(') < handler.index('db.session.commit()')
-    assert 'uploaded_ca=uploaded_ca, require_custom_ca_file=True' in handler
+    assert "trust_mode=values['trust_mode']" in handler
+    assert 'uploaded_ca=uploaded_ca' in handler
+    assert 'require_custom_ca_file=True' in handler
+
     template = (ROOT / 'app/templates/platform_operations/data_lifecycle/partials/_storage_candidate.html').read_text()
+
     assert 'lifecycle.storage.backend' in template
     assert "config.get('ARCHIVE_STORAGE_BACKEND'" not in template
 
 
 def test_archive_local_configuration_is_read_only_without_transition_authority():
-    html = _storage_form_environment().get_template('form').render(
-        database_candidate={'revision': '', 'status': 'Not configured'},
-        candidate_editable=True, candidate_archive_flow=True,
-        candidate_title_id='archive', candidate_domain_label='Archive Storage',
-        candidate_active_backend='s3', candidate_selected_backend='local',
-        candidate_local_location='/managed/archive', candidate_local_url='/local',
-        candidate_s3_url='/s3', csrf_token=lambda: 'synthetic',
+    html = (
+        _storage_form_environment()
+        .get_template('form')
+        .render(
+            database_candidate={'revision': '', 'status': 'Not configured'},
+            candidate_editable=True,
+            candidate_archive_flow=True,
+            candidate_title_id='archive',
+            candidate_domain_label='Archive Storage',
+            candidate_active_backend='s3',
+            candidate_selected_backend='local',
+            candidate_local_location='/managed/archive',
+            candidate_local_url='/local',
+            candidate_s3_url='/s3',
+            csrf_token=lambda: 'synthetic',
+        )
     )
     assert 'Storage Location' in html and '/managed/archive' in html
     assert 'Storage Configuration Unavailable' in html
@@ -981,10 +1428,24 @@ def test_archive_local_configuration_is_read_only_without_transition_authority()
 def test_archive_combined_candidate_dispatch_follows_save_commit():
     source = ROUTE.read_text()
     handler = source.split('def save_storage_candidate()', 1)[1].split('def verify_storage_candidate()', 1)[0]
-    assert 'actor = _storage_candidate_actor(simple_storage_configuration=combined)' in handler
-    assert "combined = explicit_tls and request.form.get('configure_and_verify') == 'true'" in handler
-    assert handler.index('db.session.commit()') < handler.index('_enqueue_storage_candidate_verification(revision, actor_id)')
+
+    save = _archive_service_function('save_archive_storage_configuration')
+    dispatch = _archive_service_function('dispatch_archive_candidate_configuration')
+
+    assert 'simple_storage_configuration=combined' in save
+    assert "combined = explicit_tls and values.get('configure_and_verify') == 'true'" in save
+    assert save.index('stage_operational_activity(') < save.index('db.session.commit()')
+    assert handler.index('save_archive_storage_configuration(') < handler.index(
+        'dispatch_archive_candidate_configuration('
+    )
+
+    assert '_enqueue_archive_configuration(' in dispatch
+    assert '_enqueue_storage_candidate_verification(revision, actor_id)' in dispatch
+    assert '_enqueue_storage_candidate_verification(' not in save
+    assert '_enqueue_archive_configuration(' not in save
     assert 'Archive Candidate Saved; Verification Not Queued' in handler
+    assert 'commit_prepared_selection' not in save
+    assert 'commit_prepared_selection' not in dispatch
     assert 'commit_prepared_selection' not in handler
 
 
@@ -1003,65 +1464,128 @@ def test_archive_combined_candidate_dispatch_follows_save_commit():
     ],
 )
 def test_archive_configuration_session_preserves_actor_and_native_proof(
-    development, simple, fresh, active, external, generation, allowed, accepted, proof,
+    monkeypatch,
+    development,
+    simple,
+    fresh,
+    active,
+    external,
+    generation,
+    allowed,
+    accepted,
+    proof,
 ):
-    from datetime import UTC, datetime
+    from flask import Flask, session
+    from werkzeug.datastructures import MultiDict
 
-    source = ast.parse(ROUTE.read_text())
-    actor_function = next(node for node in source.body if isinstance(node, ast.FunctionDef)
-                          and node.name == '_storage_candidate_actor')
-    actor_function.returns = None
-    actor = SimpleNamespace(id=1, is_active=active, is_external=external, auth_session_version=2,
-                            has_permission=lambda permission: allowed and permission == 'platform_operations.manage_data_lifecycle')
+    from app.platform_operations.data_lifecycle import service
+
+    actor = SimpleNamespace(
+        id=1,
+        is_active=active,
+        is_external=external,
+        auth_session_version=2,
+        has_permission=lambda permission: allowed and permission == 'platform_operations.manage_data_lifecycle',
+    )
+
+    store = Mock()
+    store.get.return_value = actor
+
     assure = Mock()
     csrf = Mock()
-    namespace = {
-        'validate_csrf': csrf,
-        'request': SimpleNamespace(form={'csrf_token': 'synthetic', 'current_password': 'test'}),
-        'current_user': actor,
-        'session': {'_user_id': '1:2'},
-        'parse_authenticated_user_identifier': lambda _: (1, generation),
-        'db': SimpleNamespace(session=SimpleNamespace(get=lambda *_a, **_kw: actor)),
-        'User': object,
-        'login_fresh': lambda: fresh,
-        'storage_configuration_available': lambda: development,
-        'require_personal_factor_assurance': assure,
-        'datetime': datetime, 'UTC': UTC,
-    }
-    exec(compile(ast.Module(body=[actor_function], type_ignores=[]), str(ROUTE), 'exec'), namespace)
-    invoke = namespace['_storage_candidate_actor']
-    if accepted:
-        assert invoke(simple_storage_configuration=simple) is actor
-    else:
-        with pytest.raises(ValueError):
-            invoke(simple_storage_configuration=simple)
+
+    monkeypatch.setattr(service, 'db', SimpleNamespace(session=store))
+    monkeypatch.setattr(service, 'validate_csrf', csrf)
+    monkeypatch.setattr(service, 'require_personal_factor_assurance', assure)
+    monkeypatch.setattr(
+        service,
+        'storage_configuration_available',
+        lambda: development,
+    )
+
+    app = Flask(__name__)
+    app.secret_key = 'synthetic-test-only'
+
+    with app.test_request_context():
+        session['_user_id'] = f'1:{generation}'
+        session['_fresh'] = fresh
+        original_session = dict(session)
+
+        def invoke():
+            return service._storage_candidate_actor(
+                actor_id=1,
+                session_identifier=session['_user_id'],
+                fresh=fresh,
+                values=MultiDict(
+                    {
+                        'csrf_token': 'synthetic',
+                        'current_password': 'test',
+                    }
+                ),
+                simple_storage_configuration=simple,
+            )
+
+        if accepted:
+            assert invoke() is actor
+        else:
+            with pytest.raises(ValueError):
+                invoke()
+
+        assert dict(session) == original_session
+
     csrf.assert_called_once_with('synthetic')
+
+    store.get.assert_called_once_with(
+        service.User,
+        1,
+        with_for_update={'of': service.User},
+        populate_existing=True,
+    )
+
     assert assure.call_count == int(proof)
+
     if proof:
         assert assure.call_args.kwargs['strict_primary'] is True
-    assert namespace['session'] == {'_user_id': '1:2'}
+        assert assure.call_args.args == (actor, 'test')
 
 
 def test_archive_password_exception_is_explicit_and_capability_scoped():
-    source = ROUTE.read_text()
-    save = source.split('def save_storage_candidate()', 1)[1].split('def verify_storage_candidate()', 1)[0]
-    verify = source.split('def verify_storage_candidate()', 1)[1]
-    assert "combined = explicit_tls and request.form.get('configure_and_verify') == 'true'" in save
-    assert "explicit_tls = storage_configuration_available()" in save
+    save = _archive_service_function('save_archive_storage_configuration')
+    verify = _archive_service_function('submit_archive_candidate_verification')
+    actor = _archive_service_function('_storage_candidate_actor')
+
+    assert "combined = explicit_tls and values.get('configure_and_verify') == 'true'" in save
+    assert 'explicit_tls = storage_configuration_available()' in save
     assert "fields.add('current_password')" in save
     assert 'if storage_configuration_available() and adopting:' in save
-    assert "simple_retry = storage_configuration_available() and request.form.get('simple_configuration') == 'true'" in verify
+    assert "simple_retry = storage_configuration_available() and values.get('simple_configuration') == 'true'" in verify
     assert "fields.add('simple_configuration' if simple_retry else 'current_password')" in verify
+    assert 'simple_storage_configuration=combined' in save
+    assert 'simple_storage_configuration=simple_retry' in verify
+    assert 'if not (simple_storage_configuration and storage_configuration_available()):' in actor
+    assert 'require_personal_factor_assurance(' in actor
+    assert 'strict_primary=True' in actor
 
 
 def test_archive_local_configuration_has_real_form_and_footer_action():
-    html = _storage_form_environment().get_template('form').render(
-        database_candidate={'revision': '', 'status': 'Not configured'},
-        candidate_editable=True, candidate_archive_flow=True, archive_apply_epoch=0,
-        candidate_title_id='archive', candidate_domain_label='Archive Storage',
-        candidate_active_backend='s3', candidate_selected_backend='local',
-        candidate_local_location='/managed/archive', candidate_local_apply_url='/apply',
-        candidate_local_url='/local', candidate_s3_url='/s3', csrf_token=lambda: 'synthetic',
+    html = (
+        _storage_form_environment()
+        .get_template('form')
+        .render(
+            database_candidate={'revision': '', 'status': 'Not configured'},
+            candidate_editable=True,
+            candidate_archive_flow=True,
+            archive_apply_epoch=0,
+            candidate_title_id='archive',
+            candidate_domain_label='Archive Storage',
+            candidate_active_backend='s3',
+            candidate_selected_backend='local',
+            candidate_local_location='/managed/archive',
+            candidate_local_apply_url='/apply',
+            candidate_local_url='/local',
+            candidate_s3_url='/s3',
+            csrf_token=lambda: 'synthetic',
+        )
     )
     assert 'action="/apply"' in html
     assert 'type="text" name="local_path" value="/managed/archive" required maxlength="1024"' in html
@@ -1074,26 +1598,32 @@ def test_archive_local_configuration_has_real_form_and_footer_action():
 
 
 def test_archive_apply_uses_global_configuration_capability():
-    source = ROUTE.read_text()
-    local = source.split('def apply_local_storage()', 1)[1].split('def save_storage_candidate()', 1)[0]
+    local = _archive_service_function('submit_archive_local_configuration')
+    save = _archive_service_function('save_archive_storage_configuration')
+
     assert 'if not storage_configuration_available():' in local
-    assert "actor = _storage_candidate_actor(simple_storage_configuration=True)" in local
-    assert '_archive_configuration_epoch()' in local
+    assert 'simple_storage_configuration=True' in local
+    assert '_archive_configuration_epoch(values)' in local
     assert '_enqueue_archive_configuration(' in local
-    assert "activate = combined and request.form.get('activate_storage') == 'true'" in source
+    assert "activate = combined and values.get('activate_storage') == 'true'" in save
+    assert local.index('db.session.commit()') < local.index('_enqueue_archive_configuration(')
 
 
 def test_archive_local_path_is_validated_and_carried_to_worker():
-    source = ROUTE.read_text()
-    local = source.split('def apply_local_storage()', 1)[1].split('def save_storage_candidate()', 1)[0]
-    assert "validate_managed_local_directory(request.form['local_path'].strip(), domain='archive')" in local
-    assert 'backend=\'local\', revision=None, local_path=local_path' in local
+    local = _archive_service_function('submit_archive_local_configuration')
+
+    assert "validate_managed_local_directory(values['local_path'].strip(), domain='archive')" in local
+    assert "backend='local', revision=None, local_path=local_path" in local
+
     worker = (ROOT / 'app/platform_operations/data_lifecycle/storage_apply.py').read_text()
+
     shared = (ROOT / 'app/artifact_storage/configuration.py').read_text()
+
     assert "local_path = payload['local_path']" in shared
-    assert "stage_configured_local_profile(domain, local_path, actor_id=actor.id)" in shared
+    assert 'stage_configured_local_profile(domain, local_path, actor_id=actor.id)' in shared
     assert "stage_storage_configuration('archive', job)" in worker
     assert 'with storage_runtime_pair_lock():' in worker
+
     script = (ROOT / 'app/static/js/native_dialogs.js').read_text()
     assert 'data-archive-historical-cutoff' not in script
 
@@ -1103,11 +1633,403 @@ def test_archive_s3_submission_preserves_unsaved_fields_on_precommit_rejection()
     handler = source.split('def save_storage_candidate()', 1)[1].split('def verify_storage_candidate()', 1)[0]
     assert "request.headers.get('HX-Target') == 'archive-database-candidate-title-feedback'" in handler
     assert "if partial_feedback and stage != 'audit':" in handler
-    assert "'reports/storage/_configuration_rejection.html', configuration_failure_message=message" in handler
+    assert "'reports/storage/_configuration_rejection.html', configuration_failure_message=message" in ' '.join(
+        handler.split()
+    )
     assert "'HX-Redirect': destination" in handler
-    assert "queue_feedback=True" not in handler
-    template = (ROOT / 'app/templates/platform_operations/data_lifecycle/partials/_storage_configuration.html').read_text()
+    assert 'queue_feedback=True' not in handler
+    template = (
+        ROOT / 'app/templates/platform_operations/data_lifecycle/partials/_storage_configuration.html'
+    ).read_text()
     assert 'data-report-s3-configuration-submit hx-post="{{ candidate_save_url }}"' in template
     assert 'hx-target="#{{ candidate_title_id }}-feedback"' in template
     assert 'hx-encoding="multipart/form-data"' in template
     assert 'hx-sync="closest dialog:drop"' in template
+
+
+def _archive_service_function(name: str) -> str:
+    path = ROOT / 'app/platform_operations/data_lifecycle/service.py'
+    tree = ast.parse(path.read_text(encoding='utf-8'))
+
+    function = next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == name)
+
+    return ast.unparse(function)
+
+
+@pytest.mark.parametrize('activate', (True, False))
+@pytest.mark.parametrize(
+    'failure',
+    ('none', 'actor', 'target', 'audit', 'commit', 'dispatch'),
+)
+def test_archive_application_commit_and_dispatch_boundary(
+    monkeypatch,
+    activate,
+    failure,
+):
+    from werkzeug.datastructures import MultiDict
+
+    from app.platform_operations.data_lifecycle import service
+
+    events = []
+    error = RuntimeError('Synthetic transaction failure')
+
+    actor = SimpleNamespace(id=17, auth_session_version=8)
+    job = SimpleNamespace(id=25)
+    revision = 'a' * 32
+
+    def step(name, result=None):
+        def execute(*args, **kwargs):
+            events.append(name)
+            if failure == name:
+                raise error
+            return result
+
+        return Mock(side_effect=execute)
+
+    store = Mock()
+    store.flush = step('flush')
+    store.commit = step('commit')
+    store.rollback = step('rollback')
+
+    actor_gate = step('actor', actor)
+    epoch_gate = step('epoch', 19)
+    upload = step('ca', b'synthetic-public-ca')
+    save = step('save', revision)
+    target = step('target', True)
+    audit = step('audit')
+    apply = step('dispatch', (job, True))
+    verify = step('dispatch', (job, True))
+
+    monkeypatch.setattr(service, 'db', SimpleNamespace(session=store))
+    monkeypatch.setattr(service, 'storage_configuration_available', lambda: True)
+    monkeypatch.setattr(service, '_storage_candidate_actor', actor_gate)
+    monkeypatch.setattr(service, '_archive_configuration_epoch', epoch_gate)
+    monkeypatch.setattr(service, 'save_candidate', save)
+    monkeypatch.setattr(service, 'stage_candidate_target', target)
+    monkeypatch.setattr(service, 'stage_operational_activity', audit)
+    monkeypatch.setattr(service, '_enqueue_archive_configuration', apply)
+    monkeypatch.setattr(service, '_enqueue_storage_candidate_verification', verify)
+
+    values = MultiDict(
+        {
+            'csrf_token': 'synthetic',
+            'revision': '',
+            'endpoint_url': 'https://storage.example.invalid',
+            'bucket': 'archives',
+            'region': 'us-east-1',
+            'prefix': 'archive',
+            'force_path_style': 'true',
+            'access_key_id': 'synthetic-access',
+            'secret_access_key': 'synthetic-secret',
+            'trust_mode': 'custom',
+            'configure_and_verify': 'true',
+        }
+    )
+
+    if activate:
+        values['activate_storage'] = 'true'
+        values['epoch'] = '19'
+
+    def execute():
+        result = service.save_archive_storage_configuration(
+            actor_id=17,
+            session_identifier='17:8',
+            fresh=True,
+            values=values,
+            has_files=True,
+            load_uploaded_ca=upload,
+        )
+
+        assert result == (
+            17,
+            8,
+            revision,
+            True,
+            activate,
+            19 if activate else None,
+        )
+
+        return service.dispatch_archive_candidate_configuration(
+            actor_id=result[0],
+            generation=result[1],
+            revision=result[2],
+            activate=result[4],
+            epoch=result[5],
+        )
+
+    expected = ['actor']
+
+    if activate:
+        expected.append('epoch')
+
+    expected.extend(
+        [
+            'ca',
+            'save',
+            'flush',
+            'target',
+            'audit',
+            'commit',
+            'dispatch',
+        ]
+    )
+
+    if failure == 'none':
+        assert execute() == (job, True)
+        assert events == expected
+        store.rollback.assert_not_called()
+    else:
+        with pytest.raises(service.ArchiveStorageSubmissionError) as exc:
+            execute()
+
+        assert exc.value.error is error
+
+        stages = {
+            'actor': 'authorization',
+            'target': 'candidate_target',
+            'audit': 'audit',
+            'commit': 'audit',
+            'dispatch': 'dispatch',
+        }
+
+        assert exc.value.stage == stages[failure]
+        assert events == expected[: expected.index(failure) + 1] + ['rollback']
+        store.rollback.assert_called_once_with()
+
+    if 'target' in events:
+        target.assert_called_once_with(
+            'archive',
+            revision,
+            trust_mode='custom',
+            uploaded_ca=b'synthetic-public-ca',
+            require_custom_ca_file=True,
+        )
+
+    if 'dispatch' in events:
+        store.commit.assert_called_once_with()
+
+        if activate:
+            apply.assert_called_once_with(
+                actor_id=17,
+                auth_generation=8,
+                epoch=19,
+                backend='s3',
+                revision=revision,
+            )
+            verify.assert_not_called()
+        else:
+            verify.assert_called_once_with(revision, 17)
+            apply.assert_not_called()
+    else:
+        apply.assert_not_called()
+        verify.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    'condition,accepted',
+    [
+        ('qualified', True),
+        ('missing_id', False),
+        ('missing_job', False),
+        ('foreign_actor', False),
+        ('foreign_job_type', False),
+        ('foreign_operation', False),
+        ('foreign_scope', False),
+        ('historical_reconnect', False),
+    ],
+)
+def test_report_configuration_job_scope(monkeypatch, condition, accepted):
+    from app.reports.storage import service
+
+    job = SimpleNamespace(
+        id=42,
+        requested_by_user_id=17,
+        job_type='report_storage',
+        operation='recover_same_target',
+        scope_key='s3-recovery',
+        payload_json={'backend': 's3'},
+    )
+
+    job_id = 42
+
+    if condition == 'missing_id':
+        job_id = None
+    elif condition == 'missing_job':
+        job = None
+    elif condition == 'foreign_actor':
+        job.requested_by_user_id = 18
+    elif condition == 'foreign_job_type':
+        job.job_type = 'data_lifecycle'
+    elif condition == 'foreign_operation':
+        job.operation = 'verify'
+    elif condition == 'foreign_scope':
+        job.scope_key = 'another-scope'
+    elif condition == 'historical_reconnect':
+        job.payload_json['reconnect_report_id'] = 99
+
+    store = Mock()
+    store.get.return_value = job
+
+    monkeypatch.setattr(service, 'db', SimpleNamespace(session=store))
+
+    result = service.get_report_configuration_job(
+        job_id,
+        actor_id=17,
+    )
+
+    if accepted:
+        assert result is job
+    else:
+        assert result is None
+
+    if job_id is None:
+        store.get.assert_not_called()
+    else:
+        store.get.assert_called_once_with(service.JobExecution, job_id)
+
+    store.commit.assert_not_called()
+
+
+def _report_service_function(name: str) -> str:
+    path = ROOT / 'app/reports/storage/configuration_service.py'
+    tree = ast.parse(path.read_text(encoding='utf-8'))
+    return ast.unparse(next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == name))
+
+
+def _report_route_function(name: str) -> str:
+    path = ROOT / 'app/reports/storage/routes.py'
+    tree = ast.parse(path.read_text(encoding='utf-8'))
+    return ast.unparse(next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == name))
+
+
+@pytest.mark.parametrize(
+    'failure',
+    ('none', 'actor', 'ca', 'selection', 'save', 'flush', 'target', 'audit', 'commit', 'dispatch'),
+)
+def test_report_application_commit_and_dispatch_boundary(monkeypatch, failure):
+    from werkzeug.datastructures import MultiDict
+
+    from app.reports.storage import configuration_service as service
+
+    events = []
+    error = RuntimeError('Synthetic transaction failure')
+    actor = SimpleNamespace(id=17, auth_session_version=8)
+    job = SimpleNamespace(id=25)
+    revision = 'a' * 32
+
+    def step(name, result=None):
+        def execute(*args, **kwargs):
+            events.append(name)
+            if name == failure:
+                raise error
+            return result
+
+        return Mock(side_effect=execute)
+
+    store = Mock()
+    store.flush = step('flush')
+    store.commit = step('commit')
+    store.rollback = step('rollback')
+
+    actor_gate = step('actor', actor)
+    upload = step('ca', b'synthetic-public-ca')
+    selection = step('selection', SimpleNamespace(source='committed', epoch=19))
+    save = step('save', revision)
+    target = step('target', True)
+    audit = step('audit')
+    dispatch = step('dispatch', SimpleNamespace(job=job))
+
+    monkeypatch.setattr(service, 'db', SimpleNamespace(session=store))
+    monkeypatch.setattr(service, '_candidate_actor', actor_gate)
+    monkeypatch.setattr(service, 'runtime_status_selection', selection)
+    monkeypatch.setattr(service, 'save_candidate', save)
+    monkeypatch.setattr(service, 'stage_candidate_target', target)
+    monkeypatch.setattr(service, 'stage_operational_activity', audit)
+    monkeypatch.setattr(service, 'enqueue_report_storage_recovery', dispatch)
+
+    values = MultiDict(
+        {
+            'csrf_token': 'synthetic',
+            'configure_and_verify': 'true',
+            'revision': '',
+            'endpoint_url': 'https://storage.example.invalid',
+            'bucket': 'reports',
+            'region': 'us-east-1',
+            'prefix': 'reports',
+            'force_path_style': 'true',
+            'access_key_id': 'synthetic-access',
+            'secret_access_key': 'synthetic-secret',
+            'trust_mode': 'custom',
+            'epoch': '19',
+        }
+    )
+
+    def execute():
+        return service.submit_report_s3_configuration(
+            actor_id=17,
+            session_identifier='17:8',
+            fresh=True,
+            values=values,
+            load_uploaded_ca=upload,
+        )
+
+    expected = [
+        'actor',
+        'ca',
+        'selection',
+        'save',
+        'flush',
+        'target',
+        'audit',
+        'commit',
+        'dispatch',
+    ]
+
+    if failure == 'none':
+        assert execute() == (17, 25)
+        assert events == expected
+        store.rollback.assert_not_called()
+    else:
+        with pytest.raises(service.ReportStorageSubmissionError) as exc:
+            execute()
+
+        stages = {
+            'actor': 'authorization',
+            'ca': 'candidate_target',
+            'selection': 'selection',
+            'save': 'candidate_save',
+            'flush': 'candidate_save',
+            'target': 'candidate_target',
+            'audit': 'audit',
+            'commit': 'audit',
+            'dispatch': 'dispatch',
+        }
+
+        assert exc.value.error is error
+        assert exc.value.stage == stages[failure]
+        assert events == expected[: expected.index(failure) + 1] + ['rollback']
+        store.rollback.assert_called_once_with()
+
+    if 'target' in events:
+        target.assert_called_once_with(
+            'report',
+            revision,
+            trust_mode='custom',
+            uploaded_ca=b'synthetic-public-ca',
+            require_custom_ca_file=True,
+        )
+
+    if 'dispatch' in events:
+        store.commit.assert_called_once_with()
+
+        dispatch.assert_called_once_with(
+            revision=revision,
+            epoch=19,
+            backend='s3',
+            requested_by_user_id=17,
+            auth_generation=8,
+            verify_candidate=True,
+            configuration_only=True,
+        )
+    else:
+        dispatch.assert_not_called()

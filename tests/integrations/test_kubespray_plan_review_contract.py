@@ -45,15 +45,23 @@ def _connection() -> SimpleNamespace:
             'ansible_runner_version': ANSIBLE_RUNNER_VERSION,
             'kubespray_release': KUBESPRAY_RELEASE,
             'local_inventory_store_receipt': {
-                'schema_version': 1, 'version': 1, 'execution_authorized': False,
-                'provider_id': 22, 'provider_key': 'openbao',
+                'schema_version': 1,
+                'version': 1,
+                'execution_authorized': False,
+                'provider_id': 22,
+                'provider_key': 'openbao',
                 'provider_origin_sha256': 'e' * 64,
-                'cluster_id': '123e4567-e89b-42d3-a456-426614174000', 'mount': 'approved-kv',
-                'fingerprint': 'd' * 64, 'source_repository': REPOSITORY,
-                'source_sha': SOURCE_CANDIDATE_SHA, 'host_registry_fingerprint': 'b' * 64,
-                'pod_cidr': '10.233.0.0/18', 'service_cidr': '10.233.64.0/18',
+                'cluster_id': '123e4567-e89b-42d3-a456-426614174000',
+                'mount': 'approved-kv',
+                'fingerprint': 'd' * 64,
+                'source_repository': REPOSITORY,
+                'source_sha': SOURCE_CANDIDATE_SHA,
+                'host_registry_fingerprint': 'b' * 64,
+                'pod_cidr': '10.233.0.0/18',
+                'service_cidr': '10.233.64.0/18',
                 'observed_at': (_NOW - timedelta(minutes=5)).isoformat(),
-                'ansible_inventory_parser': 'verified', 'ansible_core_version': ANSIBLE_CORE_VERSION,
+                'ansible_inventory_parser': 'verified',
+                'ansible_core_version': ANSIBLE_CORE_VERSION,
             },
             'source_validation': {
                 'status': 'source_checked',
@@ -236,15 +244,19 @@ def test_plan_requires_current_attested_binding_fingerprints(field):
     job.result_summary_json[field] = 'not-a-digest'
     assert build_kubespray_plan_review(connection, job, now=_NOW).status == 'blocked'
 
-@pytest.mark.parametrize('change', [
-    {'ansible_inventory_parser': 'not_checked'},
-    {'pod_cidr': '10.240.0.0/16'},
-    {'service_cidr': '10.241.0.0/16'},
-    {'host_registry_fingerprint': '0' * 64},
-    {'source_sha': '0' * 40},
-    {'version': 2},
-    {'execution_authorized': True},
-])
+
+@pytest.mark.parametrize(
+    'change',
+    [
+        {'ansible_inventory_parser': 'not_checked'},
+        {'pod_cidr': '10.240.0.0/16'},
+        {'service_cidr': '10.241.0.0/16'},
+        {'host_registry_fingerprint': '0' * 64},
+        {'source_sha': '0' * 40},
+        {'version': 2},
+        {'execution_authorized': True},
+    ],
+)
 def test_unqualified_provider_inventory_blocks_plan(change):
     connection, job = _connection(), _job()
     connection.metadata_json['local_inventory_store_receipt'].update(change)

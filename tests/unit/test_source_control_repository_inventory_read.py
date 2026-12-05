@@ -294,19 +294,27 @@ def test_revision_targets_rotate_actual_scoped_grants_and_exclude_access_lost(re
     eligible_ids = [first_id]
     for index in range(1, 48):
         repository = SourceRepository(
-            provider_key='github', host_key='github.com', native_repository_id=str(100 + index),
-            full_name=f'org/repo-{index}', default_branch=None if index == 46 else 'main',
+            provider_key='github',
+            host_key='github.com',
+            native_repository_id=str(100 + index),
+            full_name=f'org/repo-{index}',
+            default_branch=None if index == 46 else 'main',
             provider_presence='observed',
         )
         session.add(repository)
         session.flush()
         installation_id = installations[1] if index == 45 else installations[0]
         status = 'access_lost' if index == 44 else 'granted'
-        session.add(SourceRepositoryGrant(
-            installation_id=installation_id, repository_id=repository.id,
-            access_status=status, valid_from=now, last_observed_at=now,
-            valid_until=now + timedelta(seconds=1) if index == 47 else None,
-        ))
+        session.add(
+            SourceRepositoryGrant(
+                installation_id=installation_id,
+                repository_id=repository.id,
+                access_status=status,
+                valid_from=now,
+                last_observed_at=now,
+                valid_until=now + timedelta(seconds=1) if index == 47 else None,
+            )
+        )
         if index < 44:
             eligible_ids.append(repository.id)
     session.commit()
@@ -314,7 +322,7 @@ def test_revision_targets_rotate_actual_scoped_grants_and_exclude_access_lost(re
     for generation, start in ((1, 0), (2, 20), (3, 40), (4, 0)):
         total, selected = _revision_targets(session, installation_id=installations[0], generation=generation)
         assert total == len(eligible_ids)
-        assert selected == eligible_ids[start:start + 20]
+        assert selected == eligible_ids[start : start + 20]
     page = read_installation_inventory(session, authorized_installation_id=installations[0])
     assert page.current_granted_count == 45
     assert page.revision_eligible_count == 44
@@ -324,11 +332,18 @@ def test_revision_targets_rotate_actual_scoped_grants_and_exclude_access_lost(re
 
 def test_complete_empty_collection_has_zero_revision_coverage(read_db):
     session, installations = read_db
-    session.add(SourceRepositoryCollectionState(
-        installation_id=installations[1], next_generation=1, committed_generation=1,
-        status='committed', repository_scope='all', coverage='exhaustive_installation_grants',
-        observed_count=0, last_committed_at=datetime.now(UTC),
-    ))
+    session.add(
+        SourceRepositoryCollectionState(
+            installation_id=installations[1],
+            next_generation=1,
+            committed_generation=1,
+            status='committed',
+            repository_scope='all',
+            coverage='exhaustive_installation_grants',
+            observed_count=0,
+            last_committed_at=datetime.now(UTC),
+        )
+    )
     session.commit()
     page = read_installation_inventory(session, authorized_installation_id=installations[1])
     assert page.selection_scope == 'all'

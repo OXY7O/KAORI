@@ -19,9 +19,9 @@
                             class="text-sm font-semibold text-content-primary">{{ panel.title }}</h3>
                         {{ table_label.metadata_label(panel.rows|length ~ ' Ranked', size='compact') }}
                         {{ info_tip.render('kubernetes-analytics-ranking-' ~ panel.key ~ '-guide',
-                        panel.title ~ ' Guide',
-                        'Review the ranked committed consumer records in the selected scope. Rank indicates contribution, not incident causation.',
-                        placement='right', variant='guide') }}
+                                                panel.title ~ ' Guide',
+                                                'Review the ranked committed consumer records in the selected scope. Rank indicates contribution, not incident causation.',
+                                                placement='right', variant='guide') }}
                     </div>
                     <p class="mt-1 text-xs leading-5 text-content-muted">{{ panel.description }}</p>
                 </div>

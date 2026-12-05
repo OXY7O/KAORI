@@ -1,4 +1,5 @@
 """Native production startup admission; deployment owns native provenance."""
+
 from __future__ import annotations
 
 from collections.abc import Mapping
@@ -38,7 +39,8 @@ class NativeStartupMaterial:
 
 
 def read_native_startup_material(
-    env: Mapping[str, str], *,
+    env: Mapping[str, str],
+    *,
     external_migration: tuple[str, tuple[str, int, str, str, str]] | None = None,
 ) -> NativeStartupMaterial:
     """Read the five exact protected scopes; never mutate process ENV or log values."""
@@ -46,7 +48,7 @@ def read_native_startup_material(
     from app.security.integration_keyring_material import select_protected_keyring
     from app.security.protected_startup_material import parse_version, read_protected_material
     from app.security.resolver_signing_key import select_startup_signing_key as select_resolver
-    from app.security.runtime_connection_material import (
+    from app.security.runtime_connection_contract import (
         REDIS_KEYS,
         qualify_database_payload,
         qualify_external_database_payload,
@@ -68,15 +70,33 @@ def read_native_startup_material(
         require(env.get('KAORI_CONFIG_ENV_MODE') == 'process' and env.get('FLASK_SKIP_DOTENV') == '1')
         require(all(env.get(name) == 'protected-file' for name in NATIVE_SOURCES))
         # Independent bootstrap inputs are never a normal server runtime source.
-        require(not any(env.get(name) for name in (
-            'SECRET_KEY', 'INTEGRATION_CREDENTIAL_KEY', 'INTEGRATION_CREDENTIAL_PREVIOUS_KEYS',
-            'RESOLVER_TOKEN_SIGNING_KEY', 'DATABASE_URL', *REDIS_KEYS, 'REDIS_PASSWORD',
-            'ADMIN_PASSWORD', 'POSTGRES_PASSWORD', 'KAORI_RUNTIME_PASSWORD',
-            'KAORI_MIGRATOR_PASSWORD', 'KAORI_DB_MIGRATION_URL', 'BAO_PG_CONNECTION_URL',
-            'REPORT_S3_ACCESS_KEY_ID', 'REPORT_S3_SECRET_ACCESS_KEY',
-            'ARCHIVE_S3_ACCESS_KEY_ID', 'ARCHIVE_S3_SECRET_ACCESS_KEY',
-            'KAORI_LDAP_BIND_PASSWORD', 'KAORI_GOOGLE_CLIENT_SECRET', 'KAORI_GITHUB_CLIENT_SECRET',
-        )))
+        require(
+            not any(
+                env.get(name)
+                for name in (
+                    'SECRET_KEY',
+                    'INTEGRATION_CREDENTIAL_KEY',
+                    'INTEGRATION_CREDENTIAL_PREVIOUS_KEYS',
+                    'RESOLVER_TOKEN_SIGNING_KEY',
+                    'DATABASE_URL',
+                    *REDIS_KEYS,
+                    'REDIS_PASSWORD',
+                    'ADMIN_PASSWORD',
+                    'POSTGRES_PASSWORD',
+                    'KAORI_RUNTIME_PASSWORD',
+                    'KAORI_MIGRATOR_PASSWORD',
+                    'KAORI_DB_MIGRATION_URL',
+                    'BAO_PG_CONNECTION_URL',
+                    'REPORT_S3_ACCESS_KEY_ID',
+                    'REPORT_S3_SECRET_ACCESS_KEY',
+                    'ARCHIVE_S3_ACCESS_KEY_ID',
+                    'ARCHIVE_S3_SECRET_ACCESS_KEY',
+                    'KAORI_LDAP_BIND_PASSWORD',
+                    'KAORI_GOOGLE_CLIENT_SECRET',
+                    'KAORI_GITHUB_CLIENT_SECRET',
+                )
+            )
+        )
         flask = select_flask(env)
         if not isinstance(flask, str):
             raise ValueError('Native production Flask signing material is unqualified.')
@@ -90,7 +110,9 @@ def read_native_startup_material(
         else:
             system_id, identity = external_migration
             database = qualify_external_database_payload(
-                read('DATABASE'), expected_system_id=system_id, expected_identity=identity,
+                read('DATABASE'),
+                expected_system_id=system_id,
+                expected_identity=identity,
             )
         require(not _contains_placeholder(database))
         redis = qualify_redis_payload(read('REDIS'))
@@ -109,5 +131,3 @@ def read_native_startup_material(
         return NativeStartupMaterial(values)
     except Exception:
         raise ValueError('Native production startup material is unqualified.') from None
-
-

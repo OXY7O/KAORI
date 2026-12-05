@@ -259,7 +259,8 @@ def main() -> int:
     require('components/table.html' in activity, 'Authentication Activity must use shared table', errors)
     require('components/table_label.html' in activity, 'Authentication Activity must use shared status labels', errors)
     require(
-        'trusted proxy or container-network hop' in activity and 'Credentials and secrets are excluded' in activity
+        'trusted proxy or container-network hop' in activity
+        and 'Credentials and secrets are excluded' in activity
         and 'data-authentication-evidence-boundary="inline"' not in activity,
         'Authentication evidence Guide boundary missing or redundant footer present',
         errors,
@@ -285,7 +286,13 @@ def main() -> int:
         'Account nonvisual HTMX status missing',
         errors,
     )
-    for relative in ('_profile_cards.html', '_change_password.html', '_mfa.html', '_mfa_replacement.html', '_credential_information.html'):
+    for relative in (
+        '_profile_cards.html',
+        '_change_password.html',
+        '_mfa.html',
+        '_mfa_replacement.html',
+        '_credential_information.html',
+    ):
         source = read('app/templates/settings/account/partials/' + relative)
         require('components/loading_bar.html' not in source, f'{relative}: visual loading bar prohibited', errors)
         require('loading_bar.render(' not in source, f'{relative}: loading track prohibited', errors)

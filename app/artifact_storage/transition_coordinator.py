@@ -411,6 +411,8 @@ def prepare_committed_rollback(domain: str, *, expected_epoch: int, actor_id: in
     backend, revision, digest = prior.get('backend'), prior.get('revision'), prior.get('target_digest')
     from app.artifact_storage.active_readiness import _profile
 
+    if not isinstance(backend, str) or backend not in ('local', 's3'):
+        raise ValueError('Previous committed rollback backend is unqualified.')
     if _profile(domain, RuntimeSelection('committed', backend, revision, expected_epoch))[2] != digest:
         raise ValueError('Previous committed rollback target differs.')
     # Epoch check inside prepare_committed_transition rejects a concurrent switch.

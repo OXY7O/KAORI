@@ -1,4 +1,5 @@
 """Native server orchestration boundaries."""
+
 import os
 import pty
 import subprocess
@@ -10,13 +11,16 @@ ROOT = Path(__file__).resolve().parents[2]
 SERVER = ROOT / 'deploy/server'
 
 
-@pytest.mark.parametrize(('fresh', 'answer', 'expected'), [
-    ('true', 'CONFIRM example', 0),
-    ('true', 'kaori-app-uat-example', 1),
-    ('true', 'CONFIRM other', 1),
-    ('false', 'kaori-app-uat-example', 0),
-    ('false', 'CONFIRM example', 1),
-])
+@pytest.mark.parametrize(
+    ('fresh', 'answer', 'expected'),
+    [
+        ('true', 'CONFIRM example', 0),
+        ('true', 'kaori-app-uat-example', 1),
+        ('true', 'CONFIRM other', 1),
+        ('false', 'kaori-app-uat-example', 0),
+        ('false', 'CONFIRM example', 1),
+    ],
+)
 def test_native_confirmation_is_instance_bound(fresh, answer, expected):
     source = (SERVER / 'native-lifecycle.sh').read_text()
     function = 'confirm() {\n' + source.split('\nconfirm() {\n', 1)[1].split('\n}\n', 1)[0] + '\n}\n'
@@ -24,15 +28,18 @@ def test_native_confirmation_is_instance_bound(fresh, answer, expected):
         'set -eu\n'
         'project=kaori-app-uat-example\n'
         f'fresh_install_uat={fresh}\n'
-        'fail() { exit 1; }\n'
-        + function + 'confirm "Test confirmation"\n'
+        'fail() { exit 1; }\n' + function + 'confirm "Test confirmation"\n'
     )
     master, slave = pty.openpty()
     try:
         os.write(master, (answer + '\n').encode())
         result = subprocess.run(
-            ['bash', '-c', script], stdin=slave, stdout=slave,
-            stderr=subprocess.PIPE, check=False, timeout=5,
+            ['bash', '-c', script],
+            stdin=slave,
+            stdout=slave,
+            stderr=subprocess.PIPE,
+            check=False,
+            timeout=5,
         )
         assert result.returncode == expected
     finally:
@@ -40,13 +47,16 @@ def test_native_confirmation_is_instance_bound(fresh, answer, expected):
         os.close(master)
 
 
-@pytest.mark.parametrize(('intent', 'authorized', 'answer', 'expected'), [
-    ('install-intent', 'true', 'incorrect', 0),
-    ('install-intent', 'false', 'incorrect', 1),
-    ('install-intent', 'false', 'CONFIRM example', 0),
-    ('', 'true', 'incorrect', 1),
-    ('', 'true', 'CONFIRM example', 0),
-])
+@pytest.mark.parametrize(
+    ('intent', 'authorized', 'answer', 'expected'),
+    [
+        ('install-intent', 'true', 'incorrect', 0),
+        ('install-intent', 'false', 'incorrect', 1),
+        ('install-intent', 'false', 'CONFIRM example', 0),
+        ('', 'true', 'incorrect', 1),
+        ('', 'true', 'CONFIRM example', 0),
+    ],
+)
 def test_delegated_consent_is_limited_to_marked_install_intent(intent, authorized, answer, expected):
     source = (SERVER / 'native-lifecycle.sh').read_text()
     function = 'confirm() {\n' + source.split('\nconfirm() {\n', 1)[1].split('\n}\n', 1)[0] + '\n}\n'
@@ -59,8 +69,12 @@ def test_delegated_consent_is_limited_to_marked_install_intent(intent, authorize
     try:
         os.write(master, (answer + '\n').encode())
         result = subprocess.run(
-            ['bash', '-c', script], stdin=slave, stdout=slave,
-            stderr=subprocess.PIPE, check=False, timeout=5,
+            ['bash', '-c', script],
+            stdin=slave,
+            stdout=slave,
+            stderr=subprocess.PIPE,
+            check=False,
+            timeout=5,
         )
         assert result.returncode == expected
     finally:
@@ -68,27 +82,43 @@ def test_delegated_consent_is_limited_to_marked_install_intent(intent, authorize
         os.close(master)
 
 
-@pytest.mark.parametrize(('action', 'expected'), [
-    ('--native-install-uat', 'private host administrator authorization required'),
-    ('--native-external-install-uat', 'private host administrator authorization required'),
-    ('--native-stop', 'installation authorization is not valid for this action'),
-    ('--native-restore', 'installation authorization is not valid for this action'),
-])
+@pytest.mark.parametrize(
+    ('action', 'expected'),
+    [
+        ('--native-install-uat', 'private host administrator authorization required'),
+        ('--native-external-install-uat', 'private host administrator authorization required'),
+        ('--native-stop', 'installation authorization is not valid for this action'),
+        ('--native-restore', 'installation authorization is not valid for this action'),
+    ],
+)
 def test_delegated_install_authority_rejects_noninteractive_or_unrelated_action(action, expected):
     args = [action, 'image', 'source', 'release', '--authorized-install-target=kaori-app-uat-example']
     result = subprocess.run(
         ['bash', str(SERVER / 'native-lifecycle.sh'), *args],
-        stdin=subprocess.DEVNULL, capture_output=True, text=True, check=False, timeout=5,
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=5,
     )
     assert result.returncode != 0 and expected in result.stderr
 
 
 def test_native_install_keeps_pending_before_mutation_and_no_active_release():
     source = (SERVER / 'native-lifecycle.sh').read_text()
-    install = source.split('  --native-install)', 1)[1].split('  --native-start)', 1)[0]
+    install = source.split('\n  --native-install)\n', 1)[1].split('\n  --native-start)\n', 1)[0]
     assert install.index('record "$pending"') < install.index('up -d')
-    for token in ('native-db-roles', 'native-storage prepare', 'initialize_native_provider', 'native-startup-provision',
-                  'migrate', 'db-bootstrap-admin', 'db-verify', 'bootstrap-secret-store --apply', 'verify_all'):
+    for token in (
+        'native-db-roles',
+        'native-storage prepare',
+        'initialize_native_provider',
+        'native-startup-provision',
+        'migrate',
+        'db-bootstrap-admin',
+        'db-verify',
+        'bootstrap-secret-store --apply',
+        'verify_all',
+    ):
         assert token in install
     assert install.index('verify_all') < install.index('record "$qualified"') < install.index('rm -- "$pending"')
     assert 'active or previous governed release exists' in source
@@ -110,7 +140,7 @@ def test_native_restart_preserves_existing_state_and_reuses_verifier():
 
 def test_beat_only_starts_after_worker_and_web_admission():
     source = (SERVER / 'native-lifecycle.sh').read_text()
-    install = source.split('  --native-install)', 1)[1].split('  --native-start)', 1)[0]
+    install = source.split('\n  --native-install)\n', 1)[1].split('\n  --native-start)\n', 1)[0]
     assert install.index('verify_before_beat') < install.index('up -d --no-deps --pull never beat')
     start = source.split('  --native-start)', 1)[1].split('  --native-stop)', 1)[0]
     assert start.index('verify_before_beat') < start.index('start beat')
@@ -127,29 +157,36 @@ def test_report_database_preparation_reuses_locked_checkpoint_and_keeps_fence():
     deploy = (SERVER / 'deploy.sh').read_text()
     preflight = (SERVER / 'native-preflight.sh').read_text()
     assert '--native-report-database-prepare' in deploy
-    assert lifecycle.index('flock -n 8') < lifecycle.index('--native-report-database-prepare) prepare_report_database_checkpoint')
+    assert lifecycle.index('flock -n 8') < lifecycle.index(
+        '--native-report-database-prepare) prepare_report_database_checkpoint'
+    )
     assert 'database S3 cutover not admitted' in preflight
     capture = recovery.split('capture_native_checkpoint() {', 1)[1].split('validate_native_checkpoint() {', 1)[0]
-    assert capture.index("confirm 'Capture paired checkpoint") < capture.index('report_database_before_checkpoint_drain')
+    assert capture.index("confirm 'Capture paired checkpoint") < capture.index(
+        'report_database_before_checkpoint_drain'
+    )
     assert capture.index('report_database_before_checkpoint_drain') < capture.index('\n  drain\n')
     assert capture.index('\n  drain\n') < capture.index('report_database_after_checkpoint_drain')
     assert capture.index('report_database_after_checkpoint_drain') < capture.index('stop secret-store')
     assert capture.index('stop postgres redis') < capture.index('mv -T -- "$pointer"')
     assert capture.count('if [[ "$action" = --native-report-database-prepare ]]') == 2
     before = report.split('report_database_before_checkpoint_drain() {', 1)[1].split(
-        'report_database_after_checkpoint_drain() {', 1,
+        'report_database_after_checkpoint_drain() {',
+        1,
     )[0]
     assert 'database-stage' in before
     assert 'web reports-worker maintenance-worker' in before
     assert before.index('initial consumer proof differs') < before.index('invalidate_latest_checkpoint')
     after = report.split('report_database_after_checkpoint_drain() {', 1)[1].split(
-        'prepare_report_database_checkpoint() {', 1,
+        'prepare_report_database_checkpoint() {',
+        1,
     )[0]
     assert after.index('assert_no_writers') < after.index('run --rm --no-deps --pull never -T web')
     assert after.count('assert_broker_empty') == 2
     assert 'post-drain candidate proof differs' in after
     prepare = report.split('prepare_report_database_checkpoint() {', 1)[1].split(
-        'check_report_database_prepared() {', 1,
+        'check_report_database_prepared() {',
+        1,
     )[0]
     assert prepare.index('require_qualified') < prepare.index('capture_native_checkpoint')
     assert prepare.index('capture_native_checkpoint') < prepare.index('checkpoint manifest differs')
@@ -161,16 +198,22 @@ def test_report_database_preparation_reuses_locked_checkpoint_and_keeps_fence():
     assert start.index('invalidate_latest_checkpoint') < start.index('start postgres redis')
 
 
-@pytest.mark.parametrize(('output', 'command_status', 'accepted'), [
-    ('REPORT_DATABASE_INITIAL=PASS revision=' + 'a' * 32 + ' proof=' + 'b' * 64, 0, True),
-    ('REPORT_DATABASE_INITIAL=PASS revision=' + 'c' * 32 + ' proof=' + 'b' * 64, 0, False),
-    ('REPORT_DATABASE_INITIAL=PASS revision=' + 'a' * 32 + ' proof=invalid', 0, False),
-    ('extra output\\nREPORT_DATABASE_INITIAL=PASS revision=' + 'a' * 32 + ' proof=' + 'b' * 64, 0, False),
-    ('REPORT_DATABASE_INITIAL=PASS revision=' + 'a' * 32 + ' proof=' + 'b' * 64, 1, False),
-])
+@pytest.mark.parametrize(
+    ('output', 'command_status', 'accepted'),
+    [
+        ('REPORT_DATABASE_INITIAL=PASS revision=' + 'a' * 32 + ' proof=' + 'b' * 64, 0, True),
+        ('REPORT_DATABASE_INITIAL=PASS revision=' + 'c' * 32 + ' proof=' + 'b' * 64, 0, False),
+        ('REPORT_DATABASE_INITIAL=PASS revision=' + 'a' * 32 + ' proof=invalid', 0, False),
+        ('extra output\\nREPORT_DATABASE_INITIAL=PASS revision=' + 'a' * 32 + ' proof=' + 'b' * 64, 0, False),
+        ('REPORT_DATABASE_INITIAL=PASS revision=' + 'a' * 32 + ' proof=' + 'b' * 64, 1, False),
+    ],
+)
 def test_database_initial_proof_requires_exact_success_marker(output, command_status, accepted):
-    result = subprocess.run([
-        'bash', '-c', '''
+    result = subprocess.run(
+        [
+            'bash',
+            '-c',
+            """
 set -Eeuo pipefail
 source "$1"
 report_database_revision="$2"
@@ -180,8 +223,17 @@ fake_cli() { printf '%s\\n' "$fixture_output"; return "$fixture_status"; }
 fixture_output="$3"
 fixture_status="$4"
 report_database_initial_proof fake_cli
-''', 'fixture', str(SERVER / 'native-report-candidate.sh'), 'a' * 32, output, str(command_status),
-    ], capture_output=True, text=True, check=False)
+""",
+            'fixture',
+            str(SERVER / 'native-report-candidate.sh'),
+            'a' * 32,
+            output,
+            str(command_status),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
     if accepted:
         assert result.returncode == 0
         assert result.stdout.strip() == 'b' * 64
@@ -200,12 +252,14 @@ def test_database_prepared_revalidation_is_read_only_and_binds_checkpoint():
         '--native-report-database-check-prepared) check_report_database_prepared',
     )
     prepare = report.split('prepare_report_database_checkpoint() {', 1)[1].split(
-        'check_report_database_prepared() {', 1,
+        'check_report_database_prepared() {',
+        1,
     )[0]
     assert prepare.index('capture_native_checkpoint') < prepare.index('report_database_verify_stage')
     assert prepare.index('report_database_stopped_binding') < prepare.index('record "$report_database_receipt"')
     check = report.split('check_report_database_prepared() {', 1)[1].split(
-        'require_report_database_recovery_lineage() {', 1,
+        'require_report_database_recovery_lineage() {',
+        1,
     )[0]
     assert 'require_qualified' in check
     assert 'report-database-prepared-v2' in check
@@ -220,8 +274,11 @@ def test_database_prepared_revalidation_is_read_only_and_binds_checkpoint():
 
 @pytest.mark.parametrize('case', ['stable', 'restarted', 'recreated', 'running', 'failed', 'extra', 'duplicate'])
 def test_database_stopped_binding_detects_changed_or_unqualified_history(case):
-    result = subprocess.run([
-        'bash', '-c', '''
+    result = subprocess.run(
+        [
+            'bash',
+            '-c',
+            """
 set -Eeuo pipefail
 source "$1"
 scenario="$2"
@@ -262,8 +319,15 @@ before="$(report_database_stopped_binding)"
 mode="$scenario"
 after="$(report_database_stopped_binding)"
 if [[ "$before" = "$after" ]]; then echo SAME; else echo CHANGED; fi
-''', 'fixture', str(SERVER / 'native-report-candidate.sh'), case,
-    ], capture_output=True, text=True, check=False)
+""",
+            'fixture',
+            str(SERVER / 'native-report-candidate.sh'),
+            case,
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
     if case in {'stable', 'restarted', 'recreated'}:
         assert result.returncode == 0, result.stderr
         assert result.stdout.strip() == ('SAME' if case == 'stable' else 'CHANGED')
@@ -272,13 +336,27 @@ if [[ "$before" = "$after" ]]; then echo SAME; else echo CHANGED; fi
         assert not result.stdout
 
 
-@pytest.mark.parametrize('case', [
-    'valid', 'old-version', 'revision', 'profile', 'receipt-line', 'missing-pointer',
-    'pointer', 'checkpoint', 'stopped', 'failed-observation',
-])
+@pytest.mark.parametrize(
+    'case',
+    [
+        'valid',
+        'old-version',
+        'revision',
+        'profile',
+        'receipt-line',
+        'missing-pointer',
+        'pointer',
+        'checkpoint',
+        'stopped',
+        'failed-observation',
+    ],
+)
 def test_database_preparation_receipt_denies_stale_or_unqualified_binding(tmp_path, case):
-    result = subprocess.run([
-        'bash', '-c', '''
+    result = subprocess.run(
+        [
+            'bash',
+            '-c',
+            """
 set -Eeuo pipefail
 umask 077
 source "$1"
@@ -321,8 +399,16 @@ report_database_stopped_binding() {
   else echo "$digest"; fi
 }
 check_report_database_prepared
-''', 'fixture', str(SERVER / 'native-report-candidate.sh'), str(tmp_path), case,
-    ], capture_output=True, text=True, check=False)
+""",
+            'fixture',
+            str(SERVER / 'native-report-candidate.sh'),
+            str(tmp_path),
+            case,
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
     if case == 'valid':
         assert result.returncode == 0, result.stderr
         assert 'REPORT_DATABASE_PREPARED_REVALIDATION=PASS' in result.stdout
@@ -350,7 +436,9 @@ def test_database_transition_requires_recovered_candidate_and_keeps_pending_unti
     assert transition.index('record "$transaction"') < transition.index('invalidate_latest_checkpoint')
     assert transition.index('initial candidate proof changed') < transition.index('report_database_switch_profile')
     assert transition.index('report_database_switch_profile') < transition.index('invalidate-database-readiness')
-    assert transition.index('invalidate-database-readiness') < transition.index('--force-recreate --wait maintenance-worker')
+    assert transition.index('invalidate-database-readiness') < transition.index(
+        '--force-recreate --wait maintenance-worker'
+    )
     assert transition.index('verify-database-transition-write') < transition.index('--force-recreate --wait web')
     assert transition.index('verify_before_beat') < transition.index('--force-recreate beat')
     assert transition.index('verify_all') < transition.index('record "$forward_receipt"')
@@ -375,8 +463,11 @@ def test_database_transition_cli_marker_requires_exact_binding(case):
         output = output.replace(proof, 'c' * 64)
     elif case == 'extra-output':
         output += '\\nextra'
-    result = subprocess.run([
-        'bash', '-c', '''
+    result = subprocess.run(
+        [
+            'bash',
+            '-c',
+            """
 set -Eeuo pipefail
 source "$1"
 report_database_revision="$2"
@@ -386,9 +477,18 @@ fixture_status="$5"
 fail() { printf '%s\\n' "$*" >&2; exit 1; }
 fake_cli() { printf '%b\\n' "$fixture_output"; return "$fixture_status"; }
 report_database_command_proof verify-database-transition-write TRANSITION_WRITE "$proof" fake_cli
-''', 'fixture', str(SERVER / 'native-report-candidate.sh'), revision, proof, output,
-        '1' if case == 'command-failure' else '0',
-    ], capture_output=True, text=True, check=False)
+""",
+            'fixture',
+            str(SERVER / 'native-report-candidate.sh'),
+            revision,
+            proof,
+            output,
+            '1' if case == 'command-failure' else '0',
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
     if case == 'valid':
         assert result.returncode == 0
         assert result.stdout.strip() == output
@@ -400,14 +500,19 @@ report_database_command_proof verify-database-transition-write TRANSITION_WRITE 
 def test_external_infrastructure_phase_stops_before_initialization_and_uses_one_lock():
     source = (SERVER / 'native-lifecycle.sh').read_text()
     phase = source.split('qualify_external_infrastructure() {', 1)[1].split(
-        '\n# Read-only checkpoint continuation guard.', 1,
+        '\n# Read-only checkpoint continuation guard.',
+        1,
     )[0]
     assert source.index('flock -n 8') < source.index('qualify_external_infrastructure()')
     assert phase.index('record "$stage_pending"') < phase.index('up -d --no-deps --pull never redis')
-    assert phase.index('wait_infra') < phase.index('native-external-preinit') < phase.index(
-        'up -d --no-deps --pull never secret-store'
+    assert (
+        phase.index('wait_infra')
+        < phase.index('native-external-preinit')
+        < phase.index('up -d --no-deps --pull never secret-store')
     )
-    assert phase.index('external provider is not virgin and sealed') < phase.index('--external-authority-phase pre-init')
+    assert phase.index('external provider is not virgin and sealed') < phase.index(
+        '--external-authority-phase pre-init'
+    )
     assert '--lifecycle-lock-fd 8' in phase
     assert phase.count('run --rm --no-deps --pull never -T native-external-preinit') == 2
     assert phase.index('verify_external_redis_binding') < phase.index('native-external-preinit')
@@ -423,33 +528,63 @@ def test_external_infrastructure_phase_stops_before_initialization_and_uses_one_
 
 def test_external_revalidation_is_read_only_and_under_existing_lock():
     source = (SERVER / 'native-lifecycle.sh').read_text()
-    phase = source.split('revalidate_external_infrastructure() {', 1)[1].split(
-        '\nif [[ "$action" = --native-external-infrastructure ]]', 1,
-    )[0]
+
+    phase = source.split('revalidate_external_infrastructure() {', 1)[1].split('\n}\n', 1)[0]
+
     assert source.index('flock -n 8') < source.index('revalidate_external_infrastructure()')
+
     assert phase.index('external infrastructure checkpoint differs') < phase.index('wait_infra')
+
     assert phase.index('verify_external_redis_binding') < phase.index('native-external-preinit')
+
     assert '--external-authority-phase recheck-pre-init' in phase
     assert '--lifecycle-lock-fd 8' in phase
-    for forbidden in ('up -d', 'initialize_native_provider', 'bootstrap_root', 'record "', 'rm --'):
-        assert forbidden not in phase
+
+    assert 'run --rm --no-deps --pull never -T native-external-preinit' in phase
+
+    # Only the exact existing ephemeral Compose invocation is
+    # normalized. All remaining mutation guards stay enforced.
+    checked = phase.replace(
+        'run --rm --no-deps --pull never -T native-external-preinit',
+        'run --no-deps --pull never -T native-external-preinit',
+    )
+
+    for forbidden in (
+        'up -d',
+        'initialize_native_provider',
+        'bootstrap_root',
+        'record "',
+        'rm --',
+        'docker volume rm',
+        'docker compose down',
+    ):
+        assert forbidden not in checked
 
 
 def test_external_bootstrap_source_orders_root_retirement_before_qualification():
     source = (SERVER / 'native-lifecycle.sh').read_text()
     phase = source.split('bootstrap_external_candidate() {', 1)[1].split(
-        '\n# Do not expose a mutating continuation', 1,
+        '\n# Do not expose a mutating continuation',
+        1,
     )[0]
     steps = [
-        'revalidate_external_infrastructure', 'record "$pending"', 'initialize_native_provider',
-        '--external-authority-phase post-init', '--server-external-provision "$cluster"',
-        'native-external-migrate --external', 'native-external-first-admin external-first-admin',
-        '--server-external-proxy-compare', 'independent_recovery_before_retirement',
+        'revalidate_external_infrastructure',
+        'record "$pending"',
+        'initialize_native_provider',
+        '--external-authority-phase post-init',
+        '--server-external-provision "$cluster"',
+        'native-external-migrate --external',
+        'native-external-first-admin external-first-admin',
+        '--server-external-proxy-compare',
+        'independent_recovery_before_retirement',
         'external-registration "$cluster" "$sha" enroll',
         'external-registration "$cluster" "$sha" observe',
-        'external-registration "$cluster" "$sha" register', 'unset bootstrap_root',
-        'ROOT_TOKEN_RETIREMENT=PASS', 'external-registration "$cluster" "$sha" verify',
-        'independent_recovery_after_retirement "$retirement_result"', 'record "$KAORI_STATE_DIR/external-postgres-bootstrap-qualified"',
+        'external-registration "$cluster" "$sha" register',
+        'unset bootstrap_root',
+        'ROOT_TOKEN_RETIREMENT=PASS',
+        'external-registration "$cluster" "$sha" verify',
+        'independent_recovery_after_retirement "$retirement_result"',
+        'record "$KAORI_STATE_DIR/external-postgres-bootstrap-qualified"',
     ]
     assert [phase.index(step) for step in steps] == sorted(phase.index(step) for step in steps)
     assert 'record "$qualified"' not in phase and 'up -d' not in phase
@@ -459,17 +594,26 @@ def test_external_bootstrap_source_orders_root_retirement_before_qualification()
 
 def test_bundled_install_orders_independent_recovery_and_retirement_before_writers():
     source = (SERVER / 'native-lifecycle.sh').read_text()
-    install = source.split('  --native-install)', 1)[1].split('  --native-start)', 1)[0]
+    install = source.split('\n  --native-install)\n', 1)[1].split('\n  --native-start)\n', 1)[0]
     steps = (
         'Bundled install activation fenced pending independent recovery',
-        'record "$pending"', 'initialize_native_provider', 'compare_startup_material native_proxy',
-        'independent_recovery_before_retirement', '--enroll-native-proxy',
-        'wait_registration_proxy', 'retirement_result=$(printf',
-        '--installer-stdin --native-proxy', 'unset bootstrap_root',
-        'ROOT_TOKEN_RETIREMENT=PASS', 'stop_native_proxy native-registration-proxy',
-        'verify_registration', 'independent_recovery_after_retirement "$retirement_result"',
-        'up -d --no-deps --pull never --wait web', 'verify_before_beat',
-        'up -d --no-deps --pull never beat', 'record "$qualified"',
+        'record "$pending"',
+        'initialize_native_provider',
+        'compare_startup_material native_proxy',
+        'independent_recovery_before_retirement',
+        '--enroll-native-proxy',
+        'wait_registration_proxy',
+        'retirement_result=$(printf',
+        '--installer-stdin --native-proxy',
+        'unset bootstrap_root',
+        'ROOT_TOKEN_RETIREMENT=PASS',
+        'stop_native_proxy native-registration-proxy',
+        'verify_registration',
+        'independent_recovery_after_retirement "$retirement_result"',
+        'up -d --no-deps --pull never --wait web',
+        'verify_before_beat',
+        'up -d --no-deps --pull never beat',
+        'record "$qualified"',
     )
     positions = [install.index(step) for step in steps]
     assert positions == sorted(positions)
@@ -480,7 +624,8 @@ def test_bundled_install_orders_independent_recovery_and_retirement_before_write
 def test_external_bootstrap_preserves_retirement_evidence_across_registration_readback():
     source = (SERVER / 'native-lifecycle.sh').read_text()
     phase = source.split('bootstrap_external_candidate() {', 1)[1].split(
-        '\n# Do not expose a mutating continuation', 1,
+        '\n# Do not expose a mutating continuation',
+        1,
     )[0]
     assert phase.index('retirement_result=$(printf') < phase.index('unset bootstrap_root')
     assert phase.index('ROOT_TOKEN_RETIREMENT=PASS') < phase.index('registration_result=$(')
@@ -495,14 +640,21 @@ def test_external_bootstrap_preserves_retirement_evidence_across_registration_re
 def test_external_checkpoint_capture_candidate_preserves_stop_fence_and_uses_existing_verifiers():
     source = (SERVER / 'native-lifecycle.sh').read_text()
     capture = source.split('capture_external_checkpoint_candidate() {', 1)[1].split(
-        '\nsource "$SCRIPT_DIR/native-upgrade.sh"', 1,
+        '\nsource "$SCRIPT_DIR/native-upgrade.sh"',
+        1,
     )[0]
     steps = (
-        'external-postgres-bootstrap-qualified', 'verify_external_redis_binding',
-        '--external-authority-phase recheck-recovery', 'external-recovery-database-admission',
-        'native_proxy_fingerprints', 'external-registration "$cluster" "$sha" verify',
-        '--server-external-proxy-compare', 'record "$KAORI_STATE_DIR/external-postgres-checkpoint-pending"',
-        'stop secret-store redis', 'instance_archive >', 'validate_instance_archive',
+        'external-postgres-bootstrap-qualified',
+        'verify_external_redis_binding',
+        '--external-authority-phase recheck-recovery',
+        'external-recovery-database-admission',
+        'native_proxy_fingerprints',
+        'external-registration "$cluster" "$sha" verify',
+        '--server-external-proxy-compare',
+        'record "$KAORI_STATE_DIR/external-postgres-checkpoint-pending"',
+        'stop secret-store redis',
+        'instance_archive >',
+        'validate_instance_archive',
         '--external-checkpoint-commit',
     )
     positions = [capture.index(step) for step in steps]
@@ -515,12 +667,19 @@ def test_external_checkpoint_capture_candidate_preserves_stop_fence_and_uses_exi
 def test_external_instance_restore_uses_shared_writer_and_receipts_without_public_dispatch():
     source = (SERVER / 'native-lifecycle.sh').read_text()
     restore = source.split('restore_external_instance_candidate() {', 1)[1].split(
-        'admit_external_recovery_authority_candidate() {', 1,
+        'admit_external_recovery_authority_candidate() {',
+        1,
     )[0]
-    steps = ('flock -n 8 && flock -n 9', 'private_checkpoint_file', 'confirm ',
-             '--external-instance-restore-phase attempt', 'prepare_native_restore_instance_volume',
-             'restore_native_instance_archive', '--external-instance-restore-phase complete',
-             'EXTERNAL_INSTANCE_RESTORE=RECORDED')
+    steps = (
+        'flock -n 8 && flock -n 9',
+        'private_checkpoint_file',
+        'confirm ',
+        '--external-instance-restore-phase attempt',
+        'prepare_native_restore_instance_volume',
+        'restore_native_instance_archive',
+        '--external-instance-restore-phase complete',
+        'EXTERNAL_INSTANCE_RESTORE=RECORDED',
+    )
     positions = [restore.index(step) for step in steps]
     assert positions == sorted(positions)
     assert restore.count('verify_external_redis_binding') == 2
@@ -531,11 +690,16 @@ def test_external_instance_restore_uses_shared_writer_and_receipts_without_publi
 def test_external_recovery_authority_requires_sql_before_publication():
     source = (SERVER / 'native-lifecycle.sh').read_text()
     authority = source.split('admit_external_recovery_authority_candidate() {', 1)[1].split(
-        'recover_external_startup_candidate() (', 1,
+        'recover_external_startup_candidate() (',
+        1,
     )[0]
-    steps = ('flock -n 8 && flock -n 9', '--external-recovery-authority-phase candidate',
-             'external-recovery-candidate-admission', '--external-recovery-authority-phase publish',
-             'EXTERNAL_RECOVERY_AUTHORITY=RECORDED')
+    steps = (
+        'flock -n 8 && flock -n 9',
+        '--external-recovery-authority-phase candidate',
+        'external-recovery-candidate-admission',
+        '--external-recovery-authority-phase publish',
+        'EXTERNAL_RECOVERY_AUTHORITY=RECORDED',
+    )
     positions = [authority.index(step) for step in steps]
     assert positions == sorted(positions)
     assert source.count('admit_external_recovery_authority_candidate') == 1
@@ -545,12 +709,19 @@ def test_external_recovery_authority_requires_sql_before_publication():
 def test_external_startup_recovery_candidate_preserves_quorum_and_runtime_fences():
     source = (SERVER / 'native-lifecycle.sh').read_text()
     recovery = source.split('recover_external_startup_candidate() (', 1)[1].split(
-        'verify_external_recovery_proxies() {', 1,
+        'verify_external_recovery_proxies() {',
+        1,
     )[0]
-    steps = ('flock -n 8 && flock -n 9', '--external-material-phase recheck',
-             'external-committed-recovery-admission', '--external-material-phase attempt',
-             'recover-external-startup "$cluster"', '--external-material-phase complete',
-             'EXTERNAL_STARTUP_MATERIAL=RECORDED', 'runtime fenced')
+    steps = (
+        'flock -n 8 && flock -n 9',
+        '--external-material-phase recheck',
+        'external-committed-recovery-admission',
+        '--external-material-phase attempt',
+        'recover-external-startup "$cluster"',
+        '--external-material-phase complete',
+        'EXTERNAL_STARTUP_MATERIAL=RECORDED',
+        'runtime fenced',
+    )
     positions = [recovery.index(step) for step in steps]
     assert positions == sorted(positions)
     assert recovery.count('external-committed-recovery-admission') == 2
@@ -561,14 +732,21 @@ def test_external_startup_recovery_candidate_preserves_quorum_and_runtime_fences
 def test_external_certificate_recovery_stays_fenced_after_positive_proxy_verification():
     source = (SERVER / 'native-lifecycle.sh').read_text()
     recovery = source.split('recover_external_certificates_candidate() (', 1)[1].split(
-        'verify_external_runtime_candidate() {', 1,
+        'verify_external_runtime_candidate() {',
+        1,
     )[0]
-    steps = ('--external-certificate-phase plan', 'external-committed-recovery-admission',
-             '--external-certificate-phase attempt', '--external-negative-credential-phase attempt',
-             'recover-certificates-negative "$cluster"',
-             '--external-certificate-phase complete', '--external-negative-credential-phase complete', 'verify_external_recovery_proxies',
-             '--external-certificate-phase proxy-verified',
-             'pending restart continuity and final runtime admission')
+    steps = (
+        '--external-certificate-phase plan',
+        'external-committed-recovery-admission',
+        '--external-certificate-phase attempt',
+        '--external-negative-credential-phase attempt',
+        'recover-certificates-negative "$cluster"',
+        '--external-certificate-phase complete',
+        '--external-negative-credential-phase complete',
+        'verify_external_recovery_proxies',
+        '--external-certificate-phase proxy-verified',
+        'pending restart continuity and final runtime admission',
+    )
     positions = [recovery.index(step) for step in steps]
     assert positions == sorted(positions)
     assert recovery.count('external-committed-recovery-admission') == 2
@@ -579,12 +757,21 @@ def test_external_certificate_recovery_stays_fenced_after_positive_proxy_verific
 def test_external_continuity_reuses_positive_checks_without_runtime_dispatch():
     source = (SERVER / 'native-lifecycle.sh').read_text()
     continuation = source.split('recover_external_continuity_candidate() (', 1)[1].split(
-        'source "$SCRIPT_DIR/native-upgrade.sh"', 1,
+        'source "$SCRIPT_DIR/native-upgrade.sh"',
+        1,
     )[0]
-    steps = ('--external-continuity-phase attempt', 'stop secret-store', 'start secret-store',
-             '"$sealed" = true', 'unseal', '--external-continuity-phase restarted',
-             'independent_recovery_proof', 'verify_external_recovery_proxies',
-             '--external-continuity-phase complete', 'pending final runtime admission and integrated qualification')
+    steps = (
+        '--external-continuity-phase attempt',
+        'stop secret-store',
+        'start secret-store',
+        '"$sealed" = true',
+        'unseal',
+        '--external-continuity-phase restarted',
+        'independent_recovery_proof',
+        'verify_external_recovery_proxies',
+        '--external-continuity-phase complete',
+        'pending final runtime admission and integrated qualification',
+    )
     positions = [continuation.index(step) for step in steps]
     assert positions == sorted(positions)
     assert source.count('recover_external_continuity_candidate') == 1
@@ -595,10 +782,15 @@ def test_external_continuity_reuses_positive_checks_without_runtime_dispatch():
 def test_external_runtime_candidate_is_read_only_and_fenced():
     source = (SERVER / 'native-lifecycle.sh').read_text()
     candidate = source.split('verify_external_runtime_candidate() {', 1)[1].split(
-        'recover_external_continuity_candidate() (', 1,
+        'recover_external_continuity_candidate() (',
+        1,
     )[0]
-    steps = ('--external-runtime-candidate-binding', 'external-committed-recovery-admission',
-             'external-recovery-runtime-preflight "$cluster"', 'EXTERNAL_RUNTIME_CANDIDATE=VERIFIED')
+    steps = (
+        '--external-runtime-candidate-binding',
+        'external-committed-recovery-admission',
+        'external-recovery-runtime-preflight "$cluster"',
+        'EXTERNAL_RUNTIME_CANDIDATE=VERIFIED',
+    )
     assert [candidate.index(step) for step in steps] == sorted(candidate.index(step) for step in steps)
     assert candidate.count('--external-runtime-candidate-binding') == 2
     assert 'up -d' not in candidate and 'native-qualified' not in candidate
@@ -607,10 +799,19 @@ def test_external_runtime_candidate_is_read_only_and_fenced():
 
 def test_retired_server_registration_recovery_fails_before_preflight():
     for script in ('deploy.sh', 'native-lifecycle.sh'):
-        result = subprocess.run([
-            'bash', str(SERVER / script), '--native-registration-recover',
-            'invalid-image', 'invalid-source', 'invalid-release',
-        ], capture_output=True, text=True, check=False)
+        result = subprocess.run(
+            [
+                'bash',
+                str(SERVER / script),
+                '--native-registration-recover',
+                'invalid-image',
+                'invalid-source',
+                'invalid-release',
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
         assert result.returncode == 1
         assert 'legacy registration command retired' in result.stderr
         assert result.stdout == ''
@@ -618,16 +819,23 @@ def test_retired_server_registration_recovery_fails_before_preflight():
     assert 'rotate-internal-openbao-registration' not in source
 
 
-
 def test_global_fresh_uat_reuses_native_engine_and_keeps_ordinary_install_fenced():
     source = (SERVER / 'native-lifecycle.sh').read_text()
     dispatch = source.split('case "$action" in\n  --native-external-install-uat)', 1)[1].split(
-        '  --native-resume-install)', 1,
+        '  --native-resume-install)',
+        1,
     )[0]
-    order = ('qualify_external_infrastructure', 'bootstrap_external_candidate',
-             'select_external_runtime_model', 'up -d --no-deps --pull never --wait web',
-             'verify_before_beat', 'up -d --no-deps --pull never beat',
-             'verify_all', 'record "$qualified"', 'rm -- "$pending"')
+    order = (
+        'qualify_external_infrastructure',
+        'bootstrap_external_candidate',
+        'select_external_runtime_model',
+        'up -d --no-deps --pull never --wait web',
+        'verify_before_beat',
+        'up -d --no-deps --pull never beat',
+        'verify_all',
+        'record "$qualified"',
+        'rm -- "$pending"',
+    )
     assert [dispatch.index(step) for step in order] == sorted(dispatch.index(step) for step in order)
     assert 'kaori-app-uat-' in source
     assert '[[ "$fresh_install_uat" = true ]] ||' in source
@@ -635,18 +843,33 @@ def test_global_fresh_uat_reuses_native_engine_and_keeps_ordinary_install_fenced
     assert 'env_file: !override' in overlay
     assert 'KAORI_POSTGRES_DEPLOYMENT_PROFILE: external' in overlay
     assert 'ports: !reset []' in overlay
-    for forbidden in ('postgres-admin.env', 'postgres-migrate.env', 'external-postgres-migrate.input',
-                      'external-postgres-storage.input', 'redis.env'):
+    for forbidden in (
+        'postgres-admin.env',
+        'postgres-migrate.env',
+        'external-postgres-migrate.input',
+        'external-postgres-storage.input',
+        'redis.env',
+    ):
         assert forbidden not in overlay
-
 
 
 @pytest.mark.parametrize('profile', ['bundled', 'external'])
 def test_global_fresh_cli_rejects_missing_profile_inputs_before_mutation(profile):
     target = 'kaori-app-uat-example'
-    args = ['bash', str(ROOT / 'kaori'), 'install', '--qualification', '--target', target,
-            '--image', 'registry.invalid/kaori@sha256:' + 'a' * 64, '--source', 'b' * 40,
-            '--release', 'v1.0.0']
+    args = [
+        'bash',
+        str(ROOT / 'kaori'),
+        'install',
+        '--qualification',
+        '--target',
+        target,
+        '--image',
+        'registry.invalid/kaori@sha256:' + 'a' * 64,
+        '--source',
+        'b' * 40,
+        '--release',
+        'v1.0.0',
+    ]
     if profile == 'external':
         args += ['--external-postgres-input-dir', 'relative-path']
     result = subprocess.run(args, capture_output=True, text=True, check=False)

@@ -19,7 +19,7 @@ from pathlib import Path
 from uuid import uuid4
 
 IMAGE = 'docker.io/openbao/openbao@sha256:ba4b133eb9586630024e71a617e66f37f29cc3534cdd46a6233e098ceded8dc9'
-CONFIG = '''
+CONFIG = """
 disable_mlock = true
 api_addr = "http://127.0.0.1:8200"
 storage "inmem" {}
@@ -27,7 +27,7 @@ listener "tcp" {
   address = "127.0.0.1:8200"
   tls_disable = true
 }
-'''
+"""
 
 
 def require(condition, stage):
@@ -57,9 +57,15 @@ def assertion(key, cluster, scope, *, expired=False):
     now = int(time.time()) - (120 if expired else 0)
     subject = f'urn:kaori:operator:{cluster}:{scope}'
     claims = {
-        'iss': subject, 'sub': subject, 'aud': f'urn:kaori:openbao:{cluster}:{scope}',
-        'iat': now, 'nbf': now, 'exp': now + 60, 'jti': str(uuid4()),
-        'kaori_cluster': cluster, 'kaori_authority': scope,
+        'iss': subject,
+        'sub': subject,
+        'aud': f'urn:kaori:openbao:{cluster}:{scope}',
+        'iat': now,
+        'nbf': now,
+        'exp': now + 60,
+        'jti': str(uuid4()),
+        'kaori_cluster': cluster,
+        'kaori_authority': scope,
     }
     body = encoded_json({'alg': 'RS256', 'typ': 'JWT'}) + b'.' + encoded_json(claims)
     signature = checked(['openssl', 'dgst', '-sha256', '-sign', str(key)], 'JWT_SIGN', body)
@@ -72,14 +78,32 @@ def main():
     try:
         checked(['docker', 'image', 'inspect', IMAGE], stage)
         stage = 'DISPOSABLE_CONTAINER'
-        launch = run([
-            'docker', 'run', '-d', '--rm', '--pull', 'never', '--network', 'none',
-            '--read-only', '--tmpfs', '/tmp:rw,noexec,nosuid,size=32m',
-            '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges:true',
-            '--entrypoint', '/bin/sh', IMAGE, '-ec',
-            'printf "%s" "$1" > /tmp/native-fixture.hcl; exec bao server -config=/tmp/native-fixture.hcl',
-            'fixture', CONFIG,
-        ])
+        launch = run(
+            [
+                'docker',
+                'run',
+                '-d',
+                '--rm',
+                '--pull',
+                'never',
+                '--network',
+                'none',
+                '--read-only',
+                '--tmpfs',
+                '/tmp:rw,noexec,nosuid,size=32m',
+                '--cap-drop',
+                'ALL',
+                '--security-opt',
+                'no-new-privileges:true',
+                '--entrypoint',
+                '/bin/sh',
+                IMAGE,
+                '-ec',
+                'printf "%s" "$1" > /tmp/native-fixture.hcl; exec bao server -config=/tmp/native-fixture.hcl',
+                'fixture',
+                CONFIG,
+            ]
+        )
         require(launch.returncode == 0, stage)
         candidate_id = launch.stdout.decode('ascii').strip()
         require(re.fullmatch(r'[a-f0-9]{64}', candidate_id) is not None, stage)
@@ -97,12 +121,21 @@ def main():
         def bao(args, token='', payload=b''):
             # The synthetic token is supplied only via stdin, never an argv,
             # Docker env configuration, persisted token helper or console.
-            return run([
-                'docker', 'exec', '-i', cid, '/bin/sh', '-ec',
-                'IFS= read -r BAO_TOKEN; export BAO_TOKEN; export BAO_ADDR=http://127.0.0.1:8200; '
-                'unset VAULT_TOKEN VAULT_ADDR BAO_NAMESPACE VAULT_NAMESPACE; exec bao "$@"',
-                'fixture', *args,
-            ], token.encode('ascii') + b'\n' + payload)
+            return run(
+                [
+                    'docker',
+                    'exec',
+                    '-i',
+                    cid,
+                    '/bin/sh',
+                    '-ec',
+                    'IFS= read -r BAO_TOKEN; export BAO_TOKEN; export BAO_ADDR=http://127.0.0.1:8200; '
+                    'unset VAULT_TOKEN VAULT_ADDR BAO_NAMESPACE VAULT_NAMESPACE; exec bao "$@"',
+                    'fixture',
+                    *args,
+                ],
+                token.encode('ascii') + b'\n' + payload,
+            )
 
         def command(args, token='', payload=b'', *, expect_json=False):
             result = bao(args, token, payload)
@@ -110,15 +143,19 @@ def main():
             return json.loads(result.stdout) if expect_json else None
 
         def write(path, values, token='', *, expect_json=False):
-            return command(['write', '-format=json', path, '-'], token,
-                           json.dumps(values).encode('ascii'), expect_json=expect_json)
+            return command(
+                ['write', '-format=json', path, '-'], token, json.dumps(values).encode('ascii'), expect_json=expect_json
+            )
 
         def denied(args, token='', payload=b'', *, acl=False):
             result = bao(args, token, payload)
             require(
-                result.returncode != 0 and re.search(
-                    rb'Code:\s*403\b' if acl else rb'Code:\s*(400|403)\b', result.stderr,
-                ) is not None,
+                result.returncode != 0
+                and re.search(
+                    rb'Code:\s*403\b' if acl else rb'Code:\s*(400|403)\b',
+                    result.stderr,
+                )
+                is not None,
                 stage,
             )
 
@@ -135,8 +172,7 @@ def main():
         require(health.get('version') == '2.7.3', stage)
         print('PINNED_PROVIDER=PASS', flush=True)
         stage = 'SYNTHETIC_INIT'
-        init = command(['operator', 'init', '-key-shares=1', '-key-threshold=1', '-format=json'],
-                       expect_json=True)
+        init = command(['operator', 'init', '-key-shares=1', '-key-threshold=1', '-format=json'], expect_json=True)
         root = init['root_token']
         write('sys/unseal', {'key': init['unseal_keys_b64'][0]})
         health = command(['status', '-format=json'], expect_json=True)
@@ -149,53 +185,91 @@ def main():
             for scope in ('report', 'archive'):
                 key = Path(directory) / (scope + '.pem')
                 key.touch(mode=0o600)
-                checked(['openssl', 'genpkey', '-algorithm', 'RSA', '-pkeyopt', 'rsa_keygen_bits:3072',
-                         '-out', str(key)], stage)
+                checked(
+                    ['openssl', 'genpkey', '-algorithm', 'RSA', '-pkeyopt', 'rsa_keygen_bits:3072', '-out', str(key)],
+                    stage,
+                )
                 public = checked(['openssl', 'pkey', '-in', str(key), '-pubout'], stage).decode('ascii')
                 keys[scope] = key
                 mount = f'kaori-runtime-{scope}-jwt'
                 policy = f'kaori-runtime-{scope}-issuer-candidate'
                 role = f'auth/kaori-{scope}-approle/role/kaori-{scope}-runtime'
                 rules = (
-                    ('auth/token/lookup-self', 'read'), ('auth/token/revoke-self', 'update'),
-                    (role, 'read'), (role + '/secret-id', 'update'),
-                    (role + '/secret-id/lookup', 'update'), (role + '/secret-id-accessor/lookup', 'update'),
+                    ('auth/token/lookup-self', 'read'),
+                    ('auth/token/revoke-self', 'update'),
+                    (role, 'read'),
+                    (role + '/secret-id', 'update'),
+                    (role + '/secret-id/lookup', 'update'),
+                    (role + '/secret-id-accessor/lookup', 'update'),
                 )
                 hcl = '\n'.join(f'path "{path}" {{ capabilities = ["{cap}"] }}' for path, cap in rules)
                 command(['policy', 'write', policy, '-'], root, hcl.encode('ascii'))
                 command(['auth', 'enable', '-path=' + mount, 'jwt'], root)
                 issuer = f'urn:kaori:operator:{cluster}:{scope}'
-                write(f'auth/{mount}/config', {
-                    'jwt_validation_pubkeys': [public], 'jwt_supported_algs': ['RS256'], 'bound_issuer': issuer,
-                }, root)
-                write(f'auth/{mount}/role/operator', {
-                    'role_type': 'jwt', 'user_claim': 'sub', 'bound_subject': issuer,
-                    'bound_audiences': [f'urn:kaori:openbao:{cluster}:{scope}'],
-                    'bound_claims': {'kaori_cluster': cluster, 'kaori_authority': scope},
-                    'bound_claims_type': 'string', 'expiration_leeway': -1, 'not_before_leeway': -1,
-                    'clock_skew_leeway': -1, 'token_policies': [policy], 'token_no_default_policy': True,
-                    'token_type': 'batch', 'token_ttl': 300, 'token_max_ttl': 300,
-                    'token_period': 0, 'token_num_uses': 0,
-                }, root)
+                write(
+                    f'auth/{mount}/config',
+                    {
+                        'jwt_validation_pubkeys': [public],
+                        'jwt_supported_algs': ['RS256'],
+                        'bound_issuer': issuer,
+                    },
+                    root,
+                )
+                write(
+                    f'auth/{mount}/role/operator',
+                    {
+                        'role_type': 'jwt',
+                        'user_claim': 'sub',
+                        'bound_subject': issuer,
+                        'bound_audiences': [f'urn:kaori:openbao:{cluster}:{scope}'],
+                        'bound_claims': {'kaori_cluster': cluster, 'kaori_authority': scope},
+                        'bound_claims_type': 'string',
+                        'expiration_leeway': -1,
+                        'not_before_leeway': -1,
+                        'clock_skew_leeway': -1,
+                        'token_policies': [policy],
+                        'token_no_default_policy': True,
+                        'token_type': 'batch',
+                        'token_ttl': 300,
+                        'token_max_ttl': 300,
+                        'token_period': 0,
+                        'token_num_uses': 0,
+                    },
+                    root,
+                )
             print('JWT_ENROLLMENT=PASS', flush=True)
             # Configure only synthetic isolated AppRoles. No KAORI runtime
             # policy or credential is read from an existing deployment.
             stage = 'SYNTHETIC_APPROLE'
             for scope in ('report', 'archive'):
                 command(['auth', 'enable', '-path=kaori-' + scope + '-approle', 'approle'], root)
-                write(f'auth/kaori-{scope}-approle/role/kaori-{scope}-runtime', {
-                    'bind_secret_id': True, 'secret_id_ttl': 86400, 'secret_id_num_uses': 0,
-                    'token_no_default_policy': True, 'token_type': 'batch',
-                    'token_ttl': 300, 'token_max_ttl': 300,
-                }, root)
+                write(
+                    f'auth/kaori-{scope}-approle/role/kaori-{scope}-runtime',
+                    {
+                        'bind_secret_id': True,
+                        'secret_id_ttl': 86400,
+                        'secret_id_num_uses': 0,
+                        'token_no_default_policy': True,
+                        'token_type': 'batch',
+                        'token_ttl': 300,
+                        'token_max_ttl': 300,
+                    },
+                    root,
+                )
 
             def login(scope):
-                auth = write(f'auth/kaori-runtime-{scope}-jwt/login', {
-                    'role': 'operator', 'jwt': assertion(keys[scope], cluster, scope),
-                }, expect_json=True)['auth']
+                auth = write(
+                    f'auth/kaori-runtime-{scope}-jwt/login',
+                    {
+                        'role': 'operator',
+                        'jwt': assertion(keys[scope], cluster, scope),
+                    },
+                    expect_json=True,
+                )['auth']
                 require(
                     auth['policies'] == [f'kaori-runtime-{scope}-issuer-candidate']
-                    and auth['renewable'] is False and 0 < auth['lease_duration'] <= 300,
+                    and auth['renewable'] is False
+                    and 0 < auth['lease_duration'] <= 300,
                     stage,
                 )
                 return auth['client_token']
@@ -206,22 +280,41 @@ def main():
             require(
                 lookup['policies'] == ['kaori-runtime-report-issuer-candidate']
                 and lookup.get('identity_policies') in (None, [])
-                and lookup['renewable'] is False and 0 < lookup['ttl'] <= 300,
+                and lookup['renewable'] is False
+                and 0 < lookup['ttl'] <= 300,
                 stage,
             )
             for key, target_cluster, expired in (
-                (keys['archive'], cluster, False), (keys['report'], str(uuid4()), False),
+                (keys['archive'], cluster, False),
+                (keys['report'], str(uuid4()), False),
                 (keys['report'], cluster, True),
             ):
-                denied(['write', '-format=json', 'auth/kaori-runtime-report-jwt/login', '-'],
-                       payload=json.dumps({
-                           'role': 'operator', 'jwt': assertion(key, target_cluster, 'report', expired=expired),
-                       }).encode('ascii'))
-            denied(['write', '-format=json', 'auth/kaori-archive-approle/role/kaori-archive-runtime/secret-id', '-'],
-                   token, b'{}', acl=True)
-            denied(['write', '-format=json',
-                    'auth/kaori-report-approle/role/kaori-report-runtime/secret-id-accessor/destroy', '-'],
-                   token, b'{"secret_id_accessor":"synthetic-nonexistent"}', acl=True)
+                denied(
+                    ['write', '-format=json', 'auth/kaori-runtime-report-jwt/login', '-'],
+                    payload=json.dumps(
+                        {
+                            'role': 'operator',
+                            'jwt': assertion(key, target_cluster, 'report', expired=expired),
+                        }
+                    ).encode('ascii'),
+                )
+            denied(
+                ['write', '-format=json', 'auth/kaori-archive-approle/role/kaori-archive-runtime/secret-id', '-'],
+                token,
+                b'{}',
+                acl=True,
+            )
+            denied(
+                [
+                    'write',
+                    '-format=json',
+                    'auth/kaori-report-approle/role/kaori-report-runtime/secret-id-accessor/destroy',
+                    '-',
+                ],
+                token,
+                b'{"secret_id_accessor":"synthetic-nonexistent"}',
+                acl=True,
+            )
             print('JWT_LOGIN_AND_DENIAL=PASS', flush=True)
 
             stage = 'NATIVE_ISSUE_AND_LOOKUP'
@@ -229,12 +322,18 @@ def main():
             ref = uuid4().hex + uuid4().hex
             metadata = {'kaori_consumer': 'report-worker', 'kaori_delivery_ref': ref}
             issued = write(role + '/secret-id', {'metadata': json.dumps(metadata)}, token, expect_json=True)['data']
-            observed = write(role + '/secret-id-accessor/lookup', {
-                'secret_id_accessor': issued['secret_id_accessor'],
-            }, token, expect_json=True)['data']
+            observed = write(
+                role + '/secret-id-accessor/lookup',
+                {
+                    'secret_id_accessor': issued['secret_id_accessor'],
+                },
+                token,
+                expect_json=True,
+            )['data']
             require(
                 observed['secret_id_accessor'] == issued['secret_id_accessor']
-                and observed['metadata'] == metadata and observed['secret_id_ttl'] == 86400,
+                and observed['metadata'] == metadata
+                and observed['secret_id_ttl'] == 86400,
                 stage,
             )
             print('NATIVE_ISSUE_AND_LOOKUP=PASS', flush=True)

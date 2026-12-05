@@ -39,7 +39,14 @@ def test_login_rendering_keeps_accessibility_compactness_and_no_page_local_handl
     css = (ROOT / 'app/static/css/auth-login.css').read_text(encoding='utf-8')
 
     assert 'aria-label="KAORI sign in"' in index
-    assert 'aria-label="Show password"' in form
+    assert 'form_field.password_toggle(form.password.id)' in form
+    component = _environment().get_template('components/form_field.html')
+    toggle = component.module.password_toggle('password')
+    assert 'aria-label="Show password"' in toggle
+    assert 'aria-controls="password"' in toggle
+    assert 'type="button"' in toggle
+    assert 'data-password-toggle' in toggle
+    assert ' onclick=' not in toggle.lower()
     assert 'autocomplete="username"' in form
     assert 'autocomplete="current-password"' in form
     assert 'aria-live="polite"' in alerts

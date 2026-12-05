@@ -55,11 +55,11 @@
             </div>
         </section>
         {% set governance_indicators = [
-                            ('layers-3', 'Catalog Contracts', payload.posture.catalog_count, 'Canonical report types'),
-                            ('shield-check', 'Protected System', payload.posture.system_count, 'Read-only baseline'),
-                            ('circle-check-big', 'Active Custom', payload.posture.active_custom_count, 'Reusable definitions'),
-                            ('file-pen-line', 'Draft Custom', payload.posture.draft_count, 'Awaiting activation')
-                            ] %}
+                    ('layers-3', 'Catalog Contracts', payload.posture.catalog_count, 'Canonical report types'),
+                    ('shield-check', 'Protected System', payload.posture.system_count, 'Read-only baseline'),
+                    ('circle-check-big', 'Active Custom', payload.posture.active_custom_count, 'Reusable definitions'),
+                    ('file-pen-line', 'Draft Custom', payload.posture.draft_count, 'Awaiting activation')
+                ] %}
         <section class="overflow-hidden rounded-2xl border border-outline-default bg-surface-card shadow-sm"
                  data-template-posture="governance-v2">
             <header class="border-b border-outline-subtle px-5 py-4 sm:px-6">
@@ -69,7 +69,7 @@
                         <div class="min-w-0">
                             <div class="flex flex-wrap items-center gap-2">
                                 <h2 class="{{ table_ui.block_title_classes() }}">Template Governance Posture</h2>
-                                {{ table_label.metadata_label(table_label.count_text(governance_indicators|length, 'Indicator'), icon='layout-grid') }}
+                                {{ table_label.metadata_label(table_label.count_text(governance_indicators|length, 'Indicator') , icon='layout-grid') }}
                             </div>
                             <p class="{{ table_ui.block_description_classes() }}">Review protected report contracts and governed custom template definitions.</p>
                         </div>
@@ -129,9 +129,9 @@
                     </div>
                     <p class="mt-2 text-xs leading-5 text-content-muted">Each canonical report type requires a protected system template.</p>
                     {{ progress_bar.bar(payload.posture.protected_coverage_percent,
-                                                'mt-4 h-1.5 overflow-hidden rounded-full bg-surface-disabled',
-                                                'h-full rounded-full bg-kaori-primary',
-                                                'Protected report contract coverage') }}
+                                        'mt-4 h-1.5 overflow-hidden rounded-full bg-surface-disabled',
+                                        'h-full rounded-full bg-kaori-primary',
+                                        'Protected report contract coverage') }}
                     <div class="mt-4 flex flex-wrap gap-2">
                         {{ table_label.metadata_label(payload.posture.catalog_analytics_count ~ ' Analytics', 'chart-no-axes-combined') }}
                         {{ table_label.metadata_label(payload.posture.catalog_inventory_count ~ ' Inventory', 'boxes') }}
@@ -159,8 +159,8 @@
             </div>
         </section>
         {{ section_intro.render('Template Management',
-                                'Review canonical contracts and maintain reusable custom report definitions.',
-                                id='template-management-heading') }}
+                'Review canonical contracts and maintain reusable custom report definitions.',
+                id='template-management-heading') }}
         <section id="templates-registry"
                  class="overflow-hidden rounded-2xl border border-outline-default bg-surface-card shadow-sm"
                  data-template-registry="true">
@@ -173,11 +173,11 @@
                                 <h2 class="{{ table_ui.block_title_classes() }}">Template Registry</h2>
                                 {{ table_label.result_count(payload.pagination.total_items) }}
                                 {{ info_tip.render('template-registry-guide',
-                                                   'Template Registry',
-                                                   'Review protected system templates and reusable custom definitions. The result count follows the current filters across all pages.',
-                                                   items=['System templates are catalog-owned and cannot be edited or deleted.', 'Custom templates inherit their report type, supported formats and section boundaries.', 'Generate and Schedules use the same canonical report catalog; active custom definitions remain subject to existing permissions.'],
-                                                   placement='right',
-                                                   variant='guide') }}
+                                                                'Template Registry',
+                                                                'Review protected system templates and reusable custom definitions. The result count follows the current filters across all pages.',
+                                                                items=['System templates are catalog-owned and cannot be edited or deleted.', 'Custom templates inherit their report type, supported formats and section boundaries.', 'Generate and Schedules use the same canonical report catalog; active custom definitions remain subject to existing permissions.'],
+                                                                placement='right',
+                                                                variant='guide') }}
                             </div>
                             <p class="{{ table_ui.block_description_classes() }}">Review protected system definitions and reusable custom report contracts.</p>
                         </div>

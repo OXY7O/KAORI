@@ -58,9 +58,7 @@ def _private_directory(fd: int) -> None:
 def _create(fd: int, name: str, data: bytes) -> None:
     """Publish complete content without replacing any existing entry."""
     temporary = '.write-' + secrets.token_hex(16)
-    output = os.open(
-        temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=fd
-    )
+    output = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=fd)
     with os.fdopen(output, 'wb') as stream:
         stream.write(data)
         stream.flush()
@@ -70,7 +68,7 @@ def _create(fd: int, name: str, data: bytes) -> None:
     os.fsync(fd)
 
 
-def _json(fd: int, name: str, data: dict[str, object]) -> None:
+def _json(fd: int, name: str, data: Mapping[str, object]) -> None:
     _create(fd, name, (json.dumps(data, sort_keys=True, separators=(',', ':')) + '\n').encode('ascii'))
 
 
@@ -102,8 +100,12 @@ def stage_file_successors(
         refs = dict(expected)
         accessors = dict(prior_accessors)
         plan = plan_development_rotation(
-            prior, scope=scope, cluster_id=cluster_id, expected=refs,
-            now=datetime.now(UTC), execution_budget=execution_budget,
+            prior,
+            scope=scope,
+            cluster_id=cluster_id,
+            expected=refs,
+            now=datetime.now(UTC),
+            execution_budget=execution_budget,
         )
         if (
             plan.mode != 'overlap_candidate'
@@ -125,11 +127,18 @@ def stage_file_successors(
             try:
                 _private_directory(fd)
                 new_refs = {consumer: secrets.token_hex(32) for consumer in plan.consumers}
-                _json(fd, 'intent.json', {
-                    'scope': scope, 'cluster_id': cluster_id,
-                    'generation_ref': generation, 'prior_refs': refs,
-                    'successor_refs': new_refs, 'consumers': list(plan.consumers),
-                })
+                _json(
+                    fd,
+                    'intent.json',
+                    {
+                        'scope': scope,
+                        'cluster_id': cluster_id,
+                        'generation_ref': generation,
+                        'prior_refs': refs,
+                        'successor_refs': new_refs,
+                        'consumers': list(plan.consumers),
+                    },
+                )
                 used_accessors = list(accessors.values())
                 issued_values: list[str] = []
                 receipts = []
@@ -146,20 +155,26 @@ def stage_file_successors(
                         raise _deny()
                     # Keep recovery custody before native verification. A crash
                     # between request and response remains ambiguous, never retry.
-                    _json(fd, consumer + '.private.json', {
-                        'consumer': consumer, 'delivery_ref': ref, 'accessor': delivered.accessor,
-                    })
+                    _json(
+                        fd,
+                        consumer + '.private.json',
+                        {
+                            'consumer': consumer,
+                            'delivery_ref': ref,
+                            'accessor': delivered.accessor,
+                        },
+                    )
                     _create(fd, consumer + '.secret-id', (delivered.secret_id + '\n').encode('ascii'))
                     observation = verify(consumer, ref, delivered)
                     now = datetime.now(UTC)
-                    if (
-                        expiry_state(observation, scope=scope, cluster_id=cluster_id, delivery_ref=ref, now=now)
-                        != 'healthy'
-                        or observation.expires_at - now < timedelta(hours=23)
-                    ):
+                    if expiry_state(
+                        observation, scope=scope, cluster_id=cluster_id, delivery_ref=ref, now=now
+                    ) != 'healthy' or observation.expires_at - now < timedelta(hours=23):
                         raise _deny()
                     receipt = {
-                        'consumer': consumer, 'delivery_ref': ref, 'accessor': delivered.accessor,
+                        'consumer': consumer,
+                        'delivery_ref': ref,
+                        'accessor': delivered.accessor,
                         'observed_at': observation.observed_at.isoformat(),
                         'expires_at': observation.expires_at.isoformat(),
                     }
@@ -168,10 +183,16 @@ def stage_file_successors(
                     used_accessors.append(delivered.accessor)
                     issued_values.append(delivered.secret_id)
                 # This marker denotes staged material only, not cutover/acceptance.
-                _json(fd, 'staged.json', {
-                    'scope': scope, 'cluster_id': cluster_id, 'generation_ref': generation,
-                    'consumers': receipts,
-                })
+                _json(
+                    fd,
+                    'staged.json',
+                    {
+                        'scope': scope,
+                        'cluster_id': cluster_id,
+                        'generation_ref': generation,
+                        'consumers': receipts,
+                    },
+                )
                 return StagedGeneration(scope, generation, plan.consumers)
             finally:
                 os.close(fd)

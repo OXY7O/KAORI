@@ -53,6 +53,7 @@ def test_pending_proof_and_generation_share_commit(
     monkeypatch.setattr(service, 'stage_successful_authentication', issue)
     monkeypatch.setattr(service, 'record_authentication_activity', audit)
     monkeypatch.setattr(service, 'read_session_policy', lambda: SessionPolicy())
+
     def complete() -> service.PendingMfaAdmission:
         return service.complete_pending_mfa_login(
             user,

@@ -1,4 +1,5 @@
 """Synthetic independent operator boundaries; no native provider writes."""
+
 from unittest.mock import Mock
 
 import pytest
@@ -17,12 +18,21 @@ def client(monkeypatch):
     transport.endpoint = operator.bootstrap.ENDPOINT
     transport.namespace = ''
     monkeypatch.setattr(operator, '_require_current_cluster', Mock())
-    monkeypatch.setattr(operator.bootstrap, '_data', Mock(side_effect=lambda *_args: (
-        {'policies': ['root']} if _args[-1].endswith('lookup-self') else
-        {'policy': operator.bootstrap.POLICIES[operator.PUBLISH_POLICY]})))
+    monkeypatch.setattr(
+        operator.bootstrap,
+        '_data',
+        Mock(
+            side_effect=lambda *_args: (
+                {'policies': ['root']}
+                if _args[-1].endswith('lookup-self')
+                else {'policy': operator.bootstrap.POLICIES[operator.PUBLISH_POLICY]}
+            )
+        ),
+    )
     monkeypatch.setattr(operator.bootstrap, '_write', Mock())
-    monkeypatch.setattr(operator, 'publish_first_report_material',
-                        Mock(return_value=publication.ReportPublicationEvidence(CLUSTER, 1)))
+    monkeypatch.setattr(
+        operator, 'publish_first_report_material', Mock(return_value=publication.ReportPublicationEvidence(CLUSTER, 1))
+    )
     transport._request.side_effect = [(200, {'auth': {'client_token': 'writer', 'accessor': 'accessor'}}), (400, {})]
     return transport
 
@@ -35,8 +45,9 @@ def test_scoped_issuance_and_retirement(client):
     assert publish(client).version == 1
     assert client._request.call_args_list[0].kwargs['payload']['policies'] == [operator.PUBLISH_POLICY]
     assert operator.publish_first_report_material.call_args.kwargs['token'] == 'writer'
-    operator.bootstrap._write.assert_called_once_with(client, 'synthetic-root',
-        '/v1/auth/token/revoke-accessor', {'accessor': 'accessor'})
+    operator.bootstrap._write.assert_called_once_with(
+        client, 'synthetic-root', '/v1/auth/token/revoke-accessor', {'accessor': 'accessor'}
+    )
 
 
 def test_policy_mismatch_prevents_issuance(client):
@@ -87,8 +98,12 @@ def test_archive_native_publication_never_uses_report_publisher(client, monkeypa
     monkeypatch.setattr(operator, 'acquire_archive_publisher_token', archive)
     monkeypatch.setattr(operator, 'acquire_report_publisher_token', report)
     client._request.side_effect = [(403, {})]
-    assert operator.publish_as_native_workload(client, cluster_id=CLUSTER,
-        payload={**PAIR, 'schema': ARCHIVE_SCHEMA}, scope='archive').version == 1
+    assert (
+        operator.publish_as_native_workload(
+            client, cluster_id=CLUSTER, payload={**PAIR, 'schema': ARCHIVE_SCHEMA}, scope='archive'
+        ).version
+        == 1
+    )
     archive.assert_called_once_with(client, cluster_id=CLUSTER)
     report.assert_not_called()
     assert operator.publish_first_report_material.call_args.kwargs['policy'] == operator.ARCHIVE_PUBLISHER_POLICY

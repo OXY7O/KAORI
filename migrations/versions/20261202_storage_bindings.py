@@ -31,9 +31,16 @@ def downgrade() -> None:
         raise RuntimeError('Qualified Local profiles require an explicit recovery migration.')
     for name in ('reports', 'archive_artifacts'):
         table = sa.table(name, sa.column('storage_binding'))
-        if connection.execute(sa.select(table.c.storage_binding).where(
-            table.c.storage_binding.is_not(None),
-        ).limit(1)).first() is not None:
+        if (
+            connection.execute(
+                sa.select(table.c.storage_binding)
+                .where(
+                    table.c.storage_binding.is_not(None),
+                )
+                .limit(1)
+            ).first()
+            is not None
+        ):
             raise RuntimeError('Committed artifact bindings require an explicit recovery migration.')
     for name in ('reports', 'archive_artifacts'):
         op.drop_column(name, 'storage_binding')

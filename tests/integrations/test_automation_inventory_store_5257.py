@@ -28,7 +28,9 @@ def _fixture():
     provisional = InventoryStoreReference(7, 'openbao', 'fixture', 'fixture-kv', 3, '')
     expected = stored_document(provisional, inventory)
     reference = InventoryStoreReference(7, 'openbao', 'fixture', 'fixture-kv', 3, digest(expected))
-    response = {'data': {'data': {'document': expected}, 'metadata': {'version': 1, 'destroyed': False, 'deletion_time': ''}}}
+    response = {
+        'data': {'data': {'document': expected}, 'metadata': {'version': 1, 'destroyed': False, 'deletion_time': ''}}
+    }
     return inventory, reference, response
 
 
@@ -59,7 +61,9 @@ def test_read_only_denies_missing_or_unavailable(status):
     assert transport._request.call_count == 1
 
 
-@pytest.mark.parametrize('field,value', [('version', 2), ('version', True), ('destroyed', True), ('deletion_time', 'deleted')])
+@pytest.mark.parametrize(
+    'field,value', [('version', 2), ('version', True), ('destroyed', True), ('deletion_time', 'deleted')]
+)
 def test_version_drift_or_deleted_document_never_overwritten(field, value):
     inventory, reference, response = _fixture()
     response['data']['metadata'][field] = value
@@ -171,8 +175,12 @@ def test_local_preparation_requires_explicit_negative_authority_and_checked_sour
 def test_inventory_plan_derives_exact_path_without_provider_io_or_receipt(monkeypatch):
     inventory, reference, _response = _fixture()
     intent = inventory_store.LocalInventoryStoreIntent(
-        reference.connection_id, reference.provider_id, reference.cluster_id, reference.mount,
-        '10.244.0.0/16', '10.96.0.0/16',
+        reference.connection_id,
+        reference.provider_id,
+        reference.cluster_id,
+        reference.mount,
+        '10.244.0.0/16',
+        '10.96.0.0/16',
     )
     transport = Mock()
     session = Mock()

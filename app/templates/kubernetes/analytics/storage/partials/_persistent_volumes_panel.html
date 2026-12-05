@@ -59,9 +59,9 @@
                         <h3 class="text-base font-semibold text-content-primary">Persistent Volume Records</h3>
                         {{ table_label.metadata_label((storage_summary.persistent_storage.pv_pagination.total_items ~ ' Records') if storage_summary.persistent_storage.pv_pagination.total_items is defined else 'Record Evidence', size='compact') }}
                         {{ info_tip.render('kubernetes-analytics-pv-records-guide',
-                            'Persistent Volume Records Guide',
-                            'Review provisioned capacity, claim binding, storage policy and lifecycle without inferring runtime usage.',
-                            placement='right', variant='guide') }}
+                                                'Persistent Volume Records Guide',
+                                                'Review provisioned capacity, claim binding, storage policy and lifecycle without inferring runtime usage.',
+                                                placement='right', variant='guide') }}
                     </div>
                     <p class="mt-1 text-sm leading-6 text-content-secondary">Filter and inspect volume identity, claim binding, provisioned capacity, storage policy, lifecycle, and risk in one Inventory-aligned record card.</p>
                 </div>

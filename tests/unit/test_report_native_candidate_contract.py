@@ -1,4 +1,5 @@
 """Candidate delivery boundary contracts; no real provider calls."""
+
 from pathlib import Path
 
 import yaml
@@ -34,7 +35,7 @@ def test_private_ca_overlay_is_candidate_only():
     assert set(services) == {'native-report-candidate'}
     service = services['native-report-candidate']
     assert service['environment'] == {'AWS_CA_BUNDLE': '/run/kaori/report-s3/ca.crt'}
-    mount, = service['volumes']
+    (mount,) = service['volumes']
     assert mount['target'] == '/run/kaori/report-s3/ca.crt'
     assert mount['read_only'] is True
     assert mount['bind']['create_host_path'] is False
@@ -42,7 +43,9 @@ def test_private_ca_overlay_is_candidate_only():
 
 
 def test_publisher_is_independent_and_not_part_of_normal_runtime():
-    services = yaml.safe_load((ROOT / 'deploy/server/secret-store/compose.report-candidate.yml').read_text())['services']
+    services = yaml.safe_load((ROOT / 'deploy/server/secret-store/compose.report-candidate.yml').read_text())[
+        'services'
+    ]
     publisher = services['native-report-publisher']
     assert publisher['profiles'] == ['report-publication']
     assert 'env_file' not in publisher
@@ -64,7 +67,9 @@ def test_active_overlay_mounts_only_admitted_consumer_identities():
 
 
 def test_archive_candidate_and_publisher_are_not_normal_runtime_services():
-    services = yaml.safe_load((ROOT / 'deploy/server/secret-store/compose.archive-candidate.yml').read_text())['services']
+    services = yaml.safe_load((ROOT / 'deploy/server/secret-store/compose.archive-candidate.yml').read_text())[
+        'services'
+    ]
     assert set(services) == {'native-archive-candidate', 'native-archive-publisher'}
     candidate = services['native-archive-candidate']
     assert candidate['environment']['KAORI_ARCHIVE_NATIVE_CANDIDATE'] == 'true'

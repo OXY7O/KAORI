@@ -5,23 +5,24 @@
 {% import "components/table_label.html" as table_label %}
 {% set history_query = {'tab': 'resolved', 'domain': payload.domain, 'provider': payload.selected_provider, 'asset': payload.selected_asset_key} %}
 {% set history_url = url_for('alert_intelligence.index', **history_query) %}
-<section id="alert-operations-provider-history" class="{{ table_ui.block_classes() }}">
+<section id="alert-operations-provider-history"
+         class="{{ table_ui.block_classes() }}">
     <header class="{{ table_ui.block_header_classes() }}">
         <div class="min-w-0">
             <div class="flex min-h-6 flex-wrap items-center gap-1.5">
                 <h3 class="{{ table_ui.block_title_classes() }}">Committed Provider Recovery & Closure</h3>
                 {{ table_label.result_count(payload.active_pagination.total_items) }}
                 {{ info_tip.render('alert-provider-history-guide', 'Committed Provider Recovery & Closure',
-                    'Review committed provider recovery evidence.', items=['Missing source alerts do not establish recovery.', 'Verification and closure require independently qualified evidence within the authorized instance.'], variant='guide') }}
+                                'Review committed provider recovery evidence.', items=['Missing source alerts do not establish recovery.', 'Verification and closure require independently qualified evidence within the authorized instance.'], variant='guide') }}
             </div>
             <p class="{{ table_ui.block_description_classes() }}">Review positive recovery, independent verification and source conflicts. Missing alerts never prove recovery.</p>
         </div>
         <div class="flex flex-wrap items-center gap-2">
             {% if payload.filters.q or payload.filters.severity != 'all' or payload.filters.workflow != 'all' or payload.filters.source_state != 'all' %}
-                {{ table_registry.clear_filters_action(history_url, table_ui.action_classes(),
-                    hx_get=history_url, target='#alert-operations-provider-history',
-                    indicator='#alert-operations-provider-history-loading', select='#alert-operations-provider-history',
-                    push_url='true', sync='closest section:replace') }}
+                {{ table_registry.clear_filters_action(history_url, table_ui.action_classes() ,
+                hx_get=history_url, target='#alert-operations-provider-history',
+                indicator='#alert-operations-provider-history-loading', select='#alert-operations-provider-history',
+                push_url='true', sync='closest section:replace') }}
             {% endif %}
         </div>
     </header>
@@ -42,7 +43,9 @@
                 <input type="hidden" name="{{ key }}" value="{{ value }}">
             {% endfor %}
             <input type="hidden" name="page" value="1">
-            <input type="hidden" name="per_page" value="{{ payload.active_pagination.per_page }}">
+            <input type="hidden"
+                   name="per_page"
+                   value="{{ payload.active_pagination.per_page }}">
             <label>
                 <span class="{{ table_ui.filter_label_classes() }}">Search</span>
                 {{ table_ui.search_field('q', payload.filters.q, 'Alert or case') }}

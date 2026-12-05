@@ -1,4 +1,5 @@
 """Source contracts for bounded native server storage delivery."""
+
 from pathlib import Path
 
 import yaml

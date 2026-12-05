@@ -1,4 +1,5 @@
 """Password input errors are recoverable within the same installer prompt."""
+
 import click
 from click.testing import CliRunner
 
@@ -12,7 +13,9 @@ def prompt():
 
 
 def test_invalid_password_retries_without_restarting_installation():
-    result = CliRunner().invoke(prompt, input='short\nshort\npassword1234\npassword1234\nSynthetic-unique-42\nSynthetic-unique-42\n')
+    result = CliRunner().invoke(
+        prompt, input='short\nshort\npassword1234\npassword1234\nSynthetic-unique-42\nSynthetic-unique-42\n'
+    )
     assert result.exit_code == 0
     assert '12-1024 characters' in result.output
     assert result.output.count('Please try again.') == 2

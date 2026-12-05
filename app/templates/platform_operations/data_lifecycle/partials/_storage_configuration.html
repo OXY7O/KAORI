@@ -3,7 +3,9 @@
         {% if archive_apply_pending|default(false) %}
             <div class="space-y-2 rounded-xl border border-outline-subtle bg-surface-card p-4">
                 <div class="flex items-start gap-2.5">
-                    <i data-lucide="folder" class="mt-0.5 h-5 w-5 shrink-0 text-kaori-primary dark:text-kaori-accent" aria-hidden="true"></i>
+                    <i data-lucide="folder"
+                       class="mt-0.5 h-5 w-5 shrink-0 text-kaori-primary dark:text-kaori-accent"
+                       aria-hidden="true"></i>
                     <div>
                         <h4 class="text-sm font-semibold text-content-primary">Local Storage</h4>
                         <p class="text-xs leading-5 text-content-muted">No external credentials required.</p>
@@ -16,14 +18,20 @@
                 </div>
             </div>
             {{ operational_callout.render('Archive Storage Apply Queued', 'Refresh to review the committed result. Existing storage remains unchanged until verification succeeds.', icon='clock', tone='info', compact_message=true) }}
-            <a href="{{ candidate_local_url }}" class="{{ action_button.classes('secondary') }}">Refresh Verification</a>
+            <a href="{{ candidate_local_url }}"
+               class="{{ action_button.classes('secondary') }}">Refresh Verification</a>
         {% elif candidate_editable and archive_apply_epoch is defined and archive_apply_epoch is not none %}
-            <form id="{{ candidate_title_id }}-configuration-form" method="post" action="{{ candidate_local_apply_url }}" class="space-y-3">
+            <form id="{{ candidate_title_id }}-configuration-form"
+                  method="post"
+                  action="{{ candidate_local_apply_url }}"
+                  class="space-y-3">
                 <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                 <input type="hidden" name="epoch" value="{{ archive_apply_epoch }}">
                 <div class="space-y-2 rounded-xl border border-outline-subtle bg-surface-card p-4">
                     <div class="flex items-start gap-2.5">
-                        <i data-lucide="folder" class="mt-0.5 h-5 w-5 shrink-0 text-kaori-primary dark:text-kaori-accent" aria-hidden="true"></i>
+                        <i data-lucide="folder"
+                           class="mt-0.5 h-5 w-5 shrink-0 text-kaori-primary dark:text-kaori-accent"
+                           aria-hidden="true"></i>
                         <div>
                             <h4 class="text-sm font-semibold text-content-primary">Local Storage</h4>
                             <p class="text-xs leading-5 text-content-muted">No external credentials required.</p>
@@ -31,16 +39,24 @@
                     </div>
                     <label class="block min-w-0">
                         {{ form_field.label_row("Storage Location") }}
-                        <input type="text" name="local_path" value="{{ candidate_local_location }}" required maxlength="1024"
-                               aria-describedby="{{ candidate_title_id }}-local-path-help" class="{{ form_field.input_classes() }}">
+                        <input type="text"
+                               name="local_path"
+                               value="{{ candidate_local_location }}"
+                               required
+                               maxlength="1024"
+                               aria-describedby="{{ candidate_title_id }}-local-path-help"
+                               class="{{ form_field.input_classes() }}">
                     </label>
-                    <p id="{{ candidate_title_id }}-local-path-help" class="text-xs leading-5 text-content-muted">Use a dedicated folder inside KAORI artifact-storage.</p>
+                    <p id="{{ candidate_title_id }}-local-path-help"
+                       class="text-xs leading-5 text-content-muted">Use a dedicated folder inside KAORI artifact-storage.</p>
                 </div>
             </form>
         {% else %}
             <div class="space-y-2 rounded-xl border border-outline-subtle bg-surface-card p-4">
                 <div class="flex items-start gap-2.5">
-                    <i data-lucide="folder" class="mt-0.5 h-5 w-5 shrink-0 text-kaori-primary dark:text-kaori-accent" aria-hidden="true"></i>
+                    <i data-lucide="folder"
+                       class="mt-0.5 h-5 w-5 shrink-0 text-kaori-primary dark:text-kaori-accent"
+                       aria-hidden="true"></i>
                     <div>
                         <h4 class="text-sm font-semibold text-content-primary">Local Storage</h4>
                         <p class="text-xs leading-5 text-content-muted">No external credentials required.</p>
@@ -64,37 +80,53 @@
         {% else %}
             {% set verification_running = archive_apply_pending|default(false) or database_candidate.status in ['Queued', 'Verifying'] %}
             {% if not verification_running and archive_apply_epoch is defined and archive_apply_epoch is not none %}
-                <form id="{{ candidate_title_id }}-configuration-form" method="post" action="{{ candidate_save_url }}"
-                      enctype="multipart/form-data" hx-encoding="multipart/form-data"
-                      data-report-s3-configuration-submit hx-post="{{ candidate_save_url }}"
-                      hx-target="#{{ candidate_title_id }}-feedback" hx-swap="innerHTML show:none"
-                      hx-sync="closest dialog:drop" hx-push-url="false"
+                <form id="{{ candidate_title_id }}-configuration-form"
+                      method="post"
+                      action="{{ candidate_save_url }}"
+                      enctype="multipart/form-data"
+                      hx-encoding="multipart/form-data"
+                      data-report-s3-configuration-submit
+                      hx-post="{{ candidate_save_url }}"
+                      hx-target="#{{ candidate_title_id }}-feedback"
+                      hx-swap="innerHTML show:none"
+                      hx-sync="closest dialog:drop"
+                      hx-push-url="false"
                       hx-disabled-elt="#{{ candidate_title_id }}-content button[type='submit'], #{{ candidate_title_id }}-configuration-form input:not([type='hidden']), #{{ candidate_title_id }}-configuration-form select"
-                      autocomplete="off" class="space-y-3">
+                      autocomplete="off"
+                      class="space-y-3">
                     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-                    <input type="hidden" name="revision" value="{{ database_candidate.revision }}">
+                    <input type="hidden"
+                           name="revision"
+                           value="{{ database_candidate.revision }}">
                     <input type="hidden" name="configure_and_verify" value="true">
                     <input type="hidden" name="activate_storage" value="true">
                     <input type="hidden" name="epoch" value="{{ archive_apply_epoch }}">
                     {% include 'components/storage_s3_destination.html' %}
                     {% include 'components/storage_tls_trust.html' %}
-                    </form>
+                </form>
             {% endif %}
             {% if database_candidate.revision %}
-                <section class="space-y-3 rounded-xl border border-outline-subtle bg-surface-card p-4" aria-label="S3 Configuration Verification">
+                <section class="space-y-3 rounded-xl border border-outline-subtle bg-surface-card p-4"
+                         aria-label="S3 Configuration Verification">
                     <div class="flex flex-wrap items-center justify-between gap-2">
                         <h4 class="text-sm font-semibold text-content-primary">Saved Candidate Verification</h4>
                         {{ table_label.status_label(database_candidate.status, 'info') }}
                     </div>
                     <p class="break-all text-xs text-content-muted">Revision: {{ database_candidate.revision }}</p>
                     {% if verification_running %}
-                        <a href="{{ candidate_s3_url }}" class="{{ action_button.classes('secondary') }}">Refresh Verification</a>
+                        <a href="{{ candidate_s3_url }}"
+                           class="{{ action_button.classes('secondary') }}">Refresh Verification</a>
                     {% elif database_candidate.target_approved %}
                         <details class="border-t border-outline-subtle pt-3">
                             <summary class="cursor-pointer text-xs font-medium text-content-primary">Verify saved candidate again</summary>
-                            <form method="post" action="{{ candidate_verify_url }}" autocomplete="off" class="mt-3 flex justify-end">
+                            <form method="post"
+                                  action="{{ candidate_verify_url }}"
+                                  autocomplete="off"
+                                  class="mt-3 flex justify-end">
                                 <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-                                <input type="hidden" name="revision" value="{{ database_candidate.revision }}">
+                                <input type="hidden"
+                                       name="revision"
+                                       value="{{ database_candidate.revision }}">
                                 <input type="hidden" name="simple_configuration" value="true">
                                 <button type="submit" class="{{ action_button.classes('secondary') }}">Verify Configuration</button>
                             </form>
@@ -103,7 +135,8 @@
                 </section>
             {% endif %}
             {% if verification_running %}
-                <a href="{{ candidate_s3_url }}" class="{{ action_button.classes('secondary') }}">Refresh Storage Status</a>
+                <a href="{{ candidate_s3_url }}"
+                   class="{{ action_button.classes('secondary') }}">Refresh Storage Status</a>
             {% endif %}
             <p class="px-1 text-xs leading-5 text-content-muted">Verify &amp; Save activates the destination only after successful worker verification.</p>
         {% endif %}

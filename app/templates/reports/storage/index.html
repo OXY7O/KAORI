@@ -17,14 +17,16 @@
     <div class="{{ workspace_tabs.header_band_classes() }} mb-4"
          data-kaori-page-navigation-header>
         {{ workspace_tabs.render_navigation([
-            ('overview', 'Storage Overview', 'hard-drive', none, overview_href),
-            ('integrity', 'Integrity & Verification', 'shield-check', none, integrity_href),
-            ('retention', 'Lifecycle Governance', 'archive-restore', none, retention_href)
-            ], payload.workspace, prefix='report-storage', aria_label='Report Storage Sections', header=true) }}
+                ('overview', 'Storage Overview', 'hard-drive', none, overview_href) ,
+        ('integrity', 'Integrity & Verification', 'shield-check', none, integrity_href),
+        ('retention', 'Lifecycle Governance', 'archive-restore', none, retention_href)
+        ], payload.workspace, prefix='report-storage', aria_label='Report Storage Sections', header=true) }}
     </div>
-    <div class="space-y-6" data-reports-storage-layout="operational-full-width">
+    <div class="space-y-6"
+         data-reports-storage-layout="operational-full-width">
         <section class="{{ page_hero.shell_classes() }}">
-            <div class="{{ page_hero.layout_classes() }}" data-reports-hero-layout="canonical-7-5">
+            <div class="{{ page_hero.layout_classes() }}"
+                 data-reports-hero-layout="canonical-7-5">
                 <div class="{{ page_hero.content_classes() }}">
                     {% call page_hero.intro('hard-drive', 'Reports', 'hard-drive') %}
                         <h1 class="{{ page_hero.title_classes() }}">Storage</h1>
@@ -85,52 +87,55 @@
             </div>
         </section>
         {% if payload.workspace == 'integrity' %}
-            {% set panel_title = 'Storage Integrity Posture' %}
-            {% set panel_description = 'Review worker verification and retained reference scan evidence.' %}
+            {% set panel_title = "Storage Integrity Posture" %}
+            {% set panel_description = "Review worker verification and retained reference scan evidence." %}
             {% set panel_status = payload.verification_execution.status %}
             {% set panel_tone = payload.verification_execution.tone %}
             {% set scan = payload.integrity_result if payload.integrity_execution.result_is_current else none %}
             {% set storage_indicators = [
-                ('shield-check', 'Strong Verification', payload.verification_execution.status, payload.verification_execution.checked_label),
-                ('scan-search', 'Integrity Scan', payload.integrity_execution.status|replace('_', ' ')|title, 'Latest worker execution'),
-                ('file-check-2', 'Checked References', scan.checked if scan else 'Not available', 'Current completed scan'),
-                ('triangle-alert', 'Exceptions', scan.missing + scan.errors if scan else 'Not available', 'Missing artifacts and read errors')
-            ] %}
+                            ('shield-check', 'Strong Verification', payload.verification_execution.status, payload.verification_execution.checked_label),
+                            ('scan-search', 'Integrity Scan', payload.integrity_execution.status|replace('_', ' ')|title, 'Latest worker execution'),
+                            ('file-check-2', 'Checked References', scan.checked if scan else 'Not available', 'Current completed scan'),
+                            ('triangle-alert', 'Exceptions', scan.missing + scan.errors if scan else 'Not available', 'Missing artifacts and read errors')
+                        ] %}
         {% elif payload.workspace == 'retention' %}
-            {% set panel_title = 'Report Lifecycle Posture' %}
-            {% set panel_description = 'Review the effective generated report retention and archive policy.' %}
+            {% set panel_title = "Report Lifecycle Posture" %}
+            {% set panel_description = "Review the effective generated report retention and archive policy." %}
             {% set panel_status = payload.retention_policy.status %}
             {% set panel_tone = payload.retention_policy.status_tone %}
             {% set storage_indicators = [
-                ('calendar-clock', 'Hot Retention', payload.retention_policy.retention_days ~ ' Days', 'Ready report records'),
-                ('archive', 'Archive Retention', payload.retention_policy.archive_retention_days ~ ' Days', 'Verified lifecycle archives'),
-                ('list-checks', 'Lifecycle Mode', payload.retention_policy.mode, 'Effective policy'),
-                ('clock-3', 'Execution', payload.retention_policy.schedule_label, 'Policy scheduling')
-            ] %}
+                            ('calendar-clock', 'Hot Retention', payload.retention_policy.retention_days ~ ' Days', 'Ready report records'),
+                            ('archive', 'Archive Retention', payload.retention_policy.archive_retention_days ~ ' Days', 'Verified lifecycle archives'),
+                            ('list-checks', 'Lifecycle Mode', payload.retention_policy.mode, 'Effective policy'),
+                            ('clock-3', 'Execution', payload.retention_policy.schedule_label, 'Policy scheduling')
+                        ] %}
         {% else %}
-            {% set panel_title = 'Report Storage Posture' %}
-            {% set panel_description = 'Review retained artifacts, tracked capacity, and active storage readiness.' %}
+            {% set panel_title = "Report Storage Posture" %}
+            {% set panel_description = "Review retained artifacts, tracked capacity, and active storage readiness." %}
             {% set panel_status = backend_status.status %}
             {% set panel_tone = backend_status.tone %}
             {% set storage_indicators = [
-            ('file-check-2', 'Ready Reports', payload.artifact_summary.ready_reports, 'Ready report records'),
-            ('files', 'References', payload.artifact_summary.reports_with_files, 'Retained artifact references'),
-            ('database', 'Tracked Size', payload.artifact_summary.total_size, 'Registered artifact size'),
-            ('radio-tower', 'Last Readiness', payload.readiness_monitor.checked_label, 'Worker readiness evidence')
-        ] %}
+                            ('file-check-2', 'Ready Reports', payload.artifact_summary.ready_reports, 'Ready report records'),
+                            ('files', 'References', payload.artifact_summary.reports_with_files, 'Retained artifact references'),
+                            ('database', 'Tracked Size', payload.artifact_summary.total_size, 'Registered artifact size'),
+                            ('radio-tower', 'Last Readiness', payload.readiness_monitor.checked_label, 'Worker readiness evidence')
+                        ] %}
         {% endif %}
         <section class="overflow-hidden rounded-2xl border border-outline-default bg-surface-card shadow-sm"
-                 data-storage-posture="summary" data-storage-posture-workspace="{{ payload.workspace }}" data-report-storage-posture="{{ panel_tone }}"
+                 data-storage-posture="summary"
+                 data-storage-posture-workspace="{{ payload.workspace }}"
+                 data-report-storage-posture="{{ panel_tone }}"
                  {% if payload.workspace == 'integrity' and (payload.integrity_execution.is_active or payload.verification_execution.is_active) %}hx-get="{{ integrity_href }}" hx-select='[data-storage-posture="summary"]' hx-target="this" hx-swap="outerHTML" hx-trigger="every 5s"{% endif %}>
             <header class="flex flex-col gap-3 border-b border-outline-subtle px-5 py-4 sm:flex-row sm:items-start sm:justify-between">
                 <div class="flex min-w-0 items-start gap-3">
-                    <span class="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-kaori-soft text-kaori-primary" aria-hidden="true">
+                    <span class="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-kaori-soft text-kaori-primary"
+                          aria-hidden="true">
                         <i data-lucide="chart-no-axes-combined" class="h-4 w-4"></i>
                     </span>
                     <div class="min-w-0">
                         <div class="flex flex-wrap items-center gap-2">
                             <h2 class="text-base font-semibold leading-6 text-content-primary">{{ panel_title }}</h2>
-                            {{ table_label.metadata_label(table_label.count_text(storage_indicators|length, 'Indicator'), icon='layout-grid') }}
+                            {{ table_label.metadata_label(table_label.count_text(storage_indicators|length, 'Indicator') , icon='layout-grid') }}
                         </div>
                         <p class="mt-1 text-sm leading-6 text-content-secondary">{{ panel_description }}</p>
                     </div>
@@ -144,7 +149,8 @@
                              data-storage-posture-metric="{{ label|lower|replace(' ', '-') }}">
                         <div class="flex min-w-0 flex-1 items-start justify-between gap-2">
                             <p class="min-w-0 text-xs font-semibold leading-5 text-content-muted">{{ label }}</p>
-                            <span class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-kaori-soft text-kaori-primary" aria-hidden="true">
+                            <span class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-kaori-soft text-kaori-primary"
+                                  aria-hidden="true">
                                 <i data-lucide="{{ icon }}" class="h-4 w-4"></i>
                             </span>
                         </div>
@@ -155,28 +161,32 @@
             </div>
             <footer class="flex flex-col gap-2 border-t border-outline-subtle bg-surface-subtle/60 px-5 py-3 text-xs text-content-muted sm:flex-row sm:items-center sm:justify-between">
                 <div class="flex min-w-0 items-center gap-2">
-                    <i data-lucide="shield-check" class="h-4 w-4 shrink-0 text-kaori-primary" aria-hidden="true"></i>
+                    <i data-lucide="shield-check"
+                       class="h-4 w-4 shrink-0 text-kaori-primary"
+                       aria-hidden="true"></i>
                     <span>{{ 'Strong verification and reference scans are worker-owned.' if payload.workspace == 'integrity' else ('Policy and execution are owned by Data Lifecycle.' if payload.workspace == 'retention' else 'Metadata-first storage overview; strong verification remains worker-owned.') }}</span>
                 </div>
                 {% if current_user.has_permission('platform_operations.view_data_lifecycle') %}
-                    <a href="{{ url_for('platform_operations.data_lifecycle.index', tab='policies', domain='generated_report') }}" class="{{ table_ui.action_classes() }} shrink-0">
+                    <a href="{{ url_for('platform_operations.data_lifecycle.index', tab='policies', domain='generated_report') }}"
+                       class="{{ table_ui.action_classes() }} shrink-0">
                         <i data-lucide="archive-restore" class="h-4 w-4" aria-hidden="true"></i>
                         Data Lifecycle
                     </a>
                 {% endif %}
             </footer>
         </section>
-        {{ section_intro.render(
-                        'Integrity Operations' if payload.workspace == 'integrity' else ('Lifecycle Governance' if payload.workspace == 'retention' else 'Storage Operations'),
-                        'Review verification actions and retained artifact evidence.' if payload.workspace == 'integrity' else ('Review retention policy and lifecycle guardrails.' if payload.workspace == 'retention' else 'Manage the storage destination, readiness, and configuration authority.'),
-                        'report-storage-workspace-heading') }}
+        {{ section_intro.render('Integrity Operations' if payload.workspace == 'integrity' else ('Lifecycle Governance' if payload.workspace == 'retention' else 'Storage Operations') ,
+        'Review verification actions and retained artifact evidence.' if payload.workspace == 'integrity' else ('Review retention policy and lifecycle guardrails.' if payload.workspace == 'retention' else 'Manage the storage destination, readiness, and configuration authority.'),
+        'report-storage-workspace-heading') }}
         <div id="report-storage-workspace"
              class="scroll-mt-4 {{ table_ui.block_classes() }}"
              aria-labelledby="report-storage-workspace-heading"
              data-storage-workspace-shell="true"
              data-storage-workspace="{{ payload.workspace }}">
             {% if payload.workspace == 'overview' %}
-                <div class="divide-y divide-outline-subtle" data-storage-overview-layout="dense-posture-grid" data-storage-unified-panel="true">
+                <div class="divide-y divide-outline-subtle"
+                     data-storage-overview-layout="dense-posture-grid"
+                     data-storage-unified-panel="true">
                     <header class="flex flex-wrap items-start justify-between gap-3 px-5 py-4 sm:px-6">
                         <div class="flex min-w-0 items-start gap-3">
                             <span class="{{ table_ui.block_icon_classes() }}" aria-hidden="true"><i data-lucide="database-cog" class="h-5 w-5"></i></span>
@@ -205,9 +215,7 @@
                                 <form method="post"
                                       action="{{ url_for('reports.verify_storage') }}"
                                       class="shrink-0">
-                                    {% if csrf_token is defined %}
-                                        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-                                    {% endif %}
+                                    {% if csrf_token is defined %}<input type="hidden" name="csrf_token" value="{{ csrf_token() }}">{% endif %}
                                     <input type="hidden" name="workspace" value="overview">
                                     <button type="submit"
                                             {% if payload.verification_execution.is_active %}disabled aria-disabled="true"{% endif %}
@@ -225,25 +233,39 @@
                         {% include 'reports/storage/_database_candidate.html' %}
                     {% endif %}
                     {% if publication_ready %}
-                        <section class="px-5 py-4 sm:px-6"
-                                 aria-labelledby="report-publication-title">
-                            <h3 id="report-publication-title" class="text-sm font-semibold text-content-primary">Prepare S3 Credentials</h3>
+                        <section class="px-5 py-4 sm:px-6" aria-labelledby="report-publication-title">
+                            <h3 id="report-publication-title"
+                                class="text-sm font-semibold leading-5 text-content-primary">Prepare S3 Credentials</h3>
                             <p class="mt-1 text-xs leading-5 text-content-muted">Publish once through the independently authorized writer. Local storage remains active until separate verification and acceptance.</p>
-                            <form method="post" action="{{ url_for('reports.publish_storage_candidate') }}"
-                                  autocomplete="off" class="mt-4 space-y-3">
+                            <form method="post"
+                                  action="{{ url_for('reports.publish_storage_candidate') }}"
+                                  autocomplete="off"
+                                  class="mt-4 space-y-3">
                                 <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                                 <label class="block">
                                     {{ form_field.label_row("Current KAORI Password") }}
-                                    <input type="password" name="current_password" required autocomplete="current-password" class="{{ form_field.input_classes() }}">
+                                    <input type="password"
+                                           name="current_password"
+                                           required
+                                           autocomplete="current-password"
+                                           class="{{ form_field.input_classes() }}">
                                 </label>
                                 <div class="grid gap-3 sm:grid-cols-2">
                                     <label class="block">
                                         {{ form_field.label_row("S3 Access Key") }}
-                                        <input type="password" name="access_key_id" required autocomplete="off" class="{{ form_field.input_classes() }}">
+                                        <input type="password"
+                                               name="access_key_id"
+                                               required
+                                               autocomplete="off"
+                                               class="{{ form_field.input_classes() }}">
                                     </label>
                                     <label class="block">
                                         {{ form_field.label_row("S3 Secret Key") }}
-                                        <input type="password" name="secret_access_key" required autocomplete="new-password" class="{{ form_field.input_classes() }}">
+                                        <input type="password"
+                                               name="secret_access_key"
+                                               required
+                                               autocomplete="new-password"
+                                               class="{{ form_field.input_classes() }}">
                                     </label>
                                 </div>
                                 <button type="submit" class="{{ action_button.classes('primary') }}">
@@ -495,7 +517,9 @@
                                     <form method="post"
                                           action="{{ url_for('reports.scan_storage_integrity') }}"
                                           class="mt-4">
-                                        {% if csrf_token is defined %}<input type="hidden" name="csrf_token" value="{{ csrf_token() }}">{% endif %}
+                                        {% if csrf_token is defined %}
+                                            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                                        {% endif %}
                                         <button type="submit"
                                                 {% if payload.integrity_execution.is_active %}disabled aria-disabled="true"{% endif %}
                                                 class="inline-flex min-h-9 items-center justify-center gap-2 rounded-md border border-brand-outline bg-kaori-soft px-4 text-sm font-semibold text-kaori-primary transition hover:bg-surface-hover disabled:cursor-not-allowed disabled:opacity-70"><i data-lucide="shield-check" class="h-4 w-4" aria-hidden="true"></i>{{ 'Scan Running' if payload.integrity_execution.is_active else 'Check Artifact Integrity' }}</button>

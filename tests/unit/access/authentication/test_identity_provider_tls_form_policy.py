@@ -60,20 +60,28 @@ def test_custom_ca_form_accepts_only_public_certificates() -> None:
     )
     app = Flask(__name__)
     app.config.update(SECRET_KEY='test-only', WTF_CSRF_ENABLED=False)
-    with app.test_request_context(method='POST', data={
-        'provider_key': 'ldap_directory', 'ca_trust_mode': 'custom',
-        'ca_file': (BytesIO(cert), 'test-ca.pem'),
-    }):
+    with app.test_request_context(
+        method='POST',
+        data={
+            'provider_key': 'ldap_directory',
+            'ca_trust_mode': 'custom',
+            'ca_file': (BytesIO(cert), 'test-ca.pem'),
+        },
+    ):
         form = IdentityProviderForm()
         form.validate_ca_trust_mode(form.ca_trust_mode)
         assert form.ca_pem.data == cert.decode('ascii')
         configuration = configuration_from_form(form).configuration
         assert configuration['tls_trust_mode'] == 'custom'
         assert configuration['tls_ca_pem'] == cert.decode('ascii')
-    with app.test_request_context(method='POST', data={
-        'provider_key': 'ldap_directory', 'ca_trust_mode': 'custom',
-        'ca_file': (BytesIO(b'-----BEGIN PRIVATE KEY-----\nAA==\n-----END PRIVATE KEY-----'), 'bad.pem'),
-    }):
+    with app.test_request_context(
+        method='POST',
+        data={
+            'provider_key': 'ldap_directory',
+            'ca_trust_mode': 'custom',
+            'ca_file': (BytesIO(b'-----BEGIN PRIVATE KEY-----\nAA==\n-----END PRIVATE KEY-----'), 'bad.pem'),
+        },
+    ):
         form = IdentityProviderForm()
         with pytest.raises(ValidationError):
             form.validate_ca_trust_mode(form.ca_trust_mode)

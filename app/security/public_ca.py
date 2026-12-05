@@ -40,4 +40,3 @@ def scoped_public_ca(pem: str | None) -> Iterator[bool | str]:
         path = Path(directory) / 'ca.pem'
         path.write_bytes(raw)
         yield str(path)
-

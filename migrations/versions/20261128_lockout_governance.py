@@ -13,11 +13,13 @@ depends_on = None
 
 def upgrade() -> None:
     # Deployment migration is exclusive; existing policy and secrets are untouched.
-    op.execute(sa.text(
-        'INSERT INTO authentication_security_policies (id, updated_at) '
-        'SELECT 1, CURRENT_TIMESTAMP WHERE NOT EXISTS '
-        '(SELECT 1 FROM authentication_security_policies WHERE id = 1)'
-    ))
+    op.execute(
+        sa.text(
+            'INSERT INTO authentication_security_policies (id, updated_at) '
+            'SELECT 1, CURRENT_TIMESTAMP WHERE NOT EXISTS '
+            '(SELECT 1 FROM authentication_security_policies WHERE id = 1)'
+        )
+    )
 
 
 def downgrade() -> None:

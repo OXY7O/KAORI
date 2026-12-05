@@ -11,6 +11,7 @@ from flask import has_app_context
 from flask_login import current_user
 from sqlalchemy import select
 
+from app.common.pagination import paginate_query
 from app.extensions.db import db
 from app.models.integration import IntegrationOriginApproval
 from app.platform_operations.jobs.service import acquire_resource_admission_locks
@@ -31,10 +32,18 @@ def canonical_external_origin(value: str) -> str:
     except ValueError:
         raise ValueError(error) from None
     if (
-        parsed.scheme != 'https' or not host or not host.isascii()
-        or host.endswith('.') or '%' in host or ':' in host or '\\' in value
-        or '@' in parsed.netloc or parsed.path not in ('', '/')
-        or parsed.query or parsed.fragment or port == 0
+        parsed.scheme != 'https'
+        or not host
+        or not host.isascii()
+        or host.endswith('.')
+        or '%' in host
+        or ':' in host
+        or '\\' in value
+        or '@' in parsed.netloc
+        or parsed.path not in ('', '/')
+        or parsed.query
+        or parsed.fragment
+        or port == 0
         or host in ('localhost', 'secret-store', 'host.docker.internal', 'gateway.docker.internal')
         or host.endswith('.localhost')
     ):
@@ -49,7 +58,13 @@ def canonical_external_origin(value: str) -> str:
         ):
             raise ValueError(error) from None
     else:
-        if address.is_loopback or address.is_link_local or address.is_unspecified or address.is_multicast or address.is_reserved:
+        if (
+            address.is_loopback
+            or address.is_link_local
+            or address.is_unspecified
+            or address.is_multicast
+            or address.is_reserved
+        ):
             raise ValueError(error)
     return f'https://{host}' + (f':{port}' if port not in (None, 443) else '')
 
@@ -59,12 +74,15 @@ def require_origin_revision(provider: str, endpoint: str) -> int:
     origin = canonical_external_origin(endpoint)
     if provider not in PROVIDERS or not has_app_context():
         raise ValueError('Independent integration origin approval is required.')
-    row = db.session.execute(select(
-        IntegrationOriginApproval.approved, IntegrationOriginApproval.revision,
-    ).where(
-        IntegrationOriginApproval.provider_key == provider,
-        IntegrationOriginApproval.origin == origin,
-    )).one_or_none()
+    row = db.session.execute(
+        select(
+            IntegrationOriginApproval.approved,
+            IntegrationOriginApproval.revision,
+        ).where(
+            IntegrationOriginApproval.provider_key == provider,
+            IntegrationOriginApproval.origin == origin,
+        )
+    ).one_or_none()
     if row is None or row.approved is not True:
         raise ValueError('Independent integration origin approval is required.')
     return int(row.revision)
@@ -97,7 +115,9 @@ def decide_origin(provider: str, endpoint: str, *, approved: bool, evidence_refe
         row.evidence_reference = evidence
         row.updated_at = datetime.now(UTC)
         stage_operational_activity(
-            user_id=row.actor_id, event_type='integration_origin_decision', status='success',
+            user_id=row.actor_id,
+            event_type='integration_origin_decision',
+            status='success',
             title='Integration origin decision recorded',
             message='Independent outbound origin approval updated.',
             metadata={'provider': provider, 'origin': origin, 'approved': approved, 'revision': row.revision},
@@ -107,3 +127,15 @@ def decide_origin(provider: str, endpoint: str, *, approved: bool, evidence_refe
     except Exception:
         db.session.rollback()
         raise
+
+
+def list_origin_approvals(*, page: int = 1, per_page: int = 5):
+    """Read committed origin decisions using canonical pagination."""
+    return paginate_query(
+        IntegrationOriginApproval.query.order_by(
+            IntegrationOriginApproval.provider_key,
+            IntegrationOriginApproval.origin,
+        ),
+        page=page,
+        per_page=per_page,
+    )

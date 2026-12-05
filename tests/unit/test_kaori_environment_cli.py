@@ -1,4 +1,5 @@
 """Environment selection contracts, no host or Docker mutation."""
+
 import subprocess
 from pathlib import Path
 
@@ -19,16 +20,19 @@ def test_setup_help_and_explicit_development_are_nonmutating():
     assert cli('version', '--environment', 'development').stdout == (ROOT / 'VERSION').read_text()
 
 
-@pytest.mark.parametrize('args', [
-    ('setup',),
-    ('install', '--environment'),
-    ('install', '--environment', 'uat'),
-    ('install', '--environment', 'production'),
-    ('install', '--environment', 'staging', '--qualification'),
-    ('status', '--environment', 'staging', '--qualification'),
-    ('install', '--environment', 'production', '--qualification', '--target', 'kaori-production'),
-    ('doctor', '--environment', 'staging', '--qualification', '--qualification'),
-])
+@pytest.mark.parametrize(
+    'args',
+    [
+        ('setup',),
+        ('install', '--environment'),
+        ('install', '--environment', 'uat'),
+        ('install', '--environment', 'production'),
+        ('install', '--environment', 'staging', '--qualification'),
+        ('status', '--environment', 'staging', '--qualification'),
+        ('install', '--environment', 'production', '--qualification', '--target', 'kaori-production'),
+        ('doctor', '--environment', 'staging', '--qualification', '--qualification'),
+    ],
+)
 def test_environment_rejects_ambiguous_or_noninteractive_requests(args):
     result = cli(*args)
     assert result.returncode != 0

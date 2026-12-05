@@ -54,24 +54,57 @@ def test_same_size_changed_content_rejected(tmp_path):
 
 
 def test_committed_catalog_trust_and_target_digest_are_checked():
-    target = {'endpoint_url': 'https://objects.example.invalid', 'bucket': 'archive-bucket',
-              'region': 'us-east-1', 'prefix': 'archives', 'force_path_style': True}
-    reader = {**target, 'schema_version': 1, 'domain': 'archive', 'access_key_id': 'reader',
-              'secret_access_key': 'synthetic', 'ca_sha256': 'system'}
+    target = {
+        'endpoint_url': 'https://objects.example.invalid',
+        'bucket': 'archive-bucket',
+        'region': 'us-east-1',
+        'prefix': 'archives',
+        'force_path_style': True,
+    }
+    reader = {
+        **target,
+        'schema_version': 1,
+        'domain': 'archive',
+        'access_key_id': 'reader',
+        'secret_access_key': 'synthetic',
+        'ca_sha256': 'system',
+    }
     revision = 'a' * 32
-    digest = hashlib.sha256(json.dumps(
-        ['archive', revision, *target.values(), 'system'], separators=(',', ':'),
-    ).encode()).hexdigest()
+    digest = hashlib.sha256(
+        json.dumps(
+            ['archive', revision, *target.values(), 'system'],
+            separators=(',', ':'),
+        ).encode()
+    ).hexdigest()
     row = {
-        'backend': 's3', 'locator': {'profile_name': 'archive', 'backend': 's3',
-            's3_endpoint_url': target['endpoint_url'], 's3_bucket': target['bucket'],
-            's3_region': target['region'], 's3_prefix': target['prefix'],
-            's3_force_path_style': True},
-        'data_key': 'archives/data', 'data_uri': 's3:archives/data', 'data_size': 1, 'data_checksum': 'b' * 64,
-        'manifest_key': 'archives/manifest', 'manifest_uri': 's3:archives/manifest',
-        'manifest_size': 1, 'manifest_checksum': 'c' * 64, 'supplements': [], 'ca_sha256': 'system',
-        'binding': {'schema_version': 1, 'domain': 'archive', 'backend': 's3', 'revision': revision,
-                    'target_digest': digest, 'object_keys': ['archives/data', 'archives/manifest']},
+        'backend': 's3',
+        'locator': {
+            'profile_name': 'archive',
+            'backend': 's3',
+            's3_endpoint_url': target['endpoint_url'],
+            's3_bucket': target['bucket'],
+            's3_region': target['region'],
+            's3_prefix': target['prefix'],
+            's3_force_path_style': True,
+        },
+        'data_key': 'archives/data',
+        'data_uri': 's3:archives/data',
+        'data_size': 1,
+        'data_checksum': 'b' * 64,
+        'manifest_key': 'archives/manifest',
+        'manifest_uri': 's3:archives/manifest',
+        'manifest_size': 1,
+        'manifest_checksum': 'c' * 64,
+        'supplements': [],
+        'ca_sha256': 'system',
+        'binding': {
+            'schema_version': 1,
+            'domain': 'archive',
+            'backend': 's3',
+            'revision': revision,
+            'target_digest': digest,
+            'object_keys': ['archives/data', 'archives/manifest'],
+        },
     }
     assert recovery._profile(row, reader)[0] == target
     with pytest.raises(ValueError, match='trust differs'):
@@ -92,10 +125,13 @@ def _write_catalog(root, row):
     checkpoint_format = b'native-server-v2\n'
     _write_private(path, raw)
     _write_private(root / 'checkpoint-format', checkpoint_format)
-    _write_private(root / 'SHA256SUMS', (
-        f'{hashlib.sha256(checkpoint_format).hexdigest()}  checkpoint-format\n'
-        f'{hashlib.sha256(raw).hexdigest()}  {path.name}\n'
-    ).encode())
+    _write_private(
+        root / 'SHA256SUMS',
+        (
+            f'{hashlib.sha256(checkpoint_format).hexdigest()}  checkpoint-format\n'
+            f'{hashlib.sha256(raw).hexdigest()}  {path.name}\n'
+        ).encode(),
+    )
     return path
 
 
@@ -116,45 +152,83 @@ def test_offline_recovery_publishes_only_verified_bundle(monkeypatch, tmp_path, 
     def checksum(value):
         return hashlib.sha256(value).hexdigest()
 
-    supplements = [{
-        'storage_backend': 's3', 'uri': f's3:{supplement_key}', 'object_key': supplement_key,
-        'size_bytes': len(supplement), 'checksum_sha256': checksum(supplement),
-    }]
-    manifest = json.dumps({
-        'archive_id': archive_id, 'domain': 'generated_report', 'supplemental_artifacts': supplements,
-        'archive': {
-            'object_key': data_key, 'size_bytes': len(data),
-            'checksum': {'algorithm': 'sha256', 'value': checksum(data)},
-        },
-    }).encode()
+    supplements = [
+        {
+            'storage_backend': 's3',
+            'uri': f's3:{supplement_key}',
+            'object_key': supplement_key,
+            'size_bytes': len(supplement),
+            'checksum_sha256': checksum(supplement),
+        }
+    ]
+    manifest = json.dumps(
+        {
+            'archive_id': archive_id,
+            'domain': 'generated_report',
+            'supplemental_artifacts': supplements,
+            'archive': {
+                'object_key': data_key,
+                'size_bytes': len(data),
+                'checksum': {'algorithm': 'sha256', 'value': checksum(data)},
+            },
+        }
+    ).encode()
     target = {
-        'endpoint_url': 'https://objects.example.invalid', 'bucket': 'archive-bucket',
-        'region': 'us-east-1', 'prefix': 'archives', 'force_path_style': True,
+        'endpoint_url': 'https://objects.example.invalid',
+        'bucket': 'archive-bucket',
+        'region': 'us-east-1',
+        'prefix': 'archives',
+        'force_path_style': True,
     }
     revision = 'a' * 32
-    target_digest = checksum(json.dumps(
-        ['archive', revision, *target.values(), 'system'], separators=(',', ':'),
-    ).encode())
+    target_digest = checksum(
+        json.dumps(
+            ['archive', revision, *target.values(), 'system'],
+            separators=(',', ':'),
+        ).encode()
+    )
     row = {
-        'id': archive_id, 'domain': 'generated_report', 'backend': 's3',
-        'locator': {'profile_name': 'archive', 'backend': 's3', **{f's3_{key}': value for key, value in target.items()}},
-        'data_key': data_key, 'data_uri': f's3:{data_key}', 'data_size': len(data), 'data_checksum': checksum(data),
-        'manifest_key': manifest_key, 'manifest_uri': f's3:{manifest_key}', 'manifest_size': len(manifest),
-        'manifest_checksum': checksum(manifest), 'supplements': supplements, 'ca_sha256': 'system',
+        'id': archive_id,
+        'domain': 'generated_report',
+        'backend': 's3',
+        'locator': {
+            'profile_name': 'archive',
+            'backend': 's3',
+            **{f's3_{key}': value for key, value in target.items()},
+        },
+        'data_key': data_key,
+        'data_uri': f's3:{data_key}',
+        'data_size': len(data),
+        'data_checksum': checksum(data),
+        'manifest_key': manifest_key,
+        'manifest_uri': f's3:{manifest_key}',
+        'manifest_size': len(manifest),
+        'manifest_checksum': checksum(manifest),
+        'supplements': supplements,
+        'ca_sha256': 'system',
         'binding': {
-            'schema_version': 1, 'domain': 'archive', 'backend': 's3', 'revision': revision,
-            'target_digest': target_digest, 'object_keys': sorted([data_key, manifest_key, supplement_key]),
+            'schema_version': 1,
+            'domain': 'archive',
+            'backend': 's3',
+            'revision': revision,
+            'target_digest': target_digest,
+            'object_keys': sorted([data_key, manifest_key, supplement_key]),
         },
     }
     reader = {
-        **target, 'schema_version': 1, 'domain': 'archive', 'access_key_id': 'reader',
-        'secret_access_key': 'synthetic', 'ca_sha256': 'system',
+        **target,
+        'schema_version': 1,
+        'domain': 'archive',
+        'access_key_id': 'reader',
+        'secret_access_key': 'synthetic',
+        'ca_sha256': 'system',
     }
     catalog_path = _write_catalog(tmp_path, row)
     reader_path = tmp_path / 'reader.json'
     _write_private(reader_path, json.dumps(reader).encode())
     payloads = {
-        data_key: data, manifest_key: manifest,
+        data_key: data,
+        manifest_key: manifest,
         supplement_key: b'x' * len(supplement) if corrupt else supplement,
     }
     storage = Mock(bucket='archive-bucket')

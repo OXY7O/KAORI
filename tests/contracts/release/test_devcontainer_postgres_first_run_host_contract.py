@@ -119,7 +119,9 @@ def test_ignored_compose_host_overlay_cannot_be_a_symlink(
 
 @pytest.mark.parametrize('role', ['kaori', 'postgres', 'kaori_runtime'])
 def test_configured_url_without_matching_credentials_is_not_reconciled(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, role: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    role: str,
 ) -> None:
     main, s = _sandbox(tmp_path, monkeypatch)
     original = (
@@ -318,9 +320,10 @@ def test_native_reopen_preserves_existing_credential_authority(tmp_path, monkeyp
     (s['PG_DATA'] / 'PG_VERSION').write_text('16\n')
     original = s['APP_ENV'].read_text()
     retired = s['RETIRED_NATIVE_KEYS']
-    native = '\n'.join(
-        line for line in original.splitlines() if line.split('=', 1)[0] not in retired
-    ) + '\nKAORI_DEV_RUNTIME_MODE=openbao\n'
+    native = (
+        '\n'.join(line for line in original.splitlines() if line.split('=', 1)[0] not in retired)
+        + '\nKAORI_DEV_RUNTIME_MODE=openbao\n'
+    )
     s['APP_ENV'].write_text(native)
     before = {key: s[key].read_bytes() for key in ('ADMIN_ENV', 'MIGRATOR_ENV', 'HOST_OVERRIDES')}
     main()

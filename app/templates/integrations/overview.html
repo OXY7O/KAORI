@@ -19,7 +19,8 @@
         {% set description = "Connect providers through governed runtime and binding contracts." %}
         {% include 'integrations/partials/_hero.html' %}
         {% if current_user.has_permission('system.manage') %}
-            <a class="inline-flex rounded-lg border border-outline-default bg-surface-card px-4 py-2 text-sm font-semibold text-content-primary" href="{{ url_for('integrations.origin_approvals') }}">Manage Origin Approvals</a>
+            <a class="inline-flex rounded-lg border border-outline-default bg-surface-card px-4 py-2 text-sm font-semibold text-content-primary"
+               href="{{ url_for('integrations.origin_approvals') }}">Manage Origin Approvals</a>
         {% endif %}
         <section class="{{ integration_ui.section_shell_classes() }}"
                  aria-labelledby="integration-portfolio-title">
@@ -31,7 +32,7 @@
                             <div class="flex flex-wrap items-center gap-2">
                                 <h2 id="integration-portfolio-title"
                                     class="text-base font-semibold text-content-primary">Integration Portfolio Snapshot</h2>
-                                {{ table_label.metadata_label(table_label.count_text(stats.total, 'Target'), icon='plug-zap') }}
+                                {{ table_label.metadata_label(table_label.count_text(stats.total, 'Target') , icon='plug-zap') }}
                             </div>
                             <p class="mt-1 text-sm leading-6 text-content-secondary">Separate configured targets, operational readiness, validation work, and incomplete setup.</p>
                         </div>
@@ -77,18 +78,18 @@
                                                 <h2 id="provider-catalog-title"
                                                     class="text-base font-semibold text-content-primary">Provider Catalog</h2>
                                                 {{ info_tip.render('integration-provider-catalog-guide',
-                                                                'Provider Catalog',
-                                                                'Interpret committed integration configuration separately from operational readiness.',
-                                                                items=[
-                                                                'Configured Targets have a usable provider endpoint or a canonical Kubernetes connection; configuration alone is not readiness.',
-                                                                'Ready for Use requires canonical active/enabled lifecycle and validated ready state.',
-                                                                'Readiness Review counts configured targets that are disabled, degraded, blocked, or still awaiting validation.',
-                                                                'Not Configured means usable connection setup is missing; readiness validation cannot start until configuration is complete.',
-                                                                'Register provider endpoints once and use explicit asset bindings where applicable.',
-                                                                'External providers remain authoritative for native runtime data and control planes; KAORI correlates committed records, bindings, and validation evidence.'
-                                                                ],
-                                                                placement='right',
-                                                                variant='guide') }}
+                                                                                                'Provider Catalog',
+                                                                                                'Interpret committed integration configuration separately from operational readiness.',
+                                                                                                items=[
+                                                                                                'Configured Targets have a usable provider endpoint or a canonical Kubernetes connection; configuration alone is not readiness.',
+                                                                                                'Ready for Use requires canonical active/enabled lifecycle and validated ready state.',
+                                                                                                'Readiness Review counts configured targets that are disabled, degraded, blocked, or still awaiting validation.',
+                                                                                                'Not Configured means usable connection setup is missing; readiness validation cannot start until configuration is complete.',
+                                                                                                'Register provider endpoints once and use explicit asset bindings where applicable.',
+                                                                                                'External providers remain authoritative for native runtime data and control planes; KAORI correlates committed records, bindings, and validation evidence.'
+                                                                                                ],
+                                                                                                placement='right',
+                                                                                                variant='guide') }}
                                             </div>
                                             <p class="mt-1 text-sm leading-6 text-content-secondary">Open registered provider workspaces grouped by operational domain and capability.</p>
                                         </div>
@@ -108,7 +109,8 @@
                                             <h3 class="mt-1 text-base font-semibold text-content-primary">{{ item.name }}</h3>
                                             <p class="mt-2 text-sm leading-6 text-content-secondary">{{ item.description }}</p>
                                         </div>
-                                        <div data-provider-card-track="metrics" class="mt-5 grid min-w-0 grid-cols-2 gap-px overflow-hidden rounded-lg border border-outline-subtle bg-outline-subtle">
+                                        <div data-provider-card-track="metrics"
+                                             class="mt-5 grid min-w-0 grid-cols-2 gap-px overflow-hidden rounded-lg border border-outline-subtle bg-outline-subtle">
                                             <div class="bg-surface-card px-3 py-2.5">
                                                 <p class="text-xs font-semibold text-content-muted">Registered</p>
                                                 <p class="mt-1 text-lg font-semibold tabular-nums text-content-primary">{{ item.total }}</p>
@@ -168,11 +170,11 @@
                                                 <h2 id="coverage-summary-title"
                                                     class="text-base font-semibold text-content-primary">Integration Domain Coverage</h2>
                                                 {{ info_tip.render('integration-domain-coverage-guide',
-                                                                   'Integration Domain Coverage',
-                                                                   'KAORI reports provider ownership and persisted readiness evidence only.',
-                                                                   items=['External provider systems remain authoritative for configuration, runtime state, and lifecycle decisions.'],
-                                                                   placement='right',
-                                                                   variant='guide') }}
+                                                                                                'Integration Domain Coverage',
+                                                                                                'KAORI reports provider ownership and persisted readiness evidence only.',
+                                                                                                items=['External provider systems remain authoritative for configuration, runtime state, and lifecycle decisions.'],
+                                                                                                placement='right',
+                                                                                                variant='guide') }}
                                             </div>
                                             <p class="mt-1 text-sm leading-6 text-content-secondary">Map available provider workspaces, target readiness, and planned integration boundaries by operational domain.</p>
                                         </div>

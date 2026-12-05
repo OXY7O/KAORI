@@ -24,7 +24,7 @@
                             <p class="{{ page_hero.context_panel_eyebrow_classes() }}">Configuration Posture</p>
                             <h2 class="{{ page_hero.context_panel_title_classes() }}">{{ 'Preserve Registered Source' if immutable_source else 'Preserve Identity, Revalidate Changes' }}</h2>
                         </div>
-                        {{ integration_hero_status(readiness or 'validation_required', (readiness or 'validation_required')|replace('_', ' ')|title) }}
+                        {{ integration_hero_status(readiness or 'validation_required', (readiness or 'validation_required') |replace('_', ' ')|title) }}
                     </div>
                     <div class="{{ page_hero.context_panel_metrics_classes() }}">
                         {{ page_hero.context_metric('fingerprint', identity_label, identity_value, 'Environment · ' ~ environment_label, value_classes='truncate text-sm font-semibold leading-5') }}

@@ -10,8 +10,11 @@ from app.platform_operations.data_lifecycle.retention import report_source_clean
 
 
 def _record(record_id=1):
-    return {'domain': 'generated_report', 'source': {'model': 'reports', 'record_id': record_id},
-            'report': {'file_path': 's3:reports/example.pdf', 'file_size_bytes': 7}}
+    return {
+        'domain': 'generated_report',
+        'source': {'model': 'reports', 'record_id': record_id},
+        'report': {'file_path': 's3:reports/example.pdf', 'file_size_bytes': 7},
+    }
 
 
 def test_exact_record_set(tmp_path):

@@ -19,8 +19,13 @@ def test_proof_and_success_share_canonical_commit(monkeypatch, domain: str) -> N
     )
     key = 'config_fingerprint' if domain == 'report' else 'revision'
     job = SimpleNamespace(
-        status='running', celery_task_id='synthetic-task', job_type=scope[0],
-        operation=scope[1], scope_type=scope[2], scope_key=scope[3], payload_json={key: revision},
+        status='running',
+        celery_task_id='synthetic-task',
+        job_type=scope[0],
+        operation=scope[1],
+        scope_type=scope[2],
+        scope_key=scope[3],
+        payload_json={key: revision},
     )
     row = SimpleNamespace(revision=revision, verified_target_digest=None)
     session = Mock()
@@ -38,9 +43,17 @@ def test_proof_and_success_share_canonical_commit(monkeypatch, domain: str) -> N
         session.commit()
 
     monkeypatch.setattr(jobs, 'mark_job_succeeded', succeed)
-    assert cutover.commit_verified_generation(
-        domain, revision, 'digest', 1, task_id='synthetic-task', readback_verified=domain == 'report',
-    )['verified'] is True
+    assert (
+        cutover.commit_verified_generation(
+            domain,
+            revision,
+            'digest',
+            1,
+            task_id='synthetic-task',
+            readback_verified=domain == 'report',
+        )['verified']
+        is True
+    )
     session.get.assert_called_once_with(cutover.JobExecution, 1, with_for_update=True, populate_existing=True)
     latest.assert_called_once_with(cutover._MODELS[domain], lock=True)
     session.commit.assert_called_once_with()
@@ -66,8 +79,12 @@ def test_superseded_candidate_never_stages_proof(monkeypatch) -> None:
     revision = 'a' * 32
     session = Mock()
     session.get.return_value = SimpleNamespace(
-        status='running', celery_task_id='synthetic-task', job_type='report_storage',
-        operation='verify_backend', scope_type='report_storage_backend', scope_key='s3-candidate',
+        status='running',
+        celery_task_id='synthetic-task',
+        job_type='report_storage',
+        operation='verify_backend',
+        scope_type='report_storage_backend',
+        scope_key='s3-candidate',
         payload_json={'config_fingerprint': revision},
     )
     row = SimpleNamespace(revision='b' * 32, verified_target_digest=None)
@@ -76,7 +93,9 @@ def test_superseded_candidate_never_stages_proof(monkeypatch) -> None:
     succeed = Mock()
     monkeypatch.setattr(jobs, 'mark_job_succeeded', succeed)
     with pytest.raises(ValueError, match='target changed'):
-        cutover.commit_verified_generation('report', revision, 'digest', 1, task_id='synthetic-task', readback_verified=True)
+        cutover.commit_verified_generation(
+            'report', revision, 'digest', 1, task_id='synthetic-task', readback_verified=True
+        )
     assert row.verified_target_digest is None
     assert 'verification_evidence' not in session.get.return_value.payload_json
     succeed.assert_not_called()
@@ -87,8 +106,12 @@ def test_report_completion_requires_readback(monkeypatch) -> None:
     revision = 'a' * 32
     session = Mock()
     session.get.return_value = SimpleNamespace(
-        status='running', celery_task_id='synthetic-task', job_type='report_storage',
-        operation='verify_backend', scope_type='report_storage_backend', scope_key='s3-candidate',
+        status='running',
+        celery_task_id='synthetic-task',
+        job_type='report_storage',
+        operation='verify_backend',
+        scope_type='report_storage_backend',
+        scope_key='s3-candidate',
         payload_json={'config_fingerprint': revision},
     )
     monkeypatch.setattr(cutover, 'db', SimpleNamespace(session=session))

@@ -10,13 +10,14 @@
 {% set sync_active = sync and sync.is_active %}
 {% set committed = inventory.total is not none %}
 {% set can_sync = readiness == 'ready' and canonical.enabled and canonical.lifecycle_status == 'active' %}
-<section id="github-inventory-decision" class="{{ ui.section_shell_classes() }} font-sans"
+<section id="github-inventory-decision"
+         class="{{ ui.section_shell_classes() }} font-sans"
          hx-sync="this:drop"
          data-kaori-github-inventory-lifecycle
          data-kaori-inventory-lifecycle-decision>
     {{ validation_poller.render(sync_active,
         url_for('github_source_uat.synchronize_status', installation_id=installation.id, job_id=sync.job_execution_id) if sync_active else '',
-        '#github-inventory-decision', include='#source-control-inventory [data-kaori-inventory-query-state]') }}
+    '#github-inventory-decision', include='#source-control-inventory [data-kaori-inventory-query-state]') }}
     {% call connection_validation_header.render(
         'Repository Inventory & Lifecycle',
         'Review committed repository grants, revision freshness, provider authority, and lifecycle guardrails.',
@@ -48,7 +49,8 @@
                     class="{{ action_button.classes('primary') }}"
                     {% if not can_sync or sync_active %}disabled{% endif %}>
                 <i data-lucide="{{ 'loader-circle' if sync_active else 'refresh-cw' }}"
-                   class="h-4 w-4{% if sync_active %} animate-spin{% endif %}" aria-hidden="true"></i>
+                   class="h-4 w-4{% if sync_active %} animate-spin{% endif %}"
+                   aria-hidden="true"></i>
                 {{ 'Sync Running' if sync_active else 'Sync Repositories' }}
             </button>
         </form>
@@ -85,7 +87,8 @@
                 </article>
             {% endfor %}
         </div>
-        <section class="border-t border-outline-subtle bg-surface-card" data-kaori-source-revision-coverage>
+        <section class="border-t border-outline-subtle bg-surface-card"
+                 data-kaori-source-revision-coverage>
             <header class="flex flex-wrap items-center justify-between gap-3 border-b border-outline-subtle px-4 py-3 sm:px-5">
                 <div class="flex min-w-0 items-center gap-3">
                     {{ ui.palette_icon('git-commit-horizontal', 'brand', size='sm') }}
@@ -94,8 +97,8 @@
                         <p class="mt-1 text-xs leading-5 text-content-secondary">Retained exact default-branch evidence for current granted repositories; not live freshness.</p>
                     </div>
                 </div>
-                {{ integration_status('not_observed' if not committed or not inventory.revision_eligible_count else ('degraded' if inventory.revision_missing_count else 'ready'),
-                    'Not Observed' if not committed else ('Evidence Gaps' if inventory.revision_missing_count else ('No Eligible Branches' if not inventory.revision_eligible_count else 'Evidence Retained')), display='text') }}
+                {{ integration_status('not_observed' if not committed or not inventory.revision_eligible_count else ('degraded' if inventory.revision_missing_count else 'ready') ,
+                'Not Observed' if not committed else ('Evidence Gaps' if inventory.revision_missing_count else ('No Eligible Branches' if not inventory.revision_eligible_count else 'Evidence Retained')), display='text') }}
             </header>
             <dl class="grid gap-px bg-outline-subtle sm:grid-cols-2 xl:grid-cols-4">
                 {% for label, value, helper in [
@@ -103,10 +106,12 @@
                     ('Current Granted', inventory.current_granted_count if committed else 'Unknown', 'Excludes access-lost relationships'),
                     ('Exact SHA Observed', (inventory.revision_observed_count|string ~ ' / ' ~ inventory.revision_eligible_count|string) if committed else 'Unknown', 'Current granted repositories with a known default branch'),
                     ('Missing Exact SHA', inventory.revision_missing_count if committed else 'Unknown', 'Rotating collection, up to 20 checks per sync')
-                ] %}
+                    ] %}
                     <div class="min-w-0 bg-surface-card px-4 py-3.5 sm:px-5">
                         <dt class="text-xs font-medium text-content-muted">{{ label }}</dt>
-                        <dd class="mt-1.5 break-words text-sm font-semibold text-content-primary">{{ value }}</dd>
+                        <dd class="mt-1.5 break-words text-sm font-semibold text-content-primary">
+                            {{ value }}
+                        </dd>
                         <p class="mt-1 text-xs leading-5 text-content-secondary">{{ helper }}</p>
                     </div>
                 {% endfor %}

@@ -1,4 +1,5 @@
 """Synthetic settings allowlist and source contracts."""
+
 import hashlib
 import importlib.util
 from datetime import UTC, datetime, timedelta
@@ -11,7 +12,9 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.x509.oid import NameOID
 
 ROOT = Path(__file__).resolve().parents[2]
-spec = importlib.util.spec_from_file_location('report_candidate_settings', ROOT / 'deploy/server/report-candidate-settings.py')
+spec = importlib.util.spec_from_file_location(
+    'report_candidate_settings', ROOT / 'deploy/server/report-candidate-settings.py'
+)
 assert spec and spec.loader
 parser = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(parser)
@@ -26,14 +29,20 @@ def test_accepts_exact_nonsecret_profile():
     assert parser.parse_candidate(VALID)['REPORT_OPENBAO_VERSION'] == '1'
 
 
-@pytest.mark.parametrize('value', [
-    VALID + 'SECRET_KEY=bad\n', VALID + 'REPORT_OPENBAO_VERSION=1\n',
-    VALID.replace('https://', 'http://'), VALID.replace('kaori/reports', 'kaori/../reports'),
-    VALID.replace('ARCHIVE_S3_BUCKET=', 'ARCHIVE_S3_BUCKET=archive'),
-    VALID.replace('role-id', '${TOKEN}'), VALID.replace('VERSION=1', 'VERSION=2'),
-    VALID + 'REPORT_S3_CA_MODE=insecure\n',
-    VALID.replace('https://s3.internal', '') + 'REPORT_S3_CA_MODE=private-ca\n',
-])
+@pytest.mark.parametrize(
+    'value',
+    [
+        VALID + 'SECRET_KEY=bad\n',
+        VALID + 'REPORT_OPENBAO_VERSION=1\n',
+        VALID.replace('https://', 'http://'),
+        VALID.replace('kaori/reports', 'kaori/../reports'),
+        VALID.replace('ARCHIVE_S3_BUCKET=', 'ARCHIVE_S3_BUCKET=archive'),
+        VALID.replace('role-id', '${TOKEN}'),
+        VALID.replace('VERSION=1', 'VERSION=2'),
+        VALID + 'REPORT_S3_CA_MODE=insecure\n',
+        VALID.replace('https://s3.internal', '') + 'REPORT_S3_CA_MODE=private-ca\n',
+    ],
+)
 def test_rejects_unqualified_input(value):
     with pytest.raises(ValueError):
         parser.parse_candidate(value)
@@ -69,13 +78,18 @@ def test_trust_bound_to_both_candidate_receipts():
     assert source.count('  report_candidate_compose_trust\n') == 2
     assert source.count('  report_candidate_context\n') == 7
 
+
 def test_public_ca_bundle_identity_and_rejection():
     key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
     name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, 'Synthetic Report CA')])
     now = datetime.now(UTC)
     certificate = (
-        x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(key.public_key())
-        .serial_number(x509.random_serial_number()).not_valid_before(now - timedelta(days=1))
+        x509.CertificateBuilder()
+        .subject_name(name)
+        .issuer_name(name)
+        .public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - timedelta(days=1))
         .not_valid_after(now + timedelta(days=1))
         .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
         .sign(key, hashes.SHA256())
@@ -92,10 +106,14 @@ def test_active_profile_binds_independent_public_keys_and_exact_version(tmp_path
     for name in parser.CONSUMERS:
         key = rsa.generate_private_key(public_exponent=65537, key_size=3072)
         path = tmp_path / (name + '.secret-id')
-        path.write_bytes(key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
-                                          serialization.NoEncryption()))
+        path.write_bytes(
+            key.private_bytes(
+                serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()
+            )
+        )
         path.chmod(0o600)
     import os
+
     local = 'REPORT_STORAGE_BACKEND=local\nARCHIVE_STORAGE_BACKEND=local\nARCHIVE_S3_BUCKET=\n'
     candidate = parser.parse_candidate(VALID.replace('role-id', 'kaori-report-reader-jwt'))
     cluster = '12345678-1234-4234-9234-123456789abc'
@@ -105,14 +123,20 @@ def test_active_profile_binds_independent_public_keys_and_exact_version(tmp_path
     assert len(set(authority['readers'].values())) == 3
     assert 'PRIVATE KEY' not in active
     with pytest.raises(ValueError):
-        parser.active_authority(active.replace('VERSION=1', 'VERSION=2'), tmp_path, tmp_path / 's3-ca.crt', os.geteuid())
+        parser.active_authority(
+            active.replace('VERSION=1', 'VERSION=2'), tmp_path, tmp_path / 's3-ca.crt', os.geteuid()
+        )
     (tmp_path / 'reports-worker.secret-id').write_bytes((tmp_path / 'web.secret-id').read_bytes())
     with pytest.raises(ValueError):
         parser.active_authority(active, tmp_path, tmp_path / 's3-ca.crt', os.geteuid())
 
 
 def test_archive_candidate_requires_independent_exact_jwt_settings():
-    raw = VALID.replace('ARCHIVE_S3_BUCKET=\n', '').replace('REPORT_', 'ARCHIVE_').replace('role-id', 'kaori-archive-reader-jwt')
+    raw = (
+        VALID.replace('ARCHIVE_S3_BUCKET=\n', '')
+        .replace('REPORT_', 'ARCHIVE_')
+        .replace('role-id', 'kaori-archive-reader-jwt')
+    )
     assert parser.parse_archive_candidate(raw)['ARCHIVE_OPENBAO_VERSION'] == '1'
     with pytest.raises(ValueError):
         parser.parse_archive_candidate(raw.replace('kaori-archive-reader-jwt', 'kaori-report-reader-jwt'))
@@ -132,8 +156,11 @@ def test_archive_activation_keeps_existing_report_authority(tmp_path):
         for name in consumers:
             key = rsa.generate_private_key(public_exponent=65537, key_size=3072)
             path = directory / (name + '.secret-id')
-            path.write_bytes(key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
-                                              serialization.NoEncryption()))
+            path.write_bytes(
+                key.private_bytes(
+                    serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()
+                )
+            )
             path.chmod(0o600)
     cluster = '12345678-1234-4234-9234-123456789abc'
     raw = 'REPORT_STORAGE_BACKEND=local\nARCHIVE_STORAGE_BACKEND=local\nARCHIVE_S3_BUCKET=\n'
@@ -141,16 +168,20 @@ def test_archive_activation_keeps_existing_report_authority(tmp_path):
     report_profile = parser.build_active_profile(raw, report_settings, cluster, report, os.geteuid())
     old = parser.active_authority(report_profile, report, report / 's3-ca.crt', os.geteuid())
     archive_settings = parser.parse_archive_candidate(
-        VALID.replace('ARCHIVE_S3_BUCKET=\n', '').replace('REPORT_', 'ARCHIVE_')
-        .replace('role-id', 'kaori-archive-reader-jwt').replace('test-reports', 'test-archives'))
+        VALID.replace('ARCHIVE_S3_BUCKET=\n', '')
+        .replace('REPORT_', 'ARCHIVE_')
+        .replace('role-id', 'kaori-archive-reader-jwt')
+        .replace('test-reports', 'test-archives')
+    )
     active = parser.build_archive_active_profile(report_profile, archive_settings, cluster, archive, os.geteuid())
     assert parser.active_authority(active, report, report / 's3-ca.crt', os.geteuid()) == old
     authority = parser.archive_active_authority(active, archive, archive / 's3-ca.crt', os.geteuid())
     assert authority['cluster_id'] == cluster
     assert len(authority['readers']) == 2
     with pytest.raises(ValueError):
-        parser.archive_active_authority(active.replace('test-archives', 'test-reports'), archive,
-                                        archive / 's3-ca.crt', os.geteuid())
+        parser.archive_active_authority(
+            active.replace('test-archives', 'test-reports'), archive, archive / 's3-ca.crt', os.geteuid()
+        )
     (archive / 'web.secret-id').write_bytes((report / 'web.secret-id').read_bytes())
     with pytest.raises(ValueError):
         parser.archive_active_authority(active, archive, archive / 's3-ca.crt', os.geteuid())
@@ -171,33 +202,37 @@ def test_database_stage_retains_exact_target_and_local_reader():
     baseline = parser.app_assignments(DATABASE_LOCAL)
     for raw, backend in ((forward, 's3'), (retained, 'local')):
         assert parser.app_assignments(raw) == {
-            **baseline, 'REPORT_STORAGE_BACKEND': backend,
+            **baseline,
+            'REPORT_STORAGE_BACKEND': backend,
             'REPORT_S3_CREDENTIAL_SOURCE': 'database',
             'REPORT_S3_DATABASE_REVISION': DATABASE_REVISION,
         }
 
 
-@pytest.mark.parametrize('raw', [
-    DATABASE_LOCAL.replace('ARCHIVE_S3_BUCKET=\n', ''),
-    DATABASE_LOCAL.replace('ARCHIVE_S3_BUCKET=', 'ARCHIVE_S3_BUCKET=archive'),
-    DATABASE_LOCAL.replace('ARCHIVE_STORAGE_BACKEND=local', 'ARCHIVE_STORAGE_BACKEND=s3'),
-    DATABASE_LOCAL.replace('REPORT_STORAGE_BACKEND=local', 'REPORT_STORAGE_BACKEND=s3'),
-    DATABASE_LOCAL + 'REPORT_S3_ACCESS_KEY_ID=synthetic\n',
-    DATABASE_LOCAL + 'ARCHIVE_S3_SECRET_ACCESS_KEY=synthetic\n',
-    DATABASE_LOCAL + 'REPORT_S3_CA_BUNDLE=/private/ca.crt\n',
-    DATABASE_LOCAL + 'AWS_CA_BUNDLE=/private/ca.crt\n',
-    DATABASE_LOCAL + 'KAORI_REPORT_NATIVE_ACTIVE=false\n',
-    DATABASE_LOCAL + 'ARCHIVE_OPENBAO_VERSION=1\n',
-    DATABASE_LOCAL + 'REPORT_S3_CREDENTIAL_SOURCE=openbao\n',
-    DATABASE_LOCAL + 'REPORT_S3_DATABASE_REVISION=' + DATABASE_REVISION + '\n',
-    DATABASE_LOCAL + 'ARCHIVE_S3_CREDENTIAL_SOURCE=database\n',
-    DATABASE_LOCAL.replace('https://', 'http://'),
-    DATABASE_LOCAL.replace('s3.internal', 's3.internal:99999'),
-    DATABASE_LOCAL.replace('kaori/reports', 'kaori/../reports'),
-    DATABASE_LOCAL.replace('REPORT_S3_FORCE_PATH_STYLE=true', 'REPORT_S3_FORCE_PATH_STYLE=yes'),
-    DATABASE_LOCAL.replace('test-reports', '${BUCKET}'),
-    DATABASE_LOCAL + 'REPORT_STORAGE_BACKEND=local\n',
-])
+@pytest.mark.parametrize(
+    'raw',
+    [
+        DATABASE_LOCAL.replace('ARCHIVE_S3_BUCKET=\n', ''),
+        DATABASE_LOCAL.replace('ARCHIVE_S3_BUCKET=', 'ARCHIVE_S3_BUCKET=archive'),
+        DATABASE_LOCAL.replace('ARCHIVE_STORAGE_BACKEND=local', 'ARCHIVE_STORAGE_BACKEND=s3'),
+        DATABASE_LOCAL.replace('REPORT_STORAGE_BACKEND=local', 'REPORT_STORAGE_BACKEND=s3'),
+        DATABASE_LOCAL + 'REPORT_S3_ACCESS_KEY_ID=synthetic\n',
+        DATABASE_LOCAL + 'ARCHIVE_S3_SECRET_ACCESS_KEY=synthetic\n',
+        DATABASE_LOCAL + 'REPORT_S3_CA_BUNDLE=/private/ca.crt\n',
+        DATABASE_LOCAL + 'AWS_CA_BUNDLE=/private/ca.crt\n',
+        DATABASE_LOCAL + 'KAORI_REPORT_NATIVE_ACTIVE=false\n',
+        DATABASE_LOCAL + 'ARCHIVE_OPENBAO_VERSION=1\n',
+        DATABASE_LOCAL + 'REPORT_S3_CREDENTIAL_SOURCE=openbao\n',
+        DATABASE_LOCAL + 'REPORT_S3_DATABASE_REVISION=' + DATABASE_REVISION + '\n',
+        DATABASE_LOCAL + 'ARCHIVE_S3_CREDENTIAL_SOURCE=database\n',
+        DATABASE_LOCAL.replace('https://', 'http://'),
+        DATABASE_LOCAL.replace('s3.internal', 's3.internal:99999'),
+        DATABASE_LOCAL.replace('kaori/reports', 'kaori/../reports'),
+        DATABASE_LOCAL.replace('REPORT_S3_FORCE_PATH_STYLE=true', 'REPORT_S3_FORCE_PATH_STYLE=yes'),
+        DATABASE_LOCAL.replace('test-reports', '${BUCKET}'),
+        DATABASE_LOCAL + 'REPORT_STORAGE_BACKEND=local\n',
+    ],
+)
 def test_database_stage_rejects_unqualified_source(raw):
     with pytest.raises(ValueError):
         parser.stage_database_profiles(raw, DATABASE_REVISION)

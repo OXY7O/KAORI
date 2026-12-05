@@ -39,7 +39,9 @@ def test_access_final_lock_preserves_authentication_actor_and_session_security()
     assert 'AUTH_REMEMBER_ME_DAYS = _bounded_env_int(' in config
     assert "'AUTH_REMEMBER_ME_DAYS'," in config
     assert 'REMEMBER_COOKIE_DURATION = timedelta(days=AUTH_REMEMBER_ME_DAYS)' in config
-    assert "current_app.config.get('AUTH_ALLOW_SUPER_ADMIN_REMEMBER_ME', False)" in session
+    assert 'remember = bool(remember_requested and not user.is_admin_level)' in session
+    assert 'login_user(user, remember=remember, fresh=True)' in session
+    assert "session['_remember'] = 'clear'" in session
 
     assert 'func.count(func.distinct(Notification.actor_key))' in queries
     assert 'Notification.actor_key == normalized_actor_key' in queries
@@ -203,7 +205,9 @@ def test_activity_audit_administrative_view_skips_inactive_register() -> None:
 
 def test_activity_audit_register_uses_canonical_pagination_and_literal_search() -> None:
     queries = read('app/platform_operations/notifications/queries.py')
-    activity = queries.split('def get_notification_activity_context(', 1)[1].split('def get_notification_activity_detail(', 1)[0]
+    activity = queries.split('def get_notification_activity_context(', 1)[1].split(
+        'def get_notification_activity_detail(', 1
+    )[0]
     card = read('app/templates/access/activity_audit/partials/_activity_table_card.html')
     content = read('app/templates/access/activity_audit/partials/_activity_table_content.html')
     administrative = read('app/templates/access/activity_audit/partials/_administrative_evidence.html')
@@ -245,10 +249,21 @@ def test_activity_audit_malformed_metadata_and_actor_snapshot_are_not_inferred()
     notification = cast(
         Notification,
         SimpleNamespace(
-            id=1, user_id=None, actor_key='legacy:unknown', actor_label='Recorded label',
-            actor_snapshot_json=['invalid'], metadata_json=['invalid'], created_at=datetime.now(UTC),
-            event_type='authentication', category_key='access', status='info',
-            title='Historical event', message='Recorded', detail=None, action_url=None, is_read=False,
+            id=1,
+            user_id=None,
+            actor_key='legacy:unknown',
+            actor_label='Recorded label',
+            actor_snapshot_json=['invalid'],
+            metadata_json=['invalid'],
+            created_at=datetime.now(UTC),
+            event_type='authentication',
+            category_key='access',
+            status='info',
+            title='Historical event',
+            message='Recorded',
+            detail=None,
+            action_url=None,
+            is_read=False,
         ),
     )
     result = _serialize_notification(notification, include_metadata=True)
@@ -341,7 +356,9 @@ def test_activity_audit_cross_tab_sync_uses_outer_workspace_when_embedded() -> N
 
 def test_activity_actor_options_use_committed_recent_label_and_keep_selected_key() -> None:
     queries = read('app/platform_operations/notifications/queries.py')
-    activity = queries.split('def get_notification_activity_context(', 1)[1].split('def get_notification_activity_detail(', 1)[0]
+    activity = queries.split('def get_notification_activity_context(', 1)[1].split(
+        'def get_notification_activity_detail(', 1
+    )[0]
     assert 'func.row_number()' in activity
     assert 'partition_by=Notification.actor_key' in activity
     assert 'order_by=(Notification.created_at.desc(), Notification.id.desc())' in activity
@@ -396,7 +413,8 @@ def test_identity_provider_atomic_evidence_failure_rolls_back_create_and_update(
             patch.object(service, 'revoke_disabled_provider_session_generations', return_value=3),
             patch.object(service, 'select'),
             patch.object(
-                service, 'stage_identity_provider_mutation',
+                service,
+                'stage_identity_provider_mutation',
                 side_effect=IdentityProviderEvidenceError('synthetic stage failure'),
             ) as stage,
             pytest.raises(IdentityProviderEvidenceError),

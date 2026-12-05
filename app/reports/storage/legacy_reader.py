@@ -37,21 +37,29 @@ def _require_historical_scope(row: Any) -> None:
     origin = https_origin(row.endpoint_url, endpoint=True)
     config = current_app.config
     peer_endpoint = str(config.get('ARCHIVE_S3_ENDPOINT_URL') or '')
-    if (not cutover._has_committed_runtime_authority('archive') and peer_endpoint
-            and str(config.get('ARCHIVE_S3_BUCKET') or '') == row.bucket
-            and https_origin(peer_endpoint, endpoint=True) == origin):
+    if (
+        not cutover._has_committed_runtime_authority('archive')
+        and peer_endpoint
+        and str(config.get('ARCHIVE_S3_BUCKET') or '') == row.bucket
+        and https_origin(peer_endpoint, endpoint=True) == origin
+    ):
         peer_prefix = str(config.get('ARCHIVE_S3_PREFIX') or '').strip().strip('/')
         if not peer_prefix:
             raise ValueError('Original Report and Archive prefixes are not independent.')
         require_scoped_key(peer_prefix, '')
-        if (row.prefix == peer_prefix or row.prefix.startswith(peer_prefix + '/')
-                or peer_prefix.startswith(row.prefix + '/')):
+        if (
+            row.prefix == peer_prefix
+            or row.prefix.startswith(peer_prefix + '/')
+            or peer_prefix.startswith(row.prefix + '/')
+        ):
             raise ValueError('Original Report and Archive prefixes are not independent.')
     # A previously admitted Archive generation reserves its entire bucket.
-    peers = db.session.execute(select(ArchiveStorageCandidate.endpoint_url).where(
-        ArchiveStorageCandidate.approved_target_digest.is_not(None),
-        ArchiveStorageCandidate.bucket == row.bucket,
-    )).all()
+    peers = db.session.execute(
+        select(ArchiveStorageCandidate.endpoint_url).where(
+            ArchiveStorageCandidate.approved_target_digest.is_not(None),
+            ArchiveStorageCandidate.bucket == row.bucket,
+        )
+    ).all()
     if any(https_origin(endpoint, endpoint=True) == origin for (endpoint,) in peers):
         raise ValueError('Original Report reader conflicts with admitted Archive storage.')
 
@@ -78,9 +86,16 @@ def retained_reader_digest(row: Any, *, require_verified: bool) -> str:
     # This DEV-only role always opens the adapter with explicit custodied
     # TLS trust. Ambient trust cannot override the bound reader proof.
     profile = {key: getattr(row, key) for key in ('endpoint_url', 'bucket', 'region', 'prefix', 'force_path_style')}
-    if type(row.force_path_style) is not bool or cutover.validate_candidate_profile({
-        **profile, 'force_path_style': 'true' if row.force_path_style else 'false',
-    }) != profile:
+    if (
+        type(row.force_path_style) is not bool
+        or cutover.validate_candidate_profile(
+            {
+                **profile,
+                'force_path_style': 'true' if row.force_path_style else 'false',
+            }
+        )
+        != profile
+    ):
         raise ValueError('Original Report reader destination is unqualified.')
     _require_historical_scope(row)
     material = row.approved_ca_bundle
@@ -133,35 +148,49 @@ def stage_original_reader(*, access_key: str, secret_key: str, target_revision: 
     if not access_key or not secret_key:
         raise ValueError('Enter a separate read-only credential pair for the original Report destination.')
     profile = cutover.legacy_report_destination()
-    if (https_origin(str(profile['endpoint_url']), endpoint=True) == https_origin(target.endpoint_url, endpoint=True)
-            and profile['bucket'] == target.bucket):
+    if (
+        https_origin(str(profile['endpoint_url']), endpoint=True) == https_origin(target.endpoint_url, endpoint=True)
+        and profile['bucket'] == target.bucket
+    ):
         raise ValueError('Original Report bucket is reserved for read-only access.')
-    pair = qualify_report_s3_credential_payload({
-        'schema': SCHEMA, 'access_key_id': access_key, 'secret_access_key': secret_key,
-    })
+    pair = qualify_report_s3_credential_payload(
+        {
+            'schema': SCHEMA,
+            'access_key_id': access_key,
+            'secret_access_key': secret_key,
+        }
+    )
     if pair.access_key_id.startswith('enc:v1:') or pair.secret_access_key.startswith('enc:v1:'):
         raise ValueError('Enter raw S3 credentials.')
     # The new writer pair must be distinct; never reuse it for historical custody.
     target_pair = cutover._qualified_pair('report', cutover._row('report', target_revision, secrets=True))
     if pair.access_key_id == target_pair[0] or pair.secret_access_key == target_pair[1]:
         raise ValueError('Original Report reader requires separate credentials.')
-    db.session.execute(text('SELECT pg_advisory_xact_lock(hashtext(:key))'),
-                       {'key': 'kaori:storage-target-authority'})
+    db.session.execute(text('SELECT pg_advisory_xact_lock(hashtext(:key))'), {'key': 'kaori:storage-target-authority'})
     latest = cutover.latest_candidate(ReportStorageCandidate, lock=True, include_retained=True)
     if latest is None:
         raise ValueError('New Report candidate is missing.')
     row = ReportStorageCandidate(
-        id=latest.id + 1, revision=uuid4().hex, retained_read_only=True,
-        endpoint_url=str(profile['endpoint_url']), bucket=str(profile['bucket']), region=str(profile['region']),
-        prefix=str(profile['prefix']), force_path_style=bool(profile['force_path_style']),
-        access_key_id=pair.access_key_id, secret_access_key=pair.secret_access_key, updated_at=datetime.now(UTC),
+        id=latest.id + 1,
+        revision=uuid4().hex,
+        retained_read_only=True,
+        endpoint_url=str(profile['endpoint_url']),
+        bucket=str(profile['bucket']),
+        region=str(profile['region']),
+        prefix=str(profile['prefix']),
+        force_path_style=bool(profile['force_path_style']),
+        access_key_id=pair.access_key_id,
+        secret_access_key=pair.secret_access_key,
+        updated_at=datetime.now(UTC),
     )
     _require_historical_scope(row)
     material = cutover._read_legacy_ca('report')
     if material is not None:
         cutover._validate_ca_material(material)
     row.approved_ca_bundle = material
-    row.approved_target_digest = cutover._profile_digest('report-retained-read-only-v1', row, cutover._trust_digest(material))
+    row.approved_target_digest = cutover._profile_digest(
+        'report-retained-read-only-v1', row, cutover._trust_digest(material)
+    )
     retained_reader_digest(row, require_verified=False)
     db.session.add(row)
     db.session.flush()
@@ -198,9 +227,19 @@ def verify_original_reader(revision: str) -> int:
             ca_path.chmod(0o600)
             ca = str(ca_path)
         storage = CommittedS3Storage(
-            domain='report', writable=False, bucket=row.bucket, region=row.region, endpoint_url=row.endpoint_url,
-            prefix=row.prefix, force_path_style=row.force_path_style, access_key_id=pair[0], secret_access_key=pair[1],
-            cache_dir=directory / 'cache', ca_bundle=ca, explicit_tls_trust=True, strict_profile=True,
+            domain='report',
+            writable=False,
+            bucket=row.bucket,
+            region=row.region,
+            endpoint_url=row.endpoint_url,
+            prefix=row.prefix,
+            force_path_style=row.force_path_style,
+            access_key_id=pair[0],
+            secret_access_key=pair[1],
+            cache_dir=directory / 'cache',
+            ca_bundle=ca,
+            explicit_tls_trust=True,
+            strict_profile=True,
         )
         try:
             for item in inventory:

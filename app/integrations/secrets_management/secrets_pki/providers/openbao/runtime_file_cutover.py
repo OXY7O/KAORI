@@ -65,8 +65,10 @@ def _secret(fd: int, name: str) -> str:
     with os.fdopen(file_fd, 'rb') as stream:
         info = os.fstat(stream.fileno())
         if (
-            not stat.S_ISREG(info.st_mode) or stat.S_IMODE(info.st_mode) != 0o600
-            or info.st_uid != os.geteuid() or info.st_nlink != 1
+            not stat.S_ISREG(info.st_mode)
+            or stat.S_IMODE(info.st_mode) != 0o600
+            or info.st_uid != os.geteuid()
+            or info.st_nlink != 1
             or not 0 < info.st_size <= 4097
         ):
             raise _deny()
@@ -91,7 +93,8 @@ def _container(project: str, delivery: DirectoryDelivery) -> str:
     row = rows[0]
     labels = row['Config']['Labels']
     if (
-        row['Name'] != '/' + name or row['State']['Running'] is not True
+        row['Name'] != '/' + name
+        or row['State']['Running'] is not True
         or labels.get('com.docker.compose.project') != project
         or labels.get('com.docker.compose.service') != service
         or labels.get('com.docker.compose.container-number') != '1'
@@ -99,15 +102,16 @@ def _container(project: str, delivery: DirectoryDelivery) -> str:
     ):
         raise _deny()
     mounts = [
-        item for item in row['Mounts']
-        if item['Destination'] == target or item['Destination'].startswith(target + '/')
+        item for item in row['Mounts'] if item['Destination'] == target or item['Destination'].startswith(target + '/')
     ]
     if len(mounts) != 1:
         raise _deny()
     mount = mounts[0]
     if (
-        mount['Destination'] != target or mount['Type'] != 'bind'
-        or mount['RW'] is not False or mount['Source'] != delivery.docker_source
+        mount['Destination'] != target
+        or mount['Type'] != 'bind'
+        or mount['RW'] is not False
+        or mount['Source'] != delivery.docker_source
     ):
         raise _deny()
     # Deny another mounted alias of the same private directory in this service.
@@ -132,9 +136,12 @@ def verify_directory_topology(project: str, current: Mapping[str, DirectoryDeliv
             raise _deny()
         source = PurePosixPath(item.docker_source)
         if (
-            not source.is_absolute() or str(source) != item.docker_source
-            or '..' in source.parts or source == PurePosixPath('/')
-            or not item.directory.is_absolute() or item.directory.resolve(strict=True) != item.directory
+            not source.is_absolute()
+            or str(source) != item.docker_source
+            or '..' in source.parts
+            or source == PurePosixPath('/')
+            or not item.directory.is_absolute()
+            or item.directory.resolve(strict=True) != item.directory
             or any(source == other or source in other.parents or other in source.parents for other in expected)
         ):
             raise _deny()
@@ -156,14 +163,16 @@ def verify_directory_topology(project: str, current: Mapping[str, DirectoryDeliv
             for source, (owner, target) in expected.items():
                 if actual == source or actual in source.parents or source in actual.parents:
                     if (
-                        actual != source or cid != owner or mount['Destination'] != target
-                        or mount['RW'] is not False or source in seen
+                        actual != source
+                        or cid != owner
+                        or mount['Destination'] != target
+                        or mount['RW'] is not False
+                        or source in seen
                     ):
                         raise _deny()
                     seen.add(source)
     if seen != set(expected) or any(
-        _container(project, item) != expected[PurePosixPath(item.docker_source)][0]
-        for item in current.values()
+        _container(project, item) != expected[PurePosixPath(item.docker_source)][0] for item in current.values()
     ):
         raise _deny()
     if _docker('ps', '-aq', '--no-trunc').decode('ascii').splitlines() != ids:
@@ -216,8 +225,11 @@ def publish_directory_successors(
     try:
         consumers = _DEVELOPMENT_SCOPES.get(scope)
         if (
-            not _isolated_project(project) or scope not in ('report', 'archive', 'ldap-1')
-            or consumers is None or set(current) != set(consumers) or not root.is_absolute()
+            not _isolated_project(project)
+            or scope not in ('report', 'archive', 'ldap-1')
+            or consumers is None
+            or set(current) != set(consumers)
+            or not root.is_absolute()
             or len({item.directory for item in current.values()}) != len(consumers)
             or len({item.docker_source for item in current.values()}) != len(consumers)
         ):
@@ -231,12 +243,17 @@ def publish_directory_successors(
         staged = _read(pending_fd, 'staged.json')
         generation = intent['generation_ref']
         if (
-            intent['scope'] != scope or intent['cluster_id'] != cluster_id
-            or not _REF.fullmatch(generation) or staged['generation_ref'] != generation
-            or staged['scope'] != scope or staged['cluster_id'] != cluster_id
+            intent['scope'] != scope
+            or intent['cluster_id'] != cluster_id
+            or not _REF.fullmatch(generation)
+            or staged['generation_ref'] != generation
+            or staged['scope'] != scope
+            or staged['cluster_id'] != cluster_id
             or intent['consumers'] != list(consumers)
-            or set(intent['prior_refs']) != set(consumers) or set(intent['successor_refs']) != set(consumers)
-            or not isinstance(staged['consumers'], list) or len(staged['consumers']) != len(consumers)
+            or set(intent['prior_refs']) != set(consumers)
+            or set(intent['successor_refs']) != set(consumers)
+            or not isinstance(staged['consumers'], list)
+            or len(staged['consumers']) != len(consumers)
         ):
             raise _deny()
         try:
@@ -257,14 +274,21 @@ def publish_directory_successors(
             receipt = receipts[consumer]
             ref = intent['successor_refs'][consumer]
             if (
-                item.consumer != consumer or not item.directory.is_absolute()
+                item.consumer != consumer
+                or not item.directory.is_absolute()
                 or item.directory.resolve(strict=True) != item.directory
-                or item.directory == root or root in item.directory.parents or item.directory in root.parents
-                or not item.docker_source or not _REF.fullmatch(item.delivery_ref)
+                or item.directory == root
+                or root in item.directory.parents
+                or item.directory in root.parents
+                or not item.docker_source
+                or not _REF.fullmatch(item.delivery_ref)
                 or item.delivery_ref != intent['prior_refs'][consumer]
-                or not _printable(item.accessor) or not _REF.fullmatch(ref)
-                or ref == item.delivery_ref or receipt['delivery_ref'] != ref
-                or not _printable(receipt['accessor']) or receipt['accessor'] == item.accessor
+                or not _printable(item.accessor)
+                or not _REF.fullmatch(ref)
+                or ref == item.delivery_ref
+                or receipt['delivery_ref'] != ref
+                or not _printable(receipt['accessor'])
+                or receipt['accessor'] == item.accessor
                 or _read(pending_fd, consumer + '.verified.json') != receipt
             ):
                 raise _deny()
@@ -284,28 +308,34 @@ def publish_directory_successors(
             observation = observe(consumer, successor)
             now = datetime.now(UTC)
             for evidence, delivery_ref in ((prior, item.delivery_ref), (observation, ref)):
-                if (
-                    expiry_state(
-                        evidence, scope=scope, cluster_id=cluster_id, delivery_ref=delivery_ref, now=now,
-                    ) != 'healthy'
-                    or evidence.expires_at - now < timedelta(hours=6)
-                ):
+                if expiry_state(
+                    evidence,
+                    scope=scope,
+                    cluster_id=cluster_id,
+                    delivery_ref=delivery_ref,
+                    now=now,
+                ) != 'healthy' or evidence.expires_at - now < timedelta(hours=6):
                     raise _deny()
             old_values[consumer] = old
             successors[consumer] = successor
             container_ids[consumer] = container
-        if (
-            len(set(old_values.values()) | {item.secret_id for item in successors.values()}) != 2 * len(consumers)
-            or len({item.accessor for item in current.values()} | {item.accessor for item in successors.values()})
-            != 2 * len(consumers)
-        ):
+        if len(set(old_values.values()) | {item.secret_id for item in successors.values()}) != 2 * len(
+            consumers
+        ) or len(
+            {item.accessor for item in current.values()} | {item.accessor for item in successors.values()}
+        ) != 2 * len(consumers):
             raise _deny()
         verify_directory_topology(project, current)
         # Backup stays in private operator custody, never in a consumer mount.
-        _json(pending_fd, 'cutover-intent.json', {
-            'generation_ref': generation, 'prior_refs': intent['prior_refs'],
-            'successor_refs': intent['successor_refs'],
-        })
+        _json(
+            pending_fd,
+            'cutover-intent.json',
+            {
+                'generation_ref': generation,
+                'prior_refs': intent['prior_refs'],
+                'successor_refs': intent['successor_refs'],
+            },
+        )
         for consumer in consumers:
             item = current[consumer]
             fd = directory_fds[consumer]
@@ -318,22 +348,28 @@ def publish_directory_successors(
             evidence = observe(consumer, new)
             now = datetime.now(UTC)
             for check, ref in ((prior, old.delivery_ref), (evidence, new.delivery_ref)):
-                if (
-                    expiry_state(check, scope=scope, cluster_id=cluster_id, delivery_ref=ref, now=now) != 'healthy'
-                    or check.expires_at - now < timedelta(hours=6)
-                ):
+                if expiry_state(
+                    check, scope=scope, cluster_id=cluster_id, delivery_ref=ref, now=now
+                ) != 'healthy' or check.expires_at - now < timedelta(hours=6):
                     raise _deny()
             _create(pending_fd, consumer + '.previous-secret-id', (value + '\n').encode('ascii'))
-            _json(pending_fd, consumer + '.cutover-requested.json', {
-                'prior_ref': old.delivery_ref, 'prior_accessor': old.accessor, 'successor_ref': new.delivery_ref,
-            })
+            _json(
+                pending_fd,
+                consumer + '.cutover-requested.json',
+                {
+                    'prior_ref': old.delivery_ref,
+                    'prior_accessor': old.accessor,
+                    'successor_ref': new.delivery_ref,
+                },
+            )
             temp = '.successor-' + secrets.token_hex(16)
             _create(fd, temp, (new.secret_id + '\n').encode('ascii'))
             os.replace(temp, 'secret-id', src_dir_fd=fd, dst_dir_fd=fd)
             os.fsync(fd)
             after_container, after = _read_live(project, item, fd)
             if (
-                after_container != container_ids[consumer] or not hmac.compare_digest(after, new.secret_id)
+                after_container != container_ids[consumer]
+                or not hmac.compare_digest(after, new.secret_id)
                 or verify_consumer(consumer, new.delivery_ref) is not True
             ):
                 raise _deny()

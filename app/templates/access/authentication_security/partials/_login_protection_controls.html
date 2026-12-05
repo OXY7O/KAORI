@@ -3,20 +3,23 @@
 {% import "components/table_label.html" as table_label %}
 {% import "access/authentication_security/partials/_assurance_summary.html" as assurance %}
 {% set mode_label = {'disabled': 'Disabled', 'monitor_only': 'Monitor Only', 'enforced': 'Enforced'}.get(lockout_mode|default('disabled'), 'Unknown') %}
-<header class="space-y-1" data-auth-security-login-protection-intro="above-card">
-    <h2 id="login-protection-controls-heading" class="text-base font-semibold text-content-primary">Login Protection Controls</h2>
+<header class="space-y-1"
+        data-auth-security-login-protection-intro="above-card">
+    <h2 id="login-protection-controls-heading"
+        class="text-base font-semibold text-content-primary">Login Protection Controls</h2>
     <p class="text-sm leading-6 text-content-secondary">Configure protection policy and review enforcement and recovery safeguards.</p>
 </header>
 <section id="login-protection-control"
          class="overflow-visible rounded-2xl border border-outline-default bg-surface-card shadow-sm"
-         aria-labelledby="login-protection-controls-heading" data-auth-login-protection
+         aria-labelledby="login-protection-controls-heading"
+         data-auth-login-protection
          data-auth-security-login-protection-hub="true">
     {{ assurance.control_header('login-protection', 'Policy & Recovery',
         'Governed local password protection and shared request throttling.',
-        mode_label, 'warning' if lockout_mode == 'enforced' else ('info' if lockout_mode == 'monitor_only' else 'unknown'), 'shield-alert',
-        guide=info_tip.render('login-protection-guide', 'Login Protection',
-        'Monitor before enforcing; preserve independent administrator recovery.',
-        ['Disabled retains independent endpoint limits.', 'Monitor Only records observations without policy denial.', 'Enforced applies qualified cooldown and temporary locks.', 'LDAP and SSO retain upstream credential authority.'], placement='right', variant='guide')) }}
+        mode_label, 'warning' if lockout_mode == 'enforced' else ('info' if lockout_mode == 'monitor_only' else 'unknown') , 'shield-alert',
+    guide=info_tip.render('login-protection-guide', 'Login Protection',
+    'Monitor before enforcing; preserve independent administrator recovery.',
+    ['Disabled retains independent endpoint limits.', 'Monitor Only records observations without policy denial.', 'Enforced applies qualified cooldown and temporary locks.', 'LDAP and SSO retain upstream credential authority.'], placement='right', variant='guide')) }}
     <div class="grid items-stretch gap-4 p-4 lg:p-5 xl:grid-cols-5">
         <section class="flex h-full min-w-0 flex-col rounded-xl border border-outline-default bg-surface-card p-5 xl:col-span-3"
                  aria-labelledby="login-protection-config-heading">
@@ -24,22 +27,30 @@
                 <span class="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-kaori-soft text-kaori-primary"
                       aria-hidden="true"><i data-lucide="sliders-horizontal" class="h-4 w-4"></i></span>
                 <div class="min-w-0">
-                    <h4 id="login-protection-config-heading" class="text-sm font-semibold text-content-primary">Policy Configuration</h4>
+                    <h4 id="login-protection-config-heading"
+                        class="text-sm font-semibold text-content-primary">Policy Configuration</h4>
                     <p class="mt-1 text-xs leading-5 text-content-muted">Changes require fresh local password and TOTP verification.</p>
                 </div>
             </div>
             {% if can_manage_lockout and lockout_initialized %}
-                <form method="post" action="{{ url_for('access.authentication_security.save_lockout_policy') }}"
-                      class="mt-4 space-y-4" hx-history="false" data-auth-lockout-policy-form>
+                <form method="post"
+                      action="{{ url_for('access.authentication_security.save_lockout_policy') }}"
+                      class="mt-4 space-y-4"
+                      hx-history="false"
+                      data-auth-lockout-policy-form>
                     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                     <input type="hidden" name="lockout_revision" value="{{ lockout_revision }}">
                     <label class="block">
                         <span class="text-xs font-semibold text-content-primary">Protection Mode</span>
-                        <select name="lockout_mode" required
+                        <select name="lockout_mode"
+                                required
                                 class="mt-1 h-10 w-full rounded-lg border border-outline-default bg-surface-card px-3 text-sm text-content-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-outline-focus">
-                            <option value="disabled" {% if lockout_mode == 'disabled' %}selected{% endif %}>Disabled</option>
-                            <option value="monitor_only" {% if lockout_mode == 'monitor_only' %}selected{% elif not lockout_monitor_allowed %}disabled{% endif %}>Monitor Only</option>
-                            <option value="enforced" {% if lockout_mode == 'enforced' %}selected{% elif not lockout_monitor_allowed or not lockout_enforcement_allowed or lockout_mode != 'monitor_only' %}disabled{% endif %}>Enforced</option>
+                            <option value="disabled"
+                                    {% if lockout_mode == 'disabled' %}selected{% endif %}>Disabled</option>
+                            <option value="monitor_only"
+                                    {% if lockout_mode == 'monitor_only' %}selected{% elif not lockout_monitor_allowed %}disabled{% endif %}>Monitor Only</option>
+                            <option value="enforced"
+                                    {% if lockout_mode == 'enforced' %}selected{% elif not lockout_monitor_allowed or not lockout_enforcement_allowed or lockout_mode != 'monitor_only' %}disabled{% endif %}>Enforced</option>
                         </select>
                     </label>
                     {% if not lockout_monitor_allowed or not lockout_enforcement_allowed %}
@@ -51,7 +62,10 @@
                     </div>
                     {% include "access/authentication_security/partials/_lockout_assurance_fields.html" %}
                     <label class="flex items-start gap-2 text-xs text-content-secondary">
-                        <input type="checkbox" name="acknowledge_lockout_impact" value="yes" required>
+                        <input type="checkbox"
+                               name="acknowledge_lockout_impact"
+                               value="yes"
+                               required>
                         I acknowledge the policy impact and have verified the incident/change authority.
                     </label>
                     <button type="submit" class="{{ action_button.classes('primary') }}">
@@ -68,16 +82,21 @@
                 <span class="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-kaori-soft text-kaori-primary"
                       aria-hidden="true"><i data-lucide="shield-check" class="h-4 w-4"></i></span>
                 <div class="min-w-0">
-                    <h4 id="login-protection-recovery-heading" class="text-sm font-semibold text-content-primary">Enforcement &amp; Recovery</h4>
+                    <h4 id="login-protection-recovery-heading"
+                        class="text-sm font-semibold text-content-primary">Enforcement &amp; Recovery</h4>
                     <p class="mt-1 text-xs leading-5 text-content-muted">Fixed thresholds and governed recovery boundaries.</p>
                 </div>
             </div>
-            <div class="mt-4 flex flex-1 flex-col gap-3" data-auth-login-recovery-layout="grouped">
+            <div class="mt-4 flex flex-1 flex-col gap-3"
+                 data-auth-login-recovery-layout="grouped">
                 <section class="flex flex-1 flex-col rounded-xl border border-outline-subtle bg-surface-subtle p-3.5"
                          aria-labelledby="login-threshold-summary-heading">
                     <div class="flex items-center gap-2">
-                        <i data-lucide="timer" class="h-4 w-4 shrink-0 text-kaori-primary" aria-hidden="true"></i>
-                        <h5 id="login-threshold-summary-heading" class="text-xs font-semibold text-content-primary">Threshold Summary</h5>
+                        <i data-lucide="timer"
+                           class="h-4 w-4 shrink-0 text-kaori-primary"
+                           aria-hidden="true"></i>
+                        <h5 id="login-threshold-summary-heading"
+                            class="text-xs font-semibold text-content-primary">Threshold Summary</h5>
                     </div>
                     <p class="mt-1 text-xs leading-5 text-content-muted">Qualifying password failures within 15 minutes.</p>
                     <dl class="mt-2 divide-y divide-outline-subtle">
@@ -88,7 +107,9 @@
                             ] %}
                             <div class="flex flex-wrap items-baseline justify-between gap-2 py-2">
                                 <dt class="text-xs text-content-secondary">{{ label }}</dt>
-                                <dd class="text-xs font-semibold {{ tone }}">{{ value }}</dd>
+                                <dd class="text-xs font-semibold {{ tone }}">
+                                    {{ value }}
+                                </dd>
                             </div>
                         {% endfor %}
                     </dl>
@@ -97,8 +118,11 @@
                 <section class="flex flex-1 flex-col rounded-xl border border-outline-subtle bg-surface-subtle p-3.5"
                          aria-labelledby="login-protection-scope-heading">
                     <div class="flex items-center gap-2">
-                        <i data-lucide="users-round" class="h-4 w-4 shrink-0 text-kaori-primary" aria-hidden="true"></i>
-                        <h5 id="login-protection-scope-heading" class="text-xs font-semibold text-content-primary">Applies To</h5>
+                        <i data-lucide="users-round"
+                           class="h-4 w-4 shrink-0 text-kaori-primary"
+                           aria-hidden="true"></i>
+                        <h5 id="login-protection-scope-heading"
+                            class="text-xs font-semibold text-content-primary">Applies To</h5>
                     </div>
                     <ul class="mt-2 space-y-2 text-xs leading-5 text-content-secondary">
                         {% for icon, detail in [
@@ -107,7 +131,9 @@
                             ('fingerprint', 'LDAP and SSO retain upstream credential authority.')
                             ] %}
                             <li class="flex items-start gap-2">
-                                <i data-lucide="{{ icon }}" class="mt-0.5 h-4 w-4 shrink-0 text-kaori-primary" aria-hidden="true"></i>
+                                <i data-lucide="{{ icon }}"
+                                   class="mt-0.5 h-4 w-4 shrink-0 text-kaori-primary"
+                                   aria-hidden="true"></i>
                                 <span class="min-w-0">{{ detail }}</span>
                             </li>
                         {% endfor %}
@@ -116,8 +142,11 @@
                 <section class="flex flex-1 flex-col rounded-xl border border-outline-subtle bg-surface-subtle p-3.5"
                          aria-labelledby="login-recovery-boundary-heading">
                     <div class="flex items-center gap-2">
-                        <i data-lucide="lock-open" class="h-4 w-4 shrink-0 text-kaori-primary" aria-hidden="true"></i>
-                        <h5 id="login-recovery-boundary-heading" class="text-xs font-semibold text-content-primary">Recovery Boundary</h5>
+                        <i data-lucide="lock-open"
+                           class="h-4 w-4 shrink-0 text-kaori-primary"
+                           aria-hidden="true"></i>
+                        <h5 id="login-recovery-boundary-heading"
+                            class="text-xs font-semibold text-content-primary">Recovery Boundary</h5>
                     </div>
                     <ul class="mt-2 space-y-2 text-xs leading-5 text-content-secondary">
                         {% for icon, detail in [
@@ -126,7 +155,9 @@
                             ('shield-alert', 'Independent recovery must be qualified before activation.')
                             ] %}
                             <li class="flex items-start gap-2">
-                                <i data-lucide="{{ icon }}" class="mt-0.5 h-4 w-4 shrink-0 text-kaori-primary" aria-hidden="true"></i>
+                                <i data-lucide="{{ icon }}"
+                                   class="mt-0.5 h-4 w-4 shrink-0 text-kaori-primary"
+                                   aria-hidden="true"></i>
                                 <span class="min-w-0">{{ detail }}</span>
                             </li>
                         {% endfor %}

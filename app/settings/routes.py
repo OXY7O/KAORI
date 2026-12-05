@@ -283,9 +283,7 @@ def _process_account_mfa_action(
         # only for explicit provider-owned replacement reauthentication.
         password = str(request.form.get('current_password') or '') if user.auth_source == 'database' else None
         if action == 'begin':
-            mfa_setup_secret = begin_mfa_enrollment(
-                user, expected_generation=generation, current_password=password
-            )
+            mfa_setup_secret = begin_mfa_enrollment(user, expected_generation=generation, current_password=password)
             # QR contains the same one-time setup secret. Never persist it
             # or send it to a third-party QR endpoint.
             mfa_setup_qr_src = build_totp_qr_data_uri(mfa_setup_secret, account_label=user.username)
@@ -435,7 +433,9 @@ def _account_proof_budget_key() -> str:
 )
 def account():
     user = cast(User, current_user._get_current_object())
-    is_htmx = request.headers.get('HX-Request') == 'true' and request.headers.get('HX-History-Restore-Request') != 'true'
+    is_htmx = (
+        request.headers.get('HX-Request') == 'true' and request.headers.get('HX-History-Restore-Request') != 'true'
+    )
     active_tab = _account_tab()
 
     password_form = ChangePasswordForm()
@@ -474,7 +474,9 @@ def account():
         enrollment_state = mfa_enrollment_state(
             mfa_factor, now=datetime.now(UTC), expected_generation=user.auth_session_version, authenticated=True
         )
-        replacement_state = mfa_replacement_state(mfa_factor, generation=user.auth_session_version, now=datetime.now(UTC))
+        replacement_state = mfa_replacement_state(
+            mfa_factor, generation=user.auth_session_version, now=datetime.now(UTC)
+        )
         can_replace_authenticator = mfa_replacement_supports_source(auth_source) and (
             can_change_password
             or (
@@ -487,28 +489,37 @@ def account():
         mfa_state = {
             'can_replace_authenticator': can_replace_authenticator,
             'replacement_browser_sso': is_browser_provider_key(auth_source),
-            'replacement_password_label': 'Directory Password' if auth_source == 'ldap_directory' else 'Current Password',
+            'replacement_password_label': 'Directory Password'
+            if auth_source == 'ldap_directory'
+            else 'Current Password',
             'replacement_pending': replacement_state == 'pending',
             'replacement_expired': replacement_state == 'expired',
             'enrolled': enrollment_state == 'enrolled',
             'enrollment_pending': enrollment_state == 'pending',
             'enrollment_expired': enrollment_state == 'expired',
             'policy_mode': mfa_policy_mode(),
-            'recovery_count': len(mfa_factor.recovery_hashes or []) if mfa_factor is not None and mfa_factor.enabled else 0,
+            'recovery_count': len(mfa_factor.recovery_hashes or [])
+            if mfa_factor is not None and mfa_factor.enabled
+            else 0,
         }
 
     identity_context = build_user_identity_context(user)
     personal_security_posture = read_personal_security_posture(user) if active_tab == 'profile' else None
     current_session_posture = (
         build_current_session_posture(user, session.get('_user_id'), getattr(g, 'kaori_session_deadlines', None))
-        if active_tab == 'profile' else None
+        if active_tab == 'profile'
+        else None
     )
     activity_page = (
         personal_authentication_history(
-            user.id, page=request.args.get('page', 1, type=int),
+            user.id,
+            page=request.args.get('page', 1, type=int),
             per_page=request.args.get('per_page', 5, type=int),
-            status=request.args.get('status', 'all'), time_range=request.args.get('time_range', 'all'),
-        ) if active_tab == 'activity' else None
+            status=request.args.get('status', 'all'),
+            time_range=request.args.get('time_range', 'all'),
+        )
+        if active_tab == 'activity'
+        else None
     )
     recent_login_events = activity_page.items if activity_page is not None else []
     activity_summary = authentication_activity_summary(recent_login_events)

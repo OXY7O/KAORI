@@ -19,8 +19,8 @@ def read(relative: str) -> str:
 def test_release_registry_closes_navigation_and_blueprint_inventory() -> None:
     assert len(navigation_endpoints()) == 76
     assert len(set(navigation_endpoints())) == 76
-    assert len(blueprint_vars()) == 36
-    assert len(set(blueprint_vars())) == 36
+    assert len(blueprint_vars()) == 37
+    assert len(set(blueprint_vars())) == 37
     assert len(SURFACES) == 18
 
     assert {surface.lock_state for surface in SURFACES} == {'LOCKED', 'BASELINE LOCKED', 'SYSTEM LOCKED'}
@@ -34,6 +34,7 @@ def test_release_registry_closes_navigation_and_blueprint_inventory() -> None:
     integrations = next(surface for surface in SURFACES if surface.key == 'integrations')
     assert 'integrations.registry' in integrations.navigation_endpoints
     assert 'harbor_bp' in integrations.blueprint_vars
+    assert 'openbao_bp' in integrations.blueprint_vars
     assert next(surface for surface in SURFACES if surface.key == 'welcome').navigation_source == (
         'app/common/workspace_navigation.py'
     )
@@ -98,7 +99,7 @@ def test_release_coverage_documentation_keeps_explicit_incomplete_feature_state(
     documentation = read('docs/architecture/RELEASE_SURFACE_COVERAGE.md')
     for token in (
         '76 navigation links',
-        '36 registered blueprints',
+        '37 registered blueprints',
         'Artifact Registry | BASELINE LOCKED',
         'Intelligence | BASELINE LOCKED',
         'Runtime Health | SYSTEM LOCKED',

@@ -16,13 +16,17 @@ from app.models.openbao import OpenBaoInstance
 def build_runtime_overview_rows(
     latest: Mapping[tuple[str, str], Any], canonical_id: int | None = None
 ) -> list[dict[str, Any]]:
-    query = OpenBaoInstance.query.join(OpenBaoInstance.integration_instance).options(
-        defer(OpenBaoInstance.secret_id),
-        selectinload(OpenBaoInstance.integration_instance).selectinload(IntegrationInstance.bindings),
-    ).filter(
-        IntegrationInstance.integration_type == 'secrets_pki',
-        IntegrationInstance.provider_key == 'openbao',
-        IntegrationInstance.adapter_key == 'openbao_http_v1',
+    query = (
+        OpenBaoInstance.query.join(OpenBaoInstance.integration_instance)
+        .options(
+            defer(OpenBaoInstance.secret_id),
+            selectinload(OpenBaoInstance.integration_instance).selectinload(IntegrationInstance.bindings),
+        )
+        .filter(
+            IntegrationInstance.integration_type == 'secrets_pki',
+            IntegrationInstance.provider_key == 'openbao',
+            IntegrationInstance.adapter_key == 'openbao_http_v1',
+        )
     )
     if canonical_id is not None:
         query = query.filter(OpenBaoInstance.integration_instance_id == canonical_id)
@@ -32,7 +36,8 @@ def build_runtime_overview_rows(
 def _runtime_row(row: OpenBaoInstance, observation: Any | None) -> dict[str, Any]:
     identity = row.integration_instance
     if observation is not None and (
-        observation.integration_instance_id != identity.id or observation.provider_key != 'openbao'
+        observation.integration_instance_id != identity.id
+        or observation.provider_key != 'openbao'
         or observation.adapter_key != 'openbao_http_v1'
     ):
         observation = None
@@ -53,7 +58,9 @@ def _runtime_row(row: OpenBaoInstance, observation: Any | None) -> dict[str, Any
         'health_score': observation.health_score if observation else None,
         'readiness': (identity.readiness_status or 'validation_required') if active else 'blocked',
         'observed_at': observation.observed_at if observation else None,
-        'observed_at_display': present_user_datetime(observation.observed_at if observation else None, empty='Not observed'),
+        'observed_at_display': present_user_datetime(
+            observation.observed_at if observation else None, empty='Not observed'
+        ),
         'validation_at_display': present_user_datetime(row.last_validated_at, empty='Not validated'),
         'latency_ms': None,
         'latency_display': None,

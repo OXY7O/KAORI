@@ -16,9 +16,9 @@
                     <span class="text-xs text-content-muted">{{ compatibility_registry.start }}–{{ compatibility_registry.end }} of {{ compatibility_registry.total }}</span>
                     {% if compatibility_registry.search or compatibility_registry.support != 'all' %}
                         {% set clear_url = url_for('settings.general', tab='compatibility-versions') %}
-                        {{ registry_ui.clear_filters_action(clear_url, table_ui.action_classes(),
-                            hx_get=clear_url, target='#general-settings-page', indicator='#general-settings-loading',
-                            push_url='true', sync='#general-settings-page:replace', lead=false) }}
+                        {{ registry_ui.clear_filters_action(clear_url, table_ui.action_classes() ,
+                        hx_get=clear_url, target='#general-settings-page', indicator='#general-settings-loading',
+                        push_url='true', sync='#general-settings-page:replace', lead=false) }}
                     {% endif %}
                 </div>
             </div>

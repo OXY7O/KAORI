@@ -1,4 +1,5 @@
 """Source contracts for bounded native server upgrade and independent rollback."""
+
 from pathlib import Path
 
 SERVER = Path(__file__).resolve().parents[2] / 'deploy/server'

@@ -302,7 +302,12 @@ def test_exact_accepted_rc_runtime_is_read_only_convergence_eligible(simulated_t
     assert result.returncode == 3, result.stderr
     assert 'READY_FOR_STABLE_CONVERGENCE:' in result.stdout
     assert 'READY_NOOP:' not in result.stdout
-    assert 'PASS: configured runtime inventory' in result.stdout
+    assert 'PASS: configured runtime inventory' not in result.stdout
+    assert 'stable runtime version is not yet committed' in result.stdout
+    assert 'LIMIT: target still runs an RC' in result.stdout
+    assert 'a separate governed reconciliation must commit stable runtime identity before publication' in result.stdout
+    assert 'BLOCK:' not in result.stdout + result.stderr
+    assert 'NEEDS_RECONCILIATION:' not in result.stdout + result.stderr
 
 
 def test_unapproved_rc_version_cannot_be_used_as_release_observation() -> None:

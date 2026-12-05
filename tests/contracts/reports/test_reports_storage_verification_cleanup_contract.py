@@ -20,5 +20,5 @@ def test_candidate_verification_requires_readback_without_readiness_publication(
     assert 'backend.build_download_path(stored_file.object_key)' in service
     assert 'downloaded.read(len(expected) + 1) == expected' in service
     assert 'downloaded_path.unlink(missing_ok=True)' in service
-    assert "require_readback=True" in worker
+    assert 'require_readback=True' in worker
     assert "result.get('readback_verified') is not True" in worker

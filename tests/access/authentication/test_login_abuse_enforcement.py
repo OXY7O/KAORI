@@ -23,7 +23,8 @@ NOW = datetime(2026, 11, 28, tzinfo=UTC)
 def _context(mode: LockoutMode, *, gated: bool = False) -> LockedAccountState:
     state = (
         LockoutState((NOW - timedelta(seconds=1),) * 3, cooldown_until=NOW + timedelta(seconds=4))
-        if gated else LockoutState()
+        if gated
+        else LockoutState()
     )
     return LockedAccountState(1, 2, None, inspect_state(mode, state, now=NOW), NOW)
 
@@ -53,8 +54,9 @@ def test_bucket_is_private_normalized_namespaced_and_bounded() -> None:
 
 def test_shared_budget_requires_redis_and_fails_closed(monkeypatch: pytest.MonkeyPatch) -> None:
     app = Flask(__name__)
-    app.config.update(SECRET_KEY='fixture-secret-key-not-production', RATELIMIT_ENABLED=True,
-                      RATELIMIT_STORAGE_URI='memory://')
+    app.config.update(
+        SECRET_KEY='fixture-secret-key-not-production', RATELIMIT_ENABLED=True, RATELIMIT_STORAGE_URI='memory://'
+    )
     client = Mock()
     factory = MagicMock()
     factory.return_value.__enter__.return_value = client
@@ -78,29 +80,47 @@ def test_shared_budget_requires_redis_and_fails_closed(monkeypatch: pytest.Monke
             login_protection.shared_identity_budget('fixture')
 
 
-@pytest.mark.parametrize('mode,gated,verified,commit_failure', (
-    (LockoutMode.ENFORCED, True, True, False),
-    (LockoutMode.ENFORCED, False, False, False),
-    (LockoutMode.ENFORCED, False, True, False),
-    (LockoutMode.MONITOR_ONLY, True, True, False),
-    (LockoutMode.ENFORCED, False, True, True),
-))
+@pytest.mark.parametrize(
+    'mode,gated,verified,commit_failure',
+    (
+        (LockoutMode.ENFORCED, True, True, False),
+        (LockoutMode.ENFORCED, False, False, False),
+        (LockoutMode.ENFORCED, False, True, False),
+        (LockoutMode.MONITOR_ONLY, True, True, False),
+        (LockoutMode.ENFORCED, False, True, True),
+    ),
+)
 def test_local_gate_and_outcome_commit(
     monkeypatch: pytest.MonkeyPatch, mode: LockoutMode, gated: bool, verified: bool, commit_failure: bool
 ) -> None:
-    user = User(id=1, username='fixture', auth_source='database', account_is_active=True,
-                password_hash='fixture-hash', auth_session_version=7, is_super_admin=False)
+    user = User(
+        id=1,
+        username='fixture',
+        auth_source='database',
+        account_is_active=True,
+        password_hash='fixture-hash',
+        auth_session_version=7,
+        is_super_admin=False,
+    )
     store = Mock()
     store.execute.return_value.scalar_one_or_none.return_value = user
     lookup = Mock()
     lookup.filter.return_value.first.return_value = user
     # Avoid Flask-SQLAlchemy's app-context query descriptor in the mock fixture.
-    monkeypatch.setattr(local_database, 'User', SimpleNamespace(
-        query=lookup, id=User.id, username=User.username, auth_source=User.auth_source, deleted_at=User.deleted_at
-    ))
-    monkeypatch.setattr(local_database, 'select', lambda *_args: Mock(
-        **{'where.return_value.with_for_update.return_value.execution_options.return_value': object()}
-    ))
+    monkeypatch.setattr(
+        local_database,
+        'User',
+        SimpleNamespace(
+            query=lookup, id=User.id, username=User.username, auth_source=User.auth_source, deleted_at=User.deleted_at
+        ),
+    )
+    monkeypatch.setattr(
+        local_database,
+        'select',
+        lambda *_args: Mock(
+            **{'where.return_value.with_for_update.return_value.execution_options.return_value': object()}
+        ),
+    )
     monkeypatch.setattr(local_database, 'db', SimpleNamespace(session=store))
     verify = Mock(return_value=verified)
     monkeypatch.setattr(User, 'check_password', verify)
@@ -142,7 +162,9 @@ def test_final_generation_rechecks_gate_before_update(monkeypatch: pytest.Monkey
     user = User(id=1, auth_source='database')
     with pytest.raises(AuthSessionError):
         services.stage_successful_authentication(
-            user, source='database', client_ip=None,
+            user,
+            source='database',
+            client_ip=None,
             pending_generation=7 if pending else None,
             local_credential_proof=None if pending else LocalCredentialProof('fixture-hash', 7),
         )

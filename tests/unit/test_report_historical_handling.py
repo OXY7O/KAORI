@@ -17,12 +17,21 @@ from app.reports.storage import service as storage
 def historical(monkeypatch):
     selection = RuntimeSelection('legacy', None, None, 4)
     profile = {
-        'endpoint_url': 'https://storage.example.invalid', 'bucket': 'old-bucket',
-        'region': 'us-east-1', 'prefix': 'reports', 'force_path_style': True,
+        'endpoint_url': 'https://storage.example.invalid',
+        'bucket': 'old-bucket',
+        'region': 'us-east-1',
+        'prefix': 'reports',
+        'force_path_style': True,
     }
     row = SimpleNamespace(
-        id=7, file_path='s3:reports/old.pdf', file_size_bytes=42, storage_binding=None,
-        storage_disconnect=None, updated_at='old-timestamp', status='ready', job_execution_id=None,
+        id=7,
+        file_path='s3:reports/old.pdf',
+        file_size_bytes=42,
+        storage_binding=None,
+        storage_disconnect=None,
+        updated_at='old-timestamp',
+        status='ready',
+        job_execution_id=None,
     )
     session = Mock()
     session.scalars.return_value.all.return_value = [row]
@@ -49,9 +58,16 @@ def test_default_retains_and_does_not_modify_records(historical):
     selection, row, session, audit = historical
     decision = handling.parse_historical_choice({}, selection, target_backend='s3', target_revision='new')
     assert decision == {'mode': 'retain'}
-    assert handling.stage_historical_disconnect(
-        selection, decision, target_backend='s3', target_revision='new', actor_id=1,
-    ) == 0
+    assert (
+        handling.stage_historical_disconnect(
+            selection,
+            decision,
+            target_backend='s3',
+            target_revision='new',
+            actor_id=1,
+        )
+        == 0
+    )
     assert row.storage_disconnect is None
     assert row.file_path == 's3:reports/old.pdf'
     session.flush.assert_not_called()
@@ -61,11 +77,21 @@ def test_default_retains_and_does_not_modify_records(historical):
 def test_disconnect_preserves_original_evidence_without_deletion_or_commit(historical):
     selection, row, session, audit = historical
     decision = handling.parse_historical_choice(
-        _decision(selection), selection, target_backend='s3', target_revision='new',
+        _decision(selection),
+        selection,
+        target_backend='s3',
+        target_revision='new',
     )
-    assert handling.stage_historical_disconnect(
-        selection, decision, target_backend='s3', target_revision='new', actor_id=9,
-    ) == 1
+    assert (
+        handling.stage_historical_disconnect(
+            selection,
+            decision,
+            target_backend='s3',
+            target_revision='new',
+            actor_id=9,
+        )
+        == 1
+    )
     assert row.status == 'ready'
     assert row.file_path is None and row.storage_binding is None
     assert row.file_size_bytes == 42
@@ -100,7 +126,10 @@ def test_disconnect_requires_explicit_current_review(historical, change):
 def test_worker_rechecks_scope_and_generation_jobs(historical, change):
     selection, row, session, audit = historical
     decision = handling.parse_historical_choice(
-        _decision(selection), selection, target_backend='s3', target_revision='new',
+        _decision(selection),
+        selection,
+        target_backend='s3',
+        target_revision='new',
     )
     if change == 'estate':
         row.file_size_bytes = 43
@@ -108,7 +137,11 @@ def test_worker_rechecks_scope_and_generation_jobs(historical, change):
         session.scalar.return_value = 1
     with pytest.raises(ValueError):
         handling.stage_historical_disconnect(
-            selection, decision, target_backend='s3', target_revision='new', actor_id=9,
+            selection,
+            decision,
+            target_backend='s3',
+            target_revision='new',
+            actor_id=9,
         )
     assert row.storage_disconnect is None
     assert row.file_path == 's3:reports/old.pdf'
@@ -122,15 +155,24 @@ def test_credential_rotation_cannot_disconnect(historical, monkeypatch):
     monkeypatch.setattr(handling.cutover, '_row', lambda *a: SimpleNamespace(**profile))
     with pytest.raises(ValueError, match='credential rotation'):
         handling.parse_historical_choice(
-            _decision(selection), selection, target_backend='s3', target_revision='new',
+            _decision(selection),
+            selection,
+            target_backend='s3',
+            target_revision='new',
         )
     assert row.storage_disconnect is None
 
 
 def test_disconnected_reader_never_probes_or_falls_back(monkeypatch):
-    row = SimpleNamespace(id=7, status='ready', file_path=None, storage_binding=None, storage_disconnect={
-        'original_uri': 's3:reports/old.pdf',
-    })
+    row = SimpleNamespace(
+        id=7,
+        status='ready',
+        file_path=None,
+        storage_binding=None,
+        storage_disconnect={
+            'original_uri': 's3:reports/old.pdf',
+        },
+    )
     monkeypatch.setattr(storage, 'probe_report_artifact', lambda *_: pytest.fail('unexpected legacy probe'))
     monkeypatch.setattr(storage, 'storage_runtime_lock', lambda *_: nullcontext())
     monkeypatch.setattr(storage, 'build_report_download_path', lambda *_: pytest.fail('unexpected fallback'))
@@ -155,18 +197,35 @@ def test_committed_s3_to_local_detaches_exact_reviewed_revision(historical, monk
 
     selection = RuntimeSelection('committed', 's3', 'a' * 32, 7, 'b' * 64)
     profile = handling.cutover.legacy_report_destination()
-    monkeypatch.setattr(handling.cutover, 'require_custodied_generation', lambda *_: SimpleNamespace(
-        **profile, approved_target_digest=selection.target_digest,
-    ))
-    binding = {'revision': selection.revision, 'backend': 's3', 'domain': 'report',
-               'target_digest': selection.target_digest, 'object_keys': ['reports/old.pdf']}
+    monkeypatch.setattr(
+        handling.cutover,
+        'require_custodied_generation',
+        lambda *_: SimpleNamespace(
+            **profile,
+            approved_target_digest=selection.target_digest,
+        ),
+    )
+    binding = {
+        'revision': selection.revision,
+        'backend': 's3',
+        'domain': 'report',
+        'target_digest': selection.target_digest,
+        'object_keys': ['reports/old.pdf'],
+    }
     row.storage_binding = binding
     monkeypatch.setattr(artifact_binding, 'build_artifact_binding', lambda *a, **k: binding)
     values = _decision(selection)
     decision = handling.parse_historical_choice(values, selection, target_backend='local', target_revision=None)
-    assert handling.stage_historical_disconnect(
-        selection, decision, target_backend='local', target_revision=None, actor_id=9,
-    ) == 1
+    assert (
+        handling.stage_historical_disconnect(
+            selection,
+            decision,
+            target_backend='local',
+            target_revision=None,
+            actor_id=9,
+        )
+        == 1
+    )
     assert row.storage_disconnect['original_binding'] == binding
     assert row.storage_disconnect['source_epoch'] == 7
     assert row.file_path is None and row.storage_binding is None

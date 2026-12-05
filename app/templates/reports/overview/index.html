@@ -8,10 +8,10 @@
 {% block dashboard_content %}
     {% set selected_tab = active_tab|default("coverage") %}
     {% set reporting_tabs = [
-        ('coverage', 'Domain Coverage', 'layers-3', url_for('reports.overview', tab='coverage'), table_label.count_text(payload.report_type_coverage.domains|length, 'Domain')),
-        ('estate', 'Artifact Estate', 'database', url_for('reports.overview', tab='estate'), payload.summary_cards[0].value ~ ' Retained'),
-        ('automation', 'Contracts & Automation', 'workflow', url_for('reports.overview', tab='automation'), payload.automation_summary.available_contracts ~ ' Published')
-    ] %}
+            ('coverage', 'Domain Coverage', 'layers-3', url_for('reports.overview', tab='coverage'), table_label.count_text(payload.report_type_coverage.domains|length, 'Domain')),
+            ('estate', 'Artifact Estate', 'database', url_for('reports.overview', tab='estate'), payload.summary_cards[0].value ~ ' Retained'),
+            ('automation', 'Contracts & Automation', 'workflow', url_for('reports.overview', tab='automation'), payload.automation_summary.available_contracts ~ ' Published')
+        ] %}
     <div class="space-y-6"
          data-reports-overview-layout="operational-full-width">
         {% set ready_card = payload.summary_cards[1] %}
@@ -71,8 +71,8 @@
         </section>
         {% include "reports/overview/partials/_reporting_operational_posture.html" %}
         {{ section_intro.render('Reporting Workspace',
-                        'Explore domain coverage, retained artifacts, and reporting governance.',
-                        'reporting-workspace-heading') }}
+                'Explore domain coverage, retained artifacts, and reporting governance.',
+                'reporting-workspace-heading') }}
         <section id="reports-overview-workspace"
                  class="scroll-mt-4 {{ table_ui.block_classes() }}"
                  aria-labelledby="reporting-workspace-heading">

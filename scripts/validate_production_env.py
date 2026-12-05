@@ -30,7 +30,6 @@ def _contains_placeholder(value: str) -> bool:
     return any(fragment in lowered for fragment in PLACEHOLDER_FRAGMENTS)
 
 
-
 def _validate_int_range(
     errors: list[str],
     name: str,
@@ -55,10 +54,16 @@ def main(*, native_report_database_candidate: bool = False) -> int:
     warnings: list[str] = []
     # Keep existing non-secret validation; never export resolved material.
     native_values: dict[str, str] = {}
-    if any(os.getenv(name, 'env') != 'env' for name in (
-        'SECRET_KEY_SOURCE', 'INTEGRATION_CREDENTIAL_KEY_SOURCE',
-        'RESOLVER_TOKEN_SIGNING_KEY_SOURCE', 'DATABASE_URL_SOURCE', 'REDIS_CONNECTION_SOURCE',
-    )):
+    if any(
+        os.getenv(name, 'env') != 'env'
+        for name in (
+            'SECRET_KEY_SOURCE',
+            'INTEGRATION_CREDENTIAL_KEY_SOURCE',
+            'RESOLVER_TOKEN_SIGNING_KEY_SOURCE',
+            'DATABASE_URL_SOURCE',
+            'REDIS_CONNECTION_SOURCE',
+        )
+    ):
         try:
             from app.security.native_server_startup import read_native_startup_material
 
@@ -71,7 +76,6 @@ def main(*, native_report_database_candidate: bool = False) -> int:
         if name in native_values:
             return native_values[name]
         return _value(name)
-
 
     if _value('APP_ENV') != 'production':
         errors.append('APP_ENV must be production.')
@@ -294,32 +298,45 @@ def main(*, native_report_database_candidate: bool = False) -> int:
     # Ordinary production validation remains fenced. The explicit candidate
     # command is selected only by the protected native lifecycle transaction.
     candidate_admitted = (
-        native_report_database_candidate and bool(native_values)
-        and all(os.getenv(name, 'env') != 'env' for name in (
-            'SECRET_KEY_SOURCE', 'INTEGRATION_CREDENTIAL_KEY_SOURCE',
-            'RESOLVER_TOKEN_SIGNING_KEY_SOURCE', 'DATABASE_URL_SOURCE', 'REDIS_CONNECTION_SOURCE',
-        ))
-        and re.fullmatch(r'kaori-app-[a-z0-9]+(?:-[a-z0-9]+)*',
-                         _value('KAORI_SERVER_NATIVE_TARGET')) is not None
+        native_report_database_candidate
+        and bool(native_values)
+        and all(
+            os.getenv(name, 'env') != 'env'
+            for name in (
+                'SECRET_KEY_SOURCE',
+                'INTEGRATION_CREDENTIAL_KEY_SOURCE',
+                'RESOLVER_TOKEN_SIGNING_KEY_SOURCE',
+                'DATABASE_URL_SOURCE',
+                'REDIS_CONNECTION_SOURCE',
+            )
+        )
+        and re.fullmatch(r'kaori-app-[a-z0-9]+(?:-[a-z0-9]+)*', _value('KAORI_SERVER_NATIVE_TARGET')) is not None
         and _value('REPORT_S3_CREDENTIAL_SOURCE') == 'database'
         and re.fullmatch(r'[a-f0-9]{32}', _value('REPORT_S3_DATABASE_REVISION')) is not None
         and _value('REPORT_STORAGE_BACKEND') in {'local', 's3'}
         and _value('ARCHIVE_STORAGE_BACKEND') == 'local'
         and not _value('ARCHIVE_S3_BUCKET')
-        and not any(_value(name) for name in (
-            'REPORT_S3_ACCESS_KEY_ID', 'REPORT_S3_SECRET_ACCESS_KEY',
-            'ARCHIVE_S3_ACCESS_KEY_ID', 'ARCHIVE_S3_SECRET_ACCESS_KEY',
-            'KAORI_REPORT_NATIVE_ACTIVE', 'KAORI_ARCHIVE_NATIVE_ACTIVE',
-            'KAORI_REPORT_NATIVE_CANDIDATE', 'KAORI_ARCHIVE_NATIVE_CANDIDATE',
-            'REPORT_S3_CA_BUNDLE', 'ARCHIVE_S3_CA_BUNDLE', 'AWS_CA_BUNDLE',
-        ))
+        and not any(
+            _value(name)
+            for name in (
+                'REPORT_S3_ACCESS_KEY_ID',
+                'REPORT_S3_SECRET_ACCESS_KEY',
+                'ARCHIVE_S3_ACCESS_KEY_ID',
+                'ARCHIVE_S3_SECRET_ACCESS_KEY',
+                'KAORI_REPORT_NATIVE_ACTIVE',
+                'KAORI_ARCHIVE_NATIVE_ACTIVE',
+                'KAORI_REPORT_NATIVE_CANDIDATE',
+                'KAORI_ARCHIVE_NATIVE_CANDIDATE',
+                'REPORT_S3_CA_BUNDLE',
+                'ARCHIVE_S3_CA_BUNDLE',
+                'AWS_CA_BUNDLE',
+            )
+        )
     )
     if native_report_database_candidate and not candidate_admitted:
         errors.append('Native Report database candidate context is unqualified.')
     for domain in ('REPORT', 'ARCHIVE'):
-        if _value(f'{domain}_S3_CREDENTIAL_SOURCE').lower() == 'database' or _value(
-            f'{domain}_S3_DATABASE_REVISION'
-        ):
+        if _value(f'{domain}_S3_CREDENTIAL_SOURCE').lower() == 'database' or _value(f'{domain}_S3_DATABASE_REVISION'):
             if domain != 'REPORT' or not candidate_admitted:
                 errors.append(f'{domain} database S3 cutover is not admitted.')
 

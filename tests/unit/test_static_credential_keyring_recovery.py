@@ -22,10 +22,15 @@ def _env_key(monkeypatch, current):
 
 
 def _protected_keyring(monkeypatch, path: Path, previous=_PREVIOUS):
-    path.write_text(json.dumps({
-        'version': 1,
-        'material': {'schema': SCHEMA, 'current': _CURRENT, 'previous': list(previous)},
-    }), encoding='utf-8')
+    path.write_text(
+        json.dumps(
+            {
+                'version': 1,
+                'material': {'schema': SCHEMA, 'current': _CURRENT, 'previous': list(previous)},
+            }
+        ),
+        encoding='utf-8',
+    )
     path.chmod(0o600)
     monkeypatch.delenv('INTEGRATION_CREDENTIAL_KEY', raising=False)
     monkeypatch.delenv('INTEGRATION_CREDENTIAL_PREVIOUS_KEYS', raising=False)
@@ -38,7 +43,8 @@ def _protected_keyring(monkeypatch, path: Path, previous=_PREVIOUS):
 def recovered_database(tmp_path, monkeypatch):
     source = tmp_path / 'original.sqlite'
     table = sa.Table(
-        'credentials', sa.MetaData(),
+        'credentials',
+        sa.MetaData(),
         sa.Column('id', sa.Integer, primary_key=True),
         sa.Column('secret', EncryptedText(), nullable=False),
     )
@@ -65,7 +71,9 @@ def test_recovered_ciphertext_reads_with_current_and_previous_keys(recovered_dat
         raw = connection.execute(sa.text('SELECT secret FROM credentials ORDER BY id')).scalars().all()
         assert all(value.startswith('enc:v1:') and 'synthetic-value' not in value for value in raw)
         assert connection.execute(sa.select(table.c.secret).order_by(table.c.id)).scalars().all() == [
-            'synthetic-value-1', 'synthetic-value-2', 'synthetic-value-3',
+            'synthetic-value-1',
+            'synthetic-value-2',
+            'synthetic-value-3',
         ]
         connection.execute(table.insert().values(id=4, secret='synthetic-new'))
         token = connection.execute(sa.text('SELECT secret FROM credentials WHERE id=4')).scalar_one()

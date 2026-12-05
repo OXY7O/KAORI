@@ -23,9 +23,13 @@ def candidate(tmp_path):
     tmp_path.chmod(0o700)
     now = datetime.now(UTC)
     prior = ConsumerExpiry(
-        CONSUMER, 'ldap-1', CLUSTER, REF,
+        CONSUMER,
+        'ldap-1',
+        CLUSTER,
+        REF,
         RuntimeExpiryObservation('ldap-1', CLUSTER, REF, now, now + timedelta(hours=6, minutes=30)),
     )
+
     def issue(consumer, ref):
         assert (tmp_path / 'ldap-1.pending' / f'{consumer}.requested.json').is_file()
         return IssuedDelivery('synthetic-successor', 'synthetic-accessor')
@@ -36,10 +40,15 @@ def candidate(tmp_path):
         return RuntimeExpiryObservation('ldap-1', CLUSTER, ref, observed, observed + timedelta(hours=24))
 
     return {
-        'root': tmp_path, 'scope': 'ldap-1', 'cluster_id': CLUSTER,
-        'expected': {CONSUMER: REF}, 'prior': (prior,),
-        'prior_accessors': {CONSUMER: 'old-accessor'}, 'execution_budget': timedelta(hours=1),
-        'issue': Mock(side_effect=issue), 'verify': Mock(side_effect=verify),
+        'root': tmp_path,
+        'scope': 'ldap-1',
+        'cluster_id': CLUSTER,
+        'expected': {CONSUMER: REF},
+        'prior': (prior,),
+        'prior_accessors': {CONSUMER: 'old-accessor'},
+        'execution_budget': timedelta(hours=1),
+        'issue': Mock(side_effect=issue),
+        'verify': Mock(side_effect=verify),
     }
 
 

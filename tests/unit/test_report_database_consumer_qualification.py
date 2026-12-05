@@ -34,13 +34,25 @@ def initial(monkeypatch):
     monkeypatch.setattr(cutover, 'latest_candidate', Mock(return_value=row))
     monkeypatch.setattr(cutover, 'generation_verified', Mock(return_value=True))
     monkeypatch.setattr(cutover, 'qualification_digest', Mock(return_value=PROOF))
-    monkeypatch.setattr(health, 'build_storage_artifact_summary', Mock(return_value={
-        'reports_with_files': 2, 'local_reports': 2, 's3_reports': 0,
-    }))
+    monkeypatch.setattr(
+        health,
+        'build_storage_artifact_summary',
+        Mock(
+            return_value={
+                'reports_with_files': 2,
+                'local_reports': 2,
+                's3_reports': 0,
+            }
+        ),
+    )
     scalar = Mock(side_effect=[None, None])
-    monkeypatch.setattr(import_module('app.extensions.db'), 'db', SimpleNamespace(
-        session=SimpleNamespace(scalar=scalar),
-    ))
+    monkeypatch.setattr(
+        import_module('app.extensions.db'),
+        'db',
+        SimpleNamespace(
+            session=SimpleNamespace(scalar=scalar),
+        ),
+    )
     return scalar
 
 
@@ -50,9 +62,20 @@ def test_initial_preflight_returns_exact_proof(app, initial):
     assert initial.call_count == 2
 
 
-@pytest.mark.parametrize('failure', [
-    'backend', 'source', 'native', 'revision', 'proof', 'inventory', 'job', 'generating', 'changed',
-])
+@pytest.mark.parametrize(
+    'failure',
+    [
+        'backend',
+        'source',
+        'native',
+        'revision',
+        'proof',
+        'inventory',
+        'job',
+        'generating',
+        'changed',
+    ],
+)
 def test_initial_preflight_fails_closed(app, initial, monkeypatch, failure):
     if failure == 'backend':
         app.config['REPORT_STORAGE_BACKEND'] = 's3'
@@ -66,7 +89,9 @@ def test_initial_preflight_fails_closed(app, initial, monkeypatch, failure):
         cutover.generation_verified.return_value = False
     elif failure == 'inventory':
         health.build_storage_artifact_summary.return_value = {
-            'reports_with_files': 2, 'local_reports': 1, 's3_reports': 1,
+            'reports_with_files': 2,
+            'local_reports': 1,
+            's3_reports': 1,
         }
     elif failure == 'job':
         initial.side_effect = [1]
@@ -109,8 +134,9 @@ def test_cli_requires_revision_and_sanitizes_failure(app, monkeypatch):
     result = runner.invoke(args=['report-credentials-store', '--action', 'verify-database-initial'])
     assert result.exit_code != 0
     verify.assert_not_called()
-    result = runner.invoke(args=['report-credentials-store', '--action', 'verify-database-initial',
-                                 '--revision', REVISION])
+    result = runner.invoke(
+        args=['report-credentials-store', '--action', 'verify-database-initial', '--revision', REVISION]
+    )
     assert result.exit_code != 0
     assert 'synthetic-private-value' not in result.output
     assert 'PASS' not in result.output
@@ -122,8 +148,9 @@ def test_cli_outputs_metadata_only_and_preserves_native_runtime(app, monkeypatch
     native = Mock()
     monkeypatch.setattr(command, 'resolve_runtime_credentials', native)
     runner = app.test_cli_runner()
-    result = runner.invoke(args=['report-credentials-store', '--action', 'verify-database-runtime',
-                                 '--revision', REVISION])
+    result = runner.invoke(
+        args=['report-credentials-store', '--action', 'verify-database-runtime', '--revision', REVISION]
+    )
     assert result.exit_code == 0
     assert result.output.strip() == f'REPORT_DATABASE_RUNTIME=PASS revision={REVISION} proof={PROOF}'
     native.assert_not_called()
@@ -132,11 +159,14 @@ def test_cli_outputs_metadata_only_and_preserves_native_runtime(app, monkeypatch
     native.assert_called_once_with()
 
 
-@pytest.mark.parametrize('backend,revision,valid', [
-    ('local', REVISION, True),
-    ('s3', REVISION, False),
-    ('local', 'c' * 32, False),
-])
+@pytest.mark.parametrize(
+    'backend,revision,valid',
+    [
+        ('local', REVISION, True),
+        ('s3', REVISION, False),
+        ('local', 'c' * 32, False),
+    ],
+)
 def test_retained_reader_requires_local_and_exact_database_revision(app, monkeypatch, backend, revision, valid):
     app.config.update(REPORT_STORAGE_BACKEND=backend, REPORT_S3_DATABASE_REVISION=revision)
     monkeypatch.setattr(command, 'credential_source', lambda: 'database')
@@ -157,10 +187,15 @@ def test_retained_reader_requires_local_and_exact_database_revision(app, monkeyp
 def test_cli_retained_reader_marker(app, monkeypatch):
     verify = Mock(return_value=PROOF)
     monkeypatch.setattr(command, 'verify_database_runtime', verify)
-    result = app.test_cli_runner().invoke(args=[
-        'report-credentials-store', '--action', 'verify-database-retained-reader',
-        '--revision', REVISION,
-    ])
+    result = app.test_cli_runner().invoke(
+        args=[
+            'report-credentials-store',
+            '--action',
+            'verify-database-retained-reader',
+            '--revision',
+            REVISION,
+        ]
+    )
     assert result.exit_code == 0
     assert result.output.strip() == f'REPORT_DATABASE_RETAINED_READER=PASS revision={REVISION} proof={PROOF}'
     verify.assert_called_once_with(REVISION, retained_reader=True)
@@ -178,20 +213,35 @@ def test_transition_write_requires_fresh_canonical_and_shared_evidence(app, monk
     monkeypatch.setattr(command, 'verify_database_runtime', verify)
     monkeypatch.setattr(command, 'require_database_transition_quiescence', Mock())
     task_id = 'synthetic-task'
-    job = SimpleNamespace(id=1, status='failed' if failure == 'terminal' else 'succeeded',
-                          celery_task_id=task_id, job_type='report_storage', operation='verify_backend',
-                          scope_type='report_storage_backend', scope_key='s3',
-                          active_deduplication_key=None, completed_at=datetime.now(UTC),
-                          payload_json={'config_fingerprint': 'wrong' if failure == 'fingerprint' else fingerprint},
-                          result_summary_json={'readback_verified': True})
+    job = SimpleNamespace(
+        id=1,
+        status='failed' if failure == 'terminal' else 'succeeded',
+        celery_task_id=task_id,
+        job_type='report_storage',
+        operation='verify_backend',
+        scope_type='report_storage_backend',
+        scope_key='s3',
+        active_deduplication_key=None,
+        completed_at=datetime.now(UTC),
+        payload_json={'config_fingerprint': 'wrong' if failure == 'fingerprint' else fingerprint},
+        result_summary_json={'readback_verified': True},
+    )
     enqueue = Mock(return_value=SimpleNamespace(created=failure != 'reused', job=job))
     monkeypatch.setattr(jobs, 'enqueue_report_storage_verification', enqueue)
-    monkeypatch.setattr(import_module('app.extensions.db'), 'db', SimpleNamespace(
-        session=SimpleNamespace(remove=Mock(), get=Mock(return_value=job)),
-    ))
-    app.extensions['celery'] = SimpleNamespace(AsyncResult=Mock(return_value=SimpleNamespace(
-        get=Mock(return_value={'verified': True, 'readback_verified': failure != 'readback'}),
-    )))
+    monkeypatch.setattr(
+        import_module('app.extensions.db'),
+        'db',
+        SimpleNamespace(
+            session=SimpleNamespace(remove=Mock(), get=Mock(return_value=job)),
+        ),
+    )
+    app.extensions['celery'] = SimpleNamespace(
+        AsyncResult=Mock(
+            return_value=SimpleNamespace(
+                get=Mock(return_value={'verified': True, 'readback_verified': failure != 'readback'}),
+            )
+        )
+    )
     monkeypatch.setattr(state, 'get_storage_config_fingerprint', lambda _: fingerprint)
     snapshots = iter([{'checked_at': '2020-01-01T00:00:00+00:00'} if failure == 'stale' else None, None])
 
@@ -228,9 +278,13 @@ def test_retained_estate_requires_actual_bounded_s3_and_local_reads(app, monkeyp
         rows.append(('local:/reports/bad.txt', 7))
     if failure == 'limit':
         rows *= 251
-    monkeypatch.setattr(import_module('app.extensions.db'), 'db', SimpleNamespace(
-        session=SimpleNamespace(execute=Mock(return_value=SimpleNamespace(all=Mock(return_value=rows)))),
-    ))
+    monkeypatch.setattr(
+        import_module('app.extensions.db'),
+        'db',
+        SimpleNamespace(
+            session=SimpleNamespace(execute=Mock(return_value=SimpleNamespace(all=Mock(return_value=rows)))),
+        ),
+    )
     reader = Mock(return_value=artifact)
     monkeypatch.setattr(service, 'build_report_download_path', reader)
     with app.app_context():

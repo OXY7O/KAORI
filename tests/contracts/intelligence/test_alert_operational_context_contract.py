@@ -76,9 +76,7 @@ def test_context_modal_render_preserves_scope_and_apply_boundary() -> None:
 def test_draft_request_does_not_read_cases_or_update_page(monkeypatch):
     app = Flask(__name__)
     monkeypatch.setattr(route_utils, 'get_alert_scope_draft', lambda args: scope_for(args['domain']))
-    monkeypatch.setattr(
-        route_utils, 'get_alert_intelligence_payload', lambda args: pytest.fail('draft read cases')
-    )
+    monkeypatch.setattr(route_utils, 'get_alert_intelligence_payload', lambda args: pytest.fail('draft read cases'))
     monkeypatch.setattr(route_utils, 'render_template', lambda name, **kwargs: name)
     headers = {'HX-Request': 'true', 'HX-Target': 'alert-intelligence-context-form'}
     with app.test_request_context('/alerts?tab=active&domain=registry', headers=headers):

@@ -135,15 +135,15 @@
                                     <div class="flex flex-wrap items-center gap-2">
                                         <h3 class="text-sm font-semibold text-content-primary">Readiness Controls</h3>
                                         {{ info_tip.render('kubernetes-secret-reveal-readiness-guide',
-                                                           'Readiness Controls',
-                                                           'Configured Secret Reveal readiness is not proof of live Secret access.',
-                                                           [
-                                                           'The global Reveal gate is deployment-managed and read-only in this workspace.',
-                                                           'Credential availability and security attestations record prerequisites, not live authorization.',
-                                                           'Execution rechecks Namespace policy, user authorization, session verification and Kubernetes RBAC.'
-                                                           ],
-                                                           placement='right',
-                                                           variant='guide') }}
+                                                                                'Readiness Controls',
+                                                                                'Configured Secret Reveal readiness is not proof of live Secret access.',
+                                                                                [
+                                                                                'The global Reveal gate is deployment-managed and read-only in this workspace.',
+                                                                                'Credential availability and security attestations record prerequisites, not live authorization.',
+                                                                                'Execution rechecks Namespace policy, user authorization, session verification and Kubernetes RBAC.'
+                                                                                ],
+                                                                                placement='right',
+                                                                                variant='guide') }}
                                     </div>
                                     <p class="mt-1 text-sm leading-6 text-content-secondary">Review credential availability and attest to the two security prerequisites for this cluster.</p>
                                 </div>

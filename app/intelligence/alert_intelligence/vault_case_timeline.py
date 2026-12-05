@@ -18,10 +18,20 @@ _SOURCE_METADATA = {'source_type': 'provider_alert', 'domain': 'secrets_pki'}
 _OPERATOR_METADATA_KEYS = {'source_type', 'domain', 'previous_event_id', 'workflow_state', 'owner_user_id'}
 _EVENT_PRESENTATION = {
     RECOVERY_EVENT: ('Provider recovered', 'Explicit provider resolution was admitted.', 'shield-check', 'info'),
-    CLOSURE_EVENT: ('Verified and closed', 'Independent operator verified and closed the case.', 'badge-check', 'normal'),
+    CLOSURE_EVENT: (
+        'Verified and closed',
+        'Independent operator verified and closed the case.',
+        'badge-check',
+        'normal',
+    ),
     'provider_alert_admitted': ('Case admitted', 'Qualified source firing was recorded.', 'siren', 'warning'),
     'provider_alert_observed': ('Source observed', 'Fresh firing evidence was admitted.', 'activity', 'info'),
-    'provider_alert_source_unknown': ('Source unverified', 'Current firing is unverified; recovery is not proven.', 'circle-help', 'warning'),
+    'provider_alert_source_unknown': (
+        'Source unverified',
+        'Current firing is unverified; recovery is not proven.',
+        'circle-help',
+        'warning',
+    ),
     'acknowledged': ('Acknowledged', 'An operator acknowledged the case.', 'user-check', 'info'),
     'assigned': ('Ownership updated', 'An operator updated case ownership.', 'users', 'info'),
     'mitigating': ('Mitigation started', 'The assigned operator began mitigation.', 'activity', 'warning'),

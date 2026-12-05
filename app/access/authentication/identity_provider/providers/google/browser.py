@@ -13,10 +13,12 @@ from app.access.authentication.identity_provider.browser import (
     load_client_secret,
     request_timeout_seconds,
 )
+from app.access.authentication.identity_provider.provider_endpoints import (
+    GOOGLE_TOKEN_URL as GOOGLE_TOKEN_URL,
+)
 from app.models import IdentityProvider
 
 GOOGLE_AUTHORIZE_URL = 'https://accounts.google.com/o/oauth2/v2/auth'
-GOOGLE_TOKEN_URL = 'https://oauth2.googleapis.com/token'
 GOOGLE_DISCOVERY_URL = 'https://accounts.google.com/.well-known/openid-configuration'
 
 

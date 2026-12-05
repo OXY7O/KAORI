@@ -299,8 +299,10 @@ def activation_store(monkeypatch):
         try:
             with _binding_fixture(
                 dsn,
-                {'isolation_level': 'READ COMMITTED',
-                 'connect_args': {'options': f'-c search_path={schema}', 'connect_timeout': 5}},
+                {
+                    'isolation_level': 'READ COMMITTED',
+                    'connect_args': {'options': f'-c search_path={schema}', 'connect_timeout': 5},
+                },
             ) as store:
                 monkeypatch.setenv('APP_ENV', 'development')
                 monkeypatch.setenv('KAORI_LOCAL_AUTOMATION_SECURITY_REVIEW', '1')
@@ -811,8 +813,11 @@ def _activation_draft(store):
     checker_id = checker.id
     db.session.commit()
     policy = credential_grants.request_automation_credential_grant(
-        actor_user_id=maker, principal_user_id=actor, intent=request,
-        validity=validity, reason_code='operational_access',
+        actor_user_id=maker,
+        principal_user_id=actor,
+        intent=request,
+        validity=validity,
+        reason_code='operational_access',
     )
     policy_id = policy.id
     db.session.remove()
@@ -826,8 +831,10 @@ def test_local_activation_is_disabled_without_postgresql_and_explicit_opt_in(bin
         )
     with pytest.raises(security_review.AutomationSecurityReviewDenied):
         ssh_trust_lifecycle.activate_host_console_trust(
-            policy_id='fixture', requester_id=binding_store[0],
-            verifier_id=binding_store[1], expected_revision=0,
+            policy_id='fixture',
+            requester_id=binding_store[0],
+            verifier_id=binding_store[1],
+            expected_revision=0,
         )
 
 
@@ -841,9 +848,12 @@ def test_credential_activation_and_revocation_use_canonical_revisions(activation
             credential_grants.approve_automation_credential_grant(
                 policy_id=policy_id, approver_user_id=forbidden, expected_revision=1
             )
-    assert credential_grants.approve_automation_credential_grant(
-        policy_id=policy_id, approver_user_id=checker, expected_revision=1
-    ) == 2
+    assert (
+        credential_grants.approve_automation_credential_grant(
+            policy_id=policy_id, approver_user_id=checker, expected_revision=1
+        )
+        == 2
+    )
     policy = db.session.get(ScopeAccessPolicy, policy_id)
     assert policy.current_revision == 2
     assert policy.revisions[-1].credential_evidence_ref == proof.evidence_ref
@@ -857,17 +867,24 @@ def test_credential_activation_and_revocation_use_canonical_revisions(activation
     assert decision.revision == 2
     db.session.rollback()
     monkeypatch.setattr(
-        credential_grants, 'resolve_current_credential_evidence',
+        credential_grants,
+        'resolve_current_credential_evidence',
         lambda *args, **kwargs: replace(proof, evidence_ref='b' * 64),
     )
-    assert credential_grants.review_current_credential_grant(
-        actor_user_id=actor, connection_id=connection_id, assignment_id=assignment_id, now=datetime.now(UTC)
-    ) is None
+    assert (
+        credential_grants.review_current_credential_grant(
+            actor_user_id=actor, connection_id=connection_id, assignment_id=assignment_id, now=datetime.now(UTC)
+        )
+        is None
+    )
     db.session.rollback()
     scoped_grants.revoke_scope_grant(policy_id=policy_id, actor_user_id=checker, expected_revision=2)
-    assert credential_grants.review_current_credential_grant(
-        actor_user_id=actor, connection_id=connection_id, assignment_id=assignment_id, now=datetime.now(UTC)
-    ) is None
+    assert (
+        credential_grants.review_current_credential_grant(
+            actor_user_id=actor, connection_id=connection_id, assignment_id=assignment_id, now=datetime.now(UTC)
+        )
+        is None
+    )
     assert db.session.get(ScopeAccessPolicy, policy_id).current_revision == 3
 
 
@@ -948,22 +965,30 @@ def test_signed_console_activation_and_revocation(activation_store, monkeypatch)
     assert Notification.query.filter_by(event_type='automation_host_trust_activated').count() == 0
     db.session.rollback()
     monkeypatch.setattr(ssh_trust_lifecycle, 'stage_operational_activity', original)
-    assert ssh_trust_lifecycle.activate_host_console_trust(
-        policy_id=policy_id, requester_id=maker, verifier_id=checker, expected_revision=0
-    ) == 1
+    assert (
+        ssh_trust_lifecycle.activate_host_console_trust(
+            policy_id=policy_id, requester_id=maker, verifier_id=checker, expected_revision=0
+        )
+        == 1
+    )
     policy = db.session.get(ScopeAccessPolicy, policy_id)
     target = db.session.get(AutomationCredentialScopeTarget, policy_id)
     assert ssh_trust_lifecycle.review_current_console_trust(policy, target, now=datetime.now(UTC)) is not None
     access_args = {
-        'actor_user_id': actor, 'connection_id': selected.connection_id, 'assignment_id': selected.assignment_id,
+        'actor_user_id': actor,
+        'connection_id': selected.connection_id,
+        'assignment_id': selected.assignment_id,
     }
     assert review_remote_access_evidence(**access_args, now=datetime.now(UTC)) is None
     db.session.rollback()
     proof = TypedCredentialEvidence('a' * 64, now - timedelta(seconds=1), validity.effective_until)
     monkeypatch.setattr(credential_grants, 'resolve_current_credential_evidence', lambda *args, **kwargs: proof)
-    assert credential_grants.approve_automation_credential_grant(
-        policy_id=policy_id, approver_user_id=checker, expected_revision=1
-    ) == 2
+    assert (
+        credential_grants.approve_automation_credential_grant(
+            policy_id=policy_id, approver_user_id=checker, expected_revision=1
+        )
+        == 2
+    )
     combined = review_remote_access_evidence(**access_args, now=datetime.now(UTC))
     assert combined is not None
     assert combined.execution_authorized is False
@@ -973,10 +998,15 @@ def test_signed_console_activation_and_revocation(activation_store, monkeypatch)
         ssh_trust_lifecycle.activate_host_console_trust(
             policy_id=policy_id, requester_id=maker, verifier_id=checker, expected_revision=0
         )
-    assert ssh_trust_lifecycle.revoke_host_trust(
-        actor_id=checker, connection_id=selected.connection_id,
-        assignment_id=selected.assignment_id, expected_revision=1
-    ) == 2
+    assert (
+        ssh_trust_lifecycle.revoke_host_trust(
+            actor_id=checker,
+            connection_id=selected.connection_id,
+            assignment_id=selected.assignment_id,
+            expected_revision=1,
+        )
+        == 2
+    )
     policy = db.session.get(ScopeAccessPolicy, policy_id)
     target = db.session.get(AutomationCredentialScopeTarget, policy_id)
     assert ssh_trust_lifecycle.review_current_console_trust(policy, target, now=datetime.now(UTC)) is None
@@ -1056,10 +1086,15 @@ def test_remote_credential_draft_is_distinct_and_never_active(binding_store, mon
     assert exact_remote_credential_draft_current(policy, target, now=datetime.now(UTC))
     assert not exact_credential_target_current(policy, target, now=datetime.now(UTC))
     assert resolve_current_credential_evidence(policy, target, now=datetime.now(UTC)) is None
-    assert credential_grants.review_current_credential_grant(
-        actor_user_id=actor, connection_id=target.ansible_connection_id,
-        assignment_id=target.assignment_id, now=datetime.now(UTC),
-    ) is None
+    assert (
+        credential_grants.review_current_credential_grant(
+            actor_user_id=actor,
+            connection_id=target.ansible_connection_id,
+            assignment_id=target.assignment_id,
+            now=datetime.now(UTC),
+        )
+        is None
+    )
 
 
 def test_remote_draft_cannot_be_activated_by_existing_approval_writer(activation_store, monkeypatch):
@@ -1071,18 +1106,24 @@ def test_remote_draft_cannot_be_activated_by_existing_approval_writer(activation
     checker_id = checker.id
     db.session.commit()
     policy = credential_grants.request_remote_credential_grant_draft(
-        actor_user_id=maker, principal_user_id=actor, intent=request,
-        validity=validity, reason_code='operational_access',
+        actor_user_id=maker,
+        principal_user_id=actor,
+        intent=request,
+        validity=validity,
+        reason_code='operational_access',
     )
     policy_id = policy.id
     db.session.remove()
     monkeypatch.setattr(
-        credential_grants, 'resolve_current_credential_evidence',
+        credential_grants,
+        'resolve_current_credential_evidence',
         lambda *args, **kwargs: pytest.fail('Remote candidate must not reach typed approval'),
     )
     with pytest.raises(scoped_grants.ScopedGrantRejected):
         credential_grants.approve_automation_credential_grant(
-            policy_id=policy_id, approver_user_id=checker_id, expected_revision=1,
+            policy_id=policy_id,
+            approver_user_id=checker_id,
+            expected_revision=1,
         )
     persisted = db.session.get(ScopeAccessPolicy, policy_id)
     assert persisted.current_revision == 1

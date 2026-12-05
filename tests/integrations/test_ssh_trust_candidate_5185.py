@@ -155,9 +155,7 @@ def test_future_or_naive_clock_denied():
 def console_store(monkeypatch):
     now = datetime.now(UTC)
     assignment, binding, revision = _candidate(now)
-    target = ssh_trust_authority.console_target(
-        assignment, binding, revision_number=2, requester_id=3, verifier_id=2
-    )
+    target = ssh_trust_authority.console_target(assignment, binding, revision_number=2, requester_id=3, verifier_id=2)
     assert target is not None
     root = Ed25519PrivateKey.generate()
     payload = {

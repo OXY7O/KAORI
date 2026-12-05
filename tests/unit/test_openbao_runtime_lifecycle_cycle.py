@@ -17,19 +17,39 @@ def files(tmp_path, monkeypatch):
     pending = tmp_path / 'ldap-1.pending'
     pending.mkdir(mode=0o700)
     consumer = 'ldap-workspace'
-    monkeypatch.setattr(file_lifecycle, 'read_active_files', Mock(return_value={'consumers': {
-        consumer: {'delivery_ref': REF, 'accessor': 'synthetic-accessor'},
-    }}))
+    monkeypatch.setattr(
+        file_lifecycle,
+        'read_active_files',
+        Mock(
+            return_value={
+                'consumers': {
+                    consumer: {'delivery_ref': REF, 'accessor': 'synthetic-accessor'},
+                }
+            }
+        ),
+    )
     publish = Mock()
     monkeypatch.setattr(file_lifecycle, 'publish_directory_successors', publish)
     monkeypatch.setattr(file_lifecycle, 'verify_directory_topology', Mock())
     args = {
-        'root': tmp_path, 'project': 'kaori-dev-fresh-fixture', 'scope': 'ldap-1', 'cluster_id': CLUSTER,
-        'deployment': {consumer: file_lifecycle.DirectoryDelivery(
-            consumer, tmp_path / 'synthetic-delivery', '/synthetic', 'b' * 64, 'fixture',
-        )},
-        'execution_budget': timedelta(hours=1), 'observe': Mock(), 'verify_consumer': Mock(),
-        'stage': Mock(), 'finalize': Mock(return_value='completed'),
+        'root': tmp_path,
+        'project': 'kaori-dev-fresh-fixture',
+        'scope': 'ldap-1',
+        'cluster_id': CLUSTER,
+        'deployment': {
+            consumer: file_lifecycle.DirectoryDelivery(
+                consumer,
+                tmp_path / 'synthetic-delivery',
+                '/synthetic',
+                'b' * 64,
+                'fixture',
+            )
+        },
+        'execution_budget': timedelta(hours=1),
+        'observe': Mock(),
+        'verify_consumer': Mock(),
+        'stage': Mock(),
+        'finalize': Mock(return_value='completed'),
     }
     return args, pending, publish
 

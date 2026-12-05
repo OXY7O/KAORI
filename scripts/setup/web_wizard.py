@@ -40,10 +40,18 @@ AWAITING_CONFIRMATION = 'Awaiting private terminal confirmation'
 def run_ok(args, root):
     """Read-only host prerequisite; never expose command output to the browser."""
     try:
-        return subprocess.run(
-            args, cwd=root, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL, timeout=10, check=False,
-        ).returncode == 0
+        return (
+            subprocess.run(
+                args,
+                cwd=root,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=10,
+                check=False,
+            ).returncode
+            == 0
+        )
     except (OSError, subprocess.TimeoutExpired):
         return False
 
@@ -55,8 +63,11 @@ def local_docker(root):
         if not endpoint or os.environ.get('DOCKER_CONTEXT'):
             endpoint = subprocess.check_output(
                 ['docker', 'context', 'inspect', '--format', '{{.Endpoints.docker.Host}}'],
-                cwd=root, stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                text=True, timeout=5,
+                cwd=root,
+                stdin=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                text=True,
+                timeout=5,
             ).strip()
         return bool(endpoint.startswith('unix:///')) and run_ok(['docker', 'info'], root)
     except (OSError, subprocess.SubprocessError):
@@ -69,8 +80,12 @@ def source_identity(root):
         command = [sys.executable, '-I', str(root / 'scripts/setup/deployment_bundle.py'), 'verify']
     try:
         return subprocess.check_output(
-            command, cwd=root, stdin=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL, text=True, timeout=5,
+            command,
+            cwd=root,
+            stdin=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            text=True,
+            timeout=5,
         ).strip()
     except (OSError, subprocess.SubprocessError):
         return ''
@@ -82,7 +97,11 @@ def bundle_release_plan(root):
     try:
         raw = subprocess.check_output(
             [sys.executable, '-I', str(root / 'scripts/setup/deployment_bundle.py'), 'plan'],
-            cwd=root, stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL, text=True, timeout=5,
+            cwd=root,
+            stdin=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            text=True,
+            timeout=5,
         ).splitlines()
     except (OSError, subprocess.SubprocessError):
         raise ValueError('Verified installer release plan unavailable.') from None
@@ -90,8 +109,9 @@ def bundle_release_plan(root):
         return {}
     if len(raw) != 6:
         raise ValueError('Invalid installer release plan.')
-    return dict(zip(('source', 'release', 'image', 'postgres_image', 'redis_image', 'provider_image'),
-                    raw, strict=True))
+    return dict(
+        zip(('source', 'release', 'image', 'postgres_image', 'redis_image', 'provider_image'), raw, strict=True)
+    )
 
 
 def web_available(port):
@@ -122,7 +142,16 @@ class Wizard:
         self.step = 1
         self.global_qualification = global_qualification
         self.project = 'kaori-app-uat-wizard' if global_qualification else 'kaori-dev-fresh-wizard'
-        self.plan = dict(image='', release='', hostname='', database_input='', redis_image='', provider_image='', tls_dir='auto', admin_email='')
+        self.plan = dict(
+            image='',
+            release='',
+            hostname='',
+            database_input='',
+            redis_image='',
+            provider_image='',
+            tls_dir='auto',
+            admin_email='',
+        )
         self.pinned = bundle_release_plan(root) if global_qualification else {}
         if self.pinned:
             if self.pinned['source'] != self.source:
@@ -166,18 +195,31 @@ class Wizard:
                 ('Complete immutable installation plan', valid),
                 ('Independent custody acknowledged', self.custody),
                 ('Exact source unchanged', bool(self.source) and source_identity(self.root) == self.source),
-                ('Verified deployment bundle or clean tracked source',
-                 bool(self.source) and source_identity(self.root) == self.source
-                 if os.path.lexists(self.root / 'deployment-bundle.json') else
-                 run_ok(['git', 'diff', '--quiet'], self.root)
-                 and run_ok(['git', 'diff', '--cached', '--quiet'], self.root)),
+                (
+                    'Verified deployment bundle or clean tracked source',
+                    bool(self.source) and source_identity(self.root) == self.source
+                    if os.path.lexists(self.root / 'deployment-bundle.json')
+                    else run_ok(['git', 'diff', '--quiet'], self.root)
+                    and run_ok(['git', 'diff', '--cached', '--quiet'], self.root),
+                ),
                 ('Host administrator handoff available', bool(shutil.which('sudo'))),
                 ('OpenSSL available for internal PKI', bool(shutil.which('openssl'))),
-                *([('Local application port available', 1024 <= int(self.local_port) <= 65535
-                   and int(self.local_port) != self.wizard_port and available_port(int(self.local_port)))]
-                  if self.local_port and re.fullmatch(r'[1-9][0-9]{3,4}', self.local_port) else []),
-                ('Local Docker and Compose available', local_docker(self.root)
-                 and run_ok(['docker', 'compose', 'version'], self.root)),
+                *(
+                    [
+                        (
+                            'Local application port available',
+                            1024 <= int(self.local_port) <= 65535
+                            and int(self.local_port) != self.wizard_port
+                            and available_port(int(self.local_port)),
+                        )
+                    ]
+                    if self.local_port and re.fullmatch(r'[1-9][0-9]{3,4}', self.local_port)
+                    else []
+                ),
+                (
+                    'Local Docker and Compose available',
+                    local_docker(self.root) and run_ok(['docker', 'compose', 'version'], self.root),
+                ),
             ]
         state = Path.home() / '.kaori-dev/fresh' / self.project
         tools = all(shutil.which(name) for name in ('bash', 'git', 'docker', 'openssl', 'flock'))
@@ -187,15 +229,21 @@ class Wizard:
             ('Host UID/GID 1000', os.getuid() == 1000 and os.getgid() == 1000),
             ('Linux filesystem', not re.match(r'^/mnt/[A-Za-z]/', str(self.root))),
             ('Exact source unchanged', bool(self.source) and source_identity(self.root) == self.source),
-            ('Clean tracked source', run_ok(['git', 'diff', '--quiet'], self.root)
-             and run_ok(['git', 'diff', '--cached', '--quiet'], self.root)),
-            ('Unused checkout and target', not any(os.path.lexists(path) for path in
-             (self.root / '.env', self.root / 'secrets', state))),
+            (
+                'Clean tracked source',
+                run_ok(['git', 'diff', '--quiet'], self.root)
+                and run_ok(['git', 'diff', '--cached', '--quiet'], self.root),
+            ),
+            (
+                'Unused checkout and target',
+                not any(os.path.lexists(path) for path in (self.root / '.env', self.root / 'secrets', state)),
+            ),
             ('Host tools available', tools),
-            ('Local Docker and Compose available', tools and local_docker(self.root)
-             and run_ok(['docker', 'compose', 'version'], self.root)),
-            ('Application port available', int(self.port) != self.wizard_port
-             and available_port(int(self.port))),
+            (
+                'Local Docker and Compose available',
+                tools and local_docker(self.root) and run_ok(['docker', 'compose', 'version'], self.root),
+            ),
+            ('Application port available', int(self.port) != self.wizard_port and available_port(int(self.port))),
         ]
 
     def command(self, action):
@@ -214,43 +262,95 @@ class Wizard:
         return args
 
     def global_command(self, action):
-        if (action != 'install' or not GLOBAL_PROJECT.fullmatch(self.project)
-                or len(self.project) > 48 or not re.fullmatch(r'[0-9a-f]{40}', self.source)):
+        if (
+            action != 'install'
+            or not GLOBAL_PROJECT.fullmatch(self.project)
+            or len(self.project) > 48
+            or not re.fullmatch(r'[0-9a-f]{40}', self.source)
+        ):
             raise ValueError('Invalid global qualification target.')
         plan = self.plan
-        if (not all(DIGEST.fullmatch(plan[key]) for key in ('image', 'redis_image', 'provider_image'))
-                or not RELEASE.fullmatch(plan['release'])
-                or (plan['hostname'] != self.project + '.invalid' and not valid_application_hostname(plan['hostname']))
-                or not re.fullmatch(r'[^@\s]+@[^@\s]+', plan['admin_email'])
-                or plan['tls_dir'] != 'auto'):
+        if (
+            not all(DIGEST.fullmatch(plan[key]) for key in ('image', 'redis_image', 'provider_image'))
+            or not RELEASE.fullmatch(plan['release'])
+            or (plan['hostname'] != self.project + '.invalid' and not valid_application_hostname(plan['hostname']))
+            or not re.fullmatch(r'[^@\s]+@[^@\s]+', plan['admin_email'])
+            or plan['tls_dir'] != 'auto'
+        ):
             raise ValueError('Invalid global qualification plan.')
-        if (plan['hostname'] != self.project + '.invalid'
-                or not re.fullmatch(r'[1-9][0-9]{3,4}', self.local_port)
-                or not 1024 <= int(self.local_port) <= 65535
-                or int(self.local_port) == self.wizard_port):
+        if (
+            plan['hostname'] != self.project + '.invalid'
+            or not re.fullmatch(r'[1-9][0-9]{3,4}', self.local_port)
+            or not 1024 <= int(self.local_port) <= 65535
+            or int(self.local_port) == self.wizard_port
+        ):
             raise ValueError('Choose a distinct application port (1024–65535).')
         if self.pinned and (
-                any(plan[key] != self.pinned[key] for key in ('image', 'release', 'redis_image', 'provider_image'))
-                or (self.profile == 'bundled' and plan['database_input'] != self.pinned['postgres_image'])):
+            any(plan[key] != self.pinned[key] for key in ('image', 'release', 'redis_image', 'provider_image'))
+            or (self.profile == 'bundled' and plan['database_input'] != self.pinned['postgres_image'])
+        ):
             raise ValueError('Installer release identity cannot be changed.')
         if self.profile == 'bundled' and DIGEST.fullmatch(plan['database_input']):
             database_flag = '--postgres-image'
         elif self.profile == 'external':
             connection = validate_connection(self.external)
-            return ['sudo', '--', 'python3', '-I', str(self.root / 'scripts/setup/external_connection.py'),
-                    '--target', self.project, '--image', plan['image'], '--source', self.source,
-                    '--release', plan['release'], '--redis-image', plan['redis_image'],
-                    '--provider-image', plan['provider_image'], '--hostname', plan['hostname'],
-                    '--admin-email', plan['admin_email'], '--connection', json.dumps(connection),
-                    '--local-port', self.local_port]
+            return [
+                'sudo',
+                '--',
+                'python3',
+                '-I',
+                str(self.root / 'scripts/setup/external_connection.py'),
+                '--target',
+                self.project,
+                '--image',
+                plan['image'],
+                '--source',
+                self.source,
+                '--release',
+                plan['release'],
+                '--redis-image',
+                plan['redis_image'],
+                '--provider-image',
+                plan['provider_image'],
+                '--hostname',
+                plan['hostname'],
+                '--admin-email',
+                plan['admin_email'],
+                '--connection',
+                json.dumps(connection),
+                '--local-port',
+                self.local_port,
+            ]
         else:
             raise ValueError('Invalid PostgreSQL profile input.')
-        args = ['sudo', '--', 'bash', str(self.root / 'kaori'), 'install', '--qualification',
-                '--target', self.project, '--image', plan['image'], '--source', self.source,
-                '--release', plan['release'], database_flag, plan['database_input'],
-                '--redis-image', plan['redis_image'], '--provider-image', plan['provider_image'],
-                '--tls-dir', plan['tls_dir'], '--hostname', plan['hostname'],
-                '--admin-email', plan['admin_email']]
+        args = [
+            'sudo',
+            '--',
+            'bash',
+            str(self.root / 'kaori'),
+            'install',
+            '--qualification',
+            '--target',
+            self.project,
+            '--image',
+            plan['image'],
+            '--source',
+            self.source,
+            '--release',
+            plan['release'],
+            database_flag,
+            plan['database_input'],
+            '--redis-image',
+            plan['redis_image'],
+            '--provider-image',
+            plan['provider_image'],
+            '--tls-dir',
+            plan['tls_dir'],
+            '--hostname',
+            plan['hostname'],
+            '--admin-email',
+            plan['admin_email'],
+        ]
         if self.local_port:
             args += ['--local-port', self.local_port]
         return args
@@ -278,22 +378,33 @@ class Wizard:
             expected.update(set(values) & {'local_port'})
         if values['action'] != 'next' or set(values) != expected:
             raise ValueError('Invalid installation fields.')
-        if self.pinned and any(key in values and values[key] != self.pinned[key]
-                               for key in ('image', 'release', 'redis_image', 'provider_image')):
+        if self.pinned and any(
+            key in values and values[key] != self.pinned[key]
+            for key in ('image', 'release', 'redis_image', 'provider_image')
+        ):
             raise ValueError('Installer release identity cannot be changed.')
         if self.step == 1:
             # Keep the isolated engine identity; the form accepts a short instance name.
             name = values['project']
             if not name.startswith('kaori-app-uat-'):
                 name = 'kaori-app-uat-' + name
-            if (not GLOBAL_PROJECT.fullmatch(name) or len(name) > 48
-                    or not DIGEST.fullmatch(values['image']) or not RELEASE.fullmatch(values['release'])
-                    or any(os.path.lexists(Path(parent) / name) for parent in
-                           ('/etc/kaori/targets', '/var/lib/kaori/targets', '/opt/kaori/targets'))):
+            if (
+                not GLOBAL_PROJECT.fullmatch(name)
+                or len(name) > 48
+                or not DIGEST.fullmatch(values['image'])
+                or not RELEASE.fullmatch(values['release'])
+                or any(
+                    os.path.lexists(Path(parent) / name)
+                    for parent in ('/etc/kaori/targets', '/var/lib/kaori/targets', '/opt/kaori/targets')
+                )
+            ):
                 raise ValueError('Invalid target or immutable artifact.')
             local_port = values.get('local_port', self.local_port).strip()
-            if (not re.fullmatch(r'[1-9][0-9]{3,4}', local_port)
-                    or not 1024 <= int(local_port) <= 65535 or int(local_port) == self.wizard_port):
+            if (
+                not re.fullmatch(r'[1-9][0-9]{3,4}', local_port)
+                or not 1024 <= int(local_port) <= 65535
+                or int(local_port) == self.wizard_port
+            ):
                 raise ValueError('Choose a distinct application port (1024–65535).')
             self.project = name
             self.local_port = local_port
@@ -313,9 +424,11 @@ class Wizard:
                 if not DIGEST.fullmatch(value):
                     raise ValueError('Invalid bundled database image.')
         else:
-            if (values['custody'] != 'yes'
-                    or not all(DIGEST.fullmatch(values[key]) for key in ('redis_image', 'provider_image'))
-                    or not re.fullmatch(r'[^@\s]+@[^@\s]+', values['admin_email'])):
+            if (
+                values['custody'] != 'yes'
+                or not all(DIGEST.fullmatch(values[key]) for key in ('redis_image', 'provider_image'))
+                or not re.fullmatch(r'[^@\s]+@[^@\s]+', values['admin_email'])
+            ):
                 raise ValueError('Invalid security plan.')
             self.custody = True
         self.plan.update({key: values[key] for key in fields[self.step] if key in self.plan})
@@ -369,8 +482,13 @@ class Wizard:
             self.phase = AWAITING_CONFIRMATION
             self.install_requested = True
         elif self.step == 5 and action == 'verify' and set(values) == {'action'}:
-            if (self.global_qualification or self.phase != 'Installation running' or self.verify_process is not None
-                    or self.verify_requested or self.verified):
+            if (
+                self.global_qualification
+                or self.phase != 'Installation running'
+                or self.verify_process is not None
+                or self.verify_requested
+                or self.verified
+            ):
                 raise ValueError('Installation is not available for verification.')
             self.verify_requested = True
         else:
@@ -395,20 +513,38 @@ class Wizard:
         if not self.verified or not self.local_port:
             return
         try:
-            result = json.loads(subprocess.check_output(
-                [sys.executable, '-I', str(self.root / 'scripts/setup/private_upstream.py'),
-                 self.project, '--local-json', self.local_port], cwd=self.root, stdin=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL, text=True, timeout=8,
-            ))
+            result = json.loads(
+                subprocess.check_output(
+                    [
+                        sys.executable,
+                        '-I',
+                        str(self.root / 'scripts/setup/private_upstream.py'),
+                        self.project,
+                        '--local-json',
+                        self.local_port,
+                    ],
+                    cwd=self.root,
+                    stdin=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    text=True,
+                    timeout=8,
+                )
+            )
             self.local_access = result if isinstance(result, dict) else {}
         except (OSError, subprocess.SubprocessError, ValueError):
             self.local_access = {}
 
     @property
     def can_finish(self):
-        return (self.global_qualification and self.step == 5 and not self.confirmation_pending
-                and not self.install_requested and self.install_process is None and self.verify_process is None
-                and not self.verify_requested)
+        return (
+            self.global_qualification
+            and self.step == 5
+            and not self.confirmation_pending
+            and not self.install_requested
+            and self.install_process is None
+            and self.verify_process is None
+            and not self.verify_requested
+        )
 
     @property
     def confirmation_text(self):
@@ -465,26 +601,51 @@ class Wizard:
                 self.phase = 'Installation running'
             except OSError:
                 self.phase = 'Installation could not start; inspect the terminal.'
-                print(f'{self.phase} Refresh the Setup Wizard. Preserve any target state. Select Finish or type EXIT to close setup.', flush=True)
+                print(
+                    f'{self.phase} Refresh the Setup Wizard. Preserve any target state. Select Finish or type EXIT to close setup.',
+                    flush=True,
+                )
         if self.install_process is not None and self.install_process.poll() is not None:
             self.verified = self.global_qualification and self.install_process.returncode == 0
-            self.phase = ('Application runtime verified' if self.verified else
-                          'Installation stopped. Inspect the terminal; preserve the instance.')
+            self.phase = (
+                'Application runtime verified'
+                if self.verified
+                else 'Installation stopped. Inspect the terminal; preserve the instance.'
+            )
             if self.global_qualification:
                 self.verification = 'Install and doctor completed' if self.verified else 'Install or doctor failed'
                 if self.verified:
                     try:
-                        self.upstream = json.loads(subprocess.check_output(
-                            [sys.executable, '-I', str(self.root / 'scripts/setup/private_upstream.py'),
-                             self.project, '--json'], cwd=self.root, stdin=subprocess.DEVNULL,
-                            stderr=subprocess.DEVNULL, text=True, timeout=8,
-                        ))
+                        self.upstream = json.loads(
+                            subprocess.check_output(
+                                [
+                                    sys.executable,
+                                    '-I',
+                                    str(self.root / 'scripts/setup/private_upstream.py'),
+                                    self.project,
+                                    '--json',
+                                ],
+                                cwd=self.root,
+                                stdin=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL,
+                                text=True,
+                                timeout=8,
+                            )
+                        )
                     except (OSError, subprocess.SubprocessError, ValueError):
                         self.upstream = {}
                     self.refresh_local_access()
             if self.global_qualification:
-                print('\nInstallation completed. Refresh the Setup Wizard for the result.' if self.verified else '\nInstallation stopped. Refresh the Setup Wizard for the result; preserve the instance.', flush=True)
-                print('Select Finish in the browser, or type EXIT and press Enter to close setup without stopping services.', flush=True)
+                print(
+                    '\nInstallation completed. Refresh the Setup Wizard for the result.'
+                    if self.verified
+                    else '\nInstallation stopped. Refresh the Setup Wizard for the result; preserve the instance.',
+                    flush=True,
+                )
+                print(
+                    'Select Finish in the browser, or type EXIT and press Enter to close setup without stopping services.',
+                    flush=True,
+                )
             self.install_process = None
         if self.verify_requested:
             self.verify_requested = False
@@ -494,8 +655,11 @@ class Wizard:
                     return
                 try:
                     self.verify_process = subprocess.Popen(
-                        self.command('doctor'), cwd=self.root, stdin=subprocess.DEVNULL,
-                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                        self.command('doctor'),
+                        cwd=self.root,
+                        stdin=subprocess.DEVNULL,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
                     )
                     self.verified = False
                     self.verification = 'Running'
@@ -507,8 +671,11 @@ class Wizard:
             if code is not None:
                 self.verify_process = None
                 self.verified = code == 0 and self.install_process is not None
-                self.verification = ('Doctor passed' if self.verified else
-                                     'Doctor did not prove readiness; inspect target in the terminal.')
+                self.verification = (
+                    'Doctor passed'
+                    if self.verified
+                    else 'Doctor did not prove readiness; inspect target in the terminal.'
+                )
                 if not self.verified and self.install_process is not None:
                     self.phase = 'Installation running'
 
@@ -535,8 +702,7 @@ class SetupHandler(BaseHTTPRequestHandler):
         # Do not log the one-time entry capability, requests, or input.
         return
 
-    def reply(self, status, body=b'', kind='text/plain; charset=utf-8', *,
-              referrer_policy='no-referrer', **headers):
+    def reply(self, status, body=b'', kind='text/plain; charset=utf-8', *, referrer_policy='no-referrer', **headers):
         self.send_response(status)
         self.send_header('Content-Type', kind)
         self.send_header('Content-Length', str(len(body)))
@@ -561,7 +727,8 @@ class SetupHandler(BaseHTTPRequestHandler):
         try:
             cookies = SimpleCookie(self.headers.get('Cookie', ''))
             return COOKIE in cookies and secrets.compare_digest(
-                cookies[COOKIE].value.encode('utf-8'), self.wizard.session.encode('utf-8'),
+                cookies[COOKIE].value.encode('utf-8'),
+                self.wizard.session.encode('utf-8'),
             )
         except (CookieError, ValueError, TypeError):
             return False
@@ -569,10 +736,17 @@ class SetupHandler(BaseHTTPRequestHandler):
     def render(self, error='', status=HTTPStatus.OK):
         w = self.wizard
         checks = w.checks() if w.step == 4 else []
-        body = w.templates.get_template('setup/wizard.html').render(
-            w=w, steps=STEPS, checks=checks, error=error,
-            can_install=bool(checks) and all(ok for _, ok in checks),
-        ).encode('utf-8')
+        body = (
+            w.templates.get_template('setup/wizard.html')
+            .render(
+                w=w,
+                steps=STEPS,
+                checks=checks,
+                error=error,
+                can_install=bool(checks) and all(ok for _, ok in checks),
+            )
+            .encode('utf-8')
+        )
         # Authenticated form documents live at the canonical "/" URL, after
         # the one-time entry capability has been consumed. no-referrer would
         # make native browser form POSTs carry Origin: null. Keep exact Origin
@@ -587,7 +761,8 @@ class SetupHandler(BaseHTTPRequestHandler):
         if not w.opened and secrets.compare_digest(self.path.encode('utf-8'), ('/open/' + w.entry).encode('utf-8')):
             w.opened = True
             self.reply(
-                HTTPStatus.SEE_OTHER, Location='/',
+                HTTPStatus.SEE_OTHER,
+                Location='/',
                 Set_Cookie=f'{COOKIE}={w.session}; Path=/; HttpOnly; SameSite=Strict',
             )
             return
@@ -611,8 +786,12 @@ class SetupHandler(BaseHTTPRequestHandler):
             except (OSError, ValueError, UnicodeError):
                 self.reply(HTTPStatus.NOT_FOUND)
                 return
-            self.reply(HTTPStatus.OK, data, 'application/x-x509-ca-cert',
-                       Content_Disposition='attachment; filename="kaori-local-ca.crt"')
+            self.reply(
+                HTTPStatus.OK,
+                data,
+                'application/x-x509-ca-cert',
+                Content_Disposition='attachment; filename="kaori-local-ca.crt"',
+            )
             return
         static = w.root / 'app/static'
         if self.path == '/static/css/output.css':
@@ -633,8 +812,13 @@ class SetupHandler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         w = self.wizard
-        if (w.finished or not self.host_ok() or not self.authorized() or self.path != '/'
-                or self.headers.get_all('Origin') != [w.origin]):
+        if (
+            w.finished
+            or not self.host_ok()
+            or not self.authorized()
+            or self.path != '/'
+            or self.headers.get_all('Origin') != [w.origin]
+        ):
             self.reply(HTTPStatus.FORBIDDEN)
             return
         try:
@@ -643,8 +827,9 @@ class SetupHandler(BaseHTTPRequestHandler):
             size = int(self.headers.get('Content-Length', '0'))
             if not 0 < size <= MAX_BODY:
                 raise ValueError('Invalid form.')
-            fields = parse_qs(self.rfile.read(size).decode('utf-8'), keep_blank_values=True,
-                              strict_parsing=True, max_num_fields=16)
+            fields = parse_qs(
+                self.rfile.read(size).decode('utf-8'), keep_blank_values=True, strict_parsing=True, max_num_fields=16
+            )
             if any(len(values) != 1 for values in fields.values()):
                 raise ValueError('Invalid form.')
             if not secrets.compare_digest(fields.pop('csrf', [''])[0].encode('utf-8'), w.csrf.encode('utf-8')):
@@ -657,30 +842,43 @@ class SetupHandler(BaseHTTPRequestHandler):
         if w.finished:
             # The temporary HTTP server will exit after this response. Do not
             # depend on a second request, static assets or a session cookie.
-            body = w.templates.from_string(
-                '<!doctype html><html lang="en"><meta charset="utf-8">'
-                '<meta name="viewport" content="width=device-width,initial-scale=1">'
-                '<title>KAORI Setup Closed</title><main><h1>Setup closed</h1>'
-                '<p>The temporary setup session has ended. Application services were not stopped.</p>'
-                '{% if url %}<p><a href="{{ url }}" rel="noopener noreferrer">Open KAORI</a> '
-                '— configured HTTPS address; verify first login.</p>{% endif %}'
-                '<p>You may close this tab.</p></main></html>'
-            ).render(url=w.open_application_url).encode('utf-8')
-            self.reply(HTTPStatus.OK, body, 'text/html; charset=utf-8',
-                       Set_Cookie=f'{COOKIE}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0')
+            body = (
+                w.templates.from_string(
+                    '<!doctype html><html lang="en"><meta charset="utf-8">'
+                    '<meta name="viewport" content="width=device-width,initial-scale=1">'
+                    '<title>KAORI Setup Closed</title><main><h1>Setup closed</h1>'
+                    '<p>The temporary setup session has ended. Application services were not stopped.</p>'
+                    '{% if url %}<p><a href="{{ url }}" rel="noopener noreferrer">Open KAORI</a> '
+                    '— configured HTTPS address; verify first login.</p>{% endif %}'
+                    '<p>You may close this tab.</p></main></html>'
+                )
+                .render(url=w.open_application_url)
+                .encode('utf-8')
+            )
+            self.reply(
+                HTTPStatus.OK,
+                body,
+                'text/html; charset=utf-8',
+                Set_Cookie=f'{COOKIE}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0',
+            )
             return
         self.reply(HTTPStatus.SEE_OTHER, Location='/')
 
 
 def main():
-    if sys.argv[1:] not in ([], ['--qualification']) or os.getuid() == 0 or not all(
-        stream.isatty() for stream in (sys.stdin, sys.stdout, sys.stderr)
+    if (
+        sys.argv[1:] not in ([], ['--qualification'])
+        or os.getuid() == 0
+        or not all(stream.isatty() for stream in (sys.stdin, sys.stdout, sys.stderr))
     ):
         raise SystemExit('Setup Wizard requires a private, non-root host terminal.')
     wizard = Wizard(global_qualification=sys.argv[1:] == ['--qualification'])
     with SetupServer(wizard) as server:
-        print('KAORI Setup Wizard — Server installation' if wizard.global_qualification else
-              'KAORI Setup Wizard — Development')
+        print(
+            'KAORI Setup Wizard — Server installation'
+            if wizard.global_qualification
+            else 'KAORI Setup Wizard — Development'
+        )
         print(f'Open once in your local browser: {wizard.origin}/open/{wizard.entry}')
         print('Do not share the URL or forward the wizard port. Ctrl+C stops the session.')
         try:

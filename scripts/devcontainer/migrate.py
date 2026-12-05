@@ -1,4 +1,5 @@
 """Explicit primary Development DevContainer schema migration (#5747)."""
+
 from __future__ import annotations
 
 import argparse
@@ -10,21 +11,28 @@ from pathlib import Path, PurePosixPath
 ROOT = Path(__file__).resolve().parents[2]
 PROJECT = 'kaori-dev'
 COMPOSE_FILES = (
-    'compose.yml', '.devcontainer/compose.devcontainer.yml',
+    'compose.yml',
+    '.devcontainer/compose.devcontainer.yml',
     'secrets/devcontainer/compose.host-overrides.yml',
     'secrets/devcontainer/compose.runtime-overrides.yml',
 )
 REQUIRED_CONFIG_FILES = (
-    '.env', *COMPOSE_FILES,
+    '.env',
+    *COMPOSE_FILES,
     'secrets/devcontainer/postgres-bootstrap.env',
     'secrets/devcontainer/postgres-migrate.env',
 )
 BIND_KEYS = (
-    'KAORI_STARTUP_FLASK_SIGNING_FILE', 'KAORI_STARTUP_INTEGRATION_KEYRING_FILE',
-    'KAORI_STARTUP_RESOLVER_SIGNING_FILE', 'KAORI_STARTUP_POSTGRESQL_RUNTIME_FILE',
-    'KAORI_REPORT_OPENBAO_CA_FILE', 'KAORI_REPORT_OPENBAO_WEB_SECRET_ID_FILE',
-    'KAORI_REPORT_OPENBAO_WORKER_SECRET_ID_FILE', 'KAORI_REPORT_OPENBAO_MAINTENANCE_SECRET_ID_FILE',
-    'KAORI_ARCHIVE_OPENBAO_WEB_SECRET_ID_FILE', 'KAORI_ARCHIVE_OPENBAO_MAINTENANCE_SECRET_ID_FILE',
+    'KAORI_STARTUP_FLASK_SIGNING_FILE',
+    'KAORI_STARTUP_INTEGRATION_KEYRING_FILE',
+    'KAORI_STARTUP_RESOLVER_SIGNING_FILE',
+    'KAORI_STARTUP_POSTGRESQL_RUNTIME_FILE',
+    'KAORI_REPORT_OPENBAO_CA_FILE',
+    'KAORI_REPORT_OPENBAO_WEB_SECRET_ID_FILE',
+    'KAORI_REPORT_OPENBAO_WORKER_SECRET_ID_FILE',
+    'KAORI_REPORT_OPENBAO_MAINTENANCE_SECRET_ID_FILE',
+    'KAORI_ARCHIVE_OPENBAO_WEB_SECRET_ID_FILE',
+    'KAORI_ARCHIVE_OPENBAO_MAINTENANCE_SECRET_ID_FILE',
     'KAORI_IDP_1_HOST_SECRET_ID_FILE',
 )
 
@@ -41,7 +49,8 @@ def normalize_bind(value: str, distro: str) -> str:
     if not distro:
         raise MigrationError('WSL_DISTRO_NAME is missing; use the original WSL host terminal, not sudo su.')
     if (
-        len(parts) < 5 or parts[2].lower() not in {'wsl.localhost', 'wsl$'}
+        len(parts) < 5
+        or parts[2].lower() not in {'wsl.localhost', 'wsl$'}
         or parts[3].casefold() != distro.casefold()
         or any(part in {'', '.', '..'} for part in parts[4:])
     ):
@@ -77,8 +86,16 @@ def compose_environment(output: str, env: dict[str, str], *, windows: bool = Fal
 
 
 def compose_command(root: Path, files: tuple[str, ...]) -> list[str]:
-    command = ['docker', 'compose', '--project-directory', str(root),
-               '--env-file', str(root / '.env'), '--project-name', PROJECT]
+    command = [
+        'docker',
+        'compose',
+        '--project-directory',
+        str(root),
+        '--env-file',
+        str(root / '.env'),
+        '--project-name',
+        PROJECT,
+    ]
     for file in files:
         command.extend(('-f', str(root / file)))
     return command
@@ -93,7 +110,7 @@ def capture(command: list[str], env: dict[str, str], error: str) -> str:
     return result.stdout
 
 
-_PREFLIGHT = '''
+_PREFLIGHT = """
 import os
 from sqlalchemy.engine import make_url
 from alembic.config import Config
@@ -115,7 +132,7 @@ try:
 except Exception:
     raise SystemExit('ABORT: existing database identity or migration ancestry is unqualified') from None
 print('DATABASE_MATERIAL_AND_ANCESTRY=PASS')
-'''
+"""
 
 
 def in_container() -> bool:
@@ -128,9 +145,13 @@ def check_host_files(root: Path) -> None:
             with (root / name).open('rb'):
                 pass
         except PermissionError:
-            raise MigrationError(f'Host configuration is not readable: {name}. Preserve existing permissions and credentials.') from None
+            raise MigrationError(
+                f'Host configuration is not readable: {name}. Preserve existing permissions and credentials.'
+            ) from None
         except OSError:
-            raise MigrationError(f'Existing host configuration is unavailable: {name}. No initialization attempted.') from None
+            raise MigrationError(
+                f'Existing host configuration is unavailable: {name}. No initialization attempted.'
+            ) from None
 
 
 def migrate(root: Path, *, check: bool) -> None:
@@ -143,22 +164,34 @@ def migrate(root: Path, *, check: bool) -> None:
     if env.get('DOCKER_HOST') or env.get('DOCKER_TLS_VERIFY'):
         raise MigrationError('Use the local Docker context without a Docker host override.')
     env['COMPOSE_REMOVE_ORPHANS'] = 'false'
-    endpoint = capture(['docker', 'context', 'inspect', '--format', '{{.Endpoints.docker.Host}}'], env,
-                       'Local Docker context is unavailable.').strip()
+    endpoint = capture(
+        ['docker', 'context', 'inspect', '--format', '{{.Endpoints.docker.Host}}'],
+        env,
+        'Local Docker context is unavailable.',
+    ).strip()
     if not local_docker_endpoint(endpoint, windows=windows):
         raise MigrationError('A local Docker context is required (Unix socket or Windows Docker Desktop named pipe).')
-    if windows and capture(['docker', 'info', '--format', '{{.OSType}}'], env,
-                           'Docker Desktop engine is unavailable.').strip() != 'linux':
+    if (
+        windows
+        and capture(['docker', 'info', '--format', '{{.OSType}}'], env, 'Docker Desktop engine is unavailable.').strip()
+        != 'linux'
+    ):
         raise MigrationError('Docker Desktop must use Linux containers.')
     # Compose resolves .env and process overrides without sourcing shell code.
     # Never print or persist this interpolation output.
     base = compose_command(root, COMPOSE_FILES[:2])
-    env = compose_environment(capture(base + ['config', '--environment'], env,
-                                      'Cannot resolve local Compose environment.'), env, windows=windows)
+    env = compose_environment(
+        capture(base + ['config', '--environment'], env, 'Cannot resolve local Compose environment.'),
+        env,
+        windows=windows,
+    )
     command = compose_command(root, COMPOSE_FILES)
     capture(command + ['config', '--quiet'], env, 'Compose configuration is unqualified; inspect local overlays.')
-    running = capture(command + ['ps', '--status', 'running', '--services', 'db', 'redis'], env,
-                      'Cannot inspect existing database and Redis services.').splitlines()
+    running = capture(
+        command + ['ps', '--status', 'running', '--services', 'db', 'redis'],
+        env,
+        'Cannot inspect existing database and Redis services.',
+    ).splitlines()
     if not {'db', 'redis'} <= set(running):
         raise MigrationError('Start the existing DevContainer database and Redis before migration.')
     run = command + ['run', '--rm', '--no-deps']
@@ -169,14 +202,17 @@ def migrate(root: Path, *, check: bool) -> None:
         print('MIGRATION_PREFLIGHT=PASS; no schema changes requested.')
         return
     print('Applying existing upgrade-only migration; no dependency recreation.', flush=True)
-    if subprocess.run(run + ['db-bootstrap', 'sh', 'scripts/devcontainer/bootstrap-db.sh', '--upgrade-only'],
-                      env=env, check=False).returncode:
+    if subprocess.run(
+        run + ['db-bootstrap', 'sh', 'scripts/devcontainer/bootstrap-db.sh', '--upgrade-only'], env=env, check=False
+    ).returncode:
         raise MigrationError('Migration failed; inspect retained database state before retrying.')
     print('MIGRATION=PASS')
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(prog='KAORI migrate', description='Migrate the existing primary Development DevContainer.')
+    parser = argparse.ArgumentParser(
+        prog='KAORI migrate', description='Migrate the existing primary Development DevContainer.'
+    )
     parser.add_argument('--check', action='store_true', help='Read-only database and migration ancestry preflight.')
     args = parser.parse_args()
     try:

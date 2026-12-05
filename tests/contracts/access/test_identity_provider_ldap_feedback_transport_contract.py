@@ -59,7 +59,9 @@ def test_ldap_form_disallows_plain_even_when_dev_override_exists() -> None:
     # The existing lower-level adapter retains its historical development
     # compatibility flag. The administrative form never opts into plaintext.
     client = source('app/access/authentication/identity_provider/adapters/ldap/client.py')
-    assert "if mode == 'plain' and not allow_plaintext:" in client
+    transport = source('app/access/authentication/identity_provider/adapters/ldap/transport.py')
+    assert "if mode == 'plain' and not allow_plaintext:" in transport
+    assert 'resolve_ldap_transport(' in client
 
 
 def test_provider_test_events_are_audit_owned_and_deck_on_failure_only() -> None:
@@ -71,16 +73,29 @@ def test_provider_test_events_are_audit_owned_and_deck_on_failure_only() -> None
     assert "return status in {'warning', 'error'}" in feedback
 
 
-def test_flask_debug_profiles_load_ignored_local_dotenv_without_container_recreate() -> None:
+def test_flask_debug_profiles_preserve_compose_runtime_environment() -> None:
     import json
 
     launch = json.loads(source('.vscode/launch.json'))
     profiles = {item['name']: item for item in launch['configurations']}
     for name in ('KAORI: Flask Debug', 'KAORI: Flask Auto Reload'):
         profile = profiles[name]
-        assert profile['envFile'] == '${workspaceFolder}/.env'
+        assert profile['envFile'] == '${workspaceFolder}/.vscode/compose-debug.env'
+        assert profile['env']['FLASK_SKIP_DOTENV'] == '1'
+        assert profile['env']['APP_ENV'] == 'development'
+        if name == 'KAORI: Flask Debug':
+            assert profile['env']['FLASK_DEBUG'] == '1'
+            assert '--no-reload' in profile['args']
+        else:
+            assert '--debug' in profile['args']
+            assert '--no-reload' not in profile['args']
+            assert profile['env'].get('FLASK_DEBUG', '1') == '1'
+            assert profile['subProcess'] is True
         assert profile['request'] == 'launch'
         assert profile['module'] == 'flask'
+    debug_env = source('.vscode/compose-debug.env')
+    assert all(not line.strip() or line.lstrip().startswith('#') for line in debug_env.splitlines())
+
     gitignore = source('.gitignore')
     assert '\n.env\n' in gitignore
     assert '\n/secrets/\n' in gitignore

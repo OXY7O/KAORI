@@ -1,4 +1,5 @@
 """Source and synthetic server material checks; no provider or Docker writes."""
+
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -23,15 +24,33 @@ def independent_inputs(tmp_path, monkeypatch):
     return database, redis
 
 
-def test_local_four_scopes_and_server_five_scopes(independent_inputs):
+def test_local_and_server_require_five_independent_scopes(independent_inputs):
     local = startup._fresh_payloads()
     server = startup._fresh_payloads(server=True)
-    assert len(local) == 4
-    assert set(server) == set(local) | {'redis-clients'}
+
+    expected = {
+        'flask-signing',
+        'integration-keyring',
+        'resolver-signing',
+        'postgresql-runtime',
+        'redis-clients',
+    }
+
+    assert set(local) == set(server) == expected
     assert urlsplit(local['postgresql-runtime'][2]['DATABASE_URL']).hostname == 'db'
     assert urlsplit(server['postgresql-runtime'][2]['DATABASE_URL']).hostname == 'postgres'
-    for _, qualify, payload in server.values():
-        qualify(payload)
+
+    for payloads in (local, server):
+        for _, qualify, payload in payloads.values():
+            qualify(payload)
+
+        redis = payloads['redis-clients'][2]
+        for key, index in startup.SERVER_REDIS_INDICES.items():
+            assert urlsplit(redis[key]).path == f'/{index}'
+
+        db_password = urlsplit(payloads['postgresql-runtime'][2]['DATABASE_URL']).password
+
+        assert all(urlsplit(redis[key]).password != db_password for key in startup.SERVER_REDIS_INDICES)
 
 
 @pytest.mark.parametrize('key', list(startup.SERVER_REDIS_INDICES))
@@ -62,34 +81,93 @@ def test_server_operator_rejects_nonisolated_namespace(monkeypatch, project):
 
 
 def test_server_recovery_requires_all_five_exact_versions():
-    refs = [f'{scope}_OPENBAO_VERSION=1' for scope in ('FLASK', 'INTEGRATION', 'RESOLVER', 'DATABASE')]
-    assert len(startup._recovery_versions(refs)) == 4
-    with pytest.raises(RuntimeError):
-        startup._recovery_versions(refs, server=True)
-    assert startup._recovery_versions([*refs, 'REDIS_OPENBAO_VERSION=1'], server=True)['redis-clients'] == 1
+    refs = [
+        'FLASK_OPENBAO_VERSION=1',
+        'INTEGRATION_OPENBAO_VERSION=2',
+        'RESOLVER_OPENBAO_VERSION=3',
+        'DATABASE_OPENBAO_VERSION=4',
+        'REDIS_OPENBAO_VERSION=5',
+    ]
+
+    expected = {
+        'flask-signing': 1,
+        'integration-keyring': 2,
+        'resolver-signing': 3,
+        'postgresql-runtime': 4,
+        'redis-clients': 5,
+    }
+
+    for server in (False, True):
+        assert startup._recovery_versions(refs, server=server) == expected
+
+        for index in range(len(refs)):
+            with pytest.raises(RuntimeError):
+                startup._recovery_versions(
+                    refs[:index] + refs[index + 1 :],
+                    server=server,
+                )
+
+        with pytest.raises(RuntimeError):
+            startup._recovery_versions(
+                [*refs[:-1], refs[0]],
+                server=server,
+            )
 
 
 def test_operator_jobs_have_no_shared_env_and_compare_readonly():
     overlay = ROOT / 'deploy/server/secret-store/compose.native-operator.yml'
     services = yaml.safe_load(overlay.read_text())['services']
+
     provider = services.pop('secret-store')
     assert 'KAORI_NATIVE_PROVIDER_USER' in provider['user']
+
     role_job = services.pop('native-db-roles')
     assert role_job['command'] == ['native-bootstrap']
     assert len(role_job['env_file']) == 2
     assert len(role_job['volumes']) == 1
     assert role_job['volumes'][0]['target'] == '/run/kaori/postgres-runtime.input'
     assert role_job['volumes'][0]['read_only'] is True
-    assert set(services) == {'native-startup-provision', 'native-startup-recover', 'native-startup-compare'}
+
+    assert set(services) == {
+        'native-startup-provision',
+        'native-startup-recover',
+        'native-startup-compare',
+        'native-startup-proxy-compare',
+    }
+
     for name, service in services.items():
         assert service['profiles'] == ['operator-bootstrap']
         assert 'env_file' not in service
         assert service['read_only'] is True
-        mounts = {mount['target']: mount for mount in service['volumes']}
+        assert service['cap_drop'] == ['ALL']
+        assert service['security_opt'] == ['no-new-privileges:true']
+
+        mounts = {item['target']: item for item in service['volumes']}
+
+        for mount in mounts.values():
+            assert mount['bind']['create_host_path'] is False
+
         assert mounts['/run/kaori/operator-ca.crt']['read_only'] is True
         assert mounts['/run/kaori/redis-auth.input']['read_only'] is True
         assert mounts['/run/kaori/postgres-runtime.input']['read_only'] is True
-        assert mounts['/run/kaori/native-startup'].get('read_only', False) == (name == 'native-startup-compare')
+
+        compare = name in {
+            'native-startup-compare',
+            'native-startup-proxy-compare',
+        }
+
+        assert mounts['/run/kaori/native-startup'].get('read_only', False) == compare
+
+        if name == 'native-startup-proxy-compare':
+            assert service['network_mode'] == 'service:native-checkpoint-proxy'
+            assert 'networks' not in service
+        else:
+            assert service['networks'] == ['kaori_production']
+            assert 'network_mode' not in service
+
+        if name == 'native-startup-provision':
+            assert mounts['/run/kaori/checkpoint-public/client.crt']['read_only'] is True
+
     assert 'compose.native-operator.yml' not in (ROOT / 'deploy/server/deploy.sh').read_text()
 
 
@@ -144,8 +222,12 @@ def test_external_native_publication_reuses_create_only_engine(independent_input
     raw = 'postgresql://app_login:synthetic@db.invalid/appdb?sslmode=verify-full&sslrootcert=/ca.pem'
     payload = external_database_payload(raw, expected_system_id='7450000000000000001')
     authority = {'target': 'kaori-app-isolated'}
-    checked = Mock(side_effect=RuntimeError('preflight denied')) if scenario == 'preflight-denied' else Mock(
-        return_value=(lambda value: value, payload),
+    checked = (
+        Mock(side_effect=RuntimeError('preflight denied'))
+        if scenario == 'preflight-denied'
+        else Mock(
+            return_value=(lambda value: value, payload),
+        )
     )
     monkeypatch.setattr(startup, '_external_publication_scope', checked)
     monkeypatch.setattr(native_registration, 'read_public_leaf', Mock())
@@ -157,12 +239,20 @@ def test_external_native_publication_reuses_create_only_engine(independent_input
     monkeypatch.setattr(startup, '_create_exact_policy', policy)
     write = Mock()
     monkeypatch.setattr(startup.bootstrap, '_write', write)
-    monkeypatch.setattr(startup.bootstrap, '_data', lambda _transport, _root, path:
-                        {'policies': ['root']} if path.endswith('/lookup-self') else None)
-    count = sum(len(value) for value in (
-        startup.bootstrap.KV_MOUNTS, startup.bootstrap.AUTH_MOUNTS,
-        startup.bootstrap.POLICIES, startup.bootstrap.ROLES,
-    ))
+    monkeypatch.setattr(
+        startup.bootstrap,
+        '_data',
+        lambda _transport, _root, path: {'policies': ['root']} if path.endswith('/lookup-self') else None,
+    )
+    count = sum(
+        len(value)
+        for value in (
+            startup.bootstrap.KV_MOUNTS,
+            startup.bootstrap.AUTH_MOUNTS,
+            startup.bootstrap.POLICIES,
+            startup.bootstrap.ROLES,
+        )
+    )
     pending = [('/v1/mock-plan', {}) for _ in range(count)]
     monkeypatch.setattr(startup.bootstrap, '_plan', Mock(side_effect=[pending, []]))
     stored = {}
@@ -220,7 +310,9 @@ def external_authority_fixture():
     source = 'a' * 40
     ca = b'approved-dba-ca'
     return {
-        'schema': startup.EXTERNAL_AUTHORITY_SCHEMA, 'target': target, 'openbao_cluster_id': cluster,
+        'schema': startup.EXTERNAL_AUTHORITY_SCHEMA,
+        'target': target,
+        'openbao_cluster_id': cluster,
         'application_image': 'registry.invalid/kaori@sha256:' + 'f' * 64,
         'system_identifier': '7450000000000000001',
         'identities': [
@@ -229,19 +321,37 @@ def external_authority_fixture():
             ['db.invalid', 5432, 'baodb', 'bao_login', '/openbao/config/tls/postgres-ca.pem'],
         ],
         'provider_binding': {
-            'target': target, 'container_id': 'b' * 64, 'image_id': 'sha256:' + 'c' * 64,
-            'provider_image': 'registry.invalid/openbao@sha256:' + 'd' * 64, 'source': source,
-            'config_sha256': 'e' * 64, 'ca_sha256': hashlib.sha256(ca).hexdigest(),
+            'target': target,
+            'container_id': 'b' * 64,
+            'image_id': 'sha256:' + 'c' * 64,
+            'provider_image': 'registry.invalid/openbao@sha256:' + 'd' * 64,
+            'source': source,
+            'config_sha256': 'e' * 64,
+            'ca_sha256': hashlib.sha256(ca).hexdigest(),
             'started_at': '2026-12-03T10:00:00Z',
         },
     }, ca
 
 
-@pytest.mark.parametrize('scenario', [
-    'valid', 'missing-receipt', 'missing-ca', 'ca-drift', 'source-drift', 'target-drift',
-    'cluster-drift', 'system-drift', 'schema-drift', 'extra-secret', 'duplicate-json', 'wrong-ca-path',
-    'application-image-drift', 'operator-source-drift',
-])
+@pytest.mark.parametrize(
+    'scenario',
+    [
+        'valid',
+        'missing-receipt',
+        'missing-ca',
+        'ca-drift',
+        'source-drift',
+        'target-drift',
+        'cluster-drift',
+        'system-drift',
+        'schema-drift',
+        'extra-secret',
+        'duplicate-json',
+        'wrong-ca-path',
+        'application-image-drift',
+        'operator-source-drift',
+    ],
+)
 def test_external_authority_readonly_delivery(external_authority_fixture, monkeypatch, scenario):
     import json
 
@@ -285,7 +395,9 @@ def test_external_authority_readonly_delivery(external_authority_fixture, monkey
     monkeypatch.setattr(startup, 'read_authority_file', reader)
     if scenario == 'valid':
         assert startup._read_external_authority(cluster, source) == {
-            'target': target, 'openbao_cluster_id': cluster, 'system_identifier': receipt['system_identifier'],
+            'target': target,
+            'openbao_cluster_id': cluster,
+            'system_identifier': receipt['system_identifier'],
             'identities': tuple(tuple(item) for item in receipt['identities']),
         }
     else:
@@ -300,7 +412,9 @@ def test_external_provision_entrypoint_requires_receipt_before_root(monkeypatch)
     from unittest.mock import Mock
 
     cluster, source = '11111111-1111-4111-8111-111111111111', 'a' * 40
-    monkeypatch.setattr(sys, 'argv', ['operator', '--server-external-provision', cluster, source, '--proxy-installer-stdin'])
+    monkeypatch.setattr(
+        sys, 'argv', ['operator', '--server-external-provision', cluster, source, '--proxy-installer-stdin']
+    )
     root_stream = io.StringIO('synthetic-root\n')
     monkeypatch.setattr(sys, 'stdin', root_stream)
     provision = Mock()
@@ -315,83 +429,197 @@ def test_external_provision_entrypoint_requires_receipt_before_root(monkeypatch)
     reader.side_effect = None
     reader.return_value = authority
     startup.main()
-    provision.assert_called_once_with(cluster, 'synthetic-root', server=True, native_proxy=True, external_authority=authority)
+    provision.assert_called_once_with(
+        cluster, 'synthetic-root', server=True, native_proxy=True, external_authority=authority
+    )
 
 
 def test_external_operator_model_has_no_bundled_or_normal_runtime_authority():
-    model = yaml.safe_load((ROOT / 'deploy/server/secret-store/compose.external-postgres-operator.yml').read_text())
-    assert set(model['services']) == {'native-external-preinit', 'native-external-startup-provision',
-                                      'native-external-migrate', 'native-external-first-admin',
-                                      'native-external-recovery-admission'}
+    directory = ROOT / 'deploy/server/secret-store'
+    model = yaml.safe_load((directory / 'compose.external-postgres-operator.yml').read_text())
+
+    definitions = {
+        'native-external-preinit': (
+            'external-operator-bootstrap',
+            'scripts.server_database_boundary',
+            'external-preinit-authority',
+        ),
+        'native-external-startup-provision': (
+            'external-operator-bootstrap',
+            'scripts.devcontainer.provision_native_startup',
+            '--server-external-provision',
+        ),
+        'native-external-migrate': (
+            'external-operator-bootstrap',
+            'scripts.server_native_migrate',
+            '--external',
+        ),
+        'native-external-first-admin': (
+            'external-first-admin',
+            'scripts.server_database_boundary',
+            'external-first-admin',
+        ),
+        'native-external-recovery-admission': (
+            'external-recovery-admission',
+            'scripts.server_database_boundary',
+            'external-recovery-database-admission',
+        ),
+        'native-external-recovery-candidate': (
+            'external-recovery-candidate',
+            'scripts.server_database_boundary',
+            'external-recovery-candidate-admission',
+        ),
+        'native-external-startup-recover': (
+            'external-startup-recovery',
+            'scripts.openbao_native_recovery',
+            'recover-external-startup',
+        ),
+        'native-external-runtime-preflight': (
+            'external-recovery-runtime-preflight',
+            'scripts.server_database_boundary',
+            'external-recovery-runtime-preflight',
+        ),
+    }
+
+    assert set(model['services']) == set(definitions)
     assert model['networks']['kaori_production']['external'] is True
     assert 'volumes' not in model
-    admin_overlay = yaml.safe_load(
-        (ROOT / 'deploy/server/secret-store/compose.external-postgres-first-admin.yml').read_text()
-    )
-    assert set(admin_overlay['services']) == {'native-external-first-admin'}
-    assert set(admin_overlay['volumes']) == {'kaori_production_instance'}
-    assert admin_overlay['services']['native-external-first-admin']['volumes'] == [
+
+    admin = yaml.safe_load((directory / 'compose.external-postgres-first-admin.yml').read_text())
+    assert set(admin['services']) == {'native-external-first-admin'}
+    assert set(admin['volumes']) == {'kaori_production_instance'}
+    assert admin['services']['native-external-first-admin']['volumes'] == [
         'kaori_production_instance:/app/instance',
     ]
+
+    trust = '/openbao/config/tls'
+    authority = '/run/kaori/external-postgres-authority'
+    ca = '/run/kaori/operator-ca.crt'
+    startup_input = '/run/kaori/startup'
+    startup_output = '/run/kaori/native-startup'
+    checkpoint = '/run/kaori/checkpoint-public/client.crt'
+    migrator = '/run/kaori/external-postgres-migrate.input'
+
+    independent = {
+        '/run/kaori/external-postgres-runtime.input',
+        migrator,
+        '/run/kaori/external-postgres-storage.input',
+        '/run/kaori/external-postgres-system-id.input',
+        '/run/kaori/redis-auth.input',
+        trust,
+    }
+
+    expected_mounts = {
+        'native-external-preinit': independent,
+        'native-external-startup-provision': independent
+        | {
+            authority,
+            ca,
+            checkpoint,
+            startup_output,
+        },
+        'native-external-migrate': {
+            migrator,
+            trust,
+            authority,
+            startup_input,
+        },
+        'native-external-first-admin': {
+            trust,
+            authority,
+            startup_input,
+        },
+        'native-external-recovery-admission': independent | {authority, ca},
+        'native-external-recovery-candidate': independent | {ca},
+        'native-external-startup-recover': independent
+        | {
+            authority,
+            ca,
+            startup_output,
+        },
+        'native-external-runtime-preflight': {
+            trust,
+            authority,
+            startup_input,
+            ca,
+        },
+    }
+
     for name, service in model['services'].items():
-        assert service['profiles'] == [{
-            'native-external-first-admin': 'external-first-admin',
-            'native-external-recovery-admission': 'external-recovery-admission',
-        }.get(name, 'external-operator-bootstrap')]
+        profile, module, command = definitions[name]
+
+        assert service['profiles'] == [profile]
+        assert service['entrypoint'] == ['python', '-m', module]
+        assert service['command'] == [command]
+        assert service['networks'] == ['kaori_production']
         assert service['read_only'] is True
-        if name not in ('native-external-migrate', 'native-external-first-admin'):
-            assert 'env_file' not in service
+        assert service['cap_drop'] == ['ALL']
+        assert service['security_opt'] == ['no-new-privileges:true']
         assert 'depends_on' not in service
-        mounts = {item['target']: item for item in service['volumes'] if isinstance(item, dict)}
-        assert '/run/kaori/postgres-runtime.input' not in mounts
-        for mount in mounts.values():
-            assert mount['bind']['create_host_path'] is False
-        assert mounts['/openbao/config/tls']['read_only'] is True
-        if name == 'native-external-first-admin':
-            assert service['command'] == ['external-first-admin']
-            assert service['entrypoint'] == ['python', '-m', 'scripts.server_database_boundary']
-            assert set(mounts) == {'/openbao/config/tls', '/run/kaori/external-postgres-authority',
-                                   '/run/kaori/startup'}
-            assert all(mount['read_only'] for mount in mounts.values())
-            assert 'kaori_production_instance:/app/instance' not in service['volumes']
-            assert len(service['env_file']) == 2
-            continue
-        if name == 'native-external-migrate':
-            assert service['command'] == ['--external']
-            assert service['entrypoint'] == ['python', '-m', 'scripts.server_native_migrate']
-            assert all(mount['read_only'] for mount in mounts.values())
-            assert set(mounts) == {'/run/kaori/external-postgres-migrate.input',
-                                   '/openbao/config/tls', '/run/kaori/external-postgres-authority',
-                                   '/run/kaori/startup'}
-            assert len(service['env_file']) == 2
-            assert not any('SECRETS_ENV' in value or 'MIGRATION_ENV' in value for value in service['env_file'])
-            continue
-        for suffix in ('runtime', 'migrate', 'storage', 'system-id'):
-            assert mounts[f'/run/kaori/external-postgres-{suffix}.input']['read_only'] is True
-        if name == 'native-external-recovery-admission':
-            assert service['command'] == ['external-recovery-database-admission']
-            assert service['entrypoint'] == ['python', '-m', 'scripts.server_database_boundary']
-            assert set(mounts) == {
-                '/run/kaori/external-postgres-runtime.input', '/run/kaori/external-postgres-migrate.input',
-                '/run/kaori/external-postgres-storage.input', '/run/kaori/external-postgres-system-id.input',
-                '/openbao/config/tls', '/run/kaori/redis-auth.input', '/run/kaori/external-postgres-authority',
-                '/run/kaori/operator-ca.crt',
-            }
-            assert all(mount['read_only'] for mount in mounts.values())
-            continue
-        if name == 'native-external-preinit':
-            assert service['command'] == ['external-preinit-authority']
-            assert all(mount['read_only'] for mount in mounts.values())
-            assert '/run/kaori/external-postgres-authority' not in mounts
+
+        if name in {
+            'native-external-migrate',
+            'native-external-first-admin',
+            'native-external-runtime-preflight',
+        }:
+            env = service['env_file']
+            assert len(env) == 2
+            assert 'KAORI_APP_ENV_FILE' in env[0]
+            assert 'KAORI_NATIVE_STARTUP_ENV_FILE' in env[1]
         else:
-            assert service['command'] == ['--server-external-provision']
-            assert mounts['/run/kaori/external-postgres-authority']['read_only'] is True
-            assert mounts['/run/kaori/native-startup']['read_only'] is False
-    # Only the preflight chooses file paths; the shared lifecycle consumes
-    # its selected command arrays, not another Compose model.
-    for filename in ('deploy.sh', 'native-lifecycle.sh'):
-        assert 'compose.external-postgres-operator.yml' not in (ROOT / 'deploy/server' / filename).read_text()
+            assert 'env_file' not in service
+
+        assert all(isinstance(item, dict) for item in service['volumes'])
+        mounts = {item['target']: item for item in service['volumes']}
+        assert set(mounts) == expected_mounts[name], name
+
+        for target, mount in mounts.items():
+            assert mount['bind']['create_host_path'] is False
+            assert mount['read_only'] == (target != startup_output), name
+
+    deploy = (ROOT / 'deploy/server/deploy.sh').read_text()
+    assert 'compose.external-postgres-operator.yml' not in deploy
+
+    lifecycle = (ROOT / 'deploy/server/native-lifecycle.sh').read_text()
+
+    marker = '\nverify_external_runtime_candidate() {\n'
+    assert lifecycle.count(marker) == 1
+
+    runtime_preflight = lifecycle.split(marker, 1)[1].split('\n}\n', 1)[0]
+
+    assert lifecycle.count('compose.external-postgres-operator.yml') == 1
+    assert 'compose.external-postgres-operator.yml' in runtime_preflight
+    assert '--profile external-recovery-runtime-preflight' in runtime_preflight
+    assert 'config --quiet' in runtime_preflight
+    assert 'config --services' in runtime_preflight
+    assert 'config --volumes' in runtime_preflight
+    assert '$services" = native-external-runtime-preflight' in runtime_preflight
+    assert '-z "$volumes"' in runtime_preflight
+
+    assert (
+        runtime_preflight.index('before=$(python3')
+        < runtime_preflight.index('external-committed-recovery-admission')
+        < runtime_preflight.index('external-recovery-runtime-preflight "$cluster" "$sha"')
+        < runtime_preflight.index('verify_external_redis_binding')
+        < runtime_preflight.index('after=$(python3')
+    )
+
+    assert '"$after" = "$before"' in runtime_preflight
+    assert 'EXTERNAL_RUNTIME_CANDIDATE=VERIFIED' in runtime_preflight
+
+    for forbidden in (
+        'up -d',
+        'start web',
+        'start beat',
+        'compose.production.yml',
+        'compose.server.yml',
+        'docker volume rm',
+        'docker compose down',
+    ):
+        assert forbidden not in runtime_preflight
+
     assert 'compose.external-postgres-operator.yml' in (ROOT / 'deploy/server/native-preflight.sh').read_text()
+
     state = (ROOT / 'deploy/server/release-state.sh').read_text()
     assert 'External PostgreSQL lifecycle is not yet admitted' in state
 
@@ -410,7 +638,9 @@ def test_external_infrastructure_preserves_bundled_native_redis_contract():
     Loader.add_constructor('!override', tagged)
     server = yaml.load((ROOT / 'deploy/server/compose.server.yml').read_text(), Loader=Loader)
     native = yaml.load((ROOT / 'deploy/server/compose.native-startup.yml').read_text(), Loader=Loader)
-    external = yaml.load((ROOT / 'deploy/server/secret-store/compose.external-postgres-infra.yml').read_text(), Loader=Loader)
+    external = yaml.load(
+        (ROOT / 'deploy/server/secret-store/compose.external-postgres-infra.yml').read_text(), Loader=Loader
+    )
     assert set(external['services']) == {'redis', 'secret-store'}
     assert set(external['volumes']) == {'kaori_vps_redis_data'}
     assert external['services']['secret-store']['depends_on'] == {}
@@ -449,24 +679,41 @@ def test_external_registration_model_reuses_proxy_contract_and_isolates_credenti
     )['services']
     for name in ('native-registration-proxy', 'native-checkpoint-proxy'):
         assert external[name] == {**native['services'][name], 'profiles': ['external-registration']}
-    for name in ('native-external-registration-enroll', 'native-external-registration-proxy-job',
-                 'native-external-startup-proxy-compare'):
+    for name in (
+        'native-external-registration-enroll',
+        'native-external-registration-proxy-job',
+        'native-external-startup-proxy-compare',
+    ):
         service = external[name]
         targets = {mount['target'] for mount in service['volumes'] if isinstance(mount, dict)}
-        assert not any(target.startswith('/run/kaori/external-postgres-') and
-                       target != '/run/kaori/external-postgres-authority' for target in targets)
+        assert not any(
+            target.startswith('/run/kaori/external-postgres-') and target != '/run/kaori/external-postgres-authority'
+            for target in targets
+        )
         assert all(mount['read_only'] for mount in service['volumes'] if isinstance(mount, dict))
         assert 'ports' not in service
     assert external['native-external-registration-proxy-job']['network_mode'] == 'service:native-registration-proxy'
     assert external['native-external-startup-proxy-compare']['network_mode'] == 'service:native-checkpoint-proxy'
 
 
-@pytest.mark.parametrize('scenario', [
-    'valid', 'bundled-input', 'system-drift', 'identity-drift', 'redis-reuse',
-    'kv-credential-drift', 'kv-system-drift', 'custody-drift',
-])
+@pytest.mark.parametrize(
+    'scenario',
+    [
+        'valid',
+        'bundled-input',
+        'system-drift',
+        'identity-drift',
+        'redis-reuse',
+        'kv-credential-drift',
+        'kv-system-drift',
+        'custody-drift',
+    ],
+)
 def test_external_recovery_scope_requires_exact_original_dsn(
-    independent_inputs, external_authority_fixture, monkeypatch, scenario,
+    independent_inputs,
+    external_authority_fixture,
+    monkeypatch,
+    scenario,
 ):
     from app.security.runtime_connection_material import external_database_payload
     from scripts import server_database_boundary as boundary
@@ -478,7 +725,8 @@ def test_external_recovery_scope_requires_exact_original_dsn(
     cluster = receipt['openbao_cluster_id']
     source = receipt['provider_binding']['source']
     authority = {
-        'target': receipt['target'], 'openbao_cluster_id': cluster,
+        'target': receipt['target'],
+        'openbao_cluster_id': cluster,
         'system_identifier': receipt['system_identifier'],
         'identities': tuple(tuple(item) for item in receipt['identities']),
     }
@@ -508,39 +756,76 @@ def test_external_recovery_scope_requires_exact_original_dsn(
     assert path == startup.DATABASE_DATA_PATH
     payload = external_database_payload(urls[0], expected_system_id=system_id)
     if scenario == 'kv-credential-drift':
-        payload['DATABASE_URL'] = urls[0].replace('synthetic-runtime', 'changed')
+        payload['DATABASE_URL'] = payload['DATABASE_URL'].replace('synthetic-runtime', 'changed')
     elif scenario == 'kv-system-drift':
         payload['system_identifier'] = '7450000000000000002'
     elif scenario == 'custody-drift':
-        monkeypatch.setattr(boundary, '_external_input_values',
-                            lambda: (urls[0].replace('synthetic-runtime', 'changed'), *urls[1:], system_id))
+        # Prove the original material is admitted before custody changes.
+        assert qualify(payload) == payload['DATABASE_URL']
+
+        # The existing input reader closes over urls and therefore
+        # observes changed custody on its next invocation.
+        urls = (
+            urls[0].replace('synthetic-runtime', 'changed'),
+            *urls[1:],
+        )
     if scenario == 'valid':
-        assert qualify(payload) == urls[0]
+        expected = urls[0] + '&gssencmode=disable&ssl_min_protocol_version=TLSv1.2'
+        assert qualify(payload) == expected
+
+        for invalid in (
+            urls[0],
+            expected.replace('gssencmode=disable', 'gssencmode=prefer'),
+            expected.replace('TLSv1.2', 'TLSv1.1'),
+            expected.replace('sslmode=verify-full', 'sslmode=require'),
+        ):
+            with pytest.raises(RuntimeError):
+                qualify({**payload, 'DATABASE_URL': invalid})
     else:
         with pytest.raises(RuntimeError):
             qualify(payload)
 
 
 def test_external_recover_reuses_exact_version_engine_without_legacy_fallback():
-    source = (ROOT / 'scripts/devcontainer/provision_native_startup.py').read_text()
-    recover = source.split('def recover(cluster_id:', 1)[1].split('def compare_native(', 1)[0]
+    import inspect
+
+    recover = inspect.getsource(startup.recover)
+
     assert recover.index('external_recovery_read_scopes(cluster_id, external_source)') < recover.index(
         '/v1/auth/token/create'
     )
+
     assert "CHECKPOINT_MOUNT + '/' not in mounts" in recover
     assert 'elif not compare_only:' in recover
+
     assert recover.index('final_scopes = external_recovery_read_scopes') < recover.index(
         'for scope, material in recovered.items():'
     )
-    assert 'external_source=' not in source.split('def main()', 1)[1].split('if __name__', 1)[0] or (
-        '--server-external-recover' not in source
-    )
+
+    assert 'qualify(recovered[scope])' in recover
+
+    source = (ROOT / 'scripts/devcontainer/provision_native_startup.py').read_text()
+    assert "'--server-external-recover'" not in source
+
+    operator = (ROOT / 'scripts/openbao_native_recovery.py').read_text()
+    assert "'recover-external-startup'" in operator
+    assert 'startup.recover(cluster_id, root, references, server=True, external_source=external_source)' in operator
+    assert 'external_committed_recovery_database_admission(cluster_id, external_source)' in operator
 
 
-@pytest.mark.parametrize('scenario', [
-    'valid', 'fresh-reader', 'install-schema', 'missing-lineage', 'extra-field',
-    'same-project', 'bad-digest', 'ca-drift',
-])
+@pytest.mark.parametrize(
+    'scenario',
+    [
+        'valid',
+        'fresh-reader',
+        'install-schema',
+        'missing-lineage',
+        'extra-field',
+        'same-project',
+        'bad-digest',
+        'ca-drift',
+    ],
+)
 def test_external_recovery_authority_is_distinct(external_authority_fixture, monkeypatch, scenario):
     import json
 
@@ -553,9 +838,12 @@ def test_external_recovery_authority_is_distinct(external_authority_fixture, mon
     monkeypatch.setenv('KAORI_IMAGE', receipt['application_image'])
     receipt['schema'] = startup.EXTERNAL_RECOVERY_AUTHORITY_SCHEMA
     receipt['recovery_binding'] = {
-        'source_project': 'kaori-app-original', 'checkpoint_sha256': 'a' * 64,
-        'dba_restore_sha256': 'b' * 64, 'instance_receipt_sha256': 'c' * 64,
-        'instance_volume_sha256': 'd' * 64, 'target_profile_sha256': 'e' * 64,
+        'source_project': 'kaori-app-original',
+        'checkpoint_sha256': 'a' * 64,
+        'dba_restore_sha256': 'b' * 64,
+        'instance_receipt_sha256': 'c' * 64,
+        'instance_volume_sha256': 'd' * 64,
+        'target_profile_sha256': 'e' * 64,
     }
     if scenario == 'install-schema':
         receipt['schema'] = startup.EXTERNAL_AUTHORITY_SCHEMA
@@ -570,11 +858,16 @@ def test_external_recovery_authority_is_distinct(external_authority_fixture, mon
     elif scenario == 'ca-drift':
         ca = b'different'
     raw = json.dumps(receipt).encode()
-    monkeypatch.setattr(startup, 'read_authority_file',
-                        lambda directory, name: raw if name == 'postgresql.json' else ca)
+    monkeypatch.setattr(
+        startup, 'read_authority_file', lambda directory, name: raw if name == 'postgresql.json' else ca
+    )
     if scenario == 'valid':
         assert startup._read_external_recovery_authority(cluster, source)['target'] == target
     else:
-        reader = startup._read_external_authority if scenario == 'fresh-reader' else startup._read_external_recovery_authority
+        reader = (
+            startup._read_external_authority
+            if scenario == 'fresh-reader'
+            else startup._read_external_recovery_authority
+        )
         with pytest.raises(RuntimeError):
             reader(cluster, source)

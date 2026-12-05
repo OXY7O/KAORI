@@ -144,9 +144,7 @@ def require_issuer_source(
         ):
             raise _deny()
     elif deployment is not None and source.provider_key == 'openbao':
-        local = current_local_inventory_source(
-            source, namespace=scope.provider_namespace, mount=scope.mount, lock=True
-        )
+        local = current_local_inventory_source(source, namespace=scope.provider_namespace, mount=scope.mount, lock=True)
         if (
             local is None
             or deployment.scope != scope

@@ -16,15 +16,18 @@ def upgrade() -> None:
         batch.add_column(sa.Column('credential_evidence_ref', sa.String(64), nullable=True))
         batch.create_check_constraint(
             'ck_access_scope_revision_credential_proof',
-            "credential_evidence_ref IS NULL OR (lifecycle_status = 'active'"
-            ' AND length(credential_evidence_ref) = 64)',
+            "credential_evidence_ref IS NULL OR (lifecycle_status = 'active' AND length(credential_evidence_ref) = 64)",
         )
 
 
 def downgrade() -> None:
-    count = op.get_bind().execute(
-        sa.text('SELECT COUNT(*) FROM access_scope_policy_revisions WHERE credential_evidence_ref IS NOT NULL')
-    ).scalar_one()
+    count = (
+        op.get_bind()
+        .execute(
+            sa.text('SELECT COUNT(*) FROM access_scope_policy_revisions WHERE credential_evidence_ref IS NOT NULL')
+        )
+        .scalar_one()
+    )
     if count:
         raise RuntimeError('Approved credential evidence history must be retained before downgrade.')
     with op.batch_alter_table('access_scope_policy_revisions') as batch:

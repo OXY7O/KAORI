@@ -72,14 +72,29 @@ def _child(reservation_id, plan):
         'plan_fingerprint': 'a' * 64,
     }
     return SimpleNamespace(
-        id=2, public_id='child', parent_job_id=plan.id,
-        operation=service.RUN_OPERATION, job_type='infrastructure_automation', queue_name='automation',
-        workload_class='validation', resource_group=None,
-        integration_type='configuration_automation', integration_instance_id=31,
-        scope_type='ansible_source_connection', scope_key='31', requested_by_user_id=7,
-        status='queued', max_attempts=1, attempt_count=0, started_at=None, completed_at=None,
-        cancel_requested_at=None, celery_task_id='fixture-task', active_deduplication_key='fixture',
-        payload_json=payload, parameter_fingerprint=service.payload_fingerprint(payload),
+        id=2,
+        public_id='child',
+        parent_job_id=plan.id,
+        operation=service.RUN_OPERATION,
+        job_type='infrastructure_automation',
+        queue_name='automation',
+        workload_class='validation',
+        resource_group=None,
+        integration_type='configuration_automation',
+        integration_instance_id=31,
+        scope_type='ansible_source_connection',
+        scope_key='31',
+        requested_by_user_id=7,
+        status='queued',
+        max_attempts=1,
+        attempt_count=0,
+        started_at=None,
+        completed_at=None,
+        cancel_requested_at=None,
+        celery_task_id='fixture-task',
+        active_deduplication_key='fixture',
+        payload_json=payload,
+        parameter_fingerprint=service.payload_fingerprint(payload),
     )
 
 
@@ -100,11 +115,28 @@ def _spec(reservation_id, plan):
     )
 
 
-@pytest.mark.parametrize('failure', [
-    None, 'other_child', 'duplicate', 'parent_job_id', 'attempt_count', 'operation', 'payload_json',
-    'spec_parent', 'spec_operation', 'spec_task', 'spec_payload', 'spec_extra', 'spec_resource',
-    'spec_dedup', 'spec_priority', 'spec_workload', 'child_extra',
-])
+@pytest.mark.parametrize(
+    'failure',
+    [
+        None,
+        'other_child',
+        'duplicate',
+        'parent_job_id',
+        'attempt_count',
+        'operation',
+        'payload_json',
+        'spec_parent',
+        'spec_operation',
+        'spec_task',
+        'spec_payload',
+        'spec_extra',
+        'spec_resource',
+        'spec_dedup',
+        'spec_priority',
+        'spec_workload',
+        'child_extra',
+    ],
+)
 def test_stage_adoption_requires_new_exact_child_and_flushes_audit_without_commit(monkeypatch, failure):
     reservation_id = str(uuid4())
     plan = SimpleNamespace(id=1, public_id=str(uuid4()), integration_instance_id=31)
@@ -149,15 +181,20 @@ def test_stage_adoption_requires_new_exact_child_and_flushes_audit_without_commi
 
     monkeypatch.setattr(service, 'lock_reserved_plan', lock)
     monkeypatch.setattr(service, 'stage_job_execution', stage)
-    monkeypatch.setattr(service, 'db', SimpleNamespace(session=SimpleNamespace(
-        execute=lambda statement: SimpleNamespace(
-            scalar_one_or_none=lambda: 9 if failure == 'other_child' else None
+    monkeypatch.setattr(
+        service,
+        'db',
+        SimpleNamespace(
+            session=SimpleNamespace(
+                execute=lambda statement: SimpleNamespace(
+                    scalar_one_or_none=lambda: 9 if failure == 'other_child' else None
+                ),
+                add=staged.append,
+                flush=lambda: events.append('flush'),
+            )
         ),
-        add=staged.append,
-        flush=lambda: events.append('flush'),
-    )))
-    kwargs = dict(reservation_id=reservation_id, connection_id=31, plan_fingerprint='a' * 64,
-                  actor_id=7, run_spec=spec)
+    )
+    kwargs = dict(reservation_id=reservation_id, connection_id=31, plan_fingerprint='a' * 64, actor_id=7, run_spec=spec)
     if failure is not None:
         with pytest.raises(service.TargetReservationDenied):
             service.stage_run_reservation_adoption(**kwargs)
@@ -174,15 +211,21 @@ def test_stage_adoption_requires_new_exact_child_and_flushes_audit_without_commi
     assert events == ['lock', 'stage', 'flush']
 
 
-@pytest.mark.parametrize('failure', [None, 'missing_claim', 'released', 'wrong_plan', 'wrong_actor', 'adopted', 'stale'])
+@pytest.mark.parametrize(
+    'failure', [None, 'missing_claim', 'released', 'wrong_plan', 'wrong_actor', 'adopted', 'stale']
+)
 def test_lock_reserved_plan_requalifies_exact_seven_active_claims(monkeypatch, failure):
     reservation_id = str(uuid4())
     plan = SimpleNamespace(id=1)
     keys = tuple(f'fixture:{i}' for i in range(7))
     rows = [
         SimpleNamespace(
-            plan_job_id=1, resource_key=key, active_resource_key=key,
-            plan_fingerprint='a' * 64, reserved_by_user_id=7, released_at=None,
+            plan_job_id=1,
+            resource_key=key,
+            active_resource_key=key,
+            plan_fingerprint='a' * 64,
+            reserved_by_user_id=7,
+            released_at=None,
         )
         for key in keys
     ]
@@ -212,8 +255,12 @@ def test_review_release_refuses_adoption_without_consulting_child_status(monkeyp
     plan = SimpleNamespace(id=1, operation=service.PLAN_OPERATION, requested_by_user_id=7)
     rows = [
         SimpleNamespace(
-            plan_job_id=1, plan_fingerprint='a' * 64, reserved_by_user_id=7,
-            released_at=None, active_resource_key=f'fixture:{i}', resource_key=f'fixture:{i}',
+            plan_job_id=1,
+            plan_fingerprint='a' * 64,
+            reserved_by_user_id=7,
+            released_at=None,
+            active_resource_key=f'fixture:{i}',
+            resource_key=f'fixture:{i}',
         )
         for i in range(7)
     ]
@@ -222,11 +269,17 @@ def test_review_release_refuses_adoption_without_consulting_child_status(monkeyp
     monkeypatch.setattr(service, 'lock_explicit_permissions', lambda *args: True)
     monkeypatch.setattr(service, '_reservation_rows', lambda identity: rows)
     monkeypatch.setattr(service, '_existing_adoption', lambda *args: True)
-    monkeypatch.setattr(service, 'db', SimpleNamespace(session=SimpleNamespace(
-        execute=lambda statement: SimpleNamespace(scalars=lambda: SimpleNamespace(all=lambda: [1])),
-        get=lambda *args, **kwargs: plan,
-        rollback=lambda: events.append('rollback'),
-    )))
+    monkeypatch.setattr(
+        service,
+        'db',
+        SimpleNamespace(
+            session=SimpleNamespace(
+                execute=lambda statement: SimpleNamespace(scalars=lambda: SimpleNamespace(all=lambda: [1])),
+                get=lambda *args, **kwargs: plan,
+                rollback=lambda: events.append('rollback'),
+            )
+        ),
+    )
     with pytest.raises(service.TargetReservationDenied):
         service.release_review_targets(reservation_id=reservation_id, actor_id=7)
     assert all(row.released_at is None and row.active_resource_key == row.resource_key for row in rows)

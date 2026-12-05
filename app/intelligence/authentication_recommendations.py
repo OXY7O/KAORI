@@ -41,8 +41,12 @@ _COUNT_KEYS = (
     'monitor_threshold_observations',
 )
 _EVENT_COUNT_KEYS = (
-    'credential_rejections', 'endpoint_rate_limited', 'challenge_rejections',
-    'identity_budget_observations', 'enforced_lock_transitions', 'monitor_threshold_observations',
+    'credential_rejections',
+    'endpoint_rate_limited',
+    'challenge_rejections',
+    'identity_budget_observations',
+    'enforced_lock_transitions',
+    'monitor_threshold_observations',
 )
 
 
@@ -87,7 +91,8 @@ def qualified_abuse_evidence(snapshot: dict[str, Any], *, now: datetime) -> dict
     if not isinstance(payload, dict):
         return None
     if (
-        type(payload.get('schema_version')) is not int or payload['schema_version'] != 1
+        type(payload.get('schema_version')) is not int
+        or payload['schema_version'] != 1
         or payload.get('coverage') != 'bounded_window'
         or payload.get('source_authority') != 'committed_activity_audit'
         or payload.get('missed_prior_window') is not False
@@ -102,9 +107,14 @@ def qualified_abuse_evidence(snapshot: dict[str, Any], *, now: datetime) -> dict
     rejection_count = counts['credential_rejections']
     if (
         sum(counts[key] for key in _EVENT_COUNT_KEYS) > counts['sample_rows']
-        or any(counts[key] > rejection_count for key in (
-            'known_targets', 'distinct_observed_sources', 'peak_known_target_rejections',
-        ))
+        or any(
+            counts[key] > rejection_count
+            for key in (
+                'known_targets',
+                'distinct_observed_sources',
+                'peak_known_target_rejections',
+            )
+        )
         or counts['peak_current_recovery_principal_rejections'] > counts['peak_known_target_rejections']
         or (counts['known_targets'] == 0) != (counts['peak_known_target_rejections'] == 0)
     ):
@@ -115,10 +125,14 @@ def qualified_abuse_evidence(snapshot: dict[str, Any], *, now: datetime) -> dict
     except ValueError:
         return None
     if (
-        start.tzinfo is None or end.tzinfo is None
-        or start.utcoffset() != timedelta(0) or end.utcoffset() != timedelta(0)
+        start.tzinfo is None
+        or end.tzinfo is None
+        or start.utcoffset() != timedelta(0)
+        or end.utcoffset() != timedelta(0)
         or end - start != timedelta(minutes=WINDOW_MINUTES)
-        or end.second != 0 or end.microsecond != 0 or end.minute % WINDOW_MINUTES != 0
+        or end.second != 0
+        or end.microsecond != 0
+        or end.minute % WINDOW_MINUTES != 0
         or (start, end) != closed_window(now)
     ):
         return None
@@ -146,11 +160,13 @@ def build_authentication_recommendation_findings(rules: dict[str, dict[str, Any]
     evidence = qualified_abuse_evidence(read_authentication_abuse_signal(), now=datetime.now(UTC))
     if evidence is None or not evidence['indicators']:
         return []
-    return [{
-        **rule,
-        'rule_key': FINDING_KEY,
-        'affected_summary': 'KAORI authentication deployment',
-        'summary': 'Qualified bounded authentication observations contain indicators requiring investigation.',
-        'condition_summary': 'One or more recognized aggregate abuse indicators were observed; attack not confirmed.',
-        'evidence': evidence,
-    }]
+    return [
+        {
+            **rule,
+            'rule_key': FINDING_KEY,
+            'affected_summary': 'KAORI authentication deployment',
+            'summary': 'Qualified bounded authentication observations contain indicators requiring investigation.',
+            'condition_summary': 'One or more recognized aggregate abuse indicators were observed; attack not confirmed.',
+            'evidence': evidence,
+        }
+    ]

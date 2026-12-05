@@ -26,7 +26,7 @@
                             <p class="{{ page_hero.context_panel_eyebrow_classes() }}">Integration Posture</p>
                             <p class="{{ page_hero.context_panel_title_classes() }}">Connection Readiness and Bindings</p>
                         </div>
-                        {{ page_hero.context_status_badge(posture_status, 'normal' if posture_status == 'Healthy' else ('warning' if posture_status == 'Attention' else 'unknown')) }}
+                        {{ page_hero.context_status_badge(posture_status, 'normal' if posture_status == 'Healthy' else ('warning' if posture_status == 'Attention' else 'unknown') ) }}
                     </div>
                     <div class="{{ page_hero.context_panel_metrics_classes() }}">
                         {{ page_hero.context_metric("badge-check", "Ready", ready_count ~ " / " ~ denominator, "Validated connections available") }}

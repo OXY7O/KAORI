@@ -45,7 +45,7 @@ def scope_for_provider(provider: IdentityProvider) -> IdentityCredentialScope:
     config = provider.configuration_json or {}
     adapter = provider.adapter_key
     if adapter == 'ldap':
-        from app.access.authentication.identity_provider.adapters.ldap.client import resolve_ldap_transport
+        from app.access.authentication.identity_provider.adapters.ldap.transport import resolve_ldap_transport
 
         uri = str(config.get('server_uri') or '').strip()
         mode = str(config.get('tls_mode') or 'ldaps').strip().lower()
@@ -53,12 +53,12 @@ def scope_for_provider(provider: IdentityProvider) -> IdentityCredentialScope:
         target = f'{mode}:{uri}'
         principal = str(config.get('bind_dn') or '').strip()
     elif adapter == 'google_oidc':
-        from app.access.authentication.identity_provider.providers.google.browser import GOOGLE_TOKEN_URL
+        from app.access.authentication.identity_provider.provider_endpoints import GOOGLE_TOKEN_URL
 
         target = GOOGLE_TOKEN_URL
         principal = str(config.get('client_id') or '').strip()
     elif adapter == 'github_oauth2':
-        from app.access.authentication.identity_provider.providers.github.browser import GITHUB_TOKEN_URL
+        from app.access.authentication.identity_provider.provider_endpoints import GITHUB_TOKEN_URL
 
         target = GITHUB_TOKEN_URL
         principal = str(config.get('client_id') or '').strip()

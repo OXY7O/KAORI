@@ -125,7 +125,9 @@ def test_sync_post_returns_partial_without_redirect(app: Flask, monkeypatch: pyt
     assert feedback_calls[0]['metadata']['feedback_delivery'] == 'activity_center'
 
 
-def test_inventory_post_context_preserves_current_registry_selection(app: Flask, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_inventory_post_context_preserves_current_registry_selection(
+    app: Flask, monkeypatch: pytest.MonkeyPatch
+) -> None:
     def read(**kwargs):
         assert kwargs == {
             'authorized_installation_id': 17,
@@ -138,10 +140,17 @@ def test_inventory_post_context_preserves_current_registry_selection(app: Flask,
         return object()
 
     monkeypatch.setattr(uat_routes, 'read_installation_inventory_for_current_session', read)
-    with app.test_request_context('/', method='POST', data={
-        'page': '3', 'per_page': '10', 'inventory_search': 'team',
-        'inventory_visibility': 'private', 'inventory_archived': 'active',
-    }):
+    with app.test_request_context(
+        '/',
+        method='POST',
+        data={
+            'page': '3',
+            'per_page': '10',
+            'inventory_search': 'team',
+            'inventory_visibility': 'private',
+            'inventory_archived': 'active',
+        },
+    ):
         context = uat_routes._inventory_context(SimpleNamespace(id=17))
     assert context['inventory_search'] == 'team'
     assert context['inventory_visibility'] == 'private'
@@ -219,3 +228,55 @@ def test_sync_blocked_htmx_delivers_feedback_without_session_queue(app: Flask, m
     with app.test_request_context('/', method='POST', headers={'HX-Request': 'true'}):
         result = uat_routes.synchronize.__wrapped__(17)
     assert result.status_code == 200
+
+
+def test_repository_sync_job_preserves_committed_scope(app: Flask) -> None:
+    from app.extensions.db import db
+    from app.integrations.source_control.sync_jobs import OPERATION, repository_sync_job
+    from app.models.job import JobExecution
+    from app.models.source_control import SourceInstallation
+
+    app.config['SQLALCHEMY_DATABASE_URI'] = 'sqlite+pysqlite:///:memory:'
+    db.init_app(app)
+
+    with app.app_context():
+        JobExecution.__table__.create(bind=db.engine)
+
+        def make_job(identity, **overrides):
+            values = {
+                'id': identity,
+                'integration_type': 'source_control',
+                'job_type': 'source_control_repository_inventory',
+                'operation': OPERATION,
+                'scope_type': 'source_control_installation',
+                'scope_key': 'installation:17',
+                'queue_name': 'inventory',
+                'status': 'queued',
+                'deduplication_key': f'test-job-{identity}',
+                'parameter_fingerprint': 'a' * 64,
+            }
+            values.update(overrides)
+            return JobExecution(**values)
+
+        db.session.add_all(
+            [
+                make_job(1),
+                make_job(2, status='running'),
+                make_job(3, status='succeeded'),
+                make_job(4, scope_key='installation:18'),
+                make_job(5, operation='unrelated_operation'),
+                make_job(6, job_type='unrelated_job'),
+                make_job(7, integration_type='registry'),
+                make_job(8, scope_type='unrelated_scope'),
+            ]
+        )
+        db.session.commit()
+
+        installation = SourceInstallation(id=17)
+
+        assert repository_sync_job(installation).id == 2
+        assert repository_sync_job(installation, job_id=1).id == 1
+        assert repository_sync_job(installation, job_id=3).id == 3
+
+        for foreign_job_id in (4, 5, 6, 7, 8, 999):
+            assert repository_sync_job(installation, job_id=foreign_job_id) is None

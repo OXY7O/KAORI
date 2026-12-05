@@ -30,6 +30,7 @@ from app.intelligence.alert_intelligence.vault_provider_plan import (
     admitted_source_state_qualified,
     build_vault_provider_case_plan,
 )
+from app.intelligence.alert_intelligence.vault_provider_plan import VAULT_PROVIDER_CASE_ADMISSION_ENV as _ENABLE_ENV
 from app.intelligence.alert_signals.vault_source import (
     SIGNAL_KEY,
     _persisted_utc,
@@ -42,7 +43,6 @@ from app.models.audit import AuditEvent
 from app.models.integration import IntegrationBinding
 from app.models.user import User
 
-_ENABLE_ENV = 'KAORI_VAULT_PROVIDER_CASE_ADMISSION_ENABLED'
 _WEB_ENABLE_ENV = 'KAORI_VAULT_PROVIDER_CASE_OPERATOR_WEB_ENABLED'
 _MAX_CREATE = 10
 _MAX_PLAN = 2 * _MAX_CASES

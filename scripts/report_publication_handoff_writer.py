@@ -1,4 +1,5 @@
 """Independently launched, single-connection Report writer candidate."""
+
 from __future__ import annotations
 
 import os
@@ -30,9 +31,12 @@ def main() -> None:
             raise ValueError('Private writer socket directory required')
         if not os.getenv('INTEGRATION_OPENBAO_CA_BUNDLE', '').strip():
             raise ValueError('Approved CA required')
-        transport = KV2HTTPTransport(endpoint=bootstrap.ENDPOINT, provider_label='OpenBao',
+        transport = KV2HTTPTransport(
+            endpoint=bootstrap.ENDPOINT,
+            provider_label='OpenBao',
             allowed_origins_env='INTEGRATION_OPENBAO_ALLOWED_ORIGINS',
-            ca_bundle_env='INTEGRATION_OPENBAO_CA_BUNDLE')
+            ca_bundle_env='INTEGRATION_OPENBAO_CA_BUNDLE',
+        )
         if input(f'Confirm isolated publication operation {approved.operation}: ') != approved.operation:
             raise ValueError('Operation not confirmed')
         if legacy:
@@ -69,14 +73,31 @@ def main() -> None:
                 if handoff.peer_uid(connection) != approved.web_uid:
                     raise ValueError('Unqualified web peer')
                 request = handoff.read_frame(connection)
-                if set(request) != {'operation', 'actor', 'payload'} or request['operation'] != approved.operation or type(request['actor']) is not int or request['actor'] != approved.actor or handoff.intent() != approved:
+                if (
+                    set(request) != {'operation', 'actor', 'payload'}
+                    or request['operation'] != approved.operation
+                    or type(request['actor']) is not int
+                    or request['actor'] != approved.actor
+                    or handoff.intent() != approved
+                ):
                     raise ValueError('Unqualified publication request')
                 if legacy:
-                    result = publish_as_operator(transport, root=root, cluster_id=approved.cluster, payload=request['payload'])
+                    result = publish_as_operator(
+                        transport, root=root, cluster_id=approved.cluster, payload=request['payload']
+                    )
                 else:
-                    result = publish_as_native_workload(transport, cluster_id=approved.cluster, payload=request['payload'])
-                handoff.send_frame(connection, {'operation': approved.operation, 'cluster': result.cluster_id,
-                                                'version': result.version, 'status': 'published'})
+                    result = publish_as_native_workload(
+                        transport, cluster_id=approved.cluster, payload=request['payload']
+                    )
+                handoff.send_frame(
+                    connection,
+                    {
+                        'operation': approved.operation,
+                        'cluster': result.cluster_id,
+                        'version': result.version,
+                        'status': 'published',
+                    },
+                )
         print('REPORT_UI_HANDOFF=PASS; writer retired; backend not activated')
     except Exception:
         raise SystemExit('ABORT: Report handoff incomplete; inspect native state before any retry.') from None

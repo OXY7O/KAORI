@@ -30,18 +30,21 @@
                         <tr class="{{ table_ui.row_classes() }}">
                             <th scope="row" class="{{ table_ui.cell_classes() }}">
                                 <div class="flex min-w-0 items-center gap-3">
-                                    <span class="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-kaori-soft text-kaori-primary" aria-hidden="true"><i data-lucide="{{ icon }}" class="h-4 w-4"></i></span>
+                                    <span class="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-kaori-soft text-kaori-primary"
+                                          aria-hidden="true"><i data-lucide="{{ icon }}" class="h-4 w-4"></i></span>
                                     <div class="min-w-0">
                                         <p class="text-sm font-semibold text-content-primary">{{ title }}</p>
                                         <p class="mt-1 text-xs text-content-muted">{{ engine }}</p>
                                     </div>
                                 </div>
                             </th>
-                            <td class="{{ table_ui.cell_classes() }}"><p class="max-w-lg text-xs leading-5 text-content-secondary">{{ description }}</p></td>
+                            <td class="{{ table_ui.cell_classes() }}">
+                                <p class="max-w-lg text-xs leading-5 text-content-secondary">{{ description }}</p>
+                            </td>
                             <td class="{{ table_ui.cell_classes() }}">{{ table_label.status_label(status, tone) }}</td>
                             <td class="{{ table_ui.cell_classes(true) }}">
                                 {% if tab %}
-                                    {{ section_link_button.render(url_for('platform_operations.infrastructure_automation.index', tab=tab), 'Open Workspace', icon='arrow-right') }}
+                                    {{ section_link_button.render(url_for('platform_operations.infrastructure_automation.index', tab=tab) , 'Open Workspace', icon='arrow-right') }}
                                 {% else %}
                                     <span class="text-xs text-content-muted">Unavailable</span>
                                 {% endif %}

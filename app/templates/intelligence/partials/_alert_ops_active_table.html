@@ -45,7 +45,8 @@
                         <tr id="alert-case-row-{{ case.public_id }}"
                             class="{{ table_ui.row_classes() }}">
                             <td class="{{ table_ui.cell_classes() }} w-[38%] max-w-0">
-                                <div class="flex min-w-0 w-full items-start gap-3" data-alert-case-identity>
+                                <div class="flex min-w-0 w-full items-start gap-3"
+                                     data-alert-case-identity>
                                     <span class="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-md bg-kaori-soft text-kaori-primary"
                                           aria-hidden="true">
                                         <i data-lucide="siren" class="h-4 w-4"></i>
@@ -55,14 +56,19 @@
                                            title="{{ case.alert_name }}">{{ case.alert_name }}</p>
                                         <p class="truncate text-xs leading-5 text-content-secondary"
                                            title="{{ case.asset_name }}{% if case.namespace != '-' %} · {{ case.namespace }}{% endif %}">
-                                            <i data-lucide="boxes" class="inline-block h-3 w-3 align-middle text-content-muted" aria-hidden="true"></i>
+                                            <i data-lucide="boxes"
+                                               class="inline-block h-3 w-3 align-middle text-content-muted"
+                                               aria-hidden="true"></i>
                                             {{ case.asset_name }}
                                             {% if case.namespace != '-' %}
-                                                <i data-lucide="layers-3" class="ml-1 inline-block h-3 w-3 align-middle text-content-muted" aria-hidden="true"></i>
+                                                <i data-lucide="layers-3"
+                                                   class="ml-1 inline-block h-3 w-3 align-middle text-content-muted"
+                                                   aria-hidden="true"></i>
                                                 {{ case.namespace }}
                                             {% endif %}
                                         </p>
-                                        <p class="truncate text-xs leading-5 text-content-muted" title="Case ID · {{ case.public_id }}">
+                                        <p class="truncate text-xs leading-5 text-content-muted"
+                                           title="Case ID · {{ case.public_id }}">
                                             <span class="font-medium">Case ID</span>
                                             <span class="font-mono">{{ case.public_id }}</span>
                                         </p>
@@ -113,10 +119,10 @@
         </div>
         {% if payload.provider_case_mode and payload.tab == 'resolved' %}
             {{ table_registry.footer('alert_intelligence.index',
-                'alert-operations-provider-history', 'alert-operations-provider-history-loading',
-                payload.active_pagination, pagination_query, payload.active_pagination.allowed_per_page,
-                resource_label='Resolved Cases', rows_aria_label='Resolved cases per page',
-                control_name='provider-resolved-cases') }}
+                        'alert-operations-provider-history', 'alert-operations-provider-history-loading',
+                        payload.active_pagination, pagination_query, payload.active_pagination.allowed_per_page,
+                        resource_label='Resolved Cases', rows_aria_label='Resolved cases per page',
+                        control_name='provider-resolved-cases') }}
         {% else %}
             {{ record_pagination.render(payload.active_pagination, 'page', 'per_page', 'alert-operations-active-registry', 'alert-operations-filter-form', 'alert-operations-active-loading', 'alert_intelligence.index', 'alert_intelligence.index', pagination_query, 'Alert Cases', embedded=true) }}
         {% endif %}

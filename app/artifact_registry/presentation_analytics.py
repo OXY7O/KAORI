@@ -555,8 +555,14 @@ def _governance_policy_coverage(aggregate: dict[str, Any], policy: str) -> float
     configured = aggregate.get(f'{policy}_configured')
     not_configured = aggregate.get(f'{policy}_not_configured')
     assessed = aggregate.get('governance_projects_assessed')
-    counters = (configured, not_configured, assessed)
-    if any(type(value) is not int or value < 0 for value in counters):
+    if (
+        type(configured) is not int
+        or configured < 0
+        or type(not_configured) is not int
+        or not_configured < 0
+        or type(assessed) is not int
+        or assessed < 0
+    ):
         return None
     observed = configured + not_configured
     if not assessed or not observed or observed > assessed:

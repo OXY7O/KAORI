@@ -18,6 +18,7 @@ from app.reports.generated.service import (
     archive_report_record,
     bulk_archive_report_records,
     get_generated_reports_payload,
+    get_historical_reconnect_job,
     get_report_detail_payload,
     restore_archived_report_record,
 )
@@ -90,19 +91,14 @@ def generated_report_detail(report_id: int) -> ResponseReturnValue:
         payload['historical_reconnect_job'] = None
         historical_job_id = request.args.get('historical_job', type=int)
         if historical_job_id and current_user.has_permission('reports.manage_storage'):
-            from app.extensions.db import db
-            from app.models.job import JobExecution
-            from app.platform_operations.jobs.constants import ACTIVE_JOB_STATUSES
-
-            job = db.session.get(JobExecution, historical_job_id)
-            if (job is not None and job.requested_by_user_id == _current_user_id()
-                    and job.job_type == 'report_storage' and job.operation == 'recover_same_target'
-                    and job.scope_key == 's3-recovery' and (job.payload_json or {}).get('reconnect_report_id') == report_id):
-                pending = job.status in ACTIVE_JOB_STATUSES
-                restored = job.status == 'succeeded' and (job.result_summary_json or {}).get('outcome') == 'reconnected'
-                payload['historical_reconnect_job'] = {'id': job.id, 'pending': pending, 'restored': restored}
-                if pending:
-                    payload['poll_interval_seconds'] = 8
+            reconnect_job = get_historical_reconnect_job(
+                job_id=historical_job_id,
+                report_id=report_id,
+                actor_user_id=_current_user_id(),
+            )
+            payload['historical_reconnect_job'] = reconnect_job
+            if reconnect_job is not None and reconnect_job['pending']:
+                payload['poll_interval_seconds'] = 8
     except HTTPException:
         raise
     except Exception:

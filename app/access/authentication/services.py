@@ -209,3 +209,13 @@ __all__ = [
     'load_pending_mfa_user',
     'record_successful_authentication',
 ]
+
+
+def rollback_authentication_attempt() -> None:
+    """Discard uncommitted authentication state before failure handling.
+
+    Used when a browser authentication flow spans multiple domain operations
+    and must release its failed transaction before returning or auditing
+    the unsuccessful outcome.
+    """
+    db.session.rollback()

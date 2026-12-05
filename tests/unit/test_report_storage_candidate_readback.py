@@ -44,10 +44,43 @@ def test_candidate_readback_and_cleanup(tmp_path: Path, mode: str) -> None:
     assert not downloaded.exists()
 
 
-def test_readback_requires_inactive_s3_candidate() -> None:
+def test_readback_requires_isolated_supported_backend() -> None:
     backend = Mock()
-    with pytest.raises(ValueError, match='inactive S3'):
-        verify_report_storage_backend(backend, 'local', require_readback=True)
-    with pytest.raises(ValueError, match='inactive S3'):
-        verify_report_storage_backend(backend, 's3', publish_readiness=True, require_readback=True)
+
+    with pytest.raises(ValueError, match='isolated verification'):
+        verify_report_storage_backend(
+            backend,
+            'unsupported',
+            require_readback=True,
+        )
+
+    for backend_name in ('local', 's3'):
+        with pytest.raises(ValueError, match='isolated verification'):
+            verify_report_storage_backend(
+                backend,
+                backend_name,
+                publish_readiness=True,
+                require_readback=True,
+            )
+
     backend.save_file.assert_not_called()
+
+
+def test_local_candidate_readback_and_cleanup(tmp_path: Path) -> None:
+    from app.reports.storage.local import LocalReportStorage
+
+    backend = LocalReportStorage(root_dir=tmp_path)
+
+    result = verify_report_storage_backend(
+        backend,
+        'local',
+        require_readback=True,
+    )
+
+    assert result['backend'] == 'local'
+    assert result['verified'] is True
+    assert result['readback_verified'] is True
+    assert result['cleanup_confirmed'] is True
+    assert result['readiness'] is None
+    assert not backend.exists(result['object_key'])
+    assert not any(path.is_file() for path in tmp_path.rglob('*'))

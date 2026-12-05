@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -30,9 +30,7 @@ class AuthenticationSecurityPolicy(db.Model):
     lockout_mode: Mapped[str] = mapped_column(
         db.String(24), nullable=False, default='disabled', server_default='disabled'
     )
-    lockout_revision: Mapped[int] = mapped_column(
-        db.BigInteger, nullable=False, default=1, server_default=db.text('1')
-    )
+    lockout_revision: Mapped[int] = mapped_column(db.BigInteger, nullable=False, default=1, server_default=db.text('1'))
     mfa_mode: Mapped[str] = mapped_column(db.String(32), nullable=False, default='disabled')
     bot_mode: Mapped[str] = mapped_column(db.String(24), nullable=False, default='disabled')
     bot_provider_key: Mapped[str] = mapped_column(db.String(60), nullable=False, default='cloudflare_turnstile')
@@ -61,6 +59,31 @@ class AuthenticationSecurityPolicy(db.Model):
     updated_at: Mapped[datetime] = mapped_column(
         db.DateTime(timezone=True), nullable=False, default=_utcnow, onupdate=_utcnow
     )
+
+    if TYPE_CHECKING:
+        # SQLAlchemy owns the runtime constructor.
+        # This declaration is for static verification only.
+        def __init__(
+            self,
+            *,
+            id: int | None = None,
+            lockout_mode: str | None = None,
+            lockout_revision: int | None = None,
+            mfa_mode: str | None = None,
+            bot_mode: str | None = None,
+            bot_provider_key: str | None = None,
+            bot_site_key: str | None = None,
+            bot_secret_key: str | None = None,
+            bot_hostname: str | None = None,
+            bot_tested_at: datetime | None = None,
+            session_privileged_idle_minutes: int | None = None,
+            session_privileged_absolute_hours: int | None = None,
+            session_regular_idle_minutes: int | None = None,
+            session_regular_absolute_hours: int | None = None,
+            session_warning_minutes: int | None = None,
+            session_regular_remember: bool | None = None,
+            updated_at: datetime | None = None,
+        ) -> None: ...
 
 
 class AuthenticationMfaFactor(db.Model):
@@ -96,9 +119,7 @@ class AuthenticationAccountLockout(db.Model):
     __table_args__ = (
         db.CheckConstraint('policy_revision >= 1', name='ck_auth_lockout_policy_revision'),
         db.CheckConstraint('json_array_length(failure_times) <= 10', name='ck_auth_lockout_failure_bound'),
-        db.CheckConstraint(
-            'cooldown_until IS NULL OR locked_until IS NULL', name='ck_auth_lockout_exclusive_deadline'
-        ),
+        db.CheckConstraint('cooldown_until IS NULL OR locked_until IS NULL', name='ck_auth_lockout_exclusive_deadline'),
     )
 
     user_id: Mapped[int] = mapped_column(db.ForeignKey('users.id', ondelete='CASCADE'), primary_key=True)
@@ -109,3 +130,17 @@ class AuthenticationAccountLockout(db.Model):
     updated_at: Mapped[datetime] = mapped_column(
         db.DateTime(timezone=True), nullable=False, default=_utcnow, onupdate=_utcnow
     )
+
+    if TYPE_CHECKING:
+        # SQLAlchemy owns the runtime constructor.
+        # This declaration is for static verification only.
+        def __init__(
+            self,
+            *,
+            user_id: int | None = None,
+            policy_revision: int | None = None,
+            failure_times: list[str] | None = None,
+            cooldown_until: datetime | None = None,
+            locked_until: datetime | None = None,
+            updated_at: datetime | None = None,
+        ) -> None: ...

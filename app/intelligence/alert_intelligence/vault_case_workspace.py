@@ -125,7 +125,8 @@ def _case_qualified(case: AlertCase, *, instance_id: int) -> bool:
         or case.routing_state != 'suppressed'
         or case.routing_override_reason != 'policy_ineligible'
         or not (
-            admitted_recovery_qualified(case) if case.source_state == 'resolved'
+            admitted_recovery_qualified(case)
+            if case.source_state == 'resolved'
             else admitted_source_state_qualified(case) and admitted_operator_workflow_qualified(case)
         )
         or not isinstance(case.case_key, str)
@@ -328,10 +329,13 @@ def vault_case_details_response(
         )
         recovery = (
             recovery_controls(instance_id=instance_id, public_id=public_id, expected_event_id=expected_event_id)
-            if central and expected_event_id is not None else None
+            if central and expected_event_id is not None
+            else None
         )
         delivery_controls = bool(
-            local_reconcile_enabled() and controls and controls['acknowledge']
+            local_reconcile_enabled()
+            and controls
+            and controls['acknowledge']
             and current_user.has_permission('integrations.manage')
         )
         delivery_options = []
@@ -343,14 +347,17 @@ def vault_case_details_response(
             binding_id = resolve_operator_binding(instance_id)
             if type(actor_id) is int and binding_id is not None:
                 registry = read_local_vault_policies(
-                    instance_id=instance_id, binding_id=binding_id, actor_id=actor_id,
-                    page='1', per_page='5', include_options=True,
+                    instance_id=instance_id,
+                    binding_id=binding_id,
+                    actor_id=actor_id,
+                    page='1',
+                    per_page='5',
+                    include_options=True,
                 )
                 delivery_options = registry.get('options', []) if registry is not None else []
                 if delivery_state == 'rejected':
                     delivery_options = [
-                        option for option in delivery_options
-                        if (option['id'], option['channel_id']) == retry_candidate
+                        option for option in delivery_options if (option['id'], option['channel_id']) == retry_candidate
                     ]
         return render_template(
             'intelligence/vault_provider_case_details.html',

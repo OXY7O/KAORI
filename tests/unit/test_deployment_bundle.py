@@ -1,4 +1,5 @@
 """Source-less deployment packaging and custody contracts; no Docker mutation."""
+
 import importlib.util
 import subprocess
 import tempfile
@@ -80,11 +81,14 @@ def test_build_shell_and_dirty_refusal(checkout, tmp_path):
         bundle.pack(checkout)
 
 
-@pytest.mark.parametrize(('options', 'prompts'), [
-    ([], 1),
-    (['--qualification'], 0),
-    (['--qualification', '--web'], 0),
-])
+@pytest.mark.parametrize(
+    ('options', 'prompts'),
+    [
+        ([], 1),
+        (['--qualification'], 0),
+        (['--qualification', '--web'], 0),
+    ],
+)
 def test_guided_bundle_launch_requires_no_redundant_staging_confirmation(monkeypatch, options, prompts):
     from types import SimpleNamespace
     from unittest.mock import Mock
@@ -97,7 +101,11 @@ def test_guided_bundle_launch_requires_no_redundant_staging_confirmation(monkeyp
     prompt = Mock(return_value='QUALIFY')
     handoff = Mock()
     monkeypatch.setattr(bundle, 'EMBEDDED_PAYLOAD', 'eA==')
-    monkeypatch.setattr(bundle, 'sys', SimpleNamespace(argv=['installer', *options], stdin=tty, stdout=tty, stderr=tty, executable='python3'))
+    monkeypatch.setattr(
+        bundle,
+        'sys',
+        SimpleNamespace(argv=['installer', *options], stdin=tty, stdout=tty, stderr=tty, executable='python3'),
+    )
     monkeypatch.setattr(bundle.os, 'fdopen', lambda fd: tty)
     monkeypatch.setattr(bundle.os, 'geteuid', lambda: 0)
     monkeypatch.setattr(bundle.os, 'umask', Mock())
@@ -130,21 +138,24 @@ def test_path_validation():
 def test_pinned_release_plan(checkout, monkeypatch):
     if bundle.os.geteuid() != 0:
         pytest.skip('root-only isolated custody test')
-    plan = {'release': 'v1.2.3-rc.1', **{
-        key: f'registry.invalid/{key}@sha256:' + 'a' * 64 for key in bundle.PLAN_KEYS[1:]
-    }}
+    plan = {
+        'release': 'v1.2.3-rc.1',
+        **{key: f'registry.invalid/{key}@sha256:' + 'a' * 64 for key in bundle.PLAN_KEYS[1:]},
+    }
     with tempfile.TemporaryDirectory(dir='/opt', prefix='kaori-test-') as raw:
         monkeypatch.setattr(bundle, 'INSTALL_ROOT', Path(raw) / 'installers')
         root = bundle.install(bundle.pack(checkout, plan))
-        assert bundle.plan_lines(root) == [run(checkout, 'rev-parse', 'HEAD'),
-                                          *(plan[key] for key in bundle.PLAN_KEYS)]
+        assert bundle.plan_lines(root) == [run(checkout, 'rev-parse', 'HEAD'), *(plan[key] for key in bundle.PLAN_KEYS)]
     launcher = checkout.parent / 'kaori-install.sh'
     bundle.build(checkout, launcher, plan)
     import json
 
     desc = json.loads(subprocess.check_output(['bash', str(launcher), '--describe']))
-    assert desc == {'purpose': 'isolated-qualification', 'source': run(checkout, 'rev-parse', 'HEAD'),
-                    'release_plan': plan}
+    assert desc == {
+        'purpose': 'isolated-qualification',
+        'source': run(checkout, 'rev-parse', 'HEAD'),
+        'release_plan': plan,
+    }
     plan['image'] = 'registry.invalid/kaori:latest'
     with pytest.raises(ValueError, match='Immutable release'):
         bundle.pack(checkout, plan)
@@ -153,9 +164,10 @@ def test_pinned_release_plan(checkout, monkeypatch):
 def test_guided_handoff_reuses_only_identical_pinned_bundle(checkout, monkeypatch):
     if bundle.os.geteuid() != 0:
         pytest.skip('root-only isolated custody test')
-    plan = {'release': 'v1.2.3-rc.1', **{
-        key: f'registry.invalid/{key}@sha256:' + 'a' * 64 for key in bundle.PLAN_KEYS[1:]
-    }}
+    plan = {
+        'release': 'v1.2.3-rc.1',
+        **{key: f'registry.invalid/{key}@sha256:' + 'a' * 64 for key in bundle.PLAN_KEYS[1:]},
+    }
     with tempfile.TemporaryDirectory(dir='/opt', prefix='kaori-test-') as raw:
         monkeypatch.setattr(bundle, 'INSTALL_ROOT', Path(raw) / 'installers')
         with pytest.raises(ValueError, match='pinned release plan'):
@@ -185,8 +197,7 @@ def test_embedded_qualification_help_and_noninteractive_refusal(checkout, tmp_pa
     help_text = subprocess.check_output(['bash', str(launcher), '--help'], text=True)
     assert '--qualification [--web]' in help_text
     for options in (['--qualification'], ['--qualification', '--web'], ['--web']):
-        result = subprocess.run(['bash', str(launcher), *options], input='QUALIFY\n',
-                                text=True, capture_output=True)
+        result = subprocess.run(['bash', str(launcher), *options], input='QUALIFY\n', text=True, capture_output=True)
         assert result.returncode != 0 and 'ABORT' in result.stderr
 
 

@@ -70,11 +70,17 @@ def public_ca_pem():
     name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, 'MinIO test CA')])
     now = datetime.now(UTC)
     return (
-        x509.CertificateBuilder().subject_name(name).issuer_name(name)
-        .public_key(key.public_key()).serial_number(x509.random_serial_number())
-        .not_valid_before(now - timedelta(days=1)).not_valid_after(now + timedelta(days=1))
+        x509.CertificateBuilder()
+        .subject_name(name)
+        .issuer_name(name)
+        .public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - timedelta(days=1))
+        .not_valid_after(now + timedelta(days=1))
         .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
-        .sign(key, hashes.SHA256()).public_bytes(serialization.Encoding.PEM).decode('ascii')
+        .sign(key, hashes.SHA256())
+        .public_bytes(serialization.Encoding.PEM)
+        .decode('ascii')
     )
 
 
@@ -93,14 +99,18 @@ def test_private_ca_applies_to_runtime_and_invalid_ca_blocks(monkeypatch, public
 
     monkeypatch.setattr(runtime.requests, 'request', respond)
     assert runtime.probe_runtime_values(
-        endpoint='https://minio.example.invalid', product='minio', tls_ca_pem=public_ca_pem,
+        endpoint='https://minio.example.invalid',
+        product='minio',
+        tls_ca_pem=public_ca_pem,
     ).connected
     assert isinstance(paths[0], str) and not Path(paths[0]).exists()
     assert runtime.probe_runtime_values(endpoint='https://minio.example.invalid', product='minio').connected
     assert paths[1] is True
     with pytest.raises(MinioConnectionError, match='public CA'):
         runtime.probe_runtime_values(
-            endpoint='https://minio.example.invalid', product='minio', tls_ca_pem='invalid',
+            endpoint='https://minio.example.invalid',
+            product='minio',
+            tls_ca_pem='invalid',
         )
     assert len(paths) == 2
 
@@ -122,7 +132,10 @@ def test_private_ca_wires_s3_and_admin_transport(monkeypatch, public_ca_pem) -> 
 
     monkeypatch.setattr(client, 'list_s3_buckets', list_buckets)
     result = client.test_connection_values(
-        endpoint=endpoint, access_key='fixture', secret_key='fixture', tls_ca_pem=public_ca_pem,
+        endpoint=endpoint,
+        access_key='fixture',
+        secret_key='fixture',
+        tls_ca_pem=public_ca_pem,
     )
     assert result.connected
     assert not Path(paths[0]).exists()
@@ -137,9 +150,14 @@ def test_private_ca_wires_s3_and_admin_transport(monkeypatch, public_ca_pem) -> 
 
     with minio_tls_verify(endpoint, True, public_ca_pem) as verify:
         assert admin._signed_admin_get(
-            request_get=request_get, url=endpoint + '/minio/admin/v3/get-bucket-quota',
-            params={}, access_key='fixture', secret_key='fixture', region='us-east-1',
-            timeout=5, verify_ssl=verify,
+            request_get=request_get,
+            url=endpoint + '/minio/admin/v3/get-bucket-quota',
+            params={},
+            access_key='fixture',
+            secret_key='fixture',
+            region='us-east-1',
+            timeout=5,
+            verify_ssl=verify,
         ) == (response, None)
     with pytest.raises(MinioConnectionError, match='verified HTTPS'):
         with minio_tls_verify(endpoint, False, public_ca_pem):

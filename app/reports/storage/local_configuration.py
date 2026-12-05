@@ -68,7 +68,9 @@ class ReportLocalRelocationError(ValueError):
 
 
 def _preflight_local_relocation(
-    source: CommittedLocalStorage, target: CommittedLocalStorage, inventory: list[dict[str, Any]],
+    source: CommittedLocalStorage,
+    target: CommittedLocalStorage,
+    inventory: list[dict[str, Any]],
 ) -> dict[str, str]:
     """Qualify every registered source and destination before any artifact copy.
 
@@ -99,8 +101,11 @@ def _preflight_local_relocation(
             if not parent.is_dir() or parent.stat().st_dev != target_device:
                 raise ValueError('Destination filesystem differs.')
             if destination.exists():
-                if (destination.stat().st_nlink != 1 or original.samefile(destination)
-                        or _read_local_digest(target, key, size) != digest):
+                if (
+                    destination.stat().st_nlink != 1
+                    or original.samefile(destination)
+                    or _read_local_digest(target, key, size) != digest
+                ):
                     raise ValueError('Destination content differs.')
             else:
                 required += size
@@ -133,7 +138,10 @@ def stage_development_local_path(value: str, *, actor_id: int, committed: bool) 
         # historical identity. Validate against the current profile first.
         for item in inventory:
             require_exact_binding(
-                'report', 'local', by_id[item['id']].storage_binding, object_keys=[item['key']],
+                'report',
+                'local',
+                by_id[item['id']].storage_binding,
+                object_keys=[item['key']],
             )
     if old_root == root:
         # A synthetic probe alone does not prove the retained files still exist.
@@ -155,8 +163,13 @@ def stage_development_local_path(value: str, *, actor_id: int, committed: bool) 
     revision = profile.revision if profile is not None and old_root == root else uuid4().hex
     digest = local_profile_digest('report', revision, root)
     if profile is None:
-        profile = StorageLocalProfile(domain='report', revision=revision, root_dir=str(root),
-                                      verified_digest=digest, verified_at=datetime.now(UTC))
+        profile = StorageLocalProfile(
+            domain='report',
+            revision=revision,
+            root_dir=str(root),
+            verified_digest=digest,
+            verified_at=datetime.now(UTC),
+        )
         db.session.add(profile)
     else:
         profile.revision = revision
@@ -167,14 +180,23 @@ def stage_development_local_path(value: str, *, actor_id: int, committed: bool) 
     if committed:
         for item in inventory:
             by_id[item['id']].storage_binding = build_artifact_binding(
-                'report', 'local', revision=revision, object_keys=[item['key']],
+                'report',
+                'local',
+                revision=revision,
+                object_keys=[item['key']],
             )
     stage_operational_activity(
-        user_id=actor_id, event_type='report_storage_local_qualification', status='success',
+        user_id=actor_id,
+        event_type='report_storage_local_qualification',
+        status='success',
         title='Report Local Storage Verified',
         message='The configured directory passed write, read and cleanup verification.',
-        metadata={'revision': revision, 'previous_revision': previous_revision,
-                  'reference_count': len(inventory), 'relocated': old_root != root,
-                  'qualified_bytes': sum(item['size'] for item in inventory)},
+        metadata={
+            'revision': revision,
+            'previous_revision': previous_revision,
+            'reference_count': len(inventory),
+            'relocated': old_root != root,
+            'qualified_bytes': sum(item['size'] for item in inventory),
+        },
     )
     return profile

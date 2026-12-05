@@ -159,7 +159,8 @@ class GeneratedReportArchiveDomain:
 
                 backend_name, object_key = parse_report_storage_uri(stored_path)
                 source_path = (
-                    build_report_download_path(stored_path) if report.storage_binding is None
+                    build_report_download_path(stored_path)
+                    if report.storage_binding is None
                     else build_report_record_download_path(report)
                 )
                 if not source_path.is_file():
@@ -205,10 +206,15 @@ class GeneratedReportArchiveDomain:
 
         try:
             for record_id in record_ids:
-                report = Report.query.filter(
-                    Report.id == int(record_id),
-                    self._eligible_filter(policy, now=now),
-                ).with_for_update().populate_existing().first()
+                report = (
+                    Report.query.filter(
+                        Report.id == int(record_id),
+                        self._eligible_filter(policy, now=now),
+                    )
+                    .with_for_update()
+                    .populate_existing()
+                    .first()
+                )
                 if report is None:
                     continue
 
@@ -248,9 +254,15 @@ class GeneratedReportArchiveDomain:
             or_(Report.file_path.is_(None), Report.file_path == ''),
         )
         active_generation = and_(Report.job_execution_id.is_not(None), Report.job_execution_id.in_(active_jobs))
-        return and_(aged_terminal, or_(
-            missing_artifact, active_generation, Report.storage_disconnect.is_not(None), Report.revision_series.is_not(None),
-        ))
+        return and_(
+            aged_terminal,
+            or_(
+                missing_artifact,
+                active_generation,
+                Report.storage_disconnect.is_not(None),
+                Report.revision_series.is_not(None),
+            ),
+        )
 
     def _status_age_filter(
         self,

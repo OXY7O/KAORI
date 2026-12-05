@@ -163,7 +163,7 @@ def test_estate_visual_density_reuses_evidence_tiles_and_preserves_readability()
     assert 'Published = registered contract + renderer; candidates cannot run.' in source
     assert 'data-artifact-family-tiles="true"' in source
     assert 'data-artifact-format-tiles="true"' in source
-    assert "evidence_tile.snapshot(item.label, item.value, item.icon, none, compact=true)" in source
+    assert 'evidence_tile.snapshot(item.label, item.value, item.icon, none, compact=true)' in source
     assert "evidence_tile.snapshot(item.label, item.value, 'file-stack', none, compact=true)" in source
     assert 'mt-auto pt-4' not in source
     assert 'Ready or archived artifacts.' in source
@@ -187,7 +187,7 @@ def test_overview_removes_floating_heading_icons_without_losing_operational_icon
 
     # Preserve icons that communicate report-domain identity or metric meaning.
     assert 'data-lucide="{{ domain.icon }}"' in estate
-    assert "evidence_tile.snapshot(item.label, item.value, item.icon, none, compact=true)" in estate
+    assert 'evidence_tile.snapshot(item.label, item.value, item.icon, none, compact=true)' in estate
     assert 'data-lucide="{{ group.icon }}"' in contracts
 
 
@@ -275,9 +275,10 @@ def test_reports_overview_renders_only_the_selected_framed_workspace() -> None:
     source = read(OVERVIEW / 'index.html')
     tab_setup = source.split('{% set reporting_tabs =', 1)[1].split('    <div class="space-y-6"', 1)[0]
     workspace = source.split('        <section id="reports-overview-workspace"', 1)[1]
-    workspace = '<section id="reports-overview-workspace"' + workspace.split(
-        '    </div>\n{% endblock dashboard_content %}', 1
-    )[0]
+    workspace = (
+        '<section id="reports-overview-workspace"'
+        + workspace.split('    </div>\n{% endblock dashboard_content %}', 1)[0]
+    )
 
     def url_for(endpoint: str, **values: str) -> str:
         return f'/reports/?tab={values["tab"]}' if endpoint == 'reports.overview' else '/reports/destination'
@@ -350,11 +351,8 @@ def test_reports_overview_renders_only_the_selected_framed_workspace() -> None:
             assert 'Open guide: Artifact Estate' not in rendered
 
     assert 'components/section_intro.html' in source
-    assert source.index("section_intro.render('Reporting Workspace'") < source.index(
-        'id="reports-overview-workspace"'
-    )
+    assert source.index("section_intro.render('Reporting Workspace'") < source.index('id="reports-overview-workspace"')
     assert 'aria-labelledby="reporting-workspace-heading"' in source
-
 
 
 def test_artifact_estate_refinement_uses_compact_kpis_and_balanced_distribution() -> None:

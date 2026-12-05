@@ -55,10 +55,7 @@ def test_reports_primary_workspaces_use_canonical_section_examples() -> None:
     assert (
         'text-base font-semibold leading-6 text-content-primary">Reporting Operational Posture</h2>' in overview_posture
     )
-    assert (
-        'text-base font-semibold leading-6 text-content-primary">Reporting Domain Coverage</h2>'
-        in overview_estate
-    )
+    assert 'text-base font-semibold leading-6 text-content-primary">Reporting Domain Coverage</h2>' in overview_estate
 
 
 def test_reports_typography_roles_follow_shared_kaori_primitives() -> None:
@@ -87,14 +84,19 @@ def test_reports_block_headers_keep_shared_description_scale() -> None:
         ),
         'app/templates/reports/storage/index.html': (
             'Storage Operations',
-            'Review backend readiness, artifact integrity, and lifecycle ownership from one governed workspace.',
+            'Manage the storage destination, readiness, and configuration authority.',
         ),
     }
     for relative, (title, description) in cases.items():
         source = read(relative.split('#', 1)[0])
         assert title in source, relative
         assert description in source, relative
-        assert f'text-sm leading-6 text-content-secondary">{description}' in source, relative
+        if relative == 'app/templates/reports/storage/index.html':
+            assert 'section_intro.render(' in source
+            component = read('app/templates/components/section_intro.html')
+            assert 'text-sm leading-6 text-content-secondary">{{ description }}' in component
+        else:
+            assert f'text-sm leading-6 text-content-secondary">{description}' in source, relative
 
 
 def test_generate_primary_wizard_steps_use_block_description_scale() -> None:

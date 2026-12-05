@@ -1,4 +1,5 @@
 """Shared Development worker admission check before Celery Beat starts."""
+
 from __future__ import annotations
 
 import time

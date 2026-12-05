@@ -17,8 +17,14 @@ def test_coverage_tracks_provider_and_reserved_domain_contracts_without_runtime_
         ('Authentication', 'Domain-owned'),
     ]
     assert [row['origin'] for row in rows] == [
-        'Recommendation', 'Recommendation', 'Recommendation', 'Provider alert',
-        'Not admitted', 'Not admitted', 'Not admitted', 'Not admitted',
+        'Recommendation',
+        'Recommendation',
+        'Recommendation',
+        'Provider alert',
+        'Not admitted',
+        'Not admitted',
+        'Not admitted',
+        'Not admitted',
     ]
     assert all('available' not in row['status'].lower() for row in rows)
     assert all(set(row) == {'domain', 'provider', 'origin', 'status', 'tone', 'limitation'} for row in rows)
@@ -68,7 +74,11 @@ def test_coverage_is_on_demand_in_shared_overview_not_inline_panels():
     assert 'data-dialog-target="alert-provider-coverage-dialog"' in actions
     assert "url_for('notification_channels.index')" in actions
     assert "url_for('platform_operations.data_lifecycle.index', domain='alert_incident')" in actions
-    for name in ('_alert_ops_overview.html', '_vault_provider_case_overview.html', '_alert_intelligence_workspace.html'):
+    for name in (
+        '_alert_ops_overview.html',
+        '_vault_provider_case_overview.html',
+        '_alert_intelligence_workspace.html',
+    ):
         assert include not in (root / name).read_text(encoding='utf-8')
     dialog = (root / '_alert_provider_coverage.html').read_text(encoding='utf-8')
     assert 'data-kaori-native-dialog' in dialog

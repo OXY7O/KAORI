@@ -1,4 +1,5 @@
 """Names-only infrastructure phase receipts; no Docker needed."""
+
 import subprocess
 from pathlib import Path
 
@@ -17,9 +18,18 @@ def state(tmp_path):
 
 def invoke(state, command, *args):
     return subprocess.run(
-        ['bash', '-c', 'set -eu; umask 077; state="$1"; source "$2"; shift 2; ' + command,
-         'test', str(state), str(HELPER), *args],
-        capture_output=True, text=True, check=False,
+        [
+            'bash',
+            '-c',
+            'set -eu; umask 077; state="$1"; source "$2"; shift 2; ' + command,
+            'test',
+            str(state),
+            str(HELPER),
+            *args,
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
     )
 
 

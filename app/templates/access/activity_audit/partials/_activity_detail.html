@@ -25,7 +25,7 @@
         <div class="space-y-4 p-5">
             {# Keep the summary aligned with the scroll-body cards, outside the close-button lane. #}
             {{ detail_ui.summary_strip([
-            ('Actor', item.user_label, item.user_role),
+                        ('Actor', item.user_label, item.user_role) ,
             ('Target', item.target_name, item.target_type),
             ('Recorded', item.created_at|user_datetime, item.created_label),
             ('Evidence', 'Activity Register', 'Notification-backed')
@@ -266,7 +266,9 @@
                             <div class="min-w-0 px-4 py-3">
                                 <dt class="text-xs font-medium text-content-muted">Target Name</dt>
                                 <dd data-activity-full-target-name
-                                    class="mt-1 break-words text-sm font-semibold text-content-primary [overflow-wrap:anywhere]">{{ item.target_name }}</dd>
+                                    class="mt-1 break-words text-sm font-semibold text-content-primary [overflow-wrap:anywhere]">
+                                    {{ item.target_name }}
+                                </dd>
                             </div>
                             <div class="min-w-0 px-4 py-3">
                                 <dt class="text-xs font-medium text-content-muted">Target Type</dt>

@@ -83,7 +83,9 @@ def build_s3_download_cache_path(
 
 def build_s3_report_storage() -> S3ReportStorage:
     if development_report_storage():
-        raise RuntimeError('Configure and apply Report S3 credentials in KAORI before accessing historical S3 artifacts.')
+        raise RuntimeError(
+            'Configure and apply Report S3 credentials in KAORI before accessing historical S3 artifacts.'
+        )
     source = credential_source()
     if source == 'database':
         from app.artifact_storage.database_cutover import resolve_database_pair

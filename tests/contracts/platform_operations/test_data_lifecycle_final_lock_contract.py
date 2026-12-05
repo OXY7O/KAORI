@@ -131,7 +131,6 @@ def test_data_lifecycle_final_lock_is_release_gated() -> None:
     assert 'verify_data_lifecycle_final_lock.py' in read('scripts/quality_gate.sh')
 
 
-
 def test_lifecycle_minimal_focus_and_archive_title_guides_use_existing_authority() -> None:
     from jinja2 import Environment
 

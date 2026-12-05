@@ -14,9 +14,15 @@ from app.artifact_storage.transition_readiness import _identity
 
 def _receipt():
     return {
-        'schema_version': 1, 'domain': 'report', 'backend': 's3', 'revision': 'a' * 32,
-        'target_revision': 'a' * 32, 'target_digest': 'b' * 64, 'epoch': 2,
-        'transition_id': 'c' * 32, 'estate_fingerprint': 'd' * 64,
+        'schema_version': 1,
+        'domain': 'report',
+        'backend': 's3',
+        'revision': 'a' * 32,
+        'target_revision': 'a' * 32,
+        'target_digest': 'b' * 64,
+        'epoch': 2,
+        'transition_id': 'c' * 32,
+        'estate_fingerprint': 'd' * 64,
         'prepared_fingerprint': _identity('report', 'c' * 32, 1, ('s3', 'a' * 32, 'b' * 64))['fingerprint'],
         'previous': {'source': 'legacy', 'backend': None, 'revision': None, 'target_digest': None},
     }
@@ -24,13 +30,22 @@ def _receipt():
 
 def test_shared_runtime_requires_exact_atomic_receipt():
     connection = MagicMock()
-    row = {'active_source': 'committed', 'active_backend': 's3', 'active_revision': 'a' * 32,
-           'phase': 'idle', 'epoch': 2, 'active_receipt': _receipt()}
+    row = {
+        'active_source': 'committed',
+        'active_backend': 's3',
+        'active_revision': 'a' * 32,
+        'phase': 'idle',
+        'epoch': 2,
+        'active_receipt': _receipt(),
+    }
     connection.execute.return_value.mappings.return_value.one_or_none.return_value = row
     selected = runtime_state.require_runtime_open(connection, 'report')
     assert selected.target_digest == 'b' * 64
     for change in (
-        {'active_receipt': None}, {'epoch': 3}, {'phase': 'draining'}, {'active_revision': 'f' * 32},
+        {'active_receipt': None},
+        {'epoch': 3},
+        {'phase': 'draining'},
+        {'active_revision': 'f' * 32},
         {'active_receipt': {**_receipt(), 'prepared_fingerprint': 'f' * 64}},
     ):
         connection.execute.return_value.mappings.return_value.one_or_none.return_value = {**row, **change}
@@ -39,18 +54,35 @@ def test_shared_runtime_requires_exact_atomic_receipt():
 
 
 def test_atomic_selection_stages_selector_receipt_and_audit(monkeypatch):
-    row = SimpleNamespace(active_source='legacy', active_backend=None, active_revision=None, active_receipt=None,
-                          requested_backend='s3', requested_revision='a' * 32, phase='draining', epoch=1,
-                          transition_id='c' * 32, target_readiness={})
-    proof = {'backend': 's3', 'revision': 'a' * 32, 'target_digest': 'b' * 64,
-             'estate_fingerprint': 'd' * 64, 'fingerprint': _receipt()['prepared_fingerprint']}
+    row = SimpleNamespace(
+        active_source='legacy',
+        active_backend=None,
+        active_revision=None,
+        active_receipt=None,
+        requested_backend='s3',
+        requested_revision='a' * 32,
+        phase='draining',
+        epoch=1,
+        transition_id='c' * 32,
+        target_readiness={},
+    )
+    proof = {
+        'backend': 's3',
+        'revision': 'a' * 32,
+        'target_digest': 'b' * 64,
+        'estate_fingerprint': 'd' * 64,
+        'fingerprint': _receipt()['prepared_fingerprint'],
+    }
     monkeypatch.setattr(transition_coordinator, '_locked_authority', Mock(return_value=row))
     monkeypatch.setattr(transition_coordinator, 'require_requested_target_readiness', Mock(return_value=proof))
     monkeypatch.setattr(transition_coordinator, 'bound_estate_fingerprint', Mock(return_value='d' * 64))
     audit = Mock()
     monkeypatch.setattr(transition_coordinator, 'stage_operational_activity', audit)
     receipt = transition_coordinator._stage_prepared_selection(
-        'report', transition_id='c' * 32, expected_epoch=1, actor_id=1,
+        'report',
+        transition_id='c' * 32,
+        expected_epoch=1,
+        actor_id=1,
     )
     assert receipt == _receipt() == row.active_receipt
     assert row.active_source == 'committed' and row.phase == 'idle' and row.epoch == 2
@@ -61,23 +93,38 @@ def test_atomic_selection_stages_selector_receipt_and_audit(monkeypatch):
 def test_changed_retained_estate_does_not_select(monkeypatch):
     row = SimpleNamespace(active_source='legacy', phase='draining', epoch=1)
     monkeypatch.setattr(transition_coordinator, '_locked_authority', Mock(return_value=row))
-    monkeypatch.setattr(transition_coordinator, 'require_requested_target_readiness', Mock(return_value={'estate_fingerprint': 'a'}))
+    monkeypatch.setattr(
+        transition_coordinator, 'require_requested_target_readiness', Mock(return_value={'estate_fingerprint': 'a'})
+    )
     monkeypatch.setattr(transition_coordinator, 'bound_estate_fingerprint', Mock(return_value='b'))
     with pytest.raises(ValueError, match='Retained estate'):
         transition_coordinator._stage_prepared_selection(
-            'report', transition_id='c' * 32, expected_epoch=1, actor_id=1,
+            'report',
+            transition_id='c' * 32,
+            expected_epoch=1,
+            actor_id=1,
         )
     assert row.active_source == 'legacy' and row.phase == 'draining'
 
 
-@pytest.mark.parametrize(('phase', 'epoch', 'recover'), [
-    ('failed', 4, transition_coordinator.recover_failed_committed_transition),
-    ('draining', 3, transition_coordinator.recover_interrupted_committed_transition),
-])
+@pytest.mark.parametrize(
+    ('phase', 'epoch', 'recover'),
+    [
+        ('failed', 4, transition_coordinator.recover_failed_committed_transition),
+        ('draining', 3, transition_coordinator.recover_interrupted_committed_transition),
+    ],
+)
 def test_committed_recovery_requalifies_previous_target(monkeypatch, phase, epoch, recover):
     row = SimpleNamespace(
-        active_source='committed', active_backend='s3', active_revision='a' * 32, active_receipt=_receipt(),
-        phase=phase, epoch=epoch, transition_id='f' * 32, requested_backend='local', requested_revision=None,
+        active_source='committed',
+        active_backend='s3',
+        active_revision='a' * 32,
+        active_receipt=_receipt(),
+        phase=phase,
+        epoch=epoch,
+        transition_id='f' * 32,
+        requested_backend='local',
+        requested_revision=None,
         target_readiness=None,
     )
     db = Mock()
@@ -109,7 +156,10 @@ def test_failed_legacy_recovery_is_not_implicit(monkeypatch):
     monkeypatch.setattr(transition_coordinator, '_probe', probe)
     with pytest.raises(ValueError, match='unqualified'):
         transition_coordinator.recover_failed_committed_transition(
-            'report', transition_id='f' * 32, expected_epoch=4, actor_id=1,
+            'report',
+            transition_id='f' * 32,
+            expected_epoch=4,
+            actor_id=1,
         )
     probe.assert_not_called()
     db.session.commit.assert_not_called()
@@ -151,8 +201,12 @@ def test_missing_current_or_previous_local_profile_cannot_be_recreated(monkeypat
 
 def test_interrupted_recovery_denies_inexact_epoch(monkeypatch):
     row = SimpleNamespace(
-        active_source='committed', active_backend='s3', active_revision='a' * 32,
-        active_receipt=_receipt(), phase='draining', transition_id='f' * 32,
+        active_source='committed',
+        active_backend='s3',
+        active_revision='a' * 32,
+        active_receipt=_receipt(),
+        phase='draining',
+        transition_id='f' * 32,
     )
     db = Mock()
     db.session.new = db.session.dirty = db.session.deleted = []
@@ -163,7 +217,10 @@ def test_interrupted_recovery_denies_inexact_epoch(monkeypatch):
     monkeypatch.setattr(transition_coordinator, '_probe', probe)
     with pytest.raises(ValueError, match='unqualified'):
         transition_coordinator.recover_interrupted_committed_transition(
-            'report', transition_id='f' * 32, expected_epoch=4, actor_id=1,
+            'report',
+            transition_id='f' * 32,
+            expected_epoch=4,
+            actor_id=1,
         )
     probe.assert_not_called()
     db.session.commit.assert_not_called()
@@ -171,9 +228,16 @@ def test_interrupted_recovery_denies_inexact_epoch(monkeypatch):
 
 def _fresh_authority():
     return SimpleNamespace(
-        active_source='legacy', active_backend=None, active_revision=None, active_receipt=None,
-        phase='idle', epoch=0, target_readiness=None, transition_id=None,
-        requested_backend=None, requested_revision=None,
+        active_source='legacy',
+        active_backend=None,
+        active_revision=None,
+        active_receipt=None,
+        phase='idle',
+        epoch=0,
+        target_readiness=None,
+        transition_id=None,
+        requested_backend=None,
+        requested_revision=None,
     )
 
 
@@ -241,23 +305,46 @@ def test_fresh_storage_rejects_existing_files_before_profile_io(fresh_local_boot
     assert artifact.read_bytes() == b'keep'
 
 
-@pytest.mark.parametrize(('backend', 'previous', 'expected'), [
-    ('local', None, True),
-    ('s3', None, False),
-    ('local', {'config_fingerprint': 'exact', 'source': 'manual_verification_failure'}, False),
-    ('s3', {'config_fingerprint': 'exact', 'source': 'manual_verification_failure'}, False),
-    ('local', {'config_fingerprint': 'changed', 'source': 'periodic', 'write_available': True,
-               'readback_verified': True, 'cleanup_confirmed': True}, False),
-    ('s3', {'config_fingerprint': 'exact', 'source': 'manual_verification', 'write_available': True,
-            'readback_verified': True, 'cleanup_confirmed': True}, True),
-])
+@pytest.mark.parametrize(
+    ('backend', 'previous', 'expected'),
+    [
+        ('local', None, True),
+        ('s3', None, False),
+        ('local', {'config_fingerprint': 'exact', 'source': 'manual_verification_failure'}, False),
+        ('s3', {'config_fingerprint': 'exact', 'source': 'manual_verification_failure'}, False),
+        (
+            'local',
+            {
+                'config_fingerprint': 'changed',
+                'source': 'periodic',
+                'write_available': True,
+                'readback_verified': True,
+                'cleanup_confirmed': True,
+            },
+            False,
+        ),
+        (
+            's3',
+            {
+                'config_fingerprint': 'exact',
+                'source': 'manual_verification',
+                'write_available': True,
+                'readback_verified': True,
+                'cleanup_confirmed': True,
+            },
+            True,
+        ),
+    ],
+)
 def test_committed_periodic_readiness_initializes_only_local(monkeypatch, backend, previous, expected):
     from app.artifact_storage import runtime_lock
     from app.reports.storage import state
 
     monkeypatch.setattr(runtime_lock, 'storage_runtime_lock', lambda domain: nullcontext())
     monkeypatch.setattr(state, 'get_shared_report_storage_status', Mock(return_value=previous))
-    selected = runtime_state.RuntimeSelection('committed', backend, None if backend == 'local' else 'a' * 32, 1, 'b' * 64)
+    selected = runtime_state.RuntimeSelection(
+        'committed', backend, None if backend == 'local' else 'a' * 32, 1, 'b' * 64
+    )
     monkeypatch.setattr(active_readiness, 'runtime_selection', Mock(return_value=selected))
     monkeypatch.setattr(active_readiness, '_profile', Mock(return_value=(backend, 'a' * 32, 'b' * 64)))
     monkeypatch.setattr(active_readiness, 'committed_fingerprint', Mock(return_value='exact'))

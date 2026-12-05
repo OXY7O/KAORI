@@ -30,6 +30,15 @@ from app.integrations.secrets_management.secrets_pki.providers.openbao.native_re
 from app.integrations.secrets_management.secrets_pki.providers.openbao.native_registration import (
     REGISTRATION_ROLE as REGISTRATION_PROXY_ROLE,
 )
+from app.integrations.secrets_management.secrets_pki.providers.openbao.policy_contract import (
+    _policy as _policy,
+)
+from app.integrations.secrets_management.secrets_pki.providers.openbao.policy_contract import (
+    _role as _role,
+)
+from app.integrations.secrets_management.secrets_pki.providers.openbao.policy_contract import (
+    _role_matches as _role_matches,
+)
 from app.integrations.secrets_management.secrets_pki.providers.openbao.qualification import _require_current_cluster
 from app.integrations.secrets_management.secrets_pki.providers.openbao.service import (
     REGISTRATION_JWT_MOUNT,
@@ -50,41 +59,23 @@ KV_MOUNTS = ('kaori-automation', 'kaori-config')
 AUTH_MOUNTS = (REPORT_MOUNT,)
 
 
-def _policy(*rules: tuple[str, tuple[str, ...]]) -> str:
-    return '\n\n'.join(
-        f'path "{path}" {{\n  capabilities = [{", ".join(chr(34) + capability + chr(34) for capability in capabilities)}]\n}}'
-        for path, capabilities in rules
-    ) + '\n'
-
-
 _LOOKUP = ('auth/token/lookup-self', ('read',))
 _REPORT_METADATA = ('kaori-config/metadata/report-storage/s3', ('read',))
 _REPORT_READ = ('kaori-config/data/report-storage/s3', ('read',))
 POLICIES = {
     'kaori-inspection': _policy(
-        _LOOKUP, ('sys/mounts', ('read',)), ('sys/auth', ('read',)), ('sys/audit', ('read', 'sudo')),
+        _LOOKUP,
+        ('sys/mounts', ('read',)),
+        ('sys/auth', ('read',)),
+        ('sys/audit', ('read', 'sudo')),
     ),
     'kaori-report-storage-read': _policy(_LOOKUP, _REPORT_METADATA, _REPORT_READ),
     'kaori-report-storage-publish': _policy(
-        _LOOKUP, _REPORT_METADATA, ('kaori-config/data/report-storage/s3', ('create', 'read')),
+        _LOOKUP,
+        _REPORT_METADATA,
+        ('kaori-config/data/report-storage/s3', ('create', 'read')),
     ),
 }
-
-
-def _role(policy: str, *, report: bool) -> dict[str, Any]:
-    return {
-        'bind_secret_id': True,
-        'secret_id_ttl': 86400,
-        'secret_id_num_uses': 0,
-        'token_policies': [policy],
-        'token_no_default_policy': True,
-        'token_type': 'batch' if report else 'service',
-        'token_ttl': 300,
-        'token_max_ttl': 300 if report else 900,
-        'token_explicit_max_ttl': 0,
-        'token_period': 0,
-        'token_num_uses': 0,
-    }
 
 
 ROLES = {
@@ -126,23 +117,14 @@ def _write(transport: KV2HTTPTransport, token: str, path: str, payload: dict[str
 
 
 def _mount_matches(entry: dict[str, Any], *, kv: bool) -> bool:
-    return (
-        entry.get('type') == ('kv' if kv else 'approle')
-        and (not kv or (isinstance(entry.get('options'), dict) and entry['options'].get('version') == '2'))
+    return entry.get('type') == ('kv' if kv else 'approle') and (
+        not kv or (isinstance(entry.get('options'), dict) and entry['options'].get('version') == '2')
     )
 
 
 def _policy_matches(data: dict[str, Any], policy: str) -> bool:
     # Accept only the exact reviewed rules, modulo surrounding whitespace.
     return isinstance(data.get('policy'), str) and data['policy'].strip() == policy.strip()
-
-
-def _role_matches(data: dict[str, Any], desired: dict[str, Any]) -> bool:
-    return all(data.get(key) == value for key, value in desired.items()) and all(
-        data.get(key) in (None, [], '') for key in (
-            'secret_id_bound_cidrs', 'token_bound_cidrs',
-        )
-    ) and data.get('local_secret_ids', False) is False
 
 
 def _plan(transport: KV2HTTPTransport, token: str) -> list[tuple[str, dict[str, Any]]]:
@@ -215,10 +197,15 @@ def verify_registered_internal(cluster_id: str) -> int:
 
 def _native_registration_role_payload(certificate: str) -> dict[str, Any]:
     return {
-        'certificate': certificate, 'token_policies': [REGISTRATION_POLICY],
-        'token_no_default_policy': True, 'token_type': 'service', 'token_ttl': TOKEN_TTL,
-        'token_max_ttl': TOKEN_MAX_TTL, 'token_explicit_max_ttl': TOKEN_MAX_TTL,
-        'token_period': 0, 'token_num_uses': 0,
+        'certificate': certificate,
+        'token_policies': [REGISTRATION_POLICY],
+        'token_no_default_policy': True,
+        'token_type': 'service',
+        'token_ttl': TOKEN_TTL,
+        'token_max_ttl': TOKEN_MAX_TTL,
+        'token_explicit_max_ttl': TOKEN_MAX_TTL,
+        'token_period': 0,
+        'token_num_uses': 0,
     }
 
 
@@ -231,16 +218,23 @@ def enroll_native_registration_proxy(cluster_id: str, token: str) -> None:
         raise _deny()
     auth = _read_metadata(transport, token, '/v1/sys/auth')
     policy_path = '/v1/sys/policies/acl/' + REGISTRATION_POLICY
-    if (REGISTRATION_AUTH_MOUNT + '/' in auth or REGISTRATION_JWT_MOUNT + '/' in auth
-            or _data(transport, token, policy_path) is not None):
+    if (
+        REGISTRATION_AUTH_MOUNT + '/' in auth
+        or REGISTRATION_JWT_MOUNT + '/' in auth
+        or _data(transport, token, policy_path) is not None
+    ):
         raise _deny()
     _require_current_cluster(transport, cluster_id=cluster_id)
     _write(transport, token, policy_path, {'policy': _policy(_LOOKUP, ('auth/token/renew-self', ('update',)))})
     _require_current_cluster(transport, cluster_id=cluster_id)
     _write(transport, token, '/v1/sys/auth/' + REGISTRATION_AUTH_MOUNT, {'type': 'cert'})
     _require_current_cluster(transport, cluster_id=cluster_id)
-    _write(transport, token, f'/v1/auth/{REGISTRATION_AUTH_MOUNT}/certs/{REGISTRATION_PROXY_ROLE}',
-           _native_registration_role_payload(certificate))
+    _write(
+        transport,
+        token,
+        f'/v1/auth/{REGISTRATION_AUTH_MOUNT}/certs/{REGISTRATION_PROXY_ROLE}',
+        _native_registration_role_payload(certificate),
+    )
     _require_native_registration_role(transport, token)
     _require_current_cluster(transport, cluster_id=cluster_id)
 
@@ -256,8 +250,11 @@ def _require_native_registration_role(transport: KV2HTTPTransport, token: str) -
     if policy is None or not _policy_matches(policy, expected):
         raise _deny()
     role = _data(transport, token, f'/v1/auth/{REGISTRATION_AUTH_MOUNT}/certs/{REGISTRATION_PROXY_ROLE}')
-    if (role is None or not _role_matches_native_registration(role)
-            or not same_registration_leaf(role['certificate'], registration_leaf())):
+    if (
+        role is None
+        or not _role_matches_native_registration(role)
+        or not same_registration_leaf(role['certificate'], registration_leaf())
+    ):
         raise _deny()
     code, body = transport._request(f'/v1/auth/{REGISTRATION_AUTH_MOUNT}/certs', method='LIST', token=token)
     if code != 200 or body.get('data', {}).get('keys') != [REGISTRATION_PROXY_ROLE]:
@@ -266,20 +263,28 @@ def _require_native_registration_role(transport: KV2HTTPTransport, token: str) -
 
 def _role_matches_native_registration(role: dict[str, Any]) -> bool:
     required = {
-        'token_policies': [REGISTRATION_POLICY], 'token_no_default_policy': True,
-        'token_type': 'service', 'token_ttl': TOKEN_TTL,
-        'token_max_ttl': TOKEN_MAX_TTL, 'token_explicit_max_ttl': TOKEN_MAX_TTL,
-        'token_period': 0, 'token_num_uses': 0,
+        'token_policies': [REGISTRATION_POLICY],
+        'token_no_default_policy': True,
+        'token_type': 'service',
+        'token_ttl': TOKEN_TTL,
+        'token_max_ttl': TOKEN_MAX_TTL,
+        'token_explicit_max_ttl': TOKEN_MAX_TTL,
+        'token_period': 0,
+        'token_num_uses': 0,
     }
     return (
         all(role.get(key) == value for key, value in required.items())
-        and isinstance(role.get('certificate'), str) and bool(role['certificate'].strip())
+        and isinstance(role.get('certificate'), str)
+        and bool(role['certificate'].strip())
         and role.get('token_bound_cidrs') in (None, [])
     )
 
 
 def apply_bootstrap(
-    cluster_id: str, token: str, *, native_proxy: bool = False,
+    cluster_id: str,
+    token: str,
+    *,
+    native_proxy: bool = False,
 ) -> tuple[int, int]:
     """Apply the qualified native Proxy bootstrap; never issue a registration credential."""
     if not native_proxy:
@@ -291,8 +296,13 @@ def apply_bootstrap(
     row = _registered(cluster_id)
     _require_native_registration_role(transport, token)
     values = OpenBaoConnectionInput(
-        'KAORI Internal Secret Store', 'internal', ENDPOINT, cluster_id,
-        REGISTRATION_AUTH_MOUNT, REGISTRATION_PROXY_ROLE, '',
+        'KAORI Internal Secret Store',
+        'internal',
+        ENDPOINT,
+        cluster_id,
+        REGISTRATION_AUTH_MOUNT,
+        REGISTRATION_PROXY_ROLE,
+        '',
     )
     verify_native_registration_values(values)
     pending = _plan(transport, token)
@@ -361,7 +371,9 @@ def enroll_runtime_readers(cluster_id: str, token: str, declarations: object) ->
             policy = publisher_policy(domain)
             _, data_path, metadata_path = reader_contract(domain)
             policies[policy] = _policy(
-                _LOOKUP, (metadata_path, ('read',)), (data_path, ('create', 'read')),
+                _LOOKUP,
+                (metadata_path, ('read',)),
+                (data_path, ('create', 'read')),
                 ('auth/token/revoke-self', ('update',)),
             )
             enrollment = storage_publisher_enrollment(scope=domain, cluster_id=cluster_id, public_key=key)
@@ -383,11 +395,13 @@ def enroll_runtime_readers(cluster_id: str, token: str, declarations: object) ->
         role_path = mount + '/role/' + enrollment.role
         current = mounts.get(enrollment.mount + '/')
         if current is None:
-            pending.extend([
-                ('/v1/sys/auth/' + enrollment.mount, {'type': 'jwt'}),
-                (config_path, enrollment.config),
-                (role_path, enrollment.role_config),
-            ])
+            pending.extend(
+                [
+                    ('/v1/sys/auth/' + enrollment.mount, {'type': 'jwt'}),
+                    (config_path, enrollment.config),
+                    (role_path, enrollment.role_config),
+                ]
+            )
         elif current.get('type') != 'jwt':
             raise _deny()
         else:
@@ -412,11 +426,24 @@ def enroll_runtime_readers(cluster_id: str, token: str, declarations: object) ->
             role.get(k) != v for k, v in enrollment.role_config.items()
         ):
             raise _deny()
-        if any(config.get(k) not in (None, '', [], {}) for k in (
-            'oidc_discovery_url', 'jwks_url', 'jwks_pairs', 'default_role', 'provider_config',
-        )) or any(role.get(k) not in (None, '', [], {}) for k in (
-            'groups_claim', 'claim_mappings', 'cel_program', 'token_bound_cidrs',
-        )):
+        if any(
+            config.get(k) not in (None, '', [], {})
+            for k in (
+                'oidc_discovery_url',
+                'jwks_url',
+                'jwks_pairs',
+                'default_role',
+                'provider_config',
+            )
+        ) or any(
+            role.get(k) not in (None, '', [], {})
+            for k in (
+                'groups_claim',
+                'claim_mappings',
+                'cel_program',
+                'token_bound_cidrs',
+            )
+        ):
             raise _deny()
         status, response = transport._request(mount + '/role', method='LIST', token=token)
         if status != 200 or response.get('data', {}).get('keys') != [enrollment.role]:

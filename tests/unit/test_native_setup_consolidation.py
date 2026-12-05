@@ -1,4 +1,5 @@
 """Cross-component native setup contracts, no live Docker or provider."""
+
 import subprocess
 from pathlib import Path
 
@@ -56,7 +57,13 @@ def test_late_install_resume_requires_original_boundary_and_no_replay():
     assert source.index('compare_startup_material') < source.index('record "$transition"') < source.index('  drain')
     assert source.index('verify_before_beat') < source.index('up -d --no-deps --pull never beat')
     assert source.index('verify_all') < source.index('record "$qualified"') < source.index('rm -- "$pending"')
-    for forbidden in ('operator init', 'native-storage prepare', 'native-startup-provision', 'db-bootstrap-admin', 'pg_restore'):
+    for forbidden in (
+        'operator init',
+        'native-storage prepare',
+        'native-startup-provision',
+        'db-bootstrap-admin',
+        'pg_restore',
+    ):
         assert forbidden not in source
 
 
@@ -75,7 +82,9 @@ def test_fresh_install_transports_root_without_operator_token_input():
     assert 'bootstrap-secret-store --apply --cluster-id "$cluster" --installer-stdin' in server
     command = (ROOT / 'app/commands/secret_store.py').read_text()
     assert 'apply_bootstrap(cluster_id, token, native_proxy=True)' in command
-    assert command.index('apply_bootstrap(cluster_id, token, native_proxy=True)') < command.index('retire_initial_root(cluster_id, token)')
+    assert command.index('apply_bootstrap(cluster_id, token, native_proxy=True)') < command.index(
+        'retire_initial_root(cluster_id, token)'
+    )
     assert 'retire_initial_root(cluster_id, token)' in command
 
 
@@ -110,60 +119,130 @@ def test_fresh_native_checkpoint_does_not_fallback_to_legacy_authority():
 @pytest.mark.parametrize('method', ['', 'jwt', 'approle', 'native_proxy'])
 def test_checkpoint_rejects_legacy_before_reading_material(method):
     source = (ROOT / 'scripts/devcontainer/lifecycle.sh').read_text()
-    helper = 'qualify_native_checkpoint_material() {' + source.split(
-        'qualify_native_checkpoint_material() {', 1,
-    )[1].split('\n}', 1)[0] + '\n}'
-    result = subprocess.run([
-        'bash', '-c', '''
+    helper = (
+        'qualify_native_checkpoint_material() {'
+        + source.split(
+            'qualify_native_checkpoint_material() {',
+            1,
+        )[1].split('\n}', 1)[0]
+        + '\n}'
+    )
+    result = subprocess.run(
+        [
+            'bash',
+            '-c',
+            """
 set -euo pipefail
 abort() { printf '%s\\n' "$*" >&2; exit 19; }
 root=/nonexistent-kaori-test-target
 registration_result="REGISTRATION_AUTH_METHOD=$1"
-''' + helper + '''
+"""
+            + helper
+            + """
 qualify_native_checkpoint_material
-''', 'fixture', method,
-    ], capture_output=True, text=True, check=False)
+""",
+            'fixture',
+            method,
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
     assert result.returncode == 19
     expected = (
-        'native application configuration unavailable' if method == 'native_proxy'
+        'native application configuration unavailable'
+        if method == 'native_proxy'
         else 'native Proxy registration required for checkpoint qualification'
     )
     assert result.stderr.strip() == expected
 
 
-@pytest.mark.parametrize('path', ['scripts/devcontainer/lifecycle.sh', 'deploy/server/native-lifecycle.sh'])
-@pytest.mark.parametrize(('scenario', 'status', 'stop_count'), [
-    ('success', 0, 1),
-    ('operation-failed', 17, 1),
-    ('start-failed', 7, 1),
-    ('cleanup-failed', 17, 1),
-])
-def test_operator_proxy_cleanup_preserves_failure_and_stops_only_owned_service(path, scenario, status, stop_count):
+@pytest.mark.parametrize(
+    ('path', 'external_postgres'),
+    [
+        ('scripts/devcontainer/lifecycle.sh', 'false'),
+        ('deploy/server/native-lifecycle.sh', 'false'),
+        ('deploy/server/native-lifecycle.sh', 'true'),
+    ],
+)
+@pytest.mark.parametrize(
+    ('scenario', 'status', 'stop_count'),
+    [
+        ('success', 0, 1),
+        ('operation-failed', 17, 1),
+        ('start-failed', 7, 1),
+        ('cleanup-failed', 17, 1),
+    ],
+)
+def test_operator_proxy_cleanup_preserves_failure_and_stops_only_owned_service(
+    path,
+    external_postgres,
+    scenario,
+    status,
+    stop_count,
+):
     source = (ROOT / path).read_text()
-    helpers = source.split("native_proxy_service=''\n", 1)[1].split('wait_registration_proxy() {', 1)[0]
-    result = subprocess.run([
-        'bash', '-c', '''
+
+    if path == 'deploy/server/native-lifecycle.sh':
+        preflight = (SERVER / 'native-preflight.sh').read_text()
+        assert 'external_postgres=false' in preflight
+        assert 'external_postgres=true' in preflight
+        assert 'external_registration=(' in preflight
+        assert source.index('source "$SCRIPT_DIR/native-preflight.sh"') < source.index("native_proxy_service=''")
+
+    helper_start = source.index("native_proxy_service=''\n") + len("native_proxy_service=''\n")
+    stop_start = source.index('stop_native_proxy() {', helper_start)
+    helper_end = source.index('\n}\n', stop_start) + len('\n}\n')
+    helpers = source[helper_start:helper_end]
+
+    result = subprocess.run(
+        [
+            'bash',
+            '-c',
+            """
 set -euo pipefail
 scenario="$1"
+external_postgres="$2"
+
 fixture_compose() {
+  local model="$1"
+  shift
   local service="${@: -1}"
-  printf '%s %s\\n' "$1" "$service"
+  printf '%s %s %s\\n' "$model" "$1" "$service"
   if [[ "$1" = up && "$scenario" = start-failed ]]; then return 7; fi
   if [[ "$1" = stop && "$scenario" = cleanup-failed ]]; then return 9; fi
 }
-compose=(fixture_compose)
+
+compose=(fixture_compose bundled)
+external_registration=(fixture_compose external)
 native_proxy_service=''
-''' + helpers + '''
+"""
+            + helpers
+            + """
 start_native_proxy native-checkpoint-proxy
 if [[ "$scenario" = success ]]; then
   stop_native_proxy native-checkpoint-proxy
 else
   exit 17
 fi
-''', 'fixture', scenario,
-    ], capture_output=True, text=True, check=False)
-    assert result.returncode == status
-    assert result.stdout.splitlines() == ['up native-checkpoint-proxy'] + ['stop native-checkpoint-proxy'] * stop_count
+""",
+            'fixture',
+            scenario,
+            external_postgres,
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+    assert result.returncode == status, result.stderr
+    model = 'external' if external_postgres == 'true' else 'bundled'
+
+    assert result.stdout.splitlines() == [
+        f'{model} up native-checkpoint-proxy',
+        *[f'{model} stop native-checkpoint-proxy'] * stop_count,
+    ]
+
     if scenario == 'cleanup-failed':
         assert 'Native Proxy cleanup failed' in result.stderr
 
@@ -192,7 +271,9 @@ def test_ldap_candidate_receipt_requires_both_exact_reader_proofs():
     source = (SERVER / 'native-ldap-candidate.sh').read_text()
     assert 'distinct-jwt' in source
     assert 'for file in secret-id web.secret-id' in source
-    assert source.index('LDAP committed scope changed between reader probes') < source.index('mv -T -- "$refreshed" "$receipt"')
+    assert source.index('LDAP committed scope changed between reader probes') < source.index(
+        'mv -T -- "$refreshed" "$receipt"'
+    )
 
 
 def test_source_less_version_and_update_check_use_native_qualification_receipt():
@@ -202,7 +283,9 @@ def test_source_less_version_and_update_check_use_native_qualification_receipt()
     assert 'upgrade --check --target NAME' in cli
     assert 'version --qualification --target' in cli
     assert '--native-external-version' in adapter
-    assert adapter.index('bash "$root/deploy/server/deploy.sh" "$version_action"') < adapter.index('discovery=(--check --installed-release')
+    assert adapter.index('bash "$root/deploy/server/deploy.sh" "$version_action"') < adapter.index(
+        'discovery=(--check --installed-release'
+    )
     version_case = lifecycle.split('  --native-version)\n', 1)[1].split('    ;;', 1)[0]
     assert 'require_qualified' in version_case
     assert 'INSTALLED_RELEASE=v%s' in version_case
@@ -235,12 +318,20 @@ def test_local_native_proxy_material_uses_provider_owned_configuration():
     assert install.index('native $scope Proxy material unreadable') < install.index('stage database-redis-start')
 
 
-@pytest.mark.parametrize(('state', 'expected'), [('running', 0), ('exited', 1), ('multiple', 1), ('inspection-failed', 1)])
+@pytest.mark.parametrize(
+    ('state', 'expected'), [('running', 0), ('exited', 1), ('multiple', 1), ('inspection-failed', 1)]
+)
 def test_local_native_proxy_namespace_owner_must_be_running(state, expected):
     source = (ROOT / 'scripts/devcontainer/lifecycle.sh').read_text()
-    helper = 'require_running_native_proxy() {\n' + source.split('require_running_native_proxy() {\n', 1)[1].split('wait_registration_proxy() {', 1)[0]
-    result = subprocess.run([
-        'bash', '-c', '''
+    helper = (
+        'require_running_native_proxy() {\n'
+        + source.split('require_running_native_proxy() {\n', 1)[1].split('wait_registration_proxy() {', 1)[0]
+    )
+    result = subprocess.run(
+        [
+            'bash',
+            '-c',
+            """
 set -euo pipefail
 state="$1"
 abort() { printf '%s\\n' "$*" >&2; exit 1; }
@@ -255,8 +346,16 @@ fixture_compose() {
 }
 compose=(fixture_compose)
 native_proxy_service=native-checkpoint-proxy
-''' + helper + 'require_running_native_proxy\n', 'fixture', state,
-    ], capture_output=True, text=True, check=False)
+"""
+            + helper
+            + 'require_running_native_proxy\n',
+            'fixture',
+            state,
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
     assert result.returncode == expected
     assert result.stdout == ''
     if expected:
@@ -266,7 +365,9 @@ native_proxy_service=native-checkpoint-proxy
 def test_local_proxy_retry_checks_namespace_before_and_after_comparison():
     source = (ROOT / 'scripts/devcontainer/lifecycle.sh').read_text()
     registration = source.split('wait_registration_proxy() {', 1)[1].split('verify_registration() {', 1)[0]
-    checkpoint = source.split('start_native_proxy native-checkpoint-proxy', 1)[1].split("abort 'native checkpoint Proxy comparison failed'", 1)[0]
+    checkpoint = source.split('start_native_proxy native-checkpoint-proxy', 1)[1].split(
+        "abort 'native checkpoint Proxy comparison failed'", 1
+    )[0]
     for body in (registration, checkpoint):
         assert body.index('require_running_native_proxy') < body.index('run --rm --no-deps -T')
         assert body.rindex('require_running_native_proxy') > body.index('run --rm --no-deps -T')

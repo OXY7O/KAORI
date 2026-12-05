@@ -43,7 +43,9 @@ TITLE_GUIDE_TEMPLATES = (
     'integrations/overview.html',
     'integrations/delivery/notification_channels/index.html',
     'integrations/delivery/notification_channels/partials/_channels_workspace.html',
-    'platform_operations/data_lifecycle/index.html',
+    'platform_operations/data_lifecycle/partials/_domain_workspace.html',
+    'platform_operations/data_lifecycle/partials/_history.html',
+    'platform_operations/data_lifecycle/partials/_storage.html',
     'kubernetes/tenant/partials/_tenant_discovery.html',
     'kubernetes/tenant/partials/_tenant_form.html',
     'kubernetes/tenant/partials/_tenant_memberships_workspace.html',
@@ -77,9 +79,36 @@ def test_title_level_guides_use_canonical_variant_and_preserve_scope() -> None:
         source = _read(template)
         assert 'info_tip.render(' in source, template
         assert "variant='guide'" in source, template
-        # Data Lifecycle uses the approved top placement to avoid its header edge.
-        expected_placement = 'top' if template == 'platform_operations/data_lifecycle/index.html' else 'right'
-        assert f"placement='{expected_placement}'" in source, template
+        assert "placement='right'" in source, template
+
+    # #5749 supersedes the earlier Data Lifecycle footer Guide.
+    lifecycle = _read('platform_operations/data_lifecycle/index.html')
+    assert 'info_tip.render(' not in lifecycle
+    assert 'Execution Boundary' in lifecycle
+    assert 'data-lifecycle-execution-boundary-description' in lifecycle
+    assert "current_user.has_permission('jobs.view')" in lifecycle
+    assert "url_for('jobs.executions')" in lifecycle
+
+    policy = _read('platform_operations/data_lifecycle/partials/_domain_workspace.html')
+    assert policy.count("variant='guide'") == 9
+    for domain in (
+        'alert-incident',
+        'audit-event',
+        'analytics-snapshots',
+        'generated-reports',
+        'job-executions',
+        'notification-delivery',
+        'activity-audit',
+        'runtime-observations',
+        'tenant-audit-evidence',
+    ):
+        assert f'data-lifecycle-{domain}-policy-guide' in policy
+
+    for template, identifier in (
+        ('_history.html', 'data-lifecycle-archive-history-guide'),
+        ('_storage.html', 'data-lifecycle-archive-storage-guide'),
+    ):
+        assert identifier in _read(f'platform_operations/data_lifecycle/partials/{template}')
 
     # Namespace Access delegates its title-level Guide to the included registry.
     wrapper = _read('kubernetes/tenant/partials/_tenant_namespace_access_workspace.html')
@@ -127,7 +156,6 @@ GITHUB_TITLE_GUIDES = {
     'integrations/source_control/github/partials/_detail_validation.html': 'github-full-validation-guide',
     'integrations/source_control/github/partials/_detail_inventory.html': 'github-inventory-lifecycle-guide',
     'integrations/source_control/github/partials/_detail_runtime.html': 'github-runtime-health-guide',
-    'integrations/source_control/github/partials/_runtime_jobs.html': 'github-runtime-jobs-guide',
     'integrations/source_control/github/partials/_runtime_deliveries.html': 'github-runtime-deliveries-guide',
 }
 
@@ -152,6 +180,23 @@ def test_github_title_guides_explicitly_render_the_labeled_guide_variant() -> No
     assert 'title_extra=connection_title_tip' in detail
     for source in (validation, inventory, runtime):
         assert 'title_extra=info_tip.render(' in source
+
+    # Runtime & History now delegates immutable observations to the
+    # shared provider-neutral history workspace instead of a job list.
+    assert 'integrations/partials/_runtime_history.html' in runtime
+    assert "runtime_history_id='github-runtime-history'" in runtime
+    assert "runtime_history_route_args={'installation_id': installation.id}" in runtime
+    assert 'Operations Center owns JobExecution' in runtime
+    assert 'not repository synchronization or provider-side runtime history' in runtime
+    assert 'Signed Webhook Deliveries' in runtime
+    assert '_runtime_jobs.html' not in runtime
+
+    history = _read('integrations/partials/_runtime_history.html')
+    assert 'Recent Runtime Observations' in history
+    assert 'data-kaori-runtime-history-standard-v2' in history
+    assert 'History follows the shared Data Lifecycle policy.' in history
+    assert "current_user.has_permission('platform_operations.view_data_lifecycle')" in history
+    assert 'pagination_ui.footer_classes()' in history
 
     # Assert the rendered trigger, not the obsolete conditional's literal
     # source text: canonical Info Tip also supports the 'action' variant.

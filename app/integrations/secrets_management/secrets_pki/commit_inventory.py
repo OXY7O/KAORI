@@ -98,7 +98,9 @@ def commit_local_openbao_inventory(
 
 
 def _commit_inventory(
-    integration_instance_id: int, evidence: KV2CollectionEvidence, *,
+    integration_instance_id: int,
+    evidence: KV2CollectionEvidence,
+    *,
     openbao_scope: LocalOpenBaoInventoryScope | None = None,
 ) -> KV2CommitSummary:
     _validate_kv2_collection_evidence(evidence)

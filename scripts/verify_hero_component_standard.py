@@ -1387,7 +1387,7 @@ def _verify_hero_context_semantics() -> None:
     _require_tokens(
         registry,
         (
-            "{% if permitted and label %}",
+            '{% if permitted and label %}',
             'url_for(endpoint)',
             'data-kaori-hero-cta="integration-navigation"',
             'data-kaori-hero-cta-endpoint="{{ endpoint }}"',
@@ -1403,7 +1403,7 @@ def _verify_hero_context_semantics() -> None:
             "context_header_status('Automation Control Plane', 'Execution Boundary', 'Not Admitted', 'warning')",
             "context_metric('shield-check', 'Approval', 'Required'",
             "integration_navigation('integrations.ansible', permitted=true)",
-            "{% if total_connections == 0 %}",
+            '{% if total_connections == 0 %}',
             "context_info('info', 'Register a source connection to begin.')",
         ),
         'Infrastructure Automation Hero semantic pilot',
@@ -1416,8 +1416,7 @@ def _verify_hero_context_semantics() -> None:
 def _verify_migrated_integration_navigation() -> None:
     """Keep the first domain batch on the shared exact-destination contract."""
     permission_guard = (
-        "integration_permitted=current_user.is_authenticated and "
-        "current_user.has_permission('integrations.manage')"
+        "integration_permitted=current_user.is_authenticated and current_user.has_permission('integrations.manage')"
     )
     consumers = {
         'storage/object_storage/dashboard/partials/_hero.html': 'integrations.storage',
@@ -1451,7 +1450,7 @@ def _verify_migrated_integration_navigation() -> None:
         (
             "'Open Storage Inventory'",
             "url_for('object_storage_inventory.overview')",
-            "integration_endpoint=alert_action_endpoint",
+            'integration_endpoint=alert_action_endpoint',
             (
                 "'integrations.alertmanager' if alert_source.resolved_source == 'alertmanager' "
                 "else 'integrations.metrics_sources'"
@@ -1549,8 +1548,11 @@ def _verify_integration_hero_accessories() -> None:
     if detail.count('page_hero.context_status_badge(source_posture,') != 2:
         raise AssertionError('Integration detail initial and OOB Hero posture must share the same badge')
     adapter = _read(TEMPLATES / 'integrations/components/_semantic_status.html')
-    _require_tokens(adapter, ('macro integration_hero_status(', 'table_label.semantic_tone(value)',
-                              'page_hero.context_status_badge(label,'), 'Integration Hero status adapter')
+    _require_tokens(
+        adapter,
+        ('macro integration_hero_status(', 'table_label.semantic_tone(value)', 'page_hero.context_status_badge(label,'),
+        'Integration Hero status adapter',
+    )
 
 
 def _verify_remaining_context_exceptions() -> None:
@@ -1559,19 +1561,25 @@ def _verify_remaining_context_exceptions() -> None:
     for source in (admin, oob):
         _require_tokens(
             source,
-            ('id="kubernetes-admin-context-status"',
-             'page_hero.context_status_badge(administration_status_label, administration_status_tone)'),
+            (
+                'id="kubernetes-admin-context-status"',
+                'page_hero.context_status_badge(administration_status_label, administration_status_tone)',
+            ),
             'Kubernetes Administration Hero status',
         )
     _require_tokens(
         _read(TEMPLATES / 'settings/account/partials/_hero.html'),
-        ("context_header_status('Account Posture'", "current_user.account_is_active", "'Personal Account'"),
+        ("context_header_status('Account Posture'", 'current_user.account_is_active', "'Personal Account'"),
         'Account Hero lifecycle status',
     )
     _require_tokens(
         _read(TEMPLATES / 'integrations/secrets_management/openbao/detail.html'),
-        ('page_hero.context_card(', 'row.integration_instance.readiness_status',
-         "'Credential Authority', 'Pending'", "url_for('openbao.index')"),
+        (
+            'page_hero.context_card(',
+            'row.integration_instance.readiness_status',
+            "'Credential Authority', 'Pending'",
+            "url_for('openbao.index')",
+        ),
         'OpenBao committed connection context',
     )
 
@@ -1606,16 +1614,18 @@ def _hero_context_census() -> list[dict[str, object]]:
         explicit = sorted(set(explicit_pattern.findall(source)))
         destinations = sorted(set(destination_pattern.findall(source)))
         direct = [call for call in calls if call['macro'] == 'integration_navigation']
-        records.append({
-            'template': path.relative_to(ROOT).as_posix(),
-            'calls': calls,
-            'shared_wrappers': wrappers,
-            'integration_url_candidates': destinations,
-            'explicit_integration_endpoints': explicit,
-            'explicit_endpoint_expression': 'integration_endpoint=' in source,
-            'declared_permission_expression': 'integration_permitted=' in source or 'permitted=' in source,
-            'review_raw_or_indirect_destination': bool(destinations and not explicit and not direct),
-        })
+        records.append(
+            {
+                'template': path.relative_to(ROOT).as_posix(),
+                'calls': calls,
+                'shared_wrappers': wrappers,
+                'integration_url_candidates': destinations,
+                'explicit_integration_endpoints': explicit,
+                'explicit_endpoint_expression': 'integration_endpoint=' in source,
+                'declared_permission_expression': 'integration_permitted=' in source or 'permitted=' in source,
+                'review_raw_or_indirect_destination': bool(destinations and not explicit and not direct),
+            }
+        )
     return records
 
 

@@ -12,7 +12,8 @@
 } %}
 {% if items %}
     <div class="overflow-x-auto overscroll-x-contain">
-        <table class="{{ table_ui.table_classes('min-w-[72rem]') }}" aria-label="Activity Register">
+        <table class="{{ table_ui.table_classes('min-w-[72rem]') }}"
+               aria-label="Activity Register">
             <thead class="{{ table_ui.head_classes() }}">
                 <tr>
                     <th scope="col" class="{{ table_ui.header_cell_classes() }}">Activity</th>
@@ -60,12 +61,12 @@
     {% include "components/states/_empty_state.html" %}
 {% endif %}
 {{ registry_ui.footer('access.activity_audit.index',
-    'activity-register-workspace',
-    'operational-activity-loading',
-    pagination,
-    query_params,
-    pagination.allowed_per_page,
-    resource_label='Activities',
-    rows_aria_label='Rows Per Page',
-    control_name='activity-register',
-    noscript_submit=true, sync=audit_sync) }}
+'activity-register-workspace',
+'operational-activity-loading',
+pagination,
+query_params,
+pagination.allowed_per_page,
+resource_label='Activities',
+rows_aria_label='Rows Per Page',
+control_name='activity-register',
+noscript_submit=true, sync=audit_sync) }}

@@ -74,9 +74,13 @@ def _scope(selection: RuntimeSelection, *, lock: bool = False) -> tuple[dict[str
             if row.storage_binding != expected:
                 raise ValueError('Historical scope contains an unqualified binding.')
         entries.append([row.id, uri, size, row.status, str(row.updated_at), row.job_execution_id, row.storage_binding])
-    digest = hashlib.sha256(json.dumps(
-        [selection.epoch, revision, profile, entries], sort_keys=True, separators=(',', ':'),
-    ).encode()).hexdigest()
+    digest = hashlib.sha256(
+        json.dumps(
+            [selection.epoch, revision, profile, entries],
+            sort_keys=True,
+            separators=(',', ':'),
+        ).encode()
+    ).hexdigest()
     return {'count': len(rows), 'scope': digest, 'revision': revision, **profile}, rows
 
 
@@ -105,7 +109,11 @@ def validate_historical_acknowledgement(values: Mapping[str, str]) -> str:
 
 
 def parse_historical_choice(
-    values: Mapping[str, str], selection: RuntimeSelection, *, target_backend: str, target_revision: str | None,
+    values: Mapping[str, str],
+    selection: RuntimeSelection,
+    *,
+    target_backend: str,
+    target_revision: str | None,
 ) -> dict[str, str]:
     """Reject stale acknowledgement before queueing. Never accept client-provided object identities."""
     choice = validate_historical_acknowledgement(values)
@@ -127,13 +135,21 @@ def _require_changed_destination(scope: Mapping[str, Any], backend: str, revisio
     if backend != 's3' or not revision:
         raise ValueError('New storage destination is unqualified.')
     target = cutover._row('report', revision)
-    if (https_origin(target.endpoint_url, endpoint=True) == https_origin(scope['endpoint_url'], endpoint=True)
-            and target.bucket == scope['bucket'] and target.prefix == scope['prefix']):
+    if (
+        https_origin(target.endpoint_url, endpoint=True) == https_origin(scope['endpoint_url'], endpoint=True)
+        and target.bucket == scope['bucket']
+        and target.prefix == scope['prefix']
+    ):
         raise ValueError('Disconnect requires a different storage destination, not credential rotation.')
 
 
 def stage_historical_disconnect(
-    selection: RuntimeSelection, decision: object, *, target_backend: str, target_revision: str | None, actor_id: int,
+    selection: RuntimeSelection,
+    decision: object,
+    *,
+    target_backend: str,
+    target_revision: str | None,
+    actor_id: int,
 ) -> int:
     """Detach only reviewed references under the transition transaction, never delete objects."""
     require_exclusive_runtime_lock('report')
@@ -148,29 +164,50 @@ def stage_historical_disconnect(
         raise ValueError('Historical report scope changed. Reopen the dialog and review.')
     _require_changed_destination(scope, target_backend, target_revision)
     groups = [f'report:{row.id}' for row in rows]
-    if db.session.scalar(select(JobExecution.id).where(
-        JobExecution.job_type == 'report_generation', JobExecution.resource_group.in_(groups),
-        JobExecution.status.in_({'queued', 'running', 'retrying', 'cancel_requested'}),
-    ).limit(1)) is not None:
+    if (
+        db.session.scalar(
+            select(JobExecution.id)
+            .where(
+                JobExecution.job_type == 'report_generation',
+                JobExecution.resource_group.in_(groups),
+                JobExecution.status.in_({'queued', 'running', 'retrying', 'cancel_requested'}),
+            )
+            .limit(1)
+        )
+        is not None
+    ):
         raise ValueError('Historical reports have active generation jobs.')
     timestamp = datetime.now(UTC).isoformat()
     for row in rows:
         row.storage_disconnect = {
-            'schema_version': 1, 'mode': 'disconnect', 'actor_id': actor_id,
-            'decided_at': timestamp, 'source_epoch': selection.epoch, 'scope': scope['scope'],
+            'schema_version': 1,
+            'mode': 'disconnect',
+            'actor_id': actor_id,
+            'decided_at': timestamp,
+            'source_epoch': selection.epoch,
+            'scope': scope['scope'],
             'original_destination': {name: scope[name] for name in _PROFILE_FIELDS},
-            'original_uri': row.file_path, 'original_binding': row.storage_binding,
-            'original_size_bytes': row.file_size_bytes, 'original_updated_at': str(row.updated_at),
+            'original_uri': row.file_path,
+            'original_binding': row.storage_binding,
+            'original_size_bytes': row.file_size_bytes,
+            'original_updated_at': str(row.updated_at),
         }
         # Remove the operational locator, not the object or the original evidence.
         row.file_path = None
         row.storage_binding = None
     stage_operational_activity(
-        user_id=actor_id, event_type='report_storage_transition', status='info',
+        user_id=actor_id,
+        event_type='report_storage_transition',
+        status='info',
         title='Historical Report Access Disconnected',
         message='Operator accepted loss of download access. Original records and objects were preserved.',
-        metadata={'scope': scope['scope'], 'reference_count': len(rows), 'source_epoch': selection.epoch,
-                  'target_backend': target_backend, 'target_revision': target_revision},
+        metadata={
+            'scope': scope['scope'],
+            'reference_count': len(rows),
+            'source_epoch': selection.epoch,
+            'target_backend': target_backend,
+            'target_revision': target_revision,
+        },
     )
     db.session.flush()
     return len(rows)

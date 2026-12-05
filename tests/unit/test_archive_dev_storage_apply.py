@@ -12,8 +12,9 @@ from app.platform_operations.data_lifecycle import storage_apply
 
 @pytest.fixture
 def setup_configuration(monkeypatch):
-    actor = SimpleNamespace(id=1, is_active=True, is_external=False, auth_session_version=2,
-                            has_permission=Mock(return_value=True))
+    actor = SimpleNamespace(
+        id=1, is_active=True, is_external=False, auth_session_version=2, has_permission=Mock(return_value=True)
+    )
     session = Mock()
     session.get.return_value = actor
     authority = SimpleNamespace(phase='idle', epoch=0, active_source='legacy', active_receipt=None)
@@ -23,23 +24,36 @@ def setup_configuration(monkeypatch):
     monkeypatch.setattr(configuration, 'require_configuration_quiescence', Mock())
     monkeypatch.setattr(configuration, '_locked_state', Mock(return_value=authority))
     monkeypatch.setattr(configuration, 'stage_operational_activity', Mock())
-    monkeypatch.setattr(configuration, 'stage_configured_local_profile',
-                        Mock(return_value=SimpleNamespace(revision='a' * 32, verified_digest='b' * 64)))
+    monkeypatch.setattr(
+        configuration,
+        'stage_configured_local_profile',
+        Mock(return_value=SimpleNamespace(revision='a' * 32, verified_digest='b' * 64)),
+    )
     monkeypatch.setattr(configuration, '_verify_s3', Mock(return_value='b' * 64))
     return actor, session, authority
 
 
 def _job(backend='local'):
-    return SimpleNamespace(id=1, requested_by_user_id=1, status='running', payload_json={
-        'configuration_only': True, 'epoch': 0, 'backend': backend,
-        'revision': None if backend == 'local' else 'a' * 32, 'auth_generation': 2,
-        'local_path': '/managed/storage' if backend == 'local' else None,
-        '_progress': {'percent': 10},
-    })
+    return SimpleNamespace(
+        id=1,
+        requested_by_user_id=1,
+        status='running',
+        payload_json={
+            'configuration_only': True,
+            'epoch': 0,
+            'backend': backend,
+            'revision': None if backend == 'local' else 'a' * 32,
+            'auth_generation': 2,
+            'local_path': '/managed/storage' if backend == 'local' else None,
+            '_progress': {'percent': 10},
+        },
+    )
 
 
-@pytest.mark.parametrize('domain,permission', [('report', 'reports.manage_storage'),
-    ('archive', 'platform_operations.manage_data_lifecycle')])
+@pytest.mark.parametrize(
+    'domain,permission',
+    [('report', 'reports.manage_storage'), ('archive', 'platform_operations.manage_data_lifecycle')],
+)
 @pytest.mark.parametrize('backend', ['local', 's3'])
 def test_global_configuration_selects_verified_target(setup_configuration, domain, permission, backend):
     actor, session, authority = setup_configuration
@@ -61,8 +75,10 @@ def test_global_configuration_selects_verified_target(setup_configuration, domai
 
 
 @pytest.mark.parametrize('domain', ['report', 'archive'])
-@pytest.mark.parametrize('invalid', [{'auth_generation': 1}, {'historical_ack': True},
-                                    {'_progress': 'invalid'}, {'configuration_only': False}])
+@pytest.mark.parametrize(
+    'invalid',
+    [{'auth_generation': 1}, {'historical_ack': True}, {'_progress': 'invalid'}, {'configuration_only': False}],
+)
 def test_configuration_rejects_stale_actor_and_unqualified_payload(setup_configuration, domain, invalid):
     _, _, authority = setup_configuration
     job = _job()
@@ -108,8 +124,9 @@ def test_postgresql_configuration_capability_is_environment_independent(monkeypa
     app = Flask(__name__)
     app.config['APP_ENV'] = environment
     app.extensions['sqlalchemy'] = object()
-    monkeypatch.setattr(runtime_lock, 'db', SimpleNamespace(engine=SimpleNamespace(
-        dialect=SimpleNamespace(name='postgresql'))))
+    monkeypatch.setattr(
+        runtime_lock, 'db', SimpleNamespace(engine=SimpleNamespace(dialect=SimpleNamespace(name='postgresql')))
+    )
     with app.app_context():
         assert runtime_lock.storage_configuration_available()
 
@@ -151,12 +168,15 @@ def test_configuration_quiescence_only_checks_storage_jobs(monkeypatch):
         configuration.require_configuration_quiescence(current_job_id=17)
 
 
-@pytest.mark.parametrize('reason,code', [
-    ('Storage operation estate is not quiescent.', 'storage_configuration_busy'),
-    ('Report and Archive storage directories overlap.', 'storage_configuration_local_overlap'),
-    ('Storage configuration payload is unqualified.', 'storage_configuration_payload'),
-    ('synthetic-private-value', 'storage_configuration_failed'),
-])
+@pytest.mark.parametrize(
+    'reason,code',
+    [
+        ('Storage operation estate is not quiescent.', 'storage_configuration_busy'),
+        ('Report and Archive storage directories overlap.', 'storage_configuration_local_overlap'),
+        ('Storage configuration payload is unqualified.', 'storage_configuration_payload'),
+        ('synthetic-private-value', 'storage_configuration_failed'),
+    ],
+)
 def test_configuration_failure_reasons_are_bounded(reason, code):
     assert configuration.configuration_failure_code(ValueError(reason)) == code
     assert 'synthetic-private-value' not in configuration.configuration_failure_message(code)

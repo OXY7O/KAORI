@@ -75,7 +75,8 @@ def test_pair_intent_commits_before_copy_and_failure_keeps_drain(monkeypatch):
     with pytest.raises(OSError, match='interrupted'):
         reconciliation.prepare_reconciled_local_pair(
             expected_epochs={'archive': 0, 'report': 0},
-            retained_revisions={'archive': None, 'report': None}, actor_id=1,
+            retained_revisions={'archive': None, 'report': None},
+            actor_id=1,
         )
     session.commit.assert_called_once()
     session.rollback.assert_called_once()
@@ -86,28 +87,41 @@ def test_pair_selection_rolls_back_both_on_second_failure(monkeypatch, tmp_path)
     monkeypatch.setattr(reconciliation, 'db', SimpleNamespace(session=session))
     monkeypatch.setattr(reconciliation, 'storage_runtime_pair_lock', nullcontext)
     monkeypatch.setattr(reconciliation, 'require_transition_quiescence', Mock())
-    monkeypatch.setattr(reconciliation, '_locked_authority', Mock(
-        return_value=SimpleNamespace(active_source='legacy', requested_backend='local'),
-    ))
-    monkeypatch.setattr(local_profile, 'require_local_profile', lambda domain: SimpleNamespace(
-        root_dir=str(tmp_path / domain),
-    ))
+    monkeypatch.setattr(
+        reconciliation,
+        '_locked_authority',
+        Mock(
+            return_value=SimpleNamespace(active_source='legacy', requested_backend='local'),
+        ),
+    )
+    monkeypatch.setattr(
+        local_profile,
+        'require_local_profile',
+        lambda domain: SimpleNamespace(
+            root_dir=str(tmp_path / domain),
+        ),
+    )
     staged = Mock(side_effect=[{'domain': 'archive'}, ValueError('second target changed')])
     monkeypatch.setattr(transition_coordinator, '_stage_prepared_selection', staged)
     with pytest.raises(ValueError, match='second target changed'):
         reconciliation.commit_reconciled_local_pair(
-            tokens={'archive': 'a', 'report': 'r'}, epochs={'archive': 1, 'report': 1}, actor_id=1,
+            tokens={'archive': 'a', 'report': 'r'},
+            epochs={'archive': 1, 'report': 1},
+            actor_id=1,
         )
     assert staged.call_count == 2
     session.commit.assert_not_called()
     session.rollback.assert_called_once()
 
 
-@pytest.mark.parametrize('free, existing, accepted', [
-    (5, False, False),
-    (6, False, True),
-    (0, True, True),
-])
+@pytest.mark.parametrize(
+    'free, existing, accepted',
+    [
+        (5, False, False),
+        (6, False, True),
+        (0, True, True),
+    ],
+)
 def test_report_relocation_preflight_accounts_for_reusable_copies(roots, monkeypatch, free, existing, accepted):
     from app.reports.storage import local_configuration as configuration
 
@@ -164,9 +178,13 @@ def test_report_same_root_qualifies_retained_source_before_save(roots, monkeypat
     monkeypatch.setattr(configuration, 'report_local_root', lambda: source.root_dir)
     monkeypatch.setattr(configuration, '_verify_local', Mock())
     monkeypatch.setattr(configuration, '_registry_rows', lambda _: [])
-    monkeypatch.setattr(configuration, '_report_inventory', lambda *args, **kwargs: [
-        {'id': 1, 'key': 'report.pdf', 'size': 6},
-    ])
+    monkeypatch.setattr(
+        configuration,
+        '_report_inventory',
+        lambda *args, **kwargs: [
+            {'id': 1, 'key': 'report.pdf', 'size': 6},
+        ],
+    )
     monkeypatch.setattr(configuration, 'stage_operational_activity', Mock())
     if missing:
         with pytest.raises(configuration.ReportLocalRelocationError, match='source'):
@@ -193,9 +211,13 @@ def test_report_relocation_rejects_invalid_old_binding_before_copy(roots, monkey
     monkeypatch.setattr(configuration, 'report_local_root', lambda: source.root_dir)
     monkeypatch.setattr(configuration, '_verify_local', Mock())
     monkeypatch.setattr(configuration, '_registry_rows', lambda _: [SimpleNamespace(id=1, storage_binding={})])
-    monkeypatch.setattr(configuration, '_report_inventory', lambda *args, **kwargs: [
-        {'id': 1, 'key': 'report.pdf', 'size': 6},
-    ])
+    monkeypatch.setattr(
+        configuration,
+        '_report_inventory',
+        lambda *args, **kwargs: [
+            {'id': 1, 'key': 'report.pdf', 'size': 6},
+        ],
+    )
     monkeypatch.setattr(configuration, 'require_exact_binding', Mock(side_effect=ValueError('binding differs')))
     with pytest.raises(ValueError, match='binding differs'):
         configuration.stage_development_local_path(str(target.root_dir), actor_id=1, committed=True)
@@ -222,9 +244,17 @@ def test_report_default_storage_creates_managed_directory(tmp_path, monkeypatch,
         assert target.is_dir()
 
 
-@pytest.mark.parametrize('relative', ['outside/reports', 'instance', 'instance/artifact-storage',
-                                      'instance/report-render-staging', 'instance/artifact-storage/archive/new',
-                                      'instance/artifact-storage/archives/new'])
+@pytest.mark.parametrize(
+    'relative',
+    [
+        'outside/reports',
+        'instance',
+        'instance/artifact-storage',
+        'instance/report-render-staging',
+        'instance/artifact-storage/archive/new',
+        'instance/artifact-storage/archives/new',
+    ],
+)
 def test_report_default_storage_rejects_unmanaged_paths_before_mkdir(tmp_path, relative):
     from flask import Flask
 

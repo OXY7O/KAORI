@@ -28,9 +28,14 @@ def test_local_writer_tracks_exact_keys_and_denies_other_reads(monkeypatch, tmp_
     source.write_bytes(b'artifact')
     row = SimpleNamespace(root_dir=str(root), revision='a' * 32, verified_digest='b' * 64)
     monkeypatch.setattr(runtime_writer, 'require_local_profile', lambda *_: row)
-    monkeypatch.setattr(runtime_writer, 'build_artifact_binding', lambda domain, backend, **kw: {
-        'target_digest': row.verified_digest, 'object_keys': sorted(kw['object_keys']),
-    })
+    monkeypatch.setattr(
+        runtime_writer,
+        'build_artifact_binding',
+        lambda domain, backend, **kw: {
+            'target_digest': row.verified_digest,
+            'object_keys': sorted(kw['object_keys']),
+        },
+    )
     with runtime_writer.open_committed_writer('report') as writer:
         stored = writer.save_file(source, 'reports/one')
         assert stored.uri == 'local:reports/one'

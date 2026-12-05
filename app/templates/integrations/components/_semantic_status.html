@@ -46,7 +46,6 @@
         ) }}
     {% endif %}
 {%- endmacro %}
-
 {# Hero-specific presentation preserves the canonical semantic tone and leaves table badges unchanged. #}
 {% macro integration_hero_status(value, label) -%}
     {% set tone = table_label.semantic_tone(value)|trim %}

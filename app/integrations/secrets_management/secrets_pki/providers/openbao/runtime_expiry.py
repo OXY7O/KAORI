@@ -56,7 +56,7 @@ def _timestamp(value: object) -> datetime:
     return datetime.fromisoformat(value.replace('Z', '+00:00'))
 
 
-def _printable(value: str) -> bool:
+def _printable(value: object) -> bool:
     return isinstance(value, str) and 1 <= len(value) <= 4096 and all(33 <= ord(c) <= 126 for c in value)
 
 
@@ -129,7 +129,11 @@ def observe_runtime_expiry(
             raise _deny()
         if expected_accessor is not None:
             accessor = data.get('secret_id_accessor')
-            if not isinstance(accessor, str) or not accessor.isascii() or not hmac.compare_digest(accessor, expected_accessor):
+            if (
+                not isinstance(accessor, str)
+                or not accessor.isascii()
+                or not hmac.compare_digest(accessor, expected_accessor)
+            ):
                 raise _deny()
         created = _timestamp(data.get('creation_time'))
         expires = _timestamp(data.get('expiration_time'))
@@ -137,9 +141,7 @@ def observe_runtime_expiry(
         _authority(transport, token)
         now = datetime.now(UTC)
         if not (
-            timedelta(0) <= now - started_at <= _MAX_AGE
-            and created <= now
-            and timedelta(0) < expires - created <= _TTL
+            timedelta(0) <= now - started_at <= _MAX_AGE and created <= now and timedelta(0) < expires - created <= _TTL
         ):
             raise _deny()
         return RuntimeExpiryObservation(scope, cluster_id, delivery_ref, started_at, expires)

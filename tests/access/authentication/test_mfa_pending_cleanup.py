@@ -48,18 +48,34 @@ def test_inactive_enrollment_boundary(factor: cleanup.PendingMetadata, reason: s
         (replace(PENDING, enabled=True), None),
         (replace(PENDING, enabled=True, replacement_seed_present=True), 'invalid_owner'),
         (
-            replace(PENDING, enabled=True, replacement_seed_present=True, replacement_generation=7,
-                    replacement_expires_at=NOW),
+            replace(
+                PENDING,
+                enabled=True,
+                replacement_seed_present=True,
+                replacement_generation=7,
+                replacement_expires_at=NOW,
+            ),
             'expired',
         ),
         (
-            replace(PENDING, enabled=True, replacement_seed_present=True, replacement_generation=7,
-                    replacement_expires_at=NOW + timedelta(minutes=1)),
+            replace(
+                PENDING,
+                enabled=True,
+                replacement_seed_present=True,
+                replacement_generation=7,
+                replacement_expires_at=NOW + timedelta(minutes=1),
+            ),
             None,
         ),
         (
-            replace(PENDING, enabled=True, replacement_seed_present=True, replacement_generation=7,
-                    replacement_expires_at=NOW + timedelta(minutes=1), replacement_provider_proof={}),
+            replace(
+                PENDING,
+                enabled=True,
+                replacement_seed_present=True,
+                replacement_generation=7,
+                replacement_expires_at=NOW + timedelta(minutes=1),
+                replacement_provider_proof={},
+            ),
             'invalid_provider_proof',
         ),
     ],
@@ -70,9 +86,7 @@ def test_enabled_factor_only_classifies_replacement(factor: cleanup.PendingMetad
 
 
 @pytest.mark.parametrize('condition', ('valid', 'stale_revision', 'wrong_link', 'wrong_dn', 'ambiguous', 'disabled'))
-def test_ldap_proof_cleanup_reads_only_committed_binding(
-    condition: str, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_ldap_proof_cleanup_reads_only_committed_binding(condition: str, monkeypatch: pytest.MonkeyPatch) -> None:
     account = replace(ACCOUNT, source='ldap_directory', subject='stable')
     proof = LdapReauthenticationProof(
         ExternalCredentialProof(7, 3, 11), 'stable', ldap_binding_fingerprint('stable', 'cn=fixture'), NOW
@@ -139,35 +153,41 @@ def test_bounded_page_rechecks_metadata_and_skips_contended_rows(
 
 
 @pytest.mark.parametrize('failure', (False, True))
-def test_database_cleanup_is_secret_free_atomic_and_idempotent(
-    failure: bool, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_database_cleanup_is_secret_free_atomic_and_idempotent(failure: bool, monkeypatch: pytest.MonkeyPatch) -> None:
     # SQLite verifies actual DML/rollback and projection, not PostgreSQL locking.
     engine = sa.create_engine('sqlite+pysqlite:///:memory:')
     with engine.connect() as connection:
-        connection.execute(sa.text(
-            'CREATE TABLE users (id INTEGER PRIMARY KEY, auth_session_version BIGINT, auth_source TEXT, '
-            'external_id TEXT, account_is_active BOOLEAN, deleted_at DATETIME)'
-        ))
-        connection.execute(sa.text(
-            'CREATE TABLE authentication_mfa_factors (id INTEGER PRIMARY KEY, user_id INTEGER, '
-            'totp_secret TEXT, enabled BOOLEAN, recovery_hashes JSON, last_accepted_step BIGINT, '
-            'enrollment_generation BIGINT, enrollment_authenticated BOOLEAN, enrollment_expires_at DATETIME, '
-            'replacement_totp_secret TEXT, replacement_generation BIGINT, replacement_expires_at DATETIME, '
-            'replacement_provider_proof JSON, updated_at DATETIME)'
-        ))
+        connection.execute(
+            sa.text(
+                'CREATE TABLE users (id INTEGER PRIMARY KEY, auth_session_version BIGINT, auth_source TEXT, '
+                'external_id TEXT, is_active BOOLEAN, deleted_at DATETIME)'
+            )
+        )
+        connection.execute(
+            sa.text(
+                'CREATE TABLE authentication_mfa_factors (id INTEGER PRIMARY KEY, user_id INTEGER, '
+                'totp_secret TEXT, enabled BOOLEAN, recovery_hashes JSON, last_accepted_step BIGINT, '
+                'enrollment_generation BIGINT, enrollment_authenticated BOOLEAN, enrollment_expires_at DATETIME, '
+                'replacement_totp_secret TEXT, replacement_generation BIGINT, replacement_expires_at DATETIME, '
+                'replacement_provider_proof JSON, updated_at DATETIME)'
+            )
+        )
         Notification.__table__.create(connection)
-        connection.execute(sa.text(
-            "INSERT INTO users VALUES (42, 7, 'database', NULL, true, NULL), "
-            "(43, 7, 'database', NULL, true, NULL), (44, 7, 'database', NULL, true, NULL)"
-        ))
-        connection.execute(sa.text(
-            "INSERT INTO authentication_mfa_factors VALUES "
-            "(1, 42, 'opaque-inactive', false, '[]', NULL, 7, true, '2000-01-01', NULL, NULL, NULL, NULL, NULL), "
-            "(2, 43, 'opaque-active', true, '[\"preserved-hash\"]', 42, NULL, NULL, NULL, "
-            "'opaque-pending', 7, '2000-01-01', NULL, NULL), "
-            "(3, 44, 'opaque-valid', false, '[]', NULL, 7, true, '2999-01-01', NULL, NULL, NULL, NULL, NULL)"
-        ))
+        connection.execute(
+            sa.text(
+                "INSERT INTO users VALUES (42, 7, 'database', NULL, true, NULL), "
+                "(43, 7, 'database', NULL, true, NULL), (44, 7, 'database', NULL, true, NULL)"
+            )
+        )
+        connection.execute(
+            sa.text(
+                'INSERT INTO authentication_mfa_factors VALUES '
+                "(1, 42, 'opaque-inactive', false, '[]', NULL, 7, true, '2000-01-01', NULL, NULL, NULL, NULL, NULL), "
+                "(2, 43, 'opaque-active', true, '[\"preserved-hash\"]', 42, NULL, NULL, NULL, "
+                "'opaque-pending', 7, '2000-01-01', NULL, NULL), "
+                "(3, 44, 'opaque-valid', false, '[]', NULL, 7, true, '2999-01-01', NULL, NULL, NULL, NULL, NULL)"
+            )
+        )
         connection.commit()
         with Session(bind=connection) as store:
             monkeypatch.setattr(cleanup, 'db', SimpleNamespace(session=store))
@@ -187,16 +207,28 @@ def test_database_cleanup_is_secret_free_atomic_and_idempotent(
                 assert result['removed_enrollment'] == result['cleared_replacement'] == 1
                 second = cleanup.cleanup_pending_mfa(execute=True)
                 assert second['removed_enrollment'] == second['cleared_replacement'] == 0
-            rows = store.execute(sa.text(
-                'SELECT id, totp_secret, enabled, recovery_hashes, last_accepted_step, replacement_totp_secret '
-                'FROM authentication_mfa_factors ORDER BY id'
-            )).all()
+            rows = store.execute(
+                sa.text(
+                    'SELECT id, totp_secret, enabled, recovery_hashes, last_accepted_step, replacement_totp_secret '
+                    'FROM authentication_mfa_factors ORDER BY id'
+                )
+            ).all()
             active = next(row for row in rows if row[0] == 2)
-            assert tuple(active) == (2, 'opaque-active', 1, '["preserved-hash"]', 42,
-                                     'opaque-pending' if failure else None)
+            assert tuple(active) == (
+                2,
+                'opaque-active',
+                1,
+                '["preserved-hash"]',
+                42,
+                'opaque-pending' if failure else None,
+            )
             assert [row[0] for row in rows] == ([1, 2, 3] if failure else [2, 3])
             assert store.execute(sa.text('SELECT count(*) FROM notifications')).scalar_one() == (0 if failure else 2)
-            assert store.execute(sa.text('SELECT auth_session_version FROM users ORDER BY id')).scalars().all() == [7, 7, 7]
+            assert store.execute(sa.text('SELECT auth_session_version FROM users ORDER BY id')).scalars().all() == [
+                7,
+                7,
+                7,
+            ]
             decrypt.assert_not_called()
     engine.dispose()
 

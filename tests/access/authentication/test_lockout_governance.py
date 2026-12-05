@@ -56,11 +56,14 @@ def test_activation_defaults_hold_and_enforcement_requires_monitor(monkeypatch: 
             governance.validate_activation(LockoutMode.DISABLED, LockoutMode.MONITOR_ONLY)
 
 
-@pytest.mark.parametrize('requested,expected_revision,changed', (
-    (LockoutMode.DISABLED, 2, False),
-    (LockoutMode.MONITOR_ONLY, 2, True),
-    (LockoutMode.MONITOR_ONLY, 1, None),
-))
+@pytest.mark.parametrize(
+    'requested,expected_revision,changed',
+    (
+        (LockoutMode.DISABLED, 2, False),
+        (LockoutMode.MONITOR_ONLY, 2, True),
+        (LockoutMode.MONITOR_ONLY, 1, None),
+    ),
+)
 def test_policy_revision_and_step_up_are_staged(
     monkeypatch: pytest.MonkeyPatch, requested: LockoutMode, expected_revision: int, changed: bool | None
 ) -> None:
@@ -78,8 +81,13 @@ def test_policy_revision_and_step_up_are_staged(
 
     def stage() -> bool:
         return governance.stage_policy_change(
-            actor_id=42, generation=7, requested=requested, expected_revision=expected_revision,
-            evidence=EVIDENCE, password='fixture', code='123456',
+            actor_id=42,
+            generation=7,
+            requested=requested,
+            expected_revision=expected_revision,
+            evidence=EVIDENCE,
+            password='fixture',
+            code='123456',
         )
 
     if changed is None:
@@ -97,8 +105,14 @@ def test_policy_revision_and_step_up_are_staged(
 
 
 def _user(identifier: int, *, source: str = 'database', super_admin: bool = False, active: bool = True) -> User:
-    return User(id=identifier, auth_source=source, is_super_admin=super_admin,
-                account_is_active=active, auth_session_version=7, password_hash='fixture')
+    return User(
+        id=identifier,
+        auth_source=source,
+        is_super_admin=super_admin,
+        account_is_active=active,
+        auth_session_version=7,
+        password_hash='fixture',
+    )
 
 
 def test_manual_unlock_role_target_boundaries() -> None:
@@ -135,9 +149,14 @@ def test_unlock_only_exact_committed_deadline(monkeypatch: pytest.MonkeyPatch, s
 
     def stage() -> None:
         governance.stage_manual_unlock(
-            actor_id=1, generation=7, target_id=2, expected_revision=5,
+            actor_id=1,
+            generation=7,
+            target_id=2,
+            expected_revision=5,
             expected_deadline=(deadline - timedelta(seconds=1) if stale else deadline).isoformat(),
-            evidence=EVIDENCE, password='fixture', code='123456',
+            evidence=EVIDENCE,
+            password='fixture',
+            code='123456',
         )
 
     if stale:
@@ -160,8 +179,8 @@ def test_ui_and_route_security_contract() -> None:
     security = (root / 'app/access/authentication_security/__init__.py').read_text()
     users = (root / 'app/access/users/routes.py').read_text()
     for source, route, permission in (
-        (security, "def save_lockout_policy():", "identity_providers.manage"),
-        (users, "def unlock(user_id: int):", "users.reset_password"),
+        (security, 'def save_lockout_policy():', 'identity_providers.manage'),
+        (users, 'def unlock(user_id: int):', 'users.reset_password'),
     ):
         assert f"@permission_required('{permission}')" in source.split(route, 1)[0].split('@bp.post(', 1)[-1] or (
             f"@permission_required('{permission}')" in source
@@ -169,7 +188,11 @@ def test_ui_and_route_security_contract() -> None:
         body = source.split(route, 1)[1]
         assert 'validate_csrf(' in body and 'login_fresh()' in body
         assert "parse_authenticated_user_identifier(session.get('_user_id'))" in body
-        assert 'db.session.rollback()' in body
+        if permission == 'users.reset_password':
+            assert 'commit_manual_unlock(' in body
+            assert 'db.session' not in body
+        else:
+            assert 'db.session.rollback()' in body
     page = (root / 'app/templates/access/authentication_security/partials/_page_content.html').read_text()
     overview = page.split("{% if active_tab == 'overview' %}", 1)[1].split("{% elif active_tab == 'mfa' %}", 1)[0]
     assert '_login_protection_summary.html' in overview
@@ -180,11 +203,59 @@ def test_ui_and_route_security_contract() -> None:
     assert '_login_protection_controls.html' not in bot
     assert '_login_protection_controls.html' in login
     assert "tab='login-protection', _anchor='login-protection-control'" in security
-    summary = (root / 'app/templates/access/authentication_security/partials/_login_protection_summary.html').read_text()
+    summary = (
+        root / 'app/templates/access/authentication_security/partials/_login_protection_summary.html'
+    ).read_text()
     assert "tab='login-protection'" in summary
-    controls = (root / 'app/templates/access/authentication_security/partials/_login_protection_controls.html').read_text()
+    controls = (
+        root / 'app/templates/access/authentication_security/partials/_login_protection_controls.html'
+    ).read_text()
     assert 'hx-history="false"' in controls
     assert 'name="csrf_token"' in controls
     assert 'name="lockout_revision"' in controls
     assert 'name="acknowledge_lockout_impact"' in controls
     assert '_lockout_assurance_fields.html' in controls
+
+
+@pytest.mark.parametrize('failure', ('none', 'stage', 'commit'))
+def test_manual_unlock_application_transaction(monkeypatch: pytest.MonkeyPatch, failure: str) -> None:
+    store = Mock()
+    stage = Mock()
+
+    if failure == 'stage':
+        stage.side_effect = governance.LockoutGovernanceDenied('Rejected')
+    elif failure == 'commit':
+        store.commit.side_effect = RuntimeError('Commit failed')
+
+    monkeypatch.setattr(governance, 'db', SimpleNamespace(session=store))
+    monkeypatch.setattr(governance, 'stage_manual_unlock', stage)
+
+    def execute():
+        governance.commit_manual_unlock(
+            actor_id=1,
+            generation=7,
+            target_id=2,
+            expected_revision=5,
+            expected_deadline='fixture-deadline',
+            evidence=EVIDENCE,
+            password='fixture',
+            code='123456',
+        )
+
+    if failure == 'none':
+        execute()
+        store.commit.assert_called_once_with()
+        store.rollback.assert_not_called()
+    else:
+        with pytest.raises((ValueError, RuntimeError)):
+            execute()
+        store.rollback.assert_called_once_with()
+        if failure == 'stage':
+            store.commit.assert_not_called()
+        else:
+            store.commit.assert_called_once_with()
+
+    stage.assert_called_once()
+    assert stage.call_args.kwargs['actor_id'] == 1
+    assert stage.call_args.kwargs['target_id'] == 2
+    assert stage.call_args.kwargs['expected_revision'] == 5

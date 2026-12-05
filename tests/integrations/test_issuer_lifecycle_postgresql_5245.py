@@ -172,8 +172,14 @@ def issuer_store(monkeypatch):
                     monkeypatch.setenv('KAORI_LOCAL_OPENBAO_INVENTORY_MOUNT', 'kv')
                     now = datetime.now(UTC)
                     transit = TransitIssuerBinding(
-                        'openbao', 'https://fixture.invalid', '4f6db34e-2042-4f0c-a385-a0d39582acb8',
-                        '', 'transit', 'issuer', 1, _KEY
+                        'openbao',
+                        'https://fixture.invalid',
+                        '4f6db34e-2042-4f0c-a385-a0d39582acb8',
+                        '',
+                        'transit',
+                        'issuer',
+                        1,
+                        _KEY,
                     )
                     scope = CredentialIssuerScope(1, 'openbao', '', 'kv', 'a' * 64)
                     scope = replace(scope, deployment_ref=issuer_authority.deployment_identity_ref(scope, transit))

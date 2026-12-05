@@ -52,15 +52,15 @@
                                 <span class="inline-flex min-h-6 items-center gap-1.5">
                                     <h2 class="text-base font-semibold text-content-primary">Capacity Policy</h2>
                                     {{ info_tip.render('tenant-capacity-policy-tip',
-                                                            'Capacity policy',
-                                                            'Policy values are explicit commitments used with committed cluster capacity evidence.',
-                                                            [
-                                                            'CPU, memory, and Pod budgets derive from Ready-worker allocatable capacity.',
-                                                            'Reserve and unmanaged values reduce the Tenant budget; safety headroom preserves operational margin.',
-                                                            'Storage Budget is an explicit logical allocation ceiling and is not presented as physical backend capacity.',
-                                                            'Selecting an existing cluster reloads its committed policy values.'
-                                                            ],
-                                                            placement='right', variant='guide') }}
+                                                                        'Capacity policy',
+                                                                        'Policy values are explicit commitments used with committed cluster capacity evidence.',
+                                                                        [
+                                                                        'CPU, memory, and Pod budgets derive from Ready-worker allocatable capacity.',
+                                                                        'Reserve and unmanaged values reduce the Tenant budget; safety headroom preserves operational margin.',
+                                                                        'Storage Budget is an explicit logical allocation ceiling and is not presented as physical backend capacity.',
+                                                                        'Selecting an existing cluster reloads its committed policy values.'
+                                                                        ],
+                                                                        placement='right', variant='guide') }}
                                 </span>
                                 <p class="mt-1 text-sm leading-6 text-content-secondary">Govern CPU, memory, Pod, and logical storage commitment before positive Namespace allocation.</p>
                             </div>
@@ -84,15 +84,15 @@
                                 <span class="inline-flex min-h-6 items-center gap-1.5">
                                     <h3 class="text-sm font-semibold text-content-primary">Compute &amp; Pod Budget</h3>
                                     {{ info_tip.render('tenant-capacity-compute-pod-tip',
-                                                            'Compute and Pod budget',
-                                                            'CPU, memory, and Pod admission use Ready-worker allocatable capacity as the evidence base.',
-                                                            [
-                                                            'Platform Reserve — capacity intentionally kept for platform/system workloads.',
-                                                            'Safety Headroom — percentage of allocatable capacity kept as operating margin.',
-                                                            'Unmanaged Commitment — governed commitment outside KAORI Tenant Management; it is not free capacity.',
-                                                            'Tenant Budget = allocatable - reserve - safety headroom - unmanaged commitment.'
-                                                            ],
-                                                            placement='right', variant='guide') }}
+                                                                        'Compute and Pod budget',
+                                                                        'CPU, memory, and Pod admission use Ready-worker allocatable capacity as the evidence base.',
+                                                                        [
+                                                                        'Platform Reserve — capacity intentionally kept for platform/system workloads.',
+                                                                        'Safety Headroom — percentage of allocatable capacity kept as operating margin.',
+                                                                        'Unmanaged Commitment — governed commitment outside KAORI Tenant Management; it is not free capacity.',
+                                                                        'Tenant Budget = allocatable - reserve - safety headroom - unmanaged commitment.'
+                                                                        ],
+                                                                        placement='right', variant='guide') }}
                                 </span>
                                 <p class="mt-1 text-xs leading-5 text-content-muted">Reserve and unmanaged commitments are explicit inputs; current utilization remains separate Analytics evidence.</p>
                             </div>
@@ -131,15 +131,15 @@
                                     <h3 id="tenant-limit-exposure-policy-heading"
                                         class="text-sm font-semibold text-content-primary">Limit Exposure Policy</h3>
                                     {{ info_tip.render('tenant-limit-exposure-policy-tip',
-                                                            'Limit Exposure planning',
-                                                            'ResourceQuota CPU and memory limits are planning ceilings, separate from request-based admission.',
-                                                            [
-                                                            'CPU ratio multiplies the governed Tenant CPU budget; 1.50 means 150% of that budget.',
-                                                            'Memory defaults to 1.00 to avoid routinely promising overcommitted physical RAM.',
-                                                            'Observe reports exposure only. Enforce additionally blocks unsafe positive allocations.',
-                                                            'Unbounded or missing limits remain Unknown, not zero or free headroom.'
-                                                            ],
-                                                            placement='right', variant='guide') }}
+                                                                        'Limit Exposure planning',
+                                                                        'ResourceQuota CPU and memory limits are planning ceilings, separate from request-based admission.',
+                                                                        [
+                                                                        'CPU ratio multiplies the governed Tenant CPU budget; 1.50 means 150% of that budget.',
+                                                                        'Memory defaults to 1.00 to avoid routinely promising overcommitted physical RAM.',
+                                                                        'Observe reports exposure only. Enforce additionally blocks unsafe positive allocations.',
+                                                                        'Unbounded or missing limits remain Unknown, not zero or free headroom.'
+                                                                        ],
+                                                                        placement='right', variant='guide') }}
                                 </div>
                                 <p class="mt-1 text-xs leading-5 text-content-muted">
                                     Compare declared maximum ceilings with operator policy. Requests still govern Kubernetes scheduling capacity.
@@ -191,16 +191,16 @@
                                 <span class="inline-flex min-h-6 items-center gap-1.5">
                                     <h3 class="text-sm font-semibold text-content-primary">Storage Budget</h3>
                                     {{ info_tip.render('tenant-capacity-storage-budget-tip',
-                                                            'Governed storage budget',
-                                                            'Tenant Storage Budget is a logical admission ceiling for aggregate requests.storage.',
-                                                            [
-                                                            'Enter a ceiling in GiB; for example, 2048 GiB = 2 TiB. Blank means Not Governed.',
-                                                            'The logical budget remains governable even when compute Capacity Analytics is unavailable.',
-                                                            'Physical and usable backend capacity remain separate Kubernetes Storage Analytics evidence.',
-                                                            'The budget is not derived from node filesystem capacity, PVC count, or PV/PVC totals.',
-                                                            'Projected Tenant requests.storage is blocked before reconciliation when the logical ceiling would be exceeded.'
-                                                            ],
-                                                            placement='right', variant='guide') }}
+                                                                        'Governed storage budget',
+                                                                        'Tenant Storage Budget is a logical admission ceiling for aggregate requests.storage.',
+                                                                        [
+                                                                        'Enter a ceiling in GiB; for example, 2048 GiB = 2 TiB. Blank means Not Governed.',
+                                                                        'The logical budget remains governable even when compute Capacity Analytics is unavailable.',
+                                                                        'Physical and usable backend capacity remain separate Kubernetes Storage Analytics evidence.',
+                                                                        'The budget is not derived from node filesystem capacity, PVC count, or PV/PVC totals.',
+                                                                        'Projected Tenant requests.storage is blocked before reconciliation when the logical ceiling would be exceeded.'
+                                                                        ],
+                                                                        placement='right', variant='guide') }}
                                 </span>
                             </div>
                             <div class="p-4">

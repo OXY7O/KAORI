@@ -38,9 +38,11 @@ def source_store(tmp_path, monkeypatch):
         ('rev-parse', 'HEAD'): module.REMOTE_CANDIDATE_SHA,
         ('status', '--porcelain', '--untracked-files=all'): '',
     }
-    monkeypatch.setattr(module, '_EXPECTED_BLOBS', {
-        path: module._raw_blob((tmp_path / path).read_bytes()) for path in module._EXPECTED_BLOBS
-    })
+    monkeypatch.setattr(
+        module,
+        '_EXPECTED_BLOBS',
+        {path: module._raw_blob((tmp_path / path).read_bytes()) for path in module._EXPECTED_BLOBS},
+    )
     monkeypatch.setattr(module, '_git', lambda root, *args: replies[args])
     return tmp_path, replies
 
@@ -180,8 +182,15 @@ def test_unsupported_or_small_host_is_reported_not_promoted():
 def worker_store(monkeypatch):
     source = remote_preflight_source.RemoteSourceReview(remote_preflight_source.REMOTE_CANDIDATE_SHA, 'a' * 64)
     target = RemoteTargetReview(
-        1, 2, SOURCE_CANDIDATE_SHA, 'sha256:' + 'c' * 64, 'd' * 64, 'e' * 64, 'f' * 64,
-        _TARGETS, _NOW + timedelta(minutes=15),
+        1,
+        2,
+        SOURCE_CANDIDATE_SHA,
+        'sha256:' + 'c' * 64,
+        'd' * 64,
+        'e' * 64,
+        'f' * 64,
+        _TARGETS,
+        _NOW + timedelta(minutes=15),
     )
     selector = remote_worker_review.worker_review_selector(source, target, worker_identity='automation@fixture')
     payload = {
@@ -233,9 +242,12 @@ def test_worker_receipt_requires_signature_and_is_not_execution_authority(worker
 def test_signed_worker_review_cannot_override_exact_scope(worker_store, changes):
     source, target, files, name, payload, envelope = worker_store
     files[name] = envelope(payload | changes)
-    assert remote_worker_review.resolve_remote_worker_review(
-        source, target, worker_identity='automation@fixture', now=_NOW
-    ) is None
+    assert (
+        remote_worker_review.resolve_remote_worker_review(
+            source, target, worker_identity='automation@fixture', now=_NOW
+        )
+        is None
+    )
 
 
 def test_worker_receipt_cannot_transfer_to_changed_target_or_worker(worker_store):
@@ -249,9 +261,9 @@ def test_worker_receipt_cannot_transfer_to_changed_target_or_worker(worker_store
     ):
         selector = remote_worker_review.worker_review_selector(source, changed, worker_identity=worker)
         files['worker-' + sha256(canonical_statement(selector)).hexdigest() + '.json'] = files[name]
-        assert remote_worker_review.resolve_remote_worker_review(
-            source, changed, worker_identity=worker, now=_NOW
-        ) is None
+        assert (
+            remote_worker_review.resolve_remote_worker_review(source, changed, worker_identity=worker, now=_NOW) is None
+        )
 
 
 def test_raw_checkout_drift_denies_even_with_clean_git_status(source_store):
@@ -327,7 +339,11 @@ def test_git_filtered_blob_and_assumed_clean_status_cannot_mask_raw_drift(tmp_pa
 
     def git(*args):
         return subprocess.run(
-            ['git', '-C', str(tmp_path), *args], check=True, capture_output=True, text=True, timeout=8,
+            ['git', '-C', str(tmp_path), *args],
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=8,
         ).stdout.strip()
 
     git('init', '-q')
@@ -340,9 +356,7 @@ def test_git_filtered_blob_and_assumed_clean_status_cannot_mask_raw_drift(tmp_pa
         item.parent.mkdir(parents=True, exist_ok=True)
         item.write_bytes(b'fixture\n')
     (tmp_path / module.REMOTE_MANIFEST).write_bytes(canonical_statement(module._EXPECTED_MANIFEST))
-    (tmp_path / '.gitattributes').write_text(
-        f'{module.REMOTE_PLAYBOOK} text eol=lf\n', encoding='ascii'
-    )
+    (tmp_path / '.gitattributes').write_text(f'{module.REMOTE_PLAYBOOK} text eol=lf\n', encoding='ascii')
     pins = {name: module._raw_blob((tmp_path / name).read_bytes()) for name in module._EXPECTED_BLOBS}
     git('add', '.')
     git('-c', 'commit.gpgsign=false', 'commit', '-qm', 'Fixture source')

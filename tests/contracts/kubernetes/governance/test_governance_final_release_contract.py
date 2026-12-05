@@ -458,12 +458,8 @@ def test_governance_final_release_evidence_is_wired_to_quality_gate() -> None:
 
 def test_internal_pki_evidence_tabs_use_existing_filtered_counts_and_registry_guides() -> None:
     template = read('app/templates/kubernetes/governance/internal_certificates/index.html')
-    partial = read(
-        'app/templates/kubernetes/governance/internal_certificates/partials/_certificate_inventory.html'
-    )
-    tabs = read('app/templates/components/workspace_tabs.html').split(
-        '{% macro render_query_tabs(', 1
-    )[1]
+    partial = read('app/templates/kubernetes/governance/internal_certificates/partials/_certificate_inventory.html')
+    tabs = read('app/templates/components/workspace_tabs.html').split('{% macro render_query_tabs(', 1)[1]
     assert 'tab[4] if tab|length > 4 else none' in tabs
     assert "tab_badge is not none and tab_badge != ''" in tabs
     assert 'badge_classes()' in tabs

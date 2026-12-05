@@ -64,18 +64,18 @@
      data-kaori-capability-modal-v2
      data-kaori-capability-modal-v3>
     {% set context_rows = [
-                                ('Requirement', 'Required' if row.required else 'Optional', ''),
-                                ('API Contract', row.contract, ''),
-                                ('Identity Boundary', auth_boundary, ''),
-                                ('Evidence Owner', 'Vault Full Validation', '')
-                            ] %}
+            ('Requirement', 'Required' if row.required else 'Optional', ''),
+            ('API Contract', row.contract, ''),
+            ('Identity Boundary', auth_boundary, ''),
+            ('Evidence Owner', 'Vault Full Validation', '')
+        ] %}
     {{ capability_detail.contract(context_rows, status_tone, result.status_label,
-                'normal' if result.observed else ('warning' if result.limited else 'info'),
-                decision_title=decision_title,
-                decision_message=decision_message,
-                icon='circle-check' if result.observed else ('triangle-alert' if result.limited else 'circle-help'),
-                decision_marker='data-kaori-capability-decision-summary',
-                snapshot_marker='data-kaori-capability-contract-snapshot') }}
+        'normal' if result.observed else ('warning' if result.limited else 'info') ,
+    decision_title=decision_title,
+    decision_message=decision_message,
+    icon='circle-check' if result.observed else ('triangle-alert' if result.limited else 'circle-help'),
+    decision_marker='data-kaori-capability-decision-summary',
+    snapshot_marker='data-kaori-capability-contract-snapshot') }}
     {% call capability_detail.grouped_section('Validation Evidence', 'file-check-2',
         'data-kaori-provider-capability-evidence',
         description='Adapter contract, authorization boundary, and latest committed observation. These are not three independently stored check results.',
@@ -90,23 +90,27 @@
     {% call capability_detail.grouped_section('Operational Decision', 'workflow',
         'data-kaori-provider-capability-operational-decision',
         legacy_marker='data-kaori-capability-operational-decision') %}
-        {% call capability_detail.field('Impact', 'data-kaori-provider-capability-impact') %}{{ operational_impact }}{% endcall %}
-        {% call capability_detail.field('Next Action', 'data-kaori-provider-capability-action') %}{{ next_action }}{% endcall %}
+        {% call capability_detail.field('Impact', 'data-kaori-provider-capability-impact') %}
+            {{ operational_impact }}
+        {% endcall %}
+        {% call capability_detail.field('Next Action', 'data-kaori-provider-capability-action') %}
+            {{ next_action }}
+        {% endcall %}
     {% endcall %}
     {% if verification_command %}
         {{ capability_detail.verification_panel('Verification Command',
-                    'Read-only CLI check; not proof of the KAORI AppRole.',
-                    value=verification_command,
-                    copy_label='Copy Script',
-                    metadata=['Scope · Approved operator CLI context', 'Identity · Operator-managed, not KAORI AppRole'],
-                    legacy_marker='data-kaori-capability-verification-command') }}
+                'Read-only CLI check; not proof of the KAORI AppRole.',
+                value=verification_command,
+                copy_label='Copy Script',
+                metadata=['Scope · Approved operator CLI context', 'Identity · Operator-managed, not KAORI AppRole'],
+                legacy_marker='data-kaori-capability-verification-command') }}
     {% else %}
         {{ capability_detail.verification_panel('Verification Command',
-                    'AppRole login is verified securely by the KAORI worker.',
-                    unavailable='Use Run Full Validation with the approved managed AppRole identity. No copyable login command or SecretID is provided.',
-                    legacy_marker='data-kaori-capability-verification-command',
-                    unavailable_marker='data-kaori-capability-verification-unavailable') }}
+                'AppRole login is verified securely by the KAORI worker.',
+                unavailable='Use Run Full Validation with the approved managed AppRole identity. No copyable login command or SecretID is provided.',
+                legacy_marker='data-kaori-capability-verification-command',
+                unavailable_marker='data-kaori-capability-verification-unavailable') }}
     {% endif %}
     {{ capability_detail.boundary('Vault owns API authorization, tokens, Secret values, leases and PKI operations. KAORI displays committed Full Validation API evidence only; Runtime Refresh, KV v2/PKI inventory and per-Secret access are separate.',
-                legacy_marker='data-kaori-capability-governance-boundary') }}
+        legacy_marker='data-kaori-capability-governance-boundary') }}
 </div>

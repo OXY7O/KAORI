@@ -84,16 +84,20 @@
         </div>
     </dl>
     {% if recovery_controls %}
-        <section class="mt-5 space-y-3 border-t border-outline-subtle pt-4" aria-label="Scoped Recovery">
-            <h3 class="text-sm font-semibold text-content-primary">Provider Recovery Verification</h3>
+        <section class="mt-5 space-y-3 border-t border-outline-subtle pt-4"
+                 aria-label="Scoped Recovery">
+            <h3 class="text-sm font-semibold leading-5 text-content-primary">Provider Recovery Verification</h3>
             <p class="text-xs text-content-muted">Explicit signed occurrence evidence is required. Closure requires a newer committed observation and a different authorized operator.</p>
             <form method="post"
                   action="{{ url_for('alert_intelligence.vault_case_operator', public_id=case.public_id) }}"
                   hx-post="{{ url_for('alert_intelligence.vault_case_operator', public_id=case.public_id) }}"
-                  hx-swap="none" hx-disabled-elt="find button">
+                  hx-swap="none"
+                  hx-disabled-elt="find button">
                 <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                 <input type="hidden" name="instance_id" value="{{ instance_id }}">
-                <input type="hidden" name="expected_event_id" value="{{ recovery_controls.expected_event_id }}">
+                <input type="hidden"
+                       name="expected_event_id"
+                       value="{{ recovery_controls.expected_event_id }}">
                 <input type="hidden" name="action" value="{{ recovery_controls.action }}">
                 <button type="submit" class="{{ table_ui.action_classes() }}">
                     {{ 'Admit Provider Recovery (Local UAT)' if recovery_controls.action == 'admit_recovery' else 'Verify and Close (Local UAT)' }}
@@ -101,10 +105,13 @@
             </form>
         </section>
     {% elif case.last_admitted_source_state == 'resolved' %}
-        <section class="mt-5 space-y-2 border-t border-outline-subtle pt-4" aria-label="Recorded Recovery">
-            <h3 class="text-sm font-semibold text-content-primary">Recorded Provider Recovery</h3>
+        <section class="mt-5 space-y-2 border-t border-outline-subtle pt-4"
+                 aria-label="Recorded Recovery">
+            <h3 class="text-sm font-semibold leading-5 text-content-primary">Recorded Provider Recovery</h3>
             <p class="text-xs text-content-muted">Resolved at {{ case.source_resolved_at|user_datetime }}. {{ 'Independent verification is recorded.' if case.workflow_state == 'closed' else 'Independent verification requires a different authorized operator and newer qualifying source evidence.' }}</p>
-            {% if case.postmortem_required %}<p class="text-xs text-content-muted">Postmortem required; provider-specific editing remains unqualified.</p>{% endif %}
+            {% if case.postmortem_required %}
+                <p class="text-xs text-content-muted">Postmortem required; provider-specific editing remains unqualified.</p>
+            {% endif %}
         </section>
     {% endif %}
     {% if operator_controls %}
@@ -194,7 +201,9 @@
             </div>
             <div>
                 <dt class="text-xs text-content-muted">Readiness at Observation</dt>
-                <dd class="mt-1 text-content-primary">{{ case.runtime_context.readiness or 'Not available' }}</dd>
+                <dd class="mt-1 text-content-primary">
+                    {{ case.runtime_context.readiness or 'Not available' }}
+                </dd>
             </div>
             <div>
                 <dt class="text-xs text-content-muted">Recorded Health Score</dt>
@@ -208,7 +217,7 @@
         <section class="mt-5 space-y-3 border-t border-outline-subtle pt-4"
                  aria-label="Scoped Notification Delivery">
             <div class="flex flex-wrap items-center justify-between gap-2">
-                <h3 class="text-sm font-semibold text-content-primary">Notification Delivery (Local UAT)</h3>
+                <h3 class="text-sm font-semibold leading-5 text-content-primary">Notification Delivery (Local UAT)</h3>
                 {{ table_label.status_label('Independent Approval Required', 'warning', size='compact') }}
             </div>
             {% if case.provider_delivery_state == 'sent' %}
@@ -239,7 +248,9 @@
                     <input type="hidden" name="instance_id" value="{{ instance_id }}">
                     <label>
                         <span class="{{ table_ui.filter_label_classes() }}">Routing Candidate</span>
-                        <select name="candidate" required class="{{ table_ui.filter_select_classes() }}">
+                        <select name="candidate"
+                                required
+                                class="{{ table_ui.filter_select_classes() }}">
                             <option value="">Select Candidate</option>
                             {% for option in local_delivery_options %}
                                 <option value="{{ option.id }}:{{ option.channel_id }}">Policy #{{ option.id }} · Channel #{{ option.channel_id }}</option>
@@ -247,10 +258,19 @@
                         </select>
                     </label>
                     {% if case.provider_delivery_state == 'no_claim' %}
-                        <button type="submit" name="action" value="review" class="{{ table_ui.action_classes() }}">Review Approval</button>
-                        <button type="submit" name="action" value="send" class="{{ table_ui.action_classes() }}">Send Approved Firing</button>
+                        <button type="submit"
+                                name="action"
+                                value="review"
+                                class="{{ table_ui.action_classes() }}">Review Approval</button>
+                        <button type="submit"
+                                name="action"
+                                value="send"
+                                class="{{ table_ui.action_classes() }}">Send Approved Firing</button>
                     {% else %}
-                        <button type="submit" name="action" value="retry" class="{{ table_ui.action_classes() }}">Retry Explicit Rejection</button>
+                        <button type="submit"
+                                name="action"
+                                value="retry"
+                                class="{{ table_ui.action_classes() }}">Retry Explicit Rejection</button>
                     {% endif %}
                 </form>
             {% endif %}

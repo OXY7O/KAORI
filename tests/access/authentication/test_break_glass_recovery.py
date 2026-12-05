@@ -20,9 +20,13 @@ from app.models.user import User
 
 def _recover(*, acknowledged: bool = True):
     return break_glass.recover_bot_protection(
-        username='fixture-admin', operator='operator-42', ticket='INC-123',
-        reason='Confirmed provider service outage', password='fixture-password',
-        code='123456', acknowledged=acknowledged,
+        username='fixture-admin',
+        operator='operator-42',
+        ticket='INC-123',
+        reason='Confirmed provider service outage',
+        password='fixture-password',
+        code='123456',
+        acknowledged=acknowledged,
     )
 
 
@@ -32,25 +36,48 @@ def _app(*, enabled: bool = True) -> Flask:
     return app
 
 
-@pytest.mark.parametrize('case', (
-    'changed', 'unchanged', 'disabled', 'web', 'no_ack', 'unknown', 'external',
-    'regular', 'inactive', 'bad_password', 'replay', 'audit', 'commit',
-))
+@pytest.mark.parametrize(
+    'case',
+    (
+        'changed',
+        'unchanged',
+        'disabled',
+        'web',
+        'no_ack',
+        'unknown',
+        'external',
+        'regular',
+        'inactive',
+        'bad_password',
+        'replay',
+        'audit',
+        'commit',
+    ),
+)
 def test_recovery_transaction_and_assurance(monkeypatch: pytest.MonkeyPatch, case: str) -> None:
     actor = User(
-        id=42, username='fixture-admin', email='admin@example.invalid', auth_source='database',
-        is_super_admin=case != 'regular', account_is_active=case != 'inactive',
-        auth_session_version=7, password_hash='fixture',
+        id=42,
+        username='fixture-admin',
+        email='admin@example.invalid',
+        auth_source='database',
+        is_super_admin=case != 'regular',
+        account_is_active=case != 'inactive',
+        auth_session_version=7,
+        password_hash='fixture',
     )
     if case == 'external':
         actor.auth_source = 'ldap'
     factor = AuthenticationMfaFactor(
-        user_id=42, enabled=True, totp_secret='fixture-seed', recovery_hashes=['fixture-hash'],
+        user_id=42,
+        enabled=True,
+        totp_secret='fixture-seed',
+        recovery_hashes=['fixture-hash'],
         last_accepted_step=1,
     )
     store = Mock()
     store.execute.return_value.scalar_one_or_none.side_effect = [
-        None if case == 'unknown' else actor, 'disabled' if case == 'unchanged' else 'always',
+        None if case == 'unknown' else actor,
+        'disabled' if case == 'unchanged' else 'always',
     ]
     if case == 'commit':
         store.commit.side_effect = SQLAlchemyError('fixture commit failure')

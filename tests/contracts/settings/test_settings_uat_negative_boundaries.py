@@ -483,14 +483,20 @@ def test_browser_timezone_json_http_requires_authenticated_session() -> None:
     ],
 )
 def test_account_proof_budget_covers_normalized_actions(
-    tab: str, action: str, exempt: bool, monkeypatch: pytest.MonkeyPatch,
+    tab: str,
+    action: str,
+    exempt: bool,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from app.settings.routes import _account_proof_budget_exempt
 
     monkeypatch.setattr('app.settings.routes.current_user', SimpleNamespace(is_authenticated=True))
     app = _settings_app()
     with app.test_request_context(
-        '/settings/account', query_string={'tab': tab}, method='POST', data={'mfa_action': action},
+        '/settings/account',
+        query_string={'tab': tab},
+        method='POST',
+        data={'mfa_action': action},
     ):
         assert _account_proof_budget_exempt() is exempt
 
@@ -512,8 +518,10 @@ def test_account_proof_budget_http_boundary(monkeypatch: pytest.MonkeyPatch) -> 
     """Real Flask-Limiter memory enforcement; no credential mutation or Redis admission claim."""
     app = _settings_app()
     app.config.update(
-        RATELIMIT_ENABLED=True, RATELIMIT_STORAGE_URI='memory://',
-        RATELIMIT_HEADERS_ENABLED=True, AUTH_LOGIN_RATE_LIMIT='2 per minute',
+        RATELIMIT_ENABLED=True,
+        RATELIMIT_STORAGE_URI='memory://',
+        RATELIMIT_HEADERS_ENABLED=True,
+        AUTH_LOGIN_RATE_LIMIT='2 per minute',
         RATELIMIT_KEY_PREFIX='account-proof-contract',
     )
     manager = LoginManager()
@@ -549,15 +557,23 @@ def test_account_proof_budget_http_boundary(monkeypatch: pytest.MonkeyPatch) -> 
     monkeypatch.setattr('app.platform_operations.notifications.service.create_transient_feedback', feedback)
 
     def submit(
-        client: FlaskClient, identifier: str, tab: str, action: str = '', *,
-        origin: str = '192.0.2.10', htmx: bool = False,
+        client: FlaskClient,
+        identifier: str,
+        tab: str,
+        action: str = '',
+        *,
+        origin: str = '192.0.2.10',
+        htmx: bool = False,
     ) -> Response:
         with client.session_transaction() as session:
             session['_user_id'] = identifier
             session['_fresh'] = True
         return client.post(
-            '/settings/account', query_string={'tab': tab}, data={'mfa_action': action},
-            environ_overrides={'REMOTE_ADDR': origin}, headers={'HX-Request': 'true'} if htmx else {},
+            '/settings/account',
+            query_string={'tab': tab},
+            data={'mfa_action': action},
+            environ_overrides={'REMOTE_ADDR': origin},
+            headers={'HX-Request': 'true'} if htmx else {},
         )
 
     with app.test_client() as client:

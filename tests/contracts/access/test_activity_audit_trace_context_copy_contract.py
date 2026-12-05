@@ -51,9 +51,9 @@ def test_eight_overview_descriptions_use_approved_short_copy() -> None:
     for wording in (
         'Notification-backed activity · 24h.',
         'Successful outcomes in the last 24 hours.',
-        'Warnings and failures requiring review.',
-        'Unique immutable actors in recent evidence.',
-        'Audit metadata excludes credentials.',
+        'Recorded warnings and failures.',
+        'Distinct recorded actor keys, including system and unauthenticated actors.',
+        'Sensitive metadata is subject to redaction.',
         'Authorized Notification-backed activity.',
         'Hot PostgreSQL; verified Data Lifecycle archive.',
         'Actor, role and source recorded at commit.',

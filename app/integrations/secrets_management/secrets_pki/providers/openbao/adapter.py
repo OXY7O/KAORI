@@ -30,7 +30,8 @@ def record_failure(row: OpenBaoInstance, _error: Exception) -> None:
 class OpenBaoRuntimeAdapter:
     integration_type = 'secrets_pki'
 
-    def execute(self, operation: str, row: OpenBaoInstance, **kwargs: Any) -> Any:
+    def execute(self, operation: str, instance: OpenBaoInstance, **kwargs: Any) -> Any:
+        row = instance
         if operation == 'runtime.validate':
             return self.refresh(row)
         if operation == 'runtime.health':
@@ -46,10 +47,15 @@ class OpenBaoRuntimeAdapter:
     @staticmethod
     def _guard(row: OpenBaoInstance) -> None:
         identity = ensure_provider_operational(row, integration_type='secrets_pki')
-        if not local_provider_enabled() or identity.provider_key != 'openbao' or identity.adapter_key != 'openbao_http_v1':
+        if (
+            not local_provider_enabled()
+            or identity.provider_key != 'openbao'
+            or identity.adapter_key != 'openbao_http_v1'
+        ):
             raise ValueError('OpenBao runtime operations are restricted to local development.')
 
-    def refresh(self, row: OpenBaoInstance) -> dict[str, Any]:
+    def refresh(self, instance: OpenBaoInstance) -> dict[str, Any]:
+        row = instance
         self._guard(row)
         identity = row.integration_instance
         try:
@@ -80,7 +86,8 @@ class OpenBaoRuntimeAdapter:
         db.session.commit()
         return {'connected': identity.health_status == 'connected', 'readiness_status': identity.readiness_status}
 
-    def get_state(self, row: OpenBaoInstance, *, validation_result: Any = None) -> RuntimeState:
+    def get_state(self, instance: OpenBaoInstance, *, validation_result: Any = None) -> RuntimeState:
+        row = instance
         identity = row.integration_instance
         available = (
             identity.health_status == 'connected'
@@ -97,17 +104,27 @@ class OpenBaoRuntimeAdapter:
             instance_name=row.name,
             observed_at=identity.last_checked_at or now,
             readiness=(identity.readiness_status or 'validation_required') if available else 'blocked',
-            health=calculate_health((
-                HealthFactor('connection', 'OpenBao Connection', 'success' if available else 'failed', 50, 100 if available else 0),
-                HealthFactor('authority', 'Credential Authority', 'warning', 50, 50),
-            )),
+            health=calculate_health(
+                (
+                    HealthFactor(
+                        'connection',
+                        'OpenBao Connection',
+                        'success' if available else 'failed',
+                        50,
+                        100 if available else 0,
+                    ),
+                    HealthFactor('authority', 'Credential Authority', 'warning', 50, 50),
+                )
+            ),
             diagnostics=(
                 DiagnosticResult(
                     key='openbao_connection',
                     label='OpenBao Connection',
                     category='runtime',
                     status='success' if available else 'failed',
-                    detail='Local connection observed.' if available else 'Connection unavailable or local mode disabled.',
+                    detail='Local connection observed.'
+                    if available
+                    else 'Connection unavailable or local mode disabled.',
                 ),
             ),
             snapshot=CapabilitySnapshot(
@@ -117,7 +134,8 @@ class OpenBaoRuntimeAdapter:
                 observed_at=row.last_validated_at or identity.last_checked_at or now,
                 metadata={'version': row.detected_version, 'ownership': row.ownership},
             ),
-            message=identity.last_error or 'Independent credential authority and provider qualification remain pending.',
+            message=identity.last_error
+            or 'Independent credential authority and provider qualification remain pending.',
         )
 
 

@@ -10,9 +10,14 @@ from app.artifact_storage import target_admission as admission
 
 
 def _manifest(trust='system'):
-    return json.dumps({'schema_version': 1, 'origins': [
-        {'origin': 'https://objects.example.invalid:9000', 'trust': trust},
-    ]}).encode()
+    return json.dumps(
+        {
+            'schema_version': 1,
+            'origins': [
+                {'origin': 'https://objects.example.invalid:9000', 'trust': trust},
+            ],
+        }
+    ).encode()
 
 
 def test_exact_origin_approved_without_domain_env(monkeypatch):

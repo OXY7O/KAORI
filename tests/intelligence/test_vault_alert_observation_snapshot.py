@@ -470,16 +470,23 @@ def test_inflight_observation_cannot_cross_source_revision(accepted_source, chan
     later = AT + timedelta(seconds=30)
     assert read_vault_alert_observations(binding_id=binding.id, now=later)['state'] == 'unavailable'
     assert commit_vault_alert_observations(
-        binding_id=binding.id, alerts=[_alert(vault.id)], hmac_key=KEY,
-        now=later, expected_revision=original,
+        binding_id=binding.id,
+        alerts=[_alert(vault.id)],
+        hmac_key=KEY,
+        now=later,
+        expected_revision=original,
     ) == {'state': 'blocked', 'observed_rows': None}
-    assert not fail_vault_alert_observations(
-        binding_id=binding.id, observed_at=later, expected_revision=original
+    assert not fail_vault_alert_observations(binding_id=binding.id, observed_at=later, expected_revision=original)
+    assert (
+        commit_vault_alert_observations(
+            binding_id=binding.id,
+            alerts=[_alert(vault.id)],
+            hmac_key=KEY,
+            now=later,
+            expected_revision=source_revision(binding, source),
+        )['state']
+        == 'qualified'
     )
-    assert commit_vault_alert_observations(
-        binding_id=binding.id, alerts=[_alert(vault.id)], hmac_key=KEY,
-        now=later, expected_revision=source_revision(binding, source),
-    )['state'] == 'qualified'
     assert read_vault_alert_observations(binding_id=binding.id, now=later)['state'] == 'fresh'
 
 
@@ -494,5 +501,6 @@ def test_legacy_snapshot_requires_fresh_observation(accepted_source):
     snapshot.payload_json = payload
     db.session.commit()
     assert read_vault_alert_observations(binding_id=binding.id, now=AT) == {
-        'state': 'unavailable', 'entries': None,
+        'state': 'unavailable',
+        'entries': None,
     }

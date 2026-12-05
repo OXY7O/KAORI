@@ -138,8 +138,14 @@ def publisher_token(client: KV2HTTPTransport, token: str, *, policy: str) -> Non
     _verify_inspection_authority(client, token, max_ttl=300)
     status, response = client._request('/v1/auth/token/lookup-self', token=token)
     data = response.get('data')
-    if (status != 200 or not isinstance(data, dict) or data.get('policies') != [policy]
-            or data.get('identity_policies') not in (None, []) or data.get('type') != 'service'
-            or type(data.get('explicit_max_ttl')) is not int or not 0 < data['explicit_max_ttl'] <= 300
-            or type(data.get('renewable')) is not bool):
+    if (
+        status != 200
+        or not isinstance(data, dict)
+        or data.get('policies') != [policy]
+        or data.get('identity_policies') not in (None, [])
+        or data.get('type') != 'service'
+        or type(data.get('explicit_max_ttl')) is not int
+        or not 0 < data['explicit_max_ttl'] <= 300
+        or type(data.get('renewable')) is not bool
+    ):
         raise _deny()

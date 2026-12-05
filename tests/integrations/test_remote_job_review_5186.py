@@ -18,31 +18,59 @@ from app.platform_operations.jobs.fingerprint import payload_fingerprint
 
 def _target(now):
     return RemoteTargetReview(
-        31, 7, SOURCE_CANDIDATE_SHA, 'sha256:' + 'a' * 64, 'b' * 64, 'c' * 64,
-        'd' * 64, (), now + timedelta(minutes=10),
+        31,
+        7,
+        SOURCE_CANDIDATE_SHA,
+        'sha256:' + 'a' * 64,
+        'b' * 64,
+        'c' * 64,
+        'd' * 64,
+        (),
+        now + timedelta(minutes=10),
     )
 
 
 def _job(now):
     parameters = service.review_parameters(_target(now))
     return SimpleNamespace(
-        id=51, celery_task_id='task-51', integration_instance_id=31,
-        integration_type='configuration_automation', job_type='infrastructure_automation',
-        operation=service.REVIEW_OPERATION, queue_name='automation', workload_class='validation',
-        scope_type='ansible_source_connection', scope_key='31',
-        resource_group='kubespray:remote-preflight-review:31', requested_by_user_id=7,
-        max_attempts=1, status='queued', attempt_count=0, cancel_requested_at=None,
-        completed_at=None, queued_at=now - timedelta(seconds=1), expires_at=None,
-        payload_json=parameters, parameter_fingerprint=payload_fingerprint(parameters),
+        id=51,
+        celery_task_id='task-51',
+        integration_instance_id=31,
+        integration_type='configuration_automation',
+        job_type='infrastructure_automation',
+        operation=service.REVIEW_OPERATION,
+        queue_name='automation',
+        workload_class='validation',
+        scope_type='ansible_source_connection',
+        scope_key='31',
+        resource_group='kubespray:remote-preflight-review:31',
+        requested_by_user_id=7,
+        max_attempts=1,
+        status='queued',
+        attempt_count=0,
+        cancel_requested_at=None,
+        completed_at=None,
+        queued_at=now - timedelta(seconds=1),
+        expires_at=None,
+        payload_json=parameters,
+        parameter_fingerprint=payload_fingerprint(parameters),
     )
 
 
-@pytest.mark.parametrize('change', [
-    {'status': 'running'}, {'attempt_count': 1}, {'queue_name': 'default'},
-    {'operation': 'automation_kubespray_host_preflight'}, {'requested_by_user_id': None},
-    {'resource_group': 'other'}, {'celery_task_id': 'wrong'}, {'max_attempts': 2},
-    {'integration_instance_id': 32},
-])
+@pytest.mark.parametrize(
+    'change',
+    [
+        {'status': 'running'},
+        {'attempt_count': 1},
+        {'queue_name': 'default'},
+        {'operation': 'automation_kubespray_host_preflight'},
+        {'requested_by_user_id': None},
+        {'resource_group': 'other'},
+        {'celery_task_id': 'wrong'},
+        {'max_attempts': 2},
+        {'integration_instance_id': 32},
+    ],
+)
 def test_wrong_job_or_replay_cannot_claim(change):
     now = datetime.now(UTC)
     job = _job(now)
@@ -89,9 +117,7 @@ def reviewed(monkeypatch):
 
 
 def _run(worker='automation@fixture'):
-    return service.run_remote_preflight_review(
-        job_id=51, task_id='task-51', connection_id=31, worker_identity=worker
-    )
+    return service.run_remote_preflight_review(job_id=51, task_id='task-51', connection_id=31, worker_identity=worker)
 
 
 def test_review_commit_distinct_from_full_preflight_and_no_replay(reviewed):
@@ -102,8 +128,12 @@ def test_review_commit_distinct_from_full_preflight_and_no_replay(reviewed):
     assert committed['result_type'] == service.REVIEW_RESULT_TYPE
     summary = committed['result_summary']
     for field in (
-        'execution_authorized', 'mutation_authorized', 'ssh_executed',
-        'credential_material_accessed', 'runtime_attestation_verified', 'full_preflight_verified',
+        'execution_authorized',
+        'mutation_authorized',
+        'ssh_executed',
+        'credential_material_accessed',
+        'runtime_attestation_verified',
+        'full_preflight_verified',
     ):
         assert summary[field] is False
     assert 'fixture/source' not in str(summary)
@@ -123,9 +153,7 @@ def test_drift_or_audit_failure_denies_before_success(reviewed, monkeypatch, dri
         job.payload_json = {**job.payload_json, 'schema_version': True}
     elif drift == 'actor':
         job.requested_by_user_id = 8
-        monkeypatch.setattr(
-            service, 'review_remote_preflight_target', lambda **kwargs: replace(target, actor_id=8)
-        )
+        monkeypatch.setattr(service, 'review_remote_preflight_target', lambda **kwargs: replace(target, actor_id=8))
     elif drift == 'source':
         values = iter((source, replace(source, fingerprint='9' * 64)))
         monkeypatch.setattr(service, 'review_remote_source_candidate', lambda path: next(values))
@@ -133,6 +161,7 @@ def test_drift_or_audit_failure_denies_before_success(reviewed, monkeypatch, dri
         values = iter((evidence, None))
         monkeypatch.setattr(service, 'resolve_remote_worker_review', lambda *args, **kwargs: next(values))
     else:
+
         def unavailable(**kwargs):
             raise RuntimeError('synthetic audit unavailable')
 
@@ -169,7 +198,10 @@ def test_review_worker_result_projects_historical_not_execution_readiness(review
     job.result_summary_json = committed['result_summary']
     job.completed_at = datetime.now(UTC)
     connection = SimpleNamespace(
-        id=31, integration_type='configuration_automation', provider_key='ansible', enabled=True,
+        id=31,
+        integration_type='configuration_automation',
+        provider_key='ansible',
+        enabled=True,
         metadata_json={'source_sha': target.source_sha, 'execution_environment_digest': target.ee_digest},
     )
     monkeypatch.setattr(posture, 'committed_source_state', lambda metadata: 'checked')

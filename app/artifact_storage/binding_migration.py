@@ -291,7 +291,8 @@ def stage_initial_artifact_bindings(
         if identity != (revision, digest):
             raise ValueError('Qualified storage identity changed.')
     if requested[0] == 's3' and (
-        require_custodied_generation(domain, requested[1]).approved_target_digest != requested_digest
+        requested[1] is None
+        or require_custodied_generation(domain, requested[1]).approved_target_digest != requested_digest
     ):
         raise ValueError('Requested S3 generation changed.')
     for row in refreshed:

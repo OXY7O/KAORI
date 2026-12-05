@@ -1,4 +1,5 @@
 """Portable adapter tests: actual fragments and synthetic models, no daemon."""
+
 from __future__ import annotations
 
 import copy
@@ -20,25 +21,31 @@ VOLUME = TRANSPORT['VOLUME']
 KEY = TRANSPORT['VOLUME_KEY']
 
 
-@pytest.mark.parametrize(('platform', 'endpoint', 'expected'), [
-    ('win32', 'npipe:////./pipe/dockerDesktopLinuxEngine', '/var/run/docker.sock'),
-    ('win32', 'npipe:////./pipe/docker_engine', '/var/run/docker.sock'),
-    ('darwin', 'unix:///Users/test/.docker/run/docker.sock', '/var/run/docker.sock'),
-    ('darwin', 'unix:///var/run/docker.sock', '/var/run/docker.sock'),
-    ('linux', 'unix:///var/run/docker.sock', '/var/run/docker.sock'),
-])
+@pytest.mark.parametrize(
+    ('platform', 'endpoint', 'expected'),
+    [
+        ('win32', 'npipe:////./pipe/dockerDesktopLinuxEngine', '/var/run/docker.sock'),
+        ('win32', 'npipe:////./pipe/docker_engine', '/var/run/docker.sock'),
+        ('darwin', 'unix:///Users/test/.docker/run/docker.sock', '/var/run/docker.sock'),
+        ('darwin', 'unix:///var/run/docker.sock', '/var/run/docker.sock'),
+        ('linux', 'unix:///var/run/docker.sock', '/var/run/docker.sock'),
+    ],
+)
 def test_local_platform_endpoint(platform, endpoint, expected):
     assert HOST['local_socket'](platform, endpoint, Path('/Users/test')) == expected
 
 
-@pytest.mark.parametrize(('platform', 'endpoint'), [
-    ('win32', 'tcp://127.0.0.1:2375'),
-    ('win32', 'npipe:////./pipe/foreign'),
-    ('darwin', 'ssh://remote'),
-    ('darwin', 'unix:///tmp/foreign.sock'),
-    ('linux', 'unix:///tmp/foreign.sock'),
-    ('linux', 'tcp://127.0.0.1:2375'),
-])
+@pytest.mark.parametrize(
+    ('platform', 'endpoint'),
+    [
+        ('win32', 'tcp://127.0.0.1:2375'),
+        ('win32', 'npipe:////./pipe/foreign'),
+        ('darwin', 'ssh://remote'),
+        ('darwin', 'unix:///tmp/foreign.sock'),
+        ('linux', 'unix:///tmp/foreign.sock'),
+        ('linux', 'tcp://127.0.0.1:2375'),
+    ],
+)
 def test_remote_or_unreviewed_endpoint_denied(platform, endpoint):
     with pytest.raises(RuntimeError):
         HOST['local_socket'](platform, endpoint, Path('/Users/test'))
@@ -68,11 +75,16 @@ def test_temporary_operator_not_application_workspace():
     assert start[start.index('--network') + 1] == 'bridge'
 
 
-@pytest.mark.parametrize('name', [
-    'compose.yml', '.devcontainer/compose.devcontainer.yml',
-    '.devcontainer/compose.secret-store.yml', '.devcontainer/compose.fresh-openbao.yml',
-    '.devcontainer/compose.fresh-native.yml',
-])
+@pytest.mark.parametrize(
+    'name',
+    [
+        'compose.yml',
+        '.devcontainer/compose.devcontainer.yml',
+        '.devcontainer/compose.secret-store.yml',
+        '.devcontainer/compose.fresh-openbao.yml',
+        '.devcontainer/compose.fresh-native.yml',
+    ],
+)
 def test_translate_actual_canonical_fragments(name):
     original = (ROOT / name).read_text(encoding='utf-8')
     translated = TRANSPORT['translate_fragment'](original, PROJECT, SOURCE)
@@ -93,11 +105,14 @@ def test_translate_actual_canonical_fragments(name):
         assert 'subpath: ' + PROJECT + '/pg-tls' in translated
 
 
-@pytest.mark.parametrize('text', [
-    '      - type: bind\n        source: /foreign\n        target: /run/foreign\n        bind:\n          create_host_path: false\n',
-    '      - /var/run/docker.sock:/var/run/docker.sock\n',
-    '      - ../foreign:/foreign\n',
-])
+@pytest.mark.parametrize(
+    'text',
+    [
+        '      - type: bind\n        source: /foreign\n        target: /run/foreign\n        bind:\n          create_host_path: false\n',
+        '      - /var/run/docker.sock:/var/run/docker.sock\n',
+        '      - ../foreign:/foreign\n',
+    ],
+)
 def test_unreviewed_bind_denied(text):
     with pytest.raises(ValueError):
         TRANSPORT['translate_fragment'](text, PROJECT, SOURCE)
@@ -121,8 +136,13 @@ def test_raw_operator_mount_translation():
 @pytest.fixture
 def model():
     private = [
-        {'type': 'volume', 'source': KEY, 'target': target, 'read_only': True,
-         'volume': {'subpath': PROJECT + '/' + relative, 'nocopy': True}}
+        {
+            'type': 'volume',
+            'source': KEY,
+            'target': target,
+            'read_only': True,
+            'volume': {'subpath': PROJECT + '/' + relative, 'nocopy': True},
+        }
         for target, relative in TRANSPORT['WORKSPACE_PRIVATE'].items()
     ]
     return {
@@ -165,7 +185,20 @@ def test_editor_only_projects_workspace_and_external_resources(model, root):
     assert result['networks']['default']['external'] is True
 
 
-@pytest.mark.parametrize('defect', ['secret', 'extra-env', 'extra-file', 'socket', 'wrong-scope', 'writable', 'missing', 'privileged', 'foreign-network'])
+@pytest.mark.parametrize(
+    'defect',
+    [
+        'secret',
+        'extra-env',
+        'extra-file',
+        'socket',
+        'wrong-scope',
+        'writable',
+        'missing',
+        'privileged',
+        'foreign-network',
+    ],
+)
 def test_editor_projection_fails_closed(model, defect):
     workspace = model['services']['workspace']
     if defect == 'secret':
@@ -190,18 +223,20 @@ def test_editor_projection_fails_closed(model, defect):
         TRANSPORT['workspace_model'](model, PROJECT, SOURCE, WINDOWS)
 
 
-
 @pytest.mark.skipif(os.name != 'posix', reason='operator uses Linux Bash')
-@pytest.mark.parametrize(('initial', 'contents', 'find_error', 'final', 'expected', 'changes'), [
-    ('1000:1000:700', 'existing', False, '1000:1000:700', 0, ''),
-    ('1000:1000:755', '', False, '1000:1000:700', 0, 'chmod\n'),
-    ('0:0:755', '', False, '1000:1000:700', 0, 'chown\nchmod\n'),
-    ('1000:1000:755', 'existing', False, '1000:1000:700', 1, ''),
-    ('0:0:755', 'existing', False, '1000:1000:700', 1, ''),
-    ('2000:2000:755', '', False, '1000:1000:700', 1, ''),
-    ('1000:1000:755', '', True, '1000:1000:700', 1, ''),
-    ('1000:1000:755', '', False, '1000:1000:755', 1, 'chmod\n'),
-])
+@pytest.mark.parametrize(
+    ('initial', 'contents', 'find_error', 'final', 'expected', 'changes'),
+    [
+        ('1000:1000:700', 'existing', False, '1000:1000:700', 0, ''),
+        ('1000:1000:755', '', False, '1000:1000:700', 0, 'chmod\n'),
+        ('0:0:755', '', False, '1000:1000:700', 0, 'chown\nchmod\n'),
+        ('1000:1000:755', 'existing', False, '1000:1000:700', 1, ''),
+        ('0:0:755', 'existing', False, '1000:1000:700', 1, ''),
+        ('2000:2000:755', '', False, '1000:1000:700', 1, ''),
+        ('1000:1000:755', '', True, '1000:1000:700', 1, ''),
+        ('1000:1000:755', '', False, '1000:1000:755', 1, 'chmod\n'),
+    ],
+)
 def test_portable_state_root_admission(tmp_path, initial, contents, find_error, final, expected, changes):
     source = (ROOT / '.devcontainer/portable-operator.sh').read_text(encoding='utf-8')
     guard = 'admit_private_state() {' + source.split('admit_private_state() {', 1)[1].split('\nparent=', 1)[0]
@@ -211,7 +246,8 @@ def test_portable_state_root_admission(tmp_path, initial, contents, find_error, 
     directory.mkdir()
     log = tmp_path / 'changes'
     log.touch()
-    script = r'''
+    script = (
+        r"""
 set -euo pipefail
 directory="$1"; initial="$2"; fixture_contents="$3"; find_error="$4"; final="$5"; log="$6"
 abort() { echo "ABORT: $*" >&2; exit 1; }
@@ -222,14 +258,19 @@ setpriv() {
     [[ "$*" = "--reuid=1000 --regid=1000 --clear-groups --no-new-privs chmod 0700 $directory" ]] || return 1
     echo chmod >> "$log"
 }
-''' + '\n' + guard + '\nadmit_private_state "$directory"\n'
+"""
+        + '\n'
+        + guard
+        + '\nadmit_private_state "$directory"\n'
+    )
     result = subprocess.run(
         ['bash', '-c', script, 'fixture', str(directory), initial, contents, str(int(find_error)), final, str(log)],
-        capture_output=True, text=True, check=False,
+        capture_output=True,
+        text=True,
+        check=False,
     )
     assert result.returncode == expected, result.stderr
     assert log.read_text(encoding='utf-8') == changes
-
 
 
 @pytest.mark.parametrize('source', [WINDOWS, WINDOWS.replace('\\', '/'), SOURCE, '/Users/dev/KAORI Project'])
@@ -247,8 +288,10 @@ def test_checkout_path_flavors(source):
         join(root, 'D:/foreign')
 
 
-@pytest.mark.parametrize('source', ['C:relative', 'C:\\', '\\\\server\\share\\clone', '/','/a/../b',
-                                   'C:\\Users\\..\\clone', 'C:\\Users\\a,b'])
+@pytest.mark.parametrize(
+    'source',
+    ['C:relative', 'C:\\', '\\\\server\\share\\clone', '/', '/a/../b', 'C:\\Users\\..\\clone', 'C:\\Users\\a,b'],
+)
 def test_invalid_daemon_source_denied(source):
     with pytest.raises(ValueError):
         TRANSPORT['source_path'](source, '.')
@@ -273,17 +316,18 @@ def test_posix_inspected_bind_candidate():
 def test_windows_bind_translation_and_projection(model):
     translated = TRANSPORT['translate_fragment']('    - .:/workspace/kaori\n', PROJECT, WINDOWS)
     assert 'source: ' + json.dumps(WINDOWS) in translated
-    assert TRANSPORT['translate_mount'](
-        'type=bind,source=/workspace/kaori/app,target=/app', PROJECT, WINDOWS
-    ) == 'type=bind,source=' + WINDOWS + '\\app,target=/app'
+    assert (
+        TRANSPORT['translate_mount']('type=bind,source=/workspace/kaori/app,target=/app', PROJECT, WINDOWS)
+        == 'type=bind,source=' + WINDOWS + '\\app,target=/app'
+    )
     model['services']['workspace']['volumes'][0]['source'] = WINDOWS.replace('\\', '/')
     projected = TRANSPORT['workspace_model'](model, PROJECT, WINDOWS, WINDOWS)
     assert projected['services']['workspace']['volumes'][0]['source'] == WINDOWS
 
 
-
-@pytest.mark.parametrize('defect', ['', 'omitted-default', 'compose-error', 'wrong-source',
-                                    'writable', 'create-host-path', 'child-error'])
+@pytest.mark.parametrize(
+    'defect', ['', 'omitted-default', 'compose-error', 'wrong-source', 'writable', 'create-host-path', 'child-error']
+)
 def test_read_only_child_bind_requires_exact_compose_and_runtime_match(monkeypatch, tmp_path, defect):
     marker = tmp_path / '.kaori-path-probe-synthetic'
     marker.write_text(marker.name, encoding='ascii')
@@ -317,7 +361,9 @@ def test_read_only_child_bind_requires_exact_compose_and_runtime_match(monkeypat
         return subprocess.CompletedProcess(args, int(defect == 'child-error'), '', '')
 
     monkeypatch.setattr(subprocess, 'run', fake_run)
-    assert TRANSPORT['verify_checkout_source'](WINDOWS, image, marker, marker.name) == (defect in {'', 'omitted-default'})
+    assert TRANSPORT['verify_checkout_source'](WINDOWS, image, marker, marker.name) == (
+        defect in {'', 'omitted-default'}
+    )
     assert len(calls) == (1 if defect in {'compose-error', 'wrong-source', 'writable', 'create-host-path'} else 2)
 
 
@@ -353,9 +399,7 @@ def test_resolver_challenges_candidates_and_cleans_marker(monkeypatch, tmp_path,
     assert not list(tmp_path.iterdir())
 
 
-
-@pytest.mark.parametrize('content', [b'#!/bin/bash\nset -euo pipefail\n',
-                                    b'#!/bin/bash\r\nset -euo pipefail\r\n'])
+@pytest.mark.parametrize('content', [b'#!/bin/bash\nset -euo pipefail\n', b'#!/bin/bash\r\nset -euo pipefail\r\n'])
 def test_portable_preflight_checks_actual_shell_bytes(monkeypatch, tmp_path, content):
     check = HOST['verify_shell_line_endings']
     monkeypatch.setitem(check.__globals__, 'ROOT', tmp_path)
@@ -393,15 +437,30 @@ def test_git_checkout_retains_cli_lf_with_windows_autocrlf(tmp_path):
     assert (tmp_path / 'probe.sh').read_bytes() == content
 
 
-
-@pytest.mark.parametrize('operation', [
-    ['exec', '-T', 'db', 'psql', '-X', '-v', 'ON_ERROR_STOP=1', '-U', 'postgres',
-     '-d', 'kaori_secret_store', '-f', '/opt/kaori-secret-store/verify-storage-schema.sql'],
-    ['exec', '-T', 'db', 'sh', '-ec', 'psql -f /opt/kaori-secret-store/verify-storage-transport.sql'],
-    ['run', '--rm', '--no-deps', 'db-bootstrap', 'python', '-f', '/consumer/file'],
-    ['exec', '-T', 'db', 'psql', '-f', '/workspace/kaori/compose.yml'],
-    ['config', '--quiet'],
-])
+@pytest.mark.parametrize(
+    'operation',
+    [
+        [
+            'exec',
+            '-T',
+            'db',
+            'psql',
+            '-X',
+            '-v',
+            'ON_ERROR_STOP=1',
+            '-U',
+            'postgres',
+            '-d',
+            'kaori_secret_store',
+            '-f',
+            '/opt/kaori-secret-store/verify-storage-schema.sql',
+        ],
+        ['exec', '-T', 'db', 'sh', '-ec', 'psql -f /opt/kaori-secret-store/verify-storage-transport.sql'],
+        ['run', '--rm', '--no-deps', 'db-bootstrap', 'python', '-f', '/consumer/file'],
+        ['exec', '-T', 'db', 'psql', '-f', '/workspace/kaori/compose.yml'],
+        ['config', '--quiet'],
+    ],
+)
 def test_compose_consumer_arguments_are_not_global_flags(monkeypatch, tmp_path, operation):
     compose = TRANSPORT['compose']
     scope = compose.__globals__
@@ -420,18 +479,20 @@ def test_compose_consumer_arguments_are_not_global_flags(monkeypatch, tmp_path, 
 
     def fake_call(command):
         assert command[:8] == ['docker', *args[:7]]
-        translated = command[8:8 + 2 * (len(TRANSPORT['FRAGMENTS']) + 1)]
+        translated = command[8 : 8 + 2 * (len(TRANSPORT['FRAGMENTS']) + 1)]
         assert translated[::2] == ['-f'] * (len(TRANSPORT['FRAGMENTS']) + 1)
         assert all(Path(path).is_file() for path in translated[1::2])
-        assert command[8 + len(translated):] == [*profile, *operation]
+        assert command[8 + len(translated) :] == [*profile, *operation]
         return 0
 
     monkeypatch.setattr(subprocess, 'call', fake_call)
     assert compose(args, PROJECT, SOURCE) == 0
 
 
-@pytest.mark.parametrize('extra', [['-f', '/foreign.yml'], ['--project-name', 'foreign'],
-                                  ['--profile', 'foreign'], ['down', '--volumes'], []])
+@pytest.mark.parametrize(
+    'extra',
+    [['-f', '/foreign.yml'], ['--project-name', 'foreign'], ['--profile', 'foreign'], ['down', '--volumes'], []],
+)
 def test_compose_global_prefix_rejects_unreviewed_operations(extra):
     args = [*TRANSPORT['compose_prefix'](PROJECT), *extra]
     with pytest.raises(ValueError):
@@ -443,7 +504,6 @@ def test_compose_prefix_rejects_wrong_project():
     args[6] = 'foreign'
     with pytest.raises(ValueError):
         TRANSPORT['split_compose_command']([*args, 'config', '--quiet'], PROJECT)
-
 
 
 def test_portable_prebuild_is_exact_and_precedes_provider_initialization():

@@ -131,16 +131,24 @@ def summarize_abuse(
 def _snapshot_locked() -> AlertSignalSnapshot:
     """PostgreSQL uniqueness and row lock fence concurrent workers and retries."""
     db.session.execute(
-        insert(AlertSignalSnapshot).values(
-            domain=DOMAIN, asset_key=ASSET_KEY, signal_key=SIGNAL_KEY, status='failed',
-        ).on_conflict_do_nothing(index_elements=['domain', 'asset_key', 'signal_key'])
+        insert(AlertSignalSnapshot)
+        .values(
+            domain=DOMAIN,
+            asset_key=ASSET_KEY,
+            signal_key=SIGNAL_KEY,
+            status='failed',
+        )
+        .on_conflict_do_nothing(index_elements=['domain', 'asset_key', 'signal_key'])
     )
     return db.session.execute(
-        select(AlertSignalSnapshot).where(
+        select(AlertSignalSnapshot)
+        .where(
             AlertSignalSnapshot.domain == DOMAIN,
             AlertSignalSnapshot.asset_key == ASSET_KEY,
             AlertSignalSnapshot.signal_key == SIGNAL_KEY,
-        ).with_for_update().execution_options(populate_existing=True)
+        )
+        .with_for_update()
+        .execution_options(populate_existing=True)
     ).scalar_one()
 
 
@@ -149,11 +157,15 @@ def _stage_notifications(payload: dict[str, Any], recipients: list[int]) -> None
     evidence = NotificationPersistenceEvidence(metadata=payload, actor=system_actor_snapshot())
     for user_id in [None, *recipients]:
         persist_notification(
-            user_id=user_id, event_type='authentication', status='warning',
+            user_id=user_id,
+            event_type='authentication',
+            status='warning',
             title='Login Abuse Observation',
             message='Committed authentication evidence contains indicators requiring review.',
             detail='Aggregate observation only; no confirmed attack or individual attribution is asserted.',
-            evidence=evidence, deck_visible=user_id is not None, commit=False,
+            evidence=evidence,
+            deck_visible=user_id is not None,
+            commit=False,
         )
 
 
@@ -174,36 +186,47 @@ def refresh_authentication_abuse_signal() -> dict[str, Any]:
         # Only materialize a bounded page from the existing time/event indexes.
         # Current recovery-principal classification is not historical proof.
         current_recovery = and_(
-            User.is_super_admin.is_(True), User.auth_source == 'database',
-            User.account_is_active.is_(True), User.deleted_at.is_(None),
+            User.is_super_admin.is_(True),
+            User.auth_source == 'database',
+            User.account_is_active.is_(True),
+            User.deleted_at.is_(None),
         )
-        rows = db.session.execute(
-            select(Notification.metadata_json, Notification.user_id, current_recovery)
-            .outerjoin(User, User.id == Notification.user_id)
-            .where(
-                Notification.event_type == 'authentication',
-                Notification.actor_key == 'unauthenticated',
-                Notification.created_at >= start, Notification.created_at < end,
+        rows = (
+            db.session.execute(
+                select(Notification.metadata_json, Notification.user_id, current_recovery)
+                .outerjoin(User, User.id == Notification.user_id)
+                .where(
+                    Notification.event_type == 'authentication',
+                    Notification.actor_key == 'unauthenticated',
+                    Notification.created_at >= start,
+                    Notification.created_at < end,
+                )
+                .order_by(Notification.created_at.desc(), Notification.id.desc())
+                .limit(MAX_ROWS + 1)
             )
-            .order_by(Notification.created_at.desc(), Notification.id.desc())
-            .limit(MAX_ROWS + 1)
-        ).tuples().all()
+            .tuples()
+            .all()
+        )
         payload = summarize_abuse(rows)
-        payload.update({
-            'audit_schema': 'authentication.security.v1',
-            'access_action': 'lockout_abuse_observation',
-            'window_start': start.isoformat(),
-            'window_end': end.isoformat(),
-            'missed_prior_window': previous is not None and previous < start,
-            'source_authority': 'committed_activity_audit',
-        })
+        payload.update(
+            {
+                'audit_schema': 'authentication.security.v1',
+                'access_action': 'lockout_abuse_observation',
+                'window_start': start.isoformat(),
+                'window_end': end.isoformat(),
+                'missed_prior_window': previous is not None and previous < start,
+                'source_authority': 'committed_activity_audit',
+            }
+        )
         if payload['missed_prior_window']:
             payload['coverage'] = 'partial'
             payload['indicators'].append('observation_window_gap')
         if payload['indicators']:
-            recipient_rows = db.session.execute(
-                select(User.id).where(current_recovery).order_by(User.id).limit(MAX_RECIPIENTS + 1)
-            ).scalars().all()
+            recipient_rows = (
+                db.session.execute(select(User.id).where(current_recovery).order_by(User.id).limit(MAX_RECIPIENTS + 1))
+                .scalars()
+                .all()
+            )
             recipients = list(recipient_rows[:MAX_RECIPIENTS])
             payload['recipient_limit_reached'] = len(recipient_rows) > MAX_RECIPIENTS
             payload['recipient_count'] = len(recipients)

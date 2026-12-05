@@ -4,8 +4,10 @@ Only an independently admitted one-shot caller may supply the short-lived
 publish token and independently observed cluster identity. No route, task,
 token issuer, settings mutation or delivery adapter is registered here.
 """
+
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from uuid import UUID
 
@@ -70,6 +72,7 @@ def publish_first_report_material(
     Any exception after the write attempt is an uncertain outcome, never an
     invitation to retry, delete a native version, or activate S3.
     """
+    qualify: Callable[[object], object]
     try:
         if scope == 'report' and identity_scope is None:
             allowed = (PUBLISH_POLICY, REPORT_PUBLISHER_POLICY)
@@ -77,10 +80,17 @@ def publish_first_report_material(
         elif scope == 'archive' and identity_scope is None:
             allowed = (ARCHIVE_PUBLISHER_POLICY,)
             qualify = qualify_archive_s3_credential_payload
-        elif identity_scope is not None and identity_scope.adapter_key == 'ldap' and scope == f'ldap-{identity_scope.provider_id}':
+        elif (
+            identity_scope is not None
+            and identity_scope.adapter_key == 'ldap'
+            and scope == f'ldap-{identity_scope.provider_id}'
+        ):
             allowed = (publisher_policy(scope),)
-            def qualify(value):
+
+            def qualify_identity(value: object) -> object:
                 return qualify_identity_service_credential(value, scope=identity_scope)
+
+            qualify = qualify_identity
         else:
             raise ValueError('Invalid publication scope')
         if str(UUID(cluster_id)) != cluster_id or transport.namespace or not token or policy not in allowed:
@@ -96,7 +106,9 @@ def publish_first_report_material(
         _require_current_cluster(transport, cluster_id=cluster_id)
         verify_token(transport, token, policy=policy)
     except Exception:
-        raise ReportPublicationRejected('Storage publication preflight rejected; no material write attempted.') from None
+        raise ReportPublicationRejected(
+            'Storage publication preflight rejected; no material write attempted.'
+        ) from None
 
     try:
         code, body = transport._request(

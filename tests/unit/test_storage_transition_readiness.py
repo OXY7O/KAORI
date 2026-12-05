@@ -25,7 +25,10 @@ def pending(monkeypatch):
 
 def _stage():
     return readiness.stage_requested_target_readiness(
-        'report', transition_id='c' * 32, expected_epoch=1, actor_id=1,
+        'report',
+        transition_id='c' * 32,
+        expected_epoch=1,
+        actor_id=1,
     )
 
 

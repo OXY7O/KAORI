@@ -179,9 +179,10 @@ def _local_reconcile_authorized(*, actor_id: int, instance_id: int) -> bool:
     if not local_reconcile_enabled() or type(actor_id) is not int or type(instance_id) is not int:
         return False
     try:
-        return _actor_authorized(actor_id) and evaluate_exact_vault_instance_operator_scope(
-            actor_user_id=actor_id, instance_id=instance_id
-        ).allowed
+        return (
+            _actor_authorized(actor_id)
+            and evaluate_exact_vault_instance_operator_scope(actor_user_id=actor_id, instance_id=instance_id).allowed
+        )
     except (SQLAlchemyError, ValueError, TypeError, AttributeError):
         return False
     finally:
@@ -190,9 +191,10 @@ def _local_reconcile_authorized(*, actor_id: int, instance_id: int) -> bool:
 
 def local_reconcile_available(*, actor_id: int, instance_id: int) -> bool:
     """Only display a local action for the selected, independently granted scope."""
-    return _local_reconcile_authorized(
-        actor_id=actor_id, instance_id=instance_id
-    ) and resolve_operator_binding(instance_id) is not None
+    return (
+        _local_reconcile_authorized(actor_id=actor_id, instance_id=instance_id)
+        and resolve_operator_binding(instance_id) is not None
+    )
 
 
 def reconcile_local_provider_cases(*, actor_id: int, instance_id: int) -> dict[str, int | str]:

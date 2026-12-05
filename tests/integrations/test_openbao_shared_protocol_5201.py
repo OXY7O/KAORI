@@ -28,11 +28,55 @@ class _Response:
 
 @pytest.fixture
 def provider_env(monkeypatch):
+    from datetime import UTC, datetime
+
+    from app.extensions.db import db
+    from app.models.integration import IntegrationOriginApproval
+
     monkeypatch.setenv('KAORI_INTERNAL_SECRET_STORE_PROVIDER', 'openbao')
     monkeypatch.setenv('INTEGRATION_VAULT_ALLOWED_ORIGINS', 'https://vault.example.invalid:8200')
-    monkeypatch.setenv('INTEGRATION_OPENBAO_ALLOWED_ORIGINS', 'https://openbao:8200,https://secret-store:8200,https://bao.example.invalid:8200')
+    monkeypatch.setenv(
+        'INTEGRATION_OPENBAO_ALLOWED_ORIGINS',
+        'https://openbao:8200,https://secret-store:8200,https://bao.example.invalid:8200',
+    )
     monkeypatch.setenv('INTEGRATION_VAULT_CA_BUNDLE', '/trust/vault.pem')
     monkeypatch.setenv('INTEGRATION_OPENBAO_CA_BUNDLE', '/trust/openbao.pem')
+
+    app = Flask(__name__)
+    app.config.update(
+        TESTING=True,
+        SQLALCHEMY_DATABASE_URI='sqlite:///:memory:',
+        SQLALCHEMY_TRACK_MODIFICATIONS=False,
+    )
+    db.init_app(app)
+
+    with app.app_context():
+        table = db.metadata.tables['integration_origin_approvals']
+        table.create(db.engine)
+
+        for provider, origin in (
+            ('vault', 'https://vault.example.invalid:8200'),
+            ('openbao', 'https://bao.example.invalid:8200'),
+        ):
+            db.session.add(
+                IntegrationOriginApproval(
+                    provider_key=provider,
+                    origin=origin,
+                    approved=True,
+                    revision=1,
+                    actor_id=1,
+                    evidence_reference='synthetic-test-origin-approval',
+                    updated_at=datetime.now(UTC),
+                )
+            )
+
+        db.session.commit()
+
+        try:
+            yield app
+        finally:
+            db.session.remove()
+            table.drop(db.engine)
 
 
 def _client(client_type, endpoint):
@@ -182,8 +226,10 @@ def test_vault_invalid_committed_ca_denies_before_request(provider_env, monkeypa
     monkeypatch.setattr(requests.Session, 'request', denied)
     with pytest.raises(SecretProviderError, match='public CA'):
         VaultClient(
-            endpoint='https://vault.example.invalid:8200', role_id='fixture-role',
-            secret_id='fixture-secret', tls_ca_pem='invalid',
+            endpoint='https://vault.example.invalid:8200',
+            role_id='fixture-role',
+            secret_id='fixture-secret',
+            tls_ca_pem='invalid',
         )
 
 

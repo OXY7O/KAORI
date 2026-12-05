@@ -33,16 +33,31 @@ class ComposeContractLoader(yaml.SafeLoader):
     """Read Compose mappings with the existing Compose override tag."""
 
 
-ComposeContractLoader.add_constructor(
-    '!override', lambda loader, node: loader.construct_mapping(node, deep=True)
-)
+def _construct_override(loader, node):
+    if isinstance(node, yaml.MappingNode):
+        return loader.construct_mapping(node, deep=True)
+    if isinstance(node, yaml.SequenceNode):
+        return loader.construct_sequence(node, deep=True)
+    raise yaml.constructor.ConstructorError(None, None, 'Unsupported Compose override node', node.start_mark)
+
+
+ComposeContractLoader.add_constructor('!override', _construct_override)
 
 
 def test_devcontainer_all_runtime_services_use_canonical_non_owner_database_url() -> None:
     compose = COMPOSE.read_text()
     services = _services(compose)
     parsed = yaml.load(compose, Loader=ComposeContractLoader)['services']
-    native = yaml.safe_load((ROOT / '.devcontainer/compose.fresh-native.yml').read_text())['services']
+    native_source = (ROOT / '.devcontainer/compose.fresh-native.yml').read_text()
+    native = yaml.load(native_source, Loader=ComposeContractLoader)['services']
+
+    native_db_files = native['db']['env_file']
+    assert isinstance(native_db_files, list)
+    assert len(native_db_files) == 3
+    assert native_db_files[0].endswith('/postgres-credentials/postgres-bootstrap.env')
+    assert native_db_files[1].endswith('/postgres-credentials/postgres-migrate.env')
+    assert native_db_files[2] == '${KAORI_FRESH_DB_ENV_FILE:?Supply fresh dedicated storage credentials}'
+    assert not any('secrets/devcontainer/' in entry for entry in native_db_files)
     assert compose.startswith('name: kaori-dev\n')
     assert len(services) >= 14
     expected = {
@@ -164,10 +179,27 @@ def test_devcontainer_initialization_only_auto_bootstraps_virgin_schema() -> Non
     import json
 
     config = json.loads((ROOT / '.devcontainer/devcontainer.json').read_text())
-    assert config['initializeCommand'][0:3] == ['docker', 'run', '--rm']
-    assert 'KAORI_DEV_DOCKER_INIT=1' in config['initializeCommand']
-    assert 'db-bootstrap' not in config['runServices']
-    assert {'db', 'redis', 'workspace', 'beat', 'db-first-run'} <= set(config['runServices'])
+    assert config['initializeCommand'] == ['python', '${localWorkspaceFolder}/.devcontainer/initialize-portable.py']
+    assert config['dockerComposeFile'] == ['../secrets/devcontainer/compose.vscode-workspace.json']
+    assert config['runServices'] == ['workspace']
+
+    portable = (ROOT / '.devcontainer/initialize-portable.py').read_text()
+    operator = (ROOT / '.devcontainer/portable-operator.sh').read_text()
+    native_host = (ROOT / '.devcontainer/initialize-native.sh').read_text()
+
+    assert "operator_args(socket_source, identity, image, 'observe')" in portable
+    assert 'observed in {42, 43}' in portable
+    assert "action = 'install' if observed == 42 else 'start'" in portable
+    assert 'private_terminal(' in portable
+    assert 'private console required' in portable
+    assert 'final native editor admission failed' in portable
+    assert 'exec bash .devcontainer/initialize-native.sh --portable-action "$action"' in operator
+    assert 'portable private terminal required' in native_host
+    assert 'incomplete native installation; preserve partial state' in native_host
+    assert 'stopped runtime requires its installed source; no implicit migration' in native_host
+    assert 'pending native transaction; inspect before reopening' in native_host
+    assert 'exec bash "$root/kaori" install --project "$project" --port "$port" --editor' in native_host
+    assert 'exec bash "$root/kaori" start --project "$project" --editor' in native_host
     compose = COMPOSE.read_text()
     db_block = _services(compose)['db']
     operator_block = _services(compose)['db-bootstrap']
@@ -177,7 +209,13 @@ def test_devcontainer_initialization_only_auto_bootstraps_virgin_schema() -> Non
     assert 'postgres-migrate.env' in db_block
     assert 'environment: !override' in db_block
     assert 'POSTGRES_PASSWORD_FILE' not in db_block
-    assert '/docker-entrypoint-initdb.d/01-kaori-roles.sh:ro' in db_block
+    assert 'dockerfile: .devcontainer/Dockerfile.postgres' in db_block
+    assert 'target: application' in db_block
+    assert '/docker-entrypoint-initdb.d/' not in db_block
+    assert 'kaori-postgres-ready' in db_block
+
+    image = (ROOT / '.devcontainer/Dockerfile.postgres').read_text()
+    assert 'COPY --chmod=0755 .devcontainer/postgres-init/01-kaori-roles.sh' in image
     assert 'profiles: [operator-bootstrap]' in operator_block
     assert 'postgres-migrate.env' in operator_block
     assert 'postgres-bootstrap.env' not in operator_block
@@ -318,7 +356,17 @@ def test_devcontainer_app_environment_template_documents_real_three_file_ownersh
     }
     assert {'POSTGRES_DB', 'POSTGRES_USER', 'POSTGRES_PORT'} <= entries
     assert 'POSTGRES_USER=postgres' in example
-    assert not {'APP_ENV', 'DATABASE_URL', 'REDIS_URL', 'CELERY_BROKER_URL', 'CELERY_RESULT_BACKEND', 'RATELIMIT_STORAGE_URI'} & entries
+    assert (
+        not {
+            'APP_ENV',
+            'DATABASE_URL',
+            'REDIS_URL',
+            'CELERY_BROKER_URL',
+            'CELERY_RESULT_BACKEND',
+            'RATELIMIT_STORAGE_URI',
+        }
+        & entries
+    )
     for elevated in (
         'POSTGRES_PASSWORD',
         'KAORI_MIGRATOR_PASSWORD',

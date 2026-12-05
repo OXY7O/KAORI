@@ -1,4 +1,5 @@
 """Synthetic native production startup material admission; no server mutation."""
+
 import json
 
 import pytest
@@ -10,20 +11,49 @@ from app.security.native_server_startup import native_startup_selected, read_nat
 def native_env(tmp_path):
     env = {'APP_ENV': 'production', 'KAORI_CONFIG_ENV_MODE': 'process', 'FLASK_SKIP_DOTENV': '1'}
     scopes = (
-        ('SECRET_KEY_SOURCE', 'FLASK', 'FLASK_SIGNING_KEY_FILE',
-         {'schema': 'kaori.secrets.kv2.flask_signing_key.v1', 'key': 'f' * 48}),
-        ('INTEGRATION_CREDENTIAL_KEY_SOURCE', 'INTEGRATION', 'INTEGRATION_KEYRING_FILE',
-         {'schema': 'kaori.secrets.kv2.integration_credential_keyring.v1', 'current': 'i' * 48, 'previous': ['p' * 48]}),
-        ('RESOLVER_TOKEN_SIGNING_KEY_SOURCE', 'RESOLVER', 'RESOLVER_SIGNING_KEY_FILE',
-         {'schema': 'kaori.secrets.kv2.resolver_token_signing_key.v1', 'key': 's' * 48}),
-        ('DATABASE_URL_SOURCE', 'DATABASE', 'DATABASE_MATERIAL_FILE',
-         {'schema': 'kaori.secrets.kv2.postgresql_runtime_connection.v1',
-          'DATABASE_URL': 'postgresql://kaori_runtime:synthetic@postgres:5432/kaori'}),
-        ('REDIS_CONNECTION_SOURCE', 'REDIS', 'REDIS_MATERIAL_FILE',
-         {'schema': 'kaori.secrets.kv2.redis_client_connections.v1',
-          'REDIS_URL': 'redis://:synthetic@redis:6379/0', 'CELERY_BROKER_URL': 'redis://:synthetic@redis:6379/1',
-          'RATELIMIT_STORAGE_URI': 'redis://:synthetic@redis:6379/2',
-          'CELERY_RESULT_BACKEND': 'redis://:synthetic@redis:6379/3'}),
+        (
+            'SECRET_KEY_SOURCE',
+            'FLASK',
+            'FLASK_SIGNING_KEY_FILE',
+            {'schema': 'kaori.secrets.kv2.flask_signing_key.v1', 'key': 'f' * 48},
+        ),
+        (
+            'INTEGRATION_CREDENTIAL_KEY_SOURCE',
+            'INTEGRATION',
+            'INTEGRATION_KEYRING_FILE',
+            {
+                'schema': 'kaori.secrets.kv2.integration_credential_keyring.v1',
+                'current': 'i' * 48,
+                'previous': ['p' * 48],
+            },
+        ),
+        (
+            'RESOLVER_TOKEN_SIGNING_KEY_SOURCE',
+            'RESOLVER',
+            'RESOLVER_SIGNING_KEY_FILE',
+            {'schema': 'kaori.secrets.kv2.resolver_token_signing_key.v1', 'key': 's' * 48},
+        ),
+        (
+            'DATABASE_URL_SOURCE',
+            'DATABASE',
+            'DATABASE_MATERIAL_FILE',
+            {
+                'schema': 'kaori.secrets.kv2.postgresql_runtime_connection.v1',
+                'DATABASE_URL': 'postgresql://kaori_runtime:synthetic@postgres:5432/kaori',
+            },
+        ),
+        (
+            'REDIS_CONNECTION_SOURCE',
+            'REDIS',
+            'REDIS_MATERIAL_FILE',
+            {
+                'schema': 'kaori.secrets.kv2.redis_client_connections.v1',
+                'REDIS_URL': 'redis://:synthetic@redis:6379/0',
+                'CELERY_BROKER_URL': 'redis://:synthetic@redis:6379/1',
+                'RATELIMIT_STORAGE_URI': 'redis://:synthetic@redis:6379/2',
+                'CELERY_RESULT_BACKEND': 'redis://:synthetic@redis:6379/3',
+            },
+        ),
     )
     for source, prefix, file_key, material in scopes:
         path = tmp_path / f'{prefix}.json'
@@ -41,12 +71,20 @@ def test_five_scopes_qualified_without_mutating_env(native_env):
     assert 'synthetic' not in repr(result)
 
 
-@pytest.mark.parametrize('key,value', [
-    ('DATABASE_URL_SOURCE', 'env'), ('REDIS_OPENBAO_VERSION', '2'), ('SECRET_KEY', 'legacy'),
-    ('REPORT_S3_SECRET_ACCESS_KEY', 'legacy'), ('REDIS_PASSWORD', 'legacy'),
-    ('POSTGRES_PASSWORD', 'legacy'), ('ADMIN_PASSWORD', 'legacy'),
-    ('KAORI_CONFIG_ENV_MODE', 'dotenv'), ('APP_ENV', 'development'),
-])
+@pytest.mark.parametrize(
+    'key,value',
+    [
+        ('DATABASE_URL_SOURCE', 'env'),
+        ('REDIS_OPENBAO_VERSION', '2'),
+        ('SECRET_KEY', 'legacy'),
+        ('REPORT_S3_SECRET_ACCESS_KEY', 'legacy'),
+        ('REDIS_PASSWORD', 'legacy'),
+        ('POSTGRES_PASSWORD', 'legacy'),
+        ('ADMIN_PASSWORD', 'legacy'),
+        ('KAORI_CONFIG_ENV_MODE', 'dotenv'),
+        ('APP_ENV', 'development'),
+    ],
+)
 def test_mixed_or_incomplete_authority_denied(native_env, key, value):
     native_env[key] = value
     with pytest.raises(ValueError, match='Native production startup material is unqualified'):
@@ -87,11 +125,22 @@ def test_native_db_wait_reads_protected_dsn(native_env, monkeypatch):
         monkeypatch.setenv(name, value)
     for name in read_native_startup_material(native_env).values:
         monkeypatch.delenv(name, raising=False)
-    for name in ('REDIS_PASSWORD', 'ADMIN_PASSWORD', 'POSTGRES_PASSWORD', 'KAORI_RUNTIME_PASSWORD',
-                 'KAORI_MIGRATOR_PASSWORD', 'KAORI_DB_MIGRATION_URL', 'BAO_PG_CONNECTION_URL',
-                 'REPORT_S3_ACCESS_KEY_ID', 'REPORT_S3_SECRET_ACCESS_KEY', 'ARCHIVE_S3_ACCESS_KEY_ID',
-                 'ARCHIVE_S3_SECRET_ACCESS_KEY', 'KAORI_LDAP_BIND_PASSWORD', 'KAORI_GOOGLE_CLIENT_SECRET',
-                 'KAORI_GITHUB_CLIENT_SECRET'):
+    for name in (
+        'REDIS_PASSWORD',
+        'ADMIN_PASSWORD',
+        'POSTGRES_PASSWORD',
+        'KAORI_RUNTIME_PASSWORD',
+        'KAORI_MIGRATOR_PASSWORD',
+        'KAORI_DB_MIGRATION_URL',
+        'BAO_PG_CONNECTION_URL',
+        'REPORT_S3_ACCESS_KEY_ID',
+        'REPORT_S3_SECRET_ACCESS_KEY',
+        'ARCHIVE_S3_ACCESS_KEY_ID',
+        'ARCHIVE_S3_SECRET_ACCESS_KEY',
+        'KAORI_LDAP_BIND_PASSWORD',
+        'KAORI_GOOGLE_CLIENT_SECRET',
+        'KAORI_GITHUB_CLIENT_SECRET',
+    ):
         monkeypatch.delenv(name, raising=False)
     assert _database_url() == read_native_startup_material(native_env).values['DATABASE_URL']
     monkeypatch.setenv('DATABASE_URL', 'postgresql://legacy:legacy@other/other')
@@ -125,6 +174,7 @@ def test_native_db_wait_consumes_only_admitted_snapshot(native_env, monkeypatch,
     assert _database_url() == 'postgresql://kaori_runtime:synthetic@postgres:5432/kaori'
     admission.assert_called_once()
 
+
 @pytest.mark.parametrize('driver', ['postgresql', 'postgresql+psycopg2', 'postgresql+psycopg'])
 def test_production_validator_accepts_admitted_native_dsn(native_env, monkeypatch, capsys, driver):
     from pathlib import Path
@@ -149,7 +199,9 @@ def test_production_validator_accepts_admitted_native_dsn(native_env, monkeypatc
     database_file.write_text(json.dumps(envelope))
     assert main() == 0
     output = capsys.readouterr()
-    assert 'Production environment validation passed.' in output.out
+    assert 'Application configuration verified.' in output.out.splitlines()
+    assert 'Application configuration validation failed' not in output.out + output.err
+    assert 'ERROR:' not in output.err
     assert 'synthetic' not in output.out + output.err
 
 
@@ -193,10 +245,17 @@ def test_native_connection_publication_uses_admitted_snapshot(native_env, monkey
     reread.assert_not_called()
 
 
-@pytest.mark.parametrize('name', [
-    'DATABASE_URL_SOURCE', 'DATABASE_OPENBAO_VERSION', 'DATABASE_MATERIAL_FILE',
-    'REDIS_CONNECTION_SOURCE', 'REDIS_OPENBAO_VERSION', 'REDIS_MATERIAL_FILE',
-])
+@pytest.mark.parametrize(
+    'name',
+    [
+        'DATABASE_URL_SOURCE',
+        'DATABASE_OPENBAO_VERSION',
+        'DATABASE_MATERIAL_FILE',
+        'REDIS_CONNECTION_SOURCE',
+        'REDIS_OPENBAO_VERSION',
+        'REDIS_MATERIAL_FILE',
+    ],
+)
 def test_native_connection_selector_drift_denies_publication(native_env, monkeypatch, name):
     from app.security import runtime_connection_material
 
@@ -206,6 +265,7 @@ def test_native_connection_selector_drift_denies_publication(native_env, monkeyp
     with pytest.raises(runtime_connection_material.RuntimeConnectionMaterialError, match='unqualified'):
         runtime_connection_material.init_runtime_connections(app)
     assert dict(app.config) == before
+
 
 @pytest.mark.parametrize('scope', ['DATABASE', 'REDIS'])
 def test_native_connection_valid_alternate_envelope_denied(native_env, monkeypatch, tmp_path, scope):
@@ -248,7 +308,6 @@ def test_external_material_only_admitted_by_explicit_migration_context(native_en
         read_native_startup_material(native_env, external_migration=('7450000000000000002', identity))
 
 
-
 def test_external_normal_runtime_requires_exact_authority_and_never_uses_other_credentials(monkeypatch):
     from scripts import server_database_boundary as boundary
 
@@ -260,8 +319,7 @@ def test_external_normal_runtime_requires_exact_authority_and_never_uses_other_c
 
     def operator(actual_cluster, actual_source):
         assert (actual_cluster, actual_source) == (cluster, source)
-        return url, {'system_id': '7450000000000000001', 'runtime_identity': identity,
-                     'storage_database': 'secretdb'}
+        return url, {'system_id': '7450000000000000001', 'runtime_identity': identity, 'storage_database': 'secretdb'}
 
     def connect(actual_url, **kwargs):
         calls.append((actual_url, kwargs))
@@ -283,5 +341,6 @@ def test_external_normal_runtime_requires_exact_authority_and_never_uses_other_c
     assert not calls
     monkeypatch.setenv('KAORI_EXTERNAL_RUNTIME_CLUSTER_ID', cluster)
     boundary.external_normal_runtime_connect(url)
-    assert calls == [(url, {'system_id': '7450000000000000001', 'runtime_identity': identity,
-                            'storage_database': 'secretdb'})]
+    assert calls == [
+        (url, {'system_id': '7450000000000000001', 'runtime_identity': identity, 'storage_database': 'secretdb'})
+    ]

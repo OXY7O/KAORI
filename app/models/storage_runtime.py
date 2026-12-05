@@ -1,7 +1,7 @@
 """Independent persistent storage runtime authority and transition fence."""
 
 from datetime import datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import CheckConstraint
 from sqlalchemy.orm import Mapped, mapped_column
@@ -15,12 +15,12 @@ class StorageRuntimeAuthority(db.Model):
         CheckConstraint("domain IN ('report', 'archive')", name='ck_storage_runtime_domain'),
         CheckConstraint("active_source IN ('legacy', 'committed')", name='ck_storage_runtime_source'),
         CheckConstraint("phase IN ('idle', 'draining', 'failed')", name='ck_storage_runtime_phase'),
-        CheckConstraint("epoch >= 0", name='ck_storage_runtime_epoch'),
+        CheckConstraint('epoch >= 0', name='ck_storage_runtime_epoch'),
         CheckConstraint(
             "(active_source = 'legacy' AND active_backend IS NULL AND active_revision IS NULL) OR "
             "(active_source = 'committed' AND active_backend IS NOT NULL AND ((active_backend = "
             "'local' AND active_revision IS NULL) OR (active_backend = 's3' AND active_revision IS "
-            "NOT NULL)))",
+            'NOT NULL)))',
             name='ck_storage_runtime_active',
         ),
         CheckConstraint(
@@ -28,7 +28,7 @@ class StorageRuntimeAuthority(db.Model):
             "requested_revision IS NULL) OR (phase IN ('draining', 'failed') AND transition_id IS "
             "NOT NULL AND requested_backend IS NOT NULL AND ((requested_backend = 'local' AND "
             "requested_revision IS NULL) OR (requested_backend = 's3' AND requested_revision IS "
-            "NOT NULL)))",
+            'NOT NULL)))',
             name='ck_storage_runtime_pending',
         ),
     )
@@ -61,3 +61,16 @@ class StorageLocalProfile(db.Model):
     root_dir: Mapped[str] = mapped_column(db.String(1024), nullable=False)
     verified_digest: Mapped[str] = mapped_column(db.String(64), nullable=False)
     verified_at: Mapped[datetime] = mapped_column(db.DateTime(timezone=True), nullable=False)
+
+    if TYPE_CHECKING:
+        # SQLAlchemy owns the runtime constructor.
+        # This declaration is for static verification only.
+        def __init__(
+            self,
+            *,
+            domain: str | None = None,
+            revision: str | None = None,
+            root_dir: str | None = None,
+            verified_digest: str | None = None,
+            verified_at: datetime | None = None,
+        ) -> None: ...

@@ -98,7 +98,13 @@ def test_settings_query_tabs_delegate_to_shared_htmx_tab_authority() -> None:
         (
             'account',
             'account-settings-loading',
-            ('_profile_cards.html', '_change_password.html', '_mfa.html', '_mfa_replacement.html', '_credential_information.html'),
+            (
+                '_profile_cards.html',
+                '_change_password.html',
+                '_mfa.html',
+                '_mfa_replacement.html',
+                '_credential_information.html',
+            ),
         ),
     ):
         page = read(f'app/templates/settings/{section}/partials/_page_content.html')

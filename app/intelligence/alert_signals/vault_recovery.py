@@ -32,17 +32,25 @@ _SCHEMA = 'kaori.vault.alert_recovery.v1'
 _DIGEST = re.compile(r'[a-f0-9]{64}')
 
 
-def _exact_receipt(
-    payload: dict[str, Any], *, binding: IntegrationBinding, source: IntegrationInstance
-) -> bool:
+def _exact_receipt(payload: dict[str, Any], *, binding: IntegrationBinding, source: IntegrationInstance) -> bool:
     binding_revision = _persisted_utc(binding.updated_at)
     source_revision = _persisted_utc(source.updated_at)
     return (
         binding_revision is not None
         and source_revision is not None
-        and set(payload) == {
-            'schema', 'state', 'binding_id', 'instance_id', 'source_id',
-            'binding_revision', 'source_revision', 'issued_at', 'expires_at', 'complete', 'entries'
+        and set(payload)
+        == {
+            'schema',
+            'state',
+            'binding_id',
+            'instance_id',
+            'source_id',
+            'binding_revision',
+            'source_revision',
+            'issued_at',
+            'expires_at',
+            'complete',
+            'entries',
         }
         and type(payload['binding_id']) is int
         and payload['binding_id'] == binding.id
@@ -64,24 +72,35 @@ def _project_entries(
     result: list[dict[str, str]] = []
     seen: set[str] = set()
     for entry in entries:
-        if not isinstance(entry, dict) or set(entry) != {'fingerprint', 'starts_at', 'resolved_at', 'rule_ref', 'state'}:
+        if not isinstance(entry, dict) or set(entry) != {
+            'fingerprint',
+            'starts_at',
+            'resolved_at',
+            'rule_ref',
+            'state',
+        }:
             return None
         starts, resolved = receipt_time(entry['starts_at']), receipt_time(entry['resolved_at'])
         rule_ref = entry['rule_ref']
         if (
             entry['state'] != 'resolved'
-            or starts is None or resolved is None or not starts <= resolved <= min(observed, issued)
-            or not isinstance(rule_ref, str) or not _DIGEST.fullmatch(rule_ref)
+            or starts is None
+            or resolved is None
+            or not starts <= resolved <= min(observed, issued)
+            or not isinstance(rule_ref, str)
+            or not _DIGEST.fullmatch(rule_ref)
         ):
             return None
         try:
             normalized = _normalize(
-                [{
-                    'labels': {'vault_instance': binding.asset_key, 'severity': 'info'},
-                    'status': {'state': 'active'},
-                    'fingerprint': entry['fingerprint'],
-                    'startsAt': entry['starts_at'],
-                }],
+                [
+                    {
+                        'labels': {'vault_instance': binding.asset_key, 'severity': 'info'},
+                        'status': {'state': 'active'},
+                        'fingerprint': entry['fingerprint'],
+                        'startsAt': entry['starts_at'],
+                    }
+                ],
                 vault_id=binding.asset_key,
                 source_id=source_id,
                 hmac_key=key,
@@ -104,9 +123,7 @@ def _recovery_snapshot(asset_key: str, *, lock: bool = False) -> AlertSignalSnap
     return (query.with_for_update() if lock else query).first()
 
 
-def collect_vault_recovery(
-    binding_id: int, *, key: bytes, observed: datetime, now: datetime
-) -> str:
+def collect_vault_recovery(binding_id: int, *, key: bytes, observed: datetime, now: datetime) -> str:
     """Commit only an independently signed record linked to the current GET generation."""
     try:
         eligible = _validated_binding(binding_id, now=now, lock=True)
@@ -173,16 +190,27 @@ def read_vault_recovery(
     if expires is None or not observed <= now < expires <= observed + _TTL or not isinstance(payload, dict):
         return None
     if set(payload) != {
-        'schema_version', 'binding_id', 'source_id', 'binding_revision', 'source_revision', 'evidence_ref', 'issued_at', 'entries'
+        'schema_version',
+        'binding_id',
+        'source_id',
+        'binding_revision',
+        'source_revision',
+        'evidence_ref',
+        'issued_at',
+        'entries',
     }:
         return None
     if (
-        type(payload['schema_version']) is not int or payload['schema_version'] != 2
-        or type(payload['binding_id']) is not int or payload['binding_id'] != binding.id
-        or type(payload['source_id']) is not int or payload['source_id'] != source.id
+        type(payload['schema_version']) is not int
+        or payload['schema_version'] != 2
+        or type(payload['binding_id']) is not int
+        or payload['binding_id'] != binding.id
+        or type(payload['source_id']) is not int
+        or payload['source_id'] != source.id
         or receipt_time(payload['binding_revision']) != _persisted_utc(binding.updated_at)
         or receipt_time(payload['source_revision']) != _persisted_utc(source.updated_at)
-        or not isinstance(payload['evidence_ref'], str) or not _DIGEST.fullmatch(payload['evidence_ref'])
+        or not isinstance(payload['evidence_ref'], str)
+        or not _DIGEST.fullmatch(payload['evidence_ref'])
     ):
         return None
     issued = receipt_time(payload['issued_at'])
@@ -191,8 +219,10 @@ def read_vault_recovery(
     # Removing, replacing, or revoking a receipt immediately blocks mutation,
     # even during the short committed snapshot lifetime.
     signed = read_signed_authority(f'recovery-{binding.id}', schema=_SCHEMA, now=now)
-    if signed is None or signed[1] != payload['evidence_ref'] or not _exact_receipt(
-        signed[0], binding=binding, source=source
+    if (
+        signed is None
+        or signed[1] != payload['evidence_ref']
+        or not _exact_receipt(signed[0], binding=binding, source=source)
     ):
         return None
     if receipt_time(signed[0]['issued_at']) != issued:

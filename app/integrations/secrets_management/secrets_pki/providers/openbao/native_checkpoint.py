@@ -1,4 +1,5 @@
 """Private native checkpoint Proxy: bounded exact-version startup comparison."""
+
 from __future__ import annotations
 
 import os
@@ -26,9 +27,12 @@ def _get(session: requests.Session, path: str, *, version: int | None = None) ->
 
     try:
         with session.get(
-            ORIGIN + '/v1/' + path, headers={'Accept': 'application/json', 'X-Vault-Request': 'true'},
+            ORIGIN + '/v1/' + path,
+            headers={'Accept': 'application/json', 'X-Vault-Request': 'true'},
             params=None if version is None else {'version': version},
-            timeout=5, allow_redirects=False, stream=True,
+            timeout=5,
+            allow_redirects=False,
+            stream=True,
         ) as response:
             if response.status_code != 200:
                 raise _deny()
@@ -68,14 +72,26 @@ def _metadata(session: requests.Session, path: str, version: int) -> None:
     data = _get(session, path).get('data')
     versions = data.get('versions') if isinstance(data, dict) else None
     entry = versions.get(str(version)) if isinstance(versions, dict) else None
-    if (not isinstance(data, dict) or type(data.get('current_version')) is not int
-            or data['current_version'] != version or not isinstance(entry, dict)
-            or entry.get('destroyed') is not False or entry.get('deletion_time') != ''):
+    if (
+        not isinstance(data, dict)
+        or type(data.get('current_version')) is not int
+        or data['current_version'] != version
+        or not isinstance(entry, dict)
+        or entry.get('destroyed') is not False
+        or entry.get('deletion_time') != ''
+    ):
         raise _deny()
 
 
-def compare_material(cluster_id: str, scopes: dict, versions: dict[str, int], expected: dict,
-                     *, external_source: str | None = None, recovery: bool = False) -> None:
+def compare_material(
+    cluster_id: str,
+    scopes: dict,
+    versions: dict[str, int],
+    expected: dict,
+    *,
+    external_source: str | None = None,
+    recovery: bool = False,
+) -> None:
     """Only the canonical startup scopes passed by the operator checkpoint job."""
     from scripts.devcontainer.provision_native_startup import (
         _read_external_authority,
@@ -86,16 +102,23 @@ def compare_material(cluster_id: str, scopes: dict, versions: dict[str, int], ex
     if recovery and external_source is None:
         raise _deny()
     if external_source is not None:
-        authority = (_read_external_recovery_authority(cluster_id, external_source) if recovery
-                     else _read_external_authority(cluster_id, external_source))
+        authority = (
+            _read_external_recovery_authority(cluster_id, external_source)
+            if recovery
+            else _read_external_authority(cluster_id, external_source)
+        )
         allowed = _startup_read_scopes(server=True, external_authority=authority)
     else:
         environment = os.getenv('APP_ENV')
         if environment not in ('development', 'production'):
             raise _deny()
         allowed = _startup_read_scopes(server=environment == 'production')
-    if (str(UUID(cluster_id)) != cluster_id or set(scopes) != set(allowed)
-            or set(versions) != set(allowed) or set(expected) != set(allowed)):
+    if (
+        str(UUID(cluster_id)) != cluster_id
+        or set(scopes) != set(allowed)
+        or set(versions) != set(allowed)
+        or set(expected) != set(allowed)
+    ):
         raise _deny()
     if any(scopes[key][0] != allowed[key][0] for key in allowed):
         raise _deny()
@@ -109,10 +132,16 @@ def compare_material(cluster_id: str, scopes: dict, versions: dict[str, int], ex
             metadata = path.replace('/data/', '/metadata/')
             _metadata(session, metadata, version)
             data = _get(session, path, version=version).get('data')
-            meta = data.get('metadata') if isinstance(data, dict) else None
-            if (not isinstance(meta, dict) or type(meta.get('version')) is not int
-                    or meta['version'] != version or meta.get('destroyed') is not False
-                    or meta.get('deletion_time') != ''):
+            if not isinstance(data, dict):
+                raise _deny()
+            meta = data.get('metadata')
+            if (
+                not isinstance(meta, dict)
+                or type(meta.get('version')) is not int
+                or meta['version'] != version
+                or meta.get('destroyed') is not False
+                or meta.get('deletion_time') != ''
+            ):
                 raise _deny()
             if qualify(data.get('data')) != qualify(expected[scope]) or data.get('data') != expected[scope]:
                 raise _deny()

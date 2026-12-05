@@ -55,8 +55,12 @@ def recovery_controls(*, instance_id: int, public_id: str, expected_event_id: in
     if type(actor_id) is not int or binding_id is None:
         return None
     action = local_recovery_action(
-        binding_id=binding_id, instance_id=instance_id, public_id=public_id,
-        actor_id=actor_id, expected_event_id=expected_event_id, action='preview',
+        binding_id=binding_id,
+        instance_id=instance_id,
+        public_id=public_id,
+        actor_id=actor_id,
+        expected_event_id=expected_event_id,
+        action='preview',
     )
     if action not in {'admit_recovery', 'verify_close'}:
         return None
@@ -80,7 +84,10 @@ def operator_action_response(public_id: str) -> ResponseReturnValue:
     fields = {'csrf_token', 'instance_id', 'expected_event_id', 'action'}
     if action == 'assign':
         fields.add('owner_user_id')
-    if action not in {'acknowledge', 'assign', 'mitigating', 'admit_recovery', 'verify_close'} or set(request.form) != fields:
+    if (
+        action not in {'acknowledge', 'assign', 'mitigating', 'admit_recovery', 'verify_close'}
+        or set(request.form) != fields
+    ):
         abort(400)
     if any(len(request.form.getlist(key)) != 1 for key in fields):
         abort(400)
@@ -96,8 +103,12 @@ def operator_action_response(public_id: str) -> ResponseReturnValue:
         abort(404)
     if action in {'admit_recovery', 'verify_close'}:
         status = local_recovery_action(
-            binding_id=binding_id, instance_id=instance_id, public_id=public_id,
-            actor_id=actor_id, expected_event_id=expected, action=action,
+            binding_id=binding_id,
+            instance_id=instance_id,
+            public_id=public_id,
+            actor_id=actor_id,
+            expected_event_id=expected,
+            action=action,
         )
     else:
         status = apply_vault_provider_operator_action(
@@ -159,7 +170,7 @@ def local_reconcile_response() -> ResponseReturnValue:
     committed = status == 'committed'
     unchanged = status == 'unchanged'
     if committed:
-        message = f"Committed cases: {result['created']} created, {result['refreshed']} refreshed."
+        message = f'Committed cases: {result["created"]} created, {result["refreshed"]} refreshed.'
     elif unchanged:
         message = 'No changes were required by the committed observation.'
     else:

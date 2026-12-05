@@ -61,11 +61,14 @@ def test_canonical_product_template_parity() -> None:
     contract['verify_product_template_parity']()
 
 
-@pytest.mark.parametrize('key,value', [
-    ('PROXY_FIX_ENABLED', 'true'),
-    ('AUTH_LOCKOUT_ENFORCEMENT_ALLOWED', 'true'),
-    ('KAORI_PUBLIC_BASE_URL', 'https://other.example.invalid'),
-])
+@pytest.mark.parametrize(
+    'key,value',
+    [
+        ('PROXY_FIX_ENABLED', 'true'),
+        ('AUTH_LOCKOUT_ENFORCEMENT_ALLOWED', 'true'),
+        ('KAORI_PUBLIC_BASE_URL', 'https://other.example.invalid'),
+    ],
+)
 def test_product_template_rejects_non_capacity_drift(monkeypatch, key, value):
     contract = runpy.run_path(str(ROOT / 'scripts/verify_environment_contract.py'))
     validate = contract['verify_product_template_parity']
@@ -75,9 +78,9 @@ def test_product_template_rejects_non_capacity_drift(monkeypatch, key, value):
         source = original(path)
         if path != '.env.production.example':
             return source
-        return '\n'.join(
-            f'{key}={value}' if line.startswith(f'{key}=') else line for line in source.splitlines()
-        ) + '\n'
+        return (
+            '\n'.join(f'{key}={value}' if line.startswith(f'{key}=') else line for line in source.splitlines()) + '\n'
+        )
 
     monkeypatch.setitem(validate.__globals__, 'read', changed)
     with pytest.raises(AssertionError, match='outside reviewed capacity'):
@@ -265,10 +268,7 @@ def test_testing_environment_overrides_remain_test_harness_only() -> None:
 def test_fresh_templates_preserve_private_and_mode_specific_ownership() -> None:
     contract = runpy.run_path(str(ROOT / 'scripts/verify_environment_contract.py'))
     development = contract['documented_env_keys']('.env.example')
-    persistent = {
-        path: contract['documented_env_keys'](path)
-        for path in contract['PERSISTENT_PRODUCTION_TEMPLATES']
-    }
+    persistent = {path: contract['documented_env_keys'](path) for path in contract['PERSISTENT_PRODUCTION_TEMPLATES']}
     owned = contract['verify_mode_specific_ownership'](development, persistent)
     assert {'ADMIN_PASSWORD', 'SECRET_KEY', 'DATABASE_URL', 'DATABASE_MATERIAL_FILE'} <= owned
     assert 'REPORT_S3_BUCKET' in owned
@@ -297,7 +297,12 @@ def test_fresh_templates_preserve_private_and_mode_specific_ownership() -> None:
             )
     assert 'KAORI_LDAP_CA_BUNDLE' not in development
     assert all('KAORI_LDAP_CA_BUNDLE' not in values for values in persistent.values())
-    selectors = {'REPORT_STORAGE_BACKEND', 'REPORT_LOCAL_STORAGE_DIR', 'ARCHIVE_STORAGE_BACKEND', 'ARCHIVE_LOCAL_STORAGE_DIR'}
+    selectors = {
+        'REPORT_STORAGE_BACKEND',
+        'REPORT_LOCAL_STORAGE_DIR',
+        'ARCHIVE_STORAGE_BACKEND',
+        'ARCHIVE_LOCAL_STORAGE_DIR',
+    }
     assert selectors == contract['LEGACY_STORAGE_SELECTOR_KEYS']
     assert selectors <= owned
     assert not selectors & development
@@ -343,16 +348,14 @@ def test_report_domain_defaults_are_not_environment_inputs() -> None:
 def test_fresh_storage_selector_ownership_rejects_template_reintroduction() -> None:
     contract = runpy.run_path(str(ROOT / 'scripts/verify_environment_contract.py'))
     development = contract['documented_env_keys']('.env.example')
-    persistent = {
-        path: contract['documented_env_keys'](path)
-        for path in contract['PERSISTENT_PRODUCTION_TEMPLATES']
-    }
+    persistent = {path: contract['documented_env_keys'](path) for path in contract['PERSISTENT_PRODUCTION_TEMPLATES']}
     for key in contract['LEGACY_STORAGE_SELECTOR_KEYS']:
         with pytest.raises(AssertionError, match='Private or mode-specific'):
             contract['verify_mode_specific_ownership'](development | {key}, persistent)
         with pytest.raises(AssertionError, match='Mode-specific inputs in normal server templates'):
             contract['verify_mode_specific_ownership'](
-                development, {**persistent, APP_ENV: persistent[APP_ENV] | {key}},
+                development,
+                {**persistent, APP_ENV: persistent[APP_ENV] | {key}},
             )
 
 
@@ -367,21 +370,26 @@ def test_report_retention_aliases_are_retired() -> None:
         assert all(f"'{key}'" not in read(path) for key in keys), path
 
 
-@pytest.mark.parametrize(('line', 'key'), [
-    ('REPORT_STORAGE_BACKEND=local', 'REPORT_STORAGE_BACKEND'),
-    ('export ARCHIVE_S3_BUCKET = sensitive-value', 'ARCHIVE_S3_BUCKET'),
-    (" 'REPORT_PDF_CLASSIFICATION' = secret-value", 'REPORT_PDF_CLASSIFICATION'),
-    ('ARCHIVE_S3_SECRET_ACCESS_KEY=', 'ARCHIVE_S3_SECRET_ACCESS_KEY'),
-    ('KAORI_REPORT_NATIVE_ACTIVE=false', 'KAORI_REPORT_NATIVE_ACTIVE'),
-    ('AWS_CA_BUNDLE=/some/path', 'AWS_CA_BUNDLE'),
-    ('\ufeffREPORT_RETENTION_DAYS=90', 'REPORT_RETENTION_DAYS'),
-])
+@pytest.mark.parametrize(
+    ('line', 'key'),
+    [
+        ('REPORT_STORAGE_BACKEND=local', 'REPORT_STORAGE_BACKEND'),
+        ('export ARCHIVE_S3_BUCKET = sensitive-value', 'ARCHIVE_S3_BUCKET'),
+        (" 'REPORT_PDF_CLASSIFICATION' = secret-value", 'REPORT_PDF_CLASSIFICATION'),
+        ('ARCHIVE_S3_SECRET_ACCESS_KEY=', 'ARCHIVE_S3_SECRET_ACCESS_KEY'),
+        ('KAORI_REPORT_NATIVE_ACTIVE=false', 'KAORI_REPORT_NATIVE_ACTIVE'),
+        ('AWS_CA_BUNDLE=/some/path', 'AWS_CA_BUNDLE'),
+        ('\ufeffREPORT_RETENTION_DAYS=90', 'REPORT_RETENTION_DAYS'),
+    ],
+)
 def test_fresh_storage_env_rejects_actual_retired_assignments(tmp_path, line, key):
     path = tmp_path / 'app.env'
     path.write_text(line + '\n', encoding='utf-8')
     result = subprocess.run(
         [sys.executable, str(ROOT / 'scripts/verify_environment_contract.py'), '--fresh-storage-env', str(path)],
-        capture_output=True, text=True, check=False,
+        capture_output=True,
+        text=True,
+        check=False,
     )
     assert result.returncode == 1
     assert key in result.stderr
@@ -400,7 +408,9 @@ def test_fresh_storage_env_accepts_platform_and_lifecycle_settings(tmp_path):
     )
     result = subprocess.run(
         [sys.executable, str(ROOT / 'scripts/verify_environment_contract.py'), '--fresh-storage-env', str(path)],
-        capture_output=True, text=True, check=False,
+        capture_output=True,
+        text=True,
+        check=False,
     )
     assert result.returncode == 0
     assert 'FRESH_STORAGE_ENV=PASS' in result.stdout
@@ -409,8 +419,13 @@ def test_fresh_storage_env_accepts_platform_and_lifecycle_settings(tmp_path):
 def test_fresh_installers_gate_application_env_before_database_start():
     local = read('scripts/devcontainer/fresh-install.sh')
     server = read('deploy/server/native-lifecycle.sh')
-    assert local.index('--fresh-storage-env /workspace/.env') < local.index('up -d --wait db redis')
-    install = server.split('  --native-install)', 1)[1]
+    environment_gate = local.index('--fresh-storage-env /workspace/.env')
+    database_stage = local.index('stage database-redis-start')
+    database_start = local.index('up -d --build --wait db redis')
+    assert environment_gate < database_stage < database_start
+    install_anchor = '\n  --native-install)\n'
+    assert server.count(install_anchor) == 1
+    install = server.split(install_anchor, 1)[1].split('\n    ;;', 1)[0]
     assert install.index('--fresh-storage-env') < install.index('record "$pending" "$binding"')
     assert install.index('--fresh-storage-env') < install.index('up -d --no-deps --pull never postgres redis')
 

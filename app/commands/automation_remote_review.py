@@ -19,15 +19,25 @@ from app.infrastructure_automation.security_review import begin_security_review_
 from app.infrastructure_automation.source import AutomationPilotDenied
 
 _PERMISSIONS = {
-    'integrations.manage', 'inventory.view', 'jobs.execute', 'secrets_pki.view', CREDENTIAL_USE_PERMISSION,
+    'integrations.manage',
+    'inventory.view',
+    'jobs.execute',
+    'secrets_pki.view',
+    CREDENTIAL_USE_PERMISSION,
 }
 
 
 @click.command('automation-remote-review-check', short_help='Diagnose local remote review blockers without execution.')
 @click.option('--connection-id', type=click.IntRange(min=1), required=True)
-@click.option('--actor-id', type=click.IntRange(min=1), required=True, help='Existing actor to evaluate, not impersonate.')
-@click.option('--worker-check', is_flag=True, help='Also inspect the configured local source and signed review receipt.')
-@click.option('--source-only', is_flag=True, help='Inspect disabled source-only prerequisites without worker qualification.')
+@click.option(
+    '--actor-id', type=click.IntRange(min=1), required=True, help='Existing actor to evaluate, not impersonate.'
+)
+@click.option(
+    '--worker-check', is_flag=True, help='Also inspect the configured local source and signed review receipt.'
+)
+@click.option(
+    '--source-only', is_flag=True, help='Inspect disabled source-only prerequisites without worker qualification.'
+)
 @with_appcontext
 def automation_remote_review_check(connection_id: int, actor_id: int, worker_check: bool, source_only: bool) -> None:
     """No JobExecution, grant, signature, provider material or broker action."""
@@ -41,7 +51,9 @@ def automation_remote_review_check(connection_id: int, actor_id: int, worker_che
         if not lock_explicit_permissions(actor_id, _PERMISSIONS):
             raise click.ClickException('actor_permissions_unqualified')
         state, target = diagnose_remote_preflight_target(
-            actor_id=actor_id, connection_id=connection_id, now=datetime.now(UTC),
+            actor_id=actor_id,
+            connection_id=connection_id,
+            now=datetime.now(UTC),
             allow_source_only_diagnostics=source_only,
         )
     except click.ClickException:

@@ -39,18 +39,35 @@ def _require_selected(instance_id: int, mount: str) -> None:
         raise ValueError('Explicit independently approved local inventory scope is required.')
 
 
-def _source_scope(identity: IntegrationInstance | None, instance_id: int, mount: str, *, lock: bool) -> LocalOpenBaoInventoryScope:
+def _source_scope(
+    identity: IntegrationInstance | None, instance_id: int, mount: str, *, lock: bool
+) -> LocalOpenBaoInventoryScope:
     _require_selected(instance_id, mount)
     if (
-        identity is None or identity.id != instance_id or identity.integration_type != 'secrets_pki'
-        or identity.provider_key != 'openbao' or identity.adapter_key != 'openbao_http_v1'
-        or identity.enabled is not True or identity.lifecycle_status != 'active'
+        identity is None
+        or identity.id != instance_id
+        or identity.integration_type != 'secrets_pki'
+        or identity.provider_key != 'openbao'
+        or identity.adapter_key != 'openbao_http_v1'
+        or identity.enabled is not True
+        or identity.lifecycle_status != 'active'
     ):
         raise ValueError('Exact active OpenBao connection required.')
-    query = select(OpenBaoInstance).options(load_only(
-        OpenBaoInstance.id, OpenBaoInstance.integration_instance_id, OpenBaoInstance.endpoint,
-        OpenBaoInstance.cluster_id, OpenBaoInstance.ownership, OpenBaoInstance.tls_ca_pem,
-    )).where(OpenBaoInstance.integration_instance_id == instance_id).execution_options(populate_existing=True)
+    query = (
+        select(OpenBaoInstance)
+        .options(
+            load_only(
+                OpenBaoInstance.id,
+                OpenBaoInstance.integration_instance_id,
+                OpenBaoInstance.endpoint,
+                OpenBaoInstance.cluster_id,
+                OpenBaoInstance.ownership,
+                OpenBaoInstance.tls_ca_pem,
+            )
+        )
+        .where(OpenBaoInstance.integration_instance_id == instance_id)
+        .execution_options(populate_existing=True)
+    )
     if lock:
         query = query.with_for_update(of=OpenBaoInstance)
     row = db.session.execute(query).scalar_one_or_none()
@@ -106,9 +123,8 @@ def local_inventory_deployment_ref(
     """Stable metadata-only fingerprint; not an issuer or credential authority proof."""
     if (
         identity is None
-        or environment not in (
-            'development', 'testing', 'staging', 'laboratory', 'sandbox', 'proof_of_concept', 'non_production'
-        )
+        or environment
+        not in ('development', 'testing', 'staging', 'laboratory', 'sandbox', 'proof_of_concept', 'non_production')
         or os.getenv('KAORI_LOCAL_OPENBAO_AUTOMATION_ENVIRONMENT') != environment
         or identity.environment not in (None, environment)
     ):

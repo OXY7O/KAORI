@@ -20,12 +20,15 @@
         <input type="hidden" name="apply_scope" value="1">
         <input type="hidden" name="draft_domain" value="{{ scope.domain }}">
         {% if scope.provider_case_mode %}
-            <input type="hidden" name="draft_provider" value="{{ scope.selected_provider }}">
+            <input type="hidden"
+                   name="draft_provider"
+                   value="{{ scope.selected_provider }}">
         {% endif %}
         <div class="space-y-4 px-5 py-5 sm:px-6">
             <label class="block">
                 <span class="{{ table_ui.filter_label_classes() }}">Domain</span>
-                <select id="alert-intelligence-domain-select" name="domain"
+                <select id="alert-intelligence-domain-select"
+                        name="domain"
                         class="{{ table_ui.filter_select_classes() }}"
                         hx-get="{{ url_for('alert_intelligence.index') }}"
                         hx-trigger="change"
@@ -36,14 +39,17 @@
                         hx-swap="outerHTML"
                         hx-push-url="false">
                     {% for option in scope.domain_options %}
-                        <option value="{{ option.value }}" {% if scope.domain == option.value %}selected{% endif %}>{{ option.label }}</option>
+                        <option value="{{ option.value }}"
+                                {% if scope.domain == option.value %}selected{% endif %}>{{ option.label }}</option>
                     {% endfor %}
                 </select>
             </label>
             {% if scope.provider_case_mode %}
                 <label class="block">
                     <span class="{{ table_ui.filter_label_classes() }}">Provider</span>
-                    <select name="provider" required class="{{ table_ui.filter_select_classes() }}"
+                    <select name="provider"
+                            required
+                            class="{{ table_ui.filter_select_classes() }}"
                             hx-get="{{ url_for('alert_intelligence.index') }}"
                             hx-trigger="change"
                             hx-include="closest form"
@@ -54,18 +60,24 @@
                             hx-push-url="false">
                         <option value="">Select Qualified Provider</option>
                         {% for option in scope.provider_options %}
-                            <option value="{{ option.value }}" {% if scope.selected_provider == option.value %}selected{% endif %}>{{ option.label }}</option>
+                            <option value="{{ option.value }}"
+                                    {% if scope.selected_provider == option.value %}selected{% endif %}>{{ option.label }}</option>
                         {% endfor %}
                     </select>
                 </label>
             {% endif %}
             <label class="block">
                 <span class="{{ table_ui.filter_label_classes() }}">{{ 'Authorized Instance' if scope.provider_case_mode else 'Asset Scope' }}</span>
-                <select id="alert-intelligence-asset-select" name="asset" required class="{{ table_ui.filter_select_classes() }}">
+                <select id="alert-intelligence-asset-select"
+                        name="asset"
+                        required
+                        class="{{ table_ui.filter_select_classes() }}">
                     <option value="">Select {{ 'Authorized Instance' if scope.provider_case_mode else 'Asset Scope' }}</option>
                     {% for option in scope.assets if option.value and option.value != '__invalid_registry_scope__' %}
-                        <option value="{{ option.value }}" {% if scope.selected_asset_key == option.value %}selected{% endif %}>
-                            {{ option.label }}{% if option.environment not in ['Fleet scope', '-'] %} · {{ option.environment }}{% endif %}
+                        <option value="{{ option.value }}"
+                                {% if scope.selected_asset_key == option.value %}selected{% endif %}>
+                            {{ option.label }}
+                            {% if option.environment not in ['Fleet scope', '-'] %}· {{ option.environment }}{% endif %}
                         </option>
                     {% endfor %}
                 </select>
@@ -77,8 +89,12 @@
             {% endif %}
         </div>
         <footer class="flex flex-wrap items-center justify-end gap-2 border-t border-outline-subtle px-5 py-3 sm:px-6">
-            <button type="button" data-kaori-dialog-close class="{{ table_ui.action_classes(size='header') }}">Cancel</button>
-            <button type="submit" id="alert-scope-apply" class="{{ table_ui.action_classes(size='header') }}">
+            <button type="button"
+                    data-kaori-dialog-close
+                    class="{{ table_ui.action_classes(size='header') }}">Cancel</button>
+            <button type="submit"
+                    id="alert-scope-apply"
+                    class="{{ table_ui.action_classes(size='header') }}">
                 <i data-lucide="check" class="h-3.5 w-3.5" aria-hidden="true"></i>
                 Apply Scope
             </button>

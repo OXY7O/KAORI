@@ -651,15 +651,15 @@ def test_integration_provider_detail_oob_uses_same_hero_badge() -> None:
 
 
 def test_context_census_distinguishes_source_candidates_and_explicit_navigation(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
 ) -> None:
     verifier = runpy.run_path(str(ROOT / 'scripts/verify_hero_component_standard.py'))
     census = verifier['_hero_context_census']
     templates = tmp_path / 'templates'
     templates.mkdir()
     (templates / 'local.html').write_text(
-        "{{ page_hero.context_header('Scope', 'Inventory', 'server') }}\n"
-        "{{ url_for('integrations.storage') }}",
+        "{{ page_hero.context_header('Scope', 'Inventory', 'server') }}\n{{ url_for('integrations.storage') }}",
         encoding='utf-8',
     )
     (templates / 'shared.html').write_text(

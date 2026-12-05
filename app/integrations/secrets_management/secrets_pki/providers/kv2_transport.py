@@ -5,7 +5,11 @@ from urllib.parse import urlsplit
 
 
 def validate_secret_endpoint(
-    value: str, *, allowed_origins_env: str, provider_label: str, committed_provider: str | None = None,
+    value: str,
+    *,
+    allowed_origins_env: str,
+    provider_label: str,
+    committed_provider: str | None = None,
 ) -> str:
     """Fail closed on HTTP, user-info, redirects and unapproved origins."""
     if committed_provider is not None:

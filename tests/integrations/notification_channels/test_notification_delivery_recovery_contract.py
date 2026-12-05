@@ -99,7 +99,10 @@ def test_retry_stale_threshold_exceeds_transport_timeout(monkeypatch: pytest.Mon
     ],
 )
 def test_due_recovery_claims_a_row_before_replaying(
-    monkeypatch: pytest.MonkeyPatch, domain: str, event_type: str, blocked: bool,
+    monkeypatch: pytest.MonkeyPatch,
+    domain: str,
+    event_type: str,
+    blocked: bool,
 ) -> None:
     calls: list[str] = []
     item = SimpleNamespace(
@@ -220,9 +223,11 @@ def test_generic_recovery_excludes_only_manual_scoped_vault_journal() -> None:
                     {**common, 'event_key': 'alert-case:CA-3:firing:scoped-v1', 'domain': 'kubernetes'},
                 ],
             )
-            eligible = connection.execute(
-                select(table.c.event_key).where(service._generic_recovery_eligible())
-            ).scalars().all()
+            eligible = (
+                connection.execute(select(table.c.event_key).where(service._generic_recovery_eligible()))
+                .scalars()
+                .all()
+            )
             assert set(eligible) == {'alert-case:CA-2:firing', 'alert-case:CA-3:firing:scoped-v1'}
     finally:
         engine.dispose()

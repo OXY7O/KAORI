@@ -101,7 +101,9 @@ def test_registration_proof_is_bound_to_instance_ca() -> None:
     with _app().app_context():
         token = registration.issue_registration_proof(values=values, user_id=17, origin_revision=7)
         verified, _ = registration.verify_registration_proof(
-            token=token, values=replace(values, tls_ca_pem='different-public-ca'), user_id=17,
+            token=token,
+            values=replace(values, tls_ca_pem='different-public-ca'),
+            user_id=17,
         )
     assert verified is False
 
@@ -139,7 +141,62 @@ def test_registration_proof_not_issued_if_origin_changed_during_probe(monkeypatc
 def test_registration_proof_without_origin_revision_is_rejected():
     values = _values()
     with _app().app_context():
-        token = registration._serializer().dumps({'user_id': 17, 'fingerprint': registration._input_fingerprint(values)})
+        token = registration._serializer().dumps(
+            {'user_id': 17, 'fingerprint': registration._input_fingerprint(values)}
+        )
         verified, message = registration.verify_registration_proof(token=token, values=values, user_id=17)
     assert not verified
     assert 'Origin approval changed' in message
+
+
+@pytest.mark.parametrize('outcome', ('accepted', 'rejected', 'failure'))
+def test_registration_transaction_preserves_origin_lock(monkeypatch, outcome):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    from app.integrations.registry.providers.harbor.application import service
+
+    events = []
+    store = Mock()
+    store.rollback.side_effect = lambda: events.append('rollback')
+    instance = object()
+
+    def lock(key):
+        assert key == 'integration-origin:harbor:https://harbor.example.test'
+        events.append('lock')
+
+    def verify(**kwargs):
+        assert kwargs['user_id'] == 17
+        assert kwargs['token'] == 'fixture-proof'
+        events.append('proof')
+        return outcome != 'rejected', 'rejected'
+
+    def create(values):
+        assert values.endpoint == 'https://harbor.example.test'
+        events.append('create')
+        if outcome == 'failure':
+            raise ValueError('Registration rejected')
+        return instance
+
+    monkeypatch.setattr(service, 'db', SimpleNamespace(session=store))
+    monkeypatch.setattr(service, 'acquire_resource_admission_locks', lock)
+    monkeypatch.setattr(service, 'verify_registration_proof', verify)
+    monkeypatch.setattr(service, 'create_harbor_instance', create)
+
+    def execute():
+        return service.register_tested_harbor_instance(
+            values=_values(),
+            registration_proof='fixture-proof',
+            user_id=17,
+        )
+
+    if outcome == 'accepted':
+        assert execute() == (instance, '')
+        assert events == ['lock', 'proof', 'create']
+    elif outcome == 'rejected':
+        assert execute() == (None, 'rejected')
+        assert events == ['lock', 'proof', 'rollback']
+    else:
+        with pytest.raises(ValueError):
+            execute()
+        assert events == ['lock', 'proof', 'create', 'rollback']

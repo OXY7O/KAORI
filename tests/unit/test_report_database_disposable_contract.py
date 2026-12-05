@@ -12,9 +12,16 @@ def test_image_reference_resolves_to_immutable_local_id(monkeypatch):
     checked = Mock(return_value=(digest + '\n').encode())
     monkeypatch.setattr(fixture, 'checked', checked)
     assert fixture.image_id('trusted-local-image') == digest
-    checked.assert_called_once_with([
-        'docker', 'image', 'inspect', '--format', '{{.Id}}', 'trusted-local-image',
-    ])
+    checked.assert_called_once_with(
+        [
+            'docker',
+            'image',
+            'inspect',
+            '--format',
+            '{{.Id}}',
+            'trusted-local-image',
+        ]
+    )
 
 
 @pytest.mark.parametrize('output', [b'', b'latest', b'sha256:short', b'sha256:' + b'g' * 64])
@@ -32,28 +39,34 @@ def test_fixture_requires_negative_controls_and_cleanup():
 
 def test_fixture_requires_canonical_completion_and_initial_preflight():
     assert {
-        'CANONICAL_CANDIDATE_TASK', 'CANONICAL_COMMITTED_PROOF',
-        'INITIAL_ACTIVATION_PREFLIGHT', 'ACTIVE_JOB_PREFLIGHT_DENIED',
+        'CANONICAL_CANDIDATE_TASK',
+        'CANONICAL_COMMITTED_PROOF',
+        'INITIAL_ACTIVATION_PREFLIGHT',
+        'ACTIVE_JOB_PREFLIGHT_DENIED',
         'HISTORICAL_S3_PREFLIGHT_DENIED',
     } <= set(fixture.MARKERS)
 
 
 def test_fixture_requires_actual_broker_and_separate_consumer_evidence():
     assert {
-        'ACTUAL_BROKER_DISPATCH', 'S3_CONSUMER_CONVERGENCE',
+        'ACTUAL_BROKER_DISPATCH',
+        'S3_CONSUMER_CONVERGENCE',
         'RETAINED_READER_CONSUMER_CONVERGENCE',
     } <= set(fixture.MARKERS)
 
 
 def test_fixture_requires_fresh_and_recurrent_profile_readiness():
     assert {
-        'S3_STRICT_READINESS', 'RETAINED_READER_STRICT_READINESS',
+        'S3_STRICT_READINESS',
+        'RETAINED_READER_STRICT_READINESS',
         'S3_RECURRENT_PROFILE_READINESS',
     } <= set(fixture.MARKERS)
 
 
 def test_fixture_requires_independent_report_recovery():
     assert {
-        'RECOVERY_LOCAL_CHECKPOINT', 'RECOVERY_POSTGRES_RESTORE',
-        'RECOVERY_RETAINED_READER', 'RECOVERY_WRONG_KEYRING_DENIED',
+        'RECOVERY_LOCAL_CHECKPOINT',
+        'RECOVERY_POSTGRES_RESTORE',
+        'RECOVERY_RETAINED_READER',
+        'RECOVERY_WRONG_KEYRING_DENIED',
     } <= set(fixture.MARKERS)

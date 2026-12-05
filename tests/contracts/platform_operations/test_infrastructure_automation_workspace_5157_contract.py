@@ -99,7 +99,10 @@ def test_provider_inventory_evidence_is_permission_scoped_and_non_executable():
     workspace = (ROOT / 'app/infrastructure_automation/workspace.py').read_text()
     projection = (ROOT / 'app/infrastructure_automation/kubernetes/inventory_receipt.py').read_text()
     template = (ROOT / 'app/templates/infrastructure_automation/_lifecycle_workspace.html').read_text()
-    assert "'inventory_store': committed_inventory_receipt_review(selected).presentation() if can_inventory else None" in workspace
+    assert (
+        "'inventory_store': committed_inventory_receipt_review(selected).presentation() if can_inventory else None"
+        in workspace
+    )
     assert 'data-kaori-inventory-store-evidence' in template
     assert '{% if not details.can_inventory %}' in template
     assert 'Historical Source Aligned' in template
@@ -115,13 +118,20 @@ def test_remote_review_posture_is_jobs_permission_scoped_and_non_authorizing():
     workspace = (ROOT / 'app/infrastructure_automation/workspace.py').read_text()
     projection = (ROOT / 'app/infrastructure_automation/remote_review_posture.py').read_text()
     template = (ROOT / 'app/templates/infrastructure_automation/_lifecycle_workspace.html').read_text()
-    assert "'remote_review': committed_remote_review_posture(selected).presentation() if can_jobs else None" in workspace
+    assert (
+        "'remote_review': committed_remote_review_posture(selected).presentation() if can_jobs else None" in workspace
+    )
     assert '{% if details.can_jobs and details.remote_review %}' in template
     assert 'data-kaori-remote-review-evidence' in template
     assert 'Historical Review' in projection
     assert 'execution_authorized: bool = False' in projection
     assert '.order_by(JobExecution.created_at.desc(), JobExecution.id.desc()).first()' in projection
-    for prohibited in ('ansible_runner.run', '.apply_async(', 'review_remote_preflight_target(', 'resolve_remote_worker_review('):
+    for prohibited in (
+        'ansible_runner.run',
+        '.apply_async(',
+        'review_remote_preflight_target(',
+        'resolve_remote_worker_review(',
+    ):
         assert prohibited not in projection
 
 
@@ -154,8 +164,12 @@ def test_lifecycle_workspace_uses_shared_hero_and_separate_operational_sections(
     assert 'data-kaori-automation-connection-registry' in workspace
     assert 'data-kaori-automation-lifecycle-posture' in workspace
     assert 'section_intro.render(' in workspace
-    assert workspace.index('data-kaori-automation-lifecycle-posture') < workspace.index('data-kaori-remote-review-evidence')
-    assert workspace.index('data-kaori-remote-review-evidence') < workspace.index('id="infrastructure-automation-assets"')
+    assert workspace.index('data-kaori-automation-lifecycle-posture') < workspace.index(
+        'data-kaori-remote-review-evidence'
+    )
+    assert workspace.index('data-kaori-remote-review-evidence') < workspace.index(
+        'id="infrastructure-automation-assets"'
+    )
     assert 'components/states/_empty_state.html' in workspace
     assert 'Run Kubespray' not in workspace
 
@@ -305,7 +319,9 @@ def test_automation_overview_reuses_tenant_estate_components():
 
 def test_primary_navigation_precedes_hero_and_covers_foundation_surfaces():
     workspace = (ROOT / 'app/templates/infrastructure_automation/_lifecycle_workspace.html').read_text()
-    assert workspace.index('workspace_tabs.render_navigation(') < workspace.index('infrastructure_automation/_hero.html')
+    assert workspace.index('workspace_tabs.render_navigation(') < workspace.index(
+        'infrastructure_automation/_hero.html'
+    )
     assert 'class="min-w-0 space-y-6"' in workspace
     assert 'data-kaori-automation-navigation' in workspace
     assert 'class="pointer-events-none absolute inset-x-0 top-full"' in workspace
@@ -313,8 +329,16 @@ def test_primary_navigation_precedes_hero_and_covers_foundation_surfaces():
     loading_index = workspace.index("loading_bar.render('infrastructure-automation-loading'")
     hero_index = workspace.index('infrastructure_automation/_hero.html')
     assert navigation_index < loading_index < hero_index
-    for label in ('Overview', 'Hosts & Inventories', 'Profiles', 'Patching', 'Plans',
-                  'Runs & Evidence', 'Schedules', 'Compliance'):
+    for label in (
+        'Overview',
+        'Hosts & Inventories',
+        'Profiles',
+        'Patching',
+        'Plans',
+        'Runs & Evidence',
+        'Schedules',
+        'Compliance',
+    ):
         assert label in workspace
     overview = (ROOT / 'app/templates/infrastructure_automation/_overview.html').read_text()
     assert '_profiles.html' not in overview
@@ -323,10 +347,14 @@ def test_primary_navigation_precedes_hero_and_covers_foundation_surfaces():
 def test_planned_capabilities_are_read_only_and_do_not_require_a_connection():
     app = create_app('testing')
     with app.test_request_context('/platform-operations/infrastructure-automation/'):
-        for tab, label in (('patching', 'Patch Discovery'), ('schedules', 'Scheduled Discovery'),
-                           ('compliance', 'Baseline Evaluation')):
-            rendered = render_template(PARTIAL, active_tab=tab, total_connections=0,
-                                       selected_connection_id=None, details=None)
+        for tab, label in (
+            ('patching', 'Patch Discovery'),
+            ('schedules', 'Scheduled Discovery'),
+            ('compliance', 'Baseline Evaluation'),
+        ):
+            rendered = render_template(
+                PARTIAL, active_tab=tab, total_connections=0, selected_connection_id=None, details=None
+            )
             assert f'data-kaori-automation-planned="{tab}"' in rendered
             assert label in rendered
             assert 'Planned' in rendered

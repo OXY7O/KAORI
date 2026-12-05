@@ -188,16 +188,31 @@ def test_active_archive_authority_binds_exact_consumer_and_destination(archive_a
     _archive_source(monkeypatch)
     monkeypatch.setenv('ARCHIVE_OPENBAO_ROLE_ID', 'kaori-archive-reader-jwt')
     row = Mock(cluster_id='12345678-1234-4234-9234-123456789abc', auth_mount=openbao_credentials.REGISTRATION_JWT_MOUNT)
-    archive_app.config.update(REPORT_STORAGE_BACKEND='local', ARCHIVE_S3_ACCESS_KEY_ID=None,
-                              ARCHIVE_S3_SECRET_ACCESS_KEY=None, ARCHIVE_S3_PREFIX='kaori/archives')
-    settings = {'ARCHIVE_OPENBAO_PROVIDER_ID': '12', 'ARCHIVE_OPENBAO_VERSION': '1',
-                'ARCHIVE_OPENBAO_ROLE_ID': 'kaori-archive-reader-jwt', 'ARCHIVE_S3_BUCKET': 'synthetic-archive',
-                'ARCHIVE_S3_REGION': 'us-east-1', 'ARCHIVE_S3_ENDPOINT_URL': 'https://archive.example.invalid',
-                'ARCHIVE_S3_PREFIX': 'kaori/archives', 'ARCHIVE_S3_FORCE_PATH_STYLE': 'true',
-                'ARCHIVE_S3_CA_MODE': 'system'}
+    archive_app.config.update(
+        REPORT_STORAGE_BACKEND='local',
+        ARCHIVE_S3_ACCESS_KEY_ID=None,
+        ARCHIVE_S3_SECRET_ACCESS_KEY=None,
+        ARCHIVE_S3_PREFIX='kaori/archives',
+    )
+    settings = {
+        'ARCHIVE_OPENBAO_PROVIDER_ID': '12',
+        'ARCHIVE_OPENBAO_VERSION': '1',
+        'ARCHIVE_OPENBAO_ROLE_ID': 'kaori-archive-reader-jwt',
+        'ARCHIVE_S3_BUCKET': 'synthetic-archive',
+        'ARCHIVE_S3_REGION': 'us-east-1',
+        'ARCHIVE_S3_ENDPOINT_URL': 'https://archive.example.invalid',
+        'ARCHIVE_S3_PREFIX': 'kaori/archives',
+        'ARCHIVE_S3_FORCE_PATH_STYLE': 'true',
+        'ARCHIVE_S3_CA_MODE': 'system',
+    }
     readers = {'web': 'a' * 64, 'maintenance-worker': 'b' * 64}
-    intent = {'schema': 'kaori.archive.native-active.v1', 'cluster_id': row.cluster_id,
-              'settings': settings, 'readers': readers, 'trust': 'system'}
+    intent = {
+        'schema': 'kaori.archive.native-active.v1',
+        'cluster_id': row.cluster_id,
+        'settings': settings,
+        'readers': readers,
+        'trust': 'system',
+    }
     monkeypatch.setenv('KAORI_ARCHIVE_NATIVE_ACTIVE', 'true')
     monkeypatch.setenv('KAORI_ARCHIVE_NATIVE_CLUSTER_ID', row.cluster_id)
     monkeypatch.setenv('KAORI_ARCHIVE_NATIVE_S3_CA', 'system')

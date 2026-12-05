@@ -7,6 +7,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from app.extensions.db import db
 from app.integrations.delivery.notification_channels.contracts import NotificationMessage
 from app.integrations.delivery.notification_channels.service import send_channel_preview_message
+from app.intelligence.alert_intelligence.delivery_mode import save_routing_mode
 from app.intelligence.alert_intelligence.lifecycle import get_case
 from app.intelligence.alert_intelligence.routing import (
     RoutingPolicyConfig,
@@ -248,3 +249,23 @@ def _audit_governance(
     event.summary = summary
     event.metadata_json = {'module': 'Alert Intelligence', **(metadata or {})}
     db.session.add(event)
+
+
+def save_routing_mode_command(
+    *,
+    mode: str,
+    revision: int | None,
+    actor_user_id: int | None,
+) -> bool:
+    """Apply routing mode with application-owned failure recovery."""
+    try:
+        if revision is None:
+            raise ValueError('Reload the current routing mode before saving.')
+        return save_routing_mode(
+            mode=mode,
+            revision=revision,
+            actor_user_id=actor_user_id,
+        )
+    except (ValueError, SQLAlchemyError):
+        db.session.rollback()
+        raise

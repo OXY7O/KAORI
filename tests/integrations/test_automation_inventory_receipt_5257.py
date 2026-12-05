@@ -54,8 +54,11 @@ def _evidence(provider_key: str = 'openbao', *, parser: str = 'verified'):
 
 def _review(receipt, inventory, **overrides):
     values = {
-        'connection_id': 11, 'provider_id': 22, 'provider_key': 'openbao',
-        'endpoint': ENDPOINT, 'now': NOW,
+        'connection_id': 11,
+        'provider_id': 22,
+        'provider_key': 'openbao',
+        'endpoint': ENDPOINT,
+        'now': NOW,
     }
     values.update(overrides)
     return review_inventory_receipt(receipt, inventory=inventory, **values)
@@ -69,8 +72,13 @@ def test_exact_observation_is_historical_not_run_or_credential_authority():
     assert result.fingerprint == receipt['fingerprint']
     assert result.execution_authorized is False
     assert set(result.presentation()) == {
-        'state', 'description', 'provider_label', 'fingerprint', 'observed_at',
-        'parser_verified', 'execution_authorized',
+        'state',
+        'description',
+        'provider_label',
+        'fingerprint',
+        'observed_at',
+        'parser_verified',
+        'execution_authorized',
     }
     assert ENDPOINT not in str(result.presentation())
     assert receipt['mount'] not in str(result.presentation())
@@ -92,33 +100,50 @@ def test_no_receipt_and_legacy_receipt_are_not_implicitly_current():
     assert _review(receipt, inventory).state == 'unqualified'
 
 
-@pytest.mark.parametrize('field,value', [
-    ('schema_version', True), ('schema_version', 2), ('version', True),
-    ('version', 2), ('execution_authorized', True), ('provider_id', True),
-    ('provider_key', 'vault'), ('ansible_inventory_parser', 'assumed'),
-    ('fingerprint', 'not-a-digest'), ('observed_at', 'invalid'),
-    ('observed_at', '2026-11-28T04:00:00+00:00'),
-    ('observed_at', '2026-11-28T00:00:00'),
-])
+@pytest.mark.parametrize(
+    'field,value',
+    [
+        ('schema_version', True),
+        ('schema_version', 2),
+        ('version', True),
+        ('version', 2),
+        ('execution_authorized', True),
+        ('provider_id', True),
+        ('provider_key', 'vault'),
+        ('ansible_inventory_parser', 'assumed'),
+        ('fingerprint', 'not-a-digest'),
+        ('observed_at', 'invalid'),
+        ('observed_at', '2026-11-28T04:00:00+00:00'),
+        ('observed_at', '2026-11-28T00:00:00'),
+    ],
+)
 def test_invalid_receipt_never_yields_historical_alignment(field, value):
     receipt, inventory = _evidence()
     receipt[field] = value
     assert _review(receipt, inventory).state != 'historical_aligned'
 
 
-@pytest.mark.parametrize('field,value', [
-    ('provider_id', 99), ('provider_key', 'vault'),
-    ('endpoint', 'https://different-provider:8200'),
-])
+@pytest.mark.parametrize(
+    'field,value',
+    [
+        ('provider_id', 99),
+        ('provider_key', 'vault'),
+        ('endpoint', 'https://different-provider:8200'),
+    ],
+)
 def test_provider_substitution_is_blocked(field, value):
     receipt, inventory = _evidence()
     assert _review(receipt, inventory, **{field: value}).state == 'provider_changed'
 
 
-@pytest.mark.parametrize('field,value', [
-    ('source_sha', 'c' * 40), ('host_registry_fingerprint', 'd' * 64),
-    ('source_repository', 'OXY7O/another-repo'),
-])
+@pytest.mark.parametrize(
+    'field,value',
+    [
+        ('source_sha', 'c' * 40),
+        ('host_registry_fingerprint', 'd' * 64),
+        ('source_repository', 'OXY7O/another-repo'),
+    ],
+)
 def test_source_or_host_drift_is_blocked(field, value):
     receipt, inventory = _evidence()
     modified = deepcopy(inventory)
@@ -158,8 +183,10 @@ def test_malformed_network_config_fails_closed_without_type_errors():
 
 def _plan_binding(receipt, inventory):
     facts = {
-        'repository': inventory['source_repository'], 'source_sha': inventory['source_sha'],
-        'host_registry_fingerprint': inventory['host_registry_fingerprint'], **inventory['config'],
+        'repository': inventory['source_repository'],
+        'source_sha': inventory['source_sha'],
+        'host_registry_fingerprint': inventory['host_registry_fingerprint'],
+        **inventory['config'],
     }
     return plan_inventory_store_binding(receipt, connection_id=11, facts=facts, now=NOW)
 
@@ -174,12 +201,19 @@ def test_plan_inventory_binding_separates_provider_identity_from_observation_tim
     assert _plan_binding(receipt, inventory) != original
 
 
-@pytest.mark.parametrize('field,value', [
-    ('cluster_id', 'invalid'), ('provider_origin_sha256', 'invalid'),
-    ('host_registry_fingerprint', 'c' * 64), ('source_sha', 'c' * 40),
-    ('pod_cidr', '10.245.0.0/16'), ('service_cidr', '10.97.0.0/16'),
-    ('ansible_inventory_parser', 'not_checked'), ('execution_authorized', True),
-])
+@pytest.mark.parametrize(
+    'field,value',
+    [
+        ('cluster_id', 'invalid'),
+        ('provider_origin_sha256', 'invalid'),
+        ('host_registry_fingerprint', 'c' * 64),
+        ('source_sha', 'c' * 40),
+        ('pod_cidr', '10.245.0.0/16'),
+        ('service_cidr', '10.97.0.0/16'),
+        ('ansible_inventory_parser', 'not_checked'),
+        ('execution_authorized', True),
+    ],
+)
 def test_plan_inventory_binding_denies_unqualified_receipt(field, value):
     receipt, inventory = _evidence()
     receipt[field] = value

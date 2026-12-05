@@ -9,12 +9,20 @@ from botocore.config import Config
 from app.artifact_storage.transport_policy import ExactS3Origin, https_origin
 
 
-@pytest.mark.parametrize('url', [
-    'http://objects.example.invalid/a', 'https://evil.example.invalid/a',
-    'https://objects.example.invalid:8443/a', 'https://objects.example.invalid.evil/a',
-    'https://user@objects.example.invalid/a', 'https://objects.example.invalid./a',
-    'https://127.0.0.1/a', 'https://169.254.169.254/a', 'https://2130706433/a',
-])
+@pytest.mark.parametrize(
+    'url',
+    [
+        'http://objects.example.invalid/a',
+        'https://evil.example.invalid/a',
+        'https://objects.example.invalid:8443/a',
+        'https://objects.example.invalid.evil/a',
+        'https://user@objects.example.invalid/a',
+        'https://objects.example.invalid./a',
+        'https://127.0.0.1/a',
+        'https://169.254.169.254/a',
+        'https://2130706433/a',
+    ],
+)
 def test_path_scope_denies_other_origin(url):
     guard = ExactS3Origin('https://objects.example.invalid', 'report-bucket', path_style=True)
     with pytest.raises(ValueError):
@@ -36,13 +44,18 @@ def test_private_ip_is_not_implicitly_rejected():
 def test_real_sdk_event_blocks_before_http_send(monkeypatch):
     guard = ExactS3Origin('https://approved.example.invalid', 'report-bucket', path_style=True)
     client = boto3.client(
-        's3', endpoint_url='https://unapproved.example.invalid', region_name='us-east-1',
-        aws_access_key_id='synthetic', aws_secret_access_key='synthetic',
+        's3',
+        endpoint_url='https://unapproved.example.invalid',
+        region_name='us-east-1',
+        aws_access_key_id='synthetic',
+        aws_secret_access_key='synthetic',
         config=Config(proxies={}, retries={'total_max_attempts': 1}, s3={'addressing_style': 'path'}),
     )
     client.meta.events.register_first('before-send.s3.*', guard.before_send)
+
     def denied(*args, **kwargs):
         pytest.fail('Request reached network transport')
+
     monkeypatch.setattr(client._endpoint.http_session, 'send', denied)
     try:
         with pytest.raises(ValueError, match='approved HTTPS origin'):

@@ -15,19 +15,29 @@ from app.models.audit import AuditEvent
 def _run(status='running'):
     old = datetime.now(UTC) - timedelta(hours=3)
     return SimpleNamespace(
-        public_id='run-fixture', status=status, queued_at=old,
-        heartbeat_at=old, started_at=old, cancel_requested_at=old,
-        expires_at=None, result_summary_json=None, progress_message='Running',
-        active_deduplication_key='fixture-slot', payload_json={'fixture': 'immutable'},
+        public_id='run-fixture',
+        status=status,
+        queued_at=old,
+        heartbeat_at=old,
+        started_at=old,
+        cancel_requested_at=old,
+        expires_at=None,
+        result_summary_json=None,
+        progress_message='Running',
+        active_deduplication_key='fixture-slot',
+        payload_json={'fixture': 'immutable'},
     )
 
 
-@pytest.mark.parametrize(('status', 'reason'), [
-    ('queued', 'queued_start_unconfirmed'),
-    ('running', 'worker_heartbeat_stale'),
-    ('retrying', 'worker_heartbeat_stale'),
-    ('cancel_requested', 'cancellation_outcome_unconfirmed'),
-])
+@pytest.mark.parametrize(
+    ('status', 'reason'),
+    [
+        ('queued', 'queued_start_unconfirmed'),
+        ('running', 'worker_heartbeat_stale'),
+        ('retrying', 'worker_heartbeat_stale'),
+        ('cancel_requested', 'cancellation_outcome_unconfirmed'),
+    ],
+)
 def test_stale_reason_is_not_terminal_outcome(status, reason):
     with Flask(__name__).app_context():
         assert service._stale_reason(_run(status), datetime.now(UTC)) == reason
@@ -68,9 +78,17 @@ def test_hold_commits_audit_without_changing_execution_or_claims(monkeypatch, fa
 
     monkeypatch.setattr(service, '_lock_adopted_run', lock)
     monkeypatch.setattr(service, '_recovery_audits', lambda *args: audits)
-    monkeypatch.setattr(service, 'db', SimpleNamespace(session=SimpleNamespace(
-        add=audits.append, commit=lambda: events.append('commit'), rollback=lambda: events.append('rollback'),
-    )))
+    monkeypatch.setattr(
+        service,
+        'db',
+        SimpleNamespace(
+            session=SimpleNamespace(
+                add=audits.append,
+                commit=lambda: events.append('commit'),
+                rollback=lambda: events.append('rollback'),
+            )
+        ),
+    )
     with Flask(__name__).app_context():
         if failure is not None:
             with pytest.raises(service.RunRecoveryDenied):
@@ -87,10 +105,9 @@ def test_hold_commits_audit_without_changing_execution_or_claims(monkeypatch, fa
     assert evidence['reservation_released'] is False
     assert evidence['execution_authorized'] is False
     assert run.result_summary_json == {'recovery_hold': evidence}
-    assert {key: value for key, value in vars(run).items()
-            if key not in ('result_summary_json', 'progress_message')} == {
-        key: value for key, value in before.items() if key not in ('result_summary_json', 'progress_message')
-    }
+    assert {
+        key: value for key, value in vars(run).items() if key not in ('result_summary_json', 'progress_message')
+    } == {key: value for key, value in before.items() if key not in ('result_summary_json', 'progress_message')}
     assert len(audits) == 1 and isinstance(audits[0], AuditEvent)
     assert audits[0].metadata_json == evidence
     assert events == ['commit']
@@ -98,9 +115,15 @@ def test_hold_commits_audit_without_changing_execution_or_claims(monkeypatch, fa
 
 def test_recovery_actor_must_differ_from_adopter(monkeypatch):
     adoption = SimpleNamespace(adopted_by_user_id=7)
-    monkeypatch.setattr(service, 'db', SimpleNamespace(session=SimpleNamespace(
-        execute=lambda statement: SimpleNamespace(scalar_one_or_none=lambda: adoption),
-    )))
+    monkeypatch.setattr(
+        service,
+        'db',
+        SimpleNamespace(
+            session=SimpleNamespace(
+                execute=lambda statement: SimpleNamespace(scalar_one_or_none=lambda: adoption),
+            )
+        ),
+    )
     with pytest.raises(service.RunRecoveryDenied):
         service._lock_adopted_run(str(uuid4()), 7)
 
@@ -114,8 +137,13 @@ def test_historical_claim_group_requires_exact_seven_active_resources(failure):
     keys.extend(f'kubespray:endpoint:{i:064x}' for i in range(3))
     rows = [
         SimpleNamespace(
-            reservation_id=reservation, plan_job_id=1, reserved_by_user_id=7, plan_fingerprint='a' * 64,
-            resource_key=key, active_resource_key=key, released_at=None,
+            reservation_id=reservation,
+            plan_job_id=1,
+            reserved_by_user_id=7,
+            plan_fingerprint='a' * 64,
+            resource_key=key,
+            active_resource_key=key,
+            released_at=None,
         )
         for key in keys
     ]
@@ -146,13 +174,23 @@ def test_recovery_requires_exact_stage_only_run_envelope(drift):
         'plan_fingerprint': fingerprint,
     }
     run = SimpleNamespace(
-        id=2, parent_job_id=1, operation=service.RUN_OPERATION,
-        job_type='infrastructure_automation', queue_name='automation',
-        workload_class='validation', resource_group=None,
-        integration_type='configuration_automation', integration_instance_id=31,
-        scope_type='ansible_source_connection', scope_key='31', requested_by_user_id=7,
-        max_attempts=1, active_deduplication_key='fixture', completed_at=None,
-        celery_task_id='fixture-task', payload_json=payload,
+        id=2,
+        parent_job_id=1,
+        operation=service.RUN_OPERATION,
+        job_type='infrastructure_automation',
+        queue_name='automation',
+        workload_class='validation',
+        resource_group=None,
+        integration_type='configuration_automation',
+        integration_instance_id=31,
+        scope_type='ansible_source_connection',
+        scope_key='31',
+        requested_by_user_id=7,
+        max_attempts=1,
+        active_deduplication_key='fixture',
+        completed_at=None,
+        celery_task_id='fixture-task',
+        payload_json=payload,
         parameter_fingerprint=service.payload_fingerprint(payload),
     )
     if drift == 'extra':
@@ -183,9 +221,17 @@ def held(monkeypatch):
     monkeypatch.setattr(service, 'lock_explicit_permissions', lambda *args: True)
     monkeypatch.setattr(service, '_lock_adopted_run', lambda *args: (plan, run, 'a' * 64))
     monkeypatch.setattr(service, '_recovery_audits', lambda *args: audits)
-    monkeypatch.setattr(service, 'db', SimpleNamespace(session=SimpleNamespace(
-        add=audits.append, commit=lambda: events.append('commit'), rollback=lambda: events.append('rollback'),
-    )))
+    monkeypatch.setattr(
+        service,
+        'db',
+        SimpleNamespace(
+            session=SimpleNamespace(
+                add=audits.append,
+                commit=lambda: events.append('commit'),
+                rollback=lambda: events.append('rollback'),
+            )
+        ),
+    )
     with Flask(__name__).app_context():
         record = service.record_run_recovery_hold(reservation_id=reservation, owner_id=9)
         yield SimpleNamespace(run=run, reservation=reservation, audits=audits, events=events, record=record)
@@ -198,11 +244,26 @@ def test_exact_recovery_hold_readback_is_read_only(held):
     assert held.events == ['commit']
 
 
-@pytest.mark.parametrize('failure', [
-    'missing_audit', 'duplicate_audit', 'wrong_actor', 'audit_drift', 'summary_missing',
-    'extra', 'schema_bool', 'authority', 'foreign_plan', 'future', 'before_queue',
-    'heartbeat', 'status', 'permission', 'disabled',
-])
+@pytest.mark.parametrize(
+    'failure',
+    [
+        'missing_audit',
+        'duplicate_audit',
+        'wrong_actor',
+        'audit_drift',
+        'summary_missing',
+        'extra',
+        'schema_bool',
+        'authority',
+        'foreign_plan',
+        'future',
+        'before_queue',
+        'heartbeat',
+        'status',
+        'permission',
+        'disabled',
+    ],
+)
 def test_recovery_hold_currentness_denies(held, monkeypatch, failure):
     record = deepcopy(held.record)
     if failure == 'missing_audit':

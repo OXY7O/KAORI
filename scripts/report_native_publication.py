@@ -1,4 +1,5 @@
 """Standalone operator-only first Report S3 publication; never run in a web process."""
+
 from __future__ import annotations
 
 import os
@@ -49,19 +50,30 @@ def require(condition: bool) -> None:
 def verify_policy(transport: KV2HTTPTransport, root: str, cluster_id: str) -> None:
     _require_current_cluster(transport, cluster_id=cluster_id)
     authority = bootstrap._data(transport, root, '/v1/auth/token/lookup-self')
-    require(authority is not None and authority.get('policies') == ['root']
-            and authority.get('identity_policies') in (None, []))
+    require(
+        authority is not None
+        and authority.get('policies') == ['root']
+        and authority.get('identity_policies') in (None, [])
+    )
     policy = bootstrap._data(transport, root, '/v1/sys/policies/acl/' + PUBLISH_POLICY)
     require(policy is not None and bootstrap._policy_matches(policy, bootstrap.POLICIES[PUBLISH_POLICY]))
 
 
 def publish_as_operator(
-    transport: KV2HTTPTransport, *, root: str, cluster_id: str, payload: object,
+    transport: KV2HTTPTransport,
+    *,
+    root: str,
+    cluster_id: str,
+    payload: object,
 ) -> ReportPublicationEvidence:
     """Transient root only checks policy, issues/retires token; never writes the pair."""
     try:
-        require(str(UUID(cluster_id)) == cluster_id and not transport.namespace
-                and transport.endpoint == bootstrap.ENDPOINT and bool(root))
+        require(
+            str(UUID(cluster_id)) == cluster_id
+            and not transport.namespace
+            and transport.endpoint == bootstrap.ENDPOINT
+            and bool(root)
+        )
         qualify_report_s3_credential_payload(payload)
         verify_policy(transport, root, cluster_id)
     except Exception:
@@ -69,9 +81,17 @@ def publish_as_operator(
     accessor = None
     try:
         code, response = transport._request(
-            '/v1/auth/token/create', method='POST', token=root,
-            payload={'policies': [PUBLISH_POLICY], 'no_default_policy': True,
-                     'ttl': '5m', 'explicit_max_ttl': '5m', 'renewable': False, 'type': 'service'},
+            '/v1/auth/token/create',
+            method='POST',
+            token=root,
+            payload={
+                'policies': [PUBLISH_POLICY],
+                'no_default_policy': True,
+                'ttl': '5m',
+                'explicit_max_ttl': '5m',
+                'renewable': False,
+                'type': 'service',
+            },
         )
         auth = response.get('auth')
         require(isinstance(auth, dict))
@@ -96,8 +116,9 @@ def publish_as_operator(
             try:
                 _require_current_cluster(transport, cluster_id=cluster_id)
                 bootstrap._write(transport, root, '/v1/auth/token/revoke-accessor', {'accessor': accessor})
-                code, _ = transport._request('/v1/auth/token/lookup-accessor', method='POST', token=root,
-                                             payload={'accessor': accessor})
+                code, _ = transport._request(
+                    '/v1/auth/token/lookup-accessor', method='POST', token=root, payload={'accessor': accessor}
+                )
                 require(code in (400, 404))
             except Exception:
                 raise ReportPublicationUncertain(
@@ -106,17 +127,24 @@ def publish_as_operator(
 
 
 def publish_as_native_workload(
-    transport: KV2HTTPTransport, *, cluster_id: str, payload: object, scope: str = 'report',
+    transport: KV2HTTPTransport,
+    *,
+    cluster_id: str,
+    payload: object,
+    scope: str = 'report',
     identity_scope: IdentityCredentialScope | None = None,
 ) -> ReportPublicationEvidence:
     """Use a fresh scoped native service token and confirm self-revocation."""
     try:
-        require(str(UUID(cluster_id)) == cluster_id and not transport.namespace
-                and transport.endpoint == bootstrap.ENDPOINT)
+        require(
+            str(UUID(cluster_id)) == cluster_id and not transport.namespace and transport.endpoint == bootstrap.ENDPOINT
+        )
         if identity_scope is not None:
             require(identity_scope.adapter_key == 'ldap' and scope == f'ldap-{identity_scope.provider_id}')
             qualify_identity_service_credential(payload, scope=identity_scope)
-            token = acquire_ldap_publisher_token(transport, cluster_id=cluster_id, provider_id=identity_scope.provider_id)
+            token = acquire_ldap_publisher_token(
+                transport, cluster_id=cluster_id, provider_id=identity_scope.provider_id
+            )
             policy = publisher_policy(scope)
         elif scope == 'archive':
             qualify_archive_s3_credential_payload(payload)
@@ -132,7 +160,12 @@ def publish_as_native_workload(
         raise ReportPublicationRejected('Native publisher preflight rejected; no material write attempted.') from None
     try:
         return publish_first_report_material(
-            transport, token=token, cluster_id=cluster_id, payload=payload, policy=policy, scope=scope,
+            transport,
+            token=token,
+            cluster_id=cluster_id,
+            payload=payload,
+            policy=policy,
+            scope=scope,
             identity_scope=identity_scope,
         )
     finally:
@@ -165,16 +198,21 @@ def main() -> None:
             require(environment == 'development')
         require(bool(os.getenv('INTEGRATION_OPENBAO_CA_BUNDLE', '').strip()))
         require(input(f'Confirm independently observed cluster {cluster_id}: ') == cluster_id)
-        transport = KV2HTTPTransport(endpoint=bootstrap.ENDPOINT, provider_label='OpenBao',
+        transport = KV2HTTPTransport(
+            endpoint=bootstrap.ENDPOINT,
+            provider_label='OpenBao',
             allowed_origins_env='INTEGRATION_OPENBAO_ALLOWED_ORIGINS',
-            ca_bundle_env='INTEGRATION_OPENBAO_CA_BUNDLE')
+            ca_bundle_env='INTEGRATION_OPENBAO_CA_BUNDLE',
+        )
         if legacy:
             root = getpass('Transient independent operator root token: ')
             verify_policy(transport, root, cluster_id)
         label = scope.title()
-        payload = {'schema': ARCHIVE_SCHEMA if archive else SCHEMA,
-                   'access_key_id': getpass(f'{label} S3 access key: '),
-                   'secret_access_key': getpass(f'{label} S3 secret key: ')}
+        payload = {
+            'schema': ARCHIVE_SCHEMA if archive else SCHEMA,
+            'access_key_id': getpass(f'{label} S3 access key: '),
+            'secret_access_key': getpass(f'{label} S3 secret key: '),
+        }
         require(input(f'Type PUBLISH to create the virgin {label} path: ') == 'PUBLISH')
         if legacy:
             result = publish_as_operator(transport, root=root, cluster_id=cluster_id, payload=payload)
@@ -184,7 +222,9 @@ def main() -> None:
         raise SystemExit(str(error)) from None
     except Exception:
         raise SystemExit('ABORT: Report operator input or authority rejected; inspect prerequisites.') from None
-    print(f'{scope.upper()}_NATIVE_PUBLICATION=PASS; cluster={result.cluster_id}; version={result.version}; writer retired; not activated')
+    print(
+        f'{scope.upper()}_NATIVE_PUBLICATION=PASS; cluster={result.cluster_id}; version={result.version}; writer retired; not activated'
+    )
 
 
 if __name__ == '__main__':

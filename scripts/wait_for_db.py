@@ -46,7 +46,8 @@ def _database_url() -> str:
 
                     _, (system_id, identity, _) = external_normal_runtime_authority()
                     database_url = read_native_startup_material(
-                        os.environ, external_migration=(system_id, identity),
+                        os.environ,
+                        external_migration=(system_id, identity),
                     ).values['DATABASE_URL']
                     # External authority binds the original native URI bytes.
                     # SQLAlchemy's serialization may reorder query parameters.
@@ -115,7 +116,8 @@ def _runtime_database_admitted(database_url: str, *, require_admin: bool = True)
         return True
     with psycopg2.connect(database_url, connect_timeout=5) as connection:
         with connection.cursor() as cursor:
-            cursor.execute("""
+            cursor.execute(
+                """
                 SELECT
                     current_user = 'kaori_runtime',
                     NOT (r.rolsuper OR r.rolcreatedb OR r.rolcreaterole
@@ -150,7 +152,9 @@ def _runtime_database_admitted(database_url: str, *, require_admin: bool = True)
                           AND t.tgenabled IN ('O', 'A')
                     )
                 FROM pg_roles r WHERE r.rolname = current_user
-            """, (require_admin,))
+            """,
+                (require_admin,),
+            )
             result = cursor.fetchone()
             return bool(result and all(result))
 

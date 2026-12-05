@@ -19,9 +19,12 @@ def upgrade() -> None:
 
 def downgrade() -> None:
     reports = sa.table('reports', sa.column('revision_series', sa.String(32)))
-    if op.get_bind().execute(
-        sa.select(reports.c.revision_series).where(reports.c.revision_series.is_not(None)).limit(1)
-    ).first() is not None:
+    if (
+        op.get_bind()
+        .execute(sa.select(reports.c.revision_series).where(reports.c.revision_series.is_not(None)).limit(1))
+        .first()
+        is not None
+    ):
         raise RuntimeError('Report publication revision lineage requires explicit preservation before downgrade.')
     with op.batch_alter_table('reports') as batch:
         batch.drop_constraint('ck_reports_revision_number', type_='check')

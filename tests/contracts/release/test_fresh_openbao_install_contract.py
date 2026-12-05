@@ -100,14 +100,32 @@ def test_isolated_frontend_uses_canonical_build_without_application_secrets() ->
 def test_native_admission_and_recovery_volume_hygiene() -> None:
     lifecycle = (ROOT / 'scripts/devcontainer/lifecycle.sh').read_text(encoding='utf-8')
     installer = (ROOT / 'scripts/devcontainer/fresh-install.sh').read_text(encoding='utf-8')
-    resume = lifecycle.split('  resume)\n', 1)[1].split('  web)\n', 1)[0]
+    resume = lifecycle.split('  resume)\n', 1)[1].split('  web|editor)\n', 1)[0]
     assert resume.index('verify_native_ready') < resume.index('prepare_frontend')
     assert resume.index('verify_registration') < resume.index('prepare_frontend')
     assert 'OpenBao is sealed; unseal using original shares' in lifecycle
     assert 'same-cluster peer target' in lifecycle
     assert 'flock -n 8' in lifecycle
-    web = lifecycle.split('  web)\n', 1)[1].split('  native-checkpoint)\n', 1)[0]
-    assert web.index('verify_registration') < web.index('flask --app run:app run')
+    web = lifecycle.split('  web|editor)\n', 1)[1].split('  config-apply|config-rollback)\n', 1)[0]
+    editor_branch = web.index('if [[ "$action" = editor ]]; then')
+    for gate in (
+        'require_same_source',
+        'verify_registration',
+        'require_native_registration_admission',
+        'verify_storage',
+        'verify_local_redis',
+        'verify_app',
+        'prepare_frontend',
+        'verify_workers',
+    ):
+        assert web.index(gate) < editor_branch
+
+    assert resume.index('require_native_registration_admission') < resume.index('prepare_frontend')
+    assert web.index('complete resume first') < editor_branch
+    assert editor_branch < web.index('EDITOR_HANDOFF=PASS')
+    assert web.index('EDITOR_HANDOFF=PASS') < web.index('exit 0')
+    assert web.index('exit 0') < web.index('WEB_ADMISSION=PASS')
+    assert web.index('WEB_ADMISSION=PASS') < web.index('flask --app run:app run')
     assert 'complete resume first' in web
     assert 'com.docker.compose.volume=kaori_instance_data' in installer
     assert 'docker_local volume inspect "${project}_kaori_instance_data"' in lifecycle
@@ -141,7 +159,7 @@ def test_fresh_compose_has_no_legacy_overlay_fallback() -> None:
         ('hardlinked-mode', 'invalid native target receipt: install-mode'),
         ('public-receipt', 'invalid native target receipt: web-port'),
         ('public-state', 'private native target state unavailable'),
-        ('invalid-port', 'supply an alternate loopback port'),
+        ('invalid-port', 'port 5000 is reserved'),
     ],
 )
 def test_native_target_identity_guard(tmp_path: Path, scenario: str, expected: str) -> None:
@@ -180,11 +198,17 @@ def test_native_target_identity_guard(tmp_path: Path, scenario: str, expected: s
     before = {p.name: p.read_bytes() for p in state.iterdir()}
     result = subprocess.run(
         [
-            'bash', '-c',
-            'set -euo pipefail; source "$1"; root="$2"; state="$3"; require_native_target',
-            'fixture', str(ROOT / 'scripts/devcontainer/fresh-common.sh'), str(checkout), str(state),
+            'bash',
+            '-c',
+            'set -euo pipefail; source "$1"; root="$2"; state="$3"; project=kaori-dev-fresh-fixture; require_native_target',
+            'fixture',
+            str(ROOT / 'scripts/devcontainer/fresh-common.sh'),
+            str(checkout),
+            str(state),
         ],
-        capture_output=True, text=True, check=False,
+        capture_output=True,
+        text=True,
+        check=False,
     )
     if expected:
         assert result.returncode != 0
@@ -193,7 +217,6 @@ def test_native_target_identity_guard(tmp_path: Path, scenario: str, expected: s
         assert result.returncode == 0, result.stderr
     assert result.stdout == ''
     assert {p.name: p.read_bytes() for p in state.iterdir()} == before
-
 
 
 def test_native_postgres_credentials_are_outside_checkout_and_scoped() -> None:
@@ -246,11 +269,17 @@ def test_native_postgres_private_custody(tmp_path: Path, defect: str) -> None:
         (root / 'secrets/devcontainer' / asset.name).write_text('synthetic-only\n')
     result = subprocess.run(
         [
-            'bash', '-c',
+            'bash',
+            '-c',
             'set -euo pipefail; source "$1"; root="$2"; state="$3"; require_native_db_credentials',
-            'fixture', str(ROOT / 'scripts/devcontainer/fresh-common.sh'), str(root), str(state),
+            'fixture',
+            str(ROOT / 'scripts/devcontainer/fresh-common.sh'),
+            str(root),
+            str(state),
         ],
-        capture_output=True, text=True, check=False,
+        capture_output=True,
+        text=True,
+        check=False,
     )
     assert (result.returncode == 0) == (not defect)
     assert result.stdout == ''

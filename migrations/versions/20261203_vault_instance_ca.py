@@ -15,8 +15,9 @@ def upgrade() -> None:
 
 def downgrade() -> None:
     vault = sa.table('vault_instances', sa.column('tls_ca_pem', sa.Text()))
-    if op.get_bind().execute(
-        sa.select(vault.c.tls_ca_pem).where(vault.c.tls_ca_pem.is_not(None)).limit(1)
-    ).first() is not None:
+    if (
+        op.get_bind().execute(sa.select(vault.c.tls_ca_pem).where(vault.c.tls_ca_pem.is_not(None)).limit(1)).first()
+        is not None
+    ):
         raise RuntimeError('Persisted Vault CA trust requires explicit preservation before downgrade.')
     op.drop_column('vault_instances', 'tls_ca_pem')

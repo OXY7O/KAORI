@@ -67,7 +67,7 @@ def stage_authentication_security_event(
     event.title = action.replace('_', ' ').title().replace('Mfa ', 'MFA ')
     event.message = 'Authentication security control state recorded.'
     event.detail = 'KAORI committed a security control transition without factor or credential values.'
-    event.metadata_json = {
+    metadata: dict[str, object] = {
         'audit_schema': 'authentication.security.v1',
         'access_action': action,
         'result': 'success' if success else 'rejected',
@@ -80,14 +80,15 @@ def stage_authentication_security_event(
         'trigger_type': 'web' if has_request_context() else 'cli',
     }
     if primary_assurance is not None:
-        event.metadata_json['primary_assurance'] = primary_assurance
+        metadata['primary_assurance'] = primary_assurance
     if external_proof is not None:
-        event.metadata_json['provider_id'] = external_proof.provider_id
-        event.metadata_json['provider_revision'] = external_proof.revision
-        event.metadata_json['provider_link_id'] = external_proof.link_id
+        metadata['provider_id'] = external_proof.provider_id
+        metadata['provider_revision'] = external_proof.revision
+        metadata['provider_link_id'] = external_proof.link_id
     if previous_policy is not None and next_policy is not None:
-        event.metadata_json['previous_policy'] = previous_policy
-        event.metadata_json['new_policy'] = next_policy
+        metadata['previous_policy'] = previous_policy
+        metadata['new_policy'] = next_policy
+    event.metadata_json = metadata
     event.deck_visible = False
     event.read_at = now
     event.created_at = now

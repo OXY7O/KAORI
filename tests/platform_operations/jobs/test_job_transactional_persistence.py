@@ -73,13 +73,15 @@ def test_staged_job_subscriber_and_domain_audit_roll_back_together(requester_id)
     assert child.max_attempts == 1
     assert child.parameter_fingerprint == service.payload_fingerprint(child_spec.parameters)
     assert JobExecutionSubscriber.query.filter_by(job_execution_id=child_id, user_id=requester_id).count() == 1
-    db.session.add(AuditEvent(
-        actor_user_id=requester_id,
-        target_type='job_execution',
-        target_id=child.public_id,
-        action='fixture.admission',
-        summary='Synthetic admission evidence',
-    ))
+    db.session.add(
+        AuditEvent(
+            actor_user_id=requester_id,
+            target_type='job_execution',
+            target_id=child.public_id,
+            action='fixture.admission',
+            summary='Synthetic admission evidence',
+        )
+    )
     db.session.flush()
     db.session.rollback()
 

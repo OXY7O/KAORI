@@ -31,12 +31,14 @@ def test_sso_replacement_renders_guidance_without_any_mutation_form() -> None:
     html = (ROOT / 'app/templates/settings/account/partials/_mfa_replacement.html').read_text(encoding='utf-8')
     # Use the real workspace markup with lightweight component macro stubs.
     env = Environment(
-        loader=DictLoader({
-            'replacement.html': html,
-            'components/action_button.html': '{% macro classes(variant, full=false) %}button{% endmacro %}',
-            'components/info_tip.html': '{% macro render(id, title, text, items, placement, variant) %}{% endmacro %}',
-            'components/table_label.html': '{% macro status_indicator_label(text, tone) %}{{ text }}{% endmacro %}',
-        })
+        loader=DictLoader(
+            {
+                'replacement.html': html,
+                'components/action_button.html': '{% macro classes(variant, full=false) %}button{% endmacro %}',
+                'components/info_tip.html': '{% macro render(id, title, text, items, placement, variant) %}{% endmacro %}',
+                'components/table_label.html': '{% macro status_indicator_label(text, tone) %}{{ text }}{% endmacro %}',
+            }
+        )
     )
     rendered = env.get_template('replacement.html').render(
         mfa_state={

@@ -1,4 +1,5 @@
 """Native DB role-job delivery does not replace privileged role admission."""
+
 import json
 from unittest.mock import MagicMock
 
@@ -17,9 +18,17 @@ from scripts.server_database_boundary import (
 def test_native_role_job_uses_exact_protected_runtime_url(tmp_path, monkeypatch):
     url = 'postgresql://kaori_runtime:synthetic@postgres:5432/kaori'
     path = tmp_path / 'db.json'
-    path.write_text(json.dumps({'version': 1, 'material': {
-        'schema': 'kaori.secrets.kv2.postgresql_runtime_connection.v1', 'DATABASE_URL': url,
-    }}))
+    path.write_text(
+        json.dumps(
+            {
+                'version': 1,
+                'material': {
+                    'schema': 'kaori.secrets.kv2.postgresql_runtime_connection.v1',
+                    'DATABASE_URL': url,
+                },
+            }
+        )
+    )
     path.chmod(0o600)
     monkeypatch.setenv('APP_ENV', 'production')
     monkeypatch.setenv('KAORI_CONFIG_ENV_MODE', 'process')
@@ -57,15 +66,18 @@ def test_external_profile_supports_dba_names_and_independent_credentials():
     assert all(value['sslmode'] == 'verify-full' for value in (runtime, migrator, storage))
 
 
-@pytest.mark.parametrize('query', [
-    'sslmode=require&sslrootcert=/ca.pem',
-    'sslmode=verify-ca&sslrootcert=/ca.pem',
-    'sslmode=verify-full&sslrootcert=ca.pem',
-    'sslmode=verify-full&sslrootcert=/ca.pem&sslmode=disable',
-    'sslmode=verify-full&sslrootcert=/ca.pem&hostaddr=192.0.2.1',
-    'sslmode=verify-full&sslrootcert=/ca.pem&options=-c%20role%3Dpostgres',
-    'sslmode=verify-full',
-])
+@pytest.mark.parametrize(
+    'query',
+    [
+        'sslmode=require&sslrootcert=/ca.pem',
+        'sslmode=verify-ca&sslrootcert=/ca.pem',
+        'sslmode=verify-full&sslrootcert=ca.pem',
+        'sslmode=verify-full&sslrootcert=/ca.pem&sslmode=disable',
+        'sslmode=verify-full&sslrootcert=/ca.pem&hostaddr=192.0.2.1',
+        'sslmode=verify-full&sslrootcert=/ca.pem&options=-c%20role%3Dpostgres',
+        'sslmode=verify-full',
+    ],
+)
 def test_external_connection_rejects_unsafe_tls_or_overrides(query):
     with pytest.raises(RuntimeError, match='connection profile is unqualified') as exc:
         external_connection(_external_url('app_login', 'appdb', 'private-test-value', query=query))
@@ -105,7 +117,11 @@ _SYSTEM_ID = '7450000000000000001'
 _STORAGE_ROWS = [
     (True,),
     (['parent_path:text:true:C', 'path:text:true:C', 'key:text:true:C', 'value:bytea:false:-'],),
-    (True,), (True,), ('160000',), (True,), (True,),
+    (True,),
+    (True,),
+    ('160000',),
+    (True,),
+    (True,),
 ]
 
 
@@ -123,7 +139,13 @@ def _mock_external_sessions(monkeypatch, *, initialized=False):
         cursor = conn.cursor.return_value.__enter__.return_value
         cursor.fetchone.side_effect = [
             (user, user, database, True, False),
-            (False,), (True,), (False,), (True, True, False, True), (True,), (_SYSTEM_ID,), *extra,
+            (False,),
+            (True,),
+            (False,),
+            (True, True, False, True),
+            (True,),
+            (_SYSTEM_ID,),
+            *extra,
         ]
         connections.append(conn)
     connect = MagicMock(side_effect=connections)
@@ -155,20 +177,27 @@ def test_external_preflight_uses_read_only_sessions_and_explicit_tls(monkeypatch
     assert 'gssencmode=disable&ssl_min_protocol_version=TLSv1.2' in payload['DATABASE_URL']
 
 
-@pytest.mark.parametrize('index,result', [
-    (0, ('wrong-role', 'app_login', 'appdb', True, False)),
-    (0, ('app_login', 'app_login', 'appdb', True, True)),
-    (2, (False,)),
-    (3, (True,)),
-    (4, (True, True, True, True)),
-    (5, (False,)),
-])
+@pytest.mark.parametrize(
+    'index,result',
+    [
+        (0, ('wrong-role', 'app_login', 'appdb', True, False)),
+        (0, ('app_login', 'app_login', 'appdb', True, True)),
+        (2, (False,)),
+        (3, (True,)),
+        (4, (True, True, True, True)),
+        (5, (False,)),
+    ],
+)
 def test_external_preflight_rejects_unqualified_session(monkeypatch, index, result):
     connect, connections = _mock_external_sessions(monkeypatch)
     cursor = connections[0].cursor.return_value.__enter__.return_value
     rows = [
         ('app_login', 'app_login', 'appdb', True, False),
-        (False,), (True,), (False,), (True, True, False, True), (True,),
+        (False,),
+        (True,),
+        (False,),
+        (True, True, False, True),
+        (True,),
     ]
     rows[index] = result
     cursor.fetchone.side_effect = rows
@@ -201,14 +230,17 @@ def test_external_preflight_rejects_ambient_libpq_override(monkeypatch, key):
     connect.assert_not_called()
 
 
-@pytest.mark.parametrize('index,result,reason', [
-    (0, (False,), 'ownership or persistent table'),
-    (1, (['unexpected'],), 'column contract'),
-    (2, (False,), 'primary key or parent-path index'),
-    (3, (False,), 'unexpected triggers'),
-    (5, (False,), 'effective ACL'),
-    (6, (False,), 'not empty'),
-])
+@pytest.mark.parametrize(
+    'index,result,reason',
+    [
+        (0, (False,), 'ownership or persistent table'),
+        (1, (['unexpected'],), 'column contract'),
+        (2, (False,), 'primary key or parent-path index'),
+        (3, (False,), 'unexpected triggers'),
+        (5, (False,), 'effective ACL'),
+        (6, (False,), 'not empty'),
+    ],
+)
 def test_external_storage_guard_rejects_schema_or_acl_drift(index, result, reason):
     cursor = MagicMock()
     rows = list(_STORAGE_ROWS)
@@ -246,7 +278,12 @@ def test_external_preflight_rejects_wrong_actual_cluster(monkeypatch, connection
     user, database = [('app_login', 'appdb'), ('ddl_login', 'appdb'), ('bao_login', 'baodb')][connection_index]
     cursor.fetchone.side_effect = [
         (user, user, database, True, False),
-        (False,), (True,), (False,), (True, True, False, True), (True,), ('7450000000000000002',),
+        (False,),
+        (True,),
+        (False,),
+        (True, True, False, True),
+        (True,),
+        ('7450000000000000002',),
     ]
     with pytest.raises(RuntimeError, match='cluster identity differs') as exc:
         boundary.external_fresh_preflight(*_external_inputs(), expected_system_id=_SYSTEM_ID)
@@ -260,7 +297,11 @@ def test_external_preflight_rejects_missing_cluster_observation_privilege(monkey
     cursor = connections[0].cursor.return_value.__enter__.return_value
     cursor.fetchone.side_effect = [
         ('app_login', 'app_login', 'appdb', True, False),
-        (False,), (True,), (False,), (True, True, False, True), (True,),
+        (False,),
+        (True,),
+        (False,),
+        (True, True, False, True),
+        (True,),
         psycopg2.errors.InsufficientPrivilege('sensitive database diagnostic'),
     ]
     with pytest.raises(RuntimeError, match='connection or SQL admission failed') as exc:
@@ -269,7 +310,9 @@ def test_external_preflight_rejects_missing_cluster_observation_privilege(monkey
     assert connect.call_count == 1
 
 
-@pytest.mark.parametrize('scenario', ['valid', 'other-db', 'other-host', 'runtime-login', 'shared-password', 'wrong-ca'])
+@pytest.mark.parametrize(
+    'scenario', ['valid', 'other-db', 'other-host', 'runtime-login', 'shared-password', 'wrong-ca']
+)
 def test_external_migration_profile_keeps_independent_target_and_role(scenario):
     from app.security.runtime_connection_material import external_database_identity, external_database_payload
 
@@ -289,15 +332,21 @@ def test_external_migration_profile_keeps_independent_target_and_role(scenario):
         migration = migration.replace('db-ca.pem', 'other-ca.pem')
     if scenario == 'valid':
         result = boundary.external_migration_profile(
-            payload, migration, expected_system_id=_SYSTEM_ID,
-            expected_runtime_identity=expected_runtime, expected_migrator_identity=expected_migrator,
+            payload,
+            migration,
+            expected_system_id=_SYSTEM_ID,
+            expected_runtime_identity=expected_runtime,
+            expected_migrator_identity=expected_migrator,
         )
         assert result['user'] == 'ddl_login'
         return
     with pytest.raises(RuntimeError, match='migration authority is unqualified'):
         boundary.external_migration_profile(
-            payload, migration, expected_system_id=_SYSTEM_ID,
-            expected_runtime_identity=expected_runtime, expected_migrator_identity=expected_migrator,
+            payload,
+            migration,
+            expected_system_id=_SYSTEM_ID,
+            expected_runtime_identity=expected_runtime,
+            expected_migrator_identity=expected_migrator,
         )
 
 
@@ -306,7 +355,13 @@ def test_external_preflight_denies_migrator_object_ownership_drift(monkeypatch):
     cursor = connections[1].cursor.return_value.__enter__.return_value
     cursor.fetchone.side_effect = [
         ('ddl_login', 'ddl_login', 'appdb', True, False),
-        (False,), (True,), (False,), (True, True, False, True), (True,), (_SYSTEM_ID,), (False,),
+        (False,),
+        (True,),
+        (False,),
+        (True, True, False, True),
+        (True,),
+        (_SYSTEM_ID,),
+        (False,),
     ]
     with pytest.raises(RuntimeError, match='migration object ownership'):
         boundary.external_fresh_preflight(*_external_inputs(), expected_system_id=_SYSTEM_ID)
@@ -321,7 +376,10 @@ def test_external_publication_requires_initialized_storage_and_pinned_identities
     identities = tuple(external_database_identity(external_connection(url)) for url in inputs)
     connect, _ = _mock_external_sessions(monkeypatch, initialized=True)
     payload = boundary.external_fresh_preflight(
-        *inputs, expected_system_id=_SYSTEM_ID, publication_identities=identities, publication_target='kaori-app-external-test',
+        *inputs,
+        expected_system_id=_SYSTEM_ID,
+        publication_identities=identities,
+        publication_target='kaori-app-external-test',
     )
     assert payload['system_identifier'] == _SYSTEM_ID
     assert connect.call_count == 3
@@ -329,14 +387,19 @@ def test_external_publication_requires_initialized_storage_and_pinned_identities
     connect, _ = _mock_external_sessions(monkeypatch)
     with pytest.raises(RuntimeError, match='empty after provider initialization'):
         boundary.external_fresh_preflight(
-            *inputs, expected_system_id=_SYSTEM_ID, publication_identities=identities, publication_target='kaori-app-external-test',
+            *inputs,
+            expected_system_id=_SYSTEM_ID,
+            publication_identities=identities,
+            publication_target='kaori-app-external-test',
         )
     assert connect.call_count == 3
 
     connect, _ = _mock_external_sessions(monkeypatch, initialized=True)
     with pytest.raises(RuntimeError, match='publication target differs'):
         boundary.external_fresh_preflight(
-            *inputs, expected_system_id=_SYSTEM_ID, publication_identities=identities[::-1],
+            *inputs,
+            expected_system_id=_SYSTEM_ID,
+            publication_identities=identities[::-1],
             publication_target='kaori-app-external-test',
         )
     connect.assert_not_called()
@@ -362,8 +425,10 @@ def test_external_publication_refuses_shared_redis_credential(tmp_path, monkeypa
     monkeypatch.setattr(boundary.psycopg2, 'connect', connect)
     with pytest.raises(RuntimeError, match='PostgreSQL and Redis credentials must be independent'):
         boundary.external_preflight_inputs(
-            publication_system_id=_SYSTEM_ID, publication_identities=identities,
-            publication_target='kaori-app-external-test', redis_password=connections[role_index]['password'],
+            publication_system_id=_SYSTEM_ID,
+            publication_identities=identities,
+            publication_target='kaori-app-external-test',
+            redis_password=connections[role_index]['password'],
         )
     connect.assert_not_called()
 
@@ -396,7 +461,9 @@ def test_external_preinit_authority_returns_only_nonsecret_identity(monkeypatch,
     assert connect.call_count == 3
     assert set(authority) == {'target', 'system_identifier', 'identities'}
     assert authority['system_identifier'] == _SYSTEM_ID
-    assert all(secret not in str(authority) for secret in ('runtime-test', 'migrate-test', 'storage-test', 'independent-redis'))
+    assert all(
+        secret not in str(authority) for secret in ('runtime-test', 'migrate-test', 'storage-test', 'independent-redis')
+    )
 
 
 def test_external_migrator_connection_guards_actual_ddl_connection(monkeypatch):
@@ -407,9 +474,11 @@ def test_external_migrator_connection_guards_actual_ddl_connection(monkeypatch):
     connect.side_effect = None
     connect.return_value = connections[1]
     conn = boundary.external_migrator_connection(
-        _external_inputs()[1], system_id=_SYSTEM_ID,
+        _external_inputs()[1],
+        system_id=_SYSTEM_ID,
         runtime_identity=external_database_identity(runtime),
-        migrator_identity=external_database_identity(migration), storage_database=storage['dbname'],
+        migrator_identity=external_database_identity(migration),
+        storage_database=storage['dbname'],
     )
     assert conn is connections[1]
     assert connect.call_args.kwargs['sslmode'] == 'verify-full'
@@ -448,7 +517,10 @@ def test_external_grants_require_release_heads_and_effective_acl(monkeypatch, sc
     guard = MagicMock(side_effect=RuntimeError('wrong heads') if scenario == 'head-mismatch' else None)
     monkeypatch.setattr(boundary, 'release_schema_heads_guard', guard)
     cursor.fetchone.side_effect = [
-        (True,), (scenario != 'sequence-acl',), ('170000',), (scenario != 'maintain-acl',),
+        (True,),
+        (scenario != 'sequence-acl',),
+        ('170000',),
+        (scenario != 'maintain-acl',),
     ]
     if scenario == 'valid':
         boundary.external_runtime_grants(cursor, database='appdb', runtime_user='app_login')
@@ -461,18 +533,56 @@ def test_external_grants_require_release_heads_and_effective_acl(monkeypatch, sc
 
 
 def test_external_migration_runner_uses_guarded_factory_and_grants_in_order():
+    import ast
     from pathlib import Path
 
     root = Path(__file__).resolve().parents[2]
     source = (root / 'scripts/server_native_migrate.py').read_text()
-    external = source.split('def external_main(', 1)[1].split('def main()', 1)[0]
-    assert external.index('_read_external_authority(cluster_id, source)') < external.index('external_virgin_application_guard(cursor)')
-    assert external.index('external_virgin_application_guard(cursor)') < external.index('upgrade()')
-    assert external.index('upgrade()') < external.index('external_runtime_grants(cursor')
-    assert external.index('external_runtime_grants(cursor') < external.index('connection.commit()')
-    assert external.index('connection.commit()') < external.index('external_runtime_admission(runtime')
-    assert 'require_admin=False' in external
+
+    functions = [
+        node for node in ast.parse(source).body if isinstance(node, ast.FunctionDef) and node.name == 'external_main'
+    ]
+
+    assert len(functions) == 1
+
+    calls = [node for node in ast.walk(functions[0]) if isinstance(node, ast.Call)]
+
+    def exact_call(name):
+        matches = [node for node in calls if ast.unparse(node.func) == name]
+        assert len(matches) == 1, name
+        return matches[0]
+
+    steps = (
+        '_read_external_authority',
+        'external_virgin_application_guard',
+        'upgrade',
+        'external_runtime_grants',
+        'connection.commit',
+        'external_runtime_admission',
+    )
+
+    positions = [exact_call(name).lineno for name in steps]
+
+    assert positions == sorted(set(positions))
+
+    authority = exact_call('_read_external_authority')
+    assert [ast.unparse(arg) for arg in authority.args] == [
+        'cluster_id',
+        'source',
+    ]
+
+    admission = exact_call('external_runtime_admission')
+    assert ast.unparse(admission.args[0]) == 'runtime'
+
+    options = {item.arg: ast.unparse(item.value) for item in admission.keywords}
+
+    assert options['system_id'] == 'system_id'
+    assert options['runtime_identity'] == 'runtime_identity'
+    assert options['storage_database'] == 'storage_identity[2]'
+    assert options['require_admin'] == 'False'
+
     factory = (root / 'app/__init__.py').read_text()
+
     assert "'creator': creator" in factory
     assert 'connection = external_migrator_connection(' in factory
     assert 'require_virgin=first_connection' in factory
@@ -489,11 +599,22 @@ def test_first_external_ddl_connection_rechecks_virgin_database(monkeypatch, vir
     cursor = connections[1].cursor.return_value.__enter__.return_value
     cursor.fetchone.side_effect = [
         ('ddl_login', 'ddl_login', 'appdb', True, False),
-        (False,), (True,), (False,), (True, True, False, True), (True,), (_SYSTEM_ID,), (True,), (not virgin,),
+        (False,),
+        (True,),
+        (False,),
+        (True, True, False, True),
+        (True,),
+        (_SYSTEM_ID,),
+        (True,),
+        (not virgin,),
     ]
-    kwargs = dict(system_id=_SYSTEM_ID, runtime_identity=external_database_identity(runtime),
-                  migrator_identity=external_database_identity(migration), storage_database=storage['dbname'],
-                  require_virgin=True)
+    kwargs = dict(
+        system_id=_SYSTEM_ID,
+        runtime_identity=external_database_identity(runtime),
+        migrator_identity=external_database_identity(migration),
+        storage_database=storage['dbname'],
+        require_virgin=True,
+    )
     if virgin:
         assert boundary.external_migrator_connection(_external_inputs()[1], **kwargs) is connections[1]
     else:
@@ -515,13 +636,22 @@ def test_external_first_admin_connection_is_runtime_only(monkeypatch, scenario):
         cursor = connections[0].cursor.return_value.__enter__.return_value
         cursor.fetchone.side_effect = [
             ('app_login', 'app_login', 'appdb', True, False),
-            (False,), (True,), (False,), (True, True, False, True), (True,), ('7450000000000000002',),
+            (False,),
+            (True,),
+            (False,),
+            (True, True, False, True),
+            (True,),
+            ('7450000000000000002',),
         ]
     schema = MagicMock(side_effect=RuntimeError('schema denied') if scenario == 'schema-denied' else None)
     monkeypatch.setattr(boundary, 'runtime_schema_guard', schema)
     raw = external_database_payload(_external_inputs()[0], expected_system_id=_SYSTEM_ID)['DATABASE_URL']
-    kwargs = dict(system_id=_SYSTEM_ID, runtime_identity=external_database_identity(runtime),
-                  storage_database=storage['dbname'], require_admin=False)
+    kwargs = dict(
+        system_id=_SYSTEM_ID,
+        runtime_identity=external_database_identity(runtime),
+        storage_database=storage['dbname'],
+        require_admin=False,
+    )
     if scenario == 'valid':
         assert boundary.external_runtime_connection(raw, **kwargs) is connections[0]
         schema.assert_called_once_with(connections[0].cursor.return_value.__enter__.return_value, require_admin=False)
@@ -560,13 +690,16 @@ def test_external_registration_dispatch_uses_existing_commands_and_admitted_runt
     monkeypatch.setattr(boundary, 'external_runtime_admission', admission)
     monkeypatch.setattr(app_module, 'create_app', factory)
     commands = {
-        'bootstrap': MagicMock(), 'observe': MagicMock(), 'verify': MagicMock(),
+        'bootstrap': MagicMock(),
+        'observe': MagicMock(),
+        'verify': MagicMock(),
     }
     monkeypatch.setattr(secret_store, 'bootstrap_secret_store', commands['bootstrap'])
     monkeypatch.setattr(secret_store, 'verify_secret_store', commands['observe'])
     monkeypatch.setattr(secret_store, 'verify_internal_openbao_registration', commands['verify'])
     # Real Flask context, no DB connection; replace extension cleanup only.
     from flask import Flask
+
     fixture = Flask(__name__)
     factory.return_value = fixture
     monkeypatch.setattr(extensions, 'db', MagicMock())
@@ -579,40 +712,81 @@ def test_external_registration_dispatch_uses_existing_commands_and_admitted_runt
     boundary.external_registration(cluster, source, phase=phase)
     operator.assert_called_once_with(cluster, source)
     admission.assert_called_once_with('protected-runtime', **options, require_admin=True)
-    factory.assert_called_once_with('production', _external_registration=(
-        _SYSTEM_ID, runtime_identity, 'baodb',
-    ))
+    factory.assert_called_once_with(
+        'production',
+        _external_registration=(
+            _SYSTEM_ID,
+            runtime_identity,
+            'baodb',
+        ),
+    )
     if phase in ('enroll', 'register'):
-        commands['bootstrap'].main.assert_called_once_with(args=[
-            '--apply', '--cluster-id', cluster, '--installer-stdin',
-            '--enroll-native-proxy' if phase == 'enroll' else '--native-proxy',
-        ], standalone_mode=False)
+        commands['bootstrap'].main.assert_called_once_with(
+            args=[
+                '--apply',
+                '--cluster-id',
+                cluster,
+                '--installer-stdin',
+                '--enroll-native-proxy' if phase == 'enroll' else '--native-proxy',
+            ],
+            standalone_mode=False,
+        )
     elif phase == 'observe':
-        commands['observe'].main.assert_called_once_with(args=[
-            '--registration-proxy-cluster-id', cluster,
-        ], standalone_mode=False)
+        commands['observe'].main.assert_called_once_with(
+            args=[
+                '--registration-proxy-cluster-id',
+                cluster,
+            ],
+            standalone_mode=False,
+        )
     else:
-        commands['verify'].main.assert_called_once_with(args=[
-            '--cluster-id', cluster,
-        ], standalone_mode=False)
+        commands['verify'].main.assert_called_once_with(
+            args=[
+                '--cluster-id',
+                cluster,
+            ],
+            standalone_mode=False,
+        )
 
 
-@pytest.mark.parametrize('scenario', [
-    'valid', 'identity-drift', 'system-drift', 'cluster-drift', 'bundled-input',
-    'ambient-pg', 'ambient-secret', 'redis-reuse', 'runtime-cluster-drift',
-    'runtime-clients', 'schema-drift', 'migrator-clients', 'ownership-drift',
-    'head-drift', 'empty-storage', 'provider-session-drift', 'connection-failure',
-    'provider-unavailable', 'provider-final-drift',
-])
+@pytest.mark.parametrize(
+    'scenario',
+    [
+        'valid',
+        'identity-drift',
+        'system-drift',
+        'cluster-drift',
+        'bundled-input',
+        'ambient-pg',
+        'ambient-secret',
+        'redis-reuse',
+        'runtime-cluster-drift',
+        'runtime-clients',
+        'schema-drift',
+        'migrator-clients',
+        'ownership-drift',
+        'head-drift',
+        'empty-storage',
+        'provider-session-drift',
+        'connection-failure',
+        'provider-unavailable',
+        'provider-final-drift',
+    ],
+)
 def test_external_recovery_database_admission_is_read_only(monkeypatch, tmp_path, capsys, scenario):
     from app.security.runtime_connection_material import external_database_identity
     from scripts.devcontainer import provision_native_startup as native
 
     for key in list(boundary.os.environ):
         if key.startswith('PG') or key in (
-            'DATABASE_URL', 'KAORI_DB_MIGRATION_URL', 'POSTGRES_PASSWORD',
-            'KAORI_RUNTIME_PASSWORD', 'KAORI_MIGRATOR_PASSWORD', 'BAO_PG_CONNECTION_URL',
-            'BAO_TOKEN', 'VAULT_TOKEN',
+            'DATABASE_URL',
+            'KAORI_DB_MIGRATION_URL',
+            'POSTGRES_PASSWORD',
+            'KAORI_RUNTIME_PASSWORD',
+            'KAORI_MIGRATOR_PASSWORD',
+            'BAO_PG_CONNECTION_URL',
+            'BAO_TOKEN',
+            'VAULT_TOKEN',
         ):
             monkeypatch.delenv(key, raising=False)
     cluster = '12345678-1234-4234-9234-123456789abc'
@@ -620,8 +794,10 @@ def test_external_recovery_database_admission_is_read_only(monkeypatch, tmp_path
     urls = _external_inputs()
     identities = tuple(external_database_identity(external_connection(url)) for url in urls)
     authority = {
-        'target': 'kaori-app-recovery', 'openbao_cluster_id': cluster,
-        'system_identifier': _SYSTEM_ID, 'identities': identities,
+        'target': 'kaori-app-recovery',
+        'openbao_cluster_id': cluster,
+        'system_identifier': _SYSTEM_ID,
+        'identities': identities,
     }
     if scenario == 'identity-drift':
         authority['identities'] = identities[::-1]
@@ -637,18 +813,27 @@ def test_external_recovery_database_admission_is_read_only(monkeypatch, tmp_path
         monkeypatch.setenv('PGHOSTADDR', 'synthetic')
     if scenario == 'ambient-secret':
         monkeypatch.setenv('DATABASE_URL', 'synthetic')
-    monkeypatch.setattr(native, '_server_redis_password',
-                        lambda: 'runtime-test' if scenario == 'redis-reuse' else 'independent-redis')
+    monkeypatch.setattr(
+        native, '_server_redis_password', lambda: 'runtime-test' if scenario == 'redis-reuse' else 'independent-redis'
+    )
     monkeypatch.setattr(boundary, '_external_input_values', lambda: (*urls, _SYSTEM_ID))
-    health = MagicMock(side_effect=(
-        RuntimeError('provider unavailable') if scenario == 'provider-unavailable'
-        else [None, RuntimeError('provider drift')] if scenario == 'provider-final-drift' else None
-    ))
+    health = MagicMock(
+        side_effect=(
+            RuntimeError('provider unavailable')
+            if scenario == 'provider-unavailable'
+            else [None, RuntimeError('provider drift')]
+            if scenario == 'provider-final-drift'
+            else None
+        )
+    )
     monkeypatch.setattr(boundary, 'external_recovery_provider_health', health)
     connections = [MagicMock() for _ in range(3)]
     cursors = [conn.cursor.return_value.__enter__.return_value for conn in connections]
-    connect = MagicMock(side_effect=connections if scenario != 'connection-failure'
-                        else psycopg2.OperationalError('private-connection-value'))
+    connect = MagicMock(
+        side_effect=connections
+        if scenario != 'connection-failure'
+        else psycopg2.OperationalError('private-connection-value')
+    )
     monkeypatch.setattr(boundary.psycopg2, 'connect', connect)
     for name, failure in (
         ('external_role_guard', None),
@@ -659,13 +844,21 @@ def test_external_recovery_database_admission_is_read_only(monkeypatch, tmp_path
         ('external_storage_guard', 'empty-storage'),
         ('external_provider_activity_guard', 'provider-session-drift'),
     ):
-        monkeypatch.setattr(boundary, name, MagicMock(
-            side_effect=RuntimeError('guard rejected') if scenario == failure else None,
-        ))
+        monkeypatch.setattr(
+            boundary,
+            name,
+            MagicMock(
+                side_effect=RuntimeError('guard rejected') if scenario == failure else None,
+            ),
+        )
+
     def clients(cursor, statement):
         assert 'pg_stat_activity' in statement
-        return not ((scenario == 'runtime-clients' and cursor is cursors[0])
-                    or (scenario == 'migrator-clients' and cursor is cursors[1]))
+        return not (
+            (scenario == 'runtime-clients' and cursor is cursors[0])
+            or (scenario == 'migrator-clients' and cursor is cursors[1])
+        )
+
     monkeypatch.setattr(boundary, 'scalar', clients)
     if scenario == 'valid':
         boundary.external_recovery_database_admission(cluster, source)
@@ -685,8 +878,16 @@ def test_external_recovery_database_admission_is_read_only(monkeypatch, tmp_path
             boundary.external_recovery_database_admission(cluster, source)
         assert 'private-connection-value' not in str(exc.value)
         assert capsys.readouterr().out == ''
-        if scenario in ('identity-drift', 'system-drift', 'cluster-drift', 'bundled-input',
-                        'ambient-pg', 'ambient-secret', 'redis-reuse', 'provider-unavailable'):
+        if scenario in (
+            'identity-drift',
+            'system-drift',
+            'cluster-drift',
+            'bundled-input',
+            'ambient-pg',
+            'ambient-secret',
+            'redis-reuse',
+            'provider-unavailable',
+        ):
             connect.assert_not_called()
     for conn in connections:
         conn.commit.assert_not_called()
@@ -710,10 +911,14 @@ def test_external_recovery_candidate_admission_before_publication(monkeypatch, t
     if scenario == 'committed':
         authority_path.mkdir()
     monkeypatch.setattr(native, 'EXTERNAL_AUTHORITY', authority_path)
-    ca = MagicMock(side_effect=[b'ca', b'other'] if scenario == 'ca-drift' else None,
-                   return_value=None if scenario == 'no-ca' else b'ca')
-    qualify = MagicMock(return_value={'target': 'kaori-app-test'},
-                        side_effect=RuntimeError('invalid candidate') if scenario == 'invalid' else None)
+    ca = MagicMock(
+        side_effect=[b'ca', b'other'] if scenario == 'ca-drift' else None,
+        return_value=None if scenario == 'no-ca' else b'ca',
+    )
+    qualify = MagicMock(
+        return_value={'target': 'kaori-app-test'},
+        side_effect=RuntimeError('invalid candidate') if scenario == 'invalid' else None,
+    )
     checks = MagicMock(side_effect=RuntimeError('sql rejected') if scenario == 'sql-failure' else None)
     monkeypatch.setattr(native, 'read_authority_file', ca)
     monkeypatch.setattr(native, '_qualify_external_authority', qualify)

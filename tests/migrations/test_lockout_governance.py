@@ -13,21 +13,27 @@ def test_singleton_initialization_is_non_destructive(monkeypatch: pytest.MonkeyP
     migration = importlib.import_module('migrations.versions.20261128_lockout_governance')
     engine = sa.create_engine('sqlite+pysqlite:///:memory:')
     with engine.begin() as connection:
-        connection.execute(sa.text(
-            "CREATE TABLE authentication_security_policies (id INTEGER PRIMARY KEY, "
-            "mfa_mode TEXT NOT NULL DEFAULT 'disabled', bot_mode TEXT NOT NULL DEFAULT 'disabled', "
-            "lockout_mode TEXT NOT NULL DEFAULT 'disabled', lockout_revision BIGINT NOT NULL DEFAULT 1, "
-            "updated_at DATETIME NOT NULL)"
-        ))
+        connection.execute(
+            sa.text(
+                'CREATE TABLE authentication_security_policies (id INTEGER PRIMARY KEY, '
+                "mfa_mode TEXT NOT NULL DEFAULT 'disabled', bot_mode TEXT NOT NULL DEFAULT 'disabled', "
+                "lockout_mode TEXT NOT NULL DEFAULT 'disabled', lockout_revision BIGINT NOT NULL DEFAULT 1, "
+                'updated_at DATETIME NOT NULL)'
+            )
+        )
         if existing:
-            connection.execute(sa.text(
-                "INSERT INTO authentication_security_policies VALUES "
-                "(1, 'required_all', 'always', 'monitor_only', 3, CURRENT_TIMESTAMP)"
-            ))
+            connection.execute(
+                sa.text(
+                    'INSERT INTO authentication_security_policies VALUES '
+                    "(1, 'required_all', 'always', 'monitor_only', 3, CURRENT_TIMESTAMP)"
+                )
+            )
         monkeypatch.setattr(migration, 'op', Operations(MigrationContext.configure(connection)))
         migration.upgrade()
         migration.upgrade()
-        expected = (1, 'required_all', 'always', 'monitor_only', 3) if existing else (1, 'disabled', 'disabled', 'disabled', 1)
+        expected = (
+            (1, 'required_all', 'always', 'monitor_only', 3) if existing else (1, 'disabled', 'disabled', 'disabled', 1)
+        )
         statement = sa.text(
             'SELECT id, mfa_mode, bot_mode, lockout_mode, lockout_revision FROM authentication_security_policies'
         )

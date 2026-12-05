@@ -1,4 +1,5 @@
 """Native checkpoint source invariants; real Proxy qualification is separate."""
+
 from unittest.mock import Mock
 
 import pytest
@@ -14,13 +15,15 @@ def test_checkpoint_cannot_accept_arbitrary_scope(monkeypatch):
     scopes = _startup_read_scopes(server=False)
     scopes['flask-signing'] = ('sys/policies/acl/root', lambda x: x)
     with pytest.raises(ValueError):
-        checkpoint.compare_material('12345678-1234-4234-9234-123456789abc', scopes,
-                                    dict.fromkeys(scopes, 1), dict.fromkeys(scopes, None))
+        checkpoint.compare_material(
+            '12345678-1234-4234-9234-123456789abc', scopes, dict.fromkeys(scopes, 1), dict.fromkeys(scopes, None)
+        )
     session.assert_not_called()
 
 
 def test_external_checkpoint_scope_requires_independent_database_authority():
     from app.security.runtime_connection_material import (
+        RuntimeConnectionMaterialError,
         external_database_identity,
         external_database_payload,
         parse_external_database_url,
@@ -37,13 +40,14 @@ def test_external_checkpoint_scope_requires_independent_database_authority():
     assert {key: value[0] for key, value in scopes.items()} == {key: value[0] for key, value in bundled.items()}
     qualify = scopes['postgresql-runtime'][1]
     assert qualify(payload) == payload['DATABASE_URL']
-    with pytest.raises(ValueError):
+    with pytest.raises(RuntimeConnectionMaterialError):
         qualify({**payload, 'system_identifier': '7450000000000000002'})
 
 
 @pytest.mark.parametrize('scenario', ['missing-authority', 'wrong-scope', 'wrong-identity'])
 def test_external_checkpoint_rejects_unqualified_authority_before_proxy_read(monkeypatch, scenario):
     from app.security.runtime_connection_material import (
+        RuntimeConnectionMaterialError,
         external_database_identity,
         external_database_payload,
         parse_external_database_url,
@@ -63,10 +67,12 @@ def test_external_checkpoint_rejects_unqualified_authority_before_proxy_read(mon
         wrong = (*identity[:3], 'other_login', identity[4])
         authority = {'system_identifier': system_id, 'identities': (wrong, identity, identity)}
         payload = external_database_payload(url, expected_system_id=system_id)
-        with pytest.raises(ValueError):
+        with pytest.raises(RuntimeConnectionMaterialError):
             startup._startup_read_scopes(server=True, external_authority=authority)['postgresql-runtime'][1](payload)
         return
-    reader = Mock(return_value=authority, side_effect=ValueError('missing') if scenario == 'missing-authority' else None)
+    reader = Mock(
+        return_value=authority, side_effect=ValueError('missing') if scenario == 'missing-authority' else None
+    )
     session = Mock()
     monkeypatch.setattr(startup, '_read_external_authority', reader)
     monkeypatch.setattr(checkpoint.requests, 'Session', session)

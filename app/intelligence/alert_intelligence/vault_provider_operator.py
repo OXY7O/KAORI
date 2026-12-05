@@ -10,7 +10,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from app.access.scope_policy import evaluate_exact_vault_instance_operator_scope
 from app.extensions.db import db
-from app.intelligence.alert_intelligence.vault_provider_admission import _ENABLE_ENV
+from app.intelligence.alert_intelligence.vault_provider_plan import VAULT_PROVIDER_CASE_ADMISSION_ENV as _ENABLE_ENV
 from app.intelligence.alert_intelligence.vault_provider_plan import (
     _provenance_matches,
     admitted_source_state_qualified,

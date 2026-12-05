@@ -1,4 +1,5 @@
 """Connection metadata and DBA custody serialization, no database mutation."""
+
 from urllib.parse import parse_qs, unquote, urlsplit
 
 import pytest
@@ -8,12 +9,19 @@ from scripts.setup.external_connection import CA, DEFAULTS, custody_values, vali
 CONNECTION = dict(DEFAULTS, db_host='db.internal', ca_path='/root/postgres-ca.pem')
 
 
-@pytest.mark.parametrize('updates', [
-    {'db_host': 'https://db.internal'}, {'db_host': '999.999.1.1'},
-    {'db_port': '65536'}, {'db_port': '0'},
-    {'storage_database': 'kaori'}, {'migration_user': 'kaori_runtime'},
-    {'ca_path': '../ca.pem'}, {'password': 'unexpected'},
-])
+@pytest.mark.parametrize(
+    'updates',
+    [
+        {'db_host': 'https://db.internal'},
+        {'db_host': '999.999.1.1'},
+        {'db_port': '65536'},
+        {'db_port': '0'},
+        {'storage_database': 'kaori'},
+        {'migration_user': 'kaori_runtime'},
+        {'ca_path': '../ca.pem'},
+        {'password': 'unexpected'},
+    ],
+)
 def test_invalid_connection(updates):
     with pytest.raises(ValueError):
         validate_connection(dict(CONNECTION, **updates))

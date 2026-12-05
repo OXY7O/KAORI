@@ -47,7 +47,9 @@ def test_authentication_security_does_not_mislabel_inactive_mfa_or_captcha() -> 
     assert "prefix='authentication-security'" in template
     assert "hx_target='#authentication-security-page'" in template
     assert "'submenu_tabs': submenu_tabs" in source('app/access/authentication_security/__init__.py')
-    assert 'href, tab_badges.get(key)) for key, label, icon, href in tabs' in source('app/access/authentication_security/__init__.py')
+    assert 'href, tab_badges.get(key)) for key, label, icon, href in tabs' in source(
+        'app/access/authentication_security/__init__.py'
+    )
     assert "'Enforced' if bot_mode == 'always' else 'Not Enabled'" in template
     assert "'Configured' if bot_has_secret and bot_site_key and bot_hostname" in template
     assert 'Cloudflare Siteverify' in template

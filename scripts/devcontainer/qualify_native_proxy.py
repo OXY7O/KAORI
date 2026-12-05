@@ -3,6 +3,7 @@
 Only synthetic material, no existing provider, deployment mounts or credentials.
 Run from the trusted local Docker host with Python and OpenSSL.
 """
+
 from __future__ import annotations
 
 import json
@@ -19,7 +20,7 @@ PROXY = 'http://127.0.0.1:8100'
 PRIVATE = '/tmp/kaori-proxy-fixture'
 TTL = 30
 MAX_TTL = 90
-SERVER_CONFIG = '''
+SERVER_CONFIG = """
 disable_mlock = true
 api_addr = "https://127.0.0.1:8200"
 storage "inmem" {}
@@ -30,8 +31,8 @@ listener "tcp" {
   tls_client_ca_file = "/tmp/kaori-proxy-fixture/ca.crt"
   tls_disable_client_certs = false
 }
-'''
-PROXY_CONFIG = '''
+"""
+PROXY_CONFIG = """
 vault {
   address = "https://127.0.0.1:8200"
   ca_cert = "/tmp/kaori-proxy-fixture/ca.crt"
@@ -56,47 +57,104 @@ listener "tcp" {
   address = "127.0.0.1:8100"
   tls_disable = true
 }
-'''
-POLICY = '''
+"""
+POLICY = """
 path "fixture/data/allowed" { capabilities = ["read"] }
 path "auth/token/lookup-self" { capabilities = ["read"] }
 path "auth/token/renew-self" { capabilities = ["update"] }
-'''
+"""
 
 
 def generate_certificates(directory: Path) -> None:
     """Synthetic independent issuer; only public CA and leaves reach fixture."""
     ca_key = directory / 'ca.key'
     ca_cert = directory / 'ca.crt'
-    checked(['openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-nodes',
-             '-keyout', str(ca_key), '-out', str(ca_cert), '-days', '1',
-             '-subj', '/CN=KAORI disposable issuer',
-             '-addext', 'basicConstraints=critical,CA:TRUE',
-             '-addext', 'keyUsage=critical,keyCertSign,cRLSign'], 'SYNTHETIC_CA')
+    checked(
+        [
+            'openssl',
+            'req',
+            '-x509',
+            '-newkey',
+            'rsa:2048',
+            '-nodes',
+            '-keyout',
+            str(ca_key),
+            '-out',
+            str(ca_cert),
+            '-days',
+            '1',
+            '-subj',
+            '/CN=KAORI disposable issuer',
+            '-addext',
+            'basicConstraints=critical,CA:TRUE',
+            '-addext',
+            'keyUsage=critical,keyCertSign,cRLSign',
+        ],
+        'SYNTHETIC_CA',
+    )
     for name in ('server', 'reader', 'wrong', 'replacement', 'registration-old', 'registration-new'):
         key = directory / f'{name}.key'
         csr = directory / f'{name}.csr'
         cert = directory / f'{name}.crt'
         extensions = directory / f'{name}.ext'
         usage = 'serverAuth' if name == 'server' else 'clientAuth'
-        extensions.write_text('basicConstraints=critical,CA:FALSE\n'
-                              'keyUsage=critical,digitalSignature,keyEncipherment\n'
-                              f'extendedKeyUsage={usage}\n'
-                              + ('subjectAltName=IP:127.0.0.1\n' if name == 'server' else ''),
-                              encoding='ascii')
-        checked(['openssl', 'req', '-new', '-newkey', 'rsa:2048', '-nodes',
-                 '-keyout', str(key), '-out', str(csr), '-subj', f'/CN=fixture-{name}'], 'SYNTHETIC_LEAF')
-        checked(['openssl', 'x509', '-req', '-in', str(csr), '-CA', str(ca_cert), '-CAkey', str(ca_key),
-                 '-CAcreateserial', '-out', str(cert), '-days', '1', '-extfile', str(extensions)], 'SYNTHETIC_SIGN')
+        extensions.write_text(
+            'basicConstraints=critical,CA:FALSE\n'
+            'keyUsage=critical,digitalSignature,keyEncipherment\n'
+            f'extendedKeyUsage={usage}\n' + ('subjectAltName=IP:127.0.0.1\n' if name == 'server' else ''),
+            encoding='ascii',
+        )
+        checked(
+            [
+                'openssl',
+                'req',
+                '-new',
+                '-newkey',
+                'rsa:2048',
+                '-nodes',
+                '-keyout',
+                str(key),
+                '-out',
+                str(csr),
+                '-subj',
+                f'/CN=fixture-{name}',
+            ],
+            'SYNTHETIC_LEAF',
+        )
+        checked(
+            [
+                'openssl',
+                'x509',
+                '-req',
+                '-in',
+                str(csr),
+                '-CA',
+                str(ca_cert),
+                '-CAkey',
+                str(ca_key),
+                '-CAcreateserial',
+                '-out',
+                str(cert),
+                '-days',
+                '1',
+                '-extfile',
+                str(extensions),
+            ],
+            'SYNTHETIC_SIGN',
+        )
         purpose = 'sslserver' if name == 'server' else 'sslclient'
         checked(['openssl', 'verify', '-purpose', purpose, '-CAfile', str(ca_cert), str(cert)], 'SYNTHETIC_VERIFY')
 
 
 def qualified_container(row: dict) -> bool:
     host = row['HostConfig']
-    return (host['NetworkMode'] == 'none' and not host['Privileged']
-            and host['ReadonlyRootfs'] and not host.get('PortBindings')
-            and all(mount['Type'] != 'bind' for mount in row['Mounts']))
+    return (
+        host['NetworkMode'] == 'none'
+        and not host['Privileged']
+        and host['ReadonlyRootfs']
+        and not host.get('PortBindings')
+        and all(mount['Type'] != 'bind' for mount in row['Mounts'])
+    )
 
 
 def token_contract_failures(data: dict, *, auto_auth: bool = False, proxy_view: bool = False) -> tuple[str, ...]:
@@ -110,8 +168,7 @@ def token_contract_failures(data: dict, *, auto_auth: bool = False, proxy_view: 
         ('RENEWABLE', data.get('renewable') is True),
         ('TOKEN_TYPE', data.get('type') == 'service'),
         ('CREATION_TTL', type(data.get('creation_ttl')) is int and data['creation_ttl'] == TTL),
-        ('EXPLICIT_MAX_TTL', type(data.get('explicit_max_ttl')) is int
-         and data['explicit_max_ttl'] == MAX_TTL),
+        ('EXPLICIT_MAX_TTL', type(data.get('explicit_max_ttl')) is int and data['explicit_max_ttl'] == MAX_TTL),
         ('REMAINING_TTL', type(ttl) is int and 0 < ttl <= limit),
         ('ACCESSOR', proxy_view or (isinstance(data.get('accessor'), str) and bool(data['accessor']))),
     )
@@ -122,8 +179,7 @@ def token_contract(data: dict, *, auto_auth: bool = False, proxy_view: bool = Fa
     return not token_contract_failures(data, auto_auth=auto_auth, proxy_view=proxy_view)
 
 
-def require_token_contract(data: dict, stage: str, *, auto_auth: bool = False,
-                           proxy_view: bool = False) -> None:
+def require_token_contract(data: dict, stage: str, *, auto_auth: bool = False, proxy_view: bool = False) -> None:
     failures = token_contract_failures(data, auto_auth=auto_auth, proxy_view=proxy_view)
     if failures:
         # Fixed field names only; no policy values, accessors, token IDs or response bodies.
@@ -136,8 +192,7 @@ def accessor_set(response) -> set[str]:
     if isinstance(response, dict):
         response = response.get('data', {}).get('keys')
     require(isinstance(response, list), 'OPERATOR_ACCESSOR_LIST')
-    require(all(isinstance(value, str) and bool(value) for value in response),
-            'OPERATOR_ACCESSOR_LIST')
+    require(all(isinstance(value, str) and bool(value) for value in response), 'OPERATOR_ACCESSOR_LIST')
     require(len(response) == len(set(response)), 'OPERATOR_ACCESSOR_LIST')
     return set(response)
 
@@ -168,10 +223,13 @@ def retired_credential_denied(returncode: int, stderr: bytes, *, kind: str) -> b
     statuses = set(re.findall(rb'Code:\s*([45][0-9][0-9])\b', stderr))
     if kind == 'certificate':
         # Exact OpenBao 2.7.3 certificate-auth rejection classes.
-        return statuses == {b'400'} and any(message in stderr.lower() for message in (
-            b'invalid certificate or no client certificate supplied',
-            b'no chain matching all constraints could be found for this login certificate',
-        ))
+        return statuses == {b'400'} and any(
+            message in stderr.lower()
+            for message in (
+                b'invalid certificate or no client certificate supplied',
+                b'no chain matching all constraints could be found for this login certificate',
+            )
+        )
     if kind == 'token':
         return statuses == {b'403'}
     if kind == 'accessor':
@@ -188,7 +246,10 @@ def diagnostic_codes(raw: bytes) -> tuple[str, ...]:
     """Only fixed classifications; never forward provider logs or response data."""
     lower = raw.lower()
     categories = (
-        ('CONFIG', (b'error parsing', b'error loading config', b'error validating configuration', b'unknown configuration')),
+        (
+            'CONFIG',
+            (b'error parsing', b'error loading config', b'error validating configuration', b'unknown configuration'),
+        ),
         ('TLS', (b'x509:', b'tls handshake', b'certificate signed by unknown', b'certificate verify')),
         ('AUTH', (b'error authenticating', b'authentication failed', b'failed to authenticate')),
         ('PERMISSION', (b'permission denied', b'operation not permitted')),
@@ -213,10 +274,31 @@ def main() -> int:
         stage = 'LOCAL_PINNED_IMAGE'
         checked(['docker', 'image', 'inspect', IMAGE], stage)
         stage = 'DISPOSABLE_CONTAINER'
-        launch = checked(['docker', 'run', '-d', '--rm', '--pull', 'never', '--network', 'none',
-                          '--read-only', '--tmpfs', '/tmp:rw,noexec,nosuid,size=32m', '--cap-drop', 'ALL',
-                          '--security-opt', 'no-new-privileges:true', '--entrypoint', '/bin/sh', IMAGE,
-                          '-ec', 'while :; do sleep 60; done'], stage)
+        launch = checked(
+            [
+                'docker',
+                'run',
+                '-d',
+                '--rm',
+                '--pull',
+                'never',
+                '--network',
+                'none',
+                '--read-only',
+                '--tmpfs',
+                '/tmp:rw,noexec,nosuid,size=32m',
+                '--cap-drop',
+                'ALL',
+                '--security-opt',
+                'no-new-privileges:true',
+                '--entrypoint',
+                '/bin/sh',
+                IMAGE,
+                '-ec',
+                'while :; do sleep 60; done',
+            ],
+            stage,
+        )
         candidate = launch.decode('ascii').strip()
         require(re.fullmatch(r'[a-f0-9]{64}', candidate) is not None, stage)
         cid = candidate
@@ -226,20 +308,43 @@ def main() -> int:
         checked(['docker', 'exec', cid, '/bin/sh', '-ec', f'umask 077; mkdir {PRIVATE}'], stage)
 
         def put(name, value):
-            checked(['docker', 'exec', '-i', cid, '/bin/sh', '-ec',
-                     'umask 077; cat > "$1"', 'fixture', f'{PRIVATE}/{name}'], stage, value)
+            checked(
+                [
+                    'docker',
+                    'exec',
+                    '-i',
+                    cid,
+                    '/bin/sh',
+                    '-ec',
+                    'umask 077; cat > "$1"',
+                    'fixture',
+                    f'{PRIVATE}/{name}',
+                ],
+                stage,
+                value,
+            )
 
         def bao(args, token='', payload=b'', *, proxy=False, certificate=''):
             # Synthetic token and payload only over stdin; no persistent token helper.
             address = PROXY if proxy else DIRECT
-            command = ('IFS= read -r BAO_TOKEN; export BAO_TOKEN; export BAO_ADDR="$1"; shift; '
-                       'unset VAULT_TOKEN VAULT_ADDR BAO_NAMESPACE VAULT_NAMESPACE BAO_CLIENT_CERT BAO_CLIENT_KEY; '
-                       f'export BAO_CACERT={PRIVATE}/ca.crt; export BAO_MAX_RETRIES=0; ')
+            command = (
+                'IFS= read -r BAO_TOKEN; export BAO_TOKEN; export BAO_ADDR="$1"; shift; '
+                'unset VAULT_TOKEN VAULT_ADDR BAO_NAMESPACE VAULT_NAMESPACE BAO_CLIENT_CERT BAO_CLIENT_KEY; '
+                f'export BAO_CACERT={PRIVATE}/ca.crt; export BAO_MAX_RETRIES=0; '
+            )
             if certificate:
-                require(certificate in ('reader', 'wrong', 'replacement', 'registration-old', 'registration-new') and not proxy, stage)
-                command += f'export BAO_CLIENT_CERT={PRIVATE}/{certificate}.crt BAO_CLIENT_KEY={PRIVATE}/{certificate}.key; '
-            return run(['docker', 'exec', '-i', cid, '/bin/sh', '-ec', command + 'exec bao "$@"',
-                        'fixture', address, *args], token.encode('ascii') + b'\n' + payload)
+                require(
+                    certificate in ('reader', 'wrong', 'replacement', 'registration-old', 'registration-new')
+                    and not proxy,
+                    stage,
+                )
+                command += (
+                    f'export BAO_CLIENT_CERT={PRIVATE}/{certificate}.crt BAO_CLIENT_KEY={PRIVATE}/{certificate}.key; '
+                )
+            return run(
+                ['docker', 'exec', '-i', cid, '/bin/sh', '-ec', command + 'exec bao "$@"', 'fixture', address, *args],
+                token.encode('ascii') + b'\n' + payload,
+            )
 
         def command(args, token='', payload=b'', *, proxy=False, expect_json=False):
             nonlocal last_error
@@ -249,8 +354,9 @@ def main() -> int:
             return json.loads(result.stdout) if expect_json else None
 
         def write(path, values, token='', *, expect_json=False):
-            return command(['write', '-format=json', path, '-'], token,
-                           json.dumps(values).encode('ascii'), expect_json=expect_json)
+            return command(
+                ['write', '-format=json', path, '-'], token, json.dumps(values).encode('ascii'), expect_json=expect_json
+            )
 
         def denied(result):
             nonlocal last_error
@@ -261,13 +367,27 @@ def main() -> int:
         with tempfile.TemporaryDirectory(prefix='kaori-proxy-fixture-') as temp:
             directory = Path(temp)
             generate_certificates(directory)
-            for name in ('ca.crt', 'server.crt', 'server.key', 'reader.crt', 'reader.key', 'wrong.crt', 'wrong.key',
-                         'replacement.crt', 'replacement.key', 'registration-old.crt', 'registration-old.key',
-                         'registration-new.crt', 'registration-new.key'):
+            for name in (
+                'ca.crt',
+                'server.crt',
+                'server.key',
+                'reader.crt',
+                'reader.key',
+                'wrong.crt',
+                'wrong.key',
+                'replacement.crt',
+                'replacement.key',
+                'registration-old.crt',
+                'registration-old.key',
+                'registration-new.crt',
+                'registration-new.key',
+            ):
                 put(name, (directory / name).read_bytes())
             # Only disposable synthetic certificates/keys are delivered to tmpfs.
-            proof_leaves = {name: (directory / f'{name}.crt').read_text(encoding='ascii')
-                            for name in ('reader', 'replacement', 'registration-old', 'registration-new')}
+            proof_leaves = {
+                name: (directory / f'{name}.crt').read_text(encoding='ascii')
+                for name in ('reader', 'replacement', 'registration-old', 'registration-new')
+            }
             reader_cert = (directory / 'reader.crt').read_text(encoding='ascii')
             replacement_cert = (directory / 'replacement.crt').read_bytes()
             replacement_key = (directory / 'replacement.key').read_bytes()
@@ -276,8 +396,18 @@ def main() -> int:
         put('server.hcl', SERVER_CONFIG.encode('ascii'))
         put('proxy.hcl', PROXY_CONFIG.encode('ascii'))
         stage = 'PINNED_TLS_PROVIDER'
-        checked(['docker', 'exec', '-d', cid, '/bin/sh', '-ec',
-                 f'exec bao server -config={PRIVATE}/server.hcl >{PRIVATE}/server.log 2>&1'], stage)
+        checked(
+            [
+                'docker',
+                'exec',
+                '-d',
+                cid,
+                '/bin/sh',
+                '-ec',
+                f'exec bao server -config={PRIVATE}/server.hcl >{PRIVATE}/server.log 2>&1',
+            ],
+            stage,
+        )
         deadline = time.monotonic() + 30
         while True:
             status = bao(['status', '-format=json'])
@@ -299,25 +429,43 @@ def main() -> int:
             write(f'fixture/data/{scope}', {'data': {'value': 'synthetic-' + scope}}, root)
         command(['policy', 'write', 'fixture-reader', '-'], root, POLICY.encode('ascii'))
         command(['auth', 'enable', '-path=fixture-cert', 'cert'], root)
+
         def enroll_reader(certificate_pem):
-            write('auth/fixture-cert/certs/reader', {
-                'certificate': certificate_pem, 'token_policies': ['fixture-reader'],
-                'token_no_default_policy': True, 'token_type': 'service',
-                'token_ttl': TTL, 'token_max_ttl': MAX_TTL, 'token_explicit_max_ttl': MAX_TTL,
-            }, root)
+            write(
+                'auth/fixture-cert/certs/reader',
+                {
+                    'certificate': certificate_pem,
+                    'token_policies': ['fixture-reader'],
+                    'token_no_default_policy': True,
+                    'token_type': 'service',
+                    'token_ttl': TTL,
+                    'token_max_ttl': MAX_TTL,
+                    'token_explicit_max_ttl': MAX_TTL,
+                },
+                root,
+            )
 
         enroll_reader(reader_cert)
-        denied(bao(['write', '-format=json', 'auth/fixture-cert/login', '-'],
-                   payload=b'{"name":"reader"}', certificate='wrong'))
+        denied(
+            bao(
+                ['write', '-format=json', 'auth/fixture-cert/login', '-'],
+                payload=b'{"name":"reader"}',
+                certificate='wrong',
+            )
+        )
         print('WRONG_CERTIFICATE_DENIED=PASS', flush=True)
         stage = 'DIRECT_CERTIFICATE_LOGIN'
-        login = bao(['write', '-format=json', 'auth/fixture-cert/login', '-'],
-                    payload=b'{"name":"reader"}', certificate='reader')
+        login = bao(
+            ['write', '-format=json', 'auth/fixture-cert/login', '-'],
+            payload=b'{"name":"reader"}',
+            certificate='reader',
+        )
         last_error = login.stderr
         require(login.returncode == 0, stage)
         auth = json.loads(login.stdout)['auth']
-        direct = command(['read', '-format=json', 'auth/token/lookup-self'],
-                         auth['client_token'], expect_json=True)['data']
+        direct = command(['read', '-format=json', 'auth/token/lookup-self'], auth['client_token'], expect_json=True)[
+            'data'
+        ]
         require_token_contract(direct, stage)
         control_accessor = direct['accessor']
         write('auth/token/revoke-accessor', {'accessor': control_accessor}, root)
@@ -326,18 +474,27 @@ def main() -> int:
 
         def operator_accessors():
             # Existing synthetic bootstrap root is used only against DIRECT.
-            return accessor_set(command(['list', '-format=json', 'auth/token/accessors'],
-                                        root, expect_json=True))
+            return accessor_set(command(['list', '-format=json', 'auth/token/accessors'], root, expect_json=True))
 
         stage = 'OPERATOR_ACCESSOR_BASELINE'
         baseline = operator_accessors()
         require(len(baseline) == 1 and control_accessor not in baseline, stage)
         print('OPERATOR_ACCESSOR_BASELINE=PASS', flush=True)
         stage = 'PROXY_STARTUP'
-        checked(['docker', 'exec', '-d', cid, '/bin/sh', '-ec',
-                 f'umask 077; set +e; env -i PATH="$PATH" HOME={PRIVATE} '
-                 f'bao proxy -config={PRIVATE}/proxy.hcl >{PRIVATE}/proxy.log 2>&1; '
-                 f'printf "%s\\n" "$?" >{PRIVATE}/proxy.exit'], stage)
+        checked(
+            [
+                'docker',
+                'exec',
+                '-d',
+                cid,
+                '/bin/sh',
+                '-ec',
+                f'umask 077; set +e; env -i PATH="$PATH" HOME={PRIVATE} '
+                f'bao proxy -config={PRIVATE}/proxy.hcl >{PRIVATE}/proxy.log 2>&1; '
+                f'printf "%s\\n" "$?" >{PRIVATE}/proxy.exit',
+            ],
+            stage,
+        )
         proxy_started = True
 
         def lookup(previous=None):
@@ -348,17 +505,18 @@ def main() -> int:
                 last_error = result.stderr
                 if result.returncode == 0:
                     data = json.loads(result.stdout)['data']
-                    require_token_contract(data, stage + '_TOKEN_CONTRACT',
-                                           auto_auth=True, proxy_view=True)
+                    require_token_contract(data, stage + '_TOKEN_CONTRACT', auto_auth=True, proxy_view=True)
                     candidate_accessor = observed_accessor(baseline, operator_accessors())
                     if candidate_accessor is not None and candidate_accessor != previous:
-                        evidence = write('auth/token/lookup-accessor', {'accessor': candidate_accessor},
-                                         root, expect_json=True)['data']
-                        require_token_contract(evidence, stage + '_OPERATOR_TOKEN_CONTRACT',
-                                               auto_auth=True)
-                        require(evidence['accessor'] == candidate_accessor
-                                and proxy_accessor_matches(data, candidate_accessor),
-                                'OPERATOR_ACCESSOR_MISMATCH')
+                        evidence = write(
+                            'auth/token/lookup-accessor', {'accessor': candidate_accessor}, root, expect_json=True
+                        )['data']
+                        require_token_contract(evidence, stage + '_OPERATOR_TOKEN_CONTRACT', auto_auth=True)
+                        require(
+                            evidence['accessor'] == candidate_accessor
+                            and proxy_accessor_matches(data, candidate_accessor),
+                            'OPERATOR_ACCESSOR_MISMATCH',
+                        )
                         return candidate_accessor
                 exited = run(['docker', 'exec', cid, 'test', '-f', f'{PRIVATE}/proxy.exit'])
                 require(exited.returncode != 0, 'PROXY_PROCESS_EXITED')
@@ -384,8 +542,13 @@ def main() -> int:
         print('NATIVE_TOKEN_RENEWAL=PASS', flush=True)
         stage = 'NATIVE_REAUTHENTICATION'
         write('auth/token/revoke-accessor', {'accessor': accessor}, root)
-        denied(bao(['write', '-format=json', 'auth/token/lookup-accessor', '-'], root,
-                   json.dumps({'accessor': accessor}).encode('ascii')))
+        denied(
+            bao(
+                ['write', '-format=json', 'auth/token/lookup-accessor', '-'],
+                root,
+                json.dumps({'accessor': accessor}).encode('ascii'),
+            )
+        )
         renewed_accessor = lookup(previous=accessor)
         require(renewed_accessor != accessor, stage)
         data = command(['read', '-format=json', 'fixture/data/allowed'], proxy=True, expect_json=True)
@@ -397,11 +560,21 @@ def main() -> int:
         # This proves a fail-closed, interrupted replacement, not zero downtime.
         stage = 'CERTIFICATE_RETIREMENT'
         enroll_reader(replacement_cert.decode('ascii'))
-        denied(bao(['write', '-format=json', 'auth/fixture-cert/login', '-'],
-                   payload=b'{"name":"reader"}', certificate='reader'))
+        denied(
+            bao(
+                ['write', '-format=json', 'auth/fixture-cert/login', '-'],
+                payload=b'{"name":"reader"}',
+                certificate='reader',
+            )
+        )
         write('auth/token/revoke-accessor', {'accessor': renewed_accessor}, root)
-        denied(bao(['write', '-format=json', 'auth/token/lookup-accessor', '-'], root,
-                   json.dumps({'accessor': renewed_accessor}).encode('ascii')))
+        denied(
+            bao(
+                ['write', '-format=json', 'auth/token/lookup-accessor', '-'],
+                root,
+                json.dumps({'accessor': renewed_accessor}).encode('ascii'),
+            )
+        )
         require(operator_accessors() == baseline, stage)
         print('CERTIFICATE_RETIREMENT=PASS', flush=True)
 
@@ -423,8 +596,13 @@ def main() -> int:
         require(replacement_accessor not in {accessor, renewed_accessor}, stage)
         data = command(['read', '-format=json', 'fixture/data/allowed'], proxy=True, expect_json=True)
         require(data['data']['data'] == {'value': 'synthetic-allowed'}, stage)
-        denied(bao(['write', '-format=json', 'auth/fixture-cert/login', '-'],
-                   payload=b'{"name":"reader"}', certificate='reader'))
+        denied(
+            bao(
+                ['write', '-format=json', 'auth/fixture-cert/login', '-'],
+                payload=b'{"name":"reader"}',
+                certificate='reader',
+            )
+        )
         denied(bao(['read', '-format=json', 'fixture/data/denied'], root, proxy=True))
         denied(bao(['list', '-format=json', 'auth/token/accessors'], root, proxy=True))
         print('CERTIFICATE_REPLACEMENT_REAUTHENTICATION=PASS', flush=True)
@@ -439,29 +617,48 @@ def main() -> int:
         )
 
         def proof_enroll(mount, role, certificate):
-            write(f'auth/{mount}/certs/{role}', {
-                'certificate': proof_leaves[certificate],
-                'token_policies': ['fixture-reader'], 'token_no_default_policy': True,
-                'token_type': 'service', 'token_ttl': 300, 'token_max_ttl': 900,
-                'token_explicit_max_ttl': 900, 'token_period': 0, 'token_num_uses': 0,
-            }, root)
+            write(
+                f'auth/{mount}/certs/{role}',
+                {
+                    'certificate': proof_leaves[certificate],
+                    'token_policies': ['fixture-reader'],
+                    'token_no_default_policy': True,
+                    'token_type': 'service',
+                    'token_ttl': 300,
+                    'token_max_ttl': 900,
+                    'token_explicit_max_ttl': 900,
+                    'token_period': 0,
+                    'token_num_uses': 0,
+                },
+                root,
+            )
 
         def proof_login(mount, role, certificate):
             nonlocal last_error
-            result = bao(['write', '-format=json', f'auth/{mount}/login', '-'],
-                         payload=json.dumps({'name': role}).encode('ascii'), certificate=certificate)
+            result = bao(
+                ['write', '-format=json', f'auth/{mount}/login', '-'],
+                payload=json.dumps({'name': role}).encode('ascii'),
+                certificate=certificate,
+            )
             last_error = result.stderr
             require(result.returncode == 0, stage)
             issued = json.loads(result.stdout)['auth']
             token = issued['client_token']
             observed = command(['read', '-format=json', 'auth/token/lookup-self'], token, expect_json=True)['data']
-            require(observed.get('path') == f'auth/{mount}/login' and
-                    observed.get('policies') == ['fixture-reader'] and
-                    observed.get('type') == 'service' and observed.get('renewable') is True and
-                    observed.get('creation_ttl') == 300 and observed.get('explicit_max_ttl') == 900 and
-                    type(observed.get('ttl')) is int and 0 < observed['ttl'] <= 300 and
-                    isinstance(issued.get('accessor'), str) and bool(issued['accessor']) and
-                    observed.get('accessor') == issued['accessor'], stage)
+            require(
+                observed.get('path') == f'auth/{mount}/login'
+                and observed.get('policies') == ['fixture-reader']
+                and observed.get('type') == 'service'
+                and observed.get('renewable') is True
+                and observed.get('creation_ttl') == 300
+                and observed.get('explicit_max_ttl') == 900
+                and type(observed.get('ttl')) is int
+                and 0 < observed['ttl'] <= 300
+                and isinstance(issued.get('accessor'), str)
+                and bool(issued['accessor'])
+                and observed.get('accessor') == issued['accessor'],
+                stage,
+            )
             return token, issued['accessor']
 
         def proof_denied(result, *, kind):
@@ -482,36 +679,56 @@ def main() -> int:
             # Establish positive control immediately before mutation; a
             # previously expired token cannot count as a revocation proof.
             observed_at = time.monotonic()
-            previous = command(['read', '-format=json', 'auth/token/lookup-self'], previous_token,
-                               expect_json=True)['data']
-            require(previous.get('accessor') == previous_accessor and
-                    previous.get('path') == f'auth/{mount}/login' and
-                    within_previous_token_lifetime(previous.get('ttl'), 0), stage)
+            previous = command(['read', '-format=json', 'auth/token/lookup-self'], previous_token, expect_json=True)[
+                'data'
+            ]
+            require(
+                previous.get('accessor') == previous_accessor
+                and previous.get('path') == f'auth/{mount}/login'
+                and within_previous_token_lifetime(previous.get('ttl'), 0),
+                stage,
+            )
             previous_ttl = previous['ttl']
             del previous
             proof_enroll(mount, role, replacement)
-            proof_denied(bao(['write', '-format=json', f'auth/{mount}/login', '-'],
-                             payload=json.dumps({'name': role}).encode('ascii'), certificate=original),
-                         kind='certificate')
+            proof_denied(
+                bao(
+                    ['write', '-format=json', f'auth/{mount}/login', '-'],
+                    payload=json.dumps({'name': role}).encode('ascii'),
+                    certificate=original,
+                ),
+                kind='certificate',
+            )
             write(f'sys/leases/revoke-prefix/auth/{mount}/', {'sync': True}, root)
             proof_denied(bao(['read', '-format=json', 'auth/token/lookup-self'], previous_token), kind='token')
             require(within_previous_token_lifetime(previous_ttl, time.monotonic() - observed_at), stage)
-            proof_denied(bao(['write', '-format=json', 'auth/token/lookup-accessor', '-'], root,
-                             json.dumps({'accessor': previous_accessor}).encode('ascii')), kind='accessor')
+            proof_denied(
+                bao(
+                    ['write', '-format=json', 'auth/token/lookup-accessor', '-'],
+                    root,
+                    json.dumps({'accessor': previous_accessor}).encode('ascii'),
+                ),
+                kind='accessor',
+            )
             require(previous_accessor not in operator_accessors(), stage)
             # A token from the other exact mount must survive this scoped
             # operation (old registration on the first pass; new checkpoint on the second).
             other_token, other_accessor = old[1] if index == 0 else fresh[0]
             other_mount = roles[1 - index][0]
-            control = command(['read', '-format=json', 'auth/token/lookup-self'], other_token,
-                              expect_json=True)['data']
-            require(control.get('accessor') == other_accessor and
-                    control.get('path') == f'auth/{other_mount}/login', stage)
+            control = command(['read', '-format=json', 'auth/token/lookup-self'], other_token, expect_json=True)['data']
+            require(
+                control.get('accessor') == other_accessor and control.get('path') == f'auth/{other_mount}/login', stage
+            )
             fresh.append(proof_login(mount, role, replacement))
             require(len({accessor for _, accessor in old + fresh}) == len(old + fresh), stage)
-            proof_denied(bao(['write', '-format=json', f'auth/{mount}/login', '-'],
-                             payload=json.dumps({'name': role}).encode('ascii'), certificate=original),
-                         kind='certificate')
+            proof_denied(
+                bao(
+                    ['write', '-format=json', f'auth/{mount}/login', '-'],
+                    payload=json.dumps({'name': role}).encode('ascii'),
+                    certificate=original,
+                ),
+                kind='certificate',
+            )
             print(stage + '=PASS', flush=True)
         # No raw bearer token/accessor/certificate or private key is emitted.
         # Keep final positive controls and exact retirement in the same process.
@@ -536,10 +753,15 @@ def main() -> int:
             except Exception:
                 pass
         detail = str(exc) if isinstance(exc, ValueError) else ''
-        if detail in {'PROXY_PROCESS_EXITED', stage + '_TOKEN_CONTRACT',
-                      stage + '_OPERATOR_TOKEN_CONTRACT', 'OPERATOR_ACCESSOR_LIST',
-                      'OPERATOR_ACCESSOR_BASELINE', 'OPERATOR_ACCESSOR_AMBIGUOUS',
-                      'OPERATOR_ACCESSOR_MISMATCH'}:
+        if detail in {
+            'PROXY_PROCESS_EXITED',
+            stage + '_TOKEN_CONTRACT',
+            stage + '_OPERATOR_TOKEN_CONTRACT',
+            'OPERATOR_ACCESSOR_LIST',
+            'OPERATOR_ACCESSOR_BASELINE',
+            'OPERATOR_ACCESSOR_AMBIGUOUS',
+            'OPERATOR_ACCESSOR_MISMATCH',
+        }:
             stage = detail
         print('PROXY_DIAGNOSTIC=' + ','.join(diagnostic_codes(last_error)), flush=True)
         print(f'DISPOSABLE_PROXY_QUALIFICATION=FAIL stage={stage}', flush=True)

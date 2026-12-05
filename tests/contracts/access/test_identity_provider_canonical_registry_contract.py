@@ -24,7 +24,8 @@ def test_provider_registry_uses_shared_htmx_controls_and_provider_tab() -> None:
     assert 'registry_ui.clear_filters_action(' not in s
     assert 'pagination_ui.numeric_pages(' not in s
     assert 'hx-trigger="keyup changed delay:' not in s
-    assert 'hx-sync="closest section:replace"' in shared
+    assert "sync='closest section:replace'" in shared
+    assert 'hx-sync="{{ sync }}"' in shared
     assert 'hx-select="#{{ registry_id }}"' in shared
     assert 'data-kaori-canonical-registry-footer' in shared
 

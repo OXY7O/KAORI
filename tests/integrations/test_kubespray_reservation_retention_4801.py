@@ -28,17 +28,20 @@ def retention_session(monkeypatch):
             metadata.create_all(connection)
             connection.execute(insert(metadata.tables['users']), {'id': 7})
             for job_id in range(1, 9):
-                connection.execute(insert(jobs), {
-                    'id': job_id,
-                    'parent_job_id': job_id - 4 if job_id > 4 else None,
-                    'job_type': 'fixture',
-                    'operation': 'fixture',
-                    'queue_name': 'fixture',
-                    'status': 'succeeded',
-                    'deduplication_key': f'fixture-{job_id}',
-                    'parameter_fingerprint': 'a' * 64,
-                    'completed_at': datetime.now(UTC) - timedelta(days=120),
-                })
+                connection.execute(
+                    insert(jobs),
+                    {
+                        'id': job_id,
+                        'parent_job_id': job_id - 4 if job_id > 4 else None,
+                        'job_type': 'fixture',
+                        'operation': 'fixture',
+                        'queue_name': 'fixture',
+                        'status': 'succeeded',
+                        'deduplication_key': f'fixture-{job_id}',
+                        'parameter_fingerprint': 'a' * 64,
+                        'completed_at': datetime.now(UTC) - timedelta(days=120),
+                    },
+                )
         with Session(engine) as session:
             monkeypatch.setattr(retention, 'db', SimpleNamespace(session=session))
             yield session, claims
@@ -49,16 +52,19 @@ def retention_session(monkeypatch):
 def _reserve(session, claims, job_id, *, released=False):
     now = datetime.now(UTC)
     key = f'kubespray:connection:{job_id}'
-    session.execute(insert(claims), {
-        'reservation_id': str(uuid4()),
-        'plan_job_id': job_id,
-        'resource_key': key,
-        'active_resource_key': None if released else key,
-        'plan_fingerprint': 'a' * 64,
-        'reserved_by_user_id': 7,
-        'reserved_at': now,
-        'released_at': now if released else None,
-    })
+    session.execute(
+        insert(claims),
+        {
+            'reservation_id': str(uuid4()),
+            'plan_job_id': job_id,
+            'resource_key': key,
+            'active_resource_key': None if released else key,
+            'plan_fingerprint': 'a' * 64,
+            'reserved_by_user_id': 7,
+            'reserved_at': now,
+            'released_at': now if released else None,
+        },
+    )
     session.commit()
 
 
@@ -96,13 +102,16 @@ def test_child_only_cleanup_does_not_delete_lock_only_parent(retention_session):
 def test_adoption_protects_run_even_if_parent_correlation_is_missing(retention_session):
     session, claims = retention_session
     _reserve(session, claims, 1)
-    session.execute(insert(AutomationRunReservationAdoption), {
-        'reservation_id': session.scalar(select(claims.c.reservation_id).where(claims.c.plan_job_id == 1)),
-        'plan_job_id': 1,
-        'run_job_id': 5,
-        'adopted_by_user_id': 7,
-        'adopted_at': datetime.now(UTC),
-    })
+    session.execute(
+        insert(AutomationRunReservationAdoption),
+        {
+            'reservation_id': session.scalar(select(claims.c.reservation_id).where(claims.c.plan_job_id == 1)),
+            'plan_job_id': 1,
+            'run_job_id': 5,
+            'adopted_by_user_id': 7,
+            'adopted_at': datetime.now(UTC),
+        },
+    )
     child = session.get(JobExecution, 5)
     assert child is not None
     child.parent_job_id = None

@@ -17,8 +17,12 @@ def pending(monkeypatch):
     monkeypatch.setattr(cleanup, 'retention_lock', lambda *a: nullcontext())
     report = SimpleNamespace(id=7, file_path='local:report.pdf', storage_binding={'revision': 'old'})
     artifact = SimpleNamespace(
-        id='archive', cleanup_deleted_count=1, record_count=3,
-        storage_binding={'revision': 'archive'}, manifest_checksum_sha256='manifest', metadata_json={},
+        id='archive',
+        cleanup_deleted_count=1,
+        record_count=3,
+        storage_binding={'revision': 'archive'},
+        manifest_checksum_sha256='manifest',
+        metadata_json={},
     )
     item = {'object_key': 'copy.pdf', 'checksum_sha256': 'copy', 'size_bytes': 4}
     artifact.metadata_json[cleanup._PENDING] = cleanup._receipt(artifact, report, item)
@@ -38,7 +42,10 @@ def test_exact_receipt_recovers_present_or_already_absent_source(pending, source
     artifact, report, backend, session = pending
     backend.exists.side_effect = [source_present, False]
     result = cleanup.reconcile_pending_report_source(
-        'archive', SimpleNamespace(name='generated_report'), Mock(), actor_id=1,
+        'archive',
+        SimpleNamespace(name='generated_report'),
+        Mock(),
+        actor_id=1,
     )
     assert result['cleanup_deleted_count'] == 2
     assert result['status'] == 'cleanup_partial'
@@ -54,7 +61,10 @@ def test_changed_binding_denies_recovery(pending):
     report.storage_binding = {'revision': 'different'}
     with pytest.raises(ValueError):
         cleanup.reconcile_pending_report_source(
-            'archive', SimpleNamespace(name='generated_report'), Mock(), actor_id=1,
+            'archive',
+            SimpleNamespace(name='generated_report'),
+            Mock(),
+            actor_id=1,
         )
     backend.delete.assert_not_called()
     session.delete.assert_not_called()

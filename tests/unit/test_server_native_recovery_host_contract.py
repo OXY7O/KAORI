@@ -1,4 +1,5 @@
 """Source-only recovery host custody boundaries."""
+
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -9,7 +10,9 @@ def test_recovery_preparation_imports_original_roots_before_writes():
     assert 'hashlib.file_digest' in source
     assert 'Original application configuration fingerprint differs' in source
     assert 'runtime = root(' in source and 'redis = root(' in source
-    assert source.index('application, runtime, redis, recovery_hash = recovery_inputs(args)') < source.index('    directory(cfg)')
+    assert source.index('application, runtime, redis, recovery_hash = recovery_inputs(args)') < source.index(
+        '    directory(cfg)'
+    )
     assert 'host-recovery-intent' in source
 
 

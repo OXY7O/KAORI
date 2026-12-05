@@ -96,13 +96,17 @@ def generate_report_artifact(
         selection = runtime_selection('report')
         if selection.source == 'legacy':
             stored_file = save_report_file(
-                source_path=staging_path, object_key=object_key, content_type=artifact_format.mimetype,
+                source_path=staging_path,
+                object_key=object_key,
+                content_type=artifact_format.mimetype,
             )
             binding = None
         else:
             with open_committed_writer('report') as writer:
                 stored_file = writer.save_file(
-                    staging_path, object_key, content_type=artifact_format.mimetype,
+                    staging_path,
+                    object_key,
+                    content_type=artifact_format.mimetype,
                 )
                 binding = writer.binding()
         report.file_path = stored_file.uri

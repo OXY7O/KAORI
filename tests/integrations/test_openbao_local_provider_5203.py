@@ -11,20 +11,58 @@ from app.models.integration import IntegrationInstance
 from app.models.openbao import OpenBaoInstance
 
 _VALUES = service.OpenBaoConnectionInput(
-    'Fixture Bao', 'external', 'https://bao.example.invalid:8200',
-    '4f6db34e-2042-4f0c-a385-a0d39582acb8', 'approle', 'fixture-role', 'fixture-secret'
+    'Fixture Bao',
+    'external',
+    'https://bao.example.invalid:8200',
+    '4f6db34e-2042-4f0c-a385-a0d39582acb8',
+    'approle',
+    'fixture-role',
+    'fixture-secret',
 )
 
 
 @pytest.fixture
 def local_context(monkeypatch):
+    from datetime import UTC, datetime
+
+    from app.extensions.db import db
+    from app.models.integration import IntegrationOriginApproval
+
     app = Flask(__name__)
-    app.config['APP_ENV'] = 'development'
+    app.config.update(
+        APP_ENV='development',
+        TESTING=True,
+        SQLALCHEMY_DATABASE_URI='sqlite:///:memory:',
+        SQLALCHEMY_TRACK_MODIFICATIONS=False,
+    )
+
     monkeypatch.setenv('APP_ENV', 'development')
     monkeypatch.setenv('INTEGRATION_OPENBAO_ALLOWED_ORIGINS', _VALUES.endpoint)
     monkeypatch.setenv('INTEGRATION_OPENBAO_CA_BUNDLE', '/fixture/ca.pem')
+
+    db.init_app(app)
+
     with app.app_context():
-        yield app
+        table = db.metadata.tables['integration_origin_approvals']
+        table.create(db.engine)
+        db.session.add(
+            IntegrationOriginApproval(
+                provider_key='openbao',
+                origin=_VALUES.endpoint,
+                approved=True,
+                revision=1,
+                actor_id=1,
+                evidence_reference='synthetic-test-origin-approval',
+                updated_at=datetime.now(UTC),
+            )
+        )
+        db.session.commit()
+
+        try:
+            yield app
+        finally:
+            db.session.remove()
+            table.drop(db.engine)
 
 
 def test_local_provider_rejects_non_development_config(local_context):
@@ -34,12 +72,15 @@ def test_local_provider_rejects_non_development_config(local_context):
         service._require_connection(_VALUES)
 
 
-@pytest.mark.parametrize('values', [
-    replace(_VALUES, ownership='internal'),
-    replace(_VALUES, endpoint='https://secret-store:8200'),
-    replace(_VALUES, cluster_id='not-a-cluster'),
-    replace(_VALUES, auth_mount='approle/'),
-])
+@pytest.mark.parametrize(
+    'values',
+    [
+        replace(_VALUES, ownership='internal'),
+        replace(_VALUES, endpoint='https://secret-store:8200'),
+        replace(_VALUES, cluster_id='not-a-cluster'),
+        replace(_VALUES, auth_mount='approle/'),
+    ],
+)
 def test_local_provider_rejects_invalid_target(local_context, values):
     with pytest.raises(ValueError):
         service._require_connection(values)
@@ -128,8 +169,10 @@ def test_external_registration_rejects_internal_jwt_mount(local_context):
 @pytest.mark.parametrize('mount', ['approle', service.REGISTRATION_JWT_MOUNT])
 def test_internal_direct_authentication_is_retired(local_context, monkeypatch, mount):
     values = replace(_VALUES, ownership='internal', auth_mount=mount)
+
     def transport(**kwargs):
         return pytest.fail('Retired internal authentication reached transport.')
+
     monkeypatch.setattr(service, 'KV2HTTPTransport', transport)
     monkeypatch.setattr(service, 'OpenBaoClient', transport)
     with pytest.raises(ValueError, match='direct authentication is retired'):

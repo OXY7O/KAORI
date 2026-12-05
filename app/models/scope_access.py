@@ -147,8 +147,7 @@ class ScopeAccessPolicyRevision(db.Model):
             name='ck_access_scope_revision_approved',
         ),
         CheckConstraint(
-            "credential_evidence_ref IS NULL OR (lifecycle_status = 'active'"
-            ' AND length(credential_evidence_ref) = 64)',
+            "credential_evidence_ref IS NULL OR (lifecycle_status = 'active' AND length(credential_evidence_ref) = 64)",
             name='ck_access_scope_revision_credential_proof',
         ),
     )

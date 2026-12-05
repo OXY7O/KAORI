@@ -9,10 +9,17 @@ from scripts.wait_for_db import _database_url
 
 def test_protected_wait_uses_runtime_envelope(monkeypatch, tmp_path):
     path = tmp_path / 'db.json'
-    path.write_text(json.dumps({'version': 1, 'material': {
-        'schema': 'kaori.secrets.kv2.postgresql_runtime_connection.v1',
-        'DATABASE_URL': 'postgresql+psycopg2://kaori_runtime:synthetic@db:5432/kaori',
-    }}))
+    path.write_text(
+        json.dumps(
+            {
+                'version': 1,
+                'material': {
+                    'schema': 'kaori.secrets.kv2.postgresql_runtime_connection.v1',
+                    'DATABASE_URL': 'postgresql+psycopg2://kaori_runtime:synthetic@db:5432/kaori',
+                },
+            }
+        )
+    )
     path.chmod(0o600)
     monkeypatch.setenv('APP_ENV', 'development')
     monkeypatch.setenv('DATABASE_URL_SOURCE', 'protected-file')

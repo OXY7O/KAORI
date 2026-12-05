@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
 from sqlalchemy import Index
@@ -140,3 +140,24 @@ class ArchiveStorageCandidate(db.Model):
     access_key_id: Mapped[str] = mapped_column(EncryptedText(), nullable=False, deferred=True)
     secret_access_key: Mapped[str] = mapped_column(EncryptedText(), nullable=False, deferred=True)
     updated_at: Mapped[datetime] = mapped_column(db.DateTime(timezone=True), nullable=False)
+
+    if TYPE_CHECKING:
+        # SQLAlchemy owns the runtime constructor.
+        # This declaration is for static verification only.
+        def __init__(
+            self,
+            *,
+            id: int | None = None,
+            revision: str | None = None,
+            approved_target_digest: str | None = None,
+            approved_ca_bundle: bytes | None = None,
+            verified_target_digest: str | None = None,
+            endpoint_url: str | None = None,
+            bucket: str | None = None,
+            region: str | None = None,
+            prefix: str | None = None,
+            force_path_style: bool | None = None,
+            access_key_id: str | None = None,
+            secret_access_key: str | None = None,
+            updated_at: datetime | None = None,
+        ) -> None: ...

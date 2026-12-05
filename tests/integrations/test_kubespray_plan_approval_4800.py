@@ -28,9 +28,7 @@ def _job():
 
 
 def _record(window=_WINDOW, checker=9):
-    return service._approval_record(
-        _job(), _SUMMARY, checker_id=checker, window=window, now=_NOW, expiry=_EXPIRY
-    )
+    return service._approval_record(_job(), _SUMMARY, checker_id=checker, window=window, now=_NOW, expiry=_EXPIRY)
 
 
 def test_exact_window_and_independent_checker_record_never_authorizes_run():
@@ -50,13 +48,16 @@ def test_self_approval_or_invalid_checker_denied(checker):
         _record(checker=checker)
 
 
-@pytest.mark.parametrize('window', [
-    replace(_WINDOW, ends_at=_NOW),
-    replace(_WINDOW, ends_at=_NOW + timedelta(hours=3)),
-    replace(_WINDOW, starts_at=_EXPIRY),
-    replace(_WINDOW, starts_at=_NOW.replace(tzinfo=None)),
-    replace(_WINDOW, change_reference='bad\nreference'),
-])
+@pytest.mark.parametrize(
+    'window',
+    [
+        replace(_WINDOW, ends_at=_NOW),
+        replace(_WINDOW, ends_at=_NOW + timedelta(hours=3)),
+        replace(_WINDOW, starts_at=_EXPIRY),
+        replace(_WINDOW, starts_at=_NOW.replace(tzinfo=None)),
+        replace(_WINDOW, change_reference='bad\nreference'),
+    ],
+)
 def test_unqualified_window_denied(window):
     with pytest.raises(service.PlanApprovalDenied):
         _record(window=window)
@@ -86,20 +87,23 @@ def test_latest_ack_requalified_and_expiry_denies(approval_store):
     assert _review() is None
 
 
-@pytest.mark.parametrize('changes', [
-    {'schema_version': True},
-    {'plan_job_public_id': 'other'},
-    {'plan_fingerprint': '9' * 64},
-    {'inventory_fingerprint': '9' * 64},
-    {'inventory_store_binding': '9' * 64},
-    {'connection_id': 32},
-    {'host_access_fingerprint': '9' * 64},
-    {'approved_by': 7},
-    {'execution_authorized': True},
-    {'mutation_authorized': True},
-    {'approval_expires_at': (_EXPIRY + timedelta(hours=1)).isoformat()},
-    {'extra': 'not-in-contract'},
-])
+@pytest.mark.parametrize(
+    'changes',
+    [
+        {'schema_version': True},
+        {'plan_job_public_id': 'other'},
+        {'plan_fingerprint': '9' * 64},
+        {'inventory_fingerprint': '9' * 64},
+        {'inventory_store_binding': '9' * 64},
+        {'connection_id': 32},
+        {'host_access_fingerprint': '9' * 64},
+        {'approved_by': 7},
+        {'execution_authorized': True},
+        {'mutation_authorized': True},
+        {'approval_expires_at': (_EXPIRY + timedelta(hours=1)).isoformat()},
+        {'extra': 'not-in-contract'},
+    ],
+)
 def test_latest_ack_drift_denies(approval_store, changes):
     _, row = approval_store
     row.metadata_json = {**row.metadata_json, **changes}
@@ -123,9 +127,22 @@ def test_unavailable_current_plan_denies(approval_store, monkeypatch):
     assert _review() is None
 
 
-@pytest.mark.parametrize('change', [{'connection_id': True}, {'connection_id': 32}, {'inventory_store_binding': None}, {'inventory_store_binding': 'invalid'}])
+@pytest.mark.parametrize(
+    'change',
+    [
+        {'connection_id': True},
+        {'connection_id': 32},
+        {'inventory_store_binding': None},
+        {'inventory_store_binding': 'invalid'},
+    ],
+)
 def test_unbound_plan_cannot_be_acknowledged(change):
     with pytest.raises(service.PlanApprovalDenied):
         service._approval_record(
-            _job(), {**_SUMMARY, **change}, checker_id=9, window=_WINDOW, now=_NOW, expiry=_EXPIRY,
+            _job(),
+            {**_SUMMARY, **change},
+            checker_id=9,
+            window=_WINDOW,
+            now=_NOW,
+            expiry=_EXPIRY,
         )

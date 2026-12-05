@@ -25,22 +25,41 @@ def test_local_readback_preserves_file(tmp_path):
 def estate(monkeypatch, tmp_path):
     app = Flask(__name__)
     app.config['REPORT_LOCAL_STORAGE_DIR'] = str(tmp_path)
-    rows = [SimpleNamespace(id=1, file_path='local:one.pdf', file_size_bytes=3,
-                            status='ready', updated_at='old', storage_binding=None),
-            SimpleNamespace(id=2, file_path='local:two.pdf', file_size_bytes=3,
-                            status='ready', updated_at='old', storage_binding=None)]
+    rows = [
+        SimpleNamespace(
+            id=1, file_path='local:one.pdf', file_size_bytes=3, status='ready', updated_at='old', storage_binding=None
+        ),
+        SimpleNamespace(
+            id=2, file_path='local:two.pdf', file_size_bytes=3, status='ready', updated_at='old', storage_binding=None
+        ),
+    ]
     for name in ('one.pdf', 'two.pdf'):
         (tmp_path / name).write_bytes(b'abc')
     target = SimpleNamespace(root_dir=str(tmp_path), revision='a' * 32, verified_digest='b' * 64)
-    monkeypatch.setattr(migration, '_locked_authority', Mock(return_value=SimpleNamespace(
-        active_source='legacy', requested_backend='local', requested_revision=None,
-    )))
+    monkeypatch.setattr(
+        migration,
+        '_locked_authority',
+        Mock(
+            return_value=SimpleNamespace(
+                active_source='legacy',
+                requested_backend='local',
+                requested_revision=None,
+            )
+        ),
+    )
     monkeypatch.setattr(migration, '_registry_rows', Mock(return_value=rows))
     monkeypatch.setattr(migration, 'require_local_profile', Mock(return_value=target))
-    monkeypatch.setattr(migration, 'build_artifact_binding', lambda domain, backend, *, revision, object_keys: {
-        'domain': domain, 'backend': backend, 'revision': revision, 'target_digest': target.verified_digest,
-        'object_keys': object_keys,
-    })
+    monkeypatch.setattr(
+        migration,
+        'build_artifact_binding',
+        lambda domain, backend, *, revision, object_keys: {
+            'domain': domain,
+            'backend': backend,
+            'revision': revision,
+            'target_digest': target.verified_digest,
+            'object_keys': object_keys,
+        },
+    )
     audit = Mock(return_value={'status': 'info'})
     monkeypatch.setattr(migration, 'stage_operational_activity', audit)
     return app, rows, audit
@@ -48,7 +67,11 @@ def estate(monkeypatch, tmp_path):
 
 def _stage():
     return migration.stage_initial_artifact_bindings(
-        'report', transition_id='c' * 32, expected_epoch=1, retained_s3_revision=None, actor_id=1,
+        'report',
+        transition_id='c' * 32,
+        expected_epoch=1,
+        retained_s3_revision=None,
+        actor_id=1,
     )
 
 
@@ -129,6 +152,7 @@ def test_archive_local_checks_all_objects_and_never_deletes(monkeypatch, tmp_pat
         with pytest.raises(ValueError, match='checksum differs'):
             migration._verify_local_inventory('archive', target, [{'objects': objects}])
     assert all((tmp_path / key).is_file() for key in keys)
+
 
 def test_development_report_apply_reads_same_target_without_legacy(monkeypatch):
     from contextlib import nullcontext

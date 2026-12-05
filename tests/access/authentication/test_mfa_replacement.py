@@ -114,7 +114,9 @@ def test_cancel_preserves_active_factor(replacement_fixture: ReplacementFixture)
     store.commit.assert_called_once()
 
 
-@pytest.mark.parametrize('source,password', [('database', 'wrong'), ('ldap_directory', None), ('google', None), ('github', None)])
+@pytest.mark.parametrize(
+    'source,password', [('database', 'wrong'), ('ldap_directory', None), ('google', None), ('github', None)]
+)
 def test_begin_denies_unverified_primary(
     source: str, password: str | None, replacement_fixture: ReplacementFixture
 ) -> None:

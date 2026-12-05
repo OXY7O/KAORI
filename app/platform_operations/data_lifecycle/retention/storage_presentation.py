@@ -80,7 +80,9 @@ def build_storage_context(
 
     return {
         'backend': profile.backend,
-        'local_root': str(profile.local_root) if profile.runtime_source == 'legacy' or profile.backend == 'local' else None,
+        'local_root': str(profile.local_root)
+        if profile.runtime_source == 'legacy' or profile.backend == 'local'
+        else None,
         'provider_label': provider,
         'status': status,
         'status_label': status_label,
@@ -113,8 +115,11 @@ def artifact_matches_storage_profile(
     if profile.runtime_source == 'committed':
         binding = artifact.storage_binding
         if not isinstance(binding, dict) or any(
-            binding.get(key) != expected for key, expected in {
-                'domain': 'archive', 'backend': profile.backend, 'revision': profile.revision,
+            binding.get(key) != expected
+            for key, expected in {
+                'domain': 'archive',
+                'backend': profile.backend,
+                'revision': profile.revision,
                 'target_digest': profile.target_digest,
             }.items()
         ):
@@ -127,16 +132,24 @@ def artifact_matches_storage_profile(
         archived_root = str(locator.get('local_root') or '').strip()
         if profile.runtime_source == 'committed':
             return (
-                locator.get('profile_name') == 'archive' and locator.get('backend') == 'local'
+                locator.get('profile_name') == 'archive'
+                and locator.get('backend') == 'local'
                 and locator.get('local_root') == str(profile.local_root)
             )
         return bool(archived_root) and Path(archived_root).resolve() == profile.local_root.resolve()
     if profile.runtime_source == 'committed':
-        return all(type(locator.get(key)) is type(value) and locator.get(key) == value for key, value in {
-            'profile_name': 'archive', 'backend': 's3', 's3_bucket': profile.s3_bucket,
-            's3_endpoint_url': profile.s3_endpoint_url, 's3_region': profile.s3_region,
-            's3_prefix': profile.s3_prefix, 's3_force_path_style': profile.s3_force_path_style,
-        }.items())
+        return all(
+            type(locator.get(key)) is type(value) and locator.get(key) == value
+            for key, value in {
+                'profile_name': 'archive',
+                'backend': 's3',
+                's3_bucket': profile.s3_bucket,
+                's3_endpoint_url': profile.s3_endpoint_url,
+                's3_region': profile.s3_region,
+                's3_prefix': profile.s3_prefix,
+                's3_force_path_style': profile.s3_force_path_style,
+            }.items()
+        )
     return (
         str(locator.get('s3_bucket') or '').strip() == profile.s3_bucket
         and str(locator.get('s3_endpoint_url') or '').strip().rstrip('/')

@@ -376,9 +376,15 @@ def _qualified_snapshot_payload(
     if (
         revision is None
         or not isinstance(payload, dict)
-        or set(payload) != {
-            'schema_version', 'source_binding_id', 'source_integration_id',
-            'binding_revision', 'source_revision', 'status', 'entries'
+        or set(payload)
+        != {
+            'schema_version',
+            'source_binding_id',
+            'source_integration_id',
+            'binding_revision',
+            'source_revision',
+            'status',
+            'entries',
         }
         or type(payload.get('schema_version')) is not int
         or payload['schema_version'] != 2

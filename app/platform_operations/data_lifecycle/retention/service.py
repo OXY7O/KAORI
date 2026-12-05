@@ -293,18 +293,24 @@ def get_archive_download_path(
             return artifact, backend.build_download_path(object_key)
         size, checksum = (
             (artifact.manifest_size_bytes, artifact.manifest_checksum_sha256)
-            if normalized_kind == 'manifest' else (artifact.size_bytes, artifact.checksum_sha256)
+            if normalized_kind == 'manifest'
+            else (artifact.size_bytes, artifact.checksum_sha256)
         )
         if size is None or not checksum:
             raise ArchiveVerificationError('Archive checksum metadata is incomplete.')
         return artifact, _verify_stored_file(
-            backend=backend, object_key=object_key, expected_size=size, expected_checksum=checksum,
+            backend=backend,
+            object_key=object_key,
+            expected_size=size,
+            expected_checksum=checksum,
         )
 
 
 @contextmanager
 def _open_archive_reader(
-    artifact: ArchiveArtifact, *, cache_root: Path | None = None,
+    artifact: ArchiveArtifact,
+    *,
+    cache_root: Path | None = None,
 ) -> Iterator[ArtifactStorageBackend]:
     if not artifact.storage_backend:
         raise ArchiveVerificationError('Archive storage backend is missing.')
@@ -312,7 +318,9 @@ def _open_archive_reader(
         if runtime_selection('archive').source != 'legacy':
             raise ArchiveVerificationError('Committed Archive requires an exact retained binding.')
         yield build_artifact_storage_for_backend(
-            'archive', artifact.storage_backend, locator=archive_support.artifact_storage_locator(artifact),
+            'archive',
+            artifact.storage_backend,
+            locator=archive_support.artifact_storage_locator(artifact),
         )
         return
     metadata = artifact.metadata_json or {}
@@ -326,13 +334,20 @@ def _open_archive_reader(
     if (
         artifact.data_uri != f'{backend_name}:{artifact.data_object_key}'
         or artifact.manifest_uri != f'{backend_name}:{artifact.manifest_object_key}'
-        or any(item.get('storage_backend') != backend_name or item.get('uri') != f"{backend_name}:{item.get('object_key')}"
-               for item in supplements)
+        or any(
+            item.get('storage_backend') != backend_name or item.get('uri') != f'{backend_name}:{item.get("object_key")}'
+            for item in supplements
+        )
     ):
         raise ArchiveVerificationError('Archive bound URI metadata differs.')
     with open_bound_reader(
-        'archive', backend_name, artifact.storage_binding, object_keys=cast(list[str], keys),
-        cache_root=cache_root if cache_root is not None else Path(current_app.instance_path) / 'committed-artifact-cache',
+        'archive',
+        backend_name,
+        artifact.storage_binding,
+        object_keys=cast(list[str], keys),
+        cache_root=cache_root
+        if cache_root is not None
+        else Path(current_app.instance_path) / 'committed-artifact-cache',
     ) as reader:
         yield reader
 
@@ -454,9 +469,16 @@ def purge_expired_archives(
             archive_id = artifact.id
             try:
                 artifact = db.session.get(ArchiveArtifact, archive_id, populate_existing=True)
-                if artifact is None or artifact.status not in {
-                    ARCHIVE_STATUS_READY, ARCHIVE_STATUS_CLEANUP_PARTIAL, ARCHIVE_STATUS_PURGE_FAILED,
-                } or artifact.purged_at is not None:
+                if (
+                    artifact is None
+                    or artifact.status
+                    not in {
+                        ARCHIVE_STATUS_READY,
+                        ARCHIVE_STATUS_CLEANUP_PARTIAL,
+                        ARCHIVE_STATUS_PURGE_FAILED,
+                    }
+                    or artifact.purged_at is not None
+                ):
                     continue
                 if artifact.storage_binding is not None:
                     from app.platform_operations.data_lifecycle.retention.retained_purge import purge_bound_archive
@@ -488,9 +510,16 @@ def purge_expired_archives(
                 db.session.rollback()
                 logger.exception('Could not purge archive %s.', archive_id)
                 failed_artifact = db.session.get(ArchiveArtifact, archive_id, populate_existing=True)
-                if failed_artifact is not None and failed_artifact.status in {
-                    ARCHIVE_STATUS_READY, ARCHIVE_STATUS_CLEANUP_PARTIAL, ARCHIVE_STATUS_PURGE_FAILED,
-                } and failed_artifact.purged_at is None:
+                if (
+                    failed_artifact is not None
+                    and failed_artifact.status
+                    in {
+                        ARCHIVE_STATUS_READY,
+                        ARCHIVE_STATUS_CLEANUP_PARTIAL,
+                        ARCHIVE_STATUS_PURGE_FAILED,
+                    }
+                    and failed_artifact.purged_at is None
+                ):
                     failed_artifact.status = ARCHIVE_STATUS_PURGE_FAILED
                     failed_artifact.error_message = archive_support.error_text(exc)
                     db.session.commit()
@@ -514,7 +543,8 @@ def _execute_archive(
 ) -> dict[str, Any]:
     managed_staging = Path(current_app.instance_path) / 'archive-staging'
     staging_root = (
-        managed_staging if runtime_selection('archive').source == 'committed'
+        managed_staging
+        if runtime_selection('archive').source == 'committed'
         else resolve_app_path(
             current_app.config.get('ARCHIVE_STAGING_DIR', 'instance/archive-staging'),
             managed_staging,
@@ -680,7 +710,8 @@ def _execute_archive(
                 deleted_count = max(deleted_count, artifact.cleanup_deleted_count)
             artifact.status = (
                 ARCHIVE_STATUS_CLEANUP_PARTIAL
-                if cleanup_started and (deleted_count > 0 or pending_source) else ARCHIVE_STATUS_FAILED
+                if cleanup_started and (deleted_count > 0 or pending_source)
+                else ARCHIVE_STATUS_FAILED
             )
             artifact.cleanup_deleted_count = deleted_count
             artifact.error_message = archive_support.error_text(exc)
@@ -802,7 +833,8 @@ def _build_archive_object_prefix(artifact: ArchiveArtifact, *, committed: bool =
         artifact.created_at.astimezone(UTC) if artifact.created_at.tzinfo else artifact.created_at.replace(tzinfo=UTC)
     )
     root_prefix = (
-        'archives' if committed
+        'archives'
+        if committed
         else str(current_app.config.get('ARCHIVE_OBJECT_PREFIX', 'archives') or 'archives').strip().strip('/')
     )
     return '/'.join([root_prefix, artifact.domain, generated_at.strftime('%Y'), generated_at.strftime('%m')])

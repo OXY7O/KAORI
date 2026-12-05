@@ -76,7 +76,9 @@ def test_failed_or_stale_login_admission_never_commits_generation(
     monkeypatch.setattr(services, 'lock_external_credential_proof', lambda *_args: None)
     with pytest.raises(auth_session.AuthSessionError):
         services.record_successful_authentication(
-            User(id=42, auth_source='ldap'), source='ldap', client_ip=None,
+            User(id=42, auth_source='ldap'),
+            source='ldap',
+            client_ip=None,
             external_credential_proof=ExternalCredentialProof(1, 1, 1),
         )
     assert store.commits == 0
@@ -260,7 +262,9 @@ def test_stale_local_proof_cannot_issue_a_generation(monkeypatch: pytest.MonkeyP
     proof = LocalCredentialProof('test-hash', 7)
     assert 'test-hash' not in repr(proof)
     with pytest.raises(auth_session.AuthSessionError):
-        services.record_successful_authentication(actor, source='database', client_ip=None, local_credential_proof=proof)
+        services.record_successful_authentication(
+            actor, source='database', client_ip=None, local_credential_proof=proof
+        )
     assert store.events == ['execute', 'rollback']
     assert store.commits == 0
 
@@ -274,7 +278,10 @@ def test_pending_mfa_issuance_guards_original_generation(monkeypatch: pytest.Mon
     monkeypatch.setattr(services, 'lock_external_credential_proof', lambda *_args: None)
     with pytest.raises(auth_session.AuthSessionError):
         services.stage_successful_authentication(
-            actor, source=source, client_ip=None, pending_generation=7,
+            actor,
+            source=source,
+            client_ip=None,
+            pending_generation=7,
             external_credential_proof=ExternalCredentialProof(1, 1, 1) if source != 'database' else None,
         )
     assert store.events == ['execute']

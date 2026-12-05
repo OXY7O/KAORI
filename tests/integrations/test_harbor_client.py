@@ -13,8 +13,42 @@ from app.integrations.registry.providers.harbor.exceptions import HarborAuthErro
 
 
 @pytest.fixture(autouse=True)
-def _approve_harbor_test_origin(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv('INTEGRATION_HARBOR_ALLOWED_ORIGINS', 'https://harbor.example.test')
+def _approve_harbor_test_origin():
+    from datetime import UTC, datetime
+
+    from flask import Flask
+
+    from app.extensions.db import db
+    from app.models.integration import IntegrationOriginApproval
+
+    app = Flask(__name__)
+    app.config.update(
+        SQLALCHEMY_DATABASE_URI='sqlite+pysqlite:///:memory:',
+        SQLALCHEMY_TRACK_MODIFICATIONS=False,
+        TESTING=True,
+    )
+    db.init_app(app)
+
+    with app.app_context():
+        IntegrationOriginApproval.__table__.create(bind=db.engine)
+
+        db.session.add(
+            IntegrationOriginApproval(
+                provider_key='harbor',
+                origin='https://harbor.example.test',
+                approved=True,
+                revision=7,
+                actor_id=1,
+                evidence_reference='TEST-ORIGIN-APPROVAL',
+                updated_at=datetime.now(UTC),
+            )
+        )
+        db.session.commit()
+
+        yield
+
+        db.session.remove()
+        db.engine.dispose()
 
 
 @dataclass
@@ -241,9 +275,13 @@ def test_harbor_client_uses_only_instance_ca(monkeypatch) -> None:
     name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, 'Harbor test CA')])
     now = datetime.now(UTC)
     cert = (
-        x509.CertificateBuilder().subject_name(name).issuer_name(name)
-        .public_key(key.public_key()).serial_number(x509.random_serial_number())
-        .not_valid_before(now - timedelta(days=1)).not_valid_after(now + timedelta(days=1))
+        x509.CertificateBuilder()
+        .subject_name(name)
+        .issuer_name(name)
+        .public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - timedelta(days=1))
+        .not_valid_after(now + timedelta(days=1))
         .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
         .sign(key, hashes.SHA256())
     )
@@ -273,3 +311,45 @@ def test_harbor_client_rejects_invalid_instance_ca_before_io(monkeypatch) -> Non
     monkeypatch.setattr('app.integrations.registry.providers.harbor.client._direct_get', forbidden)
     with pytest.raises(ValueError, match='PEM'):
         HarborClient(endpoint='https://harbor.example.test', tls_ca_pem='not a certificate')
+
+
+def test_harbor_rejects_unapproved_https_origin(monkeypatch):
+    def forbidden(*args, **kwargs):
+        pytest.fail('Unapproved origin must not reach HTTP transport')
+
+    monkeypatch.setattr(
+        'app.integrations.registry.providers.harbor.client._direct_get',
+        forbidden,
+    )
+    monkeypatch.setenv(
+        'INTEGRATION_HARBOR_ALLOWED_ORIGINS',
+        'https://unapproved.example.test',
+    )
+
+    with pytest.raises(ValueError, match='Independent integration origin approval'):
+        HarborClient(endpoint='https://unapproved.example.test')
+
+
+def test_harbor_rejects_revoked_committed_origin(monkeypatch):
+    from app.extensions.db import db
+    from app.models.integration import IntegrationOriginApproval
+
+    approval = IntegrationOriginApproval.query.filter_by(
+        provider_key='harbor',
+        origin='https://harbor.example.test',
+    ).one()
+
+    approval.approved = False
+    approval.revision += 1
+    db.session.commit()
+
+    def forbidden(*args, **kwargs):
+        pytest.fail('Revoked origin must not reach HTTP transport')
+
+    monkeypatch.setattr(
+        'app.integrations.registry.providers.harbor.client._direct_get',
+        forbidden,
+    )
+
+    with pytest.raises(ValueError, match='Independent integration origin approval'):
+        HarborClient(endpoint='https://harbor.example.test')

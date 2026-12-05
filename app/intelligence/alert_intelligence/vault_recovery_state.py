@@ -15,8 +15,14 @@ CLOSURE_EVENT = 'provider_alert_verified_closed'
 RECOVERY_REASON = 'provider_positive_recovery'
 _DIGEST = re.compile(r'[a-f0-9]{64}')
 _KEYS = {
-    'source_type', 'domain', 'previous_event_id', 'authority_ref',
-    'resolved_at', 'generation', 'policy_ref', 'policy_revision',
+    'source_type',
+    'domain',
+    'previous_event_id',
+    'authority_ref',
+    'resolved_at',
+    'generation',
+    'policy_ref',
+    'policy_revision',
 }
 
 
@@ -44,7 +50,9 @@ def qualified_recovery_event(event: AlertCaseEvent) -> bool:
 def _audited_event(case: AlertCase, event_type: str) -> AlertCaseEvent | None:
     rows = (
         AlertCaseEvent.query.filter_by(case_id=case.id, event_type=event_type)
-        .order_by(AlertCaseEvent.id.desc()).limit(2).all()
+        .order_by(AlertCaseEvent.id.desc())
+        .limit(2)
+        .all()
     )
     if len(rows) != 1 or not qualified_recovery_event(rows[0]):
         return None
@@ -55,10 +63,15 @@ def _audited_event(case: AlertCase, event_type: str) -> AlertCaseEvent | None:
     audit = (
         AuditEvent.query.filter_by(
             target_type='alert_case', target_id=case.public_id, action=event_type, actor_user_id=event.actor_user_id
-        ).order_by(AuditEvent.id.desc()).limit(2).all()
+        )
+        .order_by(AuditEvent.id.desc())
+        .limit(2)
+        .all()
     )
     if len(audit) != 1 or audit[0].metadata_json != {
-        **event.metadata_json, 'case_id': case.public_id, 'asset_key': case.asset_key
+        **event.metadata_json,
+        'case_id': case.public_id,
+        'asset_key': case.asset_key,
     }:
         return None
     return event
@@ -70,7 +83,8 @@ def recovery_event(case: AlertCase) -> AlertCaseEvent | None:
     changed = _persisted_utc(case.source_state_changed_at)
     started = _persisted_utc(case.verification_started_at)
     if (
-        case.source_state != 'resolved' or case.source_state_reason != RECOVERY_REASON
+        case.source_state != 'resolved'
+        or case.source_state_reason != RECOVERY_REASON
         or case.workflow_state not in ('verification_pending', 'closed')
         or any(value is None for value in (resolved, seen, changed, started))
     ):
@@ -106,6 +120,9 @@ def admitted_recovery_qualified(case: AlertCase) -> bool:
         and closure.metadata_json['previous_event_id'] == recovered.id
         and closure.metadata_json['resolved_at'] == recovered.metadata_json['resolved_at']
         and closure.metadata_json['authority_ref'] != recovered.metadata_json['authority_ref']
-        and generation is not None and started < generation <= closed
-        and case.resolution_summary and case.verification_evidence and case.remediation_steps_json
+        and generation is not None
+        and started < generation <= closed
+        and case.resolution_summary
+        and case.verification_evidence
+        and case.remediation_steps_json
     )

@@ -60,11 +60,11 @@ from app.integrations.source_control.source_control.providers.github.registratio
 )
 from app.integrations.source_control.source_control.providers.github.transport import GitHubProviderError
 from app.integrations.source_control.sync_jobs import (
-    OPERATION as REPOSITORY_SYNC_OPERATION,
-)
-from app.integrations.source_control.sync_jobs import (
     NoEligibleSourceControlTargets,
     enqueue_source_repository_sync,
+)
+from app.integrations.source_control.sync_jobs import (
+    repository_sync_job as _repository_sync_job,
 )
 from app.integrations.source_control.uat_access import require_uat_access
 from app.integrations.validation.state import build_validation_snapshot
@@ -72,7 +72,6 @@ from app.integrations.validation.web import validate_snapshot_access, validation
 from app.models.integration import IntegrationInstance
 from app.models.job import JobExecution
 from app.models.source_control import SourceInstallation
-from app.platform_operations.jobs.constants import ACTIVE_JOB_STATUSES
 from app.platform_operations.jobs.service import job_snapshot, subscriber_user_ids
 from app.platform_operations.notifications.service import create_transient_feedback, record_operational_activity
 from app.security.credentials import CredentialEncryptionError
@@ -136,19 +135,6 @@ def _inventory_context(installation: SourceInstallation) -> dict:
         'inventory_visibility': inventory_visibility,
         'inventory_archived': inventory_archived,
     }
-
-
-def _repository_sync_job(installation: SourceInstallation, *, job_id: int | None = None) -> JobExecution | None:
-    query = JobExecution.query.filter_by(
-        integration_type='source_control',
-        job_type='source_control_repository_inventory',
-        operation=REPOSITORY_SYNC_OPERATION,
-        scope_type='source_control_installation',
-        scope_key=f'installation:{installation.id}',
-    )
-    if job_id is not None:
-        return query.filter_by(id=job_id).first()
-    return query.filter(JobExecution.status.in_(ACTIVE_JOB_STATUSES)).order_by(JobExecution.id.desc()).first()
 
 
 def _repository_sync_snapshot(job: JobExecution | None) -> dict | None:

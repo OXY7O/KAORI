@@ -7,25 +7,83 @@ from flask import Flask
 
 from app.artifact_storage import database_cutover, service
 from app.models.archive import ArchiveStorageCandidate
-from app.platform_operations.data_lifecycle.storage_candidate import _approved_target
 from app.security.credentials import EncryptedText
 
 
 def test_no_report_default_or_shared_target(monkeypatch) -> None:
+    from types import SimpleNamespace
+
     app = Flask(__name__)
-    app.config.update(REPORT_S3_ENDPOINT_URL='https://s3.example.invalid', REPORT_S3_BUCKET='reports')
-    monkeypatch.delenv('ARCHIVE_S3_ENDPOINT_URL', raising=False)
-    monkeypatch.delenv('ARCHIVE_S3_BUCKET', raising=False)
+    endpoint = 'https://s3.example.invalid'
+
+    app.config.update(
+        REPORT_S3_ENDPOINT_URL=endpoint,
+        REPORT_S3_BUCKET='reports',
+    )
+
+    monkeypatch.delenv('AWS_CA_BUNDLE', raising=False)
+
+    destination = {
+        'ENDPOINT_URL': endpoint,
+        'BUCKET': 'archives',
+        'REGION': 'us-east-1',
+        'PREFIX': 'archives',
+        'FORCE_PATH_STYLE': True,
+    }
+
+    for suffix in destination:
+        monkeypatch.delenv(f'ARCHIVE_S3_{suffix}', raising=False)
+
+    row = SimpleNamespace(
+        revision='a' * 32,
+        endpoint_url=endpoint,
+        bucket='archives',
+        region='us-east-1',
+        prefix='archives',
+        force_path_style=True,
+    )
+
     with app.app_context():
-        assert not _approved_target('https://s3.example.invalid', 'reports')
-        monkeypatch.setenv('ARCHIVE_S3_ENDPOINT_URL', 'https://s3.example.invalid')
+        # Report configuration cannot authorize Archive.
+        with pytest.raises(ValueError):
+            database_cutover.qualification_digest('archive', row)
+
+        # Process declarations alone do not qualify the application target.
+        for suffix, value in destination.items():
+            monkeypatch.setenv(
+                f'ARCHIVE_S3_{suffix}',
+                'true' if value is True else str(value),
+            )
+
+        with pytest.raises(ValueError):
+            database_cutover.qualification_digest('archive', row)
+
+        # Both process and application declarations must agree.
+        app.config.update({f'ARCHIVE_S3_{suffix}': value for suffix, value in destination.items()})
+
+        digest = database_cutover.qualification_digest('archive', row)
+        assert len(digest) == 64
+
+        # A shared Report/Archive destination remains forbidden.
+        app.config['ARCHIVE_S3_BUCKET'] = 'reports'
         monkeypatch.setenv('ARCHIVE_S3_BUCKET', 'reports')
-        assert not _approved_target('https://s3.example.invalid', 'reports')
+        row.bucket = 'reports'
+
+        with pytest.raises(ValueError, match='independent'):
+            database_cutover.qualification_digest('archive', row)
+
+        # Restore the independently admitted bucket.
+        app.config['ARCHIVE_S3_BUCKET'] = 'archives'
         monkeypatch.setenv('ARCHIVE_S3_BUCKET', 'archives')
-        assert not _approved_target('https://s3.example.invalid', 'archives')
-        app.config.update(ARCHIVE_S3_ENDPOINT_URL='https://s3.example.invalid', ARCHIVE_S3_BUCKET='archives')
-        assert _approved_target('https://s3.example.invalid', 'archives')
-        assert not _approved_target('https://other.example.invalid', 'archives')
+        row.bucket = 'archives'
+
+        assert database_cutover.qualification_digest('archive', row) == digest
+
+        # Endpoint drift must not reuse the existing qualification.
+        row.endpoint_url = 'https://other.example.invalid'
+
+        with pytest.raises(ValueError, match='endpoint'):
+            database_cutover.qualification_digest('archive', row)
 
 
 def test_archive_pair_uses_existing_encryption() -> None:
@@ -38,8 +96,8 @@ def test_candidate_form_is_write_only_and_shared() -> None:
 
     root = Path(__file__).resolve().parents[2]
     shared = (root / 'app/templates/components/storage_candidate_form.html').read_text()
-    assert 'type="password" name="access_key_id"' in shared
-    assert 'type="password" name="secret_access_key"' in shared
+    assert ('type="password" {% if candidate_editable %}name="access_key_id" required{% endif %}') in shared
+    assert ('type="password" {% if candidate_editable %}name="secret_access_key" required{% endif %}') in shared
     assert 'database_candidate.access_key_id' not in shared
     assert 'database_candidate.secret_access_key' not in shared
     for relative in (
@@ -68,8 +126,13 @@ def archive_database_app(tmp_path, monkeypatch):
 
 
 _LOCATOR_FIELDS = (
-    'profile_name', 'backend', 's3_bucket', 's3_region', 's3_endpoint_url',
-    's3_prefix', 's3_force_path_style',
+    'profile_name',
+    'backend',
+    's3_bucket',
+    's3_region',
+    's3_endpoint_url',
+    's3_prefix',
+    's3_force_path_style',
 )
 
 

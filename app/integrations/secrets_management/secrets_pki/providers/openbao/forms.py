@@ -22,7 +22,9 @@ class OpenBaoConnectionForm(FlaskForm):
     secret_id = PasswordField('AppRole SecretID', validators=[DataRequired(), Length(max=4096)])
 
     ca_trust_mode = RadioField(
-        'TLS Trust', choices=[('system', 'System CA Trust'), ('custom', 'Custom CA Trust')], default='system',
+        'TLS Trust',
+        choices=[('system', 'System CA Trust'), ('custom', 'Custom CA Trust')],
+        default='system',
     )
     ca_file = FileField('Custom CA Certificate File')
 

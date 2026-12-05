@@ -101,22 +101,39 @@ def active_reader_fingerprint(row: OpenBaoInstance) -> str:
     if raw is None or os.getenv('KAORI_REPORT_NATIVE_ACTIVE') != 'true':
         raise _deny()
     data = json.loads(raw)
-    if (not isinstance(data, dict) or set(data) != {'schema', 'cluster_id', 'settings', 'readers', 'trust'}
-            or data['schema'] != 'kaori.report.native-active.v1' or data['cluster_id'] != row.cluster_id
-            or row.auth_mount != REGISTRATION_JWT_MOUNT
-            or os.getenv('KAORI_REPORT_NATIVE_CLUSTER_ID') != row.cluster_id
-            or os.getenv('KAORI_REPORT_NATIVE_S3_CA') != data['trust']):
+    if (
+        not isinstance(data, dict)
+        or set(data) != {'schema', 'cluster_id', 'settings', 'readers', 'trust'}
+        or data['schema'] != 'kaori.report.native-active.v1'
+        or data['cluster_id'] != row.cluster_id
+        or row.auth_mount != REGISTRATION_JWT_MOUNT
+        or os.getenv('KAORI_REPORT_NATIVE_CLUSTER_ID') != row.cluster_id
+        or os.getenv('KAORI_REPORT_NATIVE_S3_CA') != data['trust']
+    ):
         raise _deny()
     settings, readers = data['settings'], data['readers']
     consumer = os.getenv('KAORI_REPORT_NATIVE_CONSUMER', '')
-    if (not isinstance(readers, dict) or set(readers) != set(_ACTIVE_CONSUMERS)
-            or any(not isinstance(v, str) or not re.fullmatch(r'[a-f0-9]{64}', v) for v in readers.values())
-            or len(set(readers.values())) != 3 or consumer not in readers or not isinstance(settings, dict)
-            or os.getenv('KAORI_REPORT_NATIVE_CANDIDATE') == 'true'):
+    if (
+        not isinstance(readers, dict)
+        or set(readers) != set(_ACTIVE_CONSUMERS)
+        or any(not isinstance(v, str) or not re.fullmatch(r'[a-f0-9]{64}', v) for v in readers.values())
+        or len(set(readers.values())) != 3
+        or consumer not in readers
+        or not isinstance(settings, dict)
+        or os.getenv('KAORI_REPORT_NATIVE_CANDIDATE') == 'true'
+    ):
         raise _deny()
-    keys = ('REPORT_OPENBAO_PROVIDER_ID', 'REPORT_OPENBAO_VERSION', 'REPORT_OPENBAO_ROLE_ID',
-            'REPORT_S3_BUCKET', 'REPORT_S3_REGION', 'REPORT_S3_ENDPOINT_URL', 'REPORT_S3_PREFIX',
-            'REPORT_S3_FORCE_PATH_STYLE', 'ARCHIVE_S3_BUCKET')
+    keys = (
+        'REPORT_OPENBAO_PROVIDER_ID',
+        'REPORT_OPENBAO_VERSION',
+        'REPORT_OPENBAO_ROLE_ID',
+        'REPORT_S3_BUCKET',
+        'REPORT_S3_REGION',
+        'REPORT_S3_ENDPOINT_URL',
+        'REPORT_S3_PREFIX',
+        'REPORT_S3_FORCE_PATH_STYLE',
+        'ARCHIVE_S3_BUCKET',
+    )
     if set(settings) != {*keys, 'REPORT_S3_CA_MODE'}:
         raise _deny()
     for key in keys:
@@ -129,19 +146,23 @@ def active_reader_fingerprint(row: OpenBaoInstance) -> str:
         if settings[key] != actual:
             raise _deny()
     if current_app.config.get('ARCHIVE_STORAGE_BACKEND') == 's3':
-        if (os.getenv('KAORI_ARCHIVE_NATIVE_ACTIVE') != 'true'
-                or os.getenv('KAORI_ARCHIVE_NATIVE_CLUSTER_ID') != row.cluster_id
-                or os.getenv('ARCHIVE_S3_CREDENTIAL_SOURCE') != 'openbao'
-                or not current_app.config.get('ARCHIVE_S3_BUCKET')
-                or current_app.config.get('ARCHIVE_S3_BUCKET') == settings['REPORT_S3_BUCKET']
-                or set(readers.values()) & {os.getenv('KAORI_ARCHIVE_NATIVE_' + name + '_PUBLIC_SHA256')
-                                            for name in ('WEB', 'MAINTENANCE_WORKER')}):
+        if (
+            os.getenv('KAORI_ARCHIVE_NATIVE_ACTIVE') != 'true'
+            or os.getenv('KAORI_ARCHIVE_NATIVE_CLUSTER_ID') != row.cluster_id
+            or os.getenv('ARCHIVE_S3_CREDENTIAL_SOURCE') != 'openbao'
+            or not current_app.config.get('ARCHIVE_S3_BUCKET')
+            or current_app.config.get('ARCHIVE_S3_BUCKET') == settings['REPORT_S3_BUCKET']
+            or set(readers.values())
+            & {os.getenv('KAORI_ARCHIVE_NATIVE_' + name + '_PUBLIC_SHA256') for name in ('WEB', 'MAINTENANCE_WORKER')}
+        ):
             raise _deny()
     elif current_app.config.get('ARCHIVE_STORAGE_BACKEND') != 'local' or current_app.config.get('ARCHIVE_S3_BUCKET'):
         raise _deny()
-    if (settings['REPORT_OPENBAO_ROLE_ID'] != reader_role('report')
-            or current_app.config.get('REPORT_STORAGE_BACKEND') != 's3'
-            or current_app.config.get('REPORT_OPENBAO_SECRET_ID_FILE') != '/run/kaori/report-openbao/secret-id'):
+    if (
+        settings['REPORT_OPENBAO_ROLE_ID'] != reader_role('report')
+        or current_app.config.get('REPORT_STORAGE_BACKEND') != 's3'
+        or current_app.config.get('REPORT_OPENBAO_SECRET_ID_FILE') != '/run/kaori/report-openbao/secret-id'
+    ):
         raise _deny()
     ca = str(current_app.config.get('REPORT_S3_CA_BUNDLE') or '')
     if settings['REPORT_S3_CA_MODE'] == 'system':
@@ -161,14 +182,17 @@ def active_reader_fingerprint(row: OpenBaoInstance) -> str:
 def _registered_target() -> OpenBaoInstance:
     if not local_provider_enabled():
         # An isolated candidate job or a deployment-owned admitted active reader.
-        if (not internal_provider_enabled() or not (
-            os.getenv('KAORI_REPORT_NATIVE_CANDIDATE') == 'true'
-            or os.getenv('KAORI_REPORT_NATIVE_ACTIVE') == 'true'
-        )):
+        if not internal_provider_enabled() or not (
+            os.getenv('KAORI_REPORT_NATIVE_CANDIDATE') == 'true' or os.getenv('KAORI_REPORT_NATIVE_ACTIVE') == 'true'
+        ):
             raise _deny()
-        if any(os.getenv(key) or current_app.config.get(key) for key in (
-            'REPORT_S3_ACCESS_KEY_ID', 'REPORT_S3_SECRET_ACCESS_KEY',
-        )):
+        if any(
+            os.getenv(key) or current_app.config.get(key)
+            for key in (
+                'REPORT_S3_ACCESS_KEY_ID',
+                'REPORT_S3_SECRET_ACCESS_KEY',
+            )
+        ):
             raise _deny()
     provider_id, _ = selector()
     row = db.session.execute(
@@ -289,13 +313,19 @@ def resolve_runtime_credentials() -> ReportS3CredentialMaterial:
         if not local_provider_enabled() and os.getenv('KAORI_REPORT_NATIVE_ACTIVE') == 'true':
             active_fingerprint = active_reader_fingerprint(row)
         if role == reader_role('report'):
-            if any(os.getenv(key) or current_app.config.get(key) for key in (
-                'REPORT_S3_ACCESS_KEY_ID', 'REPORT_S3_SECRET_ACCESS_KEY',
-            )):
+            if any(
+                os.getenv(key) or current_app.config.get(key)
+                for key in (
+                    'REPORT_S3_ACCESS_KEY_ID',
+                    'REPORT_S3_SECRET_ACCESS_KEY',
+                )
+            ):
                 raise _deny()
             stage = 'reader_login'
             client, token = acquire_reader_token(
-                endpoint=row.endpoint, cluster_id=row.cluster_id, scope='report',
+                endpoint=row.endpoint,
+                cluster_id=row.cluster_id,
+                scope='report',
                 identity_file=str(current_app.config.get('REPORT_OPENBAO_SECRET_ID_FILE') or ''),
                 expected_public_sha256=active_fingerprint,
             )

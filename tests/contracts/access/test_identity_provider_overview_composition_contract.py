@@ -81,10 +81,20 @@ def test_provider_setup_guidance_and_secret_helper_are_concise() -> None:
 
     assert 'Provider setup, validation, and controlled enablement.' in runbook
     assert 'Google sign-in; KAORI grants access.' in google
-    assert 'Client Secret Environment Variable: enter only its name.' in sso
-    assert 'KAORI resolves the secret at runtime and does not persist the value.' in sso
+    assert 'Client Secret: enter the value; KAORI encrypts it at rest and never displays it again.' in sso
+    assert 'write-only credential' in sso
+    assert 'form.client_secret(' in sso
+    assert "autocomplete='new-password'" in sso
     assert "data_client_secret_input='true'" in sso
-    assert 'form.client_secret_env.errors' in sso
+    assert 'form.client_secret.errors' in sso
+
+    legacy = sso.split('{% if legacy_credential %}', 1)[1].split('{% endif %}', 1)[0]
+    assert 'form.client_secret_env(' in legacy
+    assert 'readonly=true' in legacy
+    assert 'form.client_secret_env.errors' in legacy
+
+    forms = read('app/access/identity_providers/forms.py')
+    assert "client_secret = PasswordField('Client Secret'" in forms
 
 
 def test_index_keeps_overview_above_activity_style_record_tabs() -> None:
@@ -226,7 +236,7 @@ def test_identity_provider_tab_indicators_use_unfiltered_registration_scope(
     posture: str, directory_count: int, directory_badge: str
 ) -> None:
     environment = Environment(loader=FileSystemLoader(ROOT / 'app/templates'), autoescape=True)
-    environment.globals['url_for'] = lambda endpoint, **kwargs: f"/{endpoint}?tab={kwargs['tab']}"
+    environment.globals['url_for'] = lambda endpoint, **kwargs: f'/{endpoint}?tab={kwargs["tab"]}'
     html = environment.get_template('access/identity_providers/partials/_tabs.html').render(
         active_tab='providers',
         summary={'posture_label': posture, 'directory': directory_count, 'matching': 0},

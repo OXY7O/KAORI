@@ -16,11 +16,16 @@ REVISION = 'a' * 32
 def app(monkeypatch):
     app = Flask(__name__)
     app.config.update(
-        REPORT_STORAGE_BACKEND='s3', REPORT_LOCAL_STORAGE_DIR='instance',
-        REPORT_S3_CREDENTIAL_SOURCE='database', REPORT_S3_DATABASE_REVISION=REVISION,
-        REPORT_S3_BUCKET='fixture-reports', REPORT_S3_ENDPOINT_URL='https://fixture-s3',
-        REPORT_S3_REGION='us-east-1', REPORT_S3_PREFIX='reports',
-        REPORT_S3_FORCE_PATH_STYLE=False, REPORT_S3_CA_BUNDLE='',
+        REPORT_STORAGE_BACKEND='s3',
+        REPORT_LOCAL_STORAGE_DIR='instance',
+        REPORT_S3_CREDENTIAL_SOURCE='database',
+        REPORT_S3_DATABASE_REVISION=REVISION,
+        REPORT_S3_BUCKET='fixture-reports',
+        REPORT_S3_ENDPOINT_URL='https://fixture-s3',
+        REPORT_S3_REGION='us-east-1',
+        REPORT_S3_PREFIX='reports',
+        REPORT_S3_FORCE_PATH_STYLE=False,
+        REPORT_S3_CA_BUNDLE='',
     )
     monkeypatch.setenv('REPORT_S3_CREDENTIAL_SOURCE', 'database')
     monkeypatch.setenv('REPORT_S3_DATABASE_REVISION', REVISION)
@@ -61,20 +66,50 @@ def test_legacy_fingerprints_unchanged(app, monkeypatch):
     monkeypatch.delenv('REPORT_S3_CREDENTIAL_SOURCE')
     monkeypatch.delenv('REPORT_S3_DATABASE_REVISION')
     with app.app_context():
-        expected = hashlib.sha256('\x1f'.join((
-            's3', 'fixture-reports', 'https://fixture-s3', 'us-east-1', 'reports', '', '', 'False',
-        )).encode()).hexdigest()[:16]
+        expected = hashlib.sha256(
+            '\x1f'.join(
+                (
+                    's3',
+                    'fixture-reports',
+                    'https://fixture-s3',
+                    'us-east-1',
+                    'reports',
+                    '',
+                    '',
+                    'False',
+                )
+            ).encode()
+        ).hexdigest()[:16]
         assert state.get_storage_config_fingerprint('s3') == expected
         expected_local = hashlib.sha256(b'local\x1finstance').hexdigest()[:16]
         assert state.get_storage_config_fingerprint('local') == expected_local
-        app.config.update(REPORT_S3_CREDENTIAL_SOURCE='openbao', REPORT_OPENBAO_PROVIDER_ID=1,
-                          REPORT_OPENBAO_VERSION=2, REPORT_OPENBAO_ROLE_ID='synthetic-role')
+        app.config.update(
+            REPORT_S3_CREDENTIAL_SOURCE='openbao',
+            REPORT_OPENBAO_PROVIDER_ID=1,
+            REPORT_OPENBAO_VERSION=2,
+            REPORT_OPENBAO_ROLE_ID='synthetic-role',
+        )
         monkeypatch.setenv('KAORI_REPORT_NATIVE_ACTIVE', 'true')
         monkeypatch.setenv('KAORI_REPORT_NATIVE_S3_CA', 'synthetic-trust')
-        expected_native = hashlib.sha256('\x1f'.join((
-            's3', 'fixture-reports', 'https://fixture-s3', 'us-east-1', 'reports', 'False',
-            'openbao', '1', '2', 'synthetic-role', '', '', 'synthetic-trust',
-        )).encode()).hexdigest()[:16]
+        expected_native = hashlib.sha256(
+            '\x1f'.join(
+                (
+                    's3',
+                    'fixture-reports',
+                    'https://fixture-s3',
+                    'us-east-1',
+                    'reports',
+                    'False',
+                    'openbao',
+                    '1',
+                    '2',
+                    'synthetic-role',
+                    '',
+                    '',
+                    'synthetic-trust',
+                )
+            ).encode()
+        ).hexdigest()[:16]
         assert state.get_storage_config_fingerprint('s3') == expected_native
 
 
@@ -116,9 +151,14 @@ def test_shared_reader_rejects_old_payload_under_new_key(app, monkeypatch):
 def test_request_cache_rejects_old_local_write_profile(app, monkeypatch):
     monkeypatch.setattr(service, 'get_shared_report_storage_status', lambda name: None)
     monkeypatch.setattr(service, '_get_process_cached_storage_status', lambda name: None)
-    monkeypatch.setattr(service, 'build_local_storage_health', lambda **kw: {
-        'root_exists': True, 'root_writable': False,
-    })
+    monkeypatch.setattr(
+        service,
+        'build_local_storage_health',
+        lambda **kw: {
+            'root_exists': True,
+            'root_writable': False,
+        },
+    )
     with app.app_context():
         old = state.decorate_storage_readiness({'backend': 'local', 'available': True}, source='direct')
         service._get_storage_status_cache()['local'] = old
@@ -157,10 +197,16 @@ def test_strict_invalidation_denies_unqualified_state(app, monkeypatch, failure)
 @pytest.mark.parametrize('failure', [None, 'missing', 'old', 'wrong-source', 'not-ready', 'changed-profile'])
 def test_strict_publication_requires_exact_fresh_manual_snapshot(app, monkeypatch, failure):
     with app.app_context():
-        status = state.decorate_storage_readiness({
-            'backend': 's3', 'state': 'ready', 'available': True,
-            'read_available': True, 'write_available': True,
-        }, source='manual_verification')
+        status = state.decorate_storage_readiness(
+            {
+                'backend': 's3',
+                'state': 'ready',
+                'available': True,
+                'read_available': True,
+                'write_available': True,
+            },
+            source='manual_verification',
+        )
         fingerprint = status['config_fingerprint']
         observed = {**status, 'age_seconds': 1}
         if failure == 'old':
@@ -171,9 +217,13 @@ def test_strict_publication_requires_exact_fresh_manual_snapshot(app, monkeypatc
             observed['write_available'] = False
         elif failure == 'changed-profile':
             app.config['REPORT_STORAGE_BACKEND'] = 'local'
-        monkeypatch.setattr(state, 'get_shared_report_storage_status', Mock(
-            return_value=None if failure == 'missing' else observed,
-        ))
+        monkeypatch.setattr(
+            state,
+            'get_shared_report_storage_status',
+            Mock(
+                return_value=None if failure == 'missing' else observed,
+            ),
+        )
         if failure is None:
             state.require_published_report_storage_status(status, expected_fingerprint=fingerprint)
         else:

@@ -7,9 +7,7 @@
               aria-hidden="true">
             <i data-lucide="{{ icon }}" class="h-3.5 w-3.5"></i>
         </span>
-        <div class="min-w-0 xl:col-start-2 xl:row-start-1">
-            {{ caller() }}
-        </div>
+        <div class="min-w-0 xl:col-start-2 xl:row-start-1">{{ caller() }}</div>
         <time class="col-start-2 text-xs leading-5 text-content-muted tabular-nums xl:col-start-3 xl:row-start-1 xl:text-right">{{ timestamp|user_datetime }}</time>
     </article>
 {%- endmacro %}
@@ -92,7 +90,7 @@
                 {% if case.timeline_unavailable %}
                     {{ table_label.status_label('Evidence Unavailable', 'unknown', size='compact') }}
                 {% else %}
-                    {{ table_label.metadata_label(case.timeline|length ~ (' Latest Events' if case.timeline_truncated else ' Events'), 'history') }}
+                    {{ table_label.metadata_label(case.timeline|length ~ (' Latest Events' if case.timeline_truncated else ' Events') , 'history') }}
                 {% endif %}
             {% endcall %}
             <div class="divide-y divide-outline-subtle {{ recent_tracks }}"
@@ -136,9 +134,7 @@
            occupies its own parent row; expansion cannot resize recent rows. #}
         <div class="min-w-0 self-start overflow-hidden rounded-b-xl border border-t-0 border-outline-subtle bg-surface-card {{ history_tracks }} {{ column_tracks }}"
              data-alert-evidence-history="{{ kind }}"
-             data-alert-history-placement="independent">
-            {{ stream_history(kind) }}
-        </div>
+             data-alert-history-placement="independent">{{ stream_history(kind) }}</div>
     {% endif %}
 {%- endmacro %}
 <section class="border-b border-outline-subtle px-4 py-4 sm:px-5">

@@ -18,21 +18,26 @@
                     <h3 class="text-base font-semibold text-content-primary">{{ title }}</h3>
                     <p class="mt-1 text-xs leading-5 text-content-secondary">Confirm the KAORI connection lifecycle action.</p>
                 </div>
-                <button type="button" @click="deleteModal = false" aria-label="Close confirmation"
+                <button type="button"
+                        @click="deleteModal = false"
+                        aria-label="Close confirmation"
                         class="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-outline-default bg-surface-card text-content-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-outline-focus">
                     <i data-lucide="x" class="h-4 w-4" aria-hidden="true"></i>
                 </button>
             </header>
             <div class="space-y-4 px-5 py-4">
                 <p class="text-sm leading-6 text-content-secondary">
-                    Delete <span class="font-semibold text-content-primary [overflow-wrap:anywhere]" x-text="deleteName"></span> from KAORI?
+                    Delete <span class="font-semibold text-content-primary [overflow-wrap:anywhere]"
+       x-text="deleteName"></span> from KAORI?
                 </p>
                 <section class="rounded-lg border border-outline-default bg-surface-subtle p-3">
                     <p class="text-xs font-semibold text-content-primary">{{ scope_label }}</p>
                     <p class="mt-1 text-xs leading-5 text-content-secondary">{{ consequence }}</p>
                 </section>
                 <div class="flex items-center gap-2 text-xs font-semibold text-status-critical-text">
-                    <i data-lucide="triangle-alert" class="h-4 w-4 shrink-0" aria-hidden="true"></i>
+                    <i data-lucide="triangle-alert"
+                       class="h-4 w-4 shrink-0"
+                       aria-hidden="true"></i>
                     This action cannot be undone.
                 </div>
             </div>

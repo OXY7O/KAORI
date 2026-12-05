@@ -60,7 +60,7 @@
                             <p class="{{ page_hero.context_metric_helper_classes() }}">Graph limit omitted</p>
                         </div>
                     </div>
-                    {{ page_hero.integration_navigation('integrations.kubernetes', permitted=current_user.is_authenticated and current_user.has_permission('integrations.manage')) }}
+                    {{ page_hero.integration_navigation('integrations.kubernetes', permitted=current_user.is_authenticated and current_user.has_permission('integrations.manage') ) }}
                 </div>
             </aside>
         {% endif %}

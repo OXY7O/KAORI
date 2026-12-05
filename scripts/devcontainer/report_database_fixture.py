@@ -54,9 +54,15 @@ def make_app(inputs: dict[str, str], backend: str, revision: str = '', *, recove
     app = Flask(__name__)
     source = 'database' if revision else 'env'
     # Synthetic process declarations only; no inherited deployment config.
-    for key in ('AWS_CA_BUNDLE', 'REPORT_S3_ACCESS_KEY_ID', 'REPORT_S3_SECRET_ACCESS_KEY',
-                'ARCHIVE_S3_ACCESS_KEY_ID', 'ARCHIVE_S3_SECRET_ACCESS_KEY',
-                'ARCHIVE_S3_DATABASE_REVISION', 'ARCHIVE_S3_CREDENTIAL_SOURCE'):
+    for key in (
+        'AWS_CA_BUNDLE',
+        'REPORT_S3_ACCESS_KEY_ID',
+        'REPORT_S3_SECRET_ACCESS_KEY',
+        'ARCHIVE_S3_ACCESS_KEY_ID',
+        'ARCHIVE_S3_SECRET_ACCESS_KEY',
+        'ARCHIVE_S3_DATABASE_REVISION',
+        'ARCHIVE_S3_CREDENTIAL_SOURCE',
+    ):
         os.environ.pop(key, None)
     os.environ['REPORT_S3_CREDENTIAL_SOURCE'] = source
     os.environ['REPORT_S3_DATABASE_REVISION'] = revision
@@ -64,9 +70,7 @@ def make_app(inputs: dict[str, str], backend: str, revision: str = '', *, recove
     password = inputs['recovery_password' if recovered else 'db_password']
     local_root = ROOT / 'recovered' / 'local' if recovered else ROOT / 'local'
     app.config.update(
-        SQLALCHEMY_DATABASE_URI=(
-            'postgresql+psycopg2://fixture:' + password + '@' + database_host + ':5432/fixture'
-        ),
+        SQLALCHEMY_DATABASE_URI=('postgresql+psycopg2://fixture:' + password + '@' + database_host + ':5432/fixture'),
         INTEGRATION_CREDENTIAL_KEY_SOURCE='env',
         INTEGRATION_CREDENTIAL_KEY=inputs['encryption_key'],
         REPORT_STORAGE_BACKEND=backend,
@@ -93,10 +97,20 @@ def make_app(inputs: dict[str, str], backend: str, revision: str = '', *, recove
 def create_fixture_schema() -> None:
     """Create only required mapped tables and their FK dependencies in the fresh DB."""
     tables = set()
-    pending = [ReportStorageCandidate.__table__, JobExecution.__table__, Report.__table__,
-               AuditEvent.__table__, JobExecutionSubscriber.__table__, Notification.__table__,
-               ArchiveArtifact.__table__, ArchiveStorageCandidate.__table__, DataLifecyclePolicy.__table__,
-               ReportDomainPolicy.__table__, StorageRuntimeAuthority.__table__, StorageLocalProfile.__table__]
+    pending = [
+        ReportStorageCandidate.__table__,
+        JobExecution.__table__,
+        Report.__table__,
+        AuditEvent.__table__,
+        JobExecutionSubscriber.__table__,
+        Notification.__table__,
+        ArchiveArtifact.__table__,
+        ArchiveStorageCandidate.__table__,
+        DataLifecyclePolicy.__table__,
+        ReportDomainPolicy.__table__,
+        StorageRuntimeAuthority.__table__,
+        StorageLocalProfile.__table__,
+    ]
     while pending:
         table = pending.pop()
         if table in tables:
@@ -105,8 +119,11 @@ def create_fixture_schema() -> None:
         pending.extend(foreign_key.column.table for foreign_key in table.foreign_keys)
     db.metadata.create_all(bind=db.engine, tables=list(tables))
     for domain in ('report', 'archive'):
-        db.session.add(StorageRuntimeAuthority(domain=domain, active_source='legacy', phase='idle',
-                                               epoch=0, updated_at=datetime.now(UTC)))
+        db.session.add(
+            StorageRuntimeAuthority(
+                domain=domain, active_source='legacy', phase='idle', epoch=0, updated_at=datetime.now(UTC)
+            )
+        )
     db.session.commit()
 
 
@@ -114,13 +131,22 @@ def queued_candidate_job(revision: str) -> JobExecution:
     """Synthetic dispatch record; the actual task owns lifecycle and proof."""
     task_id = uuid4().hex
     job = JobExecution(
-        job_type='report_storage', operation='verify_backend', queue_name='maintenance',
-        status='queued', scope_type='report_storage_backend', scope_key='s3-candidate',
-        resource_group='report-storage:s3-candidate', deduplication_key=task_id,
-        active_deduplication_key=task_id, parameter_fingerprint=revision,
-        celery_task_id=task_id, payload_json={
-            'backend': 's3-candidate', 'config_fingerprint': revision,
-            'verification_mode': 'write_confirm_delete', 'trigger_type': 'manual',
+        job_type='report_storage',
+        operation='verify_backend',
+        queue_name='maintenance',
+        status='queued',
+        scope_type='report_storage_backend',
+        scope_key='s3-candidate',
+        resource_group='report-storage:s3-candidate',
+        deduplication_key=task_id,
+        active_deduplication_key=task_id,
+        parameter_fingerprint=revision,
+        celery_task_id=task_id,
+        payload_json={
+            'backend': 's3-candidate',
+            'config_fingerprint': revision,
+            'verification_mode': 'write_confirm_delete',
+            'trigger_type': 'manual',
         },
     )
     db.session.add(job)
@@ -140,7 +166,11 @@ def require_initial_denial(revision: str, reason: str) -> None:
 def clear_ambient_provider_environment() -> None:
     for key in tuple(os.environ):
         if key.startswith('AWS_') or key.lower() in {
-            'http_proxy', 'https_proxy', 'all_proxy', 'no_proxy', 'boto_config',
+            'http_proxy',
+            'https_proxy',
+            'all_proxy',
+            'no_proxy',
+            'boto_config',
         }:
             os.environ.pop(key, None)
 
@@ -158,11 +188,15 @@ def main() -> None:
         require((ROOT / 'ca.crt').is_file())
         stage = 'REAL_PROVIDER_SETUP'
         client = boto3.client(
-            's3', endpoint_url=ENDPOINT, region_name='us-east-1',
-            aws_access_key_id=inputs['access_key'], aws_secret_access_key=inputs['secret_key'],
+            's3',
+            endpoint_url=ENDPOINT,
+            region_name='us-east-1',
+            aws_access_key_id=inputs['access_key'],
+            aws_secret_access_key=inputs['secret_key'],
             verify=str(ROOT / 'ca.crt'),
-            config=Config(s3={'addressing_style': 'path'}, connect_timeout=2, read_timeout=3,
-                          retries={'total_max_attempts': 1}),
+            config=Config(
+                s3={'addressing_style': 'path'}, connect_timeout=2, read_timeout=3, retries={'total_max_attempts': 1}
+            ),
         )
         client.create_bucket(Bucket=BUCKET)
         app = make_app(inputs, 'local')
@@ -175,17 +209,24 @@ def main() -> None:
         with app.app_context():
             # Only required tables in the fresh isolated database, never a live migration.
             create_fixture_schema()
-            revision = save_candidate({
-                'revision': '', 'endpoint_url': ENDPOINT, 'bucket': BUCKET,
-                'region': 'us-east-1', 'prefix': PREFIX, 'force_path_style': 'true',
-                'access_key_id': inputs['access_key'], 'secret_access_key': inputs['secret_key'],
-            })
+            revision = save_candidate(
+                {
+                    'revision': '',
+                    'endpoint_url': ENDPOINT,
+                    'bucket': BUCKET,
+                    'region': 'us-east-1',
+                    'prefix': PREFIX,
+                    'force_path_style': 'true',
+                    'access_key_id': inputs['access_key'],
+                    'secret_access_key': inputs['secret_key'],
+                }
+            )
             db.session.flush()
             stage_candidate_target('report', revision)
             db.session.commit()
-            raw = db.session.execute(text(
-                'SELECT access_key_id, secret_access_key FROM report_storage_candidates'
-            )).one()
+            raw = db.session.execute(
+                text('SELECT access_key_id, secret_access_key FROM report_storage_candidates')
+            ).one()
             require(all(isinstance(v, str) and v.startswith('enc:v1:') for v in raw))
             require(inputs['access_key'] not in raw[0] and inputs['secret_key'] not in raw[1])
             mark(stage)
@@ -194,8 +235,14 @@ def main() -> None:
             require(local_uri.startswith('local:'))
             require(build_report_download_path(local_uri).read_bytes() == local_payload)
             mark(stage)
-            report = Report(name='Synthetic Local report', report_type='fixture', output_format='txt',
-                            status='ready', file_path=local_uri, file_size_bytes=len(local_payload))
+            report = Report(
+                name='Synthetic Local report',
+                report_type='fixture',
+                output_format='txt',
+                status='ready',
+                file_path=local_uri,
+                file_size_bytes=len(local_payload),
+            )
             db.session.add(report)
             db.session.commit()
             report_id = report.id
@@ -205,15 +252,21 @@ def main() -> None:
             celery = configure_celery(app)
             from app.reports.storage.jobs import enqueue_report_storage_candidate_verification
 
-            user_id = db.session.execute(User.__table__.insert().values(
-                username='fixture-operator', email='fixture@example.invalid',
-            ).returning(User.id)).scalar_one()
+            user_id = db.session.execute(
+                User.__table__.insert()
+                .values(
+                    username='fixture-operator',
+                    email='fixture@example.invalid',
+                )
+                .returning(User.id)
+            ).scalar_one()
             db.session.commit()
             row = latest_candidate(ReportStorageCandidate)
             require(row is not None and row.verified_target_digest is None)
             with workers(celery, inputs, 'local', '', ('maintenance',)):
                 dispatched = enqueue_report_storage_candidate_verification(
-                    revision=revision, requested_by_user_id=user_id,
+                    revision=revision,
+                    requested_by_user_id=user_id,
                 )
                 require(dispatched.created and dispatched.job is not None)
                 job_id, task_id = dispatched.job.id, dispatched.job.celery_task_id
@@ -228,13 +281,25 @@ def main() -> None:
             row = latest_candidate(ReportStorageCandidate)
             job = db.session.get(JobExecution, job_id)
             require(row is not None and row.revision == revision and row.verified_target_digest == proof)
-            require(job is not None and job.status == 'succeeded' and job.completed_at is not None
-                    and job.active_deduplication_key is None and job.celery_task_id == task_id
-                    and job.result_type == 'report_storage_verification' and job.result_reference == revision)
-            evidence = {'verified': True, 'candidate_revision': revision,
-                        'backend': 's3-candidate', 'readback_verified': True}
-            require(job.result_summary_json == evidence
-                    and (job.payload_json or {}).get('verification_evidence') == evidence)
+            require(
+                job is not None
+                and job.status == 'succeeded'
+                and job.completed_at is not None
+                and job.active_deduplication_key is None
+                and job.celery_task_id == task_id
+                and job.result_type == 'report_storage_verification'
+                and job.result_reference == revision
+            )
+            evidence = {
+                'verified': True,
+                'candidate_revision': revision,
+                'backend': 's3-candidate',
+                'readback_verified': True,
+            }
+            require(
+                job.result_summary_json == evidence
+                and (job.payload_json or {}).get('verification_evidence') == evidence
+            )
             require(not client.list_objects_v2(Bucket=BUCKET).get('Contents'))
             mark(stage)
             mark('REAL_S3_CANDIDATE_READBACK')
@@ -256,8 +321,14 @@ def main() -> None:
             require(s3_uri.startswith('s3:'))
             require(build_report_download_path(local_uri).read_bytes() == local_payload)
             require(build_report_download_path(s3_uri).read_bytes() == s3_payload)
-            historical = Report(name='Synthetic S3 report', report_type='fixture', output_format='txt',
-                                status='ready', file_path=s3_uri, file_size_bytes=len(s3_payload))
+            historical = Report(
+                name='Synthetic S3 report',
+                report_type='fixture',
+                output_format='txt',
+                status='ready',
+                file_path=s3_uri,
+                file_size_bytes=len(s3_payload),
+            )
             db.session.add(historical)
             db.session.commit()
             mark(stage)
@@ -265,8 +336,7 @@ def main() -> None:
         from scripts.devcontainer.report_database_fixture_worker import verify_consumers
 
         with make_app(inputs, 's3', revision).app_context() as ctx:
-            verify_consumers(ctx.app, inputs, 's3', revision, proof,
-                             [local_uri, s3_uri], [local_payload, s3_payload])
+            verify_consumers(ctx.app, inputs, 's3', revision, proof, [local_uri, s3_uri], [local_payload, s3_payload])
             mark(stage)
         stage = 'S3_STRICT_READINESS'
         from scripts.devcontainer.report_database_fixture_worker import verify_transition_readiness
@@ -285,18 +355,31 @@ def main() -> None:
             source.write_bytes(rollback_payload)
             rollback_uri = save_report_file(source, 'local-after.txt', content_type='text/plain').uri
             require(rollback_uri.startswith('local:'))
-            for uri, expected in ((local_uri, local_payload), (s3_uri, s3_payload),
-                                  (rollback_uri, rollback_payload)):
+            for uri, expected in ((local_uri, local_payload), (s3_uri, s3_payload), (rollback_uri, rollback_payload)):
                 require(build_report_download_path(uri).read_bytes() == expected)
-            db.session.add(Report(name='Synthetic rollback report', report_type='fixture',
-                                  output_format='txt', status='ready', file_path=rollback_uri,
-                                  file_size_bytes=len(rollback_payload)))
+            db.session.add(
+                Report(
+                    name='Synthetic rollback report',
+                    report_type='fixture',
+                    output_format='txt',
+                    status='ready',
+                    file_path=rollback_uri,
+                    file_size_bytes=len(rollback_payload),
+                )
+            )
             db.session.commit()
             mark(stage)
         stage = 'RETAINED_READER_CONSUMER_CONVERGENCE'
         with make_app(inputs, 'local', revision).app_context() as ctx:
-            verify_consumers(ctx.app, inputs, 'local', revision, proof,
-                             [local_uri, s3_uri, rollback_uri], [local_payload, s3_payload, rollback_payload])
+            verify_consumers(
+                ctx.app,
+                inputs,
+                'local',
+                revision,
+                proof,
+                [local_uri, s3_uri, rollback_uri],
+                [local_payload, s3_payload, rollback_payload],
+            )
             mark(stage)
         stage = 'RETAINED_READER_STRICT_READINESS'
         with make_app(inputs, 'local', revision).app_context() as ctx:
@@ -336,12 +419,22 @@ def main() -> None:
         with tarfile.open(ROOT / 'local-checkpoint.tar.gz', 'x:gz') as archive:
             archive.add(ROOT / 'local', arcname='local')
         with (ROOT / 'recovery-handoff.json').open('x', encoding='utf-8') as handoff:
-            json.dump({
-                'inputs': inputs, 'revision': revision, 'proof': proof,
-                'artifacts': [[uri, payload.hex()] for uri, payload in (
-                    (local_uri, local_payload), (s3_uri, s3_payload), (rollback_uri, rollback_payload),
-                )],
-            }, handoff)
+            json.dump(
+                {
+                    'inputs': inputs,
+                    'revision': revision,
+                    'proof': proof,
+                    'artifacts': [
+                        [uri, payload.hex()]
+                        for uri, payload in (
+                            (local_uri, local_payload),
+                            (s3_uri, s3_payload),
+                            (rollback_uri, rollback_payload),
+                        )
+                    ],
+                },
+                handoff,
+            )
         mark(stage)
     except Exception:
         print('REPORT_DATABASE_ADAPTER_QUALIFICATION=FAIL stage=' + stage, flush=True)
@@ -392,11 +485,15 @@ def recover() -> None:
             mark(stage)
         stage = 'ARTIFACT_CLEANUP'
         client = boto3.client(
-            's3', endpoint_url=ENDPOINT, region_name='us-east-1',
-            aws_access_key_id=inputs['access_key'], aws_secret_access_key=inputs['secret_key'],
+            's3',
+            endpoint_url=ENDPOINT,
+            region_name='us-east-1',
+            aws_access_key_id=inputs['access_key'],
+            aws_secret_access_key=inputs['secret_key'],
             verify=str(ROOT / 'ca.crt'),
-            config=Config(s3={'addressing_style': 'path'}, connect_timeout=2, read_timeout=3,
-                          retries={'total_max_attempts': 1}),
+            config=Config(
+                s3={'addressing_style': 'path'}, connect_timeout=2, read_timeout=3, retries={'total_max_attempts': 1}
+            ),
         )
         with make_app(inputs, 'local', revision, recovered=True).app_context():
             from app.reports.storage.service import parse_report_storage_uri

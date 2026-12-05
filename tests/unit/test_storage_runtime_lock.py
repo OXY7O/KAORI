@@ -17,9 +17,13 @@ def postgres(monkeypatch):
     engine.dialect.name = 'postgresql'
     engine.connect.return_value = connection
     monkeypatch.setattr(runtime_lock, 'db', SimpleNamespace(engine=engine))
-    monkeypatch.setattr(runtime_lock, 'require_runtime_open', MagicMock(
-        return_value=runtime_lock.RuntimeSelection('legacy', None, None, 4),
-    ))
+    monkeypatch.setattr(
+        runtime_lock,
+        'require_runtime_open',
+        MagicMock(
+            return_value=runtime_lock.RuntimeSelection('legacy', None, None, 4),
+        ),
+    )
     return engine, connection
 
 
@@ -77,9 +81,13 @@ def test_uncertain_unlock_invalidates_connection(postgres):
 
 
 def test_sqlite_rejects_transition_and_reuses_nested_operation(monkeypatch):
-    monkeypatch.setattr(runtime_lock, 'db', SimpleNamespace(
-        engine=SimpleNamespace(dialect=SimpleNamespace(name='sqlite')),
-    ))
+    monkeypatch.setattr(
+        runtime_lock,
+        'db',
+        SimpleNamespace(
+            engine=SimpleNamespace(dialect=SimpleNamespace(name='sqlite')),
+        ),
+    )
     with runtime_lock.storage_runtime_lock('report'):
         with runtime_lock.storage_runtime_lock('report'):
             with pytest.raises(runtime_lock.StorageRuntimeBusy):
@@ -162,8 +170,10 @@ def test_explicit_pair_lock_holds_both_domains(postgres):
             with runtime_lock.storage_runtime_lock('report'):
                 pytest.fail('Shared operation entered paired drain')
     assert [call.args[1]['key'] for call in connection.execute.call_args_list] == [
-        'kaori:storage-runtime:archive', 'kaori:storage-runtime:report',
-        'kaori:storage-runtime:report', 'kaori:storage-runtime:archive',
+        'kaori:storage-runtime:archive',
+        'kaori:storage-runtime:report',
+        'kaori:storage-runtime:report',
+        'kaori:storage-runtime:archive',
     ]
     with pytest.raises(runtime_lock.StorageRuntimeBusy):
         runtime_lock.require_exclusive_runtime_lock('report')
@@ -176,18 +186,24 @@ def test_pair_contention_releases_first_domain(postgres):
         with runtime_lock.storage_runtime_pair_lock():
             pytest.fail('Partial pair entered')
     assert [call.args[1]['key'] for call in connection.execute.call_args_list] == [
-        'kaori:storage-runtime:archive', 'kaori:storage-runtime:report', 'kaori:storage-runtime:archive',
+        'kaori:storage-runtime:archive',
+        'kaori:storage-runtime:report',
+        'kaori:storage-runtime:archive',
     ]
 
-@pytest.mark.parametrize(('job_type', 'scope_key', 'domains'), [
-    ('report_generation', 'cluster', ['report']),
-    ('report_schedule', 'due', ['report']),
-    ('report_storage', 's3-candidate', ['report']),
-    ('data_lifecycle', 'generated_report', ['report', 'archive']),
-    ('data_lifecycle', 'operational_activity', ['archive']),
-    ('data_lifecycle', 's3', ['archive']),
-    ('inventory', 'cluster', []),
-])
+
+@pytest.mark.parametrize(
+    ('job_type', 'scope_key', 'domains'),
+    [
+        ('report_generation', 'cluster', ['report']),
+        ('report_schedule', 'due', ['report']),
+        ('report_storage', 's3-candidate', ['report']),
+        ('data_lifecycle', 'generated_report', ['report', 'archive']),
+        ('data_lifecycle', 'operational_activity', ['archive']),
+        ('data_lifecycle', 's3', ['archive']),
+        ('inventory', 'cluster', []),
+    ],
+)
 def test_canonical_storage_dispatch_uses_shared_domain_ownership(postgres, job_type, scope_key, domains):
     _, connection = postgres
     with runtime_lock.storage_job_dispatch_guard(job_type, scope_key):

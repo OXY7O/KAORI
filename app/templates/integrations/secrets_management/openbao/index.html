@@ -6,8 +6,9 @@
 {% block title %}OpenBao Integrations · KAORI{% endblock title %}
 {% block dashboard_content %}
     <div class="kaori-integration-semantic space-y-6">
-        {{ provider_front.hero("key-round", "shield-check", "OpenBao Integrations", "Review local OpenBao evidence without granting credential authority.", pagination.total_items, 0, 0, "Attention" if pagination.total_items else "Not Configured", url_for("openbao.new_instance"), register_label="Register External Connection") }}
-        <section class="{{ table_ui.block_classes() }}" aria-label="OpenBao Connection Registry">
+        {{ provider_front.hero("key-round", "shield-check", "OpenBao Integrations", "Review local OpenBao evidence without granting credential authority.", pagination.total_items, 0, 0, "Attention" if pagination.total_items else "Not Configured", url_for("openbao.new_instance") , register_label="Register External Connection") }}
+        <section class="{{ table_ui.block_classes() }}"
+                 aria-label="OpenBao Connection Registry">
             <header class="{{ table_ui.block_header_classes() }}">
                 <div>
                     <h2 class="{{ table_ui.block_title_classes() }}">OpenBao Connection Registry</h2>
@@ -31,10 +32,13 @@
                                 <td class="px-4 py-3">{{ row.detected_version or 'Unknown' }}</td>
                                 <td class="px-4 py-3">{{ row.integration_instance.health_status or 'Unknown' }}</td>
                                 <td class="px-4 py-3">{{ row.integration_instance.readiness_status or 'Validation required' }}</td>
-                                <td class="px-4 py-3"><a class="{{ table_ui.action_classes() }}" href="{{ url_for('openbao.detail', instance_id=row.id) }}">Review</a></td>
+                                <td class="px-4 py-3"><a class="{{ table_ui.action_classes() }}"
+   href="{{ url_for('openbao.detail', instance_id=row.id) }}">Review</a></td>
                             </tr>
                         {% else %}
-                            <tr><td colspan="6" class="px-4 py-6 text-content-muted">No registered OpenBao connections. Register an external connection or use the deployment-owned internal CLI.</td></tr>
+                            <tr>
+                                <td colspan="6" class="px-4 py-6 text-content-muted">No registered OpenBao connections. Register an external connection or use the deployment-owned internal CLI.</td>
+                            </tr>
                         {% endfor %}
                     </tbody>
                 </table>

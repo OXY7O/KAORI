@@ -863,7 +863,9 @@ def test_settings_account_profile_activity_credentials_visual_qa(
                     expect(filters.locator('select[name="status"]')).to_have_value('error')
                     expect(filters.locator('select[name="time_range"]')).to_have_value('7d')
                     expect(filters).to_have_attribute('hx-indicator', '#personal-activity-loading')
-                    expect(history.get_by_role('link', name='Clear Filters')).to_have_attribute('hx-indicator', '#personal-activity-loading')
+                    expect(history.get_by_role('link', name='Clear Filters')).to_have_attribute(
+                        'hx-indicator', '#personal-activity-loading'
+                    )
                     rows = workspace.get_by_role('combobox', name='Records per page')
                     expect(rows.locator('..')).to_have_attribute('hx-indicator', '#personal-activity-loading')
                     expect(rows).to_have_value('5')
@@ -973,7 +975,6 @@ def test_settings_account_profile_activity_credentials_visual_qa(
                             assert abs(left_row['height'] - right_row['height']) <= 1, geometry
                     else:
                         assert right['y'] >= left['y'] + left['height'], geometry
-
 
                 _assert_query_tab_strip_has_no_vertical_overflow(
                     page, expect_horizontal_scroll=viewport_name in {'mobile', 'small-mobile'}

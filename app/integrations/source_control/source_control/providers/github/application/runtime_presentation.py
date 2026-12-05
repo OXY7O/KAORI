@@ -183,8 +183,9 @@ def _runtime_observation_context(installation: SourceInstallation) -> dict:
         except (TypeError, ValueError):
             cutoff_valid = False
     latest = (
-        current.order_by(IntegrationRuntimeObservation.observed_at.desc(), IntegrationRuntimeObservation.id.desc())
-        .first()
+        current.order_by(
+            IntegrationRuntimeObservation.observed_at.desc(), IntegrationRuntimeObservation.id.desc()
+        ).first()
         if cutoff_valid and canonical.last_checked_at is not None
         else None
     )

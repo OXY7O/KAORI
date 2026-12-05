@@ -123,7 +123,9 @@ def finalize_file_rotation(
     fds: dict[str, int] = {}
     try:
         if (
-            scope not in _FILE_SCOPES or not _isolated_project(project) or not root.is_absolute()
+            scope not in _FILE_SCOPES
+            or not _isolated_project(project)
+            or not root.is_absolute()
             or str(UUID(cluster_id)) != cluster_id
         ):
             raise _deny()
@@ -143,11 +145,16 @@ def finalize_file_rotation(
         staged = _read(pending_fd, 'staged.json')
         generation = intent['generation_ref']
         if (
-            not _REF.fullmatch(generation) or intent['scope'] != scope or intent['cluster_id'] != cluster_id
-            or staged['scope'] != scope or staged['cluster_id'] != cluster_id
-            or staged['generation_ref'] != generation or intent['consumers'] != list(consumers)
+            not _REF.fullmatch(generation)
+            or intent['scope'] != scope
+            or intent['cluster_id'] != cluster_id
+            or staged['scope'] != scope
+            or staged['cluster_id'] != cluster_id
+            or staged['generation_ref'] != generation
+            or intent['consumers'] != list(consumers)
             or _read(pending_fd, 'cutover-complete.json') != {'generation_ref': generation}
-            or set(intent['prior_refs']) != set(consumers) or set(intent['successor_refs']) != set(consumers)
+            or set(intent['prior_refs']) != set(consumers)
+            or set(intent['successor_refs']) != set(consumers)
             or len(staged['consumers']) != len(consumers)
         ):
             raise _deny()
@@ -164,7 +171,9 @@ def finalize_file_rotation(
             prior_ref = intent['prior_refs'][consumer]
             receipt = staged_entries[consumer]
             if (
-                requested['prior_ref'] != prior_ref or requested['successor_ref'] != ref or ref == prior_ref
+                requested['prior_ref'] != prior_ref
+                or requested['successor_ref'] != ref
+                or ref == prior_ref
                 or receipt['delivery_ref'] != ref
                 or _read(pending_fd, consumer + '.verified.json') != receipt
                 or _read(pending_fd, consumer + '.cutover-verified.json') != {'delivery_ref': ref}
@@ -174,9 +183,12 @@ def finalize_file_rotation(
             successors[consumer] = _entry(ref, receipt['accessor'])
             item = current[consumer]
             if (
-                item.consumer != consumer or not item.directory.is_absolute()
+                item.consumer != consumer
+                or not item.directory.is_absolute()
                 or item.directory.resolve(strict=True) != item.directory
-                or item.directory == root or root in item.directory.parents or item.directory in root.parents
+                or item.directory == root
+                or root in item.directory.parents
+                or item.directory in root.parents
                 or _entry(item.delivery_ref, item.accessor) not in (previous[consumer], successors[consumer])
             ):
                 raise _deny()
@@ -191,8 +203,13 @@ def finalize_file_rotation(
             observation = observe(consumer, CurrentDelivery(ref, value, receipt['accessor']))
             if (
                 expiry_state(
-                    observation, scope=scope, cluster_id=cluster_id, delivery_ref=ref, now=datetime.now(UTC),
-                ) != 'healthy'
+                    observation,
+                    scope=scope,
+                    cluster_id=cluster_id,
+                    delivery_ref=ref,
+                    now=datetime.now(UTC),
+                )
+                != 'healthy'
                 or verify_consumer(consumer, ref) is not True
             ):
                 raise _deny()
@@ -208,19 +225,25 @@ def finalize_file_rotation(
             raise _deny()
         token = acquire_operator_token(authority=scope + '-retirement', cluster_id=cluster_id)
         transport = KV2HTTPTransport(
-            endpoint='https://secret-store:8200', provider_label=OpenBaoClient.provider_label,
-            allowed_origins_env=OpenBaoClient.allowed_origins_env, ca_bundle_env=OpenBaoClient.ca_bundle_env,
+            endpoint='https://secret-store:8200',
+            provider_label=OpenBaoClient.provider_label,
+            allowed_origins_env=OpenBaoClient.allowed_origins_env,
+            ca_bundle_env=OpenBaoClient.ca_bundle_env,
         )
         _native_role(transport, cluster_id=cluster_id, token=token, scope=scope)
         role = '/v1/auth/' + _ROLE_PATHS[scope]
         for consumer, entry in successors.items():
             code, response = transport._request(
-                role + '/secret-id-accessor/lookup', method='POST', token=token,
+                role + '/secret-id-accessor/lookup',
+                method='POST',
+                token=token,
                 payload={'secret_id_accessor': entry['accessor']},
             )
             data = response.get('data')
             if (
-                code != 200 or not isinstance(data, dict) or data.get('secret_id_accessor') != entry['accessor']
+                code != 200
+                or not isinstance(data, dict)
+                or data.get('secret_id_accessor') != entry['accessor']
                 or data.get('metadata') != {'kaori_consumer': consumer, 'kaori_delivery_ref': entry['delivery_ref']}
             ):
                 raise _deny()
@@ -251,13 +274,18 @@ def finalize_file_rotation(
                 value = _secret(pending_fd, consumer + '.previous-secret-id')
                 proof = observe(consumer, CurrentDelivery(prior['delivery_ref'], value, prior['accessor']))
                 if expiry_state(
-                    proof, scope=scope, cluster_id=cluster_id, delivery_ref=prior['delivery_ref'],
+                    proof,
+                    scope=scope,
+                    cluster_id=cluster_id,
+                    delivery_ref=prior['delivery_ref'],
                     now=datetime.now(UTC),
                 ) not in ('healthy', 'rotation_due'):
                     raise _deny()
                 _json(pending_fd, name, marker)
                 code, _ = transport._request(
-                    role + '/secret-id-accessor/destroy', method='POST', token=token,
+                    role + '/secret-id-accessor/destroy',
+                    method='POST',
+                    token=token,
                     payload={'secret_id_accessor': prior['accessor']},
                 )
                 if code not in (200, 204):
@@ -352,8 +380,10 @@ def file_cycle(
     try:
         consumers = _DEVELOPMENT_SCOPES.get(scope)
         if (
-            not _isolated_project(project) or scope not in ('report', 'archive', 'ldap-1')
-            or consumers is None or set(deployment) != set(consumers)
+            not _isolated_project(project)
+            or scope not in ('report', 'archive', 'ldap-1')
+            or consumers is None
+            or set(deployment) != set(consumers)
         ):
             raise _cycle_denied()
         fd = _open_root(root, cluster_id)
@@ -381,8 +411,13 @@ def file_cycle(
             if _exists(pending_fd, 'cutover-intent.json') or not _exists(pending_fd, 'staged.json'):
                 raise _cycle_denied()
             publish_directory_successors(
-                root=root, project=project, scope=scope, cluster_id=cluster_id,
-                current=current, observe=observe, verify_consumer=verify_consumer,
+                root=root,
+                project=project,
+                scope=scope,
+                cluster_id=cluster_id,
+                current=current,
+                observe=observe,
+                verify_consumer=verify_consumer,
             )
             return CycleResult(scope, 'cutover_complete')
 
@@ -395,8 +430,11 @@ def file_cycle(
         values = set()
         for consumer, item in current.items():
             if (
-                not item.directory.is_absolute() or item.directory.resolve(strict=True) != item.directory
-                or item.directory == root or root in item.directory.parents or item.directory in root.parents
+                not item.directory.is_absolute()
+                or item.directory.resolve(strict=True) != item.directory
+                or item.directory == root
+                or root in item.directory.parents
+                or item.directory in root.parents
             ):
                 raise _cycle_denied()
             directory_fd = os.open(item.directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
@@ -412,8 +450,12 @@ def file_cycle(
             observation = observe(consumer, CurrentDelivery(item.delivery_ref, secret, item.accessor))
             rows.append(ConsumerExpiry(consumer, scope, cluster_id, item.delivery_ref, observation))
         plan = plan_development_rotation(
-            tuple(rows), scope=scope, cluster_id=cluster_id, expected=refs,
-            now=datetime.now(UTC), execution_budget=execution_budget,
+            tuple(rows),
+            scope=scope,
+            cluster_id=cluster_id,
+            expected=refs,
+            now=datetime.now(UTC),
+            execution_budget=execution_budget,
         )
         if plan.mode == 'not_due':
             return CycleResult(scope, 'not_due')

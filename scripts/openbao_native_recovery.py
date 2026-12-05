@@ -5,6 +5,7 @@ Operator credentials remain in process memory; native provider owns authenticati
 quorum and token issuance. Only the fixed private server origin is admitted.
 Explicit bundled material recovery reuses the existing protected envelope writer.
 """
+
 from __future__ import annotations
 
 import base64
@@ -47,14 +48,22 @@ RULES = (
     ('sys/generate-root-token/attempt', ('read', 'update', 'delete')),
     ('sys/generate-root-token/update', ('update',)),
 )
-POLICY_TEXT = '\n\n'.join(
-    'path "' + path + '" {\n  capabilities = [' + ', '.join('"' + cap + '"' for cap in caps) + ']\n}'
-    for path, caps in RULES
-) + '\n'
+POLICY_TEXT = (
+    '\n\n'.join(
+        'path "' + path + '" {\n  capabilities = [' + ', '.join('"' + cap + '"' for cap in caps) + ']\n}'
+        for path, caps in RULES
+    )
+    + '\n'
+)
 USER_SETTINGS = {
-    'token_policies': [POLICY], 'token_no_default_policy': True,
-    'token_type': 'service', 'token_ttl': TTL, 'token_max_ttl': MAX_TTL,
-    'token_explicit_max_ttl': MAX_TTL, 'token_period': 0, 'token_num_uses': 0,
+    'token_policies': [POLICY],
+    'token_no_default_policy': True,
+    'token_type': 'service',
+    'token_ttl': TTL,
+    'token_max_ttl': MAX_TTL,
+    'token_explicit_max_ttl': MAX_TTL,
+    'token_period': 0,
+    'token_num_uses': 0,
 }
 
 
@@ -107,7 +116,9 @@ def revoke(transport, token: str) -> None:
 
 def operator_login(transport, password: str) -> str:
     code, body = transport._request(
-        f'/v1/auth/{MOUNT}/login/{USER}', method='POST', payload={'password': password},
+        f'/v1/auth/{MOUNT}/login/{USER}',
+        method='POST',
+        payload={'password': password},
     )
     auth = body.get('auth')
     token = auth.get('client_token') if isinstance(auth, dict) else None
@@ -119,7 +130,8 @@ def operator_login(transport, password: str) -> str:
             and observed.get('identity_policies') in (None, [])
             and observed.get('path') == f'auth/{MOUNT}/login/{USER}'
             and observed.get('type') == 'service'
-            and type(observed.get('ttl')) is int and 0 < observed['ttl'] <= TTL
+            and type(observed.get('ttl')) is int
+            and 0 < observed['ttl'] <= TTL
             and observed.get('creation_ttl') == TTL
             and observed.get('explicit_max_ttl') == MAX_TTL
         )
@@ -149,8 +161,12 @@ def enroll(transport, cluster_id: str, initial_root: str, password: str) -> None
     with recovery_stage('recovery authentication mount creation'):
         write(transport, '/v1/sys/auth/' + MOUNT, token=initial_root, payload={'type': 'userpass'})
     with recovery_stage('recovery operator account creation'):
-        write(transport, f'/v1/auth/{MOUNT}/users/{USER}', token=initial_root,
-              payload={'password': password, **USER_SETTINGS})
+        write(
+            transport,
+            f'/v1/auth/{MOUNT}/users/{USER}',
+            token=initial_root,
+            payload={'password': password, **USER_SETTINGS},
+        )
     with recovery_stage('recovery operator configuration readback'):
         verify_enrolled_identity(transport, cluster_id, initial_root)
     with recovery_stage('recovery operator authentication'):
@@ -181,9 +197,14 @@ def verify_enrolled_identity(transport, cluster_id: str, root: str) -> None:
 
 def require_idle(transport, token: str) -> dict:
     status = data(transport, ATTEMPT, token=token)
-    require(status.get('started') is False and status.get('complete') is False
-            and status.get('progress') == 0 and status.get('required') == 3
-            and type(status.get('otp_length')) is int and 16 <= status['otp_length'] <= 128)
+    require(
+        status.get('started') is False
+        and status.get('complete') is False
+        and status.get('progress') == 0
+        and status.get('required') == 3
+        and type(status.get('otp_length')) is int
+        and 16 <= status['otp_length'] <= 128
+    )
     return status
 
 
@@ -223,7 +244,10 @@ def decode_native_token(encoded: str, otp: str) -> str:
 
 
 def startup_recovery_preflight(
-    references: list[str], *, external_source: str | None = None, cluster_id: str | None = None,
+    references: list[str],
+    *,
+    external_source: str | None = None,
+    cluster_id: str | None = None,
 ) -> None:
     """Validate the exact recovery boundary before generating root."""
     from scripts.devcontainer import provision_native_startup as startup
@@ -231,8 +255,12 @@ def startup_recovery_preflight(
     startup._server_target()
     startup._recovery_versions(references, server=True)
     info = startup.OUTPUT.lstat()
-    require(stat.S_ISDIR(info.st_mode) and info.st_uid == os.geteuid()
-            and stat.S_IMODE(info.st_mode) == 0o700 and not any(startup.OUTPUT.iterdir()))
+    require(
+        stat.S_ISDIR(info.st_mode)
+        and info.st_uid == os.geteuid()
+        and stat.S_IMODE(info.st_mode) == 0o700
+        and not any(startup.OUTPUT.iterdir())
+    )
     if external_source is not None:
         from scripts.server_database_boundary import external_committed_recovery_database_admission
 
@@ -250,7 +278,12 @@ def startup_recovery_preflight(
 
 
 def recover_startup_material(
-    transport, cluster_id: str, root: str, references: list[str], *, external_source: str | None = None,
+    transport,
+    cluster_id: str,
+    root: str,
+    references: list[str],
+    *,
+    external_source: str | None = None,
 ) -> None:
     """Reuse exact-version delivery and comparison; no legacy fallback."""
     from app.integrations.secrets_management.secrets_pki.providers.openbao import native_checkpoint
@@ -278,13 +311,13 @@ def recover_startup_material(
         else:
             startup.recover(cluster_id, root, references, server=True, external_source=external_source)
         versions = startup._recovery_versions(references, server=True)
-        require({path.name for path in startup.OUTPUT.iterdir()} ==
-                {f'{scope}.json' for scope in versions})
+        require({path.name for path in startup.OUTPUT.iterdir()} == {f'{scope}.json' for scope in versions})
         if external_source is None:
             startup.recover(cluster_id, root, references, server=True, compare_only=True)
         else:
-            startup.recover(cluster_id, root, references, server=True, compare_only=True,
-                            external_source=external_source)
+            startup.recover(
+                cluster_id, root, references, server=True, compare_only=True, external_source=external_source
+            )
         fd = os.open(startup.OUTPUT, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         try:
             os.fsync(fd)
@@ -299,15 +332,24 @@ def certificate_recovery_inputs(fingerprints: list[str]) -> tuple[str, str]:
 
     from app.integrations.secrets_management.secrets_pki.providers.openbao import native_checkpoint, native_registration
 
-    require(len(fingerprints) == 4 and len(set(fingerprints)) == 4
-            and all(re.fullmatch(r'[0-9a-f]{64}', value) is not None for value in fingerprints))
-    leaves = (native_registration.read_public_leaf(native_checkpoint.PUBLIC_LEAF),
-              native_registration.registration_leaf())
+    require(
+        len(fingerprints) == 4
+        and len(set(fingerprints)) == 4
+        and all(re.fullmatch(r'[0-9a-f]{64}', value) is not None for value in fingerprints)
+    )
+    leaves = (
+        native_registration.read_public_leaf(native_checkpoint.PUBLIC_LEAF),
+        native_registration.registration_leaf(),
+    )
     certificates = [native_registration.exact_registration_leaf(pem) for pem in leaves]
     require([cert.fingerprint(hashes.SHA256()).hex() for cert in certificates] == fingerprints[2:])
-    keys = [cert.public_key().public_bytes(
-        serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo,
-    ) for cert in certificates]
+    keys = [
+        cert.public_key().public_bytes(
+            serialization.Encoding.DER,
+            serialization.PublicFormat.SubjectPublicKeyInfo,
+        )
+        for cert in certificates
+    ]
     require(keys[0] != keys[1])
     return leaves
 
@@ -318,10 +360,14 @@ def retired_credential_response(code: int, body: dict, *, kind: str) -> bool:
     if type(errors) is not list or not errors or not all(isinstance(item, str) for item in errors):
         return False
     if kind == 'certificate':
-        return code == 400 and any(item.lower() in (
-            'invalid certificate or no client certificate supplied',
-            'no chain matching all constraints could be found for this login certificate',
-        ) for item in errors)
+        return code == 400 and any(
+            item.lower()
+            in (
+                'invalid certificate or no client certificate supplied',
+                'no chain matching all constraints could be found for this login certificate',
+            )
+            for item in errors
+        )
     if kind == 'token':
         return code == 403 and any(item.lower() in ('permission denied', 'invalid token') for item in errors)
     if kind == 'accessor':
@@ -343,21 +389,33 @@ def negative_certificate_inputs(fingerprints: list[str]) -> dict[str, tuple[str,
     certificate_recovery_inputs(fingerprints)
     result = {}
     keys = []
-    for name, fingerprint in zip(('old-checkpoint', 'old-registration', 'new-checkpoint', 'new-registration'),
-                                 fingerprints, strict=True):
+    for name, fingerprint in zip(
+        ('old-checkpoint', 'old-registration', 'new-checkpoint', 'new-registration'), fingerprints, strict=True
+    ):
         directory = Path('/run/kaori/negative-custody') / name
         leaf, key = directory / 'client.crt', directory / 'client.key'
         for path, mode in ((leaf, 0o644), (key, 0o600)):
             info = path.lstat()
-            require(stat.S_ISREG(info.st_mode) and info.st_uid == os.geteuid()
-                    and stat.S_IMODE(info.st_mode) == mode and info.st_nlink == 1
-                    and 0 < info.st_size <= 16384 and bool(os.statvfs(path).f_flag & os.ST_RDONLY))
+            require(
+                stat.S_ISREG(info.st_mode)
+                and info.st_uid == os.geteuid()
+                and stat.S_IMODE(info.st_mode) == mode
+                and info.st_nlink == 1
+                and 0 < info.st_size <= 16384
+                and bool(os.statvfs(path).f_flag & os.ST_RDONLY)
+            )
         cert = native_registration.exact_registration_leaf(leaf.read_text(encoding='ascii'))
         require(cert.fingerprint(hashes.SHA256()).hex() == fingerprint)
         private = serialization.load_pem_private_key(key.read_bytes(), password=None)
-        public = cert.public_key().public_bytes(serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)
-        require(private.public_key().public_bytes(serialization.Encoding.DER,
-                                                  serialization.PublicFormat.SubjectPublicKeyInfo) == public)
+        public = cert.public_key().public_bytes(
+            serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo
+        )
+        require(
+            private.public_key().public_bytes(
+                serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo
+            )
+            == public
+        )
         keys.append(public)
         result[name] = (str(leaf), str(key))
     require(len(set(keys)) == 4)
@@ -372,9 +430,15 @@ def negative_certificate_login(mount: str, role: str, pair: tuple[str, str]) -> 
     try:
         with requests.Session() as session:
             session.trust_env = False
-            with session.post('https://secret-store:8200/v1/auth/' + mount + '/login',
-                              json={'name': role}, cert=pair, verify='/run/kaori/operator-ca.crt',
-                              timeout=5, allow_redirects=False, stream=True) as response:
+            with session.post(
+                'https://secret-store:8200/v1/auth/' + mount + '/login',
+                json={'name': role},
+                cert=pair,
+                verify='/run/kaori/operator-ca.crt',
+                timeout=5,
+                allow_redirects=False,
+                stream=True,
+            ) as response:
                 content = bytearray()
                 for chunk in response.iter_content(chunk_size=8192):
                     content.extend(chunk)
@@ -389,18 +453,31 @@ def negative_certificate_login(mount: str, role: str, pair: tuple[str, str]) -> 
 def negative_token_identity(transport, token: str, accessor: str, mount: str, policy: str) -> int:
     observed = data(transport, LOOKUP, token=token)
     ttl = observed.get('ttl')
-    require(observed.get('accessor') == accessor and observed.get('path') == f'auth/{mount}/login'
-            and observed.get('policies') == [policy] and observed.get('identity_policies') in (None, [])
-            and observed.get('type') == 'service' and observed.get('renewable') is True
-            and observed.get('creation_ttl') == 300 and observed.get('explicit_max_ttl') == 900
-            and previous_token_live(ttl, 0))
+    require(
+        observed.get('accessor') == accessor
+        and observed.get('path') == f'auth/{mount}/login'
+        and observed.get('policies') == [policy]
+        and observed.get('identity_policies') in (None, [])
+        and observed.get('type') == 'service'
+        and observed.get('renewable') is True
+        and observed.get('creation_ttl') == 300
+        and observed.get('explicit_max_ttl') == 900
+        and previous_token_live(ttl, 0)
+    )
     assert type(ttl) is int
     return ttl
 
 
-def prove_native_role_retirement(transport, root: str, mount: str, role: str, policy: str,
-                                 old_pair: tuple[str, str], new_pair: tuple[str, str],
-                                 replace: Callable[[], None]) -> None:
+def prove_native_role_retirement(
+    transport,
+    root: str,
+    mount: str,
+    role: str,
+    policy: str,
+    old_pair: tuple[str, str],
+    new_pair: tuple[str, str],
+    replace: Callable[[], None],
+) -> None:
     """Mint a bounded witness from the original leaf, replace once, deny, then retire positive control."""
     issued: list[tuple[str, str]] = []
 
@@ -429,10 +506,13 @@ def prove_native_role_retirement(transport, root: str, mount: str, role: str, po
         replace()
         login(old_pair, denied=True)
         code, body = transport._request(LOOKUP, token=old[0])
-        require(retired_credential_response(code, body, kind='token')
-                and previous_token_live(ttl, time.monotonic() - started))
-        code, body = transport._request('/v1/auth/token/lookup-accessor', method='POST', token=root,
-                                        payload={'accessor': old[1]})
+        require(
+            retired_credential_response(code, body, kind='token')
+            and previous_token_live(ttl, time.monotonic() - started)
+        )
+        code, body = transport._request(
+            '/v1/auth/token/lookup-accessor', method='POST', token=root, payload={'accessor': old[1]}
+        )
         require(retired_credential_response(code, body, kind='accessor'))
         fresh = login(new_pair)
         require(fresh is not None and fresh[0] != old[0] and fresh[1] != old[1])
@@ -451,7 +531,9 @@ def prove_native_role_retirement(transport, root: str, mount: str, role: str, po
         issued.clear()
 
 
-def replace_native_certificate_roles(transport, cluster_id: str, root: str, fingerprints: list[str], *, negative_proof: bool = False) -> None:
+def replace_native_certificate_roles(
+    transport, cluster_id: str, root: str, fingerprints: list[str], *, negative_proof: bool = False
+) -> None:
     """Replace only the two existing exact leaf pins; never create a mount or policy."""
     from cryptography import x509
     from cryptography.hazmat.primitives import hashes, serialization
@@ -469,16 +551,24 @@ def replace_native_certificate_roles(transport, cluster_id: str, root: str, fing
     _require_current_cluster(transport, cluster_id=cluster_id)
     root_authority(transport, root)
     mounts = _read_metadata(transport, root, '/v1/sys/auth')
-    require(startup.CHECKPOINT_MOUNT + '/' not in mounts
-            and bootstrap.REGISTRATION_JWT_MOUNT + '/' not in mounts)
+    require(startup.CHECKPOINT_MOUNT + '/' not in mounts and bootstrap.REGISTRATION_JWT_MOUNT + '/' not in mounts)
     rules = [('auth/token/lookup-self', ('read',)), ('auth/token/renew-self', ('update',))]
     checkpoint_rules = list(rules)
     for path, _ in startup._startup_read_scopes(server=True).values():
         checkpoint_rules.extend([(path.replace('/data/', '/metadata/'), ('read',)), (path, ('read',))])
     specs = (
-        (native_checkpoint.MOUNT, native_checkpoint.ROLE, native_checkpoint.POLICY, bootstrap._policy(*checkpoint_rules)),
-        (native_registration.REGISTRATION_AUTH_MOUNT, native_registration.REGISTRATION_ROLE,
-         native_registration.REGISTRATION_POLICY, bootstrap._policy(*rules)),
+        (
+            native_checkpoint.MOUNT,
+            native_checkpoint.ROLE,
+            native_checkpoint.POLICY,
+            bootstrap._policy(*checkpoint_rules),
+        ),
+        (
+            native_registration.REGISTRATION_AUTH_MOUNT,
+            native_registration.REGISTRATION_ROLE,
+            native_registration.REGISTRATION_POLICY,
+            bootstrap._policy(*rules),
+        ),
     )
     old_keys = []
     new_keys = []
@@ -497,50 +587,85 @@ def replace_native_certificate_roles(transport, cluster_id: str, root: str, fing
         payload['token_policies'] = [policy]
         require(all(observed.get(key) == value for key, value in payload.items() if key != 'certificate'))
         # Do not silently remove additional constraints or accept a CA/bundle.
-        require(all(observed.get(key) in (None, [], '') for key in (
-            'allowed_names', 'allowed_common_names', 'allowed_dns_sans', 'allowed_email_sans',
-            'allowed_uri_sans', 'allowed_organizational_units', 'required_extensions',
-            'allowed_metadata_extensions', 'token_bound_cidrs', 'ocsp_ca_certificates',
-            'ocsp_servers_override',
-        )) and all(observed.get(key) in (None, False) for key in (
-            'ocsp_enabled', 'ocsp_fail_open', 'ocsp_query_all_servers',
-        )))
+        require(
+            all(
+                observed.get(key) in (None, [], '')
+                for key in (
+                    'allowed_names',
+                    'allowed_common_names',
+                    'allowed_dns_sans',
+                    'allowed_email_sans',
+                    'allowed_uri_sans',
+                    'allowed_organizational_units',
+                    'required_extensions',
+                    'allowed_metadata_extensions',
+                    'token_bound_cidrs',
+                    'ocsp_ca_certificates',
+                    'ocsp_servers_override',
+                )
+            )
+            and all(
+                observed.get(key) in (None, False)
+                for key in (
+                    'ocsp_enabled',
+                    'ocsp_fail_open',
+                    'ocsp_query_all_servers',
+                )
+            )
+        )
         pem = observed.get('certificate')
         require(isinstance(pem, str) and 0 < len(pem) <= 16_384)
         old = x509.load_pem_x509_certificate(pem.encode('ascii'))
-        require(old.public_bytes(serialization.Encoding.PEM).strip() == pem.strip().encode('ascii').replace(b'\r\n', b'\n')
-                and not old.extensions.get_extension_for_class(x509.BasicConstraints).value.ca
-                and list(old.extensions.get_extension_for_class(x509.ExtendedKeyUsage).value) == [ExtendedKeyUsageOID.CLIENT_AUTH]
-                and old.fingerprint(hashes.SHA256()).hex() == old_fingerprint)
+        require(
+            old.public_bytes(serialization.Encoding.PEM).strip() == pem.strip().encode('ascii').replace(b'\r\n', b'\n')
+            and not old.extensions.get_extension_for_class(x509.BasicConstraints).value.ca
+            and list(old.extensions.get_extension_for_class(x509.ExtendedKeyUsage).value)
+            == [ExtendedKeyUsageOID.CLIENT_AUTH]
+            and old.fingerprint(hashes.SHA256()).hex() == old_fingerprint
+        )
         new = native_registration.exact_registration_leaf(leaf)
         for certificate, keys in ((old, old_keys), (new, new_keys)):
-            keys.append(certificate.public_key().public_bytes(
-                serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo,
-            ))
+            keys.append(
+                certificate.public_key().public_bytes(
+                    serialization.Encoding.DER,
+                    serialization.PublicFormat.SubjectPublicKeyInfo,
+                )
+            )
         plan.append((mount, role_path, payload))
     require(len(set(old_keys + new_keys)) == 4)
     require(certificate_recovery_inputs(fingerprints) == leaves)
+
     # Validate both roles completely before the first mutation. Existing
     # stopped-source/target writer fence is a mandatory host qualification.
     def replace_one(mount, role_path, payload):
         _require_current_cluster(transport, cluster_id=cluster_id)
         write(transport, role_path, token=root, payload=payload)
         current = data(transport, role_path, token=root)
-        require(native_registration.same_registration_leaf(current.get('certificate', ''), payload['certificate'])
-                and all(current.get(key) == value for key, value in payload.items() if key != 'certificate'))
+        require(
+            native_registration.same_registration_leaf(current.get('certificate', ''), payload['certificate'])
+            and all(current.get(key) == value for key, value in payload.items() if key != 'certificate')
+        )
         # Native service tokens issued by the previous leaf survive a role
         # update unless the exact auth-mount leases are retired.
         lease_prefix = f'auth/{mount}/'
         write(transport, '/v1/sys/leases/revoke-prefix/' + lease_prefix, token=root, payload={'sync': True})
         code, body = transport._request('/v1/sys/leases/lookup/' + lease_prefix, method='LIST', token=root)
         require(code == 404 or (code == 200 and body.get('data', {}).get('keys') == []))
+
     for (mount, role_path, payload), (_, role, policy, _) in zip(plan, specs, strict=True):
         if custody is None:
             replace_one(mount, role_path, payload)
         else:
-            prove_native_role_retirement(transport, root, mount, role, policy,
-                                         custody['old-' + role], custody['new-' + role],
-                                         lambda: replace_one(mount, role_path, payload))
+            prove_native_role_retirement(
+                transport,
+                root,
+                mount,
+                role,
+                policy,
+                custody['old-' + role],
+                custody['new-' + role],
+                lambda: replace_one(mount, role_path, payload),
+            )
     _require_current_cluster(transport, cluster_id=cluster_id)
 
 
@@ -550,7 +675,9 @@ def collect_recovery_shares(prompt: Callable[[str], str]) -> tuple[bytes, ...]:
     while len(shares) < 3:
         share = prompt(f'Independent custodian share {len(shares) + 1}/3: ')
         try:
-            raw = bytes.fromhex(share) if re.fullmatch(r'[0-9a-fA-F]+', share) else base64.b64decode(share, validate=True)
+            raw = (
+                bytes.fromhex(share) if re.fullmatch(r'[0-9a-fA-F]+', share) else base64.b64decode(share, validate=True)
+            )
         except (ValueError, binascii.Error):
             raw = b''
         del share
@@ -566,10 +693,17 @@ def collect_recovery_shares(prompt: Callable[[str], str]) -> tuple[bytes, ...]:
 
 
 def prove_quorum(
-    transport, cluster_id: str, operator_token: str, prompt: Callable[[str], str],
-    *, verify_identity: bool = False, startup_references: list[str] | None = None,
-    certificate_fingerprints: list[str] | None = None, external_source: str | None = None,
-    negative_proof: bool = False, prepared_shares: tuple[bytes, ...] | None = None,
+    transport,
+    cluster_id: str,
+    operator_token: str,
+    prompt: Callable[[str], str],
+    *,
+    verify_identity: bool = False,
+    startup_references: list[str] | None = None,
+    certificate_fingerprints: list[str] | None = None,
+    external_source: str | None = None,
+    negative_proof: bool = False,
+    prepared_shares: tuple[bytes, ...] | None = None,
 ) -> None:
     """Generate, perform the fixed admitted operation, then retire root."""
     require(startup_references is None or certificate_fingerprints is None)
@@ -592,8 +726,11 @@ def prove_quorum(
     import string
 
     shares = collect_recovery_shares(prompt) if prepared_shares is None else prepared_shares
-    require(len(shares) == 3 and len(set(shares)) == 3
-            and all(isinstance(share, bytes) and 16 <= len(share) <= 128 for share in shares))
+    require(
+        len(shares) == 3
+        and len(set(shares)) == 3
+        and all(isinstance(share, bytes) and 16 <= len(share) <= 128 for share in shares)
+    )
     otp = ''.join(secrets.choice(string.ascii_letters + string.digits) for _ in range(idle['otp_length']))
     print('Verifying independent recovery with OpenBao...', flush=True)
     started = data(transport, ATTEMPT, token=operator_token, method='POST', payload={'otp': otp})
@@ -601,16 +738,25 @@ def prove_quorum(
     require(isinstance(nonce, str) and str(UUID(nonce)) == nonce)
     generated = None
     try:
-        require(started.get('started') is True and started.get('complete') is False
-                and started.get('progress') == 0 and started.get('required') == 3
-                and started.get('otp_length') == len(otp))
+        require(
+            started.get('started') is True
+            and started.get('complete') is False
+            and started.get('progress') == 0
+            and started.get('required') == 3
+            and started.get('otp_length') == len(otp)
+        )
         for index, raw in enumerate(shares, start=1):
             _require_current_cluster(transport, cluster_id=cluster_id)
-            result = data(transport, UPDATE, token=operator_token, method='POST',
-                          payload={'key': raw.hex(), 'nonce': nonce})
+            result = data(
+                transport, UPDATE, token=operator_token, method='POST', payload={'key': raw.hex(), 'nonce': nonce}
+            )
             del raw
-            require(result.get('nonce') == nonce and result.get('required') == 3
-                    and result.get('progress') == index and result.get('complete') is (index == 3))
+            require(
+                result.get('nonce') == nonce
+                and result.get('required') == 3
+                and result.get('progress') == index
+                and result.get('complete') is (index == 3)
+            )
             if index < 3:
                 require(not result.get('encoded_token'))
             else:
@@ -624,11 +770,17 @@ def prove_quorum(
             if external_source is None:
                 recover_startup_material(transport, cluster_id, generated, startup_references)
             else:
-                recover_startup_material(transport, cluster_id, generated, startup_references,
-                                         external_source=external_source)
+                recover_startup_material(
+                    transport, cluster_id, generated, startup_references, external_source=external_source
+                )
         if certificate_fingerprints is not None:
-            replace_native_certificate_roles(transport, cluster_id, generated, certificate_fingerprints,
-                                             **({'negative_proof': True} if negative_proof else {}))
+            replace_native_certificate_roles(
+                transport,
+                cluster_id,
+                generated,
+                certificate_fingerprints,
+                **({'negative_proof': True} if negative_proof else {}),
+            )
         retiring = generated
         generated = None
         revoke(transport, retiring)
@@ -660,8 +812,11 @@ def confirm_recovery_input(expected: str, message: str) -> None:
     """Retry local confirmation only; never echo or log mistaken secret input."""
     print(message, flush=True)
     while hidden(f'Type {expected} to continue (input hidden): ') != expected:
-        print('Confirmation did not match. Enter the exact confirmation text, not a recovery share.',
-              file=sys.stderr, flush=True)
+        print(
+            'Confirmation did not match. Enter the exact confirmation text, not a recovery share.',
+            file=sys.stderr,
+            flush=True,
+        )
 
 
 def installer_handoff(stream: TextIO, target: str) -> tuple[str, str]:
@@ -674,8 +829,12 @@ def installer_handoff(stream: TextIO, target: str) -> tuple[str, str]:
     fields = frame.split('\n')
     require(len(fields) == 5 and fields[-1] == '' and fields[0] == target)
     root, password, confirmation = fields[1:4]
-    require(valid_token(root) and re.fullmatch(r'[!-~]{32,64}', password) is not None
-            and password == confirmation and root != password)
+    require(
+        valid_token(root)
+        and re.fullmatch(r'[!-~]{32,64}', password) is not None
+        and password == confirmation
+        and root != password
+    )
     return root, password
 
 
@@ -687,14 +846,43 @@ def main() -> None:
         install_proof = action == 'verify-install-recovery'
         if install_proof:
             action = 'verify-recovery'
-        require(action in ('enroll', 'enroll-installer-stdin', 'verify', 'rehearse', 'verify-recovery',
-                           'recover-startup', 'recover-external-startup', 'recover-certificates', 'recover-certificates-negative'))
-        require(len(sys.argv) == (9 if action == 'recover-external-startup' else 8 if action == 'recover-startup'
-                                  else 7 if action in ('recover-certificates', 'recover-certificates-negative') else 3))
+        require(
+            action
+            in (
+                'enroll',
+                'enroll-installer-stdin',
+                'verify',
+                'rehearse',
+                'verify-recovery',
+                'recover-startup',
+                'recover-external-startup',
+                'recover-certificates',
+                'recover-certificates-negative',
+            )
+        )
+        require(
+            len(sys.argv)
+            == (
+                9
+                if action == 'recover-external-startup'
+                else 8
+                if action == 'recover-startup'
+                else 7
+                if action in ('recover-certificates', 'recover-certificates-negative')
+                else 3
+            )
+        )
         external_source = sys.argv[3] if action == 'recover-external-startup' else None
-        require(external_source is None or (re.fullmatch(r'[0-9a-f]{40}', external_source) is not None
-                                           and os.getenv('APP_BUILD_SHA') == external_source))
-        references = sys.argv[4:] if external_source is not None else sys.argv[3:] if action == 'recover-startup' else None
+        require(
+            external_source is None
+            or (
+                re.fullmatch(r'[0-9a-f]{40}', external_source) is not None
+                and os.getenv('APP_BUILD_SHA') == external_source
+            )
+        )
+        references = (
+            sys.argv[4:] if external_source is not None else sys.argv[3:] if action == 'recover-startup' else None
+        )
         negative_proof = action == 'recover-certificates-negative'
         fingerprints = sys.argv[3:] if action in ('recover-certificates', 'recover-certificates-negative') else None
         require(str(UUID(cluster_id)) == cluster_id)
@@ -705,15 +893,25 @@ def main() -> None:
         else:
             require(sys.stdin.isatty() and sys.stdout.isatty())
         stage = 'isolated recovery environment validation'
-        require(os.getenv('APP_ENV') == 'production'
-                and re.fullmatch(r'kaori-app-[a-z0-9]+(?:-[a-z0-9]+)*',
-                                 os.getenv('KAORI_SERVER_NATIVE_TARGET', '')) is not None
-                and os.getenv(OpenBaoClient.allowed_origins_env) == 'https://secret-store:8200'
-                and os.getenv(OpenBaoClient.ca_bundle_env) == '/run/kaori/operator-ca.crt'
-                and not any(os.getenv(key) for key in (
-                    'BAO_TOKEN', 'VAULT_TOKEN', 'DATABASE_URL', 'KAORI_DB_MIGRATION_URL',
-                    'BAO_PG_CONNECTION_URL', 'ADMIN_PASSWORD', 'REDIS_PASSWORD',
-                )))
+        require(
+            os.getenv('APP_ENV') == 'production'
+            and re.fullmatch(r'kaori-app-[a-z0-9]+(?:-[a-z0-9]+)*', os.getenv('KAORI_SERVER_NATIVE_TARGET', ''))
+            is not None
+            and os.getenv(OpenBaoClient.allowed_origins_env) == 'https://secret-store:8200'
+            and os.getenv(OpenBaoClient.ca_bundle_env) == '/run/kaori/operator-ca.crt'
+            and not any(
+                os.getenv(key)
+                for key in (
+                    'BAO_TOKEN',
+                    'VAULT_TOKEN',
+                    'DATABASE_URL',
+                    'KAORI_DB_MIGRATION_URL',
+                    'BAO_PG_CONNECTION_URL',
+                    'ADMIN_PASSWORD',
+                    'REDIS_PASSWORD',
+                )
+            )
+        )
         target = os.environ['KAORI_SERVER_NATIVE_TARGET']
         if install_proof:
             require(target.startswith('kaori-app-uat-'))
@@ -721,10 +919,12 @@ def main() -> None:
         elif not installer:
             confirm_recovery_input(target, 'Confirm the application instance for this recovery operation.')
         stage = 'trusted provider transport setup'
-        transport = KV2HTTPTransport(endpoint='https://secret-store:8200',
-                                    provider_label=OpenBaoClient.provider_label,
-                                    allowed_origins_env=OpenBaoClient.allowed_origins_env,
-                                    ca_bundle_env=OpenBaoClient.ca_bundle_env)
+        transport = KV2HTTPTransport(
+            endpoint='https://secret-store:8200',
+            provider_label=OpenBaoClient.provider_label,
+            allowed_origins_env=OpenBaoClient.allowed_origins_env,
+            ca_bundle_env=OpenBaoClient.ca_bundle_env,
+        )
         if installer:
             stage = 'private installer input validation'
             initial_root, password = installer_handoff(sys.stdin, target)
@@ -751,9 +951,18 @@ def main() -> None:
                 negative_certificate_inputs(fingerprints)
         # Collect and validate input before scoped login or provider mutation.
         prepared_shares = None
-        if action in ('rehearse', 'verify-recovery', 'recover-startup', 'recover-external-startup', 'recover-certificates', 'recover-certificates-negative'):
+        if action in (
+            'rehearse',
+            'verify-recovery',
+            'recover-startup',
+            'recover-external-startup',
+            'recover-certificates',
+            'recover-certificates-negative',
+        ):
             stage = 'independent recovery confirmation'
-            confirmation = 'REPLACE' if fingerprints is not None else 'RECOVER' if references is not None else 'REHEARSE'
+            confirmation = (
+                'REPLACE' if fingerprints is not None else 'RECOVER' if references is not None else 'REHEARSE'
+            )
             message = 'Prepare three distinct original recovery shares. Do not enter them until prompted for share 1/3.'
             if install_proof:
                 print(message, flush=True)
@@ -773,32 +982,52 @@ def main() -> None:
         try:
             stage = 'independent recovery access verification'
             verify_operator_boundary(transport, token)
-            if action in ('rehearse', 'verify-recovery', 'recover-startup', 'recover-external-startup', 'recover-certificates', 'recover-certificates-negative'):
+            if action in (
+                'rehearse',
+                'verify-recovery',
+                'recover-startup',
+                'recover-external-startup',
+                'recover-certificates',
+                'recover-certificates-negative',
+            ):
                 stage = 'three-share recovery proof'
                 require(prepared_shares is not None)
-                prove_quorum(transport, cluster_id, token, hidden, prepared_shares=prepared_shares,
-                             verify_identity=action != 'rehearse', startup_references=references,
-                             certificate_fingerprints=fingerprints, **(
-                                 {'external_source': external_source} if external_source is not None else {}
-                             ), **({'negative_proof': True} if negative_proof else {}))
+                prove_quorum(
+                    transport,
+                    cluster_id,
+                    token,
+                    hidden,
+                    prepared_shares=prepared_shares,
+                    verify_identity=action != 'rehearse',
+                    startup_references=references,
+                    certificate_fingerprints=fingerprints,
+                    **({'external_source': external_source} if external_source is not None else {}),
+                    **({'negative_proof': True} if negative_proof else {}),
+                )
         finally:
             revoke(transport, token)
         if install_proof and os.getenv('KAORI_TECHNICAL_OUTPUT') == '0':
             print('Recovery verification completed.')
             return
-        print({
-            'verify': 'NATIVE_OPERATOR_LOGIN=PASS',
-            'rehearse': 'NATIVE_OPERATOR_REHEARSAL=PASS',
-            'verify-recovery': 'NATIVE_RECOVERY_IDENTITY=PASS; metadata only',
-            'recover-startup': 'NATIVE_INDEPENDENT_STARTUP_RECOVERY=PASS; five exact envelopes; tokens retired',
-            'recover-external-startup': 'NATIVE_EXTERNAL_STARTUP_RECOVERY=PASS; five exact envelopes; tokens retired',
-            'recover-certificates': 'NATIVE_CERTIFICATE_REPLACEMENT=PASS; login qualification pending',
-            'recover-certificates-negative': 'NATIVE_RESTORED_CREDENTIAL_NEGATIVE_PROOF=PASS 2/2; proof tokens retired',
-        }[action])
+        print(
+            {
+                'verify': 'NATIVE_OPERATOR_LOGIN=PASS',
+                'rehearse': 'NATIVE_OPERATOR_REHEARSAL=PASS',
+                'verify-recovery': 'NATIVE_RECOVERY_IDENTITY=PASS; metadata only',
+                'recover-startup': 'NATIVE_INDEPENDENT_STARTUP_RECOVERY=PASS; five exact envelopes; tokens retired',
+                'recover-external-startup': 'NATIVE_EXTERNAL_STARTUP_RECOVERY=PASS; five exact envelopes; tokens retired',
+                'recover-certificates': 'NATIVE_CERTIFICATE_REPLACEMENT=PASS; login qualification pending',
+                'recover-certificates-negative': 'NATIVE_RESTORED_CREDENTIAL_NEGATIVE_PROOF=PASS 2/2; proof tokens retired',
+            }[action]
+        )
     except RecoveryStageError as exc:
-        raise SystemExit(f'ABORT: native recovery incomplete at {exc}. Preserve target and independent custody. No automatic retry.') from None
+        raise SystemExit(
+            f'ABORT: native recovery incomplete at {exc}. Preserve target and independent custody. No automatic retry.'
+        ) from None
     except (Exception, KeyboardInterrupt):
-        raise SystemExit(f'ABORT: native recovery incomplete at {stage}. Preserve target and independent custody. No automatic retry.') from None
+        raise SystemExit(
+            f'ABORT: native recovery incomplete at {stage}. Preserve target and independent custody. No automatic retry.'
+        ) from None
 
 
 if __name__ == '__main__':

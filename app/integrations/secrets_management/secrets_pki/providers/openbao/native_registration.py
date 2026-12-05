@@ -3,6 +3,7 @@
 The installer owns the network namespace, certificate delivery and policy
 enrollment. Observation alone does not authorize registration or root retirement.
 """
+
 from __future__ import annotations
 
 import json
@@ -42,7 +43,9 @@ def _read(session: requests.Session, path: str) -> dict[str, Any]:
         with session.get(
             PROXY_ORIGIN + path,
             headers={'Accept': 'application/json', 'X-Vault-Request': 'true'},
-            timeout=5, allow_redirects=False, stream=True,
+            timeout=5,
+            allow_redirects=False,
+            stream=True,
         ) as response:
             if response.status_code != 200:
                 raise _deny()

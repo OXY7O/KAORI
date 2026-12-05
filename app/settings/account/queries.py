@@ -63,7 +63,12 @@ class PersonalActivityPage:
 
 
 def personal_authentication_history(
-    user_id: int, *, page: int = 1, per_page: int = PERSONAL_ACTIVITY_PAGE_SIZE, status: str = 'all', time_range: str = 'all',
+    user_id: int,
+    *,
+    page: int = 1,
+    per_page: int = PERSONAL_ACTIVITY_PAGE_SIZE,
+    status: str = 'all',
+    time_range: str = 'all',
     now: datetime | None = None,
 ) -> PersonalActivityPage:
     """Bound personal history before materializing rows; never accept a user selector."""
@@ -78,7 +83,9 @@ def personal_authentication_history(
     observed = query.limit(PERSONAL_ACTIVITY_MAX_RECORDS + 1).count()
     total = min(observed, PERSONAL_ACTIVITY_MAX_RECORDS)
     window = build_pagination_window(
-        total_items=total, page=page, per_page=per_page,
+        total_items=total,
+        page=page,
+        per_page=per_page,
     )
     items = (
         query.order_by(Notification.created_at.desc(), Notification.id.desc())
@@ -86,7 +93,9 @@ def personal_authentication_history(
         .limit(window.per_page)
         .all()
     )
-    return PersonalActivityPage(items, window.page, total, window.total_pages, status, time_range, observed > total, window.per_page)
+    return PersonalActivityPage(
+        items, window.page, total, window.total_pages, status, time_range, observed > total, window.per_page
+    )
 
 
 AuthenticationEventKind = Literal['success', 'failed', 'sign_out', 'expired', 'unknown']
@@ -119,8 +128,13 @@ def authentication_event_kind(event: Notification) -> AuthenticationEventKind:
 
 def authentication_activity_summary(events: list[Notification]) -> dict[str, int]:
     summary = {
-        'total': len(events), 'success': 0, 'failed': 0, 'sign_out': 0, 'expired': 0,
-        'security': 0, 'unknown': 0,
+        'total': len(events),
+        'success': 0,
+        'failed': 0,
+        'sign_out': 0,
+        'expired': 0,
+        'security': 0,
+        'unknown': 0,
     }
     for event in events:
         kind = authentication_event_kind(event)
@@ -199,13 +213,18 @@ def build_personal_security_posture(
     decision = evaluate_mfa_policy(mode, privileged=privileged, enrolled=enrolled)
     if decision.mode == MfaPolicyMode.DISABLED:
         label, tone, detail = (
-            'Disabled by Policy', 'unknown',
+            'Disabled by Policy',
+            'unknown',
             'Authenticator enrolled; sign-in challenge disabled.' if enrolled else 'No sign-in challenge is required.',
         )
     elif decision.gate == MfaGate.ENROLLMENT_REQUIRED:
         label, tone, detail = 'Enrollment Required', 'warning', 'Complete authenticator enrollment at required sign-in.'
     elif decision.gate == MfaGate.CHALLENGE:
-        label, tone, detail = 'Challenge Required', 'normal', 'A verified factor is required at the next applicable sign-in.'
+        label, tone, detail = (
+            'Challenge Required',
+            'normal',
+            'A verified factor is required at the next applicable sign-in.',
+        )
     else:
         label, tone, detail = 'Not Enrolled', 'unknown', 'Current policy does not require this account to enroll.'
     idle, absolute = session_policy.limits(privileged=privileged)
@@ -214,7 +233,10 @@ def build_personal_security_posture(
     elif not session_policy.regular_remember:
         remember_label, remember_detail = 'Disabled by Policy', 'Persistent sign-in is disabled for ordinary accounts.'
     else:
-        remember_label, remember_detail = 'Permitted by Policy', 'Where offered, sign-in remains bounded by session deadlines.'
+        remember_label, remember_detail = (
+            'Permitted by Policy',
+            'Where offered, sign-in remains bounded by session deadlines.',
+        )
     return PersonalSecurityPosture(
         mfa_policy=decision.mode.value,
         mfa_label=label,
@@ -250,9 +272,7 @@ class CurrentSessionPosture:
     absolute_deadline: datetime
 
 
-def build_current_session_posture(
-    user: User, identifier: object, deadlines: object
-) -> CurrentSessionPosture | None:
+def build_current_session_posture(user: User, identifier: object, deadlines: object) -> CurrentSessionPosture | None:
     """Project only the server-admitted request snapshot, never another generation."""
     if not isinstance(deadlines, SessionDeadlines):
         return None

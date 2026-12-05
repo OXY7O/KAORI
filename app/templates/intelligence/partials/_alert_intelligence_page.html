@@ -14,12 +14,14 @@
     ('resolved', 'Resolved', 'badge-check', none, url_for('alert_intelligence.index', tab='resolved', **tab_query))
 ] %}
 <div id="alert-intelligence-page-content" class="space-y-6">
-    <div hx-sync="#alert-intelligence-page-content:replace">
+    <div class="{{ workspace_tabs.header_band_classes() }}"
+         hx-sync="#alert-intelligence-page-content:replace">
         {{ workspace_tabs.render_navigation(navigation_tabs,
                 payload.tab,
                 prefix='alert-operations-sections',
                 aria_label='Alert Operations Sections',
-                hx_target='#alert-intelligence-page-content') }}
+                hx_target='#alert-intelligence-page-content',
+                header=true) }}
     </div>
     {% set hero_metrics = [
             ('bell-ring', 'Active Cases', payload.summary.active, 'Operator-managed alert cases'),
@@ -31,7 +33,7 @@
                 {% call page_hero.intro('siren', 'Insights', 'shield-alert') %}
                     <h1 class="{{ page_hero.title_classes() }}">Alert Intelligence</h1>
                     <p class="mt-2 {{ page_hero.description_classes() }}">
-                        Triage alerts, take ownership, review delivery, and verify recovery.
+                        Review alerts, take ownership, track delivery, and verify recovery.
                     </p>
                     <div class="{{ page_hero.metadata_row_classes() }}">
                         {{ page_hero.meta_label('boxes', payload.domain_label) }}
@@ -68,16 +70,10 @@
         </div>
     </section>
     {% include 'intelligence/partials/_alert_intelligence_summary.html' %}
-    {% set section_intros = {
-        'overview': ('Alert Overview', 'Review alert workload, lifecycle posture, and operational readiness.'),
-        'active': ('Active Alert Review', 'Prioritize active cases and review ownership, mitigation, and source evidence.'),
-        'routing': ('Routing & Channels', 'Review routing policies and notification channel readiness.'),
-        'templates': ('Notification Templates', 'Review governed message templates and their supported delivery events.'),
-        'silences': ('Delivery Silences', 'Review delivery suppression, scope, and expiry.'),
-        'resolved': ('Recovery & Closure', 'Review resolved cases, verification evidence, and operator closure.')
-    } %}
+    {% set section_intros = {'overview': ('Alert Overview', 'Review alert workload, lifecycle posture, and operational readiness.'), 'active': ('Active Alert Review', 'Prioritize active cases and review ownership, mitigation, and source evidence.'), 'routing': ('Routing & Channels', 'Review routing policies and notification channel readiness.'), 'templates': ('Notification Templates', 'Review governed message templates and their supported delivery events.'), 'silences': ('Delivery Silences', 'Review delivery suppression, scope, and expiry.'), 'resolved': ('Recovery & Closure', 'Review resolved cases, verification evidence, and operator closure.')} %}
     {% set active_intro = section_intros.get(payload.tab, section_intros['overview']) %}
-    <div class="space-y-3" data-alert-intelligence-tab-section="{{ payload.tab }}">
+    <div class="space-y-3"
+         data-alert-intelligence-tab-section="{{ payload.tab }}">
         {{ section_intro.render(active_intro[0], active_intro[1], 'alert-intelligence-section-intro') }}
         {% include 'intelligence/partials/_alert_intelligence_workspace.html' %}
     </div>

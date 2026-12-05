@@ -1,4 +1,5 @@
 """Synthetic create-only publication boundary tests; no real provider I/O."""
+
 from unittest.mock import Mock
 
 import pytest
@@ -19,7 +20,9 @@ def transport(monkeypatch):
     client.namespace = ''
     monkeypatch.setattr(publication, '_require_current_cluster', Mock())
     monkeypatch.setattr(publication, 'runtime_token', Mock())
-    monkeypatch.setattr(publication, 'read_exact_material', Mock(return_value=qualify_report_s3_credential_payload(PAIR)))
+    monkeypatch.setattr(
+        publication, 'read_exact_material', Mock(return_value=qualify_report_s3_credential_payload(PAIR))
+    )
     client._request.side_effect = [(404, {}), (200, {'data': {'version': 1}})]
     return client
 
@@ -41,7 +44,9 @@ def test_publish_is_cas_zero_and_returns_metadata_only(transport):
     assert publication.read_exact_material.call_count == 1
 
 
-@pytest.mark.parametrize('status,body', [(200, {'data': {'current_version': 1}}), (403, {}), (500, {}), (404, {'data': {}})])
+@pytest.mark.parametrize(
+    'status,body', [(200, {'data': {'current_version': 1}}), (403, {}), (500, {}), (404, {'data': {}})]
+)
 def test_existing_or_unqualified_metadata_is_not_written(transport, status, body):
     transport._request.side_effect = [(status, body)]
     with pytest.raises(publication.ReportPublicationRejected):
@@ -61,7 +66,10 @@ def test_wrong_token_or_cluster_prevents_write(transport):
 def test_invalid_pair_prevents_all_requests(transport):
     with pytest.raises(publication.ReportPublicationRejected):
         publication.publish_first_report_material(
-            transport, token='synthetic-token', cluster_id=CLUSTER, payload={'schema': SCHEMA},
+            transport,
+            token='synthetic-token',
+            cluster_id=CLUSTER,
+            payload={'schema': SCHEMA},
         )
     transport._request.assert_not_called()
 
@@ -89,12 +97,20 @@ def test_ldap_publication_reuses_cas_boundary_with_exact_identity_scope(transpor
         IdentityCredentialScope,
         qualify_identity_service_credential,
     )
+
     scope = IdentityCredentialScope(17, 'synthetic', 'ldap', 3, 'ldaps:ldaps://ldap.invalid', 'cn=bind')
     payload = {**asdict(scope), 'schema': scope.schema, 'secret': 'synthetic'}
     monkeypatch.setattr(publication, 'publisher_token', Mock())
     publication.read_exact_material.return_value = qualify_identity_service_credential(payload, scope=scope)
-    result = publication.publish_first_report_material(transport, token='synthetic', cluster_id=CLUSTER,
-        payload=payload, scope='ldap-17', identity_scope=scope, policy='kaori-identity-ldap-17-publish-jwt')
+    result = publication.publish_first_report_material(
+        transport,
+        token='synthetic',
+        cluster_id=CLUSTER,
+        payload=payload,
+        scope='ldap-17',
+        identity_scope=scope,
+        policy='kaori-identity-ldap-17-publish-jwt',
+    )
     assert result.version == 1
     assert transport._request.call_args.args == ('/v1/' + scope.data_path,)
     assert transport._request.call_args.kwargs['payload']['options'] == {'cas': 0}

@@ -16,7 +16,8 @@ def reader(monkeypatch):
     app = Flask(__name__)
     app.config.update(
         ARCHIVE_S3_ENDPOINT_URL='https://storage.example.invalid',
-        ARCHIVE_S3_BUCKET='legacy', ARCHIVE_S3_PREFIX='archives',
+        ARCHIVE_S3_BUCKET='legacy',
+        ARCHIVE_S3_PREFIX='archives',
     )
     monkeypatch.delenv('AWS_CA_BUNDLE', raising=False)
     monkeypatch.setattr(legacy_reader, 'development_report_storage', lambda: True)
@@ -25,9 +26,14 @@ def reader(monkeypatch):
     session.execute.return_value.all.return_value = []
     monkeypatch.setattr(legacy_reader, 'db', SimpleNamespace(session=session))
     row = SimpleNamespace(
-        revision='a' * 32, endpoint_url='https://storage.example.invalid',
-        bucket='legacy', region='us-east-1', prefix='reports', force_path_style=True,
-        approved_ca_bundle=None, retained_read_only=True,
+        revision='a' * 32,
+        endpoint_url='https://storage.example.invalid',
+        bucket='legacy',
+        region='us-east-1',
+        prefix='reports',
+        force_path_style=True,
+        approved_ca_bundle=None,
+        retained_read_only=True,
     )
     row.approved_target_digest = cutover._profile_digest('report-retained-read-only-v1', row, 'system')
     row.verified_target_digest = row.approved_target_digest
@@ -83,7 +89,11 @@ def test_historical_adapter_never_allows_writable_flag(tmp_path, monkeypatch):
     monkeypatch.setattr(adapter, 'require_custodied_generation', load)
     with pytest.raises(ValueError, match='write or purge'):
         with adapter.open_committed_s3(
-            'report', 'a' * 32, cache_root=tmp_path, writable=True, retained_reader=True,
+            'report',
+            'a' * 32,
+            cache_root=tmp_path,
+            writable=True,
+            retained_reader=True,
         ):
             pytest.fail('read-only generation granted writable access')
     load.assert_not_called()

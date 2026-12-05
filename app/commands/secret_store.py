@@ -92,15 +92,25 @@ def _internal_endpoint() -> str:
 
 @click.command('bootstrap-secret-store', short_help='Inspect the internal Secret Store before governed bootstrap.')
 @click.option('--plan', is_flag=True, help='Read-only inspection; no provider or database writes.')
-@click.option('--apply', 'apply_changes', is_flag=True, help='Explicit create-or-compare internal bootstrap on a qualified target.')
+@click.option(
+    '--apply',
+    'apply_changes',
+    is_flag=True,
+    help='Explicit create-or-compare internal bootstrap on a qualified target.',
+)
 @click.option('--cluster-id', help='Independently observed native cluster UUID; required for apply.')
 @click.option('--installer-stdin', is_flag=True, help='Fresh isolated installer only; transient authority via stdin.')
 @click.option('--enroll-native-proxy', is_flag=True, help='Fresh create-only native public certificate enrollment.')
 @click.option('--native-proxy', is_flag=True, help='Use the qualified private native registration Proxy.')
 @with_appcontext
-def bootstrap_secret_store(plan: bool, apply_changes: bool, cluster_id: str | None,
-                           installer_stdin: bool = False, enroll_native_proxy: bool = False,
-                           native_proxy: bool = False) -> None:
+def bootstrap_secret_store(
+    plan: bool,
+    apply_changes: bool,
+    cluster_id: str | None,
+    installer_stdin: bool = False,
+    enroll_native_proxy: bool = False,
+    native_proxy: bool = False,
+) -> None:
     if (enroll_native_proxy or native_proxy) and (not installer_stdin or not apply_changes or plan):
         raise click.ClickException('Native Proxy requires explicit fresh installer authority.')
     if enroll_native_proxy and native_proxy:
@@ -114,7 +124,9 @@ def bootstrap_secret_store(plan: bool, apply_changes: bool, cluster_id: str | No
     if apply_changes:
         _internal_endpoint()
         if not internal_provider_enabled() or not cluster_id:
-            raise click.ClickException('Apply requires a qualified internal target and independently observed cluster UUID.')
+            raise click.ClickException(
+                'Apply requires a qualified internal target and independently observed cluster UUID.'
+            )
         stream = click.get_text_stream('stdin')
         if stream.isatty() or (
             os.getenv('APP_ENV') == 'development'
@@ -134,7 +146,9 @@ def bootstrap_secret_store(plan: bool, apply_changes: bool, cluster_id: str | No
             identity, created = apply_bootstrap(cluster_id, token, native_proxy=True)
             retire_initial_root(cluster_id, token)
         except Exception:
-            raise click.ClickException('Bootstrap blocked; inspect exact existing resources and registration. No destructive repair.') from None
+            raise click.ClickException(
+                'Bootstrap blocked; inspect exact existing resources and registration. No destructive repair.'
+            ) from None
         finally:
             del token
         click.echo(f'Internal bootstrap: PASS; canonical integration ID {identity}; created resources={created}.')
@@ -164,6 +178,7 @@ def bootstrap_secret_store(plan: bool, apply_changes: bool, cluster_id: str | No
         f'KV v2 mounts={summary[0]}, AppRole mounts={summary[1]}.'
     )
     click.echo('PLAN ONLY: no provider writes; mount, policy, identity and runtime admission remain pending.')
+
 
 @click.command('qualify-openbao', short_help='Inspect a local OpenBao registration candidate without activating it.')
 @click.option('--ownership', type=click.Choice(['internal', 'external']), required=True)
@@ -213,7 +228,9 @@ def qualify_openbao(
     click.echo('REGISTRATION PENDING: independent identity, policy, audit delivery and human acceptance required.')
 
 
-@click.command('verify-internal-openbao-registration', short_help='Verify the existing internal cluster and scoped registration.')
+@click.command(
+    'verify-internal-openbao-registration', short_help='Verify the existing internal cluster and scoped registration.'
+)
 @click.option('--cluster-id', required=True)
 @with_appcontext
 def verify_internal_openbao_registration(cluster_id: str) -> None:
@@ -224,6 +241,8 @@ def verify_internal_openbao_registration(cluster_id: str) -> None:
         if row is None or row.integration_instance_id != identity or row.auth_mount != REGISTRATION_AUTH_MOUNT:
             raise ValueError('Registration identity changed during verification.')
     except Exception:
-        raise click.ClickException('Existing internal registration is unavailable or unqualified; no automatic replacement.') from None
+        raise click.ClickException(
+            'Existing internal registration is unavailable or unqualified; no automatic replacement.'
+        ) from None
     click.echo(f'Existing internal registration: PASS; canonical integration ID {identity}.')
     click.echo('REGISTRATION_AUTH_METHOD=native_proxy')

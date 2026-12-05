@@ -4,7 +4,9 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from app.extensions.db import db
 from app.integrations.deletion import DeletionBlocked, asset_owner_deletion_guard
+from app.integrations.origin_approval import canonical_external_origin
 from app.integrations.registry.providers.harbor.application.contracts import HarborRegistrationInput
+from app.integrations.registry.providers.harbor.application.registration import verify_registration_proof
 from app.integrations.registry.providers.harbor.client import HarborClient
 from app.integrations.registry.providers.harbor.contracts import HarborConnectionResult
 from app.integrations.registry.providers.harbor.transport_policy import validate_harbor_endpoint
@@ -194,3 +196,27 @@ def delete_harbor_instance(instance: HarborInstance) -> dict[str, int]:
         'asset_bindings': int(deleted_bindings or 0),
         'canonical_instance_deleted': int(canonical is not None),
     }
+
+
+def register_tested_harbor_instance(
+    *,
+    values: HarborRegistrationInput,
+    registration_proof: str,
+    user_id: int,
+) -> tuple[HarborInstance | None, str]:
+    """Serialize registration against the independent committed origin decision."""
+    try:
+        origin = canonical_external_origin(values.endpoint)
+        acquire_resource_admission_locks(f'integration-origin:harbor:{origin}')
+        verified, message = verify_registration_proof(
+            token=registration_proof,
+            values=values,
+            user_id=user_id,
+        )
+        if not verified:
+            db.session.rollback()
+            return None, message
+        return create_harbor_instance(values), ''
+    except Exception:
+        db.session.rollback()
+        raise

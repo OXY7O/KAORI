@@ -645,24 +645,39 @@ def test_local_openbao_scope_is_independent_of_vault_and_material_use(scope_stor
     monkeypatch.setenv('APP_ENV', 'development')
     monkeypatch.setitem(current_app.config, 'APP_ENV', 'development')
     source = IntegrationInstance(
-        integration_type='secrets_pki', provider_key='openbao', adapter_key='openbao_http_v1',
-        name='Scope Test OpenBao', enabled=True, lifecycle_status='active',
-        health_status='connected', readiness_status='degraded',
+        integration_type='secrets_pki',
+        provider_key='openbao',
+        adapter_key='openbao_http_v1',
+        name='Scope Test OpenBao',
+        enabled=True,
+        lifecycle_status='active',
+        health_status='connected',
+        readiness_status='degraded',
     )
     db.session.add(source)
     db.session.flush()
-    db.session.add(OpenBaoInstance(
-        integration_instance_id=source.id, ownership='external',
-        endpoint='https://bao.invalid', cluster_id='4f6db34e-2042-4f0c-a385-a0d39582acb8',
-        auth_mount='approle', role_id='fixture', secret_id='test-only',
-    ))
+    db.session.add(
+        OpenBaoInstance(
+            integration_instance_id=source.id,
+            ownership='external',
+            endpoint='https://bao.invalid',
+            cluster_id='4f6db34e-2042-4f0c-a385-a0d39582acb8',
+            auth_mount='approle',
+            role_id='fixture',
+            secret_id='test-only',
+        )
+    )
     db.session.commit()
     monkeypatch.setenv('KAORI_LOCAL_OPENBAO_INVENTORY_PROVIDER_ID', str(source.id))
     monkeypatch.setenv('KAORI_LOCAL_OPENBAO_INVENTORY_MOUNT', 'kv')
     now = datetime.now(UTC)
     policy = scoped_grants.request_scope_grant(
-        actor_user_id=ids['requester'], principal_user_id=ids['viewer'],
-        integration_instance_id=source.id, scope_level='openbao_mount', provider_namespace='', mount='kv',
+        actor_user_id=ids['requester'],
+        principal_user_id=ids['viewer'],
+        integration_instance_id=source.id,
+        scope_level='openbao_mount',
+        provider_namespace='',
+        mount='kv',
         validity=scoped_grants.ScopeGrantValidity(now - timedelta(minutes=1), now + timedelta(hours=1)),
         reason_code='operational_access',
     )

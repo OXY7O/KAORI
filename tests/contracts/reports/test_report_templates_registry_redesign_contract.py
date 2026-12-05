@@ -255,9 +255,7 @@ def test_template_posture_uses_full_width_metrics_and_balanced_governance_panels
     assert 'sm:grid-cols-2 lg:grid-cols-4' in posture
     assert 'xl:grid-cols-3' in posture
     assert posture.count('class="min-w-0 bg-surface-card p-5"') == 3
-    assert posture.index('data-template-governance-indicators') < posture.index(
-        'data-template-governance-coverage'
-    )
+    assert posture.index('data-template-governance-indicators') < posture.index('data-template-governance-coverage')
     assert posture.index('data-template-governance-coverage') < posture.index(
         'aria-labelledby="template-governance-contract-title"'
     )

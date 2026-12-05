@@ -348,14 +348,13 @@ def resolve_typed_credential_evidence(
             credential.integration_instance_id,
             credential.provider_namespace,
             credential.mount,
-        ) != (scope.provider_key, scope.deployment_ref, scope.instance_id, scope.provider_namespace, scope.mount)
+        )
+        != (scope.provider_key, scope.deployment_ref, scope.instance_id, scope.provider_namespace, scope.mount)
         or sha256(verification_key.public_bytes_raw()).hexdigest() != deployment.transit.key_sha256
         or resolve_deployment_authority(scope, now=now) != deployment
     ):
         return None
-    result = _signed_payload(
-        credential_evidence_name(selector), 'kaori.secrets.typed_credential_evidence.v1', now
-    )
+    result = _signed_payload(credential_evidence_name(selector), 'kaori.secrets.typed_credential_evidence.v1', now)
     if result is None:
         return None
     payload, issued, expires, evidence_ref = result
@@ -363,7 +362,8 @@ def resolve_typed_credential_evidence(
     signature = payload.get('issuer_signature')
     if (
         statement is None
-        or set(payload) != {
+        or set(payload)
+        != {
             'schema',
             'state',
             'deployment_evidence_ref',

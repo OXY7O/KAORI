@@ -57,20 +57,27 @@ def test_root_rejected_before_role_read(monkeypatch):
     assert transport._request.call_count == 1
 
 
-@pytest.mark.parametrize('remaining,mode', [
-    (25201, 'not_due'),
-    (25200, 'overlap_candidate'),
-    (21601, 'overlap_candidate'),
-    (21600, 'overlap_candidate'),
-    (21599, 'operator_recovery'),
-    (0, 'operator_recovery'),
-])
+@pytest.mark.parametrize(
+    'remaining,mode',
+    [
+        (25201, 'not_due'),
+        (25200, 'overlap_candidate'),
+        (21601, 'overlap_candidate'),
+        (21600, 'overlap_candidate'),
+        (21599, 'operator_recovery'),
+        (0, 'operator_recovery'),
+    ],
+)
 def test_rotation_boundary(remaining, mode):
     now = datetime.now(UTC)
     observation = RuntimeExpiryObservation('ldap-1', CLUSTER, REF, now, now + timedelta(seconds=remaining))
     row = ConsumerExpiry('ldap-workspace', 'ldap-1', CLUSTER, REF, observation)
     plan = issuer.plan_development_rotation(
-        (row,), scope='ldap-1', cluster_id=CLUSTER, expected={'ldap-workspace': REF}, now=now,
+        (row,),
+        scope='ldap-1',
+        cluster_id=CLUSTER,
+        expected={'ldap-workspace': REF},
+        now=now,
         execution_budget=timedelta(hours=1),
     )
     assert plan.mode == mode
@@ -79,7 +86,11 @@ def test_rotation_boundary(remaining, mode):
 def test_incomplete_roster_denied():
     with pytest.raises(SecretProviderError):
         issuer.plan_development_rotation(
-            (), scope='report', cluster_id=CLUSTER, expected={}, now=datetime.now(UTC),
+            (),
+            scope='report',
+            cluster_id=CLUSTER,
+            expected={},
+            now=datetime.now(UTC),
             execution_budget=timedelta(hours=1),
         )
 

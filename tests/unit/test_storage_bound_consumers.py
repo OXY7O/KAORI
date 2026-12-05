@@ -51,12 +51,17 @@ def test_report_bound_download_uses_exact_reader_and_size(monkeypatch, tmp_path)
 
 def _archive():
     return SimpleNamespace(
-        storage_backend='s3', storage_binding={'revision': 'x'},
-        data_object_key='archives/data', manifest_object_key='archives/manifest',
-        data_uri='s3:archives/data', manifest_uri='s3:archives/manifest',
-        metadata_json={'supplemental_artifacts': [
-            {'object_key': 'archives/supplement', 'storage_backend': 's3', 'uri': 's3:archives/supplement'},
-        ]},
+        storage_backend='s3',
+        storage_binding={'revision': 'x'},
+        data_object_key='archives/data',
+        manifest_object_key='archives/manifest',
+        data_uri='s3:archives/data',
+        manifest_uri='s3:archives/manifest',
+        metadata_json={
+            'supplemental_artifacts': [
+                {'object_key': 'archives/supplement', 'storage_backend': 's3', 'uri': 's3:archives/supplement'},
+            ]
+        },
     )
 
 

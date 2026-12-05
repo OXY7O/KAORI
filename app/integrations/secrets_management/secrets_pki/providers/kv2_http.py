@@ -59,7 +59,9 @@ class KV2HTTPTransport:
         self.ca_bundle_env = ca_bundle_env
         self.tls_ca_pem = tls_ca_pem
         self.endpoint = validate_secret_endpoint(
-            endpoint, allowed_origins_env=allowed_origins_env, provider_label=provider_label,
+            endpoint,
+            allowed_origins_env=allowed_origins_env,
+            provider_label=provider_label,
             committed_provider=committed_provider,
         )
         self.namespace = (namespace or '').strip('/')
@@ -68,20 +70,30 @@ class KV2HTTPTransport:
         self.timeout = max(1, min(int(timeout), 30))
 
     def _request(
-        self, path: str, *, method: str = 'GET', token: str | None = None, payload: dict[str, Any] | None = None,
+        self,
+        path: str,
+        *,
+        method: str = 'GET',
+        token: str | None = None,
+        payload: dict[str, Any] | None = None,
         kv2_version: int | None = None,
     ) -> tuple[int, dict[str, Any]]:
         if not path.startswith('/v1/') or '//' in path or '?' in path:
             raise SecretProviderError(f'Unsupported {self.provider_label} API request.')
         validate_secret_endpoint(
-            self.endpoint, allowed_origins_env=self.allowed_origins_env, provider_label=self.provider_label,
+            self.endpoint,
+            allowed_origins_env=self.allowed_origins_env,
+            provider_label=self.provider_label,
             committed_provider=self.committed_provider,
         )
         options: dict[str, Any] = {}
         if kv2_version is not None:
             if (
-                method != 'GET' or payload is not None or token is None
-                or type(kv2_version) is not int or not 1 <= kv2_version <= 2_147_483_647
+                method != 'GET'
+                or payload is not None
+                or token is None
+                or type(kv2_version) is not int
+                or not 1 <= kv2_version <= 2_147_483_647
                 or re.fullmatch(r'/v1/[A-Za-z0-9_-]+/data/[A-Za-z0-9._/-]+', path) is None
                 or any(part in ('.', '..') for part in path.split('/'))
             ):
@@ -96,7 +108,8 @@ class KV2HTTPTransport:
         try:
             ca = (
                 nullcontext(os.getenv(self.ca_bundle_env, '').strip() or True)
-                if self.ca_bundle_env else scoped_public_ca(self.tls_ca_pem)
+                if self.ca_bundle_env
+                else scoped_public_ca(self.tls_ca_pem)
             )
             with ca as verify, requests.Session() as session:
                 session.trust_env = False
@@ -201,7 +214,11 @@ class KV2HTTPClient(KV2HTTPTransport):
 
     @classmethod
     def probe_health(
-        cls, *, endpoint: str, timeout: int = 5, tls_ca_pem: str | None = None,
+        cls,
+        *,
+        endpoint: str,
+        timeout: int = 5,
+        tls_ca_pem: str | None = None,
     ) -> dict[str, Any]:
         """Read unauthenticated status through the concrete provider's TLS policy."""
         return KV2HTTPTransport(

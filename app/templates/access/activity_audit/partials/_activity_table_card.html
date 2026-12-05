@@ -33,9 +33,9 @@
             <div class="flex flex-wrap items-center gap-2">
                 {% if filters.search or filters.category != 'all' or filters.status != 'all' or filters.actor_key or filters.time_range != '7d' %}
                     {{ registry_ui.clear_filters_link('access.activity_audit.index',
-                        'activity-register-workspace', 'operational-activity-loading',
-                        pagination.per_page, table_ui.action_classes(),
-                        query_params={'view': 'activity', 'time_range': '7d'}, sync=audit_sync) }}
+                                        'activity-register-workspace', 'operational-activity-loading',
+                                        pagination.per_page, table_ui.action_classes() ,
+                    query_params={'view': 'activity', 'time_range': '7d'}, sync=audit_sync) }}
                 {% endif %}
             </div>
         </div>

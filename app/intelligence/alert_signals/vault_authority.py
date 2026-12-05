@@ -72,9 +72,7 @@ def receipt_time(value: object) -> datetime | None:
     return parsed if parsed.utcoffset() == timedelta(0) and parsed.isoformat() == value else None
 
 
-def read_signed_authority(
-    name: str, *, schema: str, now: datetime
-) -> tuple[dict[str, Any], str] | None:
+def read_signed_authority(name: str, *, schema: str, now: datetime) -> tuple[dict[str, Any], str] | None:
     """Read a separately pinned exact authority, rechecking expiry on every use."""
     if not isinstance(now, datetime) or now.utcoffset() is None:
         return None

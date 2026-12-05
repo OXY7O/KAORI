@@ -82,7 +82,10 @@ def detail(instance_id: int) -> ResponseReturnValue:
     }
     return render_template(
         'integrations/secrets_management/openbao/detail.html',
-        row=row, active=active, history=runtime_history(row), inventory=local_inventory_summary(row.integration_instance_id),
+        row=row,
+        active=active,
+        history=runtime_history(row),
+        inventory=local_inventory_summary(row.integration_instance_id),
     )
 
 
@@ -110,12 +113,16 @@ def validate_connection(instance_id: int, operation: str) -> ResponseReturnValue
         )
     except (RuntimeError, ValueError, SQLAlchemyError, OSError):
         create_transient_feedback(
-            status='error', title='OpenBao validation unavailable',
-            message='Review local worker and job admission readiness.', queue_feedback=True,
+            status='error',
+            title='OpenBao validation unavailable',
+            message='Review local worker and job admission readiness.',
+            queue_feedback=True,
         )
     else:
         create_transient_feedback(
-            status='info', title='OpenBao observation requested',
-            message='Check the committed result after the worker completes.', queue_feedback=True,
+            status='info',
+            title='OpenBao observation requested',
+            message='Check the committed result after the worker completes.',
+            queue_feedback=True,
         )
     return redirect(url_for('openbao.detail', instance_id=instance_id), code=303)

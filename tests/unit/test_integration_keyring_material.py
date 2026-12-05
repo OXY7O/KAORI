@@ -68,6 +68,9 @@ def test_missing_history_field_denied() -> None:
 @pytest.mark.parametrize('app_context', [False, True])
 def test_legacy_ciphertext_compatible_in_both_contexts(monkeypatch: pytest.MonkeyPatch, app_context: bool) -> None:
     # Create fixtures with the existing implementation and each historic key.
+    monkeypatch.setenv('INTEGRATION_CREDENTIAL_KEY_SOURCE', 'env')
+    monkeypatch.delenv('INTEGRATION_KEYRING_FILE', raising=False)
+    monkeypatch.delenv('INTEGRATION_OPENBAO_VERSION', raising=False)
     ciphertexts = []
     for key in (_CURRENT, *_PREVIOUS):
         monkeypatch.setenv('INTEGRATION_CREDENTIAL_KEY', key)

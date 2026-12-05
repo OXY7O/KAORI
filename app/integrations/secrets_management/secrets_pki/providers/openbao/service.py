@@ -56,8 +56,7 @@ def internal_provider_enabled() -> bool:
         has_app_context()
         and os.getenv('APP_ENV') == 'production'
         and current_app.config.get('APP_ENV') == 'production'
-        and re.fullmatch(r'kaori-app-[a-z0-9]+(?:-[a-z0-9]+)*',
-                         os.getenv('KAORI_SERVER_NATIVE_TARGET', ''))
+        and re.fullmatch(r'kaori-app-[a-z0-9]+(?:-[a-z0-9]+)*', os.getenv('KAORI_SERVER_NATIVE_TARGET', ''))
         and os.getenv('KAORI_INTERNAL_SECRET_STORE_PROVIDER') == 'openbao'
         and os.getenv('KAORI_INTERNAL_SECRET_STORE_ENDPOINT') == _INTERNAL
         and os.getenv(OpenBaoClient.ca_bundle_env, '').strip()
@@ -111,9 +110,12 @@ def _require_connection(values: OpenBaoConnectionInput) -> None:
         raise SecretProviderError('Legacy internal registration JWT mount is retired.')
     if (
         validate_secret_endpoint(
-            values.endpoint, allowed_origins_env=OpenBaoClient.allowed_origins_env, provider_label='OpenBao',
+            values.endpoint,
+            allowed_origins_env=OpenBaoClient.allowed_origins_env,
+            provider_label='OpenBao',
             committed_provider='openbao' if values.ownership == 'external' else None,
-        ) != values.endpoint
+        )
+        != values.endpoint
         or str(UUID(values.cluster_id)) != values.cluster_id
         or validate_auth_mount(values.auth_mount) != values.auth_mount
         or not 2 <= len(values.name) <= 160
@@ -157,12 +159,17 @@ def authenticate_connection(values: OpenBaoConnectionInput) -> tuple[KV2HTTPTran
     if values.auth_mount == REGISTRATION_AUTH_MOUNT:
         raise SecretProviderError('Native Proxy registration does not expose a direct authentication token.')
     if values.ownership == 'internal':
-        raise SecretProviderError('Internal registration requires the private native Proxy; direct authentication is retired.')
+        raise SecretProviderError(
+            'Internal registration requires the private native Proxy; direct authentication is retired.'
+        )
     _require_connection(values)
     client_type = ExternalOpenBaoClient
     client = client_type(
-        endpoint=values.endpoint, auth_mount=values.auth_mount,
-        role_id=values.role_id, secret_id=values.secret_id, tls_ca_pem=values.tls_ca_pem,
+        endpoint=values.endpoint,
+        auth_mount=values.auth_mount,
+        role_id=values.role_id,
+        secret_id=values.secret_id,
+        tls_ca_pem=values.tls_ca_pem,
     )
     _require_current_cluster(client, cluster_id=values.cluster_id)
     return client, client.login()
@@ -224,10 +231,9 @@ def _persist_connection(values: OpenBaoConnectionInput, *, actor_id: int | None)
         identity.health_status = 'connected'
         identity.last_checked_at = datetime.now(UTC)
         identity.metadata_json = {
-            'provider_label': 'OpenBao', 'ownership': values.ownership,
-            'auth_type': (
-                'native_proxy' if values.auth_mount == REGISTRATION_AUTH_MOUNT else 'approle'
-            ),
+            'provider_label': 'OpenBao',
+            'ownership': values.ownership,
+            'auth_type': ('native_proxy' if values.auth_mount == REGISTRATION_AUTH_MOUNT else 'approle'),
         }
         row = OpenBaoInstance()
         row.integration_instance = identity
@@ -263,24 +269,39 @@ def _persist_connection(values: OpenBaoConnectionInput, *, actor_id: int | None)
 
 def connection_values(row: OpenBaoInstance) -> OpenBaoConnectionInput:
     return OpenBaoConnectionInput(
-        row.name, row.ownership, row.endpoint, row.cluster_id, row.auth_mount, row.role_id, row.secret_id,
+        row.name,
+        row.ownership,
+        row.endpoint,
+        row.cluster_id,
+        row.auth_mount,
+        row.role_id,
+        row.secret_id,
         row.tls_ca_pem,
     )
 
 
 def get_connection(instance_id: int) -> OpenBaoInstance | None:
-    return OpenBaoInstance.query.options(defer(OpenBaoInstance.secret_id)).join(OpenBaoInstance.integration_instance).filter(
-        OpenBaoInstance.id == instance_id,
-        IntegrationInstance.integration_type == 'secrets_pki',
-        IntegrationInstance.provider_key == 'openbao',
-    ).first()
+    return (
+        OpenBaoInstance.query.options(defer(OpenBaoInstance.secret_id))
+        .join(OpenBaoInstance.integration_instance)
+        .filter(
+            OpenBaoInstance.id == instance_id,
+            IntegrationInstance.integration_type == 'secrets_pki',
+            IntegrationInstance.provider_key == 'openbao',
+        )
+        .first()
+    )
 
 
 def list_connections(*, page: int, per_page: int) -> tuple[list[OpenBaoInstance], dict[str, Any]]:
-    query = OpenBaoInstance.query.options(defer(OpenBaoInstance.secret_id)).join(OpenBaoInstance.integration_instance).filter(
-        IntegrationInstance.integration_type == 'secrets_pki', IntegrationInstance.provider_key == 'openbao'
-    ).order_by(OpenBaoInstance.id.asc())
+    query = (
+        OpenBaoInstance.query.options(defer(OpenBaoInstance.secret_id))
+        .join(OpenBaoInstance.integration_instance)
+        .filter(IntegrationInstance.integration_type == 'secrets_pki', IntegrationInstance.provider_key == 'openbao')
+        .order_by(OpenBaoInstance.id.asc())
+    )
     return paginate_query(query, page=page, per_page=per_page)
+
 
 def runtime_history(row: OpenBaoInstance) -> list[IntegrationRuntimeObservation]:
     """Do not join Vault history by the independent provider-record primary key."""

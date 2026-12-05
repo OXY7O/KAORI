@@ -56,9 +56,7 @@ def index_response() -> ResponseReturnValue:
         response.headers['HX-Push-Url'] = canonical_url
         return response
     operational_tabs = {'active', 'routing', 'templates', 'silences', 'resolved', 'history'}
-    is_overview = request.args.get('tab') not in operational_tabs and target in (
-        '', 'alert-intelligence-page-content'
-    )
+    is_overview = request.args.get('tab') not in operational_tabs and target in ('', 'alert-intelligence-page-content')
     payload = get_alert_overview_payload() if is_overview else get_alert_intelligence_payload(request.args)
     if request.headers.get('HX-Request') == 'true':
         if target == 'alert-channel-readiness-registry':

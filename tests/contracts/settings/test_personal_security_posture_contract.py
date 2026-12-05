@@ -26,8 +26,10 @@ from app.settings.account import queries
 )
 def test_personal_posture_uses_effective_policy(mode: str, enrolled: bool, privileged: bool, label: str) -> None:
     policy = SessionPolicy(
-        privileged_idle_minutes=10, privileged_absolute_hours=3,
-        regular_idle_minutes=25, regular_absolute_hours=6,
+        privileged_idle_minutes=10,
+        privileged_absolute_hours=3,
+        regular_idle_minutes=25,
+        regular_absolute_hours=6,
     )
     result = queries.build_personal_security_posture(
         mode=mode, enrolled=enrolled, privileged=privileged, session_policy=policy
@@ -41,7 +43,10 @@ def test_personal_posture_uses_effective_policy(mode: str, enrolled: bool, privi
 
 def test_regular_remember_policy_disabled() -> None:
     result = queries.build_personal_security_posture(
-        mode='optional', enrolled=False, privileged=False, session_policy=SessionPolicy(regular_remember=False),
+        mode='optional',
+        enrolled=False,
+        privileged=False,
+        session_policy=SessionPolicy(regular_remember=False),
     )
     assert result.remember_label == 'Disabled by Policy'
 
@@ -64,12 +69,29 @@ def test_profile_selects_only_policy_and_enabled_flag(monkeypatch: pytest.Monkey
     ('event_type', 'metadata', 'label'),
     [
         ('account_security', {'security_action': 'password_change'}, 'Password Change Recorded'),
-        ('authentication', {'audit_schema': 'authentication.security.v1', 'access_action': 'mfa_recovery_regenerated',
-                            'target_user_id': 42}, 'Recovery Codes Regenerated'),
-        ('authentication', {'audit_schema': 'authentication.security.v1', 'access_action': 'mfa_recovery_regenerated',
-                            'target_user_id': 43}, None),
-        ('authentication', {'audit_schema': 'authentication.security.v1', 'access_action': 'mfa_policy_changed',
-                            'target_user_id': 42}, None),
+        (
+            'authentication',
+            {
+                'audit_schema': 'authentication.security.v1',
+                'access_action': 'mfa_recovery_regenerated',
+                'target_user_id': 42,
+            },
+            'Recovery Codes Regenerated',
+        ),
+        (
+            'authentication',
+            {
+                'audit_schema': 'authentication.security.v1',
+                'access_action': 'mfa_recovery_regenerated',
+                'target_user_id': 43,
+            },
+            None,
+        ),
+        (
+            'authentication',
+            {'audit_schema': 'authentication.security.v1', 'access_action': 'mfa_policy_changed', 'target_user_id': 42},
+            None,
+        ),
     ],
 )
 def test_personal_history_label_allowlist(event_type: str, metadata: dict[str, object], label: str | None) -> None:
@@ -91,10 +113,18 @@ def test_personal_history_label_allowlist(event_type: str, metadata: dict[str, o
 def test_personal_query_fences_user_and_limit(monkeypatch: pytest.MonkeyPatch) -> None:
     query = Mock()
     query.filter.return_value.order_by.return_value.limit.return_value.all.return_value = []
-    monkeypatch.setattr(queries, 'Notification', SimpleNamespace(
-        query=query, user_id=Notification.user_id, event_type=Notification.event_type,
-        metadata_json=Notification.metadata_json, created_at=Notification.created_at, id=Notification.id,
-    ))
+    monkeypatch.setattr(
+        queries,
+        'Notification',
+        SimpleNamespace(
+            query=query,
+            user_id=Notification.user_id,
+            event_type=Notification.event_type,
+            metadata_json=Notification.metadata_json,
+            created_at=Notification.created_at,
+            id=Notification.id,
+        ),
+    )
     assert queries.recent_authentication_events(42, limit=100) == []
     conditions = query.filter.call_args.args
     assert 42 in conditions[0].compile().params.values()
@@ -108,8 +138,28 @@ def test_account_tab_scopes_reads_and_retains_shared_layout() -> None:
     profile = (root / 'app/templates/settings/account/partials/_profile_cards.html').read_text(encoding='utf-8')
     assert "if active_tab == 'mfa':\n        mfa_factor = account_mfa_factor(user.id)" in route
     assert "read_personal_security_posture(user) if active_tab == 'profile' else None" in route
-    assert 'personal_authentication_history(' in route
-    assert "if active_tab == 'activity' else None" in route
+    import ast
+
+    assignments = [
+        node
+        for node in ast.walk(ast.parse(route))
+        if isinstance(node, ast.Assign)
+        and any(isinstance(target, ast.Name) and target.id == 'activity_page' for target in node.targets)
+    ]
+    assert len(assignments) == 1
+
+    activity = assignments[0].value
+    assert isinstance(activity, ast.IfExp)
+    assert ast.unparse(activity.test) == "active_tab == 'activity'"
+    assert isinstance(activity.orelse, ast.Constant)
+    assert activity.orelse.value is None
+
+    history_call = activity.body
+    assert isinstance(history_call, ast.Call)
+    assert ast.unparse(history_call.func) == 'personal_authentication_history'
+    assert history_call.args
+    assert ast.unparse(history_call.args[0]) == 'user.id'
+    assert {keyword.arg for keyword in history_call.keywords} >= {'page', 'per_page', 'status', 'time_range'}
     assert 'recent_login_events = activity_page.items if activity_page is not None else []' in route
     assert 'data-account-security-posture="effective"' in profile
     assert 'personal_security_posture.idle_minutes' in profile
@@ -164,11 +214,19 @@ def test_personal_history_bounds_filtered_query_and_page(monkeypatch: pytest.Mon
     filtered.limit.return_value.count.return_value = 1001
     rows = filtered.order_by.return_value.offset.return_value.limit.return_value
     rows.all.return_value = []
-    monkeypatch.setattr(queries, 'Notification', SimpleNamespace(
-        query=base, user_id=Notification.user_id, event_type=Notification.event_type,
-        metadata_json=Notification.metadata_json, created_at=Notification.created_at,
-        id=Notification.id, status=Notification.status,
-    ))
+    monkeypatch.setattr(
+        queries,
+        'Notification',
+        SimpleNamespace(
+            query=base,
+            user_id=Notification.user_id,
+            event_type=Notification.event_type,
+            metadata_json=Notification.metadata_json,
+            created_at=Notification.created_at,
+            id=Notification.id,
+            status=Notification.status,
+        ),
+    )
     now = datetime(2026, 11, 29, tzinfo=UTC)
     result = queries.personal_authentication_history(42, page=999999, status='error', time_range='7d', now=now)
     assert result.page == 200 and result.total_pages == 200
@@ -198,7 +256,9 @@ def test_personal_history_normalizes_invalid_filters_and_empty_page(monkeypatch:
 
 @pytest.mark.parametrize(('requested', 'normalized'), [(5, 5), (10, 10), (25, 25), (50, 50), (1000, 5), (-1, 5)])
 def test_personal_history_standard_rows_preserve_record_cap(
-    requested: int, normalized: int, monkeypatch: pytest.MonkeyPatch,
+    requested: int,
+    normalized: int,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     query = Mock()
     query.limit.return_value.count.return_value = 1001

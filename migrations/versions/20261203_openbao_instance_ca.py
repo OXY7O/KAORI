@@ -17,9 +17,10 @@ def upgrade() -> None:
 
 def downgrade() -> None:
     bao = sa.table('openbao_instances', sa.column('tls_ca_pem', sa.Text()))
-    if op.get_bind().execute(
-        sa.select(bao.c.tls_ca_pem).where(bao.c.tls_ca_pem.is_not(None)).limit(1)
-    ).first() is not None:
+    if (
+        op.get_bind().execute(sa.select(bao.c.tls_ca_pem).where(bao.c.tls_ca_pem.is_not(None)).limit(1)).first()
+        is not None
+    ):
         raise RuntimeError('Persisted external OpenBao CA requires explicit preservation before downgrade.')
     with op.batch_alter_table('openbao_instances') as batch:
         batch.drop_constraint('ck_openbao_internal_ca_owner', type_='check')

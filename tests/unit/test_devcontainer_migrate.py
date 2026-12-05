@@ -1,4 +1,5 @@
 """Primary DevContainer migration adapter boundaries (#5747)."""
+
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -15,13 +16,16 @@ def test_current_distro_unc_path(tmp_path, server):
     assert migrate.normalize_bind(unc, 'ubuntu') == str(file)
 
 
-@pytest.mark.parametrize('value,distro', [
-    (r'\\wsl.localhost\Debian\home\secret', 'Ubuntu'),
-    (r'\\wsl.localhost\Ubuntu\home\..\secret', 'Ubuntu'),
-    (r'\\wsl.localhost\Ubuntu\home\secret', ''),
-    (r'\\server\share\secret', 'Ubuntu'),
-    (r'\\wsl.localhost\Ubuntu\not-present-kaori-test', 'Ubuntu'),
-])
+@pytest.mark.parametrize(
+    'value,distro',
+    [
+        (r'\\wsl.localhost\Debian\home\secret', 'Ubuntu'),
+        (r'\\wsl.localhost\Ubuntu\home\..\secret', 'Ubuntu'),
+        (r'\\wsl.localhost\Ubuntu\home\secret', ''),
+        (r'\\server\share\secret', 'Ubuntu'),
+        (r'\\wsl.localhost\Ubuntu\not-present-kaori-test', 'Ubuntu'),
+    ],
+)
 def test_invalid_unc_denied(value, distro):
     with pytest.raises(migrate.MigrationError):
         migrate.normalize_bind(value, distro)
@@ -68,12 +72,15 @@ def test_existing_target_only(local_target, check):
         command = call.args[0]
         assert command[command.index('--project-name') + 1] == 'kaori-dev'
         assert all(str(root / name) in command for name in migrate.COMPOSE_FILES)
-        assert ['run', '--rm', '--no-deps'] == command[command.index('run'):command.index('run') + 3]
+        assert ['run', '--rm', '--no-deps'] == command[command.index('run') : command.index('run') + 3]
         assert '--remove-orphans' not in command
     assert '--entrypoint' in run.call_args_list[0].args[0]
     if not check:
         assert run.call_args.args[0][-4:] == [
-            'db-bootstrap', 'sh', 'scripts/devcontainer/bootstrap-db.sh', '--upgrade-only',
+            'db-bootstrap',
+            'sh',
+            'scripts/devcontainer/bootstrap-db.sh',
+            '--upgrade-only',
         ]
 
 
@@ -110,11 +117,14 @@ def test_container_execution_denied_before_docker(local_target, monkeypatch):
     run.assert_not_called()
 
 
-@pytest.mark.parametrize('name', [
-    'secrets/devcontainer/postgres-bootstrap.env',
-    'secrets/devcontainer/postgres-migrate.env',
-    'secrets/devcontainer/compose.runtime-overrides.yml',
-])
+@pytest.mark.parametrize(
+    'name',
+    [
+        'secrets/devcontainer/postgres-bootstrap.env',
+        'secrets/devcontainer/postgres-migrate.env',
+        'secrets/devcontainer/compose.runtime-overrides.yml',
+    ],
+)
 def test_unreadable_config_denied_before_docker(local_target, monkeypatch, name):
     root, capture, run = local_target
     original = Path.open
@@ -149,18 +159,21 @@ def test_compose_permission_error_is_sanitized(monkeypatch):
     assert 'synthetic secret' not in str(error.value)
 
 
-@pytest.mark.parametrize('endpoint,windows,allowed', [
-    ('npipe:////./pipe/docker_engine', True, True),
-    ('npipe:////./pipe/dockerDesktopLinuxEngine', True, True),
-    ('npipe:////remote/pipe/docker_engine', True, False),
-    ('npipe:////./pipe/unreviewed', True, False),
-    ('tcp://127.0.0.1:2375', True, False),
-    ('ssh://remote', True, False),
-    ('unix:///var/run/docker.sock', True, False),
-    ('npipe:////./pipe/docker_engine', False, False),
-    ('unix:///var/run/docker.sock', False, True),
-    ('unix://remote/socket', False, False),
-])
+@pytest.mark.parametrize(
+    'endpoint,windows,allowed',
+    [
+        ('npipe:////./pipe/docker_engine', True, True),
+        ('npipe:////./pipe/dockerDesktopLinuxEngine', True, True),
+        ('npipe:////remote/pipe/docker_engine', True, False),
+        ('npipe:////./pipe/unreviewed', True, False),
+        ('tcp://127.0.0.1:2375', True, False),
+        ('ssh://remote', True, False),
+        ('unix:///var/run/docker.sock', True, False),
+        ('npipe:////./pipe/docker_engine', False, False),
+        ('unix:///var/run/docker.sock', False, True),
+        ('unix://remote/socket', False, False),
+    ],
+)
 def test_platform_docker_endpoint(endpoint, windows, allowed):
     assert migrate.local_docker_endpoint(endpoint, windows=windows) is allowed
 

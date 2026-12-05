@@ -173,7 +173,9 @@ def test_kubernetes_admin_controls_heading_is_inside_shared_card() -> None:
 
     # The approved section header (title, short copy and dynamic badge) belongs
     # INSIDE the shared Operational Section Card, not above a second shell.
-    start = overview.index("'Managed Administration Controls',", overview.index('{% endset %}', overview.index('{% set controls_badge %}')))
+    start = overview.index(
+        "'Managed Administration Controls',", overview.index('{% endset %}', overview.index('{% set controls_badge %}'))
+    )
     description = overview.index('Manage Secret Reveal prerequisites and Namespace access policies.', start)
     badge = overview.index('header_badge=controls_badge', description)
     contents = overview.index('id="kubernetes-admin-controls-list"', badge)
@@ -439,7 +441,10 @@ def test_secret_reveal_controlled_content_tabs_preserve_security_and_scope() -> 
     assert "('policies', 'Namespace Policies', 'boxes', none," in workspace
     assert "('policies', 'Namespace Policies', 'boxes', namespace_summary.total" not in workspace
     # Only the tab badge is removed; the unfiltered total stays explicitly scoped in the header.
-    assert "table_label.metadata_label(table_label.count_text(namespace_summary.total, 'Namespace'), icon='list-filter')" in namespace
+    assert (
+        "table_label.metadata_label(table_label.count_text(namespace_summary.total, 'Namespace'), icon='list-filter')"
+        in namespace
+    )
     assert 'result_count=namespace_summary.total' not in namespace
     assert "request.values.get('view') == 'policies'" in workspace
     assert "view='prerequisites'" in workspace
@@ -580,7 +585,10 @@ def test_namespace_policy_editor_uses_full_width_companion_row() -> None:
     assert table.count('table_ui.action_classes()') >= 3
     assert 'macro action_classes(' in shared
     assert 'header_actions=namespace_policy_header_actions' in section
-    assert "table_label.metadata_label(table_label.count_text(namespace_summary.total, 'Namespace'), icon='list-filter')" in section
+    assert (
+        "table_label.metadata_label(table_label.count_text(namespace_summary.total, 'Namespace'), icon='list-filter')"
+        in section
+    )
     assert 'id="secret-reveal-live-source"' in section
     assert "'secret-reveal-namespace-loading'" in section
     assert 'hx-target="#secret-reveal-namespace-table-content"' in section

@@ -72,9 +72,7 @@ def _require_current_cluster(transport: KV2HTTPTransport, *, cluster_id: str) ->
         raise SecretProviderError('OpenBao active version or independently expected cluster did not match.')
 
 
-def _require_exact_mounts(
-    transport: KV2HTTPTransport, target: OpenBaoQualificationTarget, *, token: str
-) -> None:
+def _require_exact_mounts(transport: KV2HTTPTransport, target: OpenBaoQualificationTarget, *, token: str) -> None:
     kv = _read_metadata(transport, token, '/v1/sys/mounts').get(target.kv_mount + '/')
     auth = _read_metadata(transport, token, '/v1/sys/auth').get(target.auth_mount + '/')
     if (

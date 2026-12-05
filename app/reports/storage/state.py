@@ -59,7 +59,8 @@ def _database_profile_parts() -> tuple[str, ...]:
     revision_key = 'REPORT_S3_DATABASE_REVISION'
     if (
         'database' not in (config.get(source_key), os.getenv(source_key))
-        and not config.get(revision_key) and not os.getenv(revision_key)
+        and not config.get(revision_key)
+        and not os.getenv(revision_key)
     ):
         return ()
     from app.artifact_storage.database_cutover import storage_trust_identity
@@ -71,13 +72,23 @@ def _database_profile_parts() -> tuple[str, ...]:
     except (OSError, ValueError):
         trust = 'unqualified'
     return (
-        'report-database-readiness-v1', source, str(config.get(revision_key) or ''),
+        'report-database-readiness-v1',
+        source,
+        str(config.get(revision_key) or ''),
         str(os.getenv(revision_key) or ''),
-        *(str(config.get(key, '')) for key in (
-            'REPORT_STORAGE_BACKEND', 'REPORT_LOCAL_STORAGE_DIR', 'REPORT_S3_ENDPOINT_URL',
-            'REPORT_S3_BUCKET', 'REPORT_S3_REGION', 'REPORT_S3_PREFIX', 'REPORT_S3_FORCE_PATH_STYLE',
-            'REPORT_S3_CA_BUNDLE',
-        )),
+        *(
+            str(config.get(key, ''))
+            for key in (
+                'REPORT_STORAGE_BACKEND',
+                'REPORT_LOCAL_STORAGE_DIR',
+                'REPORT_S3_ENDPOINT_URL',
+                'REPORT_S3_BUCKET',
+                'REPORT_S3_REGION',
+                'REPORT_S3_PREFIX',
+                'REPORT_S3_FORCE_PATH_STYLE',
+                'REPORT_S3_CA_BUNDLE',
+            )
+        ),
         trust,
     )
 
@@ -116,10 +127,21 @@ def get_storage_config_fingerprint(backend_name: str) -> str:
             str(current_app.config.get('REPORT_LOCAL_STORAGE_DIR', '') or ''),
         )
     if normalized == 's3' and current_app.config.get('REPORT_S3_CREDENTIAL_SOURCE', 'env') != 'env':
-        parts = (*parts[:5], parts[-1], *(str(current_app.config.get(key) or '') for key in (
-            'REPORT_S3_CREDENTIAL_SOURCE', 'REPORT_OPENBAO_PROVIDER_ID', 'REPORT_OPENBAO_VERSION',
-            'REPORT_OPENBAO_ROLE_ID', 'REPORT_OPENBAO_SECRET_ID_FILE', 'REPORT_S3_CA_BUNDLE',
-        )))
+        parts = (
+            *parts[:5],
+            parts[-1],
+            *(
+                str(current_app.config.get(key) or '')
+                for key in (
+                    'REPORT_S3_CREDENTIAL_SOURCE',
+                    'REPORT_OPENBAO_PROVIDER_ID',
+                    'REPORT_OPENBAO_VERSION',
+                    'REPORT_OPENBAO_ROLE_ID',
+                    'REPORT_OPENBAO_SECRET_ID_FILE',
+                    'REPORT_S3_CA_BUNDLE',
+                )
+            ),
+        )
     database_parts = _database_profile_parts()
     if database_parts:
         # No ENV credential material or native selectors contribute to database identity.
@@ -178,11 +200,17 @@ def publish_shared_report_storage_status(
         # A probe for an older configuration is not evidence for the new one.
         return {
             **decorated,
-            'configured': False, 'reachable': False, 'available': False,
-            'read_available': False, 'write_available': False,
+            'configured': False,
+            'reachable': False,
+            'available': False,
+            'read_available': False,
+            'write_available': False,
             'write_verification_required': True,
-            'state': 'misconfigured', 'status': 'Needs Review', 'tone': 'amber',
-            'icon': 'circle-alert', 'title': 'Storage Configuration Changed',
+            'state': 'misconfigured',
+            'status': 'Needs Review',
+            'tone': 'amber',
+            'icon': 'circle-alert',
+            'title': 'Storage Configuration Changed',
             'description': 'Run storage verification for the current configuration.',
             'action_label': 'Verify Storage',
         }
@@ -222,8 +250,7 @@ def get_shared_report_storage_status(
         return None
     if not isinstance(payload, dict):
         return None
-    if (payload.get('config_fingerprint') != fingerprint
-            or fingerprint != get_storage_config_fingerprint(backend_name)):
+    if payload.get('config_fingerprint') != fingerprint or fingerprint != get_storage_config_fingerprint(backend_name):
         return None
 
     checked_at = _parse_checked_at(payload.get('checked_at'))
@@ -271,7 +298,10 @@ def invalidate_database_profile_readiness() -> None:
 
 
 def require_published_report_storage_status(
-    status: dict[str, Any], *, expected_fingerprint: str, expected_source: str = 'manual_verification',
+    status: dict[str, Any],
+    *,
+    expected_fingerprint: str,
+    expected_source: str = 'manual_verification',
 ) -> None:
     """Require the exact fresh, healthy worker snapshot to exist in shared Redis."""
     backend = str(status.get('backend') or '')
@@ -290,10 +320,15 @@ def require_published_report_storage_status(
         raise RuntimeError('Fresh storage readiness is unqualified.')
     observed = get_shared_report_storage_status(backend)
     # Age/staleness fields are recomputed by the existing shared reader.
-    if observed is None or any(
-        observed.get(key) != value for key, value in status.items()
-        if key not in {'age_seconds', 'stale', 'stale_after_seconds'}
-    ) or get_storage_config_fingerprint(backend) != expected_fingerprint:
+    if (
+        observed is None
+        or any(
+            observed.get(key) != value
+            for key, value in status.items()
+            if key not in {'age_seconds', 'stale', 'stale_after_seconds'}
+        )
+        or get_storage_config_fingerprint(backend) != expected_fingerprint
+    ):
         raise RuntimeError('Shared storage readiness publication is unqualified.')
 
 

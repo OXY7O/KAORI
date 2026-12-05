@@ -7,10 +7,10 @@ from flask.typing import ResponseReturnValue
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.access.rbac.decorators import permission_required
-from app.extensions.db import db
 from app.intelligence.alert_intelligence.application import (
     apply_case_mutation,
     delete_routing_policy_command,
+    save_routing_mode_command,
     save_routing_policy_command,
 )
 from app.intelligence.alert_intelligence.case_state import (
@@ -20,7 +20,6 @@ from app.intelligence.alert_intelligence.case_state import (
     suppress_case_routing,
     withdraw_manual_alert,
 )
-from app.intelligence.alert_intelligence.delivery_mode import save_routing_mode
 from app.intelligence.alert_intelligence.lifecycle import (
     acknowledge_case,
     assign_case,
@@ -154,7 +153,7 @@ def vault_case_local_routing() -> ResponseReturnValue:
 def vault_case_local_delivery(public_id: str) -> ResponseReturnValue:
     from app.intelligence.alert_intelligence.vault_delivery_web import local_delivery_response
 
-    return local_delivery_response()
+    return local_delivery_response(public_id)
 
 
 @alert_intelligence_bp.get('/records')
@@ -640,15 +639,12 @@ def delete_routing_policy(policy_id: int) -> ResponseReturnValue:
 def update_routing_mode() -> ResponseReturnValue:
     try:
         revision = _optional_positive_int(request.form.get('revision'))
-        if revision is None:
-            raise ValueError('Reload the current routing mode before saving.')
-        changed = save_routing_mode(
+        changed = save_routing_mode_command(
             mode=str(request.form.get('mode') or ''),
             revision=revision,
             actor_user_id=_actor_user_id(),
         )
     except (ValueError, SQLAlchemyError):
-        db.session.rollback()
         _queue_intelligence_activity(
             event_type='alert_delivery_mode_update_failed',
             status='error',

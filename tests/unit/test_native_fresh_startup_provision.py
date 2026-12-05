@@ -1,4 +1,5 @@
 """Native-first generation contracts without a live provider or primary DB."""
+
 from pathlib import Path
 
 import pytest
@@ -19,7 +20,13 @@ def test_new_payloads_use_only_restricted_role_and_new_keys(tmp_path, monkeypatc
     monkeypatch.setenv('DATABASE_URL', 'postgresql://wrong:wrong@other/other')
     first = native._fresh_payloads()
     second = native._fresh_payloads()
-    assert set(first) == {'flask-signing', 'integration-keyring', 'resolver-signing', 'postgresql-runtime', 'redis-clients'}
+    assert set(first) == {
+        'flask-signing',
+        'integration-keyring',
+        'resolver-signing',
+        'postgresql-runtime',
+        'redis-clients',
+    }
     for path, qualify, payload in first.values():
         assert path.startswith('kaori-config/data/')
         qualify(payload)
@@ -84,9 +91,12 @@ def test_initializer_native_virgin_does_not_write_app_credentials(tmp_path, monk
     private_db = tmp_path / 'postgres-credentials'
     private_db.mkdir(mode=0o700)
     for name, path in {
-        'ROOT': workspace, 'PG_DATA': pgdata, 'APP_ENV': workspace / '.env',
+        'ROOT': workspace,
+        'PG_DATA': pgdata,
+        'APP_ENV': workspace / '.env',
         'NATIVE_DB_DIR': private_db,
-        'SECRET_DIR': directory, 'ADMIN_ENV': directory / 'postgres-bootstrap.env',
+        'SECRET_DIR': directory,
+        'ADMIN_ENV': directory / 'postgres-bootstrap.env',
         'MIGRATOR_ENV': directory / 'postgres-migrate.env',
         'HOST_OVERRIDES': directory / 'compose.host-overrides.yml',
         'RUNTIME_OVERRIDES': directory / 'compose.runtime-overrides.yml',
@@ -97,8 +107,13 @@ def test_initializer_native_virgin_does_not_write_app_credentials(tmp_path, monk
     initializer.main()
     values = initializer.env_values((workspace / '.env').read_text())
     assert values['KAORI_DEV_RUNTIME_MODE'] == 'openbao'
-    assert all(values[f'{scope}_OPENBAO_VERSION'] == '1' for scope in ('FLASK', 'INTEGRATION', 'RESOLVER', 'DATABASE', 'REDIS'))
-    assert not {'SECRET_KEY', 'INTEGRATION_CREDENTIAL_KEY', 'DATABASE_URL', 'RESOLVER_TOKEN_SIGNING_KEY', 'ADMIN_PASSWORD'} & values.keys()
+    assert all(
+        values[f'{scope}_OPENBAO_VERSION'] == '1' for scope in ('FLASK', 'INTEGRATION', 'RESOLVER', 'DATABASE', 'REDIS')
+    )
+    assert (
+        not {'SECRET_KEY', 'INTEGRATION_CREDENTIAL_KEY', 'DATABASE_URL', 'RESOLVER_TOKEN_SIGNING_KEY', 'ADMIN_PASSWORD'}
+        & values.keys()
+    )
     for name in ('postgres-bootstrap.env', 'postgres-migrate.env'):
         assert not (directory / name).exists()
         assert (private_db / name).is_file()
@@ -113,33 +128,63 @@ def test_root_example_has_no_application_secret_assignment_placeholders():
 
     template = (Path(__file__).resolve().parents[2] / '.env.example').read_text()
     keys = {
-        'SECRET_KEY', 'INTEGRATION_CREDENTIAL_KEY', 'INTEGRATION_CREDENTIAL_PREVIOUS_KEYS',
-        'RESOLVER_TOKEN_SIGNING_KEY', 'DATABASE_URL', 'ADMIN_PASSWORD',
-        'REPORT_S3_ACCESS_KEY_ID', 'REPORT_S3_SECRET_ACCESS_KEY',
-        'ARCHIVE_S3_ACCESS_KEY_ID', 'ARCHIVE_S3_SECRET_ACCESS_KEY',
-        'KAORI_LDAP_BIND_PASSWORD', 'KAORI_GOOGLE_CLIENT_SECRET', 'KAORI_GITHUB_CLIENT_SECRET',
+        'SECRET_KEY',
+        'INTEGRATION_CREDENTIAL_KEY',
+        'INTEGRATION_CREDENTIAL_PREVIOUS_KEYS',
+        'RESOLVER_TOKEN_SIGNING_KEY',
+        'DATABASE_URL',
+        'ADMIN_PASSWORD',
+        'REPORT_S3_ACCESS_KEY_ID',
+        'REPORT_S3_SECRET_ACCESS_KEY',
+        'ARCHIVE_S3_ACCESS_KEY_ID',
+        'ARCHIVE_S3_SECRET_ACCESS_KEY',
+        'KAORI_LDAP_BIND_PASSWORD',
+        'KAORI_GOOGLE_CLIENT_SECRET',
+        'KAORI_GITHUB_CLIENT_SECRET',
     }
     assert not keys.intersection(re.findall(r'^\s*#?\s*([A-Z][A-Z0-9_]*)\s*=', template, re.M))
 
 
-@pytest.mark.parametrize('references', [
-    [], ['FLASK_OPENBAO_VERSION=1'] * 4,
-    ['FLASK_OPENBAO_VERSION=01', 'INTEGRATION_OPENBAO_VERSION=2',
-     'RESOLVER_OPENBAO_VERSION=3', 'DATABASE_OPENBAO_VERSION=4'],
-    ['FLASK_OPENBAO_VERSION=1', 'INTEGRATION_OPENBAO_VERSION=2',
-     'RESOLVER_OPENBAO_VERSION=3', 'DATABASE_OPENBAO_VERSION=2147483648'],
-])
+@pytest.mark.parametrize(
+    'references',
+    [
+        [],
+        ['FLASK_OPENBAO_VERSION=1'] * 4,
+        [
+            'FLASK_OPENBAO_VERSION=01',
+            'INTEGRATION_OPENBAO_VERSION=2',
+            'RESOLVER_OPENBAO_VERSION=3',
+            'DATABASE_OPENBAO_VERSION=4',
+        ],
+        [
+            'FLASK_OPENBAO_VERSION=1',
+            'INTEGRATION_OPENBAO_VERSION=2',
+            'RESOLVER_OPENBAO_VERSION=3',
+            'DATABASE_OPENBAO_VERSION=2147483648',
+        ],
+    ],
+)
 def test_recovery_version_references_fail_closed(references):
     with pytest.raises((RuntimeError, ValueError)):
         native._recovery_versions(references)
 
 
 def test_recovery_version_references_preserve_exact_scopes():
-    assert native._recovery_versions([
-        'FLASK_OPENBAO_VERSION=2', 'INTEGRATION_OPENBAO_VERSION=3',
-        'RESOLVER_OPENBAO_VERSION=4', 'DATABASE_OPENBAO_VERSION=5', 'REDIS_OPENBAO_VERSION=6',
-    ]) == {'flask-signing': 2, 'integration-keyring': 3, 'resolver-signing': 4, 'postgresql-runtime': 5,
-           'redis-clients': 6}
+    assert native._recovery_versions(
+        [
+            'FLASK_OPENBAO_VERSION=2',
+            'INTEGRATION_OPENBAO_VERSION=3',
+            'RESOLVER_OPENBAO_VERSION=4',
+            'DATABASE_OPENBAO_VERSION=5',
+            'REDIS_OPENBAO_VERSION=6',
+        ]
+    ) == {
+        'flask-signing': 2,
+        'integration-keyring': 3,
+        'resolver-signing': 4,
+        'postgresql-runtime': 5,
+        'redis-clients': 6,
+    }
 
 
 def test_recovery_material_does_not_republish_or_mount_bootstrap_input():
@@ -159,12 +204,15 @@ def test_recovery_material_does_not_republish_or_mount_bootstrap_input():
     assert 'create_host_path: false' in service
 
 
-@pytest.mark.parametrize('url', [
-    'postgresql://kaori_runtime:' + 'p' * 36 + '@external:5432/kaori',
-    'postgresql://kaori_runtime:' + 'p' * 36 + '@db:5433/kaori',
-    'postgresql://kaori_runtime:' + 'p' * 36 + '@db:5432/other',
-    'postgresql://kaori_runtime:short@db:5432/kaori',
-])
+@pytest.mark.parametrize(
+    'url',
+    [
+        'postgresql://kaori_runtime:' + 'p' * 36 + '@external:5432/kaori',
+        'postgresql://kaori_runtime:' + 'p' * 36 + '@db:5433/kaori',
+        'postgresql://kaori_runtime:' + 'p' * 36 + '@db:5432/other',
+        'postgresql://kaori_runtime:short@db:5432/kaori',
+    ],
+)
 def test_reconciliation_denies_nonlocal_or_unqualified_database_material(url):
     with pytest.raises(RuntimeError):
         native._local_recovery_password({'schema': native.DATABASE_SCHEMA, 'DATABASE_URL': url})
@@ -172,10 +220,15 @@ def test_reconciliation_denies_nonlocal_or_unqualified_database_material(url):
 
 def test_reconciliation_uses_only_original_local_runtime_password():
     password = 'p' * 36
-    assert native._local_recovery_password({
-        'schema': native.DATABASE_SCHEMA,
-        'DATABASE_URL': f'postgresql://kaori_runtime:{password}@db:5432/kaori',
-    }) == password
+    assert (
+        native._local_recovery_password(
+            {
+                'schema': native.DATABASE_SCHEMA,
+                'DATABASE_URL': f'postgresql://kaori_runtime:{password}@db:5432/kaori',
+            }
+        )
+        == password
+    )
     root = Path(__file__).resolve().parents[2]
     overlay = (root / '.devcontainer/compose.fresh-native.yml').read_text()
     recovery = overlay.split('  native-runtime-reconcile:', 1)[1]
@@ -207,10 +260,15 @@ def test_external_publication_scope_reuses_native_payloads_and_rejects_drift(tmp
     runtime = 'postgresql://app_login:runtime-test@db.invalid/appdb?sslmode=verify-full&sslrootcert=/ca.pem'
     migration = runtime.replace('app_login:runtime-test', 'ddl_login:migrate-test')
     storage = runtime.replace('app_login:runtime-test', 'bao_login:storage-test').replace('/appdb?', '/baodb?')
-    identities = tuple(external_database_identity(boundary.external_connection(url))
-                       for url in (runtime, migration, storage))
-    authority = {'target': target, 'openbao_cluster_id': cluster, 'system_identifier': system_id,
-                 'identities': identities}
+    identities = tuple(
+        external_database_identity(boundary.external_connection(url)) for url in (runtime, migration, storage)
+    )
+    authority = {
+        'target': target,
+        'openbao_cluster_id': cluster,
+        'system_identifier': system_id,
+        'identities': identities,
+    }
     payload = external_database_payload(runtime, expected_system_id=system_id)
     monkeypatch.setenv('APP_ENV', 'production')
     monkeypatch.setenv('KAORI_SERVER_NATIVE_TARGET', target)
@@ -225,8 +283,10 @@ def test_external_publication_scope_reuses_native_payloads_and_rejects_drift(tmp
     monkeypatch.setattr(boundary, 'external_preflight_inputs', preflight)
     scope = native._external_publication_scope(cluster, authority)
     preflight.assert_called_once_with(
-        publication_system_id=system_id, publication_identities=identities,
-        publication_target=target, redis_password='r' * 36,
+        publication_system_id=system_id,
+        publication_identities=identities,
+        publication_target=target,
+        redis_password='r' * 36,
     )
     payloads = native._fresh_payloads(server=True, external_database=scope)
     assert len(payloads) == 5

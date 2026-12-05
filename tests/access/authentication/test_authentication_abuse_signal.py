@@ -13,9 +13,13 @@ from app.intelligence.alert_signals import authentication as signal
 
 def _login(reason: str = 'invalid_credentials', ip: str = '192.0.2.1') -> dict[str, str]:
     return {
-        'audit_schema': 'authentication.v2', 'access_action': 'login',
-        'result': 'failed', 'reason_code': reason, 'auth_source': 'database',
-        'ip_address': ip, 'username': 'fixture-private-identity',
+        'audit_schema': 'authentication.v2',
+        'access_action': 'login',
+        'result': 'failed',
+        'reason_code': reason,
+        'auth_source': 'database',
+        'ip_address': ip,
+        'username': 'fixture-private-identity',
     }
 
 
@@ -31,15 +35,17 @@ def test_closed_window_is_settled_and_nonoverlapping() -> None:
 
 def test_indicators_separate_rejections_and_control_evidence() -> None:
     rows = [(_login(ip=f'192.0.2.{i % 5 + 1}'), i % 5 + 1, i % 5 == 0) for i in range(30)]
-    rows.extend([
-        (_login('bot_challenge_failed'), None, None),
-        (_login('rate_limited'), None, None),
-        (_login('provider_unavailable'), 1, True),
-        (_security('lockout_threshold_reached'), 1, False),
-        (_security('lockout_threshold_reached', 'monitor_only'), 1, False),
-        (_security('mfa_challenge_rejected'), 1, True),
-        *[(_security('identity_budget_exceeded'), None, None)] * 10,
-    ])
+    rows.extend(
+        [
+            (_login('bot_challenge_failed'), None, None),
+            (_login('rate_limited'), None, None),
+            (_login('provider_unavailable'), 1, True),
+            (_security('lockout_threshold_reached'), 1, False),
+            (_security('lockout_threshold_reached', 'monitor_only'), 1, False),
+            (_security('mfa_challenge_rejected'), 1, True),
+            *[(_security('identity_budget_exceeded'), None, None)] * 10,
+        ]
+    )
     data = signal.summarize_abuse(rows)
     assert data['credential_rejections'] == 30
     assert data['known_targets'] == data['distinct_observed_sources'] == 5
@@ -48,9 +54,12 @@ def test_indicators_separate_rejections_and_control_evidence() -> None:
     assert data['enforced_lock_transitions'] == data['monitor_threshold_observations'] == 1
     assert data['identity_budget_observations'] == 10
     assert set(data['indicators']) == {
-        'elevated_credential_rejections', 'multi_target_rejection_pattern',
-        'multi_source_rejection_pattern', 'recovery_principal_rejection_pattern',
-        'shared_budget_pressure', 'enforced_lock_transition',
+        'elevated_credential_rejections',
+        'multi_target_rejection_pattern',
+        'multi_source_rejection_pattern',
+        'recovery_principal_rejection_pattern',
+        'shared_budget_pressure',
+        'enforced_lock_transition',
     }
     assert 'fixture-private-identity' not in str(data) and '192.0.2.' not in str(data)
 
@@ -89,8 +98,10 @@ def test_atomic_worker_boundary(monkeypatch: pytest.MonkeyPatch, case: str) -> N
             store.rollback.assert_called_once()
         else:
             result = signal.refresh_authentication_abuse_signal()
-            assert result['state'] == {'disabled': 'disabled', 'same_window': 'already_evaluated',
-                                       'success': 'observed'}[case]
+            assert (
+                result['state']
+                == {'disabled': 'disabled', 'same_window': 'already_evaluated', 'success': 'observed'}[case]
+            )
     if case in ('disabled', 'same_window'):
         notify.assert_not_called()
         store.commit.assert_not_called()

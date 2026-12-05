@@ -43,12 +43,21 @@ def test_unreachable_storage_does_not_impersonate_a_verified_artifact() -> None:
 @pytest.mark.parametrize('active, historical', [('local', 's3'), ('s3', 'local'), ('s3', 's3')])
 def test_qualified_historical_binding_does_not_inherit_active_readiness(monkeypatch, active, historical):
     monkeypatch.setattr(service, 'storage_runtime_lock', lambda _: nullcontext())
-    monkeypatch.setattr(service, 'runtime_selection', lambda _: SimpleNamespace(
-        source='committed', backend=active, target_digest='current', revision='current',
-    ))
+    monkeypatch.setattr(
+        service,
+        'runtime_selection',
+        lambda _: SimpleNamespace(
+            source='committed',
+            backend=active,
+            target_digest='current',
+            revision='current',
+        ),
+    )
     binding = {'revision': 'old', 'target_digest': 'old'}
     monkeypatch.setattr(service, 'require_exact_binding', lambda *args, **kwargs: binding)
-    monkeypatch.setattr(service, 'get_report_storage_backend_status', lambda *_: pytest.fail('unexpected active readiness'))
+    monkeypatch.setattr(
+        service, 'get_report_storage_backend_status', lambda *_: pytest.fail('unexpected active readiness')
+    )
     access = service._summarize_report_file_reference(f'{historical}:reports/old.pdf', storage_binding=binding)
     assert access['state'] == 'retained_reference'
     assert access['reachable'] is None

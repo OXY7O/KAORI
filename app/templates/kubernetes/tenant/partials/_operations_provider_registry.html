@@ -51,7 +51,7 @@
                 none,
                 header_actions=header_actions,
                 result_count=operations_provider_pagination.total_items,
-        guide=info_tip.render('tenant-operations-provider-authority-guide', 'Provider Authority', 'Review committed Tenant ownership and provider reconciliation authority.', ['Native Kubernetes and Capsule retain their respective provider authority.', 'Committed ownership context is not a drift finding or live verification.'], placement='right', variant='guide')) }}
+                guide=info_tip.render('tenant-operations-provider-authority-guide', 'Provider Authority', 'Review committed Tenant ownership and provider reconciliation authority.', ['Native Kubernetes and Capsule retain their respective provider authority.', 'Committed ownership context is not a drift finding or live verification.'], placement='right', variant='guide') ) }}
     {% endif %}
     <div class="{{ table_ui.inventory_filter_bar_classes() }}">
         {% call registry_ui.filter_form(

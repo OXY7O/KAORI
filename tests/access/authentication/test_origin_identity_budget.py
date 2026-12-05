@@ -43,8 +43,9 @@ def test_optional_uniform_budget_is_mode_scoped(
     origin = Mock(return_value=True)
     monkeypatch.setattr(protection, 'shared_identity_budget', identity)
     monkeypatch.setattr(protection, 'shared_origin_identity_budget', origin)
-    with app.test_request_context('/', environ_base={'REMOTE_ADDR': '192.0.2.1'},
-                                  headers={'X-Forwarded-For': '192.0.2.99'}):
+    with app.test_request_context(
+        '/', environ_base={'REMOTE_ADDR': '192.0.2.1'}, headers={'X-Forwarded-For': '192.0.2.99'}
+    ):
         result = protection.check_login_request('fixture')
     applicable = enabled and mode != LockoutMode.DISABLED
     assert result.origin_over_budget == applicable
@@ -59,8 +60,12 @@ def test_optional_uniform_budget_is_mode_scoped(
 
 def test_pair_budget_and_probe_share_bounded_redis_script(monkeypatch: pytest.MonkeyPatch) -> None:
     app = Flask(__name__)
-    app.config.update(SECRET_KEY=SECRET, RATELIMIT_ENABLED=True, RATELIMIT_STORAGE_URI='redis://localhost:6379/0',
-                      AUTH_LOGIN_ORIGIN_BUDGET_ENABLED=True)
+    app.config.update(
+        SECRET_KEY=SECRET,
+        RATELIMIT_ENABLED=True,
+        RATELIMIT_STORAGE_URI='redis://localhost:6379/0',
+        AUTH_LOGIN_ORIGIN_BUDGET_ENABLED=True,
+    )
     client = Mock()
     factory = MagicMock()
     factory.return_value.__enter__.return_value = client

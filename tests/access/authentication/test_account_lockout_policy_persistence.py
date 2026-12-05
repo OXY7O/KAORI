@@ -81,22 +81,26 @@ def test_corrupt_state_fails_closed() -> None:
 def test_state_and_audit_share_transaction(failure: str, monkeypatch: pytest.MonkeyPatch) -> None:
     engine = sa.create_engine('sqlite+pysqlite:///:memory:')
     with engine.begin() as connection:
-        connection.execute(sa.text(
-            'CREATE TABLE users (id INTEGER PRIMARY KEY, auth_source TEXT, is_active BOOLEAN, '
-            'deleted_at DATETIME, is_super_admin BOOLEAN, password_hash TEXT)'
-        ))
-        connection.execute(sa.text(
-            'CREATE TABLE authentication_security_policies '
-            '(id INTEGER PRIMARY KEY, lockout_mode TEXT, lockout_revision BIGINT)'
-        ))
-        connection.execute(sa.text(
-            "INSERT INTO users VALUES (1, 'database', true, NULL, false, 'test'), "
-            "(2, 'ldap_directory', true, NULL, false, ''), (3, 'database', true, NULL, true, 'test'), "
-            "(4, 'database', false, NULL, false, 'test')"
-        ))
-        connection.execute(sa.text(
-            "INSERT INTO authentication_security_policies VALUES (1, 'disabled', 1)"
-        ))
+        connection.execute(
+            sa.text(
+                'CREATE TABLE users (id INTEGER PRIMARY KEY, auth_source TEXT, is_active BOOLEAN, '
+                'deleted_at DATETIME, is_super_admin BOOLEAN, password_hash TEXT)'
+            )
+        )
+        connection.execute(
+            sa.text(
+                'CREATE TABLE authentication_security_policies '
+                '(id INTEGER PRIMARY KEY, lockout_mode TEXT, lockout_revision BIGINT)'
+            )
+        )
+        connection.execute(
+            sa.text(
+                "INSERT INTO users VALUES (1, 'database', true, NULL, false, 'test'), "
+                "(2, 'ldap_directory', true, NULL, false, ''), (3, 'database', true, NULL, true, 'test'), "
+                "(4, 'database', false, NULL, false, 'test')"
+            )
+        )
+        connection.execute(sa.text("INSERT INTO authentication_security_policies VALUES (1, 'disabled', 1)"))
         AuthenticationAccountLockout.__table__.create(connection)
         Notification.__table__.create(connection)
     with Session(engine) as store:
@@ -109,9 +113,9 @@ def test_state_and_audit_share_transaction(failure: str, monkeypatch: pytest.Mon
         lockout_state.stage_password_outcome(disabled, password_valid=False)
         store.commit()
         assert store.get(AuthenticationAccountLockout, 1) is None
-        store.execute(sa.text(
-            "UPDATE authentication_security_policies SET lockout_mode='monitor_only', lockout_revision=2"
-        ))
+        store.execute(
+            sa.text("UPDATE authentication_security_policies SET lockout_mode='monitor_only', lockout_revision=2")
+        )
         store.commit()
         context = lockout_state.lock_account_state(1)
         assert context is not None
@@ -125,10 +129,12 @@ def test_state_and_audit_share_transaction(failure: str, monkeypatch: pytest.Mon
             assert store.get(AuthenticationAccountLockout, 1) is None
             assert store.execute(sa.select(sa.func.count()).select_from(Notification)).scalar_one() == 0
         elif failure == 'audit_insert':
-            store.execute(sa.text(
-                "CREATE TRIGGER reject_lockout_audit BEFORE INSERT ON notifications "
-                "BEGIN SELECT RAISE(ABORT, 'audit unavailable'); END"
-            ))
+            store.execute(
+                sa.text(
+                    'CREATE TRIGGER reject_lockout_audit BEFORE INSERT ON notifications '
+                    "BEGIN SELECT RAISE(ABORT, 'audit unavailable'); END"
+                )
+            )
             lockout_state.stage_password_outcome(context, password_valid=False)
             # Flush the pending account state independently to demonstrate
             # that a later audit DML failure rolls back even executed writes.
@@ -147,9 +153,9 @@ def test_state_and_audit_share_transaction(failure: str, monkeypatch: pytest.Mon
             audit = store.execute(sa.select(Notification)).scalar_one()
             assert audit.user_id == 1 and audit.deck_visible is False
             assert audit.metadata_json is not None and audit.metadata_json['password_outcome'] == 'invalid'
-            store.execute(sa.text(
-                "UPDATE authentication_security_policies SET lockout_mode='enforced', lockout_revision=3"
-            ))
+            store.execute(
+                sa.text("UPDATE authentication_security_policies SET lockout_mode='enforced', lockout_revision=3")
+            )
             store.commit()
             activated = lockout_state.lock_account_state(1)
             assert activated is not None and activated.decision.state == LockoutState()

@@ -13,16 +13,16 @@
                     <h2 class="{{ table_ui.block_title_classes() }}">Permission Registry</h2>
                     {{ table_label.result_count(matching_count) }}
                     {{ info_tip.render('permission-registry-guide',
-                                            'Permission Registry',
-                                            'Understand code-owned permission contracts, registry alignment, dependencies, and role consumption.',
-                                            items=[
-                                            'Application code defines permission contracts and dependency closure; registry metadata is checked against this source.',
-                                            'Role coverage shows committed mappings; unassigned contracts are not automatically errors.',
-                                            'Drift requires review and a governed seed-rbac deployment, never a mutation during HTTP GET.',
-                                            'Access Administration delegation requires Local Database Super Admin; server checks enforce effective permission bounds.'
-                                            ],
-                                            placement='right',
-                                            variant='guide') }}
+                                        'Permission Registry',
+                                        'Understand code-owned permission contracts, registry alignment, dependencies, and role consumption.',
+                                        items=[
+                                        'Application code defines permission contracts and dependency closure; registry metadata is checked against this source.',
+                                        'Role coverage shows committed mappings; unassigned contracts are not automatically errors.',
+                                        'Drift requires review and a governed seed-rbac deployment, never a mutation during HTTP GET.',
+                                        'Access Administration delegation requires Local Database Super Admin; server checks enforce effective permission bounds.'
+                                        ],
+                                        placement='right',
+                                        variant='guide') }}
                 </div>
                 <p class="{{ table_ui.block_description_classes() }}">Inspect code-owned contracts, dependencies, role coverage, and registry alignment.</p>
             </div>

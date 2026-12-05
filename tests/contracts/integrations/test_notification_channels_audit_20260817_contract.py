@@ -1203,10 +1203,11 @@ def test_delivery_statistics_and_guide_retain_delivery_truth() -> None:
     assert "variant='guide'" in delivery
     assert "placement='right'" in delivery
     assert "header_badge=table_label.metadata_label('Committed Records', icon='database')" in delivery
-    assert delivery.index('id="notification-delivery-registry"') < delivery.index(
-        '{% call operational_section_card.render('
-    ) < delivery.index("section_intro.render('Delivery Journal'") < delivery.index(
-        'table_block.inventory_block_header('
+    assert (
+        delivery.index('id="notification-delivery-registry"')
+        < delivery.index('{% call operational_section_card.render(')
+        < delivery.index("section_intro.render('Delivery Journal'")
+        < delivery.index('table_block.inventory_block_header(')
     )
     assert '{% if header_badge %}{{ header_badge }}{% endif %}' in shared
     assert 'not receipt or readership by a person.' in delivery
@@ -1334,7 +1335,7 @@ def test_notification_workspaces_use_posture_metadata_and_results_before_guides(
     assert 'notification-delivery-evidence-boundary-guide' not in delivery
     assert 'notification-recent-delivery-guide' in overview
     assert "table_label.count_text(payload.overview.recent|length, 'Record')" in overview
-    assert overview.index("table_label.count_text(payload.overview.recent|length") < overview.index(
+    assert overview.index('table_label.count_text(payload.overview.recent|length') < overview.index(
         '{{ recent_delivery_guide }}'
     )
     assert 'guide=info_tip.render(' in channels
@@ -1392,7 +1393,6 @@ def test_delivery_statistics_share_filtered_read_scope_and_htmx_registry() -> No
     assert delivery.count("'notification-delivery-registry'") == 3
 
 
-
 def test_channel_lifecycle_indicators_use_unfiltered_posture_and_read_only_boundary() -> None:
     source = read('app/templates/integrations/delivery/notification_channels/partials/_channels_workspace.html')
     start = source.index('{% set channel_lifecycle_tabs =')
@@ -1404,15 +1404,22 @@ def test_channel_lifecycle_indicators_use_unfiltered_posture_and_read_only_bound
     environment.globals['url_for'] = lambda _endpoint, **kwargs: '/' + kwargs['channel_lifecycle']
     template = environment.from_string(source[start:end])
     for posture in (
-        'Operational', 'Ready', 'Degraded', 'Validation Failed',
-        'Validation Required', 'Disabled', 'Not Configured',
+        'Operational',
+        'Ready',
+        'Degraded',
+        'Validation Failed',
+        'Validation Required',
+        'Disabled',
+        'Not Configured',
     ):
         for lifecycle in ('active', 'retired'):
-            html = template.render(payload={
-                'posture': {'label': posture},
-                'channel_lifecycle': lifecycle,
-                'channel_pagination': {'per_page': 5},
-            })
+            html = template.render(
+                payload={
+                    'posture': {'label': posture},
+                    'channel_lifecycle': lifecycle,
+                    'channel_pagination': {'per_page': 5},
+                }
+            )
             active = html.split('id="notification-channel-lifecycle-active-nav-badge"', 1)[1].split('</span>', 1)[0]
             archived = html.split('id="notification-channel-lifecycle-retired-nav-badge"', 1)[1].split('</span>', 1)[0]
             assert f'>{posture}' in active

@@ -18,26 +18,32 @@ NOW = datetime(2026, 11, 28, 12, 20, tzinfo=UTC)
 
 def _snapshot(*, positive: bool = True) -> dict[str, Any]:
     rows = [
-        ({
-            'audit_schema': 'authentication.v2',
-            'access_action': 'login',
-            'result': 'failed',
-            'reason_code': 'invalid_credentials',
-            'auth_source': 'database',
-            'ip_address': '192.0.2.1',
-        }, 42, True)
+        (
+            {
+                'audit_schema': 'authentication.v2',
+                'access_action': 'login',
+                'result': 'failed',
+                'reason_code': 'invalid_credentials',
+                'auth_source': 'database',
+                'ip_address': '192.0.2.1',
+            },
+            42,
+            True,
+        )
     ] * (5 if positive else 0)
     payload = summarize_abuse(rows)
     start, end = closed_window(NOW)
-    payload.update({
-        'source_authority': 'committed_activity_audit',
-        'window_start': start.isoformat(),
-        'window_end': end.isoformat(),
-        'missed_prior_window': False,
-        'username': 'fixture-private-identity',
-        'ip_address': '192.0.2.1',
-        'target_user_id': 42,
-    })
+    payload.update(
+        {
+            'source_authority': 'committed_activity_audit',
+            'window_start': start.isoformat(),
+            'window_end': end.isoformat(),
+            'missed_prior_window': False,
+            'username': 'fixture-private-identity',
+            'ip_address': '192.0.2.1',
+            'target_user_id': 42,
+        }
+    )
     return {'state': 'fresh', 'payload': payload}
 
 
@@ -51,8 +57,13 @@ def test_catalog_and_policy_remain_reserved() -> None:
     assert not policy['eligible']
     with pytest.raises(ValueError, match='not qualified'):
         policies.upsert_recommendation_alert_policy(
-            rule_key=auth.RULE_KEY, eligible=True, mode='automatic',
-            stability_window_minutes=0, minimum_occurrences=1, grouping_mode='finding', actor_user_id=1,
+            rule_key=auth.RULE_KEY,
+            eligible=True,
+            mode='automatic',
+            stability_window_minutes=0,
+            minimum_occurrences=1,
+            grouping_mode='finding',
+            actor_user_id=1,
         )
 
 
@@ -74,12 +85,21 @@ def test_unqualified_states_are_not_quiet(state: str) -> None:
     assert auth.qualified_abuse_evidence(snapshot, now=NOW) is None
 
 
-@pytest.mark.parametrize('key,value', (
-    ('schema_version', True), ('coverage', 'partial'), ('source_authority', 'unknown'),
-    ('missed_prior_window', True), ('sample_rows', 2001), ('credential_rejections', -1),
-    ('known_targets', 100), ('peak_current_recovery_principal_rejections', 999),
-    ('indicators', ['unknown']), ('window_start', 'invalid'),
-))
+@pytest.mark.parametrize(
+    'key,value',
+    (
+        ('schema_version', True),
+        ('coverage', 'partial'),
+        ('source_authority', 'unknown'),
+        ('missed_prior_window', True),
+        ('sample_rows', 2001),
+        ('credential_rejections', -1),
+        ('known_targets', 100),
+        ('peak_current_recovery_principal_rejections', 999),
+        ('indicators', ['unknown']),
+        ('window_start', 'invalid'),
+    ),
+)
 def test_invalid_candidate_fails_closed(key: str, value: object) -> None:
     snapshot = _snapshot()
     snapshot['payload'][key] = value
@@ -105,8 +125,11 @@ def test_reserved_and_worker_path_do_not_read_evidence(monkeypatch: pytest.Monke
 def test_candidate_requires_protected_request(monkeypatch: pytest.MonkeyPatch, authorized: bool) -> None:
     app = Flask(__name__)
     actor = SimpleNamespace(
-        is_authenticated=True, is_active=True, auth_source='database',
-        is_super_admin=authorized, has_permission=lambda key: key == 'intelligence.view',
+        is_authenticated=True,
+        is_active=True,
+        auth_source='database',
+        is_super_admin=authorized,
+        has_permission=lambda key: key == 'intelligence.view',
     )
     monkeypatch.setattr(auth, 'current_user', actor)
     read = Mock(return_value=_snapshot())
@@ -115,9 +138,11 @@ def test_candidate_requires_protected_request(monkeypatch: pytest.MonkeyPatch, a
     rule = policies.catalog_rule(auth.RULE_KEY)
     assert rule is not None
     with app.test_request_context('/fixture'):
-        candidate = auth.build_authentication_recommendation_findings({
-            auth.RULE_KEY: {**rule, 'status': 'available'},
-        })
+        candidate = auth.build_authentication_recommendation_findings(
+            {
+                auth.RULE_KEY: {**rule, 'status': 'available'},
+            }
+        )
     if authorized:
         assert len(candidate) == 1 and candidate[0]['rule_key'] == auth.FINDING_KEY
         read.assert_called_once()
@@ -130,7 +155,9 @@ def test_case_mutation_source_recovery_and_delivery_are_denied(monkeypatch: pyte
     case = Mock(domain='authentication', source_type='recommendation')
     for asset_key in ('', 'local-deployment', 'foreign-deployment'):
         assert recommendation_source._source_evidence_posture(
-            domain='authentication', asset_key=asset_key, signal_source='authentication_committed_evidence',
+            domain='authentication',
+            asset_key=asset_key,
+            signal_source='authentication_committed_evidence',
         ) == (False, 'source_unavailable')
     assert routing.matching_routing_policies(case) == []
     assert routing.firing_routes(case) == []
@@ -138,7 +165,9 @@ def test_case_mutation_source_recovery_and_delivery_are_denied(monkeypatch: pyte
     assert notifications._dispatch_firing(case)['skipped'] == 1
     assert notifications._dispatch_resolved(case)['skipped'] == 1
     assert notifications._deliver_case_event(case, channel_id=1, event_state='firing', sequence='fixture') == {
-        'successful': 0, 'failed': 0, 'skipped': 1,
+        'successful': 0,
+        'failed': 0,
+        'skipped': 1,
     }
     monkeypatch.setattr(application, 'get_case', lambda _id: case)
     operation = Mock()

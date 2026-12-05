@@ -22,8 +22,13 @@ _CHECKER_PERMISSIONS = {'roles.manage', 'users.manage', 'integrations.manage'}
 
 
 def qualify_destination_receipt(
-    case: AlertCase, *, binding_id: int, policy: AlertRoutingPolicy, channel: NotificationChannel,
-    actor_id: int, now: datetime
+    case: AlertCase,
+    *,
+    binding_id: int,
+    policy: AlertRoutingPolicy,
+    channel: NotificationChannel,
+    actor_id: int,
+    now: datetime,
 ) -> str | None:
     """Return an opaque receipt reference, never a transport permit.
 
@@ -35,9 +40,24 @@ def qualify_destination_receipt(
         return None
     payload, evidence_ref = signed
     if set(payload) != {
-        'schema', 'state', 'binding_id', 'instance_id', 'case_id', 'policy_id', 'channel_id',
-        'source_id', 'binding_revision', 'source_revision', 'policy_revision', 'channel_revision', 'channel_tested_at', 'event_type',
-        'maker_id', 'checker_id', 'issued_at', 'expires_at'
+        'schema',
+        'state',
+        'binding_id',
+        'instance_id',
+        'case_id',
+        'policy_id',
+        'channel_id',
+        'source_id',
+        'binding_revision',
+        'source_revision',
+        'policy_revision',
+        'channel_revision',
+        'channel_tested_at',
+        'event_type',
+        'maker_id',
+        'checker_id',
+        'issued_at',
+        'expires_at',
     }:
         return None
     binding = db.session.get(IntegrationBinding, binding_id, populate_existing=True)
@@ -47,15 +67,21 @@ def qualify_destination_receipt(
     if source is None:
         return None
     identifiers = {
-        'binding_id': binding_id, 'instance_id': int(case.asset_key), 'policy_id': policy.id,
-        'channel_id': channel.id, 'maker_id': actor_id, 'source_id': source.id,
+        'binding_id': binding_id,
+        'instance_id': int(case.asset_key),
+        'policy_id': policy.id,
+        'channel_id': channel.id,
+        'maker_id': actor_id,
+        'source_id': source.id,
     }
     if any(type(payload[k]) is not int or payload[k] != v for k, v in identifiers.items()):
         return None
     checker = payload['checker_id']
     revisions = (
-        _persisted_utc(binding.updated_at), _persisted_utc(source.updated_at),
-        _persisted_utc(policy.updated_at), _persisted_utc(channel.updated_at),
+        _persisted_utc(binding.updated_at),
+        _persisted_utc(source.updated_at),
+        _persisted_utc(policy.updated_at),
+        _persisted_utc(channel.updated_at),
         _persisted_utc(channel.last_tested_at),
     )
     if any(value is None for value in revisions):
@@ -63,7 +89,9 @@ def qualify_destination_receipt(
     if (
         payload['case_id'] != case.public_id
         or payload['event_type'] != 'alert_ops.firing'
-        or type(checker) is not int or checker <= 0 or checker == actor_id
+        or type(checker) is not int
+        or checker <= 0
+        or checker == actor_id
         or receipt_time(payload['binding_revision']) != _persisted_utc(binding.updated_at)
         or receipt_time(payload['source_revision']) != _persisted_utc(source.updated_at)
         or receipt_time(payload['policy_revision']) != _persisted_utc(policy.updated_at)

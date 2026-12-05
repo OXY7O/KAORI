@@ -269,7 +269,11 @@ def test_uat_review2_ldap_provider_choice_exposes_native_radio_and_visible_selec
     )
     assert 'configuration_profile: ldap' in definitions
     assert 'validate_tls_mode' in forms
-    assert 'Enabled LDAP providers require server, base DN, bind DN, and secret reference.' in forms
+    assert 'Enabled LDAP providers require server, base DN, bind DN, and a service credential.' in forms
+    assert 'required = [self.server_uri.data, self.base_dn.data, self.bind_dn.data]' in forms
+    assert 'not all(value and str(value).strip() for value in required)' in forms
+    assert 'self.bind_password.data or self.bind_password_env.data or self.existing_credential' in forms
+    assert "bind_password = PasswordField('Bind Password'" in forms
 
 
 def test_review3_provider_header_guides_replace_static_input_helpers() -> None:
@@ -327,8 +331,10 @@ def test_review3_provider_guidance_steps_and_authority_notes() -> None:
 
     assert 'Register the exact KAORI callback URL as the authorized OAuth callback' in github
     assert 'authorized Google redirect URI' in google
-    assert 'runtime environment reference.' in github
-    assert 'runtime environment reference.' in google
+    for source in (github, google):
+        assert 'Enter the client ID and write-only secret in KAORI' in source
+        assert 'the secret is encrypted at rest.' in source
+        assert 'runtime environment reference.' not in source
     assert 'non-admin KAORI role' in github and 'approved external subjects' in github
     assert 'non-admin KAORI role' in google and 'verified email domains' in google
     assert "note='Directory owns credentials; KAORI governs access.'" in ldap

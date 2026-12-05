@@ -16,19 +16,37 @@ def test_report_digest_binds_revision_and_full_destination(monkeypatch) -> None:
     monkeypatch.delenv('AWS_CA_BUNDLE', raising=False)
     app = Flask(__name__)
     app.config.update(
-        REPORT_S3_ENDPOINT_URL='https://s3.example.invalid', REPORT_S3_BUCKET='reports',
-        REPORT_S3_REGION='us-east-1', REPORT_S3_PREFIX='reports', REPORT_S3_FORCE_PATH_STYLE=True,
+        REPORT_S3_ENDPOINT_URL='https://s3.example.invalid',
+        REPORT_S3_BUCKET='reports',
+        REPORT_S3_REGION='us-east-1',
+        REPORT_S3_PREFIX='reports',
+        REPORT_S3_FORCE_PATH_STYLE=True,
     )
     row = SimpleNamespace(
-        revision='a' * 32, endpoint_url='https://s3.example.invalid', bucket='reports',
-        region='us-east-1', prefix='reports', force_path_style=True,
+        revision='a' * 32,
+        endpoint_url='https://s3.example.invalid',
+        bucket='reports',
+        region='us-east-1',
+        prefix='reports',
+        force_path_style=True,
     )
     with app.app_context():
         first = qualification_digest('report', row)
-        previous_digest = hashlib.sha256(json.dumps([
-            'report', row.revision, row.endpoint_url, row.bucket, row.region,
-            row.prefix, row.force_path_style, 'system',
-        ], separators=(',', ':')).encode()).hexdigest()
+        previous_digest = hashlib.sha256(
+            json.dumps(
+                [
+                    'report',
+                    row.revision,
+                    row.endpoint_url,
+                    row.bucket,
+                    row.region,
+                    row.prefix,
+                    row.force_path_style,
+                    'system',
+                ],
+                separators=(',', ':'),
+            ).encode()
+        ).hexdigest()
         assert first != previous_digest
         row.revision = 'b' * 32
         assert qualification_digest('report', row) != first
@@ -99,7 +117,8 @@ def test_exact_pair_read_rechecks_generation(monkeypatch, database_selection, do
     row = Mock(side_effect=[metadata, pair])
     monkeypatch.setattr(database_cutover, '_row', row)
     monkeypatch.setattr(
-        database_cutover, 'qualification_digest',
+        database_cutover,
+        'qualification_digest',
         Mock(side_effect=['verified', 'changed' if changed == 'trust' else 'verified']),
     )
     with app.app_context():
@@ -109,6 +128,7 @@ def test_exact_pair_read_rechecks_generation(monkeypatch, database_selection, do
             with pytest.raises(ValueError, match='not verified'):
                 database_cutover._selected_row(domain, secrets=True)
     assert row.call_args_list == [call(domain, 'a' * 32), call(domain, 'a' * 32, secrets=True)]
+
 
 @pytest.mark.parametrize('domain', ['report', 'archive'])
 @pytest.mark.parametrize('same_target', [True, False])
@@ -129,9 +149,12 @@ def test_digest_requires_independent_peer_target(monkeypatch, database_selection
             if name == 'ARCHIVE':
                 monkeypatch.setenv(key, 'true' if value is True else str(value))
     row = SimpleNamespace(
-        revision='a' * 32, endpoint_url='https://s3.example.invalid',
-        bucket='shared' if same_target else domain, region='us-east-1',
-        prefix=domain, force_path_style=True,
+        revision='a' * 32,
+        endpoint_url='https://s3.example.invalid',
+        bucket='shared' if same_target else domain,
+        region='us-east-1',
+        prefix=domain,
+        force_path_style=True,
     )
     with app.app_context():
         if same_target:
@@ -160,22 +183,31 @@ def test_rotation_and_rollback_use_explicit_pin(monkeypatch, database_selection,
     latest.assert_not_called()
 
 
-@pytest.mark.parametrize('field, value, reason', [
-    ('endpoint_url', 'https://other.example.invalid', 'endpoint'),
-    ('bucket', 'other-bucket', 'bucket'),
-    ('region', 'eu-west-1', 'region'),
-    ('prefix', 'other-prefix', 'prefix'),
-    ('force_path_style', False, 'addressing style'),
-])
+@pytest.mark.parametrize(
+    'field, value, reason',
+    [
+        ('endpoint_url', 'https://other.example.invalid', 'endpoint'),
+        ('bucket', 'other-bucket', 'bucket'),
+        ('region', 'eu-west-1', 'region'),
+        ('prefix', 'other-prefix', 'prefix'),
+        ('force_path_style', False, 'addressing style'),
+    ],
+)
 def test_legacy_report_target_mismatch_has_specific_bounded_reason(field, value, reason):
     app = Flask(__name__)
     app.config.update(
-        REPORT_S3_ENDPOINT_URL='https://s3.example.invalid', REPORT_S3_BUCKET='reports',
-        REPORT_S3_REGION='us-east-1', REPORT_S3_PREFIX='reports', REPORT_S3_FORCE_PATH_STYLE=True,
+        REPORT_S3_ENDPOINT_URL='https://s3.example.invalid',
+        REPORT_S3_BUCKET='reports',
+        REPORT_S3_REGION='us-east-1',
+        REPORT_S3_PREFIX='reports',
+        REPORT_S3_FORCE_PATH_STYLE=True,
     )
     row = SimpleNamespace(
-        endpoint_url='https://s3.example.invalid', bucket='reports',
-        region='us-east-1', prefix='reports', force_path_style=True,
+        endpoint_url='https://s3.example.invalid',
+        bucket='reports',
+        region='us-east-1',
+        prefix='reports',
+        force_path_style=True,
     )
     with app.app_context():
         database_cutover._require_legacy_destination('report', row)

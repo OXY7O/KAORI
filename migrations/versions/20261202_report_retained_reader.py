@@ -19,14 +19,32 @@ def upgrade() -> None:
 
 def downgrade() -> None:
     reports = sa.table('reports', sa.column('storage_disconnect', sa.JSON()))
-    if op.get_bind().execute(sa.select(reports.c.storage_disconnect).where(
-        reports.c.storage_disconnect.is_not(None),
-    ).limit(1)).first() is not None:
+    if (
+        op.get_bind()
+        .execute(
+            sa.select(reports.c.storage_disconnect)
+            .where(
+                reports.c.storage_disconnect.is_not(None),
+            )
+            .limit(1)
+        )
+        .first()
+        is not None
+    ):
         raise RuntimeError('Disconnected Report evidence requires explicit recovery before downgrade.')
     table = sa.table('report_storage_candidates', sa.column('retained_read_only', sa.Boolean()))
-    if op.get_bind().execute(sa.select(table.c.retained_read_only).where(
-        table.c.retained_read_only.is_(True),
-    ).limit(1)).first() is not None:
+    if (
+        op.get_bind()
+        .execute(
+            sa.select(table.c.retained_read_only)
+            .where(
+                table.c.retained_read_only.is_(True),
+            )
+            .limit(1)
+        )
+        .first()
+        is not None
+    ):
         raise RuntimeError('Historical reader custody requires explicit recovery before downgrade.')
     op.drop_column('report_storage_candidates', 'retained_read_only')
     op.drop_column('reports', 'storage_disconnect')

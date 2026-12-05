@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import CheckConstraint, Index, false
 from sqlalchemy.orm import Mapped, mapped_column
@@ -204,6 +204,42 @@ class Report(db.Model):
             'created_at': self.created_at,
             'updated_at': self.updated_at,
         }
+
+    if TYPE_CHECKING:
+        # SQLAlchemy owns the runtime constructor.
+        # This declaration is for static verification only.
+        def __init__(
+            self,
+            *,
+            id: int | None = None,
+            revision_series: str | None = None,
+            revision_number: int | None = None,
+            name: str | None = None,
+            report_type: str | None = None,
+            report_domain: str | None = None,
+            source_kind: str | None = None,
+            cluster_id: str | None = None,
+            namespace: str | None = None,
+            scope_asset_type: str | None = None,
+            scope_asset_id: str | None = None,
+            scope_asset_label_snapshot: str | None = None,
+            period: str | None = None,
+            output_format: str | None = None,
+            status: str | None = None,
+            sections: list[str] | None = None,
+            job_execution_id: int | None = None,
+            generated_by_id: int | None = None,
+            generated_by_username_snapshot: str | None = None,
+            generated_by_display_name_snapshot: str | None = None,
+            generated_by_auth_source_snapshot: str | None = None,
+            file_path: str | None = None,
+            storage_binding: dict[str, Any] | None = None,
+            storage_disconnect: dict[str, Any] | None = None,
+            file_size_bytes: int | None = None,
+            error_message: str | None = None,
+            created_at: datetime | None = None,
+            updated_at: datetime | None = None,
+        ) -> None: ...
 
 
 class ReportTemplate(db.Model):
@@ -673,6 +709,28 @@ class ReportStorageCandidate(db.Model):
     secret_access_key: Mapped[str] = mapped_column(EncryptedText(), nullable=False, deferred=True)
     updated_at: Mapped[datetime] = mapped_column(db.DateTime(timezone=True), nullable=False, default=utc_now)
 
+    if TYPE_CHECKING:
+        # SQLAlchemy owns the runtime constructor.
+        # This declaration is for static verification only.
+        def __init__(
+            self,
+            *,
+            retained_read_only: bool | None = None,
+            id: int | None = None,
+            revision: str | None = None,
+            approved_target_digest: str | None = None,
+            approved_ca_bundle: bytes | None = None,
+            verified_target_digest: str | None = None,
+            endpoint_url: str | None = None,
+            bucket: str | None = None,
+            region: str | None = None,
+            prefix: str | None = None,
+            force_path_style: bool | None = None,
+            access_key_id: str | None = None,
+            secret_access_key: str | None = None,
+            updated_at: datetime | None = None,
+        ) -> None: ...
+
 
 class ReportDomainPolicy(db.Model):
     """Committed operator-owned defaults for newly created report workloads."""
@@ -688,5 +746,21 @@ class ReportDomainPolicy(db.Model):
     schedule_timezone: Mapped[str] = mapped_column(db.String(128), nullable=False)
     pdf_classification: Mapped[str] = mapped_column(db.String(64), nullable=False)
     updated_at: Mapped[datetime] = mapped_column(
-        db.DateTime(timezone=True), nullable=False, default=utc_now, onupdate=utc_now,
+        db.DateTime(timezone=True),
+        nullable=False,
+        default=utc_now,
+        onupdate=utc_now,
     )
+
+    if TYPE_CHECKING:
+        # SQLAlchemy owns the runtime constructor.
+        # This declaration is for static verification only.
+        def __init__(
+            self,
+            *,
+            id: int | None = None,
+            revision: int | None = None,
+            schedule_timezone: str | None = None,
+            pdf_classification: str | None = None,
+            updated_at: datetime | None = None,
+        ) -> None: ...

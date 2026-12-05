@@ -2,6 +2,7 @@
 {% import "components/loading_bar.html" as loading_bar %}
 {% import "components/table_primitives.html" as table_ui %}
 {% import "components/table_label.html" as table_label %}
+{% import "components/table_registry.html" as registry_ui %}
 <div data-alert-intelligence-panel="active" class="space-y-4 p-4 sm:p-5">
     {% if not payload.provider_case_mode %}
         <section class="{{ table_ui.block_classes() }}">
@@ -61,7 +62,7 @@
                             <h3 class="{{ table_ui.block_title_classes() }}">Active Alert Queue</h3>
                             {{ table_label.result_count(payload.active_pagination.total_items) }}
                             {{ info_tip.render('alert-active-queue-guide', 'Active Alert Queue',
-                                'Filter open cases within the selected scope.', items=['Severity describes the admitted alert finding; Source State describes the latest qualified source evidence.', 'Workflow and Owner describe KAORI operator handling, not source recovery.', 'Review opens committed case details and qualified actions.'], variant='guide') }}
+                                                        'Filter open cases within the selected scope.', items=['Severity describes the admitted alert finding; Source State describes the latest qualified source evidence.', 'Workflow and Owner describe KAORI operator handling, not source recovery.', 'Review opens committed case details and qualified actions.'], variant='guide') }}
                         </div>
                         <p class="{{ table_ui.block_description_classes() }}">{{ 'Review committed provider cases in the authorized instance. Fresh source evidence is checked independently of the last admitted case. Unknown does not establish recovery.' if payload.provider_case_mode else 'Filter and review open cases in the selected scope.' }}</p>
                     </div>
@@ -75,26 +76,27 @@
                               hx-swap="none"
                               hx-disabled-elt="find button">
                             <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-                            <input type="hidden" name="instance_id" value="{{ payload.selected_asset_key }}">
+                            <input type="hidden"
+                                   name="instance_id"
+                                   value="{{ payload.selected_asset_key }}">
                             <button type="submit" class="{{ table_ui.action_classes() }}">
                                 <i data-lucide="refresh-cw" class="h-3.5 w-3.5" aria-hidden="true"></i>
                                 Reconcile Cases (Local UAT)
                             </button>
                         </form>
                     {% endif %}
-                    {% if payload.filters.q or payload.filters.severity != 'all' or payload.filters.source_state != 'all' or payload.filters.workflow != 'all' %}
-                        <a data-kaori-filter-action
-                           href="{{ url_for('alert_intelligence.index', tab='active', domain=payload.domain, asset=payload.selected_asset_key, provider=payload.selected_provider if payload.provider_case_mode else none) }}"
-                           hx-get="{{ url_for('alert_intelligence.index', tab='active', domain=payload.domain, asset=payload.selected_asset_key, provider=payload.selected_provider if payload.provider_case_mode else none) }}"
-                           hx-target="#alert-operations-active-registry"
-                           hx-select="#alert-operations-active-registry"
-                           hx-swap="outerHTML"
-                           hx-push-url="true"
-                           hx-indicator="#alert-operations-active-loading"
-                           class="{{ table_ui.action_classes() }}">
-                            <i data-lucide="x" class="h-3.5 w-3.5" aria-hidden="true"></i>
-                            Clear Filters
-                        </a>
+                    {% if payload.filters.q or payload.filters.severity != 'all' or payload.filters.source_state != 'all' or payload.filters.workflow != 'all' or (not payload.provider_case_mode and payload.filters.source != 'all') %}
+                        {% set clear_query = {'tab': 'active', 'domain': payload.domain, 'asset': payload.selected_asset_key} %}
+                        {% if payload.provider_case_mode %}
+                            {% set _ = clear_query.update({'provider': payload.selected_provider, 'source': 'provider_alert'}) %}
+                        {% endif %}
+                        {{ registry_ui.clear_filters_link('alert_intelligence.index',
+                                                'alert-operations-active-registry',
+                                                'alert-operations-active-loading',
+                                                payload.active_pagination.per_page,
+                                                table_ui.action_classes() ,
+                        query_params=clear_query,
+                        sync='#alert-operations-active-registry:replace') }}
                     {% endif %}
                 </div>
             </div>

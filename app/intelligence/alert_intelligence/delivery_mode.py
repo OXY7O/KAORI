@@ -5,33 +5,31 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import select
-
 from app.extensions.db import db
+from app.intelligence.alert_intelligence.routing_mode import (
+    CHANNEL_DEFAULTS as CHANNEL_DEFAULTS,
+)
+from app.intelligence.alert_intelligence.routing_mode import (
+    DELIVERY_DISABLED as DELIVERY_DISABLED,
+)
+from app.intelligence.alert_intelligence.routing_mode import (
+    MODES as MODES,
+)
+from app.intelligence.alert_intelligence.routing_mode import (
+    POLICY_REQUIRED as POLICY_REQUIRED,
+)
+from app.intelligence.alert_intelligence.routing_mode import (
+    effective_routing_mode as effective_routing_mode,
+)
+from app.intelligence.alert_intelligence.routing_mode import (
+    routing_mode_view as routing_mode_view,
+)
 from app.models.alert_ops import AlertCase, AlertDeliveryMode, AlertRoutingPolicy
 from app.models.audit import AuditEvent
 from app.models.notification_channel import NotificationDelivery
 
-CHANNEL_DEFAULTS = 'channel_defaults'
-POLICY_REQUIRED = 'policy_required'
-DELIVERY_DISABLED = 'delivery_disabled'
-MODES = frozenset({CHANNEL_DEFAULTS, POLICY_REQUIRED, DELIVERY_DISABLED})
 DOMAINS = frozenset({'kubernetes', 'object_storage', 'registry'})
 EVENTS = frozenset({'alert_ops.firing', 'alert_ops.resolved', 'alert_intelligence.active_alert'})
-
-
-def routing_mode_view() -> dict[str, Any]:
-    # Select columns, not a potentially stale ORM identity-map instance.
-    row = db.session.execute(
-        select(AlertDeliveryMode.mode, AlertDeliveryMode.revision).where(AlertDeliveryMode.id == 1)
-    ).one_or_none()
-    if row is None or row.mode not in MODES or row.revision < 1:
-        return {'mode': DELIVERY_DISABLED, 'revision': None, 'available': False}
-    return {'mode': row.mode, 'revision': row.revision, 'available': True}
-
-
-def effective_routing_mode() -> str:
-    return str(routing_mode_view()['mode'])
 
 
 def save_routing_mode(*, mode: str, revision: int, actor_user_id: int | None) -> bool:
@@ -65,8 +63,14 @@ def _domain_governed(domain: str) -> bool:
 
 
 def recommendation_event_allowed(
-    *, domain: str, event_type: str, asset_type: str, asset_key: str,
-    event_key: str, channel_id: int, payload: dict[str, Any],
+    *,
+    domain: str,
+    event_type: str,
+    asset_type: str,
+    asset_key: str,
+    event_key: str,
+    channel_id: int,
+    payload: dict[str, Any],
 ) -> bool:
     """Recheck mode at generic dispatch/replay boundary; never broaden other event families."""
     if domain not in DOMAINS or event_type not in EVENTS:
@@ -92,8 +96,11 @@ def recommendation_event_allowed(
         return False
     case = AlertCase.query.filter_by(public_id=public_id).populate_existing().first()
     if (
-        case is None or case.source_type != 'recommendation' or case.domain != domain
-        or case.asset_type != asset_type or str(case.asset_key) != str(asset_key)
+        case is None
+        or case.source_type != 'recommendation'
+        or case.domain != domain
+        or case.asset_type != asset_type
+        or str(case.asset_key) != str(asset_key)
     ):
         return False
     if event_type == 'alert_ops.firing':
@@ -105,14 +112,18 @@ def recommendation_event_allowed(
         return any(route.policy_id == policy_id and route.channel_id == channel_id for route in firing_routes(case))
     if (
         event_key != f'alert-case:{public_id}:resolved:final'
-        or case.source_state != 'resolved' or case.workflow_state != 'closed'
+        or case.source_state != 'resolved'
+        or case.workflow_state != 'closed'
         or not policy_allows_resolved(case, channel_id)
     ):
         return False
     # Resolved cannot be broadcast to a new destination which never received firing.
-    return NotificationDelivery.query.filter(
-        NotificationDelivery.channel_id == channel_id,
-        NotificationDelivery.event_type == 'alert_ops.firing',
-        NotificationDelivery.status == 'sent',
-        NotificationDelivery.event_key.startswith(f'alert-case:{public_id}:firing:', autoescape=True),
-    ).first() is not None
+    return (
+        NotificationDelivery.query.filter(
+            NotificationDelivery.channel_id == channel_id,
+            NotificationDelivery.event_type == 'alert_ops.firing',
+            NotificationDelivery.status == 'sent',
+            NotificationDelivery.event_key.startswith(f'alert-case:{public_id}:firing:', autoescape=True),
+        ).first()
+        is not None
+    )

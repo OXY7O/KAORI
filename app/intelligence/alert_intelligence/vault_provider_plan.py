@@ -20,6 +20,7 @@ from app.intelligence.alert_signals.vault_source import (
 )
 from app.models.alert_ops import AlertCase
 
+VAULT_PROVIDER_CASE_ADMISSION_ENV = 'KAORI_VAULT_PROVIDER_CASE_ADMISSION_ENABLED'
 _CASE_PREFIX = 'vault-alert:'
 _PROFILE = 'vault-alert-hmac-v1'
 _MAX_CASES = 100

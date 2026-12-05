@@ -12,16 +12,16 @@
                     <h2 class="{{ table_ui.block_title_classes() }}">Role Coverage</h2>
                     {{ table_label.result_count(matching_count) }}
                     {{ info_tip.render('permission-role-coverage-guide',
-                                            'Role Coverage',
-                                            'Review effective role coverage and code-owned permission contracts.',
-                                            items=[
-                                            'Application code defines permission contracts and dependency closure; registry metadata is checked against this source.',
-                                            'Role coverage shows committed mappings; unassigned contracts are not automatically errors.',
-                                            'Drift requires review and a governed seed-rbac deployment, never a mutation during HTTP GET.',
-                                            'Access Administration delegation requires Local Database Super Admin; server checks enforce effective permission bounds.'
-                                            ],
-                                            placement='right',
-                                            variant='guide') }}
+                                        'Role Coverage',
+                                        'Review effective role coverage and code-owned permission contracts.',
+                                        items=[
+                                        'Application code defines permission contracts and dependency closure; registry metadata is checked against this source.',
+                                        'Role coverage shows committed mappings; unassigned contracts are not automatically errors.',
+                                        'Drift requires review and a governed seed-rbac deployment, never a mutation during HTTP GET.',
+                                        'Access Administration delegation requires Local Database Super Admin; server checks enforce effective permission bounds.'
+                                        ],
+                                        placement='right',
+                                        variant='guide') }}
                 </div>
                 <p class="{{ table_ui.block_description_classes() }}">Compare effective permission inclusion across default and custom roles.</p>
             </div>

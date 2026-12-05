@@ -32,8 +32,10 @@ from app.models.secrets_pki import SecretInventoryCollectionState
 def _require_mount(transport: KV2HTTPTransport, scope: LocalOpenBaoInventoryScope, token: str) -> None:
     entry = _read_metadata(transport, token, '/v1/sys/mounts').get(scope.mount + '/')
     if (
-        not isinstance(entry, dict) or entry.get('type') != 'kv'
-        or not isinstance(entry.get('options'), dict) or entry['options'].get('version') != '2'
+        not isinstance(entry, dict)
+        or entry.get('type') != 'kv'
+        or not isinstance(entry.get('options'), dict)
+        or entry['options'].get('version') != '2'
     ):
         raise SecretProviderError('The exact approved KV v2 mount was not observed.')
 
@@ -48,9 +50,13 @@ def _mark_failed(scope: LocalOpenBaoInventoryScope, started: datetime) -> None:
     try:
         identity = db.session.get(IntegrationInstance, scope.instance_id, populate_existing=True, with_for_update=True)
         require_local_inventory_source(scope, identity=identity, lock=True)
-        state = SecretInventoryCollectionState.query.filter_by(
-            integration_instance_id=scope.instance_id, provider_namespace='', mount=scope.mount
-        ).with_for_update().one_or_none()
+        state = (
+            SecretInventoryCollectionState.query.filter_by(
+                integration_instance_id=scope.instance_id, provider_namespace='', mount=scope.mount
+            )
+            .with_for_update()
+            .one_or_none()
+        )
         if state is None:
             state = SecretInventoryCollectionState(
                 integration_instance_id=scope.instance_id, provider_namespace='', mount=scope.mount
@@ -70,7 +76,9 @@ def _mark_failed(scope: LocalOpenBaoInventoryScope, started: datetime) -> None:
 
 def collect_local_inventory(scope: LocalOpenBaoInventoryScope, *, token: str) -> KV2CommitSummary:
     if (
-        not isinstance(token, str) or not 1 <= len(token) <= 4096 or not token.isascii()
+        not isinstance(token, str)
+        or not 1 <= len(token) <= 4096
+        or not token.isascii()
         or any(not 33 <= ord(char) <= 126 for char in token)
         or (scope.ownership == 'internal' and not os.getenv(OpenBaoClient.ca_bundle_env, '').strip())
     ):
@@ -79,7 +87,8 @@ def collect_local_inventory(scope: LocalOpenBaoInventoryScope, *, token: str) ->
         raise SecretProviderError('OpenBao source changed.')
     db.session.rollback()
     transport = KV2HTTPTransport(
-        endpoint=scope.endpoint, provider_label=OpenBaoClient.provider_label,
+        endpoint=scope.endpoint,
+        provider_label=OpenBaoClient.provider_label,
         allowed_origins_env=OpenBaoClient.allowed_origins_env,
         ca_bundle_env=OpenBaoClient.ca_bundle_env if scope.ownership == 'internal' else None,
         tls_ca_pem=scope.tls_ca_pem,
@@ -107,7 +116,9 @@ def local_inventory_summary(instance_id: int) -> dict[str, object]:
             integration_instance_id=instance_id, provider_namespace='', mount=mount
         ).one_or_none()
         if state is not None:
-            result.update(status=state.status, observed_count=state.observed_count, last_committed_at=state.last_committed_at)
+            result.update(
+                status=state.status, observed_count=state.observed_count, last_committed_at=state.last_committed_at
+            )
     except (ValueError, SQLAlchemyError):
         db.session.rollback()
         result['status'] = 'scope_unavailable'

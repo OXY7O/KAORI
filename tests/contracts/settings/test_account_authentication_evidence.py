@@ -48,6 +48,7 @@ def test_account_latest_five_summary_reconciles_without_false_sign_in() -> None:
         'failed': 1,
         'sign_out': 1,
         'expired': 1,
+        'security': 0,
         'unknown': 1,
     }
 
@@ -59,5 +60,6 @@ def test_account_empty_summary_reconciles() -> None:
         'failed': 0,
         'sign_out': 0,
         'expired': 0,
+        'security': 0,
         'unknown': 0,
     }

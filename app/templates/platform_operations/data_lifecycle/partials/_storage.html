@@ -13,16 +13,16 @@
                     <h2 class="{{ table_ui.block_title_classes() }}">Archive Storage</h2>
                     {{ table_label.metadata_label('Storage Contract', icon='hard-drive') }}
                     {{ info_tip.render('data-lifecycle-archive-storage-guide',
-                                       'Archive Storage',
-                                       'Inspect the shared active archive target and the maintenance execution contract.',
-                                       items=[
-                                       'A reachable target does not prove archive integrity. Verified evidence requires archive and manifest checksum verification.',
-                                       'Candidate configuration and synthetic verification do not replace active storage or change historical artifacts.',
-                                       'Retention execution depends on the maintenance worker and dispatcher; enabled policy and permitted scheduling are required for automatic runs.',
-                                       'Worker runtime, retries, and cancellation remain canonical in Jobs & Executions.'
-                                       ],
-                                       placement='right',
-                                       variant='guide') }}
+                                        'Archive Storage',
+                                        'Inspect the shared active archive target and the maintenance execution contract.',
+                                        items=[
+                                        'A reachable target does not prove archive integrity. Verified evidence requires archive and manifest checksum verification.',
+                                        'Candidate configuration and synthetic verification do not replace active storage or change historical artifacts.',
+                                        'Retention execution depends on the maintenance worker and dispatcher; enabled policy and permitted scheduling are required for automatic runs.',
+                                        'Worker runtime, retries, and cancellation remain canonical in Jobs & Executions.'
+                                        ],
+                                        placement='right',
+                                        variant='guide') }}
                 </div>
                 <p class="{{ table_ui.block_description_classes() }}">Shared archive target, verification evidence, and lifecycle execution dependencies.</p>
             </div>

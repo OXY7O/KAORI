@@ -63,7 +63,9 @@
             <input type="hidden" name="view" value="capacity">
             <input type="hidden" name="allocation_view" value="budget">
             {% if allocation_search %}
-                <input type="hidden" name="allocation_search" value="{{ allocation_search }}">
+                <input type="hidden"
+                       name="allocation_search"
+                       value="{{ allocation_search }}">
             {% endif %}
             <input type="hidden"
                    name="allocation_cluster_id"

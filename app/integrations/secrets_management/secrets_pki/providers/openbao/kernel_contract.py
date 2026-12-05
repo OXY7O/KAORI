@@ -15,7 +15,11 @@ from app.models.openbao import OpenBaoInstance
 def _canonical_loader(instance_id: int) -> OpenBaoInstance | None:
     if not local_provider_enabled():
         return None
-    return OpenBaoInstance.query.options(defer(OpenBaoInstance.secret_id)).filter_by(integration_instance_id=instance_id).first()
+    return (
+        OpenBaoInstance.query.options(defer(OpenBaoInstance.secret_id))
+        .filter_by(integration_instance_id=instance_id)
+        .first()
+    )
 
 
 def _record_loader(instance_id: int) -> OpenBaoInstance | None:

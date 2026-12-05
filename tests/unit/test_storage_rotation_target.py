@@ -12,8 +12,14 @@ def test_missing_prior_exact_generation_denied(monkeypatch):
     db = Mock()
     db.session.scalars.return_value.first.return_value = None
     monkeypatch.setattr(cutover, 'db', db)
-    row = SimpleNamespace(id=2, endpoint_url='https://objects.example.invalid', bucket='archive-bucket',
-                          region='us-east-1', prefix='archives', force_path_style=True)
+    row = SimpleNamespace(
+        id=2,
+        endpoint_url='https://objects.example.invalid',
+        bucket='archive-bucket',
+        region='us-east-1',
+        prefix='archives',
+        force_path_style=True,
+    )
     with pytest.raises(ValueError, match='No verified identical'):
         cutover._prior_custodied_target('archive', row)
 
@@ -25,7 +31,13 @@ def test_prior_trust_is_requalified_without_loading_credentials(monkeypatch):
     monkeypatch.setattr(cutover, 'db', db)
     qualify = Mock()
     monkeypatch.setattr(cutover, 'custodied_generation_digest', qualify)
-    row = SimpleNamespace(id=2, endpoint_url='https://objects.example.invalid', bucket='archive-bucket',
-                          region='us-east-1', prefix='archives', force_path_style=True)
+    row = SimpleNamespace(
+        id=2,
+        endpoint_url='https://objects.example.invalid',
+        bucket='archive-bucket',
+        region='us-east-1',
+        prefix='archives',
+        force_path_style=True,
+    )
     assert cutover._prior_custodied_target('archive', row) == b'public-ca'
     qualify.assert_called_once_with('archive', previous)

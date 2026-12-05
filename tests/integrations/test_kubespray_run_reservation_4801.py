@@ -85,17 +85,24 @@ def test_active_claim_conflict_survives_commit_and_explicit_release_retains_hist
     with pytest.raises(IntegrityError), engine.begin() as conn:
         conn.execute(insert(table), _claim(2, key))
     with engine.begin() as conn:
-        conn.execute(update(table).where(table.c.plan_job_id == 1).values(
-            active_resource_key=None, released_at=datetime.now(UTC)
-        ))
+        conn.execute(
+            update(table)
+            .where(table.c.plan_job_id == 1)
+            .values(active_resource_key=None, released_at=datetime.now(UTC))
+        )
     with engine.begin() as conn:
         conn.execute(insert(table), _claim(2, key))
         assert len(conn.execute(select(table)).all()) == 2
     # A released immutable Plan cannot be recycled.
     with pytest.raises(IntegrityError), engine.begin() as conn:
-        conn.execute(insert(table), _claim(1, 'kubespray:host:fixture') | {
-            'active_resource_key': None, 'released_at': datetime.now(UTC),
-        })
+        conn.execute(
+            insert(table),
+            _claim(1, 'kubespray:host:fixture')
+            | {
+                'active_resource_key': None,
+                'released_at': datetime.now(UTC),
+            },
+        )
 
 
 def test_conflicting_multi_resource_insert_rolls_back_all_claims(claims):
@@ -104,10 +111,13 @@ def test_conflicting_multi_resource_insert_rolls_back_all_claims(claims):
         conn.execute(insert(table), _claim(1, 'kubespray:host:fixture'))
     reservation = str(uuid4())
     with pytest.raises(IntegrityError), engine.begin() as conn:
-        conn.execute(insert(table), [
-            _claim(2, 'kubespray:connection:32', reservation),
-            _claim(2, 'kubespray:host:fixture', reservation),
-        ])
+        conn.execute(
+            insert(table),
+            [
+                _claim(2, 'kubespray:connection:32', reservation),
+                _claim(2, 'kubespray:host:fixture', reservation),
+            ],
+        )
     with engine.begin() as conn:
         assert len(conn.execute(select(table)).all()) == 1
 
@@ -130,9 +140,9 @@ def test_inventory_guard_rejects_active_claim_and_uses_same_resource_keys(monkey
     assert set(keys).issubset(service._resource_keys(31, _members()))
     events = []
     monkeypatch.setattr(host_registry, 'has_active_target_claim', lambda *args: events.append(args) or True)
-    monkeypatch.setattr(host_registry, 'db', SimpleNamespace(session=SimpleNamespace(
-        rollback=lambda: events.append('rollback')
-    )))
+    monkeypatch.setattr(
+        host_registry, 'db', SimpleNamespace(session=SimpleNamespace(rollback=lambda: events.append('rollback')))
+    )
     with pytest.raises(host_registry.AutomationInventoryDenied, match='pilot target reservation exists'):
         host_registry.require_unreserved_inventory(*keys)
     assert events == [keys, 'rollback']

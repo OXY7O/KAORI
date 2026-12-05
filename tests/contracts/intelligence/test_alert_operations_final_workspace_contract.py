@@ -19,7 +19,7 @@ def test_active_queue_owns_loading_filter_actions_and_modal_review() -> None:
     assert active.index("loading_bar.render('alert-operations-active-loading'") < active.index(
         'id="alert-operations-filter-form"'
     )
-    assert "table_label.result_count(payload.active_pagination.total_items)" in active
+    assert 'table_label.result_count(payload.active_pagination.total_items)' in active
     assert 'Clear Filters' in active
     assert 'data-resource-detail-toggle' in table
     assert 'data-alert-case-expanded-row=' not in table
@@ -319,14 +319,25 @@ def test_alert_lifecycle_navigation_is_above_hero_and_scope_preserving() -> None
     assert "hx_target='#alert-intelligence-page-content'" in page
     assert 'hx-sync="#alert-intelligence-page-content:replace"' in page
     assert "'domain': payload.domain, 'asset': payload.selected_asset_key" in page
-    for tab in ('overview', 'active', 'routing', 'templates', 'silences', 'resolved'):
+    assert "url_for('alert_intelligence.index', tab='overview')" in page
+    assert "tab='overview', **tab_query" not in page
+    assert 'tab_query = {} if payload.global_overview else' in page
+    assert "tab_query.update({'provider': payload.selected_provider})" in page
+
+    for tab in ('active', 'routing', 'templates', 'silences', 'resolved'):
         assert f"tab='{tab}', **tab_query" in page
+
+    service = read('app/intelligence/alert_intelligence/service.py')
+    assert "'global_overview': True" in service
+    assert "'provider_case_mode': False" in service
+    assert "AlertCase.source_type == 'recommendation'" in service
     assert 'content_tabs.render_links' not in workspace
     context = read('app/templates/intelligence/partials/_alert_scope_form.html')
     assert 'name="tab"' in context
     assert 'value="{{ scope.tab }}"' in context
     assert 'id="alert-intelligence-context-form"' not in workspace
-    assert 'lifecycle navigation above' in summary
+    assert 'Use the lifecycle tabs to investigate and manage cases.' in summary
+    assert 'Committed recommendation cases across Kubernetes, Object Storage and Artifact Registry.' in summary
 
 
 def test_lifecycle_control_balances_readiness_height_without_empty_card_space() -> None:
@@ -386,7 +397,7 @@ def test_active_alert_triage_and_filters_follow_registry_hierarchy() -> None:
     for field in ('q', 'severity', 'source_state', 'workflow'):
         assert f'name="{field}"' in active or f"search_field('{field}'" in active
     assert 'hx-sync="#alert-operations-active-registry:replace"' in active
-    assert "table_ui.inventory_filter_bar_classes()" in active
+    assert 'table_ui.inventory_filter_bar_classes()' in active
     identity = table.split('data-alert-case-identity', 1)[1].split('</td>', 1)[0]
     assert identity.count('class="truncate ') == 3
     assert 'title="{{ case.alert_name }}"' in identity
@@ -459,19 +470,30 @@ def test_activity_streams_share_intrinsic_rows_only_when_recent_counts_match() -
     template = env.get_template('intelligence/partials/_alert_ops_case_activity_streams.html')
     timestamp = datetime(2026, 11, 28, tzinfo=UTC)
     event = {
-        'icon': 'activity', 'tone': 'info', 'label': 'Firing Notified',
-        'actor': 'KAORI Worker', 'summary': 'Event details', 'created_at': timestamp,
+        'icon': 'activity',
+        'tone': 'info',
+        'label': 'Firing Notified',
+        'actor': 'KAORI Worker',
+        'summary': 'Event details',
+        'created_at': timestamp,
     }
     delivery = {
-        'channel': 'KAORI Telegram', 'status': 'sent', 'event_label': 'Firing',
-        'provider': 'Telegram', 'attempt_count': 1, 'created_at': timestamp,
+        'channel': 'KAORI Telegram',
+        'status': 'sent',
+        'event_label': 'Firing',
+        'provider': 'Telegram',
+        'attempt_count': 1,
+        'created_at': timestamp,
         'sent_at': timestamp,
     }
     for count in range(1, 6):
         case = {
-            'timeline_recent': [event] * count, 'timeline': [event] * count,
-            'timeline_older': [event], 'deliveries_recent': [delivery] * count,
-            'deliveries': [delivery] * count, 'deliveries_older': [delivery],
+            'timeline_recent': [event] * count,
+            'timeline': [event] * count,
+            'timeline_older': [event],
+            'deliveries_recent': [delivery] * count,
+            'deliveries': [delivery] * count,
+            'deliveries_older': [delivery],
         }
         html = template.render(case=case)
         assert 'data-alert-evidence-aligned="true"' in html
@@ -522,7 +544,11 @@ def test_alert_registry_header_labels_follow_canonical_order() -> None:
         ('_alert_ops_routing.html', 'Policy Registry', 'payload.routing_pagination.total_items'),
         ('_alert_ops_silences.html', 'Active Delivery Silences', 'payload.silence_pagination.total_items'),
         ('_alert_ops_history.html', 'Resolved Alerts', 'payload.history_pagination.total_items'),
-        ('_alert_provider_history.html', 'Committed Provider Recovery & Closure', 'payload.active_pagination.total_items'),
+        (
+            '_alert_provider_history.html',
+            'Committed Provider Recovery & Closure',
+            'payload.active_pagination.total_items',
+        ),
         ('_vault_provider_routing.html', 'Scoped Firing Policies', 'routing.pagination.total_items'),
         ('_alert_channel_readiness_registry.html', 'Notification Channels', 'readiness.pagination.total_items'),
         ('_alert_ops_templates.html', 'Template Registry', 'payload.templates|length'),
@@ -531,7 +557,7 @@ def test_alert_registry_header_labels_follow_canonical_order() -> None:
         source = read(f'app/templates/intelligence/partials/{filename}')
         heading = f'<h3 class="{{{{ table_ui.block_title_classes() }}}}">{title}</h3>'
         start = source.index(heading)
-        title_row = source[start:source.index('</div>', start)]
+        title_row = source[start : source.index('</div>', start)]
         result = f'table_label.result_count({count})'
         assert title_row.count(result) == 1
         assert title_row.count("variant='guide'") == 1
@@ -589,7 +615,7 @@ def test_routing_editor_segmented_scope_and_channel_picker() -> None:
     assert '<legend class="sr-only">Notification Channels</legend>' in editor
     assert 'data-routing-channel-panel' in editor
     assert 'available.selected = available.selected + 1' in editor
-    assert "input[name=channel_ids]:checked:not(:disabled)" in editor
+    assert 'input[name=channel_ids]:checked:not(:disabled)' in editor
     assert 'x-text="selectedCount + \' selected\'"' in editor
     assert '{{ available.count }} eligible' in editor
     assert 'aria-live="polite"' in editor
@@ -613,31 +639,61 @@ def test_routing_editor_segmented_picker_counts_only_eligible_checked_channels()
     )
     template = env.get_template('intelligence/partials/_alert_ops_routing_editor_modal.html')
     channels = [
-        dict(id=1, name='Ready', provider='Telegram', destination='target-1',
-             status='Operational', eligible=True, registry_eligible=True),
-        dict(id=2, name='Retired', provider='Telegram', destination='target-2',
-             status='Retired', eligible=False, registry_eligible=False),
-        dict(id=3, name='General', provider='Slack', destination='target-3',
-             status='Operational', eligible=True, registry_eligible=False),
+        dict(
+            id=1,
+            name='Ready',
+            provider='Telegram',
+            destination='target-1',
+            status='Operational',
+            eligible=True,
+            registry_eligible=True,
+        ),
+        dict(
+            id=2,
+            name='Retired',
+            provider='Telegram',
+            destination='target-2',
+            status='Retired',
+            eligible=False,
+            registry_eligible=False,
+        ),
+        dict(
+            id=3,
+            name='General',
+            provider='Slack',
+            destination='target-3',
+            status='Operational',
+            eligible=True,
+            registry_eligible=False,
+        ),
     ]
     payload = dict(
-        domain='kubernetes', domain_label='Kubernetes', selected_asset_name='All Managed Assets',
-        selected_asset_key='all', channel_options=channels,
+        domain='kubernetes',
+        domain_label='Kubernetes',
+        selected_asset_name='All Managed Assets',
+        selected_asset_key='all',
+        channel_options=channels,
     )
     html = template.render(payload=payload, selected_policy=None)
-    assert "selectedCount: 0" in html
+    assert 'selectedCount: 0' in html
     assert '0 selected</span>' in html
     assert '2 eligible</span>' in html
     assert 'Search channels' in html
 
     policy = SimpleNamespace(
-        id=1, name='Registry policy', domains=['registry'], severities=['critical'],
-        channels=[channels[0], channels[1], channels[2]], matchers={},
-        repeat_interval_minutes=60, acknowledgement_timeout_minutes=60,
-        enabled=True, send_resolved=True,
+        id=1,
+        name='Registry policy',
+        domains=['registry'],
+        severities=['critical'],
+        channels=[channels[0], channels[1], channels[2]],
+        matchers={},
+        repeat_interval_minutes=60,
+        acknowledgement_timeout_minutes=60,
+        enabled=True,
+        send_resolved=True,
     )
     html = template.render(payload=payload, selected_policy=policy)
-    assert "selectedCount: 1" in html
+    assert 'selectedCount: 1' in html
     assert '1 selected</span>' in html
     assert '1 eligible</span>' in html
     assert 'Scope mismatch' in html

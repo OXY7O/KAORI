@@ -51,7 +51,9 @@ def test_kubernetes_overview_title_labels_cover_all_tabs_and_unavailable_states(
         if key not in {'actions', 'guidance'}:
             assert (
                 "title_accessory=table_label.status_label('Snapshot Unavailable', 'unknown', size='compact') ~ "
-                + 'overview_' + key + '_guide'
+                + 'overview_'
+                + key
+                + '_guide'
             ) in source
 
     controls = read('partials/_health_summary.html')

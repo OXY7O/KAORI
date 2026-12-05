@@ -102,11 +102,11 @@
         "Runtime Refresh owns current Harbor health. Full Validation remains the authority for version compatibility, required read capabilities, and Registry provider readiness."
         ) }}
         {% set provider_facts = [
-            ('Detected Version', instance.detected_version or 'Not Validated', 'Version evidence from Full Validation'),
-            ('Compatibility Profile', runtime_state.compatibility_profile or instance.compatibility_profile or 'Validation Required', 'Provider compatibility contract'),
-            ('Authentication', instance.auth_type|replace('_', ' ')|title, 'Configured API access mode'),
-            ('API Contract', 'Harbor API v2.0', 'Runtime and validation provider contract')
-        ] %}
+                    ('Detected Version', instance.detected_version or 'Not Validated', 'Version evidence from Full Validation'),
+                    ('Compatibility Profile', runtime_state.compatibility_profile or instance.compatibility_profile or 'Validation Required', 'Provider compatibility contract'),
+                    ('Authentication', instance.auth_type|replace('_', ' ')|title, 'Configured API access mode'),
+                    ('API Contract', 'Harbor API v2.0', 'Runtime and validation provider contract')
+                ] %}
         {{ runtime_evidence.render('harbor-runtime-evidence-title',
                 'data-kaori-harbor-runtime-evidence',
                 'Concise persisted health evidence remains separate from Full Validation and future Registry inventory domains.',

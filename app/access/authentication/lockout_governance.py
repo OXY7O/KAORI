@@ -317,3 +317,32 @@ def lockout_views(actor: User | None, users: list[User]) -> dict[int, dict[str, 
             'can_unlock': state == 'Locked' and can_unlock_account(actor, user),
         }
     return result
+
+
+def commit_manual_unlock(
+    *,
+    actor_id: int,
+    generation: int,
+    target_id: int,
+    expected_revision: int,
+    expected_deadline: str,
+    evidence: GovernanceEvidence,
+    password: str,
+    code: str,
+) -> None:
+    """Commit the governed unlock and its audit as one transaction."""
+    try:
+        stage_manual_unlock(
+            actor_id=actor_id,
+            generation=generation,
+            target_id=target_id,
+            expected_revision=expected_revision,
+            expected_deadline=expected_deadline,
+            evidence=evidence,
+            password=password,
+            code=code,
+        )
+        db.session.commit()
+    except Exception:
+        db.session.rollback()
+        raise

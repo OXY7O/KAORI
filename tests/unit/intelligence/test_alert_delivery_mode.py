@@ -11,9 +11,15 @@ from app.intelligence.alert_intelligence import delivery_mode, notifications, ro
 
 def case_stub(**changes):
     values = dict(
-        public_id='CASE-1', domain='kubernetes', asset_type='cluster', asset_key='cluster-1',
-        source_type='recommendation', source_state='firing', routing_state='enabled',
-        workflow_state='open', severity='critical',
+        public_id='CASE-1',
+        domain='kubernetes',
+        asset_type='cluster',
+        asset_key='cluster-1',
+        source_type='recommendation',
+        source_state='firing',
+        routing_state='enabled',
+        workflow_state='open',
+        severity='critical',
     )
     return SimpleNamespace(**(values | changes))
 
@@ -49,15 +55,20 @@ def test_no_policy_firing_matrix(monkeypatch, mode, expected):
     monkeypatch.setattr(routing, 'effective_routing_mode', lambda: mode)
     monkeypatch.setattr(routing, 'matching_routing_policies', lambda _case: [])
     monkeypatch.setattr(
-        routing, 'AlertRoutingPolicy',
+        routing,
+        'AlertRoutingPolicy',
         SimpleNamespace(query=Query([]), domains_json=SimpleNamespace(is_not=lambda _: True)),
     )
     channel = SimpleNamespace(
-        id=7, configured=True, test_status='success', domains=['kubernetes'],
+        id=7,
+        configured=True,
+        test_status='success',
+        domains=['kubernetes'],
         event_types=['alert_ops.firing'],
     )
     monkeypatch.setattr(
-        routing, 'NotificationChannel',
+        routing,
+        'NotificationChannel',
         SimpleNamespace(query=Query([channel]), id=SimpleNamespace(asc=lambda: None)),
     )
     routes = routing.firing_routes(case_stub())
@@ -85,8 +96,12 @@ def test_matching_policy_firing_and_resolved_matrix(monkeypatch, mode, expected)
 
 def event_args(**changes):
     values = dict(
-        domain='kubernetes', event_type='alert_ops.firing', asset_type='cluster', asset_key='cluster-1',
-        event_key='alert-case:CASE-1:firing:route-policy-5:10', channel_id=7,
+        domain='kubernetes',
+        event_type='alert_ops.firing',
+        asset_type='cluster',
+        asset_key='cluster-1',
+        event_key='alert-case:CASE-1:firing:route-policy-5:10',
+        channel_id=7,
         payload={'case_id': 'CASE-1', 'routing_policy_id': 5},
     )
     return values | changes
@@ -99,7 +114,9 @@ def test_strict_transport_requires_exact_current_case_route(monkeypatch):
     monkeypatch.setattr(routing, 'firing_routes', lambda _case: [routing.FiringRoute(5, 7, 15, True)])
     assert delivery_mode.recommendation_event_allowed(**event_args())
     for changes in (
-        {'channel_id': 8}, {'asset_key': 'foreign'}, {'asset_type': 'foreign'},
+        {'channel_id': 8},
+        {'asset_key': 'foreign'},
+        {'asset_type': 'foreign'},
         {'event_key': 'alert-case:CASE-1:firing:route-default:10'},
         {'payload': {'case_id': 'CASE-1', 'routing_policy_id': None}},
         {'payload': {'case_id': 'CASE-1', 'routing_policy_id': True}},
@@ -118,14 +135,19 @@ def test_strict_resolved_requires_matching_policy_and_prior_firing(monkeypatch):
     actual_model = delivery_mode.NotificationDelivery
     rows = Query([])
     monkeypatch.setattr(
-        delivery_mode, 'NotificationDelivery',
+        delivery_mode,
+        'NotificationDelivery',
         SimpleNamespace(
-            query=rows, channel_id=actual_model.channel_id, event_type=actual_model.event_type,
-            status=actual_model.status, event_key=actual_model.event_key,
+            query=rows,
+            channel_id=actual_model.channel_id,
+            event_type=actual_model.event_type,
+            status=actual_model.status,
+            event_key=actual_model.event_key,
         ),
     )
     args = event_args(
-        event_type='alert_ops.resolved', event_key='alert-case:CASE-1:resolved:final',
+        event_type='alert_ops.resolved',
+        event_key='alert-case:CASE-1:resolved:final',
         payload={'case_id': 'CASE-1'},
     )
     assert not delivery_mode.recommendation_event_allowed(**args)
@@ -139,18 +161,14 @@ def test_strict_resolved_requires_matching_policy_and_prior_firing(monkeypatch):
 def test_default_legacy_never_bypasses_governed_domain_or_registry(monkeypatch):
     monkeypatch.setattr(delivery_mode, 'effective_routing_mode', lambda: 'channel_defaults')
     monkeypatch.setattr(delivery_mode, '_domain_governed', lambda domain: domain == 'kubernetes')
-    assert not delivery_mode.recommendation_event_allowed(
-        **event_args(event_type='alert_intelligence.active_alert')
-    )
+    assert not delivery_mode.recommendation_event_allowed(**event_args(event_type='alert_intelligence.active_alert'))
     assert delivery_mode.recommendation_event_allowed(
         **event_args(domain='object_storage', event_type='alert_intelligence.active_alert')
     )
     assert not delivery_mode.recommendation_event_allowed(
         **event_args(domain='registry', event_type='alert_intelligence.active_alert')
     )
-    assert not delivery_mode.recommendation_event_allowed(
-        **event_args(payload={'routing_policy_id': None})
-    )
+    assert not delivery_mode.recommendation_event_allowed(**event_args(payload={'routing_policy_id': None}))
 
 
 def test_disabled_blocks_transport_and_resolved_but_not_unrelated_event(monkeypatch):
@@ -160,9 +178,14 @@ def test_disabled_blocks_transport_and_resolved_but_not_unrelated_event(monkeypa
     assert delivery_mode.recommendation_event_allowed(**event_args(event_type='report.generated'))
     assert delivery_mode.recommendation_event_allowed(**event_args(domain='secrets_pki'))
     event = NotificationEvent(
-        domain='kubernetes', event_type='alert_ops.firing', asset_type='cluster', asset_key='cluster-1',
-        severity='critical', event_key='alert-case:CASE-1:firing:route-policy-5:10',
-        message=NotificationMessage(title='Alert', body='Test only', severity='critical'), payload={},
+        domain='kubernetes',
+        event_type='alert_ops.firing',
+        asset_type='cluster',
+        asset_key='cluster-1',
+        severity='critical',
+        event_key='alert-case:CASE-1:firing:route-policy-5:10',
+        message=NotificationMessage(title='Alert', body='Test only', severity='critical'),
+        payload={},
     )
     stats = delivery.dispatch_notification_event(channel_ids=[7], event=event)
     assert stats['skipped'] == 1 and stats['successful'] == 0
@@ -172,15 +195,22 @@ def test_disabled_blocks_transport_and_resolved_but_not_unrelated_event(monkeypa
 
 
 def test_missing_or_invalid_mode_fails_closed(monkeypatch):
+    from app.intelligence.alert_intelligence import routing_mode
+
     for row in (None, SimpleNamespace(mode='unknown', revision=1)):
         monkeypatch.setattr(
-            delivery_mode, 'db',
-            SimpleNamespace(session=SimpleNamespace(
-                execute=lambda _statement: SimpleNamespace(one_or_none=lambda: row),
-            )),
+            routing_mode,
+            'db',
+            SimpleNamespace(
+                session=SimpleNamespace(
+                    execute=lambda _statement: SimpleNamespace(one_or_none=lambda: row),
+                )
+            ),
         )
         assert delivery_mode.routing_mode_view() == {
-            'mode': 'delivery_disabled', 'revision': None, 'available': False,
+            'mode': 'delivery_disabled',
+            'revision': None,
+            'available': False,
         }
 
 
@@ -190,8 +220,10 @@ def test_mode_change_audits_revision_and_rejects_stale_form(monkeypatch):
     commits = []
     rollbacks = []
     session = SimpleNamespace(
-        get=lambda *args, **kwargs: row, add=events.append,
-        commit=lambda: commits.append(True), rollback=lambda: rollbacks.append(True),
+        get=lambda *args, **kwargs: row,
+        add=events.append,
+        commit=lambda: commits.append(True),
+        rollback=lambda: rollbacks.append(True),
     )
     monkeypatch.setattr(delivery_mode, 'db', SimpleNamespace(session=session))
     monkeypatch.setattr(delivery_mode, 'AuditEvent', SimpleNamespace)
@@ -200,7 +232,9 @@ def test_mode_change_audits_revision_and_rejects_stale_form(monkeypatch):
     assert commits == [True]
     assert events[0].actor_user_id == 4
     assert events[0].metadata_json == {
-        'previous_mode': 'channel_defaults', 'mode': 'policy_required', 'revision': 2,
+        'previous_mode': 'channel_defaults',
+        'mode': 'policy_required',
+        'revision': 2,
     }
     with pytest.raises(ValueError):
         delivery_mode.save_routing_mode(mode='delivery_disabled', revision=1, actor_user_id=4)
@@ -210,3 +244,50 @@ def test_mode_change_audits_revision_and_rejects_stale_form(monkeypatch):
     assert row.mode == 'policy_required' and row.revision == 2
     assert len(events) == len(commits) == 1
     assert rollbacks == [True]
+
+
+@pytest.mark.parametrize('failure', ('none', 'revision', 'stale', 'database'))
+def test_routing_mode_application_owns_rollback(monkeypatch, failure):
+    from unittest.mock import Mock
+
+    from sqlalchemy.exc import SQLAlchemyError
+
+    from app.intelligence.alert_intelligence import application
+
+    store = Mock()
+    save = Mock(return_value=True)
+    monkeypatch.setattr(application, 'db', SimpleNamespace(session=store))
+    monkeypatch.setattr(application, 'save_routing_mode', save)
+
+    revision = None if failure == 'revision' else 5
+
+    if failure == 'stale':
+        save.side_effect = ValueError('Stale revision')
+    elif failure == 'database':
+        save.side_effect = SQLAlchemyError('Database unavailable')
+
+    def execute():
+        return application.save_routing_mode_command(
+            mode='policy_required',
+            revision=revision,
+            actor_user_id=4,
+        )
+
+    if failure == 'none':
+        assert execute() is True
+        store.rollback.assert_not_called()
+    else:
+        with pytest.raises((ValueError, SQLAlchemyError)):
+            execute()
+        store.rollback.assert_called_once_with()
+
+    if failure == 'revision':
+        save.assert_not_called()
+    else:
+        save.assert_called_once_with(
+            mode='policy_required',
+            revision=5,
+            actor_user_id=4,
+        )
+
+    store.commit.assert_not_called()

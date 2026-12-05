@@ -113,8 +113,10 @@ class NativeRuntimeIssuer:
         try:
             role = self._require(consumer, ref)
             code, response = self._transport._request(
-                role + '/secret-id-accessor/lookup', method='POST',
-                token=self._issuer_token, payload={'secret_id_accessor': delivery.accessor},
+                role + '/secret-id-accessor/lookup',
+                method='POST',
+                token=self._issuer_token,
+                payload={'secret_id_accessor': delivery.accessor},
             )
             data = response.get('data')
             if (
@@ -127,8 +129,11 @@ class NativeRuntimeIssuer:
             ):
                 raise _deny()
             return observe_runtime_expiry(
-                scope=self._scope, cluster_id=self._cluster_id, delivery_ref=ref,
-                secret_id=delivery.secret_id, token=self._inspection_token,
+                scope=self._scope,
+                cluster_id=self._cluster_id,
+                delivery_ref=ref,
+                secret_id=delivery.secret_id,
+                token=self._inspection_token,
                 expected_accessor=delivery.accessor,
             )
         except Exception:
@@ -156,12 +161,21 @@ def stage_native_file_successors(
     if scope not in ('report', 'archive', 'ldap-1'):
         raise _deny()
     adapter = NativeRuntimeIssuer(
-        scope=scope, cluster_id=cluster_id, issuer_token=issuer_token, inspection_token=inspection_token,
+        scope=scope,
+        cluster_id=cluster_id,
+        issuer_token=issuer_token,
+        inspection_token=inspection_token,
     )
     return stage_file_successors(
-        root=root, scope=scope, cluster_id=cluster_id, expected=expected,
-        prior=prior, prior_accessors=prior_accessors, execution_budget=execution_budget,
-        issue=adapter.issue, verify=adapter.verify,
+        root=root,
+        scope=scope,
+        cluster_id=cluster_id,
+        expected=expected,
+        prior=prior,
+        prior_accessors=prior_accessors,
+        execution_budget=execution_budget,
+        issue=adapter.issue,
+        verify=adapter.verify,
     )
 
 

@@ -12,21 +12,36 @@ from app.platform_operations.data_lifecycle.retention import retained_purge as p
 
 def _archive():
     return SimpleNamespace(
-        id='archive-1', domain='generated_report', storage_backend='s3',
-        data_object_key='archives/data', manifest_object_key='archives/manifest',
-        data_uri='s3:archives/data', manifest_uri='s3:archives/manifest',
-        size_bytes=10, manifest_size_bytes=20, checksum_sha256='a' * 64,
+        id='archive-1',
+        domain='generated_report',
+        storage_backend='s3',
+        data_object_key='archives/data',
+        manifest_object_key='archives/manifest',
+        data_uri='s3:archives/data',
+        manifest_uri='s3:archives/manifest',
+        size_bytes=10,
+        manifest_size_bytes=20,
+        checksum_sha256='a' * 64,
         manifest_checksum_sha256='b' * 64,
-        metadata_json={'supplemental_artifacts': [
-            {'storage_backend': 's3', 'uri': 's3:archives/supplement', 'object_key': 'archives/supplement',
-             'size_bytes': 30, 'checksum_sha256': 'c' * 64},
-        ]},
+        metadata_json={
+            'supplemental_artifacts': [
+                {
+                    'storage_backend': 's3',
+                    'uri': 's3:archives/supplement',
+                    'object_key': 'archives/supplement',
+                    'size_bytes': 30,
+                    'checksum_sha256': 'c' * 64,
+                },
+            ]
+        },
     )
 
 
 def test_exact_object_set_includes_supplements_and_manifest():
     assert [key for key, _, _ in purge._objects(_archive())] == [
-        'archives/supplement', 'archives/data', 'archives/manifest',
+        'archives/supplement',
+        'archives/data',
+        'archives/manifest',
     ]
 
 
@@ -93,7 +108,9 @@ def test_intent_committed_before_any_delete(monkeypatch):
     def commit():
         assert row.status == 'purge_failed'
         assert row.metadata_json[purge._RECEIPT_KEY]['fingerprint'] == purge._identity(
-            row, binding, purge._objects(row),
+            row,
+            binding,
+            purge._objects(row),
         )
         committed.append(True)
 

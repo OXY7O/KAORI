@@ -35,9 +35,11 @@ def test_shared_block_header_accepts_count_without_replacing_info_tip_or_actions
     assert 'class="flex min-h-6 flex-wrap items-center gap-1.5"' in content
     assert 'data-kaori-table-header-actions' in content
     assert "result_count=none, guide=''" in content
-    assert content.index('table_label.result_count(result_count)') < content.index(
-        '{% if title_extra %}{{ title_extra }}{% endif %}'
-    ) < content.index('{% if guide %}{{ guide }}{% endif %}')
+    assert (
+        content.index('table_label.result_count(result_count)')
+        < content.index('{% if title_extra %}{{ title_extra }}{% endif %}')
+        < content.index('{% if guide %}{{ guide }}{% endif %}')
+    )
 
 
 def test_inventory_and_tenant_results_use_filtered_total_not_visible_rows() -> None:
@@ -87,7 +89,7 @@ def test_other_domain_tables_reuse_same_badge() -> None:
         'access/roles/partials/_registry.html': 'summary.matching',
         'access/permissions/partials/_registry.html': 'matching_count',
         'access/identity_providers/partials/_registry.html': 'summary.matching',
-        'access/activity_audit/partials/_activity_table_card.html': 'pagination.total',
+        'access/activity_audit/partials/_activity_table_card.html': 'pagination.total_items',
         'reports/generated/index.html': 'payload.pagination.total_items',
         'reports/report_templates/index.html': 'payload.pagination.total_items',
         'reports/schedules/index.html': 'payload.run_pagination.total_items',
@@ -210,13 +212,19 @@ def test_inventory_header_renders_metadata_results_guide_and_actions_in_order() 
     assert '0 Results' in legacy and 'Contextual Guide' not in legacy
     for count, label in ((0, '0 Results'), (1, '1 Result'), (3, '3 Results')):
         legacy_guide = str(
-            render('send', 'Registry', 'Description', 'loading', 'Loading', None,
-                   title_extra='Legacy Guide', result_count=count)
+            render(
+                'send',
+                'Registry',
+                'Description',
+                'loading',
+                'Loading',
+                None,
+                title_extra='Legacy Guide',
+                result_count=count,
+            )
         )
         assert legacy_guide.index(label) < legacy_guide.index('Legacy Guide')
-    without_count = str(
-        render('send', 'Registry', 'Description', 'loading', 'Loading', None, guide='Contextual Guide')
-    )
+    without_count = str(render('send', 'Registry', 'Description', 'loading', 'Loading', None, guide='Contextual Guide'))
     assert 'Contextual Guide' in without_count and 'Results' not in without_count
 
 

@@ -58,13 +58,17 @@
                         <span class="text-xs font-semibold text-content-primary">Regular Account Remember Me</span>
                         <select name="session_regular_remember"
                                 class="mt-2 h-11 w-full rounded-lg border border-outline-default bg-surface-card px-3 text-sm text-content-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-outline-focus">
-                            <option value="enabled" {% if session_policy.regular_remember %}selected{% endif %}>Enabled</option>
-                            <option value="disabled" {% if not session_policy.regular_remember %}selected{% endif %}>Disabled</option>
+                            <option value="enabled"
+                                    {% if session_policy.regular_remember %}selected{% endif %}>Enabled</option>
+                            <option value="disabled"
+                                    {% if not session_policy.regular_remember %}selected{% endif %}>Disabled</option>
                         </select>
                     </label>
                 </div>
                 <div class="flex items-start gap-3 rounded-xl border {{ table_label.tone_border_classes('warning') }} bg-status-warning-soft p-4">
-                    <i data-lucide="info" class="mt-0.5 h-4 w-4 shrink-0 text-status-warning-text" aria-hidden="true"></i>
+                    <i data-lucide="info"
+                       class="mt-0.5 h-4 w-4 shrink-0 text-status-warning-text"
+                       aria-hidden="true"></i>
                     <div class="min-w-0">
                         <p class="text-sm font-semibold text-status-warning-text">Change Impact</p>
                         <p class="mt-1 text-xs leading-5 text-content-secondary">Changed policies revoke existing sessions. Privileged limits must not exceed regular limits.</p>
@@ -94,7 +98,9 @@
                         ] %}
                         <div class="flex flex-wrap items-baseline justify-between gap-2 px-4 py-3">
                             <dt class="text-xs text-content-muted">{{ title }}</dt>
-                            <dd class="text-sm font-semibold text-content-primary">{{ value }}</dd>
+                            <dd class="text-sm font-semibold text-content-primary">
+                                {{ value }}
+                            </dd>
                         </div>
                     {% endfor %}
                 </dl>
@@ -107,11 +113,13 @@
             <span class="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-kaori-soft text-kaori-primary"
                   aria-hidden="true"><i data-lucide="shield-check" class="h-4 w-4"></i></span>
             <div class="min-w-0">
-                <h3 id="session-enforcement-heading" class="text-sm font-semibold text-content-primary">Enforcement &amp; Recovery</h3>
+                <h3 id="session-enforcement-heading"
+                    class="text-sm font-semibold text-content-primary">Enforcement &amp; Recovery</h3>
                 <p class="mt-1 text-xs leading-5 text-content-muted">Committed admission, expiry and revocation.</p>
             </div>
         </header>
-        <div class="flex flex-1 flex-col divide-y divide-outline-subtle px-4" data-auth-session-control-group="governed">
+        <div class="flex flex-1 flex-col divide-y divide-outline-subtle px-4"
+             data-auth-session-control-group="governed">
             {% for icon, title, description in [
                 ('shield-check', 'Admission Gate', 'Protected requests validate generation and deadlines.'),
                 ('clock', 'Idle Timeout', 'Deliberate activity extends idle only; polling never does.'),
@@ -121,7 +129,9 @@
                 ('monitor-check', 'Browser Close', 'Closing or restoring a browser does not guarantee logout.')
                 ] %}
                 <div class="flex flex-1 items-start gap-3 py-3">
-                    <i data-lucide="{{ icon }}" class="mt-1 h-4 w-4 shrink-0 text-kaori-primary" aria-hidden="true"></i>
+                    <i data-lucide="{{ icon }}"
+                       class="mt-1 h-4 w-4 shrink-0 text-kaori-primary"
+                       aria-hidden="true"></i>
                     <div class="min-w-0">
                         <p class="text-sm font-semibold text-content-primary">{{ title }}</p>
                         <p class="mt-1 text-xs leading-5 text-content-secondary">{{ description }}</p>
@@ -131,7 +141,9 @@
         </div>
         <footer class="border-t border-outline-subtle bg-surface-hover p-4">
             <div class="flex items-start gap-2">
-                <i data-lucide="info" class="mt-0.5 h-4 w-4 shrink-0 text-kaori-primary" aria-hidden="true"></i>
+                <i data-lucide="info"
+                   class="mt-0.5 h-4 w-4 shrink-0 text-kaori-primary"
+                   aria-hidden="true"></i>
                 <div class="min-w-0">
                     <div class="flex flex-wrap items-center gap-2">
                         <p class="text-xs font-semibold text-content-primary">Outside Current Scope</p>

@@ -92,19 +92,19 @@
         {% if platform_overview.workspaces %}
             {% set workspace_keys = platform_overview.workspaces|map(attribute='key')|list %}
             {% set boundary_guide_items = [
-                'Jobs & Executions owns canonical queues, retries, cancellation, results and worker evidence; the Overview does not execute jobs.' if 'jobs' in workspace_keys else none,
-                'Infrastructure Automation orchestrates Git-defined Ansible operations using committed evidence; page loads never execute automation.' if 'infrastructure-automation' in workspace_keys else none,
-                'Data Lifecycle governs retention and archive-first cleanup, using verified committed evidence rather than live provider checks.' if 'data-lifecycle' in workspace_keys else none,
-                'Kubernetes Administration owns readiness and Reveal access policy; Secret values stay in Secret Management and live access is verified at execution.' if 'kubernetes' in workspace_keys else none
-            ] %}
+                            'Jobs & Executions owns canonical queues, retries, cancellation, results and worker evidence; the Overview does not execute jobs.' if 'jobs' in workspace_keys else none,
+                            'Infrastructure Automation orchestrates Git-defined Ansible operations using committed evidence; page loads never execute automation.' if 'infrastructure-automation' in workspace_keys else none,
+                            'Data Lifecycle governs retention and archive-first cleanup, using verified committed evidence rather than live provider checks.' if 'data-lifecycle' in workspace_keys else none,
+                            'Kubernetes Administration owns readiness and Reveal access policy; Secret values stay in Secret Management and live access is verified at execution.' if 'kubernetes' in workspace_keys else none
+                        ] %}
             {% set operating_boundary_context %}
-                {{ table_label.metadata_label(table_label.count_text(platform_overview.workspace_count, 'Boundary', 'Boundaries'), icon='waypoints') }}
+                {{ table_label.metadata_label(table_label.count_text(platform_overview.workspace_count, 'Boundary', 'Boundaries') , icon='waypoints') }}
                 {{ info_tip.render('operations-overview-operating-boundaries-guide',
-                            'Operating Boundaries',
-                            'Read permission-scoped, committed operational signals without replacing each domain authority.',
-                            boundary_guide_items|reject('none')|list,
-                            placement='right',
-                            variant='guide') }}
+                                'Operating Boundaries',
+                                'Read permission-scoped, committed operational signals without replacing each domain authority.',
+                                boundary_guide_items|reject('none') |list,
+                placement='right',
+                variant='guide') }}
             {% endset %}
             <div class="space-y-3">
                 {{ section_intro.render('Operational Governance',

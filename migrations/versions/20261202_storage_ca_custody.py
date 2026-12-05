@@ -20,9 +20,12 @@ def upgrade() -> None:
 def downgrade() -> None:
     for domain in ('report', 'archive'):
         table = sa.table(f'{domain}_storage_candidates', sa.column('approved_ca_bundle'))
-        if op.get_bind().execute(
-            sa.select(table.c.approved_ca_bundle).where(table.c.approved_ca_bundle.is_not(None)).limit(1)
-        ).first() is not None:
+        if (
+            op.get_bind()
+            .execute(sa.select(table.c.approved_ca_bundle).where(table.c.approved_ca_bundle.is_not(None)).limit(1))
+            .first()
+            is not None
+        ):
             raise RuntimeError('Committed CA custody requires an explicit recovery migration.')
     for domain in ('report', 'archive'):
         op.drop_column(f'{domain}_storage_candidates', 'approved_ca_bundle')

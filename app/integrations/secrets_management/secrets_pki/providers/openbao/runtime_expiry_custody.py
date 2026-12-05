@@ -46,7 +46,10 @@ def _deny() -> ValueError:
 
 def _docker(*args: str) -> bytes:
     return subprocess.run(
-        ['docker', *args], check=True, capture_output=True, timeout=10,
+        ['docker', *args],
+        check=True,
+        capture_output=True,
+        timeout=10,
     ).stdout
 
 

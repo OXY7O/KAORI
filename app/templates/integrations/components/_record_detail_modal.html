@@ -43,9 +43,8 @@
                 </div>
             </header>
             {% if navigation_html %}
-                <div class="shrink-0 bg-surface-card px-4 sm:px-6" data-kaori-dialog-integrated-navigation>
-                    {{ navigation_html }}
-                </div>
+                <div class="shrink-0 bg-surface-card px-4 sm:px-6"
+                     data-kaori-dialog-integrated-navigation>{{ navigation_html }}</div>
             {% endif %}
             <div class="min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain bg-surface-page px-4 py-5 [overflow-wrap:anywhere] sm:px-6">
                 {{ caller() }}

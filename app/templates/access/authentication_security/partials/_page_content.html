@@ -2,6 +2,7 @@
 {% import "components/info_tip.html" as info_tip %}
 {% import "components/table_label.html" as table_label %}
 {% import "components/framed_workspace_tabs.html" as framed_tabs %}
+{% import "components/table_primitives.html" as table_primitives %}
 {% import "access/authentication_security/partials/_assurance_summary.html" as assurance %}
 <div id="authentication-security-page" class="space-y-6">
     <section class="{{ page_hero.shell_classes() }}">
@@ -9,7 +10,7 @@
             <div class="{{ page_hero.content_classes() }}">
                 {% call page_hero.intro('shield-check', 'Access', 'users-round') %}
                     <h1 class="{{ page_hero.title_classes() }}">Authentication Security</h1>
-                    <p class="mt-2 {{ page_hero.description_classes() }}">Review login protection, second-factor, bot protection, and session controls.</p>
+                    <p class="mt-2 {{ page_hero.description_classes() }}">Review login protection, MFA, bot protection, and session controls.</p>
                     <div class="{{ page_hero.metadata_row_classes() }}">
                         {{ page_hero.meta_label('lock-keyhole', 'Governed Changes' if can_manage_authentication_security else 'Read Only') }}
                         {{ page_hero.meta_label('shield-check', 'Policy-Governed') }}
@@ -33,7 +34,7 @@
         </div>
     </section>
     <div data-authentication-security-submenu
-         class="overflow-hidden rounded-xl border border-outline-default bg-surface-card shadow-sm"
+         class="{{ table_primitives.block_classes() }}"
          hx-sync="this:replace">
         {{ framed_tabs.render_navigation(submenu_tabs,
                 active_tab,
@@ -82,26 +83,25 @@
                     <section class="overflow-visible rounded-2xl border border-outline-default bg-surface-card shadow-sm"
                              aria-labelledby="auth-security-control-areas-heading"
                              data-auth-security-overview-hub="true">
+                        {% set auth_control_guide = info_tip.render(
+                                                    'authentication-assurance-posture-guide',
+                                                    'Authentication assurance posture',
+                                                    'Summarizes committed KAORI policy and session-enforcement boundaries.',
+                                                    [
+                                                        'MFA — committed policy governs the second-factor challenge after primary sign-in.',
+                                                        'Bot Protection — Turnstile verification is enforced only when the policy is enabled.',
+                                                        'Session Security — generation-based admission revokes previously issued login sessions.',
+                                                        'Configured adapters do not establish external provider availability or individual enrollment.'
+                                                    ],
+                                                    placement='right',
+                                                variant='guide') %}
                         {{ assurance.control_header('overview',
                                                 'Authentication Controls',
                                                 'Policy workspaces and responsibility boundaries.',
                                                 security_summary.posture_label,
                                                 security_summary.posture_tone,
                                                 'layout-grid',
-                                                guide=info_tip.render(
-                                                'authentication-assurance-posture-guide',
-                                                'Authentication assurance posture',
-                                                'Summarizes committed KAORI policy and session-enforcement boundaries.',
-                                                [
-                                                'MFA — committed policy governs the second-factor challenge after primary sign-in.',
-                                                'Bot Protection — Turnstile verification is enforced only when the policy is enabled.',
-                                                'Session Security — generation-based admission revokes previously issued login sessions.',
-                                                'Configured adapters do not establish external provider availability or individual enrollment.'
-                                                ],
-                                                placement='right',
-                                                variant='guide'
-                                                )
-                                                ) }}
+                                                guide=auth_control_guide) }}
                         <div class="p-4 lg:p-5">
                             <section aria-label="Authentication security controls">
                                 <div class="grid gap-4 xl:grid-cols-3">
@@ -352,27 +352,26 @@
                     <section class="overflow-visible rounded-2xl border border-outline-default bg-surface-card shadow-sm"
                              aria-labelledby="auth-security-mfa-controls-heading"
                              data-auth-security-mfa-hub="true">
+                        {% set auth_control_guide = info_tip.render(
+                                                    'mfa-policy-assurance-guide',
+                                                    'MFA assurance policy',
+                                                    'KAORI evaluates second-factor requirements after the primary identity provider verifies an account.',
+                                                    [
+                                                        'Disabled — a second factor is not required by the global policy.',
+                                                        'Optional — accounts with an enrolled factor are challenged.',
+                                                        'Required Privileged — admin-level accounts require MFA.',
+                                                        'Required All — all human accounts require MFA enrollment and verification.',
+                                                        'Changing the policy revokes existing authenticated and Remember Me sessions.'
+                                                    ],
+                                                    placement='right',
+                                                variant='guide') %}
                         {{ assurance.control_header('mfa',
                                                 'MFA Policy & Enrollment',
                                                 'Second-factor requirements and personal recovery access.',
                                                 'Policy Active' if mfa_policy_mode != 'disabled' else 'Disabled',
                                                 'info' if mfa_policy_mode != 'disabled' else 'unknown',
                                                 'fingerprint',
-                                                guide=info_tip.render(
-                                                'mfa-policy-assurance-guide',
-                                                'MFA assurance policy',
-                                                'KAORI evaluates second-factor requirements after the primary identity provider verifies an account.',
-                                                [
-                                                'Disabled — a second factor is not required by the global policy.',
-                                                'Optional — accounts with an enrolled factor are challenged.',
-                                                'Required Privileged — admin-level accounts require MFA.',
-                                                'Required All — all human accounts require MFA enrollment and verification.',
-                                                'Changing the policy revokes existing authenticated and Remember Me sessions.'
-                                                ],
-                                                placement='right',
-                                                variant='guide'
-                                                )
-                                                ) }}
+                                                guide=auth_control_guide) }}
                         <div class="p-4 lg:p-5">
                             <div class="grid items-stretch gap-4 xl:grid-cols-5">
                                 <section class="flex h-full flex-col rounded-xl border border-outline-default bg-surface-card p-5 xl:col-span-3"
@@ -539,27 +538,26 @@
                     <section class="overflow-visible rounded-2xl border border-outline-default bg-surface-card shadow-sm"
                              aria-labelledby="auth-security-bot-controls-heading"
                              data-auth-security-bot-hub="true">
+                        {% set auth_control_guide = info_tip.render(
+                                                    'bot-protection-guide',
+                                                    'Bot Protection',
+                                                    'Turnstile challenges are checked before primary sign-in or external SSO.',
+                                                    [
+                                                        'Disabled — no Turnstile challenge is required at sign-in.',
+                                                        'Always — all sign-ins require a successful one-use Cloudflare Siteverify token.',
+                                                        'Save a complete provider configuration while disabled, then test it before enabling Always.',
+                                                        'Stored credentials do not prove provider availability. A successful test is valid for one hour only when configuration is unchanged.',
+                                                        'Before enabling, confirm approved recovery access and outbound HTTPS to Cloudflare.'
+                                                    ],
+                                                    placement='right',
+                                                variant='guide') %}
                         {{ assurance.control_header('bot',
                                                 'Turnstile Protection',
                                                 'Provider configuration, verification and activation safeguards.',
                                                 'Enforced' if bot_mode == 'always' else 'Disabled',
                                                 'normal' if bot_mode == 'always' else 'unknown',
                                                 'bot',
-                                                guide=info_tip.render(
-                                                'bot-protection-guide',
-                                                'Bot Protection',
-                                                'Turnstile challenges are checked before primary sign-in or external SSO.',
-                                                [
-                                                'Disabled — no Turnstile challenge is required at sign-in.',
-                                                'Always — all sign-ins require a successful one-use Cloudflare Siteverify token.',
-                                                'Save a complete provider configuration while disabled, then test it before enabling Always.',
-                                                'Stored credentials do not prove provider availability. A successful test is valid for one hour only when configuration is unchanged.',
-                                                'Before enabling, confirm approved recovery access and outbound HTTPS to Cloudflare.'
-                                                ],
-                                                placement='right',
-                                                variant='guide'
-                                                )
-                                                ) }}
+                                                guide=auth_control_guide) }}
                         <div class="p-4 lg:p-5">
                             <div class="grid items-stretch gap-4 xl:grid-cols-5"
                                  data-auth-bot-layout="configuration-safety">
@@ -759,19 +757,19 @@
                                 protection_tone,
                                 'shield-alert',
                                 [
-                                ('shield-alert', 'Protection Mode', protection_label, 'Current committed policy mode.', 'bg-kaori-soft text-kaori-primary'),
-                                ('clock', 'Observation Window', '15 minutes', 'Rolling qualifying password failures.', 'bg-kaori-soft text-kaori-primary'),
-                                ('key-round', 'Failure Threshold', '10 attempts', 'Temporary lock when enforced.', 'bg-status-warning-soft text-status-warning-text'),
-                                ('lock-keyhole', 'Lock Duration', '15 minutes', 'Rejected attempts do not extend lock.', 'bg-status-warning-soft text-status-warning-text')
-                                ],
-                                [
-                                ('timer', 'Progressive Cooldown', '5s / 30s', 'After 3–4 and 5–9 failures.'),
-                                ('fingerprint', 'Credential Authority', 'Local', 'LDAP and SSO retain upstream authority.'),
-                                ('lock-open', 'Account Recovery', 'Governed', 'Automatic expiry or authorized unlock.'),
-                                ('monitor-check', 'Existing Sessions', 'Preserved', 'Lockout prevents new session admission.')
-                                ],
-                                metadata=table_label.metadata_label('Policy Revision ' ~ lockout_revision, icon='history')
-                                ) }}
+                                ('shield-alert', 'Protection Mode', protection_label, 'Current committed policy mode.', 'bg-kaori-soft text-kaori-primary') ,
+                ('clock', 'Observation Window', '15 minutes', 'Rolling qualifying password failures.', 'bg-kaori-soft text-kaori-primary'),
+                ('key-round', 'Failure Threshold', '10 attempts', 'Temporary lock when enforced.', 'bg-status-warning-soft text-status-warning-text'),
+                ('lock-keyhole', 'Lock Duration', '15 minutes', 'Rejected attempts do not extend lock.', 'bg-status-warning-soft text-status-warning-text')
+                ],
+                [
+                ('timer', 'Progressive Cooldown', '5s / 30s', 'After 3–4 and 5–9 failures.'),
+                ('fingerprint', 'Credential Authority', 'Local', 'LDAP and SSO retain upstream authority.'),
+                ('lock-open', 'Account Recovery', 'Governed', 'Automatic expiry or authorized unlock.'),
+                ('monitor-check', 'Existing Sessions', 'Preserved', 'Lockout prevents new session admission.')
+                ],
+                metadata=table_label.metadata_label('Policy Revision ' ~ lockout_revision, icon='history')
+                ) }}
                 {% include "access/authentication_security/partials/_login_protection_controls.html" %}
             {% else %}
                 {{ assurance.render('session-security',
@@ -781,7 +779,7 @@
                                 'info',
                                 'monitor-check',
                                 [
-                                ('monitor-check', 'Concurrent Logins', 'Single Generation', 'Single active login generation per human account.', 'bg-status-normal-soft text-status-normal-text'),
+                                ('monitor-check', 'Concurrent Logins', 'Single Generation', 'Single active login generation per human account.', 'bg-status-normal-soft text-status-normal-text') ,
                 ('shield-check', 'Privileged Timeouts', session_policy.privileged_idle_minutes ~ 'm / ' ~ session_policy.privileged_absolute_hours ~ 'h', 'Idle / absolute for Admin accounts.', 'bg-status-warning-soft text-status-warning-text'),
                 ('clock', 'Regular Timeouts', session_policy.regular_idle_minutes ~ 'm / ' ~ session_policy.regular_absolute_hours ~ 'h', 'Idle / absolute for other accounts.', 'bg-kaori-soft text-kaori-primary'),
                 ('key-round', 'Remember Me', 'Regular Only' if session_policy.regular_remember else 'Disabled', 'Never bypasses server deadlines.', 'bg-status-info-soft text-status-info-text')
@@ -803,27 +801,26 @@
                     <section class="overflow-visible rounded-2xl border border-outline-default bg-surface-card shadow-sm"
                              aria-labelledby="auth-security-session-controls-heading"
                              data-auth-security-session-hub="true">
+                        {% set auth_control_guide = info_tip.render(
+                                                    'session-security-guide',
+                                                    'Session Security',
+                                                    'KAORI enforces idle and absolute deadlines on the current login generation.',
+                                                    [
+                                                        'Idle timeout — deliberate activity may extend inactivity time, but passive polling does not.',
+                                                        'Absolute timeout — continuous activity cannot extend maximum session age.',
+                                                        'Remember Me — only an eligible ordinary account may restore a still-valid generation.',
+                                                        'Sign-out, new login and provider disablement revoke affected prior generations.',
+                                                        'Closing the browser does not guarantee logout. Device inventory and remote termination remain outside scope.'
+                                                    ],
+                                                    placement='right',
+                                                variant='guide') %}
                         {{ assurance.control_header('sessions',
                                                 'Session Policy & Enforcement',
                                                 'Configure the server-owned lifecycle of human sessions.',
                                                 'Policy Configured',
                                                 'info',
                                                 'monitor-check',
-                                                guide=info_tip.render(
-                                                'session-security-guide',
-                                                'Session Security',
-                                                'KAORI enforces idle and absolute deadlines on the current login generation.',
-                                                [
-                                                'Idle timeout — deliberate activity may extend inactivity time, but passive polling does not.',
-                                                'Absolute timeout — continuous activity cannot extend maximum session age.',
-                                                'Remember Me — only an eligible ordinary account may restore a still-valid generation.',
-                                                'Sign-out, new login and provider disablement revoke affected prior generations.',
-                                                'Closing the browser does not guarantee logout. Device inventory and remote termination remain outside scope.'
-                                                ],
-                                                placement='right',
-                                                variant='guide'
-                                                )
-                                                ) }}
+                                                guide=auth_control_guide) }}
                         {% include "access/authentication_security/partials/_session_policy_controls.html" %}
                     </section>
                 </div>

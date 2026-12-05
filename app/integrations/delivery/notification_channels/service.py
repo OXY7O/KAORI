@@ -446,9 +446,7 @@ def _delivery_statistics(query: Query[NotificationDelivery]) -> dict[str, Any]:
             func.count(case((NotificationDelivery.status == 'skipped', 1))),
             func.count(case((NotificationDelivery.attempt_count > 1, 1))),
             func.count(
-                func.distinct(
-                    case((NotificationChannel.lifecycle_state == 'active', NotificationChannel.provider_key))
-                )
+                func.distinct(case((NotificationChannel.lifecycle_state == 'active', NotificationChannel.provider_key)))
             ),
         )
         .one()
@@ -542,8 +540,13 @@ def dispatch_alert_notification(
     max_attempts = notification_delivery_max_attempts()
     for channel in channels:
         if not recommendation_event_allowed(
-            domain=domain, event_type='alert_intelligence.active_alert', asset_type=asset_type,
-            asset_key=str(asset_key), event_key=event_key, channel_id=channel.id, payload={},
+            domain=domain,
+            event_type='alert_intelligence.active_alert',
+            asset_type=asset_type,
+            asset_key=str(asset_key),
+            event_key=event_key,
+            channel_id=channel.id,
+            payload={},
         ):
             stats['skipped'] += 1
             continue
@@ -611,8 +614,13 @@ def dispatch_alert_notification(
                 continue
             message = original
         if domain in DOMAINS and not recommendation_event_allowed(
-            domain=domain, event_type='alert_intelligence.active_alert', asset_type=asset_type,
-            asset_key=str(asset_key), event_key=event_key, channel_id=channel.id, payload={},
+            domain=domain,
+            event_type='alert_intelligence.active_alert',
+            asset_type=asset_type,
+            asset_key=str(asset_key),
+            event_key=event_key,
+            channel_id=channel.id,
+            payload={},
         ):
             _set_replay_status(delivery, status='skipped', reason='Delivery blocked by current alert routing mode.')
             db.session.commit()
@@ -712,15 +720,24 @@ def dispatch_notification_event(*, channel_ids: list[int], event: NotificationEv
     max_attempts = notification_delivery_max_attempts()
     for channel_id in normalized_ids:
         if not recommendation_event_allowed(
-            domain=event.domain, event_type=event.event_type, asset_type=event.asset_type,
-            asset_key=str(event.asset_key), event_key=event.event_key, channel_id=channel_id,
+            domain=event.domain,
+            event_type=event.event_type,
+            asset_type=event.asset_type,
+            asset_key=str(event.asset_key),
+            event_key=event.event_key,
+            channel_id=channel_id,
             payload=dict(event.payload or {}),
         ):
             stats['skipped'] += 1
-            stats['results'].append({
-                'channel_id': channel_id, 'channel': f'Channel {channel_id}', 'provider': '-',
-                'status': 'skipped', 'message': 'Delivery blocked by current alert routing mode.',
-            })
+            stats['results'].append(
+                {
+                    'channel_id': channel_id,
+                    'channel': f'Channel {channel_id}',
+                    'provider': '-',
+                    'status': 'skipped',
+                    'message': 'Delivery blocked by current alert routing mode.',
+                }
+            )
             continue
         channel = db.session.get(NotificationChannel, channel_id)
         if channel is None:
@@ -831,18 +848,31 @@ def dispatch_notification_event(*, channel_ids: list[int], event: NotificationEv
                 )
                 continue
             message = original
-        if event.domain in DOMAINS and event.event_type in EVENTS and not recommendation_event_allowed(
-            domain=event.domain, event_type=event.event_type, asset_type=event.asset_type,
-            asset_key=str(event.asset_key), event_key=event.event_key, channel_id=channel_id,
-            payload=dict(event.payload or {}),
+        if (
+            event.domain in DOMAINS
+            and event.event_type in EVENTS
+            and not recommendation_event_allowed(
+                domain=event.domain,
+                event_type=event.event_type,
+                asset_type=event.asset_type,
+                asset_key=str(event.asset_key),
+                event_key=event.event_key,
+                channel_id=channel_id,
+                payload=dict(event.payload or {}),
+            )
         ):
             _set_replay_status(delivery, status='skipped', reason='Delivery blocked by current alert routing mode.')
             db.session.commit()
             stats['skipped'] += 1
-            stats['results'].append({
-                'channel_id': channel_id, 'channel': channel.name, 'provider': _provider_label(channel.provider_key),
-                'status': 'skipped', 'message': 'Delivery blocked by current alert routing mode.',
-            })
+            stats['results'].append(
+                {
+                    'channel_id': channel_id,
+                    'channel': channel.name,
+                    'provider': _provider_label(channel.provider_key),
+                    'status': 'skipped',
+                    'message': 'Delivery blocked by current alert routing mode.',
+                }
+            )
             continue
         _begin_delivery_attempt(delivery, channel, message)
         result = _deliver(channel, message)
@@ -1048,11 +1078,18 @@ def recover_notification_deliveries(*, limit: int = 25) -> dict[str, int]:
             db.session.commit()
             totals['skipped'] += 1
             continue
-        if delivery.domain in DOMAINS and delivery.event_type in EVENTS and not recommendation_event_allowed(
-            domain=delivery.domain, event_type=delivery.event_type,
-            asset_type=delivery.asset_type, asset_key=str(delivery.asset_key),
-            event_key=delivery.event_key, channel_id=delivery.channel_id,
-            payload=dict(delivery.payload_json or {}),
+        if (
+            delivery.domain in DOMAINS
+            and delivery.event_type in EVENTS
+            and not recommendation_event_allowed(
+                domain=delivery.domain,
+                event_type=delivery.event_type,
+                asset_type=delivery.asset_type,
+                asset_key=str(delivery.asset_key),
+                event_key=delivery.event_key,
+                channel_id=delivery.channel_id,
+                payload=dict(delivery.payload_json or {}),
+            )
         ):
             _set_replay_status(delivery, status='skipped', reason='Replay blocked by current alert routing mode.')
             db.session.commit()

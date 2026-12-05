@@ -15,13 +15,13 @@
                     <div class="flex flex-wrap items-center gap-2">
                         <h2 id="report-domain-coverage-title"
                             class="text-base font-semibold leading-6 text-content-primary">Reporting Domain Coverage</h2>
-                        {{ table_label.metadata_label(table_label.count_text(payload.report_type_coverage.domains|length, 'Domain'), icon='network') }}
+                        {{ table_label.metadata_label(table_label.count_text(payload.report_type_coverage.domains|length, 'Domain') , icon='network') }}
                         {{ info_tip.render('reporting-estate-capability-guide',
-                                           'Reporting Domain Coverage',
-                                           'Review publication readiness by domain, not individual report type.',
-                                           items=['Only Published contracts are selectable in Generate.', 'Planned and reserved coverage does not authorize execution.', 'Counts come from the reporting catalog.'],
-                                           placement='right',
-                                           variant='guide') }}
+                                                'Reporting Domain Coverage',
+                                                'Review publication readiness by domain, not individual report type.',
+                                                items=['Only Published contracts are selectable in Generate.', 'Planned and reserved coverage does not authorize execution.', 'Counts come from the reporting catalog.'],
+                                                placement='right',
+                                                variant='guide') }}
                     </div>
                     <p class="mt-1 text-sm leading-6 text-content-secondary">Review published, candidate, and planned report coverage by infrastructure domain.</p>
                 </div>
@@ -38,7 +38,7 @@
              data-report-domain-coverage="true">
             {% for domain in payload.report_type_coverage.domains %}
                 <article class="flex min-w-0 flex-col gap-3 rounded-xl border border-outline-subtle bg-surface-card p-4"
-                     data-report-domain="{{ domain.key }}">
+                         data-report-domain="{{ domain.key }}">
                     <div class="flex min-w-0 items-start gap-3">
                         <span class="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-kaori-soft text-kaori-primary"
                               aria-hidden="true">
@@ -65,7 +65,8 @@
         </div>
         <footer class="flex items-start gap-3 border-t border-outline-subtle bg-surface-subtle/60 px-5 py-3 sm:px-6"
                 data-report-domain-boundary="true">
-            <span class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-kaori-soft text-kaori-primary" aria-hidden="true">
+            <span class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-kaori-soft text-kaori-primary"
+                  aria-hidden="true">
                 <i data-lucide="shield-check" class="h-4 w-4"></i>
             </span>
             <div class="min-w-0">
@@ -87,13 +88,13 @@
                     <div class="flex flex-wrap items-center gap-2">
                         <h2 id="artifact-estate-title"
                             class="text-base font-semibold leading-6 text-content-primary">Artifact Estate</h2>
-                        {{ table_label.metadata_label(table_label.count_text(payload.summary_cards[0].value, 'Retained Artifact'), icon='files') }}
+                        {{ table_label.metadata_label(table_label.count_text(payload.summary_cards[0].value, 'Retained Artifact') , icon='files') }}
                         {{ info_tip.render('reporting-artifact-estate-guide',
-                                           'Artifact Estate',
-                                           'Review retained ready or archived report artifacts and their recorded storage footprint.',
-                                           items=['Family and format counts describe retained artifacts, not available report types.', 'A retained record does not independently verify object existence; open Generated Reports for artifact-level evidence.', 'Output formats remain governed by the published report contract.'],
-                                           placement='right',
-                                           variant='guide') }}
+                                                'Artifact Estate',
+                                                'Review retained ready or archived report artifacts and their recorded storage footprint.',
+                                                items=['Family and format counts describe retained artifacts, not available report types.', 'A retained record does not independently verify object existence; open Generated Reports for artifact-level evidence.', 'Output formats remain governed by the published report contract.'],
+                                                placement='right',
+                                                variant='guide') }}
                     </div>
                     <p class="mt-1 text-sm leading-6 text-content-secondary">Review retained artifact volume, storage footprint, and output contracts.</p>
                 </div>
@@ -107,9 +108,9 @@
         {% set retained = payload.summary_cards[0] %}
         {% set footprint = payload.artifact_statistics[2] %}
         {% set estate_indicators = [
-            ('files', 'Retained Artifacts', retained.value, 'Ready or archived artifacts.'),
-            ('database', footprint.label, footprint.value, footprint.caption)
-        ] %}
+                    ('files', 'Retained Artifacts', retained.value, 'Ready or archived artifacts.'),
+                    ('database', footprint.label, footprint.value, footprint.caption)
+                ] %}
         <div class="grid grid-cols-1 gap-px border-b border-outline-subtle bg-outline-subtle sm:grid-cols-2"
              data-artifact-estate-snapshot="true">
             {% for icon, label, value, caption in estate_indicators %}
@@ -128,7 +129,8 @@
         </div>
         <div class="grid grid-cols-1 gap-4 px-5 py-4 sm:px-6 xl:grid-cols-5"
              data-artifact-estate-distribution="true">
-            <section class="min-w-0 xl:col-span-2" aria-labelledby="retained-artifact-mix-title">
+            <section class="min-w-0 xl:col-span-2"
+                     aria-labelledby="retained-artifact-mix-title">
                 <h3 id="retained-artifact-mix-title"
                     class="text-sm font-semibold leading-5 text-content-primary">Retained Artifact Mix</h3>
                 <p class="mt-1 text-xs leading-5 text-content-muted">Retained artifacts by report family.</p>
@@ -139,7 +141,8 @@
                     {% endfor %}
                 </div>
             </section>
-            <section class="min-w-0 xl:col-span-3" aria-labelledby="artifact-output-formats-title">
+            <section class="min-w-0 xl:col-span-3"
+                     aria-labelledby="artifact-output-formats-title">
                 <h3 id="artifact-output-formats-title"
                     class="text-sm font-semibold leading-5 text-content-primary">Output Formats</h3>
                 <p class="mt-1 text-xs leading-5 text-content-muted">Retained artifacts by file format.</p>
@@ -152,8 +155,7 @@
             </section>
         </div>
         <div class="border-t border-outline-subtle px-5 py-4 sm:px-6">
-            <div class="min-w-0"
-                 data-output-contract="true">
+            <div class="min-w-0" data-output-contract="true">
                 <div class="flex items-start gap-3">
                     <span class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-surface-card text-kaori-primary shadow-sm ring-1 ring-kaori-primary/10"
                           aria-hidden="true">

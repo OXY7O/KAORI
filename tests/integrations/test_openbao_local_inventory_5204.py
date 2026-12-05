@@ -37,15 +37,27 @@ def test_openbao_metadata_traversal_does_not_access_data_or_login():
     transport = Mock()
     transport._request.side_effect = [
         (200, {'data': {'keys': ['ssh']}}),
-        (200, {'data': {'current_version': 1, 'oldest_version': 1, 'max_versions': 10,
-                         'cas_required': True, 'versions': {'1': {'created_time': '2026-11-27T00:00:00Z',
-                         'deletion_time': '', 'destroyed': False}}}}),
+        (
+            200,
+            {
+                'data': {
+                    'current_version': 1,
+                    'oldest_version': 1,
+                    'max_versions': 10,
+                    'cas_required': True,
+                    'versions': {
+                        '1': {'created_time': '2026-11-27T00:00:00Z', 'deletion_time': '', 'destroyed': False}
+                    },
+                }
+            },
+        ),
     ]
     evidence = collect_kv2_metadata_with_token(transport, mount='fixture', token='fixture-token')
     assert len(evidence.records) == 1
     assert evidence.records[0].current_version == 1
     assert [call.args[0] for call in transport._request.call_args_list] == [
-        '/v1/fixture/metadata', '/v1/fixture/metadata/ssh'
+        '/v1/fixture/metadata',
+        '/v1/fixture/metadata/ssh',
     ]
     transport.login.assert_not_called()
 
@@ -60,6 +72,8 @@ def test_mount_type_drift_denies_collection():
 
 @pytest.fixture
 def store(monkeypatch):
+    from app.models.vault import VaultInstance
+
     app = Flask(__name__)
     app.config.update(
         APP_ENV='development',
@@ -75,6 +89,7 @@ def store(monkeypatch):
         tables = [
             IntegrationInstance.__table__,
             OpenBaoInstance.__table__,
+            VaultInstance.__table__,
             SecretIdentity.__table__,
             SecretProviderRepresentation.__table__,
             SecretVersionObservation.__table__,
@@ -157,7 +172,9 @@ def test_audit_failure_rolls_back_entire_collection(store):
     assert SecretInventoryCollectionState.query.count() == 0
 
 
-@pytest.mark.parametrize('changed', [{'mount': 'other'}, {'cluster_id': 'foreign'}, {'endpoint': 'https://foreign.invalid'}])
+@pytest.mark.parametrize(
+    'changed', [{'mount': 'other'}, {'cluster_id': 'foreign'}, {'endpoint': 'https://foreign.invalid'}]
+)
 def test_changed_scope_cannot_commit(store, changed):
     scope, audit = store
     with pytest.raises(ValueError):

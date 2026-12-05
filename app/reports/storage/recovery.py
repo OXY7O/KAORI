@@ -50,8 +50,10 @@ def _references(revision: str) -> tuple[list[dict[str, Any]], list[dict[str, Any
     require_candidate_revision(revision)
     target = require_verified_committed_generation('report', revision)
     s3 = _report_inventory(target.prefix)
-    if s3 and (not matches_legacy_report_destination(target)
-               or qualification_digest('report', target) != target.approved_target_digest):
+    if s3 and (
+        not matches_legacy_report_destination(target)
+        or qualification_digest('report', target) != target.approved_target_digest
+    ):
         raise RetainedReportQualificationRequired('Retained S3 reports require the original destination.')
     return s3, _report_inventory('', 'local')
 
@@ -74,17 +76,32 @@ def recovery_presentation(revision: str, *, backend: str = 's3') -> dict[str, An
         references = []
         if selected.source == 'legacy':
             references = _report_inventory('') + _report_inventory('', 'local')
-        jobs = db.session.scalars(select(JobExecution).where(
-            JobExecution.job_type == 'report_storage', JobExecution.operation == 'recover_same_target',
-            JobExecution.scope_key == 's3-recovery',
-        ).order_by(JobExecution.created_at.desc()).limit(20)).all()
-        job = next((item for item in jobs if 'reconnect_report_id' not in (item.payload_json or {})
-                    and (item.payload_json or {}).get('epoch') == selected.epoch), None)
+        jobs = db.session.scalars(
+            select(JobExecution)
+            .where(
+                JobExecution.job_type == 'report_storage',
+                JobExecution.operation == 'recover_same_target',
+                JobExecution.scope_key == 's3-recovery',
+            )
+            .order_by(JobExecution.created_at.desc())
+            .limit(20)
+        ).all()
+        job = next(
+            (
+                item
+                for item in jobs
+                if 'reconnect_report_id' not in (item.payload_json or {})
+                and (item.payload_json or {}).get('epoch') == selected.epoch
+            ),
+            None,
+        )
         return {
-            'epoch': selected.epoch, 'references': references,
+            'epoch': selected.epoch,
+            'references': references,
             'historical_handling': historical_presentation(selected) if selected.source == 'committed' else {},
-            'root_dir': profile.root_dir if (profile := db.session.get(StorageLocalProfile, 'report')) is not None
-                        else str(Path(current_app.instance_path) / 'artifact-storage' / 'report'),
+            'root_dir': profile.root_dir
+            if (profile := db.session.get(StorageLocalProfile, 'report')) is not None
+            else str(Path(current_app.instance_path) / 'artifact-storage' / 'report'),
             'job_active': job is not None and job.status in {'queued', 'running', 'retrying', 'cancel_requested'},
             'job_status': job.status.replace('_', ' ').title() if job is not None else '',
         }
@@ -95,9 +112,13 @@ def recovery_presentation(revision: str, *, backend: str = 's3') -> dict[str, An
 def require_recovery_job(job_id: int | None, task_id: str, *, lock: bool = False) -> JobExecution:
     job = db.session.get(JobExecution, job_id, with_for_update=lock, populate_existing=True) if job_id else None
     if (
-        job is None or job.celery_task_id != task_id or job.job_type != 'report_storage'
-        or job.operation != 'recover_same_target' or job.scope_type != 'report_storage_backend'
-        or job.scope_key != 's3-recovery' or job.requested_by_user_id is None
+        job is None
+        or job.celery_task_id != task_id
+        or job.job_type != 'report_storage'
+        or job.operation != 'recover_same_target'
+        or job.scope_type != 'report_storage_backend'
+        or job.scope_key != 's3-recovery'
+        or job.requested_by_user_id is None
         or job.status not in {'queued', 'running'}
         or not timedelta(0) <= datetime.now(UTC) - job.queued_at <= timedelta(minutes=5)
     ):
@@ -138,10 +159,13 @@ def apply_recovery(job_id: int, task_id: str) -> dict[str, Any]:
                 raise ValueError('Storage apply actor is required.')
             actor = db.session.get(User, actor_id, with_for_update={'of': User}, populate_existing=True)
             if (
-                actor is None or not actor.is_active or actor.is_external
+                actor is None
+                or not actor.is_active
+                or actor.is_external
                 or actor.auth_session_version != payload['auth_generation']
                 or not actor.has_permission('reports.manage_storage')
-                or type(epoch) is not int or not isinstance(revision, str)
+                or type(epoch) is not int
+                or not isinstance(revision, str)
                 or backend not in {'local', 's3'}
             ):
                 raise ValueError('Storage apply actor or input is unqualified.')
@@ -154,9 +178,13 @@ def apply_recovery(job_id: int, task_id: str) -> dict[str, Any]:
             from app.artifact_storage.runtime_state import RuntimeSelection, require_committed_selection
             from app.reports.storage.historical_handling import stage_historical_disconnect
 
-            selection = (require_committed_selection('report', authority.active_backend, authority.active_revision,
-                                                     epoch, authority.active_receipt)
-                         if source == 'committed' else RuntimeSelection('legacy', None, None, epoch))
+            selection = (
+                require_committed_selection(
+                    'report', authority.active_backend, authority.active_revision, epoch, authority.active_receipt
+                )
+                if source == 'committed'
+                else RuntimeSelection('legacy', None, None, epoch)
+            )
             decision = payload.get('historical_handling', {'mode': 'retain'})
             if payload.get('retained_reader_revision') is not None and decision != {'mode': 'retain'}:
                 raise RetainedReportQualificationRequired('Historical reader and disconnect cannot be combined.')
@@ -172,15 +200,20 @@ def apply_recovery(job_id: int, task_id: str) -> dict[str, Any]:
                     profile = stage_development_local_path(local_path, actor_id=actor.id, committed=False)
                     authority.epoch += 1
                     authority.updated_at = datetime.now(UTC)
-                    receipt = {'backend': 'local', 'revision': None, 'target_revision': profile.revision,
-                               'epoch': authority.epoch}
+                    receipt = {
+                        'backend': 'local',
+                        'revision': None,
+                        'target_revision': profile.revision,
+                        'epoch': authority.epoch,
+                    }
                     db.session.commit()
                     return receipt
             retained_revision = None
             retained_read_only = False
             original_reader_revision = payload.get('retained_reader_revision')
-            if original_reader_revision is not None and (source != 'legacy' or backend != 's3'
-                    or not isinstance(original_reader_revision, str)):
+            if original_reader_revision is not None and (
+                source != 'legacy' or backend != 's3' or not isinstance(original_reader_revision, str)
+            ):
                 raise RetainedReportQualificationRequired('Original Report reader request is unqualified.')
             local = []
             if backend == 's3' or source == 'legacy':
@@ -198,7 +231,9 @@ def apply_recovery(job_id: int, task_id: str) -> dict[str, Any]:
                             result = verify_report_storage_backend(storage, 's3', require_readback=True)
                         finally:
                             storage.client.close()
-                    if not all(result.get(key) is True for key in ('verified', 'readback_verified', 'cleanup_confirmed')):
+                    if not all(
+                        result.get(key) is True for key in ('verified', 'readback_verified', 'cleanup_confirmed')
+                    ):
                         raise ValueError('S3 verification failed.')
                     require_candidate_target(revision)
                     if candidate_digest('report', revision) != digest:
@@ -207,8 +242,11 @@ def apply_recovery(job_id: int, task_id: str) -> dict[str, Any]:
                     db.session.flush()
                 try:
                     disconnected_count = stage_historical_disconnect(
-                        selection, decision, target_backend=backend,
-                        target_revision=revision if backend == 's3' else None, actor_id=actor.id,
+                        selection,
+                        decision,
+                        target_backend=backend,
+                        target_revision=revision if backend == 's3' else None,
+                        actor_id=actor.id,
                     )
                 except ValueError as exc:
                     raise HistoricalHandlingReviewRequired('Historical handling requires review.') from exc
@@ -238,13 +276,21 @@ def apply_recovery(job_id: int, task_id: str) -> dict[str, Any]:
             else:
                 try:
                     disconnected_count = stage_historical_disconnect(
-                        selection, decision, target_backend=backend, target_revision=None, actor_id=actor.id,
+                        selection,
+                        decision,
+                        target_backend=backend,
+                        target_revision=None,
+                        actor_id=actor.id,
                     )
                 except ValueError as exc:
                     raise HistoricalHandlingReviewRequired('Historical handling requires review.') from exc
             token, _ = stage_transition_intent(
-                'report', backend=backend, revision=revision if backend == 's3' else None,
-                expected_epoch=epoch, actor_id=actor.id, expected_source=source,
+                'report',
+                backend=backend,
+                revision=revision if backend == 's3' else None,
+                expected_epoch=epoch,
+                actor_id=actor.id,
+                expected_source=source,
             )
             db.session.flush()
             if backend == 'local' and local_path is not None:
@@ -260,18 +306,27 @@ def apply_recovery(job_id: int, task_id: str) -> dict[str, Any]:
                     require_local_profile('report')
             if source == 'legacy':
                 stage_initial_artifact_bindings(
-                    'report', transition_id=token, expected_epoch=epoch + 1,
-                    retained_s3_revision=retained_revision, actor_id=actor.id,
+                    'report',
+                    transition_id=token,
+                    expected_epoch=epoch + 1,
+                    retained_s3_revision=retained_revision,
+                    actor_id=actor.id,
                     development_same_target=retained_revision is not None and not retained_read_only,
-                    **({'development_retained_reader': True} if retained_read_only else {}),
+                    development_retained_reader=retained_read_only,
                 )
                 db.session.flush()
             stage_requested_target_readiness(
-                'report', transition_id=token, expected_epoch=epoch + 1, actor_id=actor.id,
+                'report',
+                transition_id=token,
+                expected_epoch=epoch + 1,
+                actor_id=actor.id,
             )
             db.session.flush()
             receipt = _stage_prepared_selection(
-                'report', transition_id=token, expected_epoch=epoch + 1, actor_id=actor.id,
+                'report',
+                transition_id=token,
+                expected_epoch=epoch + 1,
+                actor_id=actor.id,
             )
             db.session.commit()
             return {**receipt, 'disconnected_count': disconnected_count}

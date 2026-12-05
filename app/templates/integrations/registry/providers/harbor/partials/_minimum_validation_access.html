@@ -6,9 +6,9 @@
     {{ setup_reference.summary('shield-check', 'Minimum Harbor API Access Example',
         'Use a dedicated read-oriented identity for provider validation; add optional metadata reads only for enabled follow-on workstreams.',
         'Open Access Examples', [
-            ('Baseline Validation Reader', 'System identity, provider health, project visibility, and repository list/read for intended Registry scope.'),
-            ('Optional Metadata Reader', 'Artifact, vulnerability, SBOM, and governance metadata reads only when those capabilities are enabled.')
-        ], open_expression='accessOpen = true') }}
+        ('Baseline Validation Reader', 'System identity, provider health, project visibility, and repository list/read for intended Registry scope.') ,
+    ('Optional Metadata Reader', 'Artifact, vulnerability, SBOM, and governance metadata reads only when those capabilities are enabled.')
+    ], open_expression='accessOpen = true') }}
     <template x-teleport="body">
         <div x-show="accessOpen"
              x-cloak

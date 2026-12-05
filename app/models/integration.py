@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from typing import TYPE_CHECKING
 
 from sqlalchemy import (
     JSON,
@@ -123,3 +124,19 @@ class IntegrationOriginApproval(db.Model):
     actor_id: Mapped[int] = mapped_column(Integer, nullable=False)
     evidence_reference: Mapped[str] = mapped_column(String(500), nullable=False)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+    if TYPE_CHECKING:
+        # SQLAlchemy owns the runtime constructor.
+        # This declaration is for static verification only.
+        def __init__(
+            self,
+            *,
+            id: int | None = None,
+            provider_key: str | None = None,
+            origin: str | None = None,
+            approved: bool | None = None,
+            revision: int | None = None,
+            actor_id: int | None = None,
+            evidence_reference: str | None = None,
+            updated_at: datetime | None = None,
+        ) -> None: ...

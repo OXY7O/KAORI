@@ -1,4 +1,5 @@
 """Host CLI argument and fail-closed boundary contracts without Docker."""
+
 import hashlib
 import json
 import subprocess
@@ -21,17 +22,27 @@ def test_shell_syntax():
 def test_help_and_version_do_not_require_docker():
     help_result = cli('--help')
     assert help_result.returncode == 0
-    assert all(name in help_result.stdout for name in ('install', 'resume', 'status', 'doctor', 'logs', 'backup', 'restore', 'upgrade'))
+    assert all(
+        name in help_result.stdout
+        for name in ('install', 'resume', 'status', 'doctor', 'logs', 'backup', 'restore', 'upgrade')
+    )
     version = cli('--version')
     assert version.returncode == 0
     assert version.stdout.strip() == (ROOT / 'VERSION').read_text().strip()
 
 
-@pytest.mark.parametrize('args', [
-    ('upgrade',), ('restore',), ('install', '--project', 'kaori-dev'),
-    ('install', '--project'), ('status', '--port', '5500'), ('status', '--unknown'),
-    ('install', '--project', 'kaori-dev-fresh-example'),
-])
+@pytest.mark.parametrize(
+    'args',
+    [
+        ('upgrade',),
+        ('restore',),
+        ('install', '--project', 'kaori-dev'),
+        ('install', '--project'),
+        ('status', '--port', '5500'),
+        ('status', '--unknown'),
+        ('install', '--project', 'kaori-dev-fresh-example'),
+    ],
+)
 def test_invalid_or_noninteractive_install_fails_closed(args):
     result = cli(*args)
     assert result.returncode != 0
@@ -50,8 +61,16 @@ def test_presentation_plain_output_has_no_ansi_or_unicode(monkeypatch):
     monkeypatch.setenv('NO_COLOR', '1')
     script = ROOT / 'scripts/devcontainer/cli-presentation.sh'
     result = subprocess.run(
-        ['bash', '-c', 'set -eu; source "$1"; cli_banner Setup; cli_stage 2 5 Vault; cli_status PASS Ready; cli_field Provider OpenBao', 'test', str(script)],
-        capture_output=True, text=True, check=False,
+        [
+            'bash',
+            '-c',
+            'set -eu; source "$1"; cli_banner Setup; cli_stage 2 5 Vault; cli_status PASS Ready; cli_field Provider OpenBao',
+            'test',
+            str(script),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
     )
     assert result.returncode == 0, result.stderr
     assert '\x1b' not in result.stdout
@@ -64,8 +83,16 @@ def test_presentation_preserves_technical_evidence_on_redirected_stdout(monkeypa
     monkeypatch.setenv('NO_COLOR', '1')
     script = ROOT / 'scripts/devcontainer/cli-presentation.sh'
     result = subprocess.run(
-        ['bash', '-c', 'set -eu; source "$1"; cli_evidence "Health verified" "HTTP_READINESS=PASS"; KAORI_TECHNICAL_OUTPUT=1 cli_status PASS Ready', 'test', str(script)],
-        capture_output=True, text=True, check=True,
+        [
+            'bash',
+            '-c',
+            'set -eu; source "$1"; cli_evidence "Health verified" "HTTP_READINESS=PASS"; KAORI_TECHNICAL_OUTPUT=1 cli_status PASS Ready',
+            'test',
+            str(script),
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
     )
     assert result.stdout.splitlines() == ['HTTP_READINESS=PASS', '  [PASS] Ready']
 
@@ -108,16 +135,22 @@ def test_existing_handoff_does_not_request_first_login_again():
     assert 'Existing administrator and application state preserved' in handoff
 
 
-@pytest.mark.parametrize('args', [
-    ('logs',), ('logs', '--service', 'unknown'),
-    ('logs', '--service', '--all'), ('logs', '--service', 'db', '--service', 'redis'),
-    ('logs', '--service', 'db', '--tail', '0'),
-    ('logs', '--service', 'db', '--tail', '1001'),
-    ('logs', '--service', 'db', '--tail', '-1'),
-    ('logs', '--service', 'db', '--tail', '010'),
-    ('logs', '--service', 'db'), ('status', '--service', 'db'),
-    ('status', '--tail', '100'),
-])
+@pytest.mark.parametrize(
+    'args',
+    [
+        ('logs',),
+        ('logs', '--service', 'unknown'),
+        ('logs', '--service', '--all'),
+        ('logs', '--service', 'db', '--service', 'redis'),
+        ('logs', '--service', 'db', '--tail', '0'),
+        ('logs', '--service', 'db', '--tail', '1001'),
+        ('logs', '--service', 'db', '--tail', '-1'),
+        ('logs', '--service', 'db', '--tail', '010'),
+        ('logs', '--service', 'db'),
+        ('status', '--service', 'db'),
+        ('status', '--tail', '100'),
+    ],
+)
 def test_logs_argument_and_private_terminal_guards(args):
     result = cli(*args)
     assert result.returncode != 0
@@ -126,7 +159,9 @@ def test_logs_argument_and_private_terminal_guards(args):
 
 def test_logs_use_only_scoped_compose_without_writer_lock():
     source = (ROOT / 'kaori').read_text()
-    logs = source.split('if [[ "$command_name" = logs ]]; then', 1)[1].split('if [[ "$command_name" = status ]]; then', 1)[0]
+    logs = source.split('if [[ "$command_name" = logs ]]; then', 1)[1].split(
+        'if [[ "$command_name" = status ]]; then', 1
+    )[0]
     assert 'logs --tail "$log_tail" "$log_service"' in logs
     assert 'native target identity unavailable' in logs
     assert 'private interactive terminal' in logs
@@ -136,18 +171,21 @@ def test_logs_use_only_scoped_compose_without_writer_lock():
     assert 'life ' not in logs
 
 
-@pytest.mark.parametrize('args', [
-    ('restore', '--project', 'kaori-dev-fresh-recovery'),
-    ('restore', '--port', '5501', '--checkpoint', '/private/checkpoint'),
-    ('restore', '--project', 'kaori-dev-fresh-recovery', '--port', '5501'),
-    ('restore', '--project', 'kaori-dev-fresh-recovery', '--port', '5000', '--checkpoint', '/private/checkpoint'),
-    ('restore', '--project', 'kaori-dev-fresh-recovery', '--port', '5501', '--checkpoint', 'relative'),
-    ('restore', '--project', 'kaori-dev-fresh-recovery', '--port', '5501', '--checkpoint', '/private/checkpoint'),
-    ('restore', '--project', 'kaori-dev-fresh-recovery', '--port', '5501', '--port', '5502'),
-    ('backup', '--checkpoint', '/private/checkpoint'),
-    ('backup', '--port', '5501'),
-    ('backup',),
-])
+@pytest.mark.parametrize(
+    'args',
+    [
+        ('restore', '--project', 'kaori-dev-fresh-recovery'),
+        ('restore', '--port', '5501', '--checkpoint', '/private/checkpoint'),
+        ('restore', '--project', 'kaori-dev-fresh-recovery', '--port', '5501'),
+        ('restore', '--project', 'kaori-dev-fresh-recovery', '--port', '5000', '--checkpoint', '/private/checkpoint'),
+        ('restore', '--project', 'kaori-dev-fresh-recovery', '--port', '5501', '--checkpoint', 'relative'),
+        ('restore', '--project', 'kaori-dev-fresh-recovery', '--port', '5501', '--checkpoint', '/private/checkpoint'),
+        ('restore', '--project', 'kaori-dev-fresh-recovery', '--port', '5501', '--port', '5502'),
+        ('backup', '--checkpoint', '/private/checkpoint'),
+        ('backup', '--port', '5501'),
+        ('backup',),
+    ],
+)
 def test_backup_restore_argument_and_private_terminal_guards(args):
     result = cli(*args)
     assert result.returncode != 0
@@ -156,7 +194,9 @@ def test_backup_restore_argument_and_private_terminal_guards(args):
 
 def test_backup_restore_wiring_uses_existing_guarded_lifecycle():
     source = (ROOT / 'kaori').read_text()
-    backup = source.split('if [[ "$command_name" = backup ]]; then', 1)[1].split('if [[ "$command_name" = restore ]]; then', 1)[0]
+    backup = source.split('if [[ "$command_name" = backup ]]; then', 1)[1].split(
+        'if [[ "$command_name" = restore ]]; then', 1
+    )[0]
     assert 'life native-checkpoint' in backup
     assert 'latest-checkpoint' in backup
     assert 'verify recoverability through a separate restore' in backup
@@ -173,13 +213,16 @@ def test_backup_restore_wiring_uses_existing_guarded_lifecycle():
     assert 'operator init' not in restore
 
 
-@pytest.mark.parametrize('args', [
-    ('upgrade', '--project', 'kaori-dev-fresh-example'),
-    ('upgrade', '--to', 'a' * 40),
-    ('upgrade', '--project', 'kaori-dev-fresh-example', '--to', 'main'),
-    ('upgrade', '--project', 'kaori-dev-fresh-example', '--to', 'a' * 40),
-    ('status', '--to', 'a' * 40),
-])
+@pytest.mark.parametrize(
+    'args',
+    [
+        ('upgrade', '--project', 'kaori-dev-fresh-example'),
+        ('upgrade', '--to', 'a' * 40),
+        ('upgrade', '--project', 'kaori-dev-fresh-example', '--to', 'main'),
+        ('upgrade', '--project', 'kaori-dev-fresh-example', '--to', 'a' * 40),
+        ('status', '--to', 'a' * 40),
+    ],
+)
 def test_upgrade_requires_exact_target_and_private_terminal(args):
     result = cli(*args)
     assert result.returncode != 0
@@ -237,8 +280,19 @@ def config_profile(tmp_path, monkeypatch):
     subprocess.run(['git', 'init', '-q', str(root)], check=True)
     subprocess.run(['git', '-C', str(root), 'add', '.'], check=True)
     subprocess.run(
-        ['git', '-C', str(root), '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid',
-         'commit', '-qm', 'fixture'], check=True,
+        [
+            'git',
+            '-C',
+            str(root),
+            '-c',
+            'user.name=Test',
+            '-c',
+            'user.email=test@example.invalid',
+            'commit',
+            '-qm',
+            'fixture',
+        ],
+        check=True,
     )
     sha = subprocess.check_output(['git', '-C', str(root), 'rev-parse', 'HEAD'], text=True).strip()
     project = 'kaori-dev-fresh-config-test'
@@ -246,8 +300,11 @@ def config_profile(tmp_path, monkeypatch):
     state = home / '.kaori-dev/fresh' / project
     state.mkdir(mode=0o700, parents=True)
     for name, value in {
-        'checkout': str(root), 'install-mode': 'native', 'installed-source': sha,
-        'cluster-id': '00000000-0000-0000-0000-000000000001', 'web-port': '5500',
+        'checkout': str(root),
+        'install-mode': 'native',
+        'installed-source': sha,
+        'cluster-id': '00000000-0000-0000-0000-000000000001',
+        'web-port': '5500',
     }.items():
         receipt = state / name
         receipt.write_text(value + '\n')
@@ -270,7 +327,9 @@ def config_profile(tmp_path, monkeypatch):
     def validate():
         return subprocess.run(
             ['bash', str(scripts / 'configuration.sh'), 'validate', '--project', project],
-            capture_output=True, text=True, check=False,
+            capture_output=True,
+            text=True,
+            check=False,
         )
 
     return env, override, state, validate
@@ -285,15 +344,24 @@ def test_default_native_config_profile_validation(config_profile):
     assert not (state / 'config-baseline').exists()
 
 
-@pytest.mark.parametrize('old,new', [
-    ('AUTH_BREAK_GLASS_RECOVERY_ALLOWED=false', 'AUTH_BREAK_GLASS_RECOVERY_ALLOWED=true'),
-    ('FLASK_OPENBAO_VERSION=1', 'FLASK_OPENBAO_VERSION=2'),
-    ('REPORT_STORAGE_STATUS_CACHE_SECONDS=30', 'REPORT_STORAGE_STATUS_CACHE_SECONDS=301'),
-    ('REPORT_STORAGE_STATUS_CACHE_SECONDS=30', 'REPORT_STORAGE_STATUS_CACHE_SECONDS=30\nSECRET_KEY=private-test-value'),
-    ('REPORT_STORAGE_STATUS_CACHE_SECONDS=30', 'REPORT_STORAGE_STATUS_CACHE_SECONDS=30\nREPORT_STORAGE_STATUS_CACHE_SECONDS=31'),
-    ('AUTH_BREAK_GLASS_RECOVERY_ALLOWED=false', 'export AUTH_BREAK_GLASS_RECOVERY_ALLOWED=false'),
-    ('AUTH_BREAK_GLASS_RECOVERY_ALLOWED=false', 'AUTH_BREAK_GLASS_RECOVERY_ALLOWED=false\nAPP_ENV=development'),
-])
+@pytest.mark.parametrize(
+    'old,new',
+    [
+        ('AUTH_BREAK_GLASS_RECOVERY_ALLOWED=false', 'AUTH_BREAK_GLASS_RECOVERY_ALLOWED=true'),
+        ('FLASK_OPENBAO_VERSION=1', 'FLASK_OPENBAO_VERSION=2'),
+        ('REPORT_STORAGE_STATUS_CACHE_SECONDS=30', 'REPORT_STORAGE_STATUS_CACHE_SECONDS=301'),
+        (
+            'REPORT_STORAGE_STATUS_CACHE_SECONDS=30',
+            'REPORT_STORAGE_STATUS_CACHE_SECONDS=30\nSECRET_KEY=private-test-value',
+        ),
+        (
+            'REPORT_STORAGE_STATUS_CACHE_SECONDS=30',
+            'REPORT_STORAGE_STATUS_CACHE_SECONDS=30\nREPORT_STORAGE_STATUS_CACHE_SECONDS=31',
+        ),
+        ('AUTH_BREAK_GLASS_RECOVERY_ALLOWED=false', 'export AUTH_BREAK_GLASS_RECOVERY_ALLOWED=false'),
+        ('AUTH_BREAK_GLASS_RECOVERY_ALLOWED=false', 'AUTH_BREAK_GLASS_RECOVERY_ALLOWED=false\nAPP_ENV=development'),
+    ],
+)
 def test_config_profile_refuses_unsupported_changes(config_profile, old, new):
     env, _, _, validate = config_profile
     env.write_text(env.read_text().replace(old, new))
@@ -369,6 +437,7 @@ def test_registration_recovery_requires_explicit_target_and_private_terminal():
     assert 'life rotate-registration' in source
     assert 'CREDENTIAL_DURABILITY=NOT_ADMITTED' in source
 
+
 def test_primary_migrate_help_is_available_without_docker():
     result = cli('migrate', '--help')
     assert result.returncode == 0
@@ -379,7 +448,6 @@ def test_primary_migrate_help_is_available_without_docker():
 def test_primary_migrate_rejects_isolated_project_selector():
     result = cli('migrate', '--project', 'kaori-dev-fresh-example')
     assert result.returncode != 0
-
 
 
 @pytest.mark.parametrize('case', ['fresh', 'recovery', 'wrong-version', 'mixed-password', 'missing-auth', 'replay'])
@@ -396,8 +464,12 @@ def test_local_redis_service_material_delivery(tmp_path, case):
     selector = 'fresh' if case in ('fresh', 'replay') else '3'
     if selector != 'fresh':
         material = {'schema': 'kaori.secrets.kv2.redis_client_connections.v1'}
-        for key, index in {'REDIS_URL': 0, 'CELERY_BROKER_URL': 1,
-                           'RATELIMIT_STORAGE_URI': 2, 'CELERY_RESULT_BACKEND': 3}.items():
+        for key, index in {
+            'REDIS_URL': 0,
+            'CELERY_BROKER_URL': 1,
+            'RATELIMIT_STORAGE_URI': 2,
+            'CELERY_RESULT_BACKEND': 3,
+        }.items():
             material[key] = f'redis://:{password}@redis:6379/{index}'
         if case == 'mixed-password':
             material['CELERY_BROKER_URL'] = 'redis://:' + 's' * 64 + '@redis:6379/1'
@@ -409,10 +481,20 @@ def test_local_redis_service_material_delivery(tmp_path, case):
     if case == 'replay':
         env.write_text('already-delivered')
 
-    result = subprocess.run([
-        'bash', '-c', 'set -euo pipefail; source "$1"; state="$2"; docker_local() { :; }; prepare_local_redis "$3"',
-        'test', str(ROOT / 'scripts/devcontainer/fresh-common.sh'), str(state), selector,
-    ], capture_output=True, text=True, check=False)
+    result = subprocess.run(
+        [
+            'bash',
+            '-c',
+            'set -euo pipefail; source "$1"; state="$2"; docker_local() { :; }; prepare_local_redis "$3"',
+            'test',
+            str(ROOT / 'scripts/devcontainer/fresh-common.sh'),
+            str(state),
+            selector,
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
     if case not in ('fresh', 'recovery'):
         assert result.returncode != 0
         assert not (directory / 'users.acl').exists()

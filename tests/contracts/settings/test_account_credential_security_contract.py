@@ -46,7 +46,10 @@ def test_password_change_advances_session_generation_and_preserves_only_current_
     assert 'parse_authenticated_user_identifier(user_id)' in login_extension
     assert 'issued_session_version != current_session_version' in login_extension
     assert 'issued_session_version is None' in login_extension
-    assert 'preserve_current_session_after_password_change(user_id=user_id, issued_session_version=issued_generation)' in account_actions
+    assert (
+        'preserve_current_session_after_password_change(user_id=user_id, issued_session_version=issued_generation)'
+        in account_actions
+    )
     assert 'stage_operational_activity(' in account_actions
     assert "'session_effect': 'other_sessions_revoked'" in account_actions
     assert "'remembered_sign_ins': 'revoked'" in account_actions
@@ -110,7 +113,9 @@ def test_credential_workspace_aligns_natural_header_and_footer_tracks() -> None:
     assert 'xl:col-span-7 xl:row-span-2 xl:grid xl:grid-rows-subgrid' in page
     assert 'xl:col-span-5 xl:row-span-2 xl:grid xl:grid-rows-subgrid' in page
     assert 'xl:items-start' not in page
-    header = 'flex flex-col gap-4 border-b border-outline-default px-5 py-4 sm:flex-row sm:items-start sm:justify-between'
+    header = (
+        'flex flex-col gap-4 border-b border-outline-default px-5 py-4 sm:flex-row sm:items-start sm:justify-between'
+    )
     for panel in (action, security):
         assert 'xl:row-span-2 xl:grid xl:grid-rows-subgrid' in panel
         assert header in panel
@@ -126,7 +131,14 @@ def test_local_password_field_errors_are_programmatically_associated() -> None:
     template = read('app/templates/settings/account/partials/_change_password.html')
     for field in ('current_password', 'new_password', 'confirm_password'):
         assert f"aria_invalid='true' if password_form.{field}.errors else 'false'" in template
-        assert f"aria_describedby=password_form.{field}.id ~ '-errors'" in template
+        if field == 'confirm_password':
+            assert (
+                "aria_describedby=password_form.confirm_password.id ~ '-errors ' "
+                "~ password_form.confirm_password.id ~ '-feedback'"
+            ) in template
+            assert 'id="{{ password_form.confirm_password.id }}-feedback"' in template
+        else:
+            assert f"aria_describedby=password_form.{field}.id ~ '-errors'" in template
         assert f'id="{{{{ password_form.{field}.id }}}}-errors"' in template
     assert 'New password must differ from the current password.' in template
     assert 'Password reuse is blocked' not in template
@@ -164,7 +176,9 @@ def test_password_interaction_is_shared_and_does_not_change_authority() -> None:
 def test_settings_final_lock_requires_transaction_issued_password_generation() -> None:
     verifier = read('scripts/verify_settings_final_lock.py')
     actions = read('app/settings/account/actions.py')
-    required = 'preserve_current_session_after_password_change(user_id=user_id, issued_session_version=issued_generation)'
+    required = (
+        'preserve_current_session_after_password_change(user_id=user_id, issued_session_version=issued_generation)'
+    )
 
     assert required in verifier
     assert required in actions

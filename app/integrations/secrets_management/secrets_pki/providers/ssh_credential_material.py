@@ -92,9 +92,7 @@ def qualify_exact_ssh_version(
     if (
         not isinstance(now, datetime)
         or now.utcoffset() is None
-        or provider_credential_version_statement(
-            selector, issued_at=now, expires_at=now + timedelta(seconds=1)
-        ) is None
+        or provider_credential_version_statement(selector, issued_at=now, expires_at=now + timedelta(seconds=1)) is None
         or not isinstance(metadata_before, dict)
         or not isinstance(metadata_after, dict)
         or not isinstance(data_response, dict)

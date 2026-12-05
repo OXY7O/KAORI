@@ -98,7 +98,7 @@ def test_all_focused_analytics_routes_have_contextual_guides_and_workspace_count
         assert 'table_label.metadata_label(' in overview, domain
         assert 'title_accessory=table_label.metadata_label(' in workspace
         assert "~ ' Views'" in workspace
-        assert not re.search(r"title_accessory=table_label\.metadata_label\([^\n]+\) ~ info_tip\.render\(", workspace)
+        assert not re.search(r'title_accessory=table_label\.metadata_label\([^\n]+\) ~ info_tip\.render\(', workspace)
         assert '-workspace-guide' not in workspace, domain
 
     for domain, parts in CONTENT.items():
