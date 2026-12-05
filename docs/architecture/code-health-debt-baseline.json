@@ -158,7 +158,6 @@
     "app/storage/object_storage/inventory/system_presentation.py::_system_row": 31
   },
   "function_line_limits": {
-    "app/access/overview/presentation.py::build_access_overview": 192,
     "app/artifact_registry/correlation.py::refresh_registry_workload_bindings": 179,
     "app/artifact_registry/governance_tasks.py::sync_all_registry_governance_task": 161,
     "app/artifact_registry/presentation_topology.py::build_dependency_topology": 252,

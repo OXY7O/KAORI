@@ -65,6 +65,31 @@ def _audit_session_reference() -> str | None:
     return None
 
 
+def _resolve_audit_session_reference(
+    *,
+    authenticated_actor: User | None,
+    issued_session_reference: str | None,
+    commit: bool,
+    action: AuthenticationAction,
+    success: bool,
+) -> str | None:
+    """Resolve correlation without attributing a prior session to a failed attempt."""
+    # Failed attempts are not an authenticated actor and must never inherit
+    # a session correlation reference from a previous/other account.
+    session_reference = _audit_session_reference() if authenticated_actor is not None else None
+    if issued_session_reference is not None:
+        if (
+            commit
+            or action != 'login'
+            or not success
+            or authenticated_actor is None
+            or not fullmatch(r'[0-9a-f]{32}', issued_session_reference)
+        ):
+            raise ValueError('Invalid staged authentication correlation.')
+        session_reference = issued_session_reference
+    return session_reference
+
+
 def record_authentication_activity(
     *,
     action: AuthenticationAction,
@@ -102,19 +127,13 @@ def record_authentication_activity(
         else unauthenticated_actor_snapshot()
     )
 
-    # Failed attempts are not an authenticated actor and must never inherit
-    # a session correlation reference from a previous/other account.
-    session_reference = _audit_session_reference() if authenticated_actor is not None else None
-    if issued_session_reference is not None:
-        if (
-            commit
-            or action != 'login'
-            or not success
-            or authenticated_actor is None
-            or not fullmatch(r'[0-9a-f]{32}', issued_session_reference)
-        ):
-            raise ValueError('Invalid staged authentication correlation.')
-        session_reference = issued_session_reference
+    session_reference = _resolve_audit_session_reference(
+        authenticated_actor=authenticated_actor,
+        issued_session_reference=issued_session_reference,
+        commit=commit,
+        action=action,
+        success=success,
+    )
 
     activity = Notification()
     # Keep failed attempts linked to a resolved target account so Account &

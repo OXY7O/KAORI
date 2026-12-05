@@ -93,6 +93,58 @@ def _activity_supporting_text(summary: dict[str, Any]) -> str:
     return f'{count} Activity Register warning/error event{"s" if count != 1 else ""} · 24h.'
 
 
+def _append_authentication_workspaces(workspaces: list[dict[str, Any]], boundaries: list[dict[str, Any]]) -> None:
+    """Compose the identity and security summaries only after the caller's permission check."""
+    providers = build_identity_provider_summary()
+    workspaces.append(
+        {
+            'key': 'identity-providers',
+            'label': 'Identity Providers',
+            'description': 'LDAP and SSO configuration with external identity projection.',
+            'icon': 'fingerprint',
+            'status_label': providers['posture_label'],
+            'status_tone': providers['posture_tone'],
+            'metrics': (
+                ('badge-check', 'Enabled', providers['enabled'], 'Enabled'),
+                ('settings-2', 'Configured', providers['configured'], 'Configured'),
+                ('link', 'Identity Links', providers['identity_links'], 'Identity Links'),
+            ),
+            'supporting_text': _identity_provider_supporting_text(providers),
+            'action_endpoint': 'identity_providers.index',
+            'action_label': 'Open Identity Providers',
+        }
+    )
+    boundaries.append(
+        {
+            'title': 'Authentication Sources',
+            'icon': 'fingerprint',
+            'description': ('Identity Providers governs external sign-in and admission.'),
+            'status_label': providers['posture_label'],
+            'status_tone': providers['posture_tone'],
+        }
+    )
+
+    security = build_authentication_security_summary()
+    workspaces.append(
+        {
+            'key': 'authentication-security',
+            'label': 'Authentication Security',
+            'description': 'Authentication, session, and access protection policies.',
+            'icon': 'shield-check',
+            'status_label': security['posture_label'],
+            'status_tone': security['posture_tone'],
+            'metrics': (
+                ('shield-check', 'MFA', security['mfa'], 'Multi-Factor Authentication'),
+                ('bot', 'Bot Protection', security['bot'], 'Bot Protection'),
+                ('shield-alert', 'Login Protection', security['login_protection'], 'Login Protection'),
+            ),
+            'supporting_text': 'Committed policy modes; session admission remains server-owned.',
+            'action_endpoint': 'access.authentication_security.index',
+            'action_label': 'Open Authentication Security',
+        }
+    )
+
+
 def build_access_overview() -> dict[str, Any]:
     """Compose read-only Access posture from domain-owned summary contracts.
 
@@ -135,54 +187,7 @@ def build_access_overview() -> dict[str, Any]:
         )
 
     if _can('identity_providers.view'):
-        providers = build_identity_provider_summary()
-        workspaces.append(
-            {
-                'key': 'identity-providers',
-                'label': 'Identity Providers',
-                'description': 'LDAP and SSO configuration with external identity projection.',
-                'icon': 'fingerprint',
-                'status_label': providers['posture_label'],
-                'status_tone': providers['posture_tone'],
-                'metrics': (
-                    ('badge-check', 'Enabled', providers['enabled'], 'Enabled'),
-                    ('settings-2', 'Configured', providers['configured'], 'Configured'),
-                    ('link', 'Identity Links', providers['identity_links'], 'Identity Links'),
-                ),
-                'supporting_text': _identity_provider_supporting_text(providers),
-                'action_endpoint': 'identity_providers.index',
-                'action_label': 'Open Identity Providers',
-            }
-        )
-        boundaries.append(
-            {
-                'title': 'Authentication Sources',
-                'icon': 'fingerprint',
-                'description': ('Identity Providers governs external sign-in and admission.'),
-                'status_label': providers['posture_label'],
-                'status_tone': providers['posture_tone'],
-            }
-        )
-
-        security = build_authentication_security_summary()
-        workspaces.append(
-            {
-                'key': 'authentication-security',
-                'label': 'Authentication Security',
-                'description': 'Authentication, session, and access protection policies.',
-                'icon': 'shield-check',
-                'status_label': security['posture_label'],
-                'status_tone': security['posture_tone'],
-                'metrics': (
-                    ('shield-check', 'MFA', security['mfa'], 'Multi-Factor Authentication'),
-                    ('bot', 'Bot Protection', security['bot'], 'Bot Protection'),
-                    ('shield-alert', 'Login Protection', security['login_protection'], 'Login Protection'),
-                ),
-                'supporting_text': 'Committed policy modes; session admission remains server-owned.',
-                'action_endpoint': 'access.authentication_security.index',
-                'action_label': 'Open Authentication Security',
-            }
-        )
+        _append_authentication_workspaces(workspaces, boundaries)
 
     if _can('roles.view'):
         role_summary = build_roles_overview_summary()
