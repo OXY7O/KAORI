@@ -20,10 +20,14 @@ from app.config.storage_helpers import select_storage_credential_source
 from app.extensions.db import db
 from app.integrations.secrets_management.secrets_pki.providers.archive_s3_credential_material import (
     SCHEMA as ARCHIVE_SCHEMA,
+)
+from app.integrations.secrets_management.secrets_pki.providers.archive_s3_credential_material import (
     qualify_archive_s3_credential_payload,
 )
 from app.integrations.secrets_management.secrets_pki.providers.report_s3_credential_material import (
     SCHEMA as REPORT_SCHEMA,
+)
+from app.integrations.secrets_management.secrets_pki.providers.report_s3_credential_material import (
     qualify_report_s3_credential_payload,
 )
 from app.models.archive import ArchiveStorageCandidate

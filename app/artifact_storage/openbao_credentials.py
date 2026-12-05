@@ -26,7 +26,8 @@ from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_c
     runtime_token,
 )
 from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_workload_identity import (
-    acquire_reader_token, reader_role,
+    acquire_reader_token,
+    reader_role,
 )
 from app.integrations.secrets_management.secrets_pki.providers.openbao.service import (
     REGISTRATION_JWT_MOUNT,

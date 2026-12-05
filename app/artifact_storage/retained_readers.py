@@ -20,11 +20,11 @@ from typing import Any
 from flask import current_app
 from sqlalchemy import or_, select
 
+from app.artifact_storage.committed_adapter import open_committed_s3
 from app.artifact_storage.database_cutover import (
     qualification_digest,
     require_verified_committed_generation,
 )
-from app.artifact_storage.committed_adapter import open_committed_s3
 from app.artifact_storage.s3 import S3ArtifactStorage
 from app.config.storage_helpers import select_storage_credential_source
 from app.extensions.db import db

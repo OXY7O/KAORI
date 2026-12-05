@@ -17,7 +17,12 @@ from typing import ParamSpec, TypeVar
 from flask import current_app
 from sqlalchemy import text
 
-from app.artifact_storage.runtime_state import RuntimeSelection, StorageRuntimeFenced, read_runtime_status, require_runtime_open
+from app.artifact_storage.runtime_state import (
+    RuntimeSelection,
+    StorageRuntimeFenced,
+    read_runtime_status,
+    require_runtime_open,
+)
 from app.extensions.db import db
 
 _P = ParamSpec('_P')

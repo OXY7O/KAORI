@@ -16,7 +16,10 @@ from sqlalchemy import select
 from app.artifact_storage.database_cutover import candidate_digest, latest_candidate, require_custodied_generation
 from app.artifact_storage.local_profile import stage_configured_local_profile, validate_managed_local_directory
 from app.artifact_storage.runtime_lock import (
-    StorageRuntimeBusy, require_exclusive_runtime_lock, runtime_status_selection, storage_configuration_available,
+    StorageRuntimeBusy,
+    require_exclusive_runtime_lock,
+    runtime_status_selection,
+    storage_configuration_available,
 )
 from app.artifact_storage.runtime_state import StorageRuntimeFenced, require_committed_selection
 from app.artifact_storage.transition_intent import _locked_state
@@ -28,7 +31,6 @@ from app.models.storage_runtime import StorageLocalProfile, StorageRuntimeAuthor
 from app.models.user import User
 from app.platform_operations.jobs.constants import ACTIVE_JOB_STATUSES
 from app.platform_operations.notifications.service import stage_operational_activity
-
 
 # Only fixed, non-secret reasons are projected to the canonical JobExecution.
 _CONFIGURATION_FAILURES = {

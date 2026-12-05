@@ -16,10 +16,16 @@ from app.artifact_storage.runtime_lock import storage_runtime_lock
 from app.artifact_storage.runtime_state import RuntimeSelection, require_committed_selection
 from app.artifact_storage.transition_estate import bound_estate_fingerprint
 from app.artifact_storage.transition_intent import (
-    _locked_state, require_transition_quiescence, stage_transition_failure, stage_transition_intent,
+    _locked_state,
+    require_transition_quiescence,
+    stage_transition_failure,
+    stage_transition_intent,
 )
 from app.artifact_storage.transition_readiness import (
-    _identity, _probe, require_requested_target_readiness, stage_requested_target_readiness,
+    _identity,
+    _probe,
+    require_requested_target_readiness,
+    stage_requested_target_readiness,
 )
 from app.extensions.db import db
 from app.models.storage_runtime import StorageLocalProfile

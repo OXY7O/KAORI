@@ -6,8 +6,8 @@ from sqlalchemy import func, or_, select, update
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.access.authentication.admission import enforce_login_admission
-from app.access.authentication.identity_provider.registry import build_credential_provider_registry
 from app.access.authentication.identity_provider.proof import lock_external_credential_proof
+from app.access.authentication.identity_provider.registry import build_credential_provider_registry
 from app.access.authentication.lockout_state import lock_account_state
 from app.access.authentication.login_protection import LoginRequestProtection
 from app.access.authentication.results import (
