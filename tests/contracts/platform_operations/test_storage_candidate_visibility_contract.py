@@ -632,7 +632,9 @@ def test_development_report_storage_single_action(backend):
 def test_report_storage_modal_close_cleans_navigation_parameters():
     source = (ROOT / 'app/static/js/native_dialogs.js').read_text()
     assert "dialog.matches('[data-storage-configuration-clean-url]')" in source
-    assert "['open_configuration', 'configure_backend', 'configuration_job', 'configuration_failed']" in source
+    assert "[ 'open_configuration', 'configure_backend', 'configuration_job', 'configuration_failed', ]" in ' '.join(
+        source.split()
+    )
     assert 'window.history.replaceState(window.history.state' in source
     assert "dialog.removeAttribute('data-kaori-dialog-auto-open')" in source
     assert "'htmx:abort'" in source
@@ -1278,6 +1280,7 @@ def test_simple_s3_form_exposes_only_approved_tls_modes(mode):
         candidate_local_apply={'epoch': 0},
         csrf_token=lambda: 'synthetic',
     )
+    html = ' '.join(html.split())
     assert 'System CA Trust' in html and 'Custom CA Trust' in html
     assert 'Certificate and hostname verification are always required.' in html
     assert 'enctype="multipart/form-data"' in html
@@ -1318,7 +1321,7 @@ def test_storage_file_control_is_reset_when_system_trust_selected():
     assert 'panel.hidden = !custom' in source
     assert 'file.disabled = !custom' in source
     assert "if (!custom) file.value = ''" in source
-    assert 'form.reset()\n            syncStorageTrust(form)' in source
+    assert 'form.reset() syncStorageTrust(form)' in ' '.join(source.split())
 
 
 def test_report_domain_policy_uses_password_proven_dev_reauthentication():
@@ -1371,6 +1374,7 @@ def test_archive_explicit_tls_reuses_shared_public_ca_controls(mode):
             csrf_token=lambda: 'synthetic',
         )
     )
+    html = ' '.join(html.split())
     assert 'enctype="multipart/form-data"' in html
     assert f'name="trust_mode" value="{mode}" required checked' in html
     assert 'type="file" name="ca_file"' in html
@@ -1587,6 +1591,7 @@ def test_archive_local_configuration_has_real_form_and_footer_action():
             csrf_token=lambda: 'synthetic',
         )
     )
+    html = ' '.join(html.split())
     assert 'action="/apply"' in html
     assert 'type="text" name="local_path" value="/managed/archive" required maxlength="1024"' in html
     assert 'name="historical_ack"' not in html
@@ -1641,7 +1646,7 @@ def test_archive_s3_submission_preserves_unsaved_fields_on_precommit_rejection()
     template = (
         ROOT / 'app/templates/platform_operations/data_lifecycle/partials/_storage_configuration.html'
     ).read_text()
-    assert 'data-report-s3-configuration-submit hx-post="{{ candidate_save_url }}"' in template
+    assert 'data-report-s3-configuration-submit hx-post="{{ candidate_save_url }}"' in ' '.join(template.split())
     assert 'hx-target="#{{ candidate_title_id }}-feedback"' in template
     assert 'hx-encoding="multipart/form-data"' in template
     assert 'hx-sync="closest dialog:drop"' in template

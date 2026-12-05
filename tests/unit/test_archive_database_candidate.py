@@ -95,7 +95,7 @@ def test_candidate_form_is_write_only_and_shared() -> None:
     from pathlib import Path
 
     root = Path(__file__).resolve().parents[2]
-    shared = (root / 'app/templates/components/storage_candidate_form.html').read_text()
+    shared = ' '.join((root / 'app/templates/components/storage_candidate_form.html').read_text().split())
     assert ('type="password" {% if candidate_editable %}name="access_key_id" required{% endif %}') in shared
     assert ('type="password" {% if candidate_editable %}name="secret_access_key" required{% endif %}') in shared
     assert 'database_candidate.access_key_id' not in shared
