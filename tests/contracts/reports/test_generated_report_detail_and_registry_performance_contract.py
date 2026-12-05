@@ -205,9 +205,12 @@ def test_registry_report_identity_has_domain_icon_and_service_mapping() -> None:
     assert 'data-generated-report-icon="{{ report.report_icon }}"' in template
     assert 'data-lucide="{{ report.report_icon }}"' in template
     assert "'report_icon': _get_report_visual_icon(report.report_type)" in service
-    assert 'def _get_report_visual_icon(value: str) -> str:' in service
-    assert "return 'boxes'" in service
-    assert "return 'siren'" in service
-    assert "return 'trending-up'" in service
-    assert "return 'hard-drive'" in service
-    assert "return 'file-text'" in service
+    formatters = read(ROOT / 'app/reports/generated/presentation_formatters.py')
+    assert 'from app.reports.generated.presentation_formatters import (' in service
+    assert '    _get_report_visual_icon,' in service
+    assert 'def _get_report_visual_icon(value: str) -> str:' in formatters
+    assert "return 'boxes'" in formatters
+    assert "return 'siren'" in formatters
+    assert "return 'trending-up'" in formatters
+    assert "return 'hard-drive'" in formatters
+    assert "return 'file-text'" in formatters

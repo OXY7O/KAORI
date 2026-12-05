@@ -534,7 +534,7 @@ def test_generate_wizard_visual_refinement_keeps_initial_and_runtime_geometry_al
     assert 'truncate' not in summary
     for icon in ('file-text', 'crosshair', 'file-check-2', 'list-checks'):
         assert f'context_icon_marker("{icon}")' in summary
-    assert '<span aria-hidden="true"> · </span>' in summary
+    assert re.search(r'<span aria-hidden="true">\s*·\s*</span>', summary)
     assert 'role="status"' in source.split('id="readiness-summary"', 1)[1].split('</div>', 1)[0]
 
 

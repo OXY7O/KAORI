@@ -221,6 +221,27 @@ def _stage_recovery_history(
     return disconnected_count, local, retained_revision, retained_read_only
 
 
+def _require_recovery_actor(
+    job: JobExecution, payload: dict[str, Any], epoch: object, revision: object, backend: object
+) -> User:
+    actor_id = job.requested_by_user_id
+    if actor_id is None:
+        raise ValueError('Storage apply actor is required.')
+    actor = db.session.get(User, actor_id, with_for_update={'of': User}, populate_existing=True)
+    if (
+        actor is None
+        or not actor.is_active
+        or actor.is_external
+        or actor.auth_session_version != payload['auth_generation']
+        or not actor.has_permission('reports.manage_storage')
+        or type(epoch) is not int
+        or not isinstance(revision, str)
+        or backend not in {'local', 's3'}
+    ):
+        raise ValueError('Storage apply actor or input is unqualified.')
+    return actor
+
+
 def apply_recovery(job_id: int, task_id: str) -> dict[str, Any]:
     """Commit the verified S3 revision and retained bindings in one transaction."""
     # Normal operator configuration is shared with Archive and is not a
@@ -249,21 +270,7 @@ def apply_recovery(job_id: int, task_id: str) -> dict[str, Any]:
             payload = job.payload_json or {}
             revision, epoch = payload['revision'], payload['epoch']
             backend = payload.get('backend', 's3')
-            actor_id = job.requested_by_user_id
-            if actor_id is None:
-                raise ValueError('Storage apply actor is required.')
-            actor = db.session.get(User, actor_id, with_for_update={'of': User}, populate_existing=True)
-            if (
-                actor is None
-                or not actor.is_active
-                or actor.is_external
-                or actor.auth_session_version != payload['auth_generation']
-                or not actor.has_permission('reports.manage_storage')
-                or type(epoch) is not int
-                or not isinstance(revision, str)
-                or backend not in {'local', 's3'}
-            ):
-                raise ValueError('Storage apply actor or input is unqualified.')
+            actor = _require_recovery_actor(job, payload, epoch, revision, backend)
             from app.artifact_storage.transition_intent import _locked_state
 
             authority = _locked_state('report', epoch)

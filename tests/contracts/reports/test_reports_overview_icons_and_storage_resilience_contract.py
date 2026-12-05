@@ -72,7 +72,7 @@ def test_recovery_hero_preserves_reports_identity_and_shared_context() -> None:
     template = read(ROOT / 'app/templates/reports/_unavailable.html')
     hero = template.split('data-kaori-hero-state="degraded"', 1)[1].split('data-reports-recovery-panel', 1)[0]
     for title in ('Overview', 'Generated', 'Storage'):
-        assert f"set hero_title = '{title}'" in template
+        assert f'set hero_title = "{title}"' in template
     assert 'page_hero.persistent_metadata(hero_metadata)' in hero
     assert 'page_hero.blocked_context_body(' in hero
     assert 'hero_metrics' in hero

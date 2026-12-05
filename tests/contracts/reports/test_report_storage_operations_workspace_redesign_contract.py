@@ -213,7 +213,8 @@ def test_storage_integrity_and_retention_have_single_authoritative_ownership_bou
     assert "url_for('reports.scan_storage_integrity')" in template
 
     assert 'data-storage-retention-layout="lifecycle-governance"' in template
-    assert "'Report Lifecycle Posture'" in template and "'Hot Retention'" in template
+    assert 'set panel_title = "Report Lifecycle Posture"' in template
+    assert "'Hot Retention'" in template
     assert 'data-storage-retention-governance="split-boundary"' in template
     assert 'data-storage-lifecycle-handoff="authoritative"' in template
     assert 'Lifecycle Actions Live in Data Lifecycle' in template

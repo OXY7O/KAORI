@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -195,8 +196,8 @@ def test_unified_storage_overview_refines_sections_without_standalone_cards() ->
     assert 'xl:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,1.2fr)_auto]' in ownership
     assert 'sm:grid-cols-[14rem_minmax(0,1fr)]' not in ownership
     assert "url_for('reports.save_report_domain_policy')" in ownership
-    assert 'name="revision" value="{{ report_domain_policy.revision }}"' in ownership
-    assert 'name="current_password" required' in ownership
+    assert re.search(r'name="revision"\s+value="{{ report_domain_policy.revision }}"', ownership)
+    assert re.search(r'name="current_password"\s+required', ownership)
     assert "current_user.has_permission('reports.manage_schedules')" in ownership
 
 

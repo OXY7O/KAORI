@@ -368,8 +368,8 @@ def test_artifact_estate_refinement_uses_compact_kpis_and_balanced_distribution(
     assert 'rounded-lg bg-kaori-soft text-kaori-primary' in snapshot
     assert snapshot.index('</div>') < snapshot.index('{{ value }}') < snapshot.index('{{ caption }}')
     assert 'xl:grid-cols-5' in estate
-    assert 'xl:col-span-2" aria-labelledby="retained-artifact-mix-title"' in estate
-    assert 'xl:col-span-3" aria-labelledby="artifact-output-formats-title"' in estate
+    assert re.search(r'xl:col-span-2"\s+aria-labelledby="retained-artifact-mix-title"', estate)
+    assert re.search(r'xl:col-span-3"\s+aria-labelledby="artifact-output-formats-title"', estate)
     assert 'Retained artifacts by report family.' in estate
     assert 'Retained artifacts by file format.' in estate
     assert 'A retained record does not independently verify object existence' in estate
