@@ -114,6 +114,22 @@ def _objects(artifact: ArchiveArtifact) -> list[tuple[str, int, str]]:
     return objects
 
 
+def _require_distinct_local_reference(
+    row: ArchiveArtifact, metadata: dict[str, Any], other_keys: set[str], local_root: Path | None
+) -> None:
+    if local_root is not None and row.storage_backend == 'local' and other_keys:
+        locator = metadata.get('storage_locator')
+        if not isinstance(locator, dict) or not isinstance(locator.get('local_root'), str):
+            raise _deny()
+        other_root = Path(locator['local_root'])
+        if not other_root.is_absolute() or other_root.resolve() != other_root:
+            raise _deny()
+        if other_root != local_root and _roots_overlap(local_root, other_root):
+            raise _deny()
+        if any((other_root / key).resolve() != other_root / key for key in other_keys):
+            raise _deny()
+
+
 def _require_no_other_references(
     artifact: ArchiveArtifact,
     keys: set[str],
@@ -159,17 +175,7 @@ def _require_no_other_references(
         other_keys = {_key(key, '') for key in other if key is not None}
         if other_keys & keys:
             raise _deny()
-        if local_root is not None and row.storage_backend == 'local' and other_keys:
-            locator = metadata.get('storage_locator')
-            if not isinstance(locator, dict) or not isinstance(locator.get('local_root'), str):
-                raise _deny()
-            other_root = Path(locator['local_root'])
-            if not other_root.is_absolute() or other_root.resolve() != other_root:
-                raise _deny()
-            if other_root != local_root and _roots_overlap(local_root, other_root):
-                raise _deny()
-            if any((other_root / key).resolve() != other_root / key for key in other_keys):
-                raise _deny()
+        _require_distinct_local_reference(row, metadata, other_keys, local_root)
 
 
 def _require_independent_local_root(root: Path) -> None:

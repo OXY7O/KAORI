@@ -112,6 +112,34 @@ def _qualify_observation(
     return readback.committed_summary()
 
 
+def _require_verification_run_scope(
+    plan: JobExecution,
+    run: JobExecution,
+    fingerprint: str,
+    ansible: IntegrationInstance,
+    assignments: list[AutomationInventoryAssignment],
+    intent: PilotVerificationIntent,
+) -> None:
+    previous = run.result_summary_json
+    if (
+        run.status != 'running'
+        or type(run.attempt_count) is not int
+        or run.attempt_count != 1
+        or run.cancel_requested_at is not None
+        or run.started_at is None
+        or not _aware(run.started_at)
+        or (previous is not None and (not isinstance(previous, dict) or 'recovery_hold' in previous))
+        or type(intent) is not PilotVerificationIntent
+        or fingerprint != intent.plan_fingerprint
+        or ansible.id != plan.integration_instance_id
+        or ansible.enabled is not True
+        or ansible.environment not in ('development', 'testing', 'laboratory', 'sandbox')
+        or len(assignments) != 3
+        or any(item.host is None for item in assignments)
+    ):
+        raise _deny()
+
+
 def _lock_verification_context(
     *,
     reservation_id: str,
@@ -131,24 +159,7 @@ def _lock_verification_context(
     ):
         raise _deny()
     plan, run, fingerprint = _lock_adopted_run(reservation_id, actor_id)
-    previous = run.result_summary_json
-    if (
-        run.status != 'running'
-        or type(run.attempt_count) is not int
-        or run.attempt_count != 1
-        or run.cancel_requested_at is not None
-        or run.started_at is None
-        or not _aware(run.started_at)
-        or (previous is not None and (not isinstance(previous, dict) or 'recovery_hold' in previous))
-        or type(intent) is not PilotVerificationIntent
-        or fingerprint != intent.plan_fingerprint
-        or ansible.id != plan.integration_instance_id
-        or ansible.enabled is not True
-        or ansible.environment not in ('development', 'testing', 'laboratory', 'sandbox')
-        or len(assignments) != 3
-        or any(item.host is None for item in assignments)
-    ):
-        raise _deny()
+    _require_verification_run_scope(plan, run, fingerprint, ansible, assignments, intent)
     registry = preview_inventory_intent(ansible, assignments)
     plan_summary = plan.result_summary_json
     try:

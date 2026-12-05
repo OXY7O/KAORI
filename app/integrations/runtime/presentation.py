@@ -182,6 +182,86 @@ def runtime_observation_state_view(
     }
 
 
+def _runtime_history_row(
+    row: IntegrationRuntimeObservation,
+    previous_row: IntegrationRuntimeObservation | None,
+    job_public_ids: Mapping[int, str] | None,
+) -> dict[str, object]:
+    snapshot = row.capability_snapshot or {}
+    metadata = snapshot.get('metadata') or {}
+    current_capabilities = set(snapshot.get('capabilities') or [])
+    previous_capabilities = set(
+        ((previous_row.capability_snapshot or {}).get('capabilities') or []) if previous_row is not None else []
+    )
+    added_capabilities = sorted(current_capabilities - previous_capabilities) if previous_row is not None else []
+    removed_capabilities = sorted(previous_capabilities - current_capabilities) if previous_row is not None else []
+    transition = _runtime_transition(row, previous_row)
+    diagnostics = _diagnostic_rows(row.diagnostics or [])
+    lifecycle_context = _kubernetes_lifecycle_context(row.integration_type, metadata)
+    effective_status = _effective_runtime_posture(row.health_status, row.readiness)
+    job_execution_id = snapshot.get('job_execution_id')
+    return {
+        'id': row.id,
+        'detail_id': f'runtime-observation-{row.id}',
+        'observed_at': row.observed_at,
+        'observed_at_display': present_user_datetime(row.observed_at, empty='Unknown', include_seconds=True),
+        'trigger_type': row.trigger_type,
+        'trigger_type_label': present_key_label(row.trigger_type),
+        'operation_label': (
+            present_key_label(snapshot.get('operation') or 'unclassified')
+            if row.integration_type == 'source_control' and row.provider_key == 'github'
+            else None
+        ),
+        'job_execution_id': job_execution_id,
+        'job_execution_public_id': (job_public_ids or {}).get(job_execution_id)
+        if isinstance(job_execution_id, int) and not isinstance(job_execution_id, bool)
+        else None,
+        'readiness': row.readiness,
+        'readiness_label': present_key_label(row.readiness),
+        'health_status': row.health_status,
+        'health_status_label': present_key_label(row.health_status),
+        'effective_status': effective_status,
+        'effective_status_label': present_key_label(effective_status),
+        'health_score': row.health_score,
+        'health_score_display': f'{row.health_score}/100',
+        'latency_ms': row.latency_ms,
+        'latency_display': present_milliseconds(row.latency_ms),
+        'compatibility_profile': row.compatibility_profile,
+        'capability_profile': row.capability_profile,
+        'capability_count': len(current_capabilities),
+        'capability_count_display': present_count(len(current_capabilities), 'observed capability'),
+        'capabilities': [
+            {'key': capability, 'label': present_key_label(capability)}
+            for capability in sorted(current_capabilities)
+        ],
+        'transition': transition,
+        'added_capabilities': [present_key_label(value) for value in added_capabilities],
+        'removed_capabilities': [present_key_label(value) for value in removed_capabilities],
+        'capability_changed': bool(added_capabilities or removed_capabilities),
+        'message': row.message,
+        'message_redundant': _message_repeats_diagnostic(row.message or '', diagnostics),
+        'standalone_message': (
+            row.message
+            if row.message and not _message_repeats_diagnostic(row.message or '', diagnostics)
+            else None
+        ),
+        'summary': _runtime_primary_summary(
+            integration_type=row.integration_type,
+            message=row.message or '',
+            diagnostics=diagnostics,
+        ),
+        'decision_summary': _runtime_decision_summary(
+            integration_type=row.integration_type,
+            message=row.message or '',
+            diagnostics=diagnostics,
+        ),
+        'diagnostics': diagnostics,
+        'diagnostic_count': len(diagnostics),
+        'lifecycle_context': lifecycle_context,
+        'has_detail': bool(row.message or diagnostics or current_capabilities or lifecycle_context),
+    }
+
+
 def runtime_history_view(
     rows: list[IntegrationRuntimeObservation],
     *,
@@ -200,81 +280,7 @@ def runtime_history_view(
     rendered_rows = []
     for row in rendered_source_rows:
         previous_row = previous_by_id.get(row.id)
-        snapshot = row.capability_snapshot or {}
-        metadata = snapshot.get('metadata') or {}
-        current_capabilities = set(snapshot.get('capabilities') or [])
-        previous_capabilities = set(
-            ((previous_row.capability_snapshot or {}).get('capabilities') or []) if previous_row is not None else []
-        )
-        added_capabilities = sorted(current_capabilities - previous_capabilities) if previous_row is not None else []
-        removed_capabilities = sorted(previous_capabilities - current_capabilities) if previous_row is not None else []
-        transition = _runtime_transition(row, previous_row)
-        diagnostics = _diagnostic_rows(row.diagnostics or [])
-        lifecycle_context = _kubernetes_lifecycle_context(row.integration_type, metadata)
-        effective_status = _effective_runtime_posture(row.health_status, row.readiness)
-        job_execution_id = snapshot.get('job_execution_id')
-        rendered_rows.append(
-            {
-                'id': row.id,
-                'detail_id': f'runtime-observation-{row.id}',
-                'observed_at': row.observed_at,
-                'observed_at_display': present_user_datetime(row.observed_at, empty='Unknown', include_seconds=True),
-                'trigger_type': row.trigger_type,
-                'trigger_type_label': present_key_label(row.trigger_type),
-                'operation_label': (
-                    present_key_label(snapshot.get('operation') or 'unclassified')
-                    if row.integration_type == 'source_control' and row.provider_key == 'github'
-                    else None
-                ),
-                'job_execution_id': job_execution_id,
-                'job_execution_public_id': (job_public_ids or {}).get(job_execution_id)
-                if isinstance(job_execution_id, int) and not isinstance(job_execution_id, bool)
-                else None,
-                'readiness': row.readiness,
-                'readiness_label': present_key_label(row.readiness),
-                'health_status': row.health_status,
-                'health_status_label': present_key_label(row.health_status),
-                'effective_status': effective_status,
-                'effective_status_label': present_key_label(effective_status),
-                'health_score': row.health_score,
-                'health_score_display': f'{row.health_score}/100',
-                'latency_ms': row.latency_ms,
-                'latency_display': present_milliseconds(row.latency_ms),
-                'compatibility_profile': row.compatibility_profile,
-                'capability_profile': row.capability_profile,
-                'capability_count': len(current_capabilities),
-                'capability_count_display': present_count(len(current_capabilities), 'observed capability'),
-                'capabilities': [
-                    {'key': capability, 'label': present_key_label(capability)}
-                    for capability in sorted(current_capabilities)
-                ],
-                'transition': transition,
-                'added_capabilities': [present_key_label(value) for value in added_capabilities],
-                'removed_capabilities': [present_key_label(value) for value in removed_capabilities],
-                'capability_changed': bool(added_capabilities or removed_capabilities),
-                'message': row.message,
-                'message_redundant': _message_repeats_diagnostic(row.message or '', diagnostics),
-                'standalone_message': (
-                    row.message
-                    if row.message and not _message_repeats_diagnostic(row.message or '', diagnostics)
-                    else None
-                ),
-                'summary': _runtime_primary_summary(
-                    integration_type=row.integration_type,
-                    message=row.message or '',
-                    diagnostics=diagnostics,
-                ),
-                'decision_summary': _runtime_decision_summary(
-                    integration_type=row.integration_type,
-                    message=row.message or '',
-                    diagnostics=diagnostics,
-                ),
-                'diagnostics': diagnostics,
-                'diagnostic_count': len(diagnostics),
-                'lifecycle_context': lifecycle_context,
-                'has_detail': bool(row.message or diagnostics or current_capabilities or lifecycle_context),
-            }
-        )
+        rendered_rows.append(_runtime_history_row(row, previous_row, job_public_ids))
 
     health_counts, posture_counts = _runtime_history_counts(rendered_source_rows)
 

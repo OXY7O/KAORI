@@ -123,6 +123,33 @@ def _selector(
     }
 
 
+def _transition_payload_matches(
+    payload: Any, signature: Any, selector: dict[str, Any], maker_id: int, checker_id: int
+) -> bool:
+    return not (
+        type(payload) is not dict
+        or set(payload)
+        != {
+            'schema',
+            'state',
+            'selector',
+            'issuer_id',
+            'source_acceptance_ref',
+            'target_authority_ref',
+            'issued_at',
+            'expires_at',
+        }
+        or payload['schema'] != _SCHEMA
+        or payload['state'] != 'replacement_approved'
+        or canonical_statement({'selector': payload['selector']}) != canonical_statement({'selector': selector})
+        or not _actor(payload['issuer_id'])
+        or payload['issuer_id'] in (maker_id, checker_id)
+        or not all(_digest(payload[field]) for field in ('source_acceptance_ref', 'target_authority_ref'))
+        or type(signature) is not str
+        or _SIGNATURE.fullmatch(signature) is None
+    )
+
+
 def read_transition_admission(
     review: RemoteCredentialTransitionReview,
     *,
@@ -168,28 +195,7 @@ def read_transition_admission(
         if canonical_statement(envelope) != raw.strip():
             return None
         payload, signature = envelope['payload'], envelope['signature']
-        if (
-            type(payload) is not dict
-            or set(payload)
-            != {
-                'schema',
-                'state',
-                'selector',
-                'issuer_id',
-                'source_acceptance_ref',
-                'target_authority_ref',
-                'issued_at',
-                'expires_at',
-            }
-            or payload['schema'] != _SCHEMA
-            or payload['state'] != 'replacement_approved'
-            or canonical_statement({'selector': payload['selector']}) != canonical_statement({'selector': selector})
-            or not _actor(payload['issuer_id'])
-            or payload['issuer_id'] in (maker_id, checker_id)
-            or not all(_digest(payload[field]) for field in ('source_acceptance_ref', 'target_authority_ref'))
-            or type(signature) is not str
-            or _SIGNATURE.fullmatch(signature) is None
-        ):
+        if not _transition_payload_matches(payload, signature, selector, maker_id, checker_id):
             return None
         issued, expires = (_time(payload[field]) for field in ('issued_at', 'expires_at'))
         if (

@@ -8,7 +8,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from hmac import compare_digest
 from pathlib import Path
-from urllib.parse import parse_qsl, unquote, urlsplit
+from urllib.parse import SplitResult, parse_qsl, unquote, urlsplit
 
 from sqlalchemy.engine import make_url
 
@@ -83,6 +83,30 @@ def qualify_postgres_system_identifier(value: object) -> str:
     return value
 
 
+def _require_external_dsn_values(
+    values: dict[str, str], uri: SplitResult, allowed: set[str], *, runtime: bool
+) -> None:
+    if uri.hostname is None or uri.username is None or uri.password is None:
+        raise _deny()
+    required = {'host', 'dbname', 'user', 'password', *allowed}
+    if not required <= values.keys() or values.keys() - (required | {'port'}):
+        raise _deny()
+    if (
+        values['sslmode'] != 'verify-full'
+        or not Path(values['sslrootcert']).is_absolute()
+        or not 1 <= int(values.get('port', '5432')) <= 65535
+        or any(not values[key] for key in required)
+        or any(not char.isprintable() for value in values.values() for char in value)
+        or any(char in values['host'] for char in (',', '/', ' '))
+        or values['dbname'] != unquote(uri.path[1:])
+        or values['user'] != unquote(uri.username)
+        or values['password'] != unquote(uri.password)
+        or values['host'].lower() != uri.hostname.lower()
+        or (runtime and (values['gssencmode'] != 'disable' or values['ssl_min_protocol_version'] != 'TLSv1.2'))
+    ):
+        raise _deny()
+
+
 def parse_external_database_url(raw: str, *, runtime: bool = False) -> dict[str, str]:
     """One strict URI parser for external preflight and candidate envelope."""
     from psycopg2.extensions import parse_dsn
@@ -106,23 +130,7 @@ def parse_external_database_url(raw: str, *, runtime: bool = False) -> dict[str,
         ):
             raise _deny()
         values = parse_dsn(raw)
-        required = {'host', 'dbname', 'user', 'password', *allowed}
-        if not required <= values.keys() or values.keys() - (required | {'port'}):
-            raise _deny()
-        if (
-            values['sslmode'] != 'verify-full'
-            or not Path(values['sslrootcert']).is_absolute()
-            or not 1 <= int(values.get('port', '5432')) <= 65535
-            or any(not values[key] for key in required)
-            or any(not char.isprintable() for value in values.values() for char in value)
-            or any(char in values['host'] for char in (',', '/', ' '))
-            or values['dbname'] != unquote(uri.path[1:])
-            or values['user'] != unquote(uri.username)
-            or values['password'] != unquote(uri.password)
-            or values['host'].lower() != uri.hostname.lower()
-            or (runtime and (values['gssencmode'] != 'disable' or values['ssl_min_protocol_version'] != 'TLSv1.2'))
-        ):
-            raise _deny()
+        _require_external_dsn_values(values, uri, allowed, runtime=runtime)
         # Prove that SQLAlchemy and libpq interpret the same identity and query.
         url = make_url(raw)
         if (

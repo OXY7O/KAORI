@@ -20,6 +20,27 @@ from app.platform_operations.notifications.service import stage_operational_acti
 PROVIDERS = ('harbor', 'vault', 'openbao')
 
 
+def _require_external_host(host: str, error: str) -> None:
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        if (
+            not all(re.fullmatch(r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?', label) for label in host.split('.'))
+            or re.fullmatch(r'[0-9.]+', host)
+            or any(label.startswith('0x') for label in host.split('.'))
+        ):
+            raise ValueError(error) from None
+    else:
+        if (
+            address.is_loopback
+            or address.is_link_local
+            or address.is_unspecified
+            or address.is_multicast
+            or address.is_reserved
+        ):
+            raise ValueError(error)
+
+
 def canonical_external_origin(value: str) -> str:
     """Accept exact verified HTTPS origins, not ambiguous or local platform targets."""
     error = 'External integration requires an unambiguous HTTPS origin.'
@@ -48,24 +69,7 @@ def canonical_external_origin(value: str) -> str:
         or host.endswith('.localhost')
     ):
         raise ValueError(error)
-    try:
-        address = ipaddress.ip_address(host)
-    except ValueError:
-        if (
-            not all(re.fullmatch(r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?', label) for label in host.split('.'))
-            or re.fullmatch(r'[0-9.]+', host)
-            or any(label.startswith('0x') for label in host.split('.'))
-        ):
-            raise ValueError(error) from None
-    else:
-        if (
-            address.is_loopback
-            or address.is_link_local
-            or address.is_unspecified
-            or address.is_multicast
-            or address.is_reserved
-        ):
-            raise ValueError(error)
+    _require_external_host(host, error)
     return f'https://{host}' + (f':{port}' if port not in (None, 443) else '')
 
 

@@ -178,6 +178,22 @@ def collect_vault_recovery(binding_id: int, *, key: bytes, observed: datetime, n
         db.session.rollback()
 
 
+def _recovery_entries_current(entries: Any, *, observed: datetime, issued: datetime) -> bool:
+    if not isinstance(entries, list) or len(entries) > _MAX_ALERTS:
+        return False
+    handles: set[str] = set()
+    for entry in entries:
+        if not isinstance(entry, dict) or set(entry) != {'handle', 'resolved_at'}:
+            return False
+        handle, resolved = entry['handle'], receipt_time(entry['resolved_at'])
+        if not isinstance(handle, str) or not _HANDLE.fullmatch(handle) or handle in handles:
+            return False
+        if resolved is None or resolved > min(observed, issued):
+            return False
+        handles.add(handle)
+    return True
+
+
 def read_vault_recovery(
     *, binding: IntegrationBinding, source: IntegrationInstance, observed: datetime, now: datetime
 ) -> dict[str, Any] | None:
@@ -227,17 +243,6 @@ def read_vault_recovery(
         return None
     if receipt_time(signed[0]['issued_at']) != issued:
         return None
-    entries = payload['entries']
-    if not isinstance(entries, list) or len(entries) > _MAX_ALERTS:
+    if not _recovery_entries_current(payload['entries'], observed=observed, issued=issued):
         return None
-    handles: set[str] = set()
-    for entry in entries:
-        if not isinstance(entry, dict) or set(entry) != {'handle', 'resolved_at'}:
-            return None
-        handle, resolved = entry['handle'], receipt_time(entry['resolved_at'])
-        if not isinstance(handle, str) or not _HANDLE.fullmatch(handle) or handle in handles:
-            return None
-        if resolved is None or resolved > min(observed, issued):
-            return None
-        handles.add(handle)
     return payload

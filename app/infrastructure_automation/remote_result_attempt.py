@@ -66,6 +66,24 @@ def _deny() -> AutomationPilotDenied:
     return AutomationPilotDenied('Remote facts result attempt is unavailable or unqualified')
 
 
+def _attempt_lifecycle_current(job: JobExecution, now: datetime) -> bool:
+    return not (
+        job.status != 'running'
+        or job.max_attempts != 1
+        or job.attempt_count != 1
+        or job.cancel_requested_at is not None
+        or job.completed_at is not None
+        or job.result_summary_json is not None
+        or job.result_reference is not None
+        or job.result_type is not None
+        or not job.active_deduplication_key
+        or job.started_at is None
+        or job.expires_at is None
+        or any(value.utcoffset() is None for value in (job.queued_at, job.started_at, job.expires_at))
+        or not job.queued_at <= job.started_at <= now < job.expires_at
+    )
+
+
 def _match_attempt(
     job: JobExecution | None, *, task_id: str, attempt: RemoteResultAttempt, now: datetime
 ) -> RemoteResultBinding:
@@ -91,19 +109,7 @@ def _match_attempt(
         or job.scope_type != 'ansible_source_connection'
         or job.scope_key != str(attempt.connection_id)
         or job.resource_group != f'kubespray:remote-preflight-facts:{attempt.connection_id}'
-        or job.status != 'running'
-        or job.max_attempts != 1
-        or job.attempt_count != 1
-        or job.cancel_requested_at is not None
-        or job.completed_at is not None
-        or job.result_summary_json is not None
-        or job.result_reference is not None
-        or job.result_type is not None
-        or not job.active_deduplication_key
-        or job.started_at is None
-        or job.expires_at is None
-        or any(value.utcoffset() is None for value in (job.queued_at, job.started_at, job.expires_at))
-        or not job.queued_at <= job.started_at <= now < job.expires_at
+        or not _attempt_lifecycle_current(job, now)
     ):
         raise _deny()
     binding = attempt.binding(job.public_id)
