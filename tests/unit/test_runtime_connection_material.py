@@ -1,6 +1,9 @@
 """Synthetic protected runtime connection configuration regressions (#5620)."""
 
 import json
+import os
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -220,3 +223,70 @@ def test_external_candidate_cannot_activate_current_runtime(tmp_path: Path):
     with pytest.raises(material.RuntimeConnectionMaterialError):
         material.init_runtime_connections(app)
     assert dict(app.config) == before
+
+
+def test_testing_profile_does_not_inherit_native_runtime_material(monkeypatch: pytest.MonkeyPatch) -> None:
+    for key in (
+        'DATABASE_URL_SOURCE',
+        'REDIS_CONNECTION_SOURCE',
+        'SECRET_KEY_SOURCE',
+        'INTEGRATION_CREDENTIAL_KEY_SOURCE',
+        'RESOLVER_TOKEN_SIGNING_KEY_SOURCE',
+    ):
+        monkeypatch.setenv(key, 'protected-file')
+    for key in (
+        'DATABASE_MATERIAL_FILE',
+        'REDIS_MATERIAL_FILE',
+        'FLASK_SIGNING_KEY_FILE',
+        'INTEGRATION_KEYRING_FILE',
+        'RESOLVER_SIGNING_KEY_FILE',
+    ):
+        monkeypatch.setenv(key, '/nonexistent/deployment-material')
+    for key in (
+        'TEST_REDIS_URL',
+        'TEST_CELERY_BROKER_URL',
+        'TEST_CELERY_RESULT_BACKEND',
+        'TEST_RATELIMIT_STORAGE_URI',
+        'TEST_INTEGRATION_CREDENTIAL_KEY',
+        'TEST_INTEGRATION_CREDENTIAL_PREVIOUS_KEYS',
+        'TEST_RESOLVER_TOKEN_SIGNING_KEY',
+    ):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv('TEST_DATABASE_URL', 'postgresql://postgres:postgres@localhost/kaori_test')
+    monkeypatch.setenv('REDIS_URL', 'redis://deployment.invalid/0')
+    monkeypatch.setenv('INTEGRATION_CREDENTIAL_KEY', 'deployment-only')
+    result = subprocess.run(
+        [
+            sys.executable,
+            '-c',
+            """
+from flask import Flask
+from app.config.default import Config
+from app.config.testing import TestingConfig
+from app.security.credentials import init_integration_keyring
+from app.security.runtime_connection_material import init_runtime_connections
+from app.security.resolver_signing_key import select_startup_signing_key
+
+app = Flask(__name__)
+app.config.from_object(TestingConfig)
+init_integration_keyring(app)
+init_runtime_connections(app)
+assert app.config['SQLALCHEMY_DATABASE_URI'].endswith('/kaori_test')
+assert app.config['REDIS_URL'] is None
+assert app.config['CELERY']['broker_url'] == 'memory://'
+assert app.config['CELERY']['result_backend'] == 'cache+memory://'
+assert app.config['RATELIMIT_STORAGE_URI'] == 'memory://'
+assert app.config['INTEGRATION_CREDENTIAL_KEY'] == 'synthetic-test-integration-key'
+assert select_startup_signing_key(app.config) == ''
+assert Config.DATABASE_URL_SOURCE == 'protected-file'
+assert Config.REDIS_CONNECTION_SOURCE == 'protected-file'
+assert Config.INTEGRATION_CREDENTIAL_KEY_SOURCE == 'protected-file'
+assert Config.RESOLVER_TOKEN_SIGNING_KEY_SOURCE == 'protected-file'
+""",
+        ],
+        env=os.environ.copy(),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr

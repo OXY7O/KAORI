@@ -11,6 +11,20 @@ python scripts/verify_final_release.py --all --runtime
 
 The explicit Flask `testing` profile uses `TEST_SECRET_KEY` and its existing synthetic default, independently of the deployed Flask signing-key file selector. It does not consume deployment signing-key files or their pinned versions. Protected-file startup qualification remains covered by dedicated positive and denial tests; production and development retain their configured source and reject mixed material.
 
+The testing profile also selects its independent test database, Redis/Celery,
+integration encryption keyring and Resolver signing material without reading
+protected deployment files. Existing ENV-based CI configuration remains
+supported. When the inherited deployment uses protected Redis material,
+the testing default is an in-process Celery broker/result backend and memory
+rate limiting; this is suitable for source/contract tests, not cross-process
+worker evidence. Supply isolated test services explicitly through
+`TEST_REDIS_URL`, `TEST_CELERY_BROKER_URL`, `TEST_CELERY_RESULT_BACKEND` and
+`TEST_RATELIMIT_STORAGE_URI` for broker-dependent validation. The optional
+`TEST_INTEGRATION_CREDENTIAL_KEY`, `TEST_INTEGRATION_CREDENTIAL_PREVIOUS_KEYS`
+and `TEST_RESOLVER_TOKEN_SIGNING_KEY` select synthetic test keys.
+Never point testing configuration at deployment data or production workers.
+The canonical CI service compose remains the authority for Full Admission.
+
 ## Reading Developer Check and Full Admission coverage
 
 **A small number of green gate rows does not mean only that many tests were run.** Each named verifier may inspect many modules, functions, templates, revisions and source contracts. Developer Check lists only checks **actually selected by changed-path routing**, including exact commands, elapsed durations, executed outcomes and the focused pytest path selection in the GitHub Step Summary. During execution, expand the relevant GitHub Actions step to see the current check's command and native diagnostic stdout, with a 60-second heartbeat for long-running commands. A check not selected is NOT RUN, not PASS. Do not divide selected-check counts by application domains as a proxy for coverage.
