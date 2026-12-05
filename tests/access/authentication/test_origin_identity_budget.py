@@ -75,14 +75,14 @@ def test_pair_budget_and_probe_share_bounded_redis_script(monkeypatch: pytest.Mo
         assert not protection.shared_origin_identity_budget('fixture', '192.0.2.1')
         client.eval.return_value = 4
         assert protection.shared_origin_identity_budget('fixture', '192.0.2.1')
-        assert client.eval.call_args.args[-2:] == (60, 3)
+        assert client.eval.call_args.args[-2:] == ('60', '3')
         client.eval.return_value = 5
         with pytest.raises(LoginProtectionUnavailable):
             protection.shared_origin_identity_budget('fixture', '192.0.2.1')
         client.eval.reset_mock()
         client.eval.return_value = 1
         protection.probe_shared_login_protection()
-        assert [call.args[-2:] for call in client.eval.call_args_list] == [(60, 30), (60, 3)]
+        assert [call.args[-2:] for call in client.eval.call_args_list] == [('60', '30'), ('60', '3')]
         assert all(call.args[2].endswith(':qualification-probe') for call in client.eval.call_args_list)
         client.eval.side_effect = RedisError('fixture')
         with pytest.raises(LoginProtectionUnavailable):

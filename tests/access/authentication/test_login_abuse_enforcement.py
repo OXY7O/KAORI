@@ -71,7 +71,7 @@ def test_shared_budget_requires_redis_and_fails_closed(monkeypatch: pytest.Monke
         assert not login_protection.shared_identity_budget('fixture')
         client.eval.return_value = 31
         assert login_protection.shared_identity_budget('fixture')
-        assert client.eval.call_args.args[-2:] == (60, 30)
+        assert client.eval.call_args.args[-2:] == ('60', '30')
         client.eval.side_effect = RedisError('fixture')
         with pytest.raises(LoginProtectionUnavailable):
             login_protection.shared_identity_budget('fixture')
