@@ -24,7 +24,9 @@ def _apply_proxy_fix(app: Flask) -> None:
 
 def _initialize_extensions(app: Flask) -> None:
     from app.artifact_storage.runtime_lock import storage_job_dispatch_guard
+    from app.integrations.delivery.notification_channels.contracts import RECOMMENDATION_ADMISSION_EXTENSION
     from app.integrations.resolver_bootstrap import init_resolver_registry
+    from app.intelligence.alert_intelligence.delivery_mode import recommendation_event_allowed
     from app.platform_operations.jobs.constants import STORAGE_DISPATCH_GUARD_EXTENSION
 
     db.init_app(app)
@@ -38,6 +40,7 @@ def _initialize_extensions(app: Flask) -> None:
     init_resolver_registry(app)
     # The storage owner supplies admission for both web and Celery producers.
     app.extensions[STORAGE_DISPATCH_GUARD_EXTENSION] = storage_job_dispatch_guard
+    app.extensions[RECOMMENDATION_ADMISSION_EXTENSION] = recommendation_event_allowed
     init_celery(app)
 
 

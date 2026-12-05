@@ -2,6 +2,10 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+RECOMMENDATION_DOMAINS = frozenset({'kubernetes', 'object_storage', 'registry'})
+RECOMMENDATION_EVENTS = frozenset({'alert_ops.firing', 'alert_ops.resolved', 'alert_intelligence.active_alert'})
+RECOMMENDATION_ADMISSION_EXTENSION = 'kaori_recommendation_delivery_admission'
+
 
 @dataclass(frozen=True, slots=True)
 class NotificationMessage:

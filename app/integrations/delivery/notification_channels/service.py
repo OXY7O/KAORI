@@ -30,7 +30,14 @@ from app.integrations.delivery.notification_channels.contracts import (
     NotificationEvent,
     NotificationMessage,
 )
+from app.integrations.delivery.notification_channels.contracts import (
+    RECOMMENDATION_DOMAINS as DOMAINS,
+)
+from app.integrations.delivery.notification_channels.contracts import (
+    RECOMMENDATION_EVENTS as EVENTS,
+)
 from app.integrations.delivery.notification_channels.lifecycle import channel_usage_map
+from app.integrations.delivery.notification_channels.recommendation_admission import recommendation_event_allowed
 from app.integrations.delivery.notification_channels.providers import (
     get_notification_provider,
     provider_catalog,
@@ -56,7 +63,6 @@ from app.integrations.delivery.notification_channels.service_helpers import (
 from app.integrations.delivery.notification_channels.service_helpers import (
     recent_delivery_summary as recent_delivery_summary,
 )
-from app.intelligence.alert_intelligence.delivery_mode import DOMAINS, EVENTS, recommendation_event_allowed
 from app.models.notification_channel import NotificationChannel, NotificationDelivery
 from app.models.report import Report
 from app.security.credentials import CredentialEncryptionError, decrypt_credential, encrypt_credential

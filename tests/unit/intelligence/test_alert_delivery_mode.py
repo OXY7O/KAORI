@@ -3,9 +3,14 @@
 from types import SimpleNamespace
 
 import pytest
+from flask import Flask
 
 from app.integrations.delivery.notification_channels import service as delivery
-from app.integrations.delivery.notification_channels.contracts import NotificationEvent, NotificationMessage
+from app.integrations.delivery.notification_channels.contracts import (
+    RECOMMENDATION_ADMISSION_EXTENSION,
+    NotificationEvent,
+    NotificationMessage,
+)
 from app.intelligence.alert_intelligence import delivery_mode, notifications, routing
 
 
@@ -187,7 +192,10 @@ def test_disabled_blocks_transport_and_resolved_but_not_unrelated_event(monkeypa
         message=NotificationMessage(title='Alert', body='Test only', severity='critical'),
         payload={},
     )
-    stats = delivery.dispatch_notification_event(channel_ids=[7], event=event)
+    app = Flask(__name__)
+    app.extensions[RECOMMENDATION_ADMISSION_EXTENSION] = delivery_mode.recommendation_event_allowed
+    with app.app_context():
+        stats = delivery.dispatch_notification_event(channel_ids=[7], event=event)
     assert stats['skipped'] == 1 and stats['successful'] == 0
     monkeypatch.setattr(notifications, 'effective_routing_mode', lambda: 'delivery_disabled')
     result = notifications._dispatch_resolved(case_stub(source_state='resolved', workflow_state='closed'))
@@ -291,3 +299,25 @@ def test_routing_mode_application_owns_rollback(monkeypatch, failure):
         )
 
     store.commit.assert_not_called()
+
+
+def test_transport_admission_requires_registered_policy_only_for_recommendations():
+    from unittest.mock import Mock
+
+    app = Flask(__name__)
+    args = event_args()
+    assert not delivery.recommendation_event_allowed(**args)
+    with app.app_context():
+        assert not delivery.recommendation_event_allowed(**args)
+        assert delivery.recommendation_event_allowed(**event_args(event_type='report.generated'))
+        assert delivery.recommendation_event_allowed(**event_args(domain='secrets_pki'))
+        app.extensions[RECOMMENDATION_ADMISSION_EXTENSION] = object()
+        assert not delivery.recommendation_event_allowed(**args)
+        policy = Mock(return_value=True)
+        app.extensions[RECOMMENDATION_ADMISSION_EXTENSION] = policy
+        assert delivery.recommendation_event_allowed(**args)
+        policy.assert_called_once_with(**args)
+        policy.return_value = False
+        assert not delivery.recommendation_event_allowed(**args)
+        policy.return_value = None
+        assert not delivery.recommendation_event_allowed(**args)

@@ -6,6 +6,12 @@ from datetime import UTC, datetime
 from typing import Any
 
 from app.extensions.db import db
+from app.integrations.delivery.notification_channels.contracts import (
+    RECOMMENDATION_DOMAINS as DOMAINS,
+)
+from app.integrations.delivery.notification_channels.contracts import (
+    RECOMMENDATION_EVENTS as EVENTS,
+)
 from app.intelligence.alert_intelligence.routing_mode import (
     CHANNEL_DEFAULTS as CHANNEL_DEFAULTS,
 )
@@ -27,10 +33,6 @@ from app.intelligence.alert_intelligence.routing_mode import (
 from app.models.alert_ops import AlertCase, AlertDeliveryMode, AlertRoutingPolicy
 from app.models.audit import AuditEvent
 from app.models.notification_channel import NotificationDelivery
-
-DOMAINS = frozenset({'kubernetes', 'object_storage', 'registry'})
-EVENTS = frozenset({'alert_ops.firing', 'alert_ops.resolved', 'alert_intelligence.active_alert'})
-
 
 def save_routing_mode(*, mode: str, revision: int, actor_user_id: int | None) -> bool:
     if mode not in MODES or revision < 1 or actor_user_id is None:
