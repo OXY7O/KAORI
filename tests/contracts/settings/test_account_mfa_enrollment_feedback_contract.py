@@ -67,7 +67,7 @@ def test_required_mfa_enrollment_and_recovery_responses_are_sensitive() -> None:
         encoding='utf-8'
     )
     assert 'return pending_enrollment_response(user, pending, form, external_proof)' in challenge
-    assert "if decision.gate == MfaGate.ENROLLMENT_REQUIRED:" in challenge
+    assert 'if decision.gate == MfaGate.ENROLLMENT_REQUIRED:' in challenge
     assert "'access/authentication/mfa_enrollment.html'" in enrollment
     assert "'access/authentication/mfa_recovery_codes.html'" in enrollment
     for header in (
