@@ -235,9 +235,22 @@ def _verify_dashboard_hero_profile(hero: str, object_hero: str, page_hero: str) 
             "'Committed Snapshots'",
             'Object Storage Operations',
             "'Dashboard'",
-            "'Open Object Storage Integrations'",
+            "integration_endpoint='integrations.storage'",
+            "integration_permitted=current_user.is_authenticated and current_user.has_permission('integrations.manage')",
+            'dashboard_scope,\nnone,\nnone,',
         ),
         'Object Storage dashboard Hero profile consumer',
+    )
+    _require(
+        page_hero,
+        (
+            "'integrations.storage': 'Open Storage Integrations'",
+            'integration_navigation(integration_endpoint, integration_permitted)',
+            'if permitted and label',
+            'url_for(endpoint)',
+            'data-kaori-hero-cta="integration-navigation"',
+        ),
+        'shared Object Storage integration navigation (#5401)',
     )
     for owner, source in (
         ('Kubernetes dashboard', hero),
