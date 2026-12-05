@@ -138,7 +138,7 @@ def test_registry_growth_history_chart_points_are_bounded_measured_and_aligned()
         MAX_HISTORY_CHART_POINTS,
         _bounded_matrix,
     )
-    from app.artifact_registry.presentation_analytics import _committed_growth_chart_points
+    from app.artifact_registry.presentation_analytics_charts import _committed_growth_chart_points
 
     start = datetime(2026, 11, 13, tzinfo=UTC)
     end = start + timedelta(minutes=99)

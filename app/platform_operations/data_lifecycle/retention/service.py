@@ -40,15 +40,19 @@ from app.platform_operations.data_lifecycle.retention.archive_reader import (
     ArchiveVerificationError,
     _open_archive_reader,
     _verify_stored_file,
+    _verify_supplemental_artifacts,
 )
 from app.platform_operations.data_lifecycle.retention.archive_support import (
     _build_archive_file_stem,
+    _build_archive_object_prefix,
+    _build_manifest,
     _estimate_archive_size,
     _isoformat,
     _iter_archive_record_ids,
     _normalize_trigger_type,
     _serialize_policy,
     _sha256_file,
+    _supplemental_artifacts,
     _write_jsonl_gzip,
 )
 from app.platform_operations.data_lifecycle.retention.domains import get_archive_domain
@@ -486,6 +490,48 @@ def purge_expired_archives(
     }
 
 
+def _persist_verified_manifest(
+    artifact: ArchiveArtifact,
+    backend,
+    writer: CommittedWriter | None,
+    manifest_path: Path,
+    manifest_object_key: str,
+    manifest: dict[str, Any],
+) -> None:
+    manifest_path.write_text(
+        json.dumps(manifest, indent=2, sort_keys=True, ensure_ascii=False) + '\n',
+        encoding='utf-8',
+    )
+    manifest_checksum = _sha256_file(manifest_path)
+    stored_manifest = backend.save_file(
+        manifest_path,
+        manifest_object_key,
+        content_type='application/json',
+        metadata={
+            'archive-domain': artifact.domain,
+            'archive-id': artifact.id,
+            'sha256': manifest_checksum,
+        },
+    )
+    artifact.manifest_object_key = stored_manifest.object_key
+    artifact.manifest_uri = stored_manifest.uri
+    if writer is not None:
+        artifact.storage_binding = writer.binding()
+    artifact.manifest_size_bytes = stored_manifest.size_bytes
+    artifact.manifest_checksum_sha256 = manifest_checksum
+    db.session.commit()
+
+    _verify_stored_file(
+        backend=backend,
+        object_key=stored_manifest.object_key,
+        expected_size=stored_manifest.size_bytes,
+        expected_checksum=manifest_checksum,
+    )
+
+    artifact.verified_at = datetime.now(UTC)
+    db.session.commit()
+
+
 def _execute_archive(
     *,
     artifact_id: str,
@@ -587,38 +633,7 @@ def _execute_archive(
             policy=policy,
             cleanup_requested=cleanup,
         )
-        manifest_path.write_text(
-            json.dumps(manifest, indent=2, sort_keys=True, ensure_ascii=False) + '\n',
-            encoding='utf-8',
-        )
-        manifest_checksum = _sha256_file(manifest_path)
-        stored_manifest = backend.save_file(
-            manifest_path,
-            manifest_object_key,
-            content_type='application/json',
-            metadata={
-                'archive-domain': artifact.domain,
-                'archive-id': artifact.id,
-                'sha256': manifest_checksum,
-            },
-        )
-        artifact.manifest_object_key = stored_manifest.object_key
-        artifact.manifest_uri = stored_manifest.uri
-        if writer is not None:
-            artifact.storage_binding = writer.binding()
-        artifact.manifest_size_bytes = stored_manifest.size_bytes
-        artifact.manifest_checksum_sha256 = manifest_checksum
-        db.session.commit()
-
-        _verify_stored_file(
-            backend=backend,
-            object_key=stored_manifest.object_key,
-            expected_size=stored_manifest.size_bytes,
-            expected_checksum=manifest_checksum,
-        )
-
-        artifact.verified_at = datetime.now(UTC)
-        db.session.commit()
+        _persist_verified_manifest(artifact, backend, writer, manifest_path, manifest_object_key, manifest)
 
         if cleanup:
             cleanup_started = True
@@ -710,67 +725,11 @@ def _complete_archive_cleanup(
     return artifact, deleted_count
 
 
-def _build_manifest(
-    *,
-    artifact: ArchiveArtifact,
-    boundary: ArchiveBoundary,
-    policy: RetentionPolicy,
-    cleanup_requested: bool,
-) -> dict[str, Any]:
-    return {
-        'schema_version': 1,
-        'archive_id': artifact.id,
-        'domain': artifact.domain,
-        'source_model': artifact.source_model,
-        'generated_at': datetime.now(UTC).isoformat(),
-        'trigger_type': artifact.trigger_type,
-        'operation_mode': artifact.operation_mode,
-        'selection': {
-            'selected_at': _isoformat(boundary.selected_at),
-            'cutoff_at': _isoformat(boundary.cutoff_at),
-            'maximum_record_id': boundary.maximum_record_id,
-            'range_start': _isoformat(boundary.range_start),
-            'range_end': _isoformat(boundary.range_end),
-            'record_count': boundary.record_count,
-            'protected_record_count': boundary.protected_record_count,
-            'protected_cutoff_at': _isoformat(boundary.protected_cutoff_at),
-        },
-        'archive': {
-            'format': 'jsonl',
-            'compression': 'gzip',
-            'content_type': 'application/gzip',
-            'size_bytes': artifact.size_bytes,
-            'checksum': {
-                'algorithm': 'sha256',
-                'value': artifact.checksum_sha256,
-            },
-            'storage_backend': artifact.storage_backend,
-            'object_key': artifact.data_object_key,
-            'storage_locator': archive_support.artifact_storage_locator(artifact),
-        },
-        'supplemental_artifacts': _supplemental_artifacts(artifact),
-        'retention_policy': _serialize_policy(policy),
-        'cleanup_requested': cleanup_requested,
-    }
-
-
 def _require_archive(archive_id: str) -> ArchiveArtifact:
     artifact = db.session.get(ArchiveArtifact, archive_id)
     if artifact is None:
         raise LookupError('Archive registry row disappeared during processing.')
     return artifact
-
-
-def _build_archive_object_prefix(artifact: ArchiveArtifact, *, committed: bool = False) -> str:
-    generated_at = (
-        artifact.created_at.astimezone(UTC) if artifact.created_at.tzinfo else artifact.created_at.replace(tzinfo=UTC)
-    )
-    root_prefix = (
-        'archives'
-        if committed
-        else str(current_app.config.get('ARCHIVE_OBJECT_PREFIX', 'archives') or 'archives').strip().strip('/')
-    )
-    return '/'.join([root_prefix, artifact.domain, generated_at.strftime('%Y'), generated_at.strftime('%m')])
 
 
 def _archive_supplements_for_artifact(
@@ -859,24 +818,3 @@ def _store_supplemental_artifacts(
             }
         )
     return archived
-
-
-def _verify_supplemental_artifacts(*, backend, artifact: ArchiveArtifact) -> None:
-    for item in _supplemental_artifacts(artifact):
-        object_key = str(item.get('object_key') or '').strip()
-        checksum = str(item.get('checksum_sha256') or '').strip()
-        size_bytes = item.get('size_bytes')
-        if not object_key or not checksum or size_bytes is None:
-            raise ArchiveVerificationError('Supplemental archive metadata is incomplete.')
-        _verify_stored_file(
-            backend=backend,
-            object_key=object_key,
-            expected_size=int(size_bytes),
-            expected_checksum=checksum,
-        )
-
-
-def _supplemental_artifacts(artifact: ArchiveArtifact) -> list[dict[str, Any]]:
-    metadata = artifact.metadata_json or {}
-    items = metadata.get('supplemental_artifacts') if isinstance(metadata, dict) else None
-    return [dict(item) for item in items if isinstance(item, dict)] if isinstance(items, list) else []

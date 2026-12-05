@@ -61,6 +61,41 @@ class InventoryPage:
     revision_missing_count: int | None = None
 
 
+def _installation_inventory_query(authorized_installation_id: int):
+    return (
+        select(
+            SourceRepository,
+            SourceRepositoryGrant.access_status,
+            SourceRepositoryGrant.valid_from,
+            SourceRepositoryGrant.last_observed_at,
+            SourceRevision.commit_sha,
+            SourceReference.last_observed_at,
+        )
+        .join(
+            SourceRepositoryGrant,
+            SourceRepositoryGrant.repository_id == SourceRepository.id,
+        )
+        .outerjoin(
+            SourceReference,
+            and_(
+                SourceReference.repository_id == SourceRepository.id,
+                SourceReference.full_ref == (literal('refs/heads/') + SourceRepository.default_branch),
+            ),
+        )
+        .outerjoin(
+            SourceRevision,
+            and_(
+                SourceRevision.id == SourceReference.current_revision_id,
+                SourceRevision.repository_id == SourceRepository.id,
+            ),
+        )
+        .where(
+            SourceRepositoryGrant.installation_id == authorized_installation_id,
+            SourceRepositoryGrant.valid_until.is_(None),
+        )
+    )
+
+
 def read_installation_inventory(
     session: Session | scoped_session[Session] | scoped_session[FlaskSession],
     *,
@@ -107,38 +142,7 @@ def read_installation_inventory(
             per_page=per_page,
         )
 
-    scoped = (
-        select(
-            SourceRepository,
-            SourceRepositoryGrant.access_status,
-            SourceRepositoryGrant.valid_from,
-            SourceRepositoryGrant.last_observed_at,
-            SourceRevision.commit_sha,
-            SourceReference.last_observed_at,
-        )
-        .join(
-            SourceRepositoryGrant,
-            SourceRepositoryGrant.repository_id == SourceRepository.id,
-        )
-        .outerjoin(
-            SourceReference,
-            and_(
-                SourceReference.repository_id == SourceRepository.id,
-                SourceReference.full_ref == (literal('refs/heads/') + SourceRepository.default_branch),
-            ),
-        )
-        .outerjoin(
-            SourceRevision,
-            and_(
-                SourceRevision.id == SourceReference.current_revision_id,
-                SourceRevision.repository_id == SourceRepository.id,
-            ),
-        )
-        .where(
-            SourceRepositoryGrant.installation_id == authorized_installation_id,
-            SourceRepositoryGrant.valid_until.is_(None),
-        )
-    )
+    scoped = _installation_inventory_query(authorized_installation_id)
     # Coverage is unfiltered, and only current granted relationships count.
     # Retained canonical ref evidence is not a live freshness or permission claim.
     has_branch = and_(SourceRepository.default_branch.is_not(None), SourceRepository.default_branch != '')

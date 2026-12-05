@@ -217,6 +217,33 @@ def _record_completion(
     return selected_feedback
 
 
+def _instance_validation_base(
+    task_id: str,
+    integration_type: str,
+    integration_instance_id: int,
+    requested_by_user_id: int | None,
+    job_execution_id: int | None,
+    started_at: str,
+) -> dict[str, Any]:
+    return {
+        'task_id': task_id,
+        'integration_type': integration_type,
+        'operation': 'full_validation',
+        'integration_instance_id': integration_instance_id,
+        'binding_id': None,
+        'requested_by_user_id': requested_by_user_id,
+        'job_execution_id': job_execution_id,
+        'created_at': started_at,
+        'started_at': started_at,
+        'status': 'info',
+        'title': 'Integration validation running',
+        'message': 'The validation worker is rebuilding operational evidence.',
+        'detail': 'KAORI will update this workspace when the worker completes.',
+        'progress_current': 1,
+        'progress_total': 3,
+    }
+
+
 @shared_task(
     bind=True,
     name=INSTANCE_VALIDATION_TASK_NAME,
@@ -234,23 +261,9 @@ def validate_integration_instance(
 ) -> dict[str, Any]:
     task_id = str(self.request.id)
     started_at = _now_iso()
-    base = {
-        'task_id': task_id,
-        'integration_type': integration_type,
-        'operation': 'full_validation',
-        'integration_instance_id': integration_instance_id,
-        'binding_id': None,
-        'requested_by_user_id': requested_by_user_id,
-        'job_execution_id': job_execution_id,
-        'created_at': started_at,
-        'started_at': started_at,
-        'status': 'info',
-        'title': 'Integration validation running',
-        'message': 'The validation worker is rebuilding operational evidence.',
-        'detail': 'KAORI will update this workspace when the worker completes.',
-        'progress_current': 1,
-        'progress_total': 3,
-    }
+    base = _instance_validation_base(
+        task_id, integration_type, integration_instance_id, requested_by_user_id, job_execution_id, started_at
+    )
     if _canceled_before_worker_start(task_id):
         _release_job_safely(
             task_id=task_id,

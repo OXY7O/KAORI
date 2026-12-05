@@ -231,3 +231,106 @@ def _decorate_analytics_rows(
         )
         row['days_to_quota_display'] = f'{float(days):.1f} days' if isinstance(days, (int, float)) else 'No forecast'
         row['utilization_display'] = f'{float(utilization):.1f}%' if isinstance(utilization, (int, float)) else 'N/A'
+
+
+def _committed_growth_chart_points(history: dict[str, Any], metric: str) -> tuple[list[dict[str, float]], str, int]:
+    """Use worker-measured samples, or explicit legacy start/end checkpoints."""
+    plotted = history.get('chart_series')
+    series = plotted.get(metric) if isinstance(plotted, dict) else None
+    if isinstance(series, list) and 2 <= len(series) <= 48:
+        points: list[dict[str, float]] = []
+        for sample in series:
+            if not isinstance(sample, dict):
+                return [], 'unavailable', 0
+            timestamp, value = sample.get('timestamp'), sample.get('value')
+            if not (
+                isinstance(timestamp, (int, float))
+                and isinstance(value, (int, float))
+                and isfinite(timestamp)
+                and isfinite(value)
+            ):
+                return [], 'unavailable', 0
+            if value < 0 or (points and timestamp <= points[-1]['timestamp']):
+                return [], 'unavailable', 0
+            points.append({'timestamp': float(timestamp), 'value': float(value)})
+        return points, 'measured', len(points)
+
+    # Older committed worker snapshots retain only first/last, not the intervening
+    # samples. Chart two observed checkpoints, never interpolate missing history.
+    legacy = history.get('series')
+    projects = legacy.get(metric) if isinstance(legacy, dict) else None
+    if not isinstance(projects, dict) or not projects:
+        return [], 'unavailable', 0
+    first_times: set[float] = set()
+    last_times: set[float] = set()
+    first_total = last_total = 0.0
+    for pair in projects.values():
+        if not isinstance(pair, dict):
+            return [], 'unavailable', 0
+        start, end, first, last = (
+            pair.get('start_time'),
+            pair.get('end_time'),
+            pair.get('first'),
+            pair.get('last'),
+        )
+        if not (
+            isinstance(start, (int, float))
+            and isinstance(end, (int, float))
+            and isinstance(first, (int, float))
+            and isinstance(last, (int, float))
+            and all(isfinite(value) for value in (start, end, first, last))
+        ):
+            return [], 'unavailable', 0
+        if start >= end or first < 0 or last < 0:
+            return [], 'unavailable', 0
+        first_times.add(float(start))
+        last_times.add(float(end))
+        first_total += float(first)
+        last_total += float(last)
+    if len(first_times) != 1 or len(last_times) != 1:
+        return [], 'unavailable', 0
+    return (
+        [
+            {'timestamp': next(iter(first_times)), 'value': first_total},
+            {'timestamp': next(iter(last_times)), 'value': last_total},
+        ],
+        'checkpoints',
+        2,
+    )
+
+
+def _registry_growth_charts(
+    latest_rows: list[dict[str, Any]], *, snapshot_window: str
+) -> dict[str, list[dict[str, Any]]]:
+    """At most three per-provider plots from matching, committed measured ranges."""
+    result: dict[str, list[dict[str, Any]]] = {'artifacts': [], 'storage': []}
+    if snapshot_window == 'current':
+        return result
+    for view in latest_rows:
+        snapshot = view.get('snapshot')
+        if snapshot is None or not isinstance(snapshot.payload_json, dict):
+            continue
+        history = snapshot.payload_json.get('history')
+        if (
+            not isinstance(history, dict)
+            or history.get('source') != 'metrics_source_query_range'
+            or history.get('time_range') != snapshot_window
+            or history.get('status') not in {'ready', 'partial'}
+        ):
+            continue
+        for label, metric in (('artifacts', 'project_artifacts'), ('storage', 'project_usage_bytes')):
+            if len(result[label]) >= 3:
+                continue
+            points, mode, count = _committed_growth_chart_points(history, metric)
+            if points:
+                result[label].append(
+                    {
+                        'label': str(view['identity'].name),
+                        'points': points,
+                        'mode': mode,
+                        'sample_count': count,
+                    }
+                )
+        if all(len(series) >= 3 for series in result.values()):
+            break
+    return result

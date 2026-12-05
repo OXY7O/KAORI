@@ -49,7 +49,8 @@ def test_generated_report_archive_copies_and_verifies_binary_evidence_before_cle
     assert "'supplemental_artifacts': supplemental_artifacts" in service
     assert "object_key = f'{object_prefix}/{artifact.id}/artifacts/{relative_path}'" in service
     assert '_verify_supplemental_artifacts(backend=backend, artifact=artifact)' in service
-    assert "'supplemental_artifacts': _supplemental_artifacts(artifact)" in service
+    support = read('app/platform_operations/data_lifecycle/retention/archive_support.py')
+    assert "'supplemental_artifacts': _supplemental_artifacts(artifact)" in support
     assert 'for supplemental in _supplemental_artifacts(artifact):' in service
 
 

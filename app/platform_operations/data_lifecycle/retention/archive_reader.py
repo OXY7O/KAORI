@@ -15,7 +15,7 @@ from app.artifact_storage.runtime_lock import runtime_selection
 from app.artifact_storage.service import build_artifact_storage_for_backend
 from app.models.archive import ArchiveArtifact
 from app.platform_operations.data_lifecycle.retention import archive_support
-from app.platform_operations.data_lifecycle.retention.archive_support import _sha256_file
+from app.platform_operations.data_lifecycle.retention.archive_support import _sha256_file, _supplemental_artifacts
 
 
 class ArchiveVerificationError(RuntimeError):
@@ -86,3 +86,18 @@ def _verify_stored_file(
     if actual_checksum != expected_checksum:
         raise ArchiveVerificationError('Archive SHA-256 checksum verification failed.')
     return downloaded_path
+
+
+def _verify_supplemental_artifacts(*, backend, artifact: ArchiveArtifact) -> None:
+    for item in _supplemental_artifacts(artifact):
+        object_key = str(item.get('object_key') or '').strip()
+        checksum = str(item.get('checksum_sha256') or '').strip()
+        size_bytes = item.get('size_bytes')
+        if not object_key or not checksum or size_bytes is None:
+            raise ArchiveVerificationError('Supplemental archive metadata is incomplete.')
+        _verify_stored_file(
+            backend=backend,
+            object_key=object_key,
+            expected_size=int(size_bytes),
+            expected_checksum=checksum,
+        )
