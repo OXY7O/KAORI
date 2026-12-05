@@ -1007,7 +1007,7 @@ def test_capacity_governance_uses_canonical_cluster_budget_table() -> None:
     assert "('budget', 'Allocation Budget'" in parent
     assert parent.index('_tenant_allocation_overview.html') < parent.index('workspace_tabs.render_query_tabs')
     assert parent.index('workspace_tabs.render_query_tabs') < parent.index('data-tenant-capacity-policy-form')
-    assert 'name="allocation_view" value="{{ active_allocation_view }}"' in overview
+    assert re.search(r'name="allocation_view"\s+value="{{ active_allocation_view }}"', overview)
 
     assert 'components/table_registry.html' in budget
     assert 'components/details/_expandable_row.html' in budget
@@ -1318,8 +1318,8 @@ def test_tenant_provider_unavailable_copy_is_compact_and_uses_standard_hero_acti
     assert 'Kubernetes unreachable. Mutations blocked.' in live
     assert 'Kubernetes unreachable. KAORI remains readable; provider mutations are blocked.' not in live
     assert 'KAORI state stays available. Provider mutations wait for a Ready, reachable integration.' not in base
-    assert 'Review Cluster Integrations' in base
-    assert 'Open Cluster Integrations' in base
+    assert 'cluster_blocked_action_label = "Open Cluster Integrations"' in base
+    assert "if current_user.is_authenticated and current_user.has_permission('integrations.manage') else none" in base
     assert 'cluster_blocked_action_href' in base
     assert 'blocked_action_label' in blocked
     assert 'action_label=None' in hero

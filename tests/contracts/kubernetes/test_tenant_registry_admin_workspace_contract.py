@@ -1140,7 +1140,8 @@ def test_committed_tenant_snapshot_is_separate_from_on_demand_live_provider_conn
         not in base
     )
     assert 'Provider Operations Restricted' in base
-    assert 'Review Cluster Integrations' in base
+    assert 'cluster_blocked_action_label = "Open Cluster Integrations"' in base
+    assert "if current_user.is_authenticated and current_user.has_permission('integrations.manage') else none" in base
     assert 'KAORI state stays available. Provider mutations wait for a Ready, reachable integration.' not in base
 
     assert 'registered_clusters = (' in service
@@ -1227,7 +1228,7 @@ def test_tenant_discovery_reads_provider_live_and_adopts_only_after_human_prefli
     assert 'Allocation Overview' in preflight
     assert 'lg:grid-cols-2' in preflight
     assert 'lg:col-span-2' in preflight
-    assert 'lg:max-w-[62%]' in preflight
+    assert 'flex max-w-40 flex-wrap items-start justify-end gap-1.5 self-start' in preflight
     assert 'lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,1.15fr)]' not in preflight
     assert 'Effective Allocation' in preflight
     assert 'Live provider values' in preflight

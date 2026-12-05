@@ -205,7 +205,8 @@ def test_secret_operation_surface_debt_uses_shared_style_authorities() -> None:
         if relative.endswith('_reveal_pending_approvals.html'):
             assert 'components/table.html' in source
             assert 'components/table_registry.html' in source
-            assert 'table_ui.block_classes()' in source
+            assert 'table_ui.block_classes(allow_overflow=true)' in source
+            assert 'table_registry.footer(' in source
         elif relative.endswith('tls_rotation.html'):
             assert 'components/kubernetes_operation_ui.html' in source
             assert 'secret_ui.surface_shell_classes' in source
@@ -261,7 +262,8 @@ def test_live_target_forms_reuse_reserved_label_geometry() -> None:
             )
         assert 'form_field.select_classes()' in source
     replacement = read(root + 'secrets/_replace_target_workspace.html')
-    assert 'No supported live Secret was found in this namespace.' not in replacement
+    assert '{% if namespace and not targets and not selection_error %}' in replacement
+    assert 'No supported live Secret was found in this namespace.' in replacement
     assert 'No live Secrets available' in replacement
     assert 'live_lookup.warning' in replacement
 

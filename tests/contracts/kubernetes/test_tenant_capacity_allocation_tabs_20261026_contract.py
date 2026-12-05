@@ -1,5 +1,6 @@
 """Tenant Capacity Governance UAT: persistent overview and query-backed policy / budget tabs."""
 
+import re
 from pathlib import Path
 
 from jinja2 import Environment
@@ -70,7 +71,7 @@ def test_budget_cluster_registry_expands_reusable_resource_evidence() -> None:
     assert "bar.key == 'storage_bytes'" in detail
     assert 'No Matching Clusters' in registry
     assert 'hx-post' not in registry + detail
-    assert 'name="allocation_view" value="{{ active_allocation_view }}"' in overview
+    assert re.search(r'name="allocation_view"\s+value="{{ active_allocation_view }}"', overview)
 
 
 def test_budget_how_it_works_uses_existing_native_dialog_beside_contributions() -> None:
