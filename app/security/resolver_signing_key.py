@@ -9,7 +9,6 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 
-from app.common.resolver_contracts import ResolverError
 from app.security.protected_startup_material import parse_version, read_protected_material
 
 SCHEMA = 'kaori.secrets.kv2.resolver_token_signing_key.v1'
@@ -17,8 +16,12 @@ DATA_PATH = 'kaori-config/data/resolver/token-signing-key'
 METADATA_PATH = 'kaori-config/metadata/resolver/token-signing-key'
 
 
-def _deny() -> ResolverError:
-    return ResolverError('Resolver signing key source or protected delivery is unqualified.')
+class ResolverSigningKeyError(RuntimeError):
+    """Sanitized protected signing material admission failure."""
+
+
+def _deny() -> ResolverSigningKeyError:
+    return ResolverSigningKeyError('Resolver signing key source or protected delivery is unqualified.')
 
 
 @dataclass(frozen=True, slots=True, repr=False)

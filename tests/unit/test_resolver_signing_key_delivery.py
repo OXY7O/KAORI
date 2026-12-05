@@ -61,7 +61,7 @@ def test_protected_delivery_preserves_exact_hmac_and_startup_config(tmp_path: Pa
 
 @pytest.mark.parametrize('source', ['unknown', 'openbao', ''])
 def test_unknown_source_never_falls_back(source: str) -> None:
-    with pytest.raises(ResolverError):
+    with pytest.raises(credentials.ResolverSigningKeyError):
         credentials.select_startup_signing_key(
             {
                 'RESOLVER_TOKEN_SIGNING_KEY_SOURCE': source,
@@ -71,7 +71,7 @@ def test_unknown_source_never_falls_back(source: str) -> None:
 
 
 def test_mixed_source_denied_before_file_read(tmp_path: Path) -> None:
-    with pytest.raises(ResolverError):
+    with pytest.raises(credentials.ResolverSigningKeyError):
         credentials.select_startup_signing_key(
             {
                 **_config(tmp_path / 'missing.json'),
@@ -84,13 +84,13 @@ def test_mixed_source_denied_before_file_read(tmp_path: Path) -> None:
 def test_invalid_or_mismatched_version_denied(tmp_path: Path, version: object) -> None:
     path = tmp_path / 'key.json'
     _write(path, _envelope())
-    with pytest.raises(ResolverError):
+    with pytest.raises(credentials.ResolverSigningKeyError):
         credentials.select_startup_signing_key({**_config(path), 'RESOLVER_OPENBAO_VERSION': version})
 
 
 @pytest.mark.parametrize('key', ['', 'short', ' ' + _KEY, _KEY + '\n', 'x' * 4097, None])
 def test_unqualified_payload_denied(key: object) -> None:
-    with pytest.raises(ResolverError):
+    with pytest.raises(credentials.ResolverSigningKeyError):
         credentials.qualify_signing_payload({'schema': credentials.SCHEMA, 'key': key})
 
 
@@ -99,10 +99,10 @@ def test_unsafe_file_and_symlink_denied(tmp_path: Path) -> None:
     _write(path, _envelope())
     link = tmp_path / 'link.json'
     link.symlink_to(path)
-    with pytest.raises(ResolverError):
+    with pytest.raises(credentials.ResolverSigningKeyError):
         credentials.select_startup_signing_key(_config(link))
     path.chmod(0o644)
-    with pytest.raises(ResolverError):
+    with pytest.raises(credentials.ResolverSigningKeyError):
         credentials.select_startup_signing_key(_config(path))
 
 
@@ -110,8 +110,18 @@ def test_duplicate_fields_and_wrong_schema_denied(tmp_path: Path) -> None:
     path = tmp_path / 'key.json'
     path.write_text('{"version":1,"version":1,"material":{}}', encoding='utf-8')
     path.chmod(0o600)
-    with pytest.raises(ResolverError):
+    with pytest.raises(credentials.ResolverSigningKeyError):
         credentials.select_startup_signing_key(_config(path))
     _write(path, {'version': 1, 'material': {'schema': 'wrong', 'key': _KEY}})
-    with pytest.raises(ResolverError):
+    with pytest.raises(credentials.ResolverSigningKeyError):
         credentials.select_startup_signing_key(_config(path))
+
+
+def test_bootstrap_translates_protected_material_failure_before_registry_registration(tmp_path: Path) -> None:
+    app = Flask(__name__)
+    app.config.update(_config(tmp_path / 'missing.json'))
+    with pytest.raises(ResolverError, match='Resolver signing key source or protected delivery is unqualified'):
+        init_resolver_registry(app)
+    assert 'kaori_resolver_registry' not in app.extensions
+    assert 'kaori_resolver_registry_fingerprint' not in app.extensions
+    assert not app.config.get('RESOLVER_TOKEN_SIGNING_KEY')

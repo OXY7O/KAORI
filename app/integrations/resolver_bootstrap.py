@@ -102,9 +102,12 @@ def build_resolver_contract_registry() -> ResolverRegistry:
 
 def init_resolver_registry(app: Flask) -> ResolverRegistry:
     settings = settings_from_config(app.config)
-    from app.security.resolver_signing_key import select_startup_signing_key
+    from app.security.resolver_signing_key import ResolverSigningKeyError, select_startup_signing_key
 
-    signing_key = select_startup_signing_key(app.config)
+    try:
+        signing_key = select_startup_signing_key(app.config)
+    except ResolverSigningKeyError as exc:
+        raise ResolverError(str(exc)) from None
     if settings.enabled_actions and len(signing_key) < 32:
         raise ResolverError('Enabled resolver actions require RESOLVER_TOKEN_SIGNING_KEY with at least 32 characters.')
     registry = build_resolver_registry(settings)

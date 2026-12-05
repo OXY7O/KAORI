@@ -475,6 +475,9 @@ The envelope version is only a local consistency check; it is not native
 version or provenance evidence. The deployment must supply a trusted
 protected parent directory and read-only mount. Selected mode fails
 closed before registry/Celery initialization on any invalid input.
+The security material reader owns its sanitized admission error; Resolver
+bootstrap translates it to `ResolverError` before registry registration.
+The security layer must not depend on Resolver execution contracts.
 
 The resolved key remains in the same process-local Flask configuration,
 without changing the HMAC algorithm or token format. This is not memory
