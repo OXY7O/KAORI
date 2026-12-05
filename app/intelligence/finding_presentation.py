@@ -107,6 +107,20 @@ def compact_recommendation_summary(value: Any, *, limit: int = 180) -> str:
     return ' '.join(words).rstrip(' ,;:-') + '.'
 
 
+def _catalog_table_summary(value: str | None, limit: int = 72) -> str:
+    text = ' '.join(str(value or '').split())
+    if not text:
+        return 'Catalog evidence is available in View Rule.'
+    for marker in (' Examples:', ' Example:', ' Examples include:'):
+        if marker in text:
+            text = text.split(marker, 1)[0].rstrip(' .') + '.'
+            break
+    first_sentence = text.split('. ', 1)[0].strip()
+    if 24 <= len(first_sentence) <= limit:
+        return first_sentence.rstrip('.') + '.'
+    return compact_recommendation_summary(text, limit=limit)
+
+
 def recommendation_summary_domain_metrics(
     findings: list[dict[str, Any]],
     domain_labels: dict[str, str],

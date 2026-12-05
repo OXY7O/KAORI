@@ -14,6 +14,48 @@ from app.intelligence.alert_intelligence.service import (
 )
 
 
+def _render_index_fragment(target: str, payload: dict[str, Any]) -> ResponseReturnValue:
+    if target == 'alert-channel-readiness-registry':
+        if (
+            payload.get('tab') != 'routing'
+            or payload.get('provider_case_mode')
+            or payload.get('channel_readiness') is None
+        ):
+            response = make_response('', 200)
+            response.headers['HX-Redirect'] = url_for(
+                'alert_intelligence.index',
+                tab='routing',
+                domain=payload['domain'],
+                asset=payload.get('selected_asset_key') or '',
+                provider=payload.get('selected_provider') or '',
+            )
+            return response
+        return render_template('intelligence/partials/_alert_channel_readiness_registry.html', payload=payload)
+    # Scoped registry fragments may disappear when a grant is revoked or
+    # evidence fails. Replace the whole document rather than leaving old
+    # case rows, summary or action controls in the browser.
+    if (
+        payload.get('provider_case_mode')
+        and (
+            payload.get('provider_case_status') != 'ready'
+            or (payload.get('tab') == 'routing' and payload.get('local_routing') is None)
+        )
+        and target != 'alert-intelligence-page-content'
+    ):
+        response = make_response('', 200)
+        response.headers['HX-Redirect'] = url_for(
+            'alert_intelligence.index',
+            domain=payload['domain'],
+            provider=payload.get('selected_provider') or '',
+            asset=payload.get('selected_asset_key') or '',
+            tab=payload['tab'],
+        )
+        return response
+    if target == 'alert-operations-active-records':
+        return render_template('intelligence/partials/_alert_ops_active_table.html', payload=payload)
+    return render_template('intelligence/partials/_alert_intelligence_page.html', payload=payload)
+
+
 def index_response() -> ResponseReturnValue:
     target = str(request.headers.get('HX-Target') or '').strip()
     if request.headers.get('HX-Request') == 'true' and target == 'alert-intelligence-context-form':
@@ -59,45 +101,7 @@ def index_response() -> ResponseReturnValue:
     is_overview = request.args.get('tab') not in operational_tabs and target in ('', 'alert-intelligence-page-content')
     payload = get_alert_overview_payload() if is_overview else get_alert_intelligence_payload(request.args)
     if request.headers.get('HX-Request') == 'true':
-        if target == 'alert-channel-readiness-registry':
-            if (
-                payload.get('tab') != 'routing'
-                or payload.get('provider_case_mode')
-                or payload.get('channel_readiness') is None
-            ):
-                response = make_response('', 200)
-                response.headers['HX-Redirect'] = url_for(
-                    'alert_intelligence.index',
-                    tab='routing',
-                    domain=payload['domain'],
-                    asset=payload.get('selected_asset_key') or '',
-                    provider=payload.get('selected_provider') or '',
-                )
-                return response
-            return render_template('intelligence/partials/_alert_channel_readiness_registry.html', payload=payload)
-        # Scoped registry fragments may disappear when a grant is revoked or
-        # evidence fails. Replace the whole document rather than leaving old
-        # case rows, summary or action controls in the browser.
-        if (
-            payload.get('provider_case_mode')
-            and (
-                payload.get('provider_case_status') != 'ready'
-                or (payload.get('tab') == 'routing' and payload.get('local_routing') is None)
-            )
-            and target != 'alert-intelligence-page-content'
-        ):
-            response = make_response('', 200)
-            response.headers['HX-Redirect'] = url_for(
-                'alert_intelligence.index',
-                domain=payload['domain'],
-                provider=payload.get('selected_provider') or '',
-                asset=payload.get('selected_asset_key') or '',
-                tab=payload['tab'],
-            )
-            return response
-        if target == 'alert-operations-active-records':
-            return render_template('intelligence/partials/_alert_ops_active_table.html', payload=payload)
-        return render_template('intelligence/partials/_alert_intelligence_page.html', payload=payload)
+        return _render_index_fragment(target, payload)
     return render_template('intelligence/alert_intelligence.html', payload=payload)
 
 

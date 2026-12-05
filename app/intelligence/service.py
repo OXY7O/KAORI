@@ -15,11 +15,11 @@ from app.extensions.db import db
 from app.intelligence.authentication_recommendations import build_authentication_recommendation_findings
 from app.intelligence.catalog import INTELLIGENCE_CATALOG
 from app.intelligence.finding_presentation import (
+    _catalog_table_summary,
     build_affected_assets,
     build_affected_items,
     build_evidence_details,
     build_fix_steps,
-    compact_recommendation_summary,
     finding_scope_details,
     format_affected_summary,
     recommendation_detail_header_summary,
@@ -88,20 +88,6 @@ def _truncate_words(value: str | None, limit: int = 132) -> str:
         return text
     shortened = text[:limit].rsplit(' ', 1)[0].strip()
     return f'{shortened or text[:limit].strip()}…'
-
-
-def _catalog_table_summary(value: str | None, limit: int = 72) -> str:
-    text = ' '.join(str(value or '').split())
-    if not text:
-        return 'Catalog evidence is available in View Rule.'
-    for marker in (' Examples:', ' Example:', ' Examples include:'):
-        if marker in text:
-            text = text.split(marker, 1)[0].rstrip(' .') + '.'
-            break
-    first_sentence = text.split('. ', 1)[0].strip()
-    if 24 <= len(first_sentence) <= limit:
-        return first_sentence.rstrip('.') + '.'
-    return compact_recommendation_summary(text, limit=limit)
 
 
 def _visible_filter_keys(page_mode: str) -> tuple[str, ...]:

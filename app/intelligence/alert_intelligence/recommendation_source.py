@@ -28,6 +28,7 @@ from app.intelligence.alert_intelligence.recommendation_source_support import (
     _observe_finding,
     _optional_text,
     _record_accepted_risk_source,
+    _registry_collection_posture,
     _scope_identity,
     _severity,
     _severity_rank,
@@ -43,13 +44,11 @@ from app.kubernetes.governance.tls_certificates.constants import TLS_COLLECTION_
 from app.models.alert_ops import AlertCase, RecommendationAlertState, RuleException
 from app.models.cluster import Cluster
 from app.models.governance import TLSCertificateCollectionState
-from app.models.integration import IntegrationInstance
 from app.models.inventory import ClusterInventory
 from app.models.object_storage import ObjectStorageBucket, ObjectStorageSystem
 from app.models.object_storage_analytics import ObjectStorageForecastSnapshot
 from app.models.registry import (
     RegistryArtifact,
-    RegistryCollectionState,
     RegistryProject,
     RegistryRepository,
     RegistryWorkloadBinding,
@@ -926,23 +925,5 @@ def _source_evidence_posture(
             return _binding_posture('alert_source', 'object_storage_system', normalized_asset)
         return (True, '') if str(asset.status or '').lower() == 'connected' else (False, 'source_unavailable')
     if normalized_domain == 'registry':
-        try:
-            identity = db.session.get(IntegrationInstance, int(normalized_asset))
-        except (TypeError, ValueError):
-            identity = None
-        if identity is None or identity.integration_type != 'registry':
-            return False, 'source_deleted'
-        if not identity.enabled or str(identity.lifecycle_status or '').lower() != 'active':
-            return False, 'source_unavailable'
-        if str(identity.readiness_status or '').lower() == 'blocked':
-            return False, 'source_unavailable'
-        collection = db.session.get(RegistryCollectionState, identity.id)
-        if (
-            collection is None
-            or collection.status != 'ready'
-            or collection.last_committed_at is None
-            or _as_utc(collection.last_committed_at) < cutoff
-        ):
-            return False, 'source_unavailable'
-        return True, ''
+        return _registry_collection_posture(normalized_asset, cutoff)
     return True, ''
