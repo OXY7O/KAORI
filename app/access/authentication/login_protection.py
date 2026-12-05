@@ -140,9 +140,9 @@ def probe_shared_login_protection() -> None:
 
 
 def read_login_policy(*, lock: bool = False) -> tuple[LockoutMode, int]:
-    statement = select(
-        AuthenticationSecurityPolicy.lockout_mode, AuthenticationSecurityPolicy.lockout_revision
-    ).where(AuthenticationSecurityPolicy.id == 1)
+    statement = select(AuthenticationSecurityPolicy.lockout_mode, AuthenticationSecurityPolicy.lockout_revision).where(
+        AuthenticationSecurityPolicy.id == 1
+    )
     if lock:
         statement = statement.with_for_update(read=True, of=AuthenticationSecurityPolicy)
     row = db.session.execute(statement).one_or_none()

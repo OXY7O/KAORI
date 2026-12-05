@@ -29,9 +29,7 @@ def _finalize_result(result: AuthResult) -> AuthResult:
     return enforce_login_admission(result) if result.success else result
 
 
-def authenticate(
-    username: str, password: str, *, protection: LoginRequestProtection | None = None
-) -> AuthResult:
+def authenticate(username: str, password: str, *, protection: LoginRequestProtection | None = None) -> AuthResult:
     if protection is not None and protection.blocked:
         return AuthResult(False, 'rate_limited', source='credentials')
     registry = build_credential_provider_registry()
@@ -46,7 +44,8 @@ def authenticate(
     if (
         local_result.success
         or local_result.local_authoritative
-        or local_result.reason in {'user_inactive', 'database_unavailable', 'access_not_permitted', 'account_gate_rejected'}
+        or local_result.reason
+        in {'user_inactive', 'database_unavailable', 'access_not_permitted', 'account_gate_rejected'}
         or (local_user is not None and local_user.auth_source == 'database')
     ):
         return _finalize_result(local_result)

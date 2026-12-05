@@ -78,9 +78,7 @@ def inspect_state(mode: LockoutMode, state: LockoutState, *, now: datetime) -> L
     return LockoutDecision(mode, LockoutState(recent), LockoutGate.OPEN)
 
 
-def apply_outcome(
-    decision: LockoutDecision, *, password_valid: bool | None, now: datetime
-) -> LockoutState:
+def apply_outcome(decision: LockoutDecision, *, password_valid: bool | None, now: datetime) -> LockoutState:
     """None is a gate-only observation, not a completed password check."""
     if password_valid is not None and type(password_valid) is not bool:
         raise ValueError('Password outcome requires trusted boolean evidence.')

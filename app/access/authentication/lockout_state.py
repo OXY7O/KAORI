@@ -176,7 +176,5 @@ def stage_password_outcome(context: LockedAccountState, *, password_valid: bool 
             action = 'lockout_cooldown_started'
     else:
         return state
-    db.session.add(
-        _event(context, action=action, now=now, count=len(state.failures), password_valid=password_valid)
-    )
+    db.session.add(_event(context, action=action, now=now, count=len(state.failures), password_valid=password_valid))
     return state

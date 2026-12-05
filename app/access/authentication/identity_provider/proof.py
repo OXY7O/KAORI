@@ -49,9 +49,7 @@ def lock_provider_revision(provider_id: int, revision: int, *, source: str) -> I
     return provider
 
 
-def lock_external_credential_proof(
-    user_id: int, source: str, proof: ExternalCredentialProof | None
-) -> None:
+def lock_external_credential_proof(user_id: int, source: str, proof: ExternalCredentialProof | None) -> None:
     if proof is None:
         raise AuthSessionError('Verified external credential proof is missing.')
     lock_provider_revision(proof.provider_id, proof.revision, source=source)

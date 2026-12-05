@@ -66,7 +66,11 @@ class DatabaseAuthProvider:
                 reason: AuthReason = 'user_inactive' if not user.is_active else 'invalid_credentials'
                 db.session.rollback()
                 return AuthResult(
-                    False, reason, source=self.source, user=user, message=USER_INACTIVE_MESSAGE,
+                    False,
+                    reason,
+                    source=self.source,
+                    user=user,
+                    message=USER_INACTIVE_MESSAGE,
                     local_authoritative=True,
                 )
             context = lock_account_state(user.id)
@@ -86,8 +90,9 @@ class DatabaseAuthProvider:
                 _dummy_check(password)
                 stage_password_outcome(context, password_valid=None)
                 db.session.commit()
-                return AuthResult(False, 'account_gate_rejected', source=self.source, user=user,
-                                  message=INVALID_LOGIN_MESSAGE)
+                return AuthResult(
+                    False, 'account_gate_rejected', source=self.source, user=user, message=INVALID_LOGIN_MESSAGE
+                )
             verified = user.check_password(password)
             proof = LocalCredentialProof(password_hash=user.password_hash, generation=user.auth_session_version)
             if context is not None:
@@ -100,7 +105,11 @@ class DatabaseAuthProvider:
             return AuthResult(False, 'database_unavailable', source=self.source, message=DATABASE_UNAVAILABLE_MESSAGE)
         if not verified:
             return AuthResult(
-                False, 'invalid_credentials', source=self.source, user=user, message=INVALID_LOGIN_MESSAGE,
+                False,
+                'invalid_credentials',
+                source=self.source,
+                user=user,
+                message=INVALID_LOGIN_MESSAGE,
                 local_authoritative=True,
             )
         return AuthResult(True, 'success', source=self.source, user=user, local_credential_proof=proof)

@@ -45,9 +45,7 @@ class LoginProtectionRecoveryResult(RecoveryResult):
     new_revision: int
 
 
-def _stage_event(
-    actor: User, *, operator: str, evidence: GovernanceEvidence, result: RecoveryResult
-) -> None:
+def _stage_event(actor: User, *, operator: str, evidence: GovernanceEvidence, result: RecoveryResult) -> None:
     snapshot = actor_snapshot_for_user(actor)
     event = Notification()
     event.user_id = actor.id
@@ -61,35 +59,47 @@ def _stage_event(
     control = 'Login Protection' if login_recovery else 'Bot Protection'
     event.status = 'warning' if changed else 'info'
     event.title = f'Break-Glass {control} Recovery'
-    event.message = f'{control} disabled by an authorized recovery principal.' if changed else (
-        f'{control} was already disabled; no policy transition occurred.'
+    event.message = (
+        f'{control} disabled by an authorized recovery principal.'
+        if changed
+        else (f'{control} was already disabled; no policy transition occurred.')
     )
     event.detail = 'Management CLI only; no browser session, credential reset or MFA bypass was issued.'
-    event.metadata_json = redact_operational_metadata({
-        'audit_schema': 'authentication.security.v1',
-        'access_action': 'lockout_break_glass_recovery' if login_recovery else 'bot_break_glass_recovery',
-        'actor_id': actor.id,
-        'target_user_id': actor.id,
-        'trigger_type': 'cli',
-        'operator_reference': operator,
-        'operator_reference_verified': False,
-        'ticket': evidence.ticket,
-        'reason': evidence.reason,
-        'assurance': 'local_current_password_and_totp',
-        'previous_policy_mode': result.previous_mode,
-        'new_policy_mode': result.new_mode,
-        'result': 'changed' if changed else 'unchanged',
-        'correlation_id': result.correlation,
-        **({'previous_revision': result.previous_revision, 'new_revision': result.new_revision}
-           if isinstance(result, LoginProtectionRecoveryResult) else {}),
-    })
+    event.metadata_json = redact_operational_metadata(
+        {
+            'audit_schema': 'authentication.security.v1',
+            'access_action': 'lockout_break_glass_recovery' if login_recovery else 'bot_break_glass_recovery',
+            'actor_id': actor.id,
+            'target_user_id': actor.id,
+            'trigger_type': 'cli',
+            'operator_reference': operator,
+            'operator_reference_verified': False,
+            'ticket': evidence.ticket,
+            'reason': evidence.reason,
+            'assurance': 'local_current_password_and_totp',
+            'previous_policy_mode': result.previous_mode,
+            'new_policy_mode': result.new_mode,
+            'result': 'changed' if changed else 'unchanged',
+            'correlation_id': result.correlation,
+            **(
+                {'previous_revision': result.previous_revision, 'new_revision': result.new_revision}
+                if isinstance(result, LoginProtectionRecoveryResult)
+                else {}
+            ),
+        }
+    )
     event.deck_visible = True
     event.created_at = datetime.now(UTC)
     db.session.add(event)
 
 
 def _authorize_recovery(
-    *, username: str, operator: str, ticket: str, reason: str, acknowledged: bool,
+    *,
+    username: str,
+    operator: str,
+    ticket: str,
+    reason: str,
+    acknowledged: bool,
 ) -> tuple[User, str, GovernanceEvidence]:
     """Reuse one management authorization and lock the actual local principal."""
     if has_request_context() or not current_app.config.get('AUTH_BREAK_GLASS_RECOVERY_ALLOWED'):
@@ -102,11 +112,16 @@ def _authorize_recovery(
         raise BreakGlassDenied('Valid recovery principal and operator reference required.')
     evidence = GovernanceEvidence.parse(ticket, reason)
     actor = db.session.execute(
-        select(User).where(
-            User.username == username, User.auth_source == 'database',
-            User.is_super_admin.is_(True), User.account_is_active.is_(True),
+        select(User)
+        .where(
+            User.username == username,
+            User.auth_source == 'database',
+            User.is_super_admin.is_(True),
+            User.account_is_active.is_(True),
             User.deleted_at.is_(None),
-        ).with_for_update(of=User).execution_options(populate_existing=True)
+        )
+        .with_for_update(of=User)
+        .execution_options(populate_existing=True)
     ).scalar_one_or_none()
     if (
         actor is None
@@ -119,8 +134,14 @@ def _authorize_recovery(
 
 
 def recover_bot_protection(
-    *, username: str, operator: str, ticket: str, reason: str,
-    password: str, code: str, acknowledged: bool,
+    *,
+    username: str,
+    operator: str,
+    ticket: str,
+    reason: str,
+    password: str,
+    code: str,
+    acknowledged: bool,
 ) -> RecoveryResult:
     """Commit one narrow operation, never authenticate a browser session.
 
@@ -130,7 +151,11 @@ def recover_bot_protection(
     """
     try:
         actor, operator, evidence = _authorize_recovery(
-            username=username, operator=operator, ticket=ticket, reason=reason, acknowledged=acknowledged,
+            username=username,
+            operator=operator,
+            ticket=ticket,
+            reason=reason,
+            acknowledged=acknowledged,
         )
         # Lock account -> policy -> factor. Select only required policy fields,
         # so an unavailable encrypted Turnstile secret cannot obstruct recovery.
@@ -145,9 +170,11 @@ def recover_bot_protection(
         stage_admin_totp_assurance(actor, code)
         result = RecoveryResult(mode.value, BotPolicyMode.DISABLED.value, uuid4().hex)
         if mode == BotPolicyMode.ALWAYS:
-            db.session.execute(update(policy).where(policy.id == 1).values(
-                bot_mode=BotPolicyMode.DISABLED.value, bot_tested_at=None, updated_at=datetime.now(UTC)
-            ))
+            db.session.execute(
+                update(policy)
+                .where(policy.id == 1)
+                .values(bot_mode=BotPolicyMode.DISABLED.value, bot_tested_at=None, updated_at=datetime.now(UTC))
+            )
         _stage_event(actor, operator=operator, evidence=evidence, result=result)
         db.session.commit()
         return result
@@ -157,8 +184,15 @@ def recover_bot_protection(
 
 
 def recover_login_protection(
-    *, username: str, operator: str, ticket: str, reason: str,
-    password: str, code: str, acknowledged: bool, expected_revision: int,
+    *,
+    username: str,
+    operator: str,
+    ticket: str,
+    reason: str,
+    password: str,
+    code: str,
+    acknowledged: bool,
+    expected_revision: int,
 ) -> LoginProtectionRecoveryResult:
     """Rollback only the optional committed policy, without Redis or HTTP admission.
 
@@ -168,12 +202,15 @@ def recover_login_protection(
     """
     try:
         actor, operator, evidence = _authorize_recovery(
-            username=username, operator=operator, ticket=ticket, reason=reason, acknowledged=acknowledged,
+            username=username,
+            operator=operator,
+            ticket=ticket,
+            reason=reason,
+            acknowledged=acknowledged,
         )
         policy = AuthenticationSecurityPolicy
         row = db.session.execute(
-            select(policy.lockout_mode, policy.lockout_revision)
-            .where(policy.id == 1).with_for_update(of=policy)
+            select(policy.lockout_mode, policy.lockout_revision).where(policy.id == 1).with_for_update(of=policy)
         ).one_or_none()
         if row is None:
             raise BreakGlassDenied('Authentication policy initialization required.')
@@ -184,11 +221,17 @@ def recover_login_protection(
         stage_admin_totp_assurance(actor, code)
         changed = mode != LockoutMode.DISABLED
         result = LoginProtectionRecoveryResult(
-            mode.value, LockoutMode.DISABLED.value, uuid4().hex, revision, revision + int(changed),
+            mode.value,
+            LockoutMode.DISABLED.value,
+            uuid4().hex,
+            revision,
+            revision + int(changed),
         )
         if changed:
             db.session.execute(
-                update(policy).where(policy.id == 1).values(
+                update(policy)
+                .where(policy.id == 1)
+                .values(
                     lockout_mode=LockoutMode.DISABLED.value,
                     lockout_revision=result.new_revision,
                     updated_at=datetime.now(UTC),

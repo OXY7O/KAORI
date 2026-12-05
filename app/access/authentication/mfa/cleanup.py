@@ -170,7 +170,9 @@ def _apply_cleanup(factor: PendingMetadata, kind: CleanupKind, *, now: datetime)
     model = AuthenticationMfaFactor
     statement: Delete | Update
     if kind == 'enrollment':
-        statement = delete(model).where(model.id == factor.id, model.user_id == factor.user_id, model.enabled.is_(False))
+        statement = delete(model).where(
+            model.id == factor.id, model.user_id == factor.user_id, model.enabled.is_(False)
+        )
     else:
         statement = (
             update(model)

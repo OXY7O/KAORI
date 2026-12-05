@@ -103,14 +103,17 @@ def _owns_pending_setup(factor: AuthenticationMfaFactor, generation: int, *, aut
 
 def has_owned_pending_setup(user_id: int, generation: int, *, authenticated: bool) -> bool:
     """Read only setup ownership, not the encrypted seed or recovery hashes."""
-    return db.session.execute(
-        select(AuthenticationMfaFactor.id).where(
-            AuthenticationMfaFactor.user_id == user_id,
-            AuthenticationMfaFactor.enabled.is_(False),
-            AuthenticationMfaFactor.enrollment_generation == generation,
-            AuthenticationMfaFactor.enrollment_authenticated.is_(authenticated),
-        )
-    ).scalar_one_or_none() is not None
+    return (
+        db.session.execute(
+            select(AuthenticationMfaFactor.id).where(
+                AuthenticationMfaFactor.user_id == user_id,
+                AuthenticationMfaFactor.enabled.is_(False),
+                AuthenticationMfaFactor.enrollment_generation == generation,
+                AuthenticationMfaFactor.enrollment_authenticated.is_(authenticated),
+            )
+        ).scalar_one_or_none()
+        is not None
+    )
 
 
 def mfa_enrollment_state(
@@ -205,9 +208,9 @@ def stage_admin_totp_assurance(user: User, submitted: str) -> None:
     if accepted is None:
         raise MfaVerificationError('Verification code was not accepted.')
     factor.last_accepted_step = accepted
-    db.session.add(stage_authentication_security_event(
-        user, action='mfa_challenge_verified', authenticated=True, success=True
-    ))
+    db.session.add(
+        stage_authentication_security_event(user, action='mfa_challenge_verified', authenticated=True, success=True)
+    )
 
 
 def _locked_factor(user_id: int) -> AuthenticationMfaFactor | None:
@@ -273,9 +276,10 @@ def _stage_enrollment_confirmation(
         raise MfaVerificationError('Start MFA enrollment again.')
     if not _owns_pending_setup(factor, expected_generation, authenticated=authenticated):
         raise MfaVerificationError('Start MFA enrollment again.')
-    if mfa_enrollment_state(
-        factor, now=now, expected_generation=expected_generation, authenticated=authenticated
-    ) != 'pending':
+    if (
+        mfa_enrollment_state(factor, now=now, expected_generation=expected_generation, authenticated=authenticated)
+        != 'pending'
+    ):
         raise MfaVerificationError('MFA enrollment expired; start again.')
     accepted = _accepted_step(factor.totp_secret, code, last_accepted_step=None, now=now)
     if accepted is None:
@@ -296,9 +300,7 @@ def _stage_enrollment_confirmation(
     return recovery
 
 
-def confirm_mfa_enrollment(
-    user: User, code: str, *, expected_generation: int, authenticated: bool = True
-) -> list[str]:
+def confirm_mfa_enrollment(user: User, code: str, *, expected_generation: int, authenticated: bool = True) -> list[str]:
     """Personal enrollment owns its own transaction; login uses staged activation."""
     try:
         if not authenticated:
@@ -500,9 +502,7 @@ def begin_mfa_replacement(user: User, submitted: str, *, expected_generation: in
             # No remote bind while holding database row locks.
             if user.auth_session_version != expected_generation:
                 raise MfaVerificationError('Sign in again before changing MFA.')
-            provider_proof = reauthenticate_ldap_account(
-                user.id, current_password, expected_subject=user.external_id
-            )
+            provider_proof = reauthenticate_ldap_account(user.id, current_password, expected_subject=user.external_id)
             lock_ldap_reauthentication_proof(user.id, provider_proof)
         user = _lock_mfa_user(user, expected_generation, authenticated=True)
         if user.auth_source != source:
@@ -628,11 +628,7 @@ def cancel_mfa_replacement(user: User, *, expected_generation: int) -> None:
         user = _lock_mfa_user(user, expected_generation, authenticated=True)
         _require_replacement_source(user.auth_source)
         factor = _locked_factor(user.id)
-        if (
-            factor is None
-            or not factor.enabled
-            or factor.replacement_generation != expected_generation
-        ):
+        if factor is None or not factor.enabled or factor.replacement_generation != expected_generation:
             raise MfaVerificationError('Start authenticator replacement again.')
         _clear_replacement(factor)
         db.session.add(
@@ -667,7 +663,9 @@ def regenerate_mfa_recovery_codes(
                 )
             )
         db.session.add(
-            stage_authentication_security_event(user, action='mfa_recovery_regenerated', authenticated=True, success=True)
+            stage_authentication_security_event(
+                user, action='mfa_recovery_regenerated', authenticated=True, success=True
+            )
         )
         db.session.commit()
     except (SQLAlchemyError, CredentialEncryptionError, MfaVerificationError):

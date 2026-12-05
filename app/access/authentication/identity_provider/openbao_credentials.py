@@ -135,9 +135,12 @@ def resolve_service_credential(scope: IdentityCredentialScope) -> IdentityServic
         selection = _selection(scope)
         server = os.getenv('APP_ENV') == 'production'
         if server:
-            if (os.getenv('KAORI_LDAP_NATIVE_CANDIDATE') != 'true'
-                    or scope.adapter_key != 'ldap' or selection.role_id != reader_role(f'ldap-{scope.provider_id}')
-                    or os.getenv('KAORI_LDAP_NATIVE_PROVIDER_ID') != str(scope.provider_id)):
+            if (
+                os.getenv('KAORI_LDAP_NATIVE_CANDIDATE') != 'true'
+                or scope.adapter_key != 'ldap'
+                or selection.role_id != reader_role(f'ldap-{scope.provider_id}')
+                or os.getenv('KAORI_LDAP_NATIVE_PROVIDER_ID') != str(scope.provider_id)
+            ):
                 raise _deny()
             row = registered_target(selection.store_provider_id, ldap_server=True)
             if row.auth_mount != REGISTRATION_JWT_MOUNT or os.getenv('KAORI_LDAP_NATIVE_CLUSTER_ID') != row.cluster_id:
@@ -150,13 +153,17 @@ def resolve_service_credential(scope: IdentityCredentialScope) -> IdentityServic
             if scope.adapter_key != 'ldap' or selection.role_id != reader_role(reader_scope):
                 raise _deny()
             client, token = acquire_reader_token(
-                endpoint=row.endpoint, cluster_id=row.cluster_id, scope=reader_scope,
+                endpoint=row.endpoint,
+                cluster_id=row.cluster_id,
+                scope=reader_scope,
                 identity_file=selection.secret_id_file,
             )
         else:
             client = OpenBaoClient(
-                endpoint=row.endpoint, auth_mount=AUTH_MOUNT,
-                role_id=selection.role_id, secret_id=protected_secret_id(selection.secret_id_file),
+                endpoint=row.endpoint,
+                auth_mount=AUTH_MOUNT,
+                role_id=selection.role_id,
+                secret_id=protected_secret_id(selection.secret_id_file),
             )
             _require_current_cluster(client, cluster_id=row.cluster_id)
             token = client.login()

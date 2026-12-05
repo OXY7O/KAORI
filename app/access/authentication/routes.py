@@ -131,11 +131,13 @@ def _complete_successful_login(
             'attempts': 0,
         }
         if external_proof is not None:
-            pending_context.update({
-                'provider_id': external_proof.provider_id,
-                'provider_revision': external_proof.revision,
-                'provider_link_id': external_proof.link_id,
-            })
+            pending_context.update(
+                {
+                    'provider_id': external_proof.provider_id,
+                    'provider_revision': external_proof.revision,
+                    'provider_link_id': external_proof.link_id,
+                }
+            )
         session[MFA_PENDING_SESSION_KEY] = pending_context
         return redirect(url_for('auth.mfa_challenge'))
     remember_requested = bool(remember_requested and read_session_policy().regular_remember)
@@ -477,12 +479,16 @@ def sso_callback(provider_key: str):
             return redirect(url_for('auth.login'))
 
     revision = flow.get('provider_revision')
-    if type(revision) is not int or revision != provider.authentication_revision or not sso_flow_is_valid(
-        flow,
-        provider_id=provider.id,
-        supplied_state=supplied_state,
-        now_timestamp=datetime.now(UTC).timestamp(),
-        ttl_seconds=flow_ttl_seconds,
+    if (
+        type(revision) is not int
+        or revision != provider.authentication_revision
+        or not sso_flow_is_valid(
+            flow,
+            provider_id=provider.id,
+            supplied_state=supplied_state,
+            now_timestamp=datetime.now(UTC).timestamp(),
+            ttl_seconds=flow_ttl_seconds,
+        )
     ):
         result = AuthResult(False, 'state_mismatch', source=provider.provider_key)
         _record_result(provider.key, result)

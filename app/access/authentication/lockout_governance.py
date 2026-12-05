@@ -69,10 +69,17 @@ def can_unlock_account(actor: User, target: User) -> bool:
 
 def _lock_users(actor_id: int, target_id: int | None = None) -> dict[int, User]:
     ids = sorted({actor_id} if target_id is None else {actor_id, target_id})
-    rows = db.session.execute(
-        select(User).where(User.id.in_(ids)).order_by(User.id)
-        .with_for_update(of=User).execution_options(populate_existing=True)
-    ).scalars().all()
+    rows = (
+        db.session.execute(
+            select(User)
+            .where(User.id.in_(ids))
+            .order_by(User.id)
+            .with_for_update(of=User)
+            .execution_options(populate_existing=True)
+        )
+        .scalars()
+        .all()
+    )
     return {user.id: user for user in rows}
 
 
@@ -118,16 +125,18 @@ def _event(
     event.title = action.replace('_', ' ').title()
     event.message = 'Governed login protection change recorded.' if changed else 'Login protection was unchanged.'
     event.detail = 'No password, MFA enrollment, lifecycle status or session generation was changed. Fresh authenticator replay state was consumed.'
-    event.metadata_json = redact_operational_metadata({
-        'audit_schema': 'authentication.security.v1',
-        'access_action': action,
-        'actor_id': actor.id,
-        'target_user_id': target_id,
-        'ticket': evidence.ticket,
-        'reason': evidence.reason,
-        'assurance': 'local_current_password_and_totp',
-        **metadata,
-    })
+    event.metadata_json = redact_operational_metadata(
+        {
+            'audit_schema': 'authentication.security.v1',
+            'access_action': action,
+            'actor_id': actor.id,
+            'target_user_id': target_id,
+            'ticket': evidence.ticket,
+            'reason': evidence.reason,
+            'assurance': 'local_current_password_and_totp',
+            **metadata,
+        }
+    )
     event.deck_visible = changed
     event.read_at = None if changed else now
     event.created_at = now
@@ -146,12 +155,17 @@ def validate_activation(previous: LockoutMode, requested: LockoutMode) -> None:
     probe_shared_login_protection()
     # The operator flags attest external qualification, not something proved by this query.
     enrolled_recovery = db.session.execute(
-        select(User.id).join(AuthenticationMfaFactor, AuthenticationMfaFactor.user_id == User.id)
+        select(User.id)
+        .join(AuthenticationMfaFactor, AuthenticationMfaFactor.user_id == User.id)
         .where(
-            User.auth_source == 'database', User.is_super_admin.is_(True),
-            User.account_is_active.is_(True), User.deleted_at.is_(None),
-            User.password_hash != '', AuthenticationMfaFactor.enabled.is_(True),
-        ).limit(1)
+            User.auth_source == 'database',
+            User.is_super_admin.is_(True),
+            User.account_is_active.is_(True),
+            User.deleted_at.is_(None),
+            User.password_hash != '',
+            AuthenticationMfaFactor.enabled.is_(True),
+        )
+        .limit(1)
     ).scalar_one_or_none()
     if enrolled_recovery is None:
         raise LockoutGovernanceDenied('An enrolled local recovery administrator is required.')
@@ -168,12 +182,12 @@ def stage_policy_change(
     code: str,
 ) -> bool:
     """Stage policy, fresh proof and evidence; caller commits or rolls back."""
-    actor = _validate_actor(_lock_users(actor_id).get(actor_id), generation=generation,
-                            permission='identity_providers.manage')
+    actor = _validate_actor(
+        _lock_users(actor_id).get(actor_id), generation=generation, permission='identity_providers.manage'
+    )
     policy = AuthenticationSecurityPolicy
     row = db.session.execute(
-        select(policy.lockout_mode, policy.lockout_revision)
-        .where(policy.id == 1).with_for_update(of=policy)
+        select(policy.lockout_mode, policy.lockout_revision).where(policy.id == 1).with_for_update(of=policy)
     ).one_or_none()
     if row is None:
         raise LockoutGovernanceDenied('Authentication policy initialization is required.')
@@ -185,16 +199,26 @@ def stage_policy_change(
     changed = requested != previous
     next_revision = revision + int(changed)
     if changed:
-        db.session.execute(update(policy).where(policy.id == 1).values(
-            lockout_mode=requested.value, lockout_revision=next_revision, updated_at=datetime.now(UTC)
-        ))
-    db.session.add(_event(
-        actor, target_id=None, action='lockout_policy_changed' if changed else 'lockout_policy_unchanged',
-        evidence=evidence, changed=changed, metadata={
-            'previous_mode': previous.value, 'new_mode': requested.value,
-            'previous_revision': revision, 'new_revision': next_revision,
-        },
-    ))
+        db.session.execute(
+            update(policy)
+            .where(policy.id == 1)
+            .values(lockout_mode=requested.value, lockout_revision=next_revision, updated_at=datetime.now(UTC))
+        )
+    db.session.add(
+        _event(
+            actor,
+            target_id=None,
+            action='lockout_policy_changed' if changed else 'lockout_policy_unchanged',
+            evidence=evidence,
+            changed=changed,
+            metadata={
+                'previous_mode': previous.value,
+                'new_mode': requested.value,
+                'previous_revision': revision,
+                'new_revision': next_revision,
+            },
+        )
+    )
     return changed
 
 
@@ -217,8 +241,11 @@ def stage_manual_unlock(
         raise LockoutGovernanceDenied('This account cannot be unlocked by this administrator.')
     context = lock_account_state(target_id)
     if (
-        context is None or context.record is None or context.revision != expected_revision
-        or context.decision.mode != LockoutMode.ENFORCED or context.decision.gate != LockoutGate.LOCKED
+        context is None
+        or context.record is None
+        or context.revision != expected_revision
+        or context.decision.mode != LockoutMode.ENFORCED
+        or context.decision.gate != LockoutGate.LOCKED
         or context.decision.state.locked_until is None
         or context.decision.state.locked_until.isoformat() != expected_deadline
     ):
@@ -231,10 +258,16 @@ def stage_manual_unlock(
     record.cooldown_until = None
     record.locked_until = None
     record.updated_at = datetime.now(UTC)
-    db.session.add(_event(
-        actor, target_id=target_id, action='lockout_admin_unlocked', evidence=evidence, changed=True,
-        metadata={'policy_revision': context.revision, 'previous_locked_until': expected_deadline},
-    ))
+    db.session.add(
+        _event(
+            actor,
+            target_id=target_id,
+            action='lockout_admin_unlocked',
+            evidence=evidence,
+            changed=True,
+            metadata={'policy_revision': context.revision, 'previous_locked_until': expected_deadline},
+        )
+    )
 
 
 def lockout_views(actor: User | None, users: list[User]) -> dict[int, dict[str, object]]:
@@ -246,10 +279,15 @@ def lockout_views(actor: User | None, users: list[User]) -> dict[int, dict[str, 
         return {}
     mode, revision = read_login_policy()
     model = AuthenticationAccountLockout
-    rows = db.session.execute(
-        select(model.user_id, model.cooldown_until, model.locked_until)
-        .where(model.user_id.in_([user.id for user in visible]), model.policy_revision == revision)
-    ).all() if mode != LockoutMode.DISABLED else []
+    rows = (
+        db.session.execute(
+            select(model.user_id, model.cooldown_until, model.locked_until).where(
+                model.user_id.in_([user.id for user in visible]), model.policy_revision == revision
+            )
+        ).all()
+        if mode != LockoutMode.DISABLED
+        else []
+    )
     deadlines = {row[0]: (row[1], row[2]) for row in rows}
     now = datetime.now(UTC)
     result: dict[int, dict[str, object]] = {}
@@ -272,7 +310,9 @@ def lockout_views(actor: User | None, users: list[User]) -> dict[int, dict[str, 
                 deadline = utc(cooldown)
                 state = 'Cooldown' if mode == LockoutMode.ENFORCED else 'Would Throttle'
         result[user.id] = {
-            'label': state, 'deadline': deadline, 'revision': revision,
+            'label': state,
+            'deadline': deadline,
+            'revision': revision,
             'deadline_token': deadline.isoformat() if deadline is not None else '',
             'can_unlock': state == 'Locked' and can_unlock_account(actor, user),
         }
