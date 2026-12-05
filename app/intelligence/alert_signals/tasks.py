@@ -4,7 +4,6 @@ from celery import shared_task
 from flask import current_app
 
 from app.intelligence.alert_signals.authentication import refresh_authentication_abuse_signal
-
 from app.intelligence.alert_signals.service import refresh_all_kubernetes_runtime_signals
 from app.intelligence.alert_signals.vault_jobs import run_vault_alert_observation_job
 

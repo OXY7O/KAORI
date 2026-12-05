@@ -17,10 +17,10 @@ from app.intelligence.alert_signals.vault_source import (
     _HANDLE,
     _MAX_ALERTS,
     _TTL,
-    _UnsafeSource,
     _locked_observation_snapshot,
     _normalize,
     _persisted_utc,
+    _UnsafeSource,
     _validated_binding,
     read_vault_alert_observations,
 )

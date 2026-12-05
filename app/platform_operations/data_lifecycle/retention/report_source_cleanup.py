@@ -12,8 +12,8 @@ import gzip
 import hashlib
 import json
 from collections.abc import Iterator
-from copy import deepcopy
 from contextlib import contextmanager
+from copy import deepcopy
 from datetime import UTC, datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory

@@ -4,7 +4,16 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from flask import (
-    Blueprint, abort, current_app, make_response, redirect, render_template, request, send_file, session, url_for,
+    Blueprint,
+    abort,
+    current_app,
+    make_response,
+    redirect,
+    render_template,
+    request,
+    send_file,
+    session,
+    url_for,
 )
 from flask.typing import ResponseReturnValue
 from flask_login import current_user, login_fresh
@@ -15,35 +24,39 @@ from app.access.authentication.session import parse_authenticated_user_identifie
 from app.access.rbac.decorators import permission_required
 from app.artifact_storage.ca_upload import submitted_storage_ca
 from app.artifact_storage.database_cutover import stage_candidate_target
+from app.artifact_storage.legacy_adoption import legacy_adoption_values
 from app.artifact_storage.local_profile import validate_managed_local_directory
 from app.artifact_storage.runtime_lock import (
-    StorageJobDispatchDeferred, runtime_status_selection, storage_configuration_available,
+    StorageJobDispatchDeferred,
+    runtime_status_selection,
+    storage_configuration_available,
 )
-from app.artifact_storage.legacy_adoption import legacy_adoption_values
 from app.extensions.db import db
 from app.extensions.limiter import limiter
 from app.models.job import JobExecution
 from app.models.storage_runtime import StorageLocalProfile
 from app.models.user import User
-from app.platform_operations.data_lifecycle.storage_candidate import (
-    candidate_presentation,
-    require_candidate_target,
-    save_candidate,
-)
-from app.platform_operations.data_lifecycle.retention.tasks import apply_archive_storage_task, verify_archive_storage_candidate_task
-from app.platform_operations.jobs.constants import ACTIVE_JOB_STATUSES
-from app.platform_operations.jobs.dispatcher import JobDispatchOptions, JobWorkerUnavailable, enqueue_canonical_job
-from app.platform_operations.jobs.service import JobQuotaExceeded
-from app.platform_operations.notifications.service import stage_operational_activity, record_operational_activity
-
 from app.platform_operations.data_lifecycle.presentation import build_workspace_context
 from app.platform_operations.data_lifecycle.retention.domains import DOMAIN_FACTORIES
+from app.platform_operations.data_lifecycle.retention.tasks import (
+    apply_archive_storage_task,
+    verify_archive_storage_candidate_task,
+)
 from app.platform_operations.data_lifecycle.service import (
     lifecycle_archive_download,
     queue_lifecycle_execution,
     update_lifecycle_policy,
     verify_lifecycle_archive,
 )
+from app.platform_operations.data_lifecycle.storage_candidate import (
+    candidate_presentation,
+    require_candidate_target,
+    save_candidate,
+)
+from app.platform_operations.jobs.constants import ACTIVE_JOB_STATUSES
+from app.platform_operations.jobs.dispatcher import JobDispatchOptions, JobWorkerUnavailable, enqueue_canonical_job
+from app.platform_operations.jobs.service import JobQuotaExceeded
+from app.platform_operations.notifications.service import record_operational_activity, stage_operational_activity
 
 bp = Blueprint('data_lifecycle', __name__)
 

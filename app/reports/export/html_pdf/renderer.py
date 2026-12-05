@@ -6,10 +6,10 @@ from flask import current_app
 
 from app.models.report import Report
 from app.reports.catalog import FORMAT_PDF, REPORT_FAMILY_ANALYTICS, get_report_type_spec, validate_report_instance
+from app.reports.domain_policy import get_report_domain_policy
 from app.reports.export.html_pdf.builder import build_report_document
 from app.reports.export.html_pdf.collectors import collect_report_payload
 from app.reports.export.html_pdf.engine import render_document_pdf
-from app.reports.domain_policy import get_report_domain_policy
 from app.reports.reference import build_report_reference
 from app.reports.storage.health import get_generated_report_hot_retention_days
 

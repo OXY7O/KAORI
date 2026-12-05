@@ -25,6 +25,7 @@ from app.intelligence.alert_intelligence.vault_provider_operator import apply_va
 from app.intelligence.alert_intelligence.vault_provider_recovery import local_recovery_action
 from app.platform_operations.notifications.service import create_transient_feedback
 
+
 def _enabled() -> bool:
     return os.getenv(_ENABLE_ENV) == 'true' and os.getenv(_WEB_ENABLE_ENV) == 'true'
 

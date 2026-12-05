@@ -4,7 +4,11 @@ from __future__ import annotations
 
 from typing import Any
 
-from app.intelligence.alert_intelligence.vault_recovery_state import CLOSURE_EVENT, RECOVERY_EVENT, qualified_recovery_event
+from app.intelligence.alert_intelligence.vault_recovery_state import (
+    CLOSURE_EVENT,
+    RECOVERY_EVENT,
+    qualified_recovery_event,
+)
 from app.intelligence.alert_signals.vault_source import _persisted_utc
 from app.models.alert_ops import AlertCase, AlertCaseEvent
 

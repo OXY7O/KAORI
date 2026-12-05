@@ -26,7 +26,14 @@ from app.integrations.delivery.notification_channels.service import (
 )
 from app.intelligence.alert_intelligence.vault_delivery_authority import qualify_destination_receipt
 from app.intelligence.alert_intelligence.vault_delivery_journal import (
-    CLAIM_ACTION, CLAIM_KEY, OUTCOME_ACTION, REJECTION_KEY, audited_claim, audited_outcome, claim_exists, firing_journal,
+    CLAIM_ACTION,
+    CLAIM_KEY,
+    OUTCOME_ACTION,
+    REJECTION_KEY,
+    audited_claim,
+    audited_outcome,
+    claim_exists,
+    firing_journal,
 )
 from app.intelligence.alert_intelligence.vault_provider_admission import local_reconcile_enabled
 from app.intelligence.alert_intelligence.vault_provider_delivery import (

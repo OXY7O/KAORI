@@ -17,10 +17,14 @@ from sqlalchemy.orm import undefer
 
 from app.artifact_storage.candidate_profile import validate_candidate_profile
 from app.artifact_storage.database_cutover import (
-    candidate_digest, candidate_qualification_digest, generation_verified, latest_candidate, materialize_candidate_ca,
+    candidate_digest,
+    candidate_qualification_digest,
+    generation_verified,
+    latest_candidate,
+    materialize_candidate_ca,
 )
-from app.artifact_storage.s3 import S3ArtifactStorage
 from app.artifact_storage.legacy_adoption import legacy_adoption_presentation
+from app.artifact_storage.s3 import S3ArtifactStorage
 from app.artifact_storage.service import selected_database_revision
 from app.extensions.db import db
 from app.integrations.secrets_management.secrets_pki.providers.archive_s3_credential_material import (
