@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import os
 from typing import Any
-from uuid import UUID
 
 from sqlalchemy.orm import defer
 
@@ -14,8 +13,8 @@ from app.common.kubespray_inventory_contracts import (
     digest,
     inventory_store_path,
 )
-from app.common.local_provider_policy import local_provider_enabled
-from app.common.secret_provider_contracts import SecretProviderError, validate_auth_mount
+from app.common.local_provider_policy import require_local_inventory_provider_scope as _require_local_provider_scope
+from app.common.secret_provider_contracts import SecretProviderError
 from app.extensions.db import db
 from app.integrations.secrets_management.secrets_pki.providers.kv2_http import KV2HTTPTransport
 from app.integrations.secrets_management.secrets_pki.providers.openbao.client import (
@@ -29,21 +28,7 @@ from app.models.openbao import OpenBaoInstance
 from app.models.vault import VaultInstance
 
 
-def _require_local_provider_scope(provider_id: int, *, cluster_id: str, mount: str) -> None:
-    if (
-        not local_provider_enabled()
-        or type(provider_id) is not int
-        or provider_id < 1
-        or os.getenv('KAORI_LOCAL_INVENTORY_PROVIDER_ID') != str(provider_id)
-        or os.getenv('KAORI_LOCAL_INVENTORY_KV_MOUNT') != mount
-        or validate_auth_mount(mount) != mount
-        or str(UUID(cluster_id)) != cluster_id
-    ):
-        raise SecretProviderError('Explicit independently approved local inventory store scope is required.')
-
-
-def resolve_inventory_provider(provider_id: int, *, cluster_id: str, mount: str) -> InventoryProviderHandle:
-    _require_local_provider_scope(provider_id, cluster_id=cluster_id, mount=mount)
+def _qualified_transport(provider_id: int, *, cluster_id: str, mount: str) -> tuple[str, KV2HTTPTransport]:
     identity = db.session.get(IntegrationInstance, provider_id, populate_existing=True)
     if (
         identity is None
@@ -91,7 +76,12 @@ def resolve_inventory_provider(provider_id: int, *, cluster_id: str, mount: str)
     )
     if transport.endpoint != endpoint:
         raise SecretProviderError('Provider origin is not canonical.')
-    provider_key = identity.provider_key
+    return identity.provider_key, transport
+
+
+def resolve_inventory_provider(provider_id: int, *, cluster_id: str, mount: str) -> InventoryProviderHandle:
+    _require_local_provider_scope(provider_id, cluster_id=cluster_id, mount=mount)
+    provider_key, transport = _qualified_transport(provider_id, cluster_id=cluster_id, mount=mount)
 
     def observe(connection_id: int, fingerprint: str, document: dict[str, Any], *, token: str, publish: bool) -> None:
         _require_local_provider_scope(provider_id, cluster_id=cluster_id, mount=mount)

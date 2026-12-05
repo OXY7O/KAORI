@@ -3,17 +3,15 @@
 from __future__ import annotations
 
 import hashlib
-import os
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
-from uuid import UUID
 
 from sqlalchemy.orm import joinedload
 
 from app.common.kubespray_inventory_contracts import InventoryProviderHandle
-from app.common.local_provider_policy import local_provider_enabled
-from app.common.secret_provider_contracts import SecretProviderError, validate_auth_mount
+from app.common.local_provider_policy import require_local_inventory_provider_scope
+from app.common.secret_provider_contracts import SecretProviderError
 from app.extensions.db import db
 from app.infrastructure_automation.kubernetes.inventory_document import build_inventory_document, digest
 from app.infrastructure_automation.kubernetes.inventory_kv import InventoryStoreReference, stored_document
@@ -36,18 +34,9 @@ class LocalInventoryStoreIntent:
 
 
 def _require_scope(intent: LocalInventoryStoreIntent) -> None:
-    if (
-        not local_provider_enabled()
-        or type(intent.connection_id) is not int
-        or intent.connection_id < 1
-        or type(intent.provider_id) is not int
-        or intent.provider_id < 1
-        or os.getenv('KAORI_LOCAL_INVENTORY_PROVIDER_ID') != str(intent.provider_id)
-        or os.getenv('KAORI_LOCAL_INVENTORY_KV_MOUNT') != intent.mount
-        or validate_auth_mount(intent.mount) != intent.mount
-        or str(UUID(intent.cluster_id)) != intent.cluster_id
-    ):
+    if type(intent.connection_id) is not int or intent.connection_id < 1:
         raise SecretProviderError('Explicit independently approved local inventory store scope is required.')
+    require_local_inventory_provider_scope(intent.provider_id, cluster_id=intent.cluster_id, mount=intent.mount)
 
 
 def _source(intent: LocalInventoryStoreIntent, *, lock: bool = False) -> tuple[IntegrationInstance, dict[str, Any]]:
