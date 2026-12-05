@@ -242,11 +242,11 @@
     "app/kubernetes/tenant/service.py": 947,
     "app/platform_operations/data_lifecycle/retention/service.py": 821,
     "app/reports/generate/service.py": 820,
-    "app/reports/generated/service.py": 1655,
+    "app/reports/generated/service.py": 1572,
     "app/reports/overview/service.py": 1067,
     "app/reports/report_templates/service.py": 942,
-    "app/reports/schedules/service.py": 900,
-    "app/reports/storage/service.py": 988,
+    "app/reports/schedules/service.py": 880,
+    "app/reports/storage/service.py": 969,
     "app/storage/object_storage/inventory/presentation.py": 1100
   }
 }

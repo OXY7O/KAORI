@@ -1,5 +1,6 @@
 """Identity Providers overview and workspace follow the Activity Audit pattern."""
 
+import re
 from pathlib import Path
 
 import pytest
@@ -183,8 +184,12 @@ def test_identity_provider_workspace_owns_contextual_guides_and_posture_metadata
     for template in (overview, registry, directory):
         Environment().parse(template)
     assert 'info_tip.render(' not in overview
-    posture_label = "table_label.metadata_label(table_label.count_text(summary.total, 'Provider'), icon='blocks')"
-    assert overview.index('>Authentication Source Posture</h2>') < overview.index(posture_label)
+    posture_label = re.search(
+        r"table_label\.metadata_label\(table_label\.count_text\(summary\.total, 'Provider'\)\s*,\s*icon='blocks'\)",
+        overview,
+    )
+    assert posture_label is not None
+    assert overview.index('>Authentication Source Posture</h2>') < posture_label.start()
     assert 'summary.matching' not in overview
     for partial in (registry, directory):
         assert '{% import "components/info_tip.html" as info_tip %}' in partial

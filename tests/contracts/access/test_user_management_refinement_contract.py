@@ -520,8 +520,13 @@ def test_user_directory_guide_preserves_credential_and_lifecycle_authority() -> 
     Environment().parse(source)
     assert 'info_tip.render(' not in summary
     summary_title = summary.split('<div class="flex flex-wrap items-center gap-2">', 1)[1].split('</div>', 1)[0]
-    label = "table_label.metadata_label(table_label.count_text(summary.managed, 'Managed Account'), icon='users-round')"
-    assert summary_title.index('>Account &amp; Identity Posture</h2>') < summary_title.index(label)
+    label = re.search(
+        r"table_label\.metadata_label\(table_label\.count_text\(summary\.managed, 'Managed Account'\)"
+        r"\s*,\s*icon='users-round'\)",
+        summary_title,
+    )
+    assert label is not None
+    assert summary_title.index('>Account &amp; Identity Posture</h2>') < label.start()
     assert 'pagination.total_items' not in summary_title
     assert '{% import "components/info_tip.html" as info_tip %}' in source
     assert source.count('info_tip.render(') == 1

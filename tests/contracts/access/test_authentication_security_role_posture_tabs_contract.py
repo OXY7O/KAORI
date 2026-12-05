@@ -91,8 +91,16 @@ def test_every_tab_has_shared_header_inside_single_accessible_control_hub() -> N
         assert tab.index(intro_marker) < tab.index(hub_marker) < tab.index('assurance.control_header(')
         posture, controls = tab.split('assurance.control_header(', 1)
         assert 'metadata=table_label.metadata_label(' in posture
-        assert 'guide=info_tip.render(' not in posture
-        assert controls.count('guide=info_tip.render(') == 1
+        if name == 'login-protection':
+            assert 'info_tip.render(' not in posture
+            assert controls.count('guide=info_tip.render(') == 1
+        else:
+            guide_definition = '{% set auth_control_guide = info_tip.render('
+            assert posture.count(guide_definition) == 1
+            assert posture.index(hub_marker) < posture.index(guide_definition)
+            assert controls.count('guide=auth_control_guide') == 1
+            assert 'info_tip.render(' not in controls
+        assert tab.count('info_tip.render(') == 1
         assert 'overflow-visible rounded-2xl' in posture
     assert '{% if metadata %}{{ metadata }}{% endif %}' in shared
     assert '{% if guide %}{{ guide }}{% endif %}' in shared

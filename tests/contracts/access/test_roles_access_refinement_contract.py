@@ -1,3 +1,4 @@
+import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -278,7 +279,10 @@ def test_role_registry_owns_guide_and_overview_has_total_metadata() -> None:
     Environment().parse(overview)
     Environment().parse(registry)
     assert 'info_tip.render(' not in overview
-    assert "table_label.metadata_label(table_label.count_text(summary.total_roles, 'Role'), icon='shield')" in overview
+    assert re.search(
+        r"table_label\.metadata_label\(table_label\.count_text\(summary\.total_roles, 'Role'\)\s*,\s*icon='shield'\)",
+        overview,
+    )
     assert registry.count('info_tip.render(') == 1
     heading = registry.index('>Role Registry</h2>')
     count = registry.index('table_label.result_count(summary.matching)')

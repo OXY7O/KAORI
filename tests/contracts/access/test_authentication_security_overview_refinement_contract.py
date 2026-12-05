@@ -74,7 +74,11 @@ def test_kaori_canonical_control_header_guide_replaces_posture_help() -> None:
     overview = _overview()
     assert '{% import "components/info_tip.html" as info_tip %}' in source
     assert "'authentication-assurance-posture-guide'" in overview
-    assert overview.index('assurance.control_header(') < overview.index('guide=info_tip.render(')
+    guide_definition = overview.index('{% set auth_control_guide = info_tip.render(')
+    header = overview.index('assurance.control_header(')
+    guide_binding = overview.index('guide=auth_control_guide', header)
+    assert overview.index('data-auth-security-overview-hub="true"') < guide_definition < header < guide_binding
+    assert overview.count('info_tip.render(') == 1
     assert "metadata=table_label.metadata_label('Policy Controls', icon='shield-check')" in overview
     assert "'Authentication assurance posture'" in overview
     assert "variant='guide'" in overview
