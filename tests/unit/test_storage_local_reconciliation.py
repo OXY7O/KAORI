@@ -7,8 +7,8 @@ from unittest.mock import Mock
 
 import pytest
 
-from app.artifact_storage import local_reconciliation as reconciliation
 from app.artifact_storage import local_profile, transition_coordinator
+from app.artifact_storage import local_reconciliation as reconciliation
 
 
 @pytest.fixture

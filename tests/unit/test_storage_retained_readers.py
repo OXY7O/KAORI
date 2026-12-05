@@ -5,8 +5,8 @@ from unittest.mock import Mock
 
 import pytest
 
-from app.artifact_storage import retained_readers as readers
 from app.artifact_storage import database_cutover as cutover
+from app.artifact_storage import retained_readers as readers
 
 
 def _row():

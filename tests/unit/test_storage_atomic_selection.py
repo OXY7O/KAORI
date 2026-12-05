@@ -6,7 +6,6 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, Mock
 
 import pytest
-
 from flask import Flask
 
 from app.artifact_storage import active_readiness, configuration, runtime_state, transition_coordinator

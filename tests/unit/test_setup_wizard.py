@@ -9,7 +9,6 @@ import pytest
 
 from scripts.setup import web_wizard
 
-
 ROOT = Path(__file__).resolve().parents[2]
 
 

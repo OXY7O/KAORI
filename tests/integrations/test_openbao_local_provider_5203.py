@@ -128,7 +128,8 @@ def test_external_registration_rejects_internal_jwt_mount(local_context):
 @pytest.mark.parametrize('mount', ['approle', service.REGISTRATION_JWT_MOUNT])
 def test_internal_direct_authentication_is_retired(local_context, monkeypatch, mount):
     values = replace(_VALUES, ownership='internal', auth_mount=mount)
-    transport = lambda **kwargs: pytest.fail('Retired internal authentication reached transport.')
+    def transport(**kwargs):
+        return pytest.fail('Retired internal authentication reached transport.')
     monkeypatch.setattr(service, 'KV2HTTPTransport', transport)
     monkeypatch.setattr(service, 'OpenBaoClient', transport)
     with pytest.raises(ValueError, match='direct authentication is retired'):
