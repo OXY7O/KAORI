@@ -31,8 +31,20 @@ def test_namespace_policy_uses_title_case_and_inventory_pagination_contract() ->
 
     assert 'Search Namespace' in section
     assert 'Reveal Policy' in section
-    assert "table_label.metadata_label(namespace_summary.total ~ ' Total Namespaces', icon='list-filter')" in section
-    assert "namespace_summary.enabled ~ ' Enabled'" in section
+    header = section.split('{% set namespace_policy_title_extra %}', 1)[1].split('{% endset %}', 1)[0]
+    assert "table_label.metadata_label(table_label.count_text(namespace_summary.total, 'Namespace')" in header
+    assert header.count('table_label.metadata_label(') == 1
+    assert 'namespace_summary.enabled' not in header
+    assert "table_label.status_label(namespace_summary.missing ~ ' Missing', 'warning')" in header
+    assert "table_label.status_label(namespace_summary.unknown ~ ' Unknown', 'unknown')" in header
+    assert "info_tip.render('kubernetes-secret-reveal-namespace-policies-guide'" in header
+
+    summary = _read('app/templates/platform_operations/kubernetes/_secret_reveal_workspace.html')
+    cluster = _read('app/templates/platform_operations/kubernetes/secret_reveal/_cluster_workspace.html')
+    assert 'id="secret-reveal-enabled-namespace-count"' in summary
+    assert '{{ total_enabled_namespaces }}' in summary
+    assert 'id="secret-reveal-enabled-namespace-count" hx-swap-oob="innerHTML"' in cluster
+    assert '{{ total_enabled_namespaces }}' in cluster
     assert 'pagination_ui.footer_classes()' in table
     assert "pagination_ui.resource_name('Namespaces'" in table
     assert 'No Namespace Matches the Current Filters' in table
