@@ -23,9 +23,10 @@ def archive_credentials_store(action: str) -> None:
         _, version = selector()
         if action in ('verify-candidate', 'verify-active'):
             from sqlalchemy import or_, select
+
+            from app.artifact_storage.service import build_artifact_storage
             from app.extensions.db import db
             from app.models.archive import ArchiveArtifact
-            from app.artifact_storage.service import build_artifact_storage
 
             if current_app.config.get('ARCHIVE_STORAGE_BACKEND') != 's3':
                 raise ValueError('Archive S3 required')

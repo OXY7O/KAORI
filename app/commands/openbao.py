@@ -5,7 +5,9 @@ from flask.cli import with_appcontext
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.integrations.secrets_management.secrets_pki.providers.openbao.inventory import collect_local_inventory
-from app.integrations.secrets_management.secrets_pki.providers.openbao.inventory_scope import resolve_local_inventory_scope
+from app.integrations.secrets_management.secrets_pki.providers.openbao.inventory_scope import (
+    resolve_local_inventory_scope,
+)
 
 
 @click.command('collect-openbao-inventory', short_help='Collect approved local OpenBao KV v2 metadata only.')

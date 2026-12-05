@@ -16,12 +16,14 @@ from app.integrations.secrets_management.secrets_pki.providers.openbao.bootstrap
     verify_registered_internal,
 )
 from app.integrations.secrets_management.secrets_pki.providers.openbao.client import OpenBaoClient
-from app.integrations.secrets_management.secrets_pki.providers.openbao.native_registration import REGISTRATION_AUTH_MOUNT
-from app.integrations.secrets_management.secrets_pki.providers.openbao.service import internal_provider_enabled
+from app.integrations.secrets_management.secrets_pki.providers.openbao.native_registration import (
+    REGISTRATION_AUTH_MOUNT,
+)
 from app.integrations.secrets_management.secrets_pki.providers.openbao.qualification import (
     OpenBaoQualificationTarget,
     inspect_registration_candidate,
 )
+from app.integrations.secrets_management.secrets_pki.providers.openbao.service import internal_provider_enabled
 
 
 @click.command('secret-store-status', short_help='Read internal secret store initialization and seal status.')

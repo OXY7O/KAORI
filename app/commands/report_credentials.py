@@ -60,7 +60,11 @@ def verify_database_initial(revision: str) -> str:
 
 def verify_database_runtime(revision: str, *, retained_reader: bool = False) -> str:
     """Qualify the pinned S3 pair in the selected write profile without provider I/O."""
-    from app.artifact_storage.database_cutover import candidate_digest, database_configuration_ready, resolve_database_pair
+    from app.artifact_storage.database_cutover import (
+        candidate_digest,
+        database_configuration_ready,
+        resolve_database_pair,
+    )
 
     if (
         current_app.config.get('REPORT_STORAGE_BACKEND') != ('local' if retained_reader else 's3')
@@ -101,7 +105,8 @@ def verify_database_transition_write(revision: str) -> str:
     from app.models.job import JobExecution
     from app.reports.storage.jobs import enqueue_report_storage_verification
     from app.reports.storage.state import (
-        get_shared_report_storage_status, get_storage_config_fingerprint,
+        get_shared_report_storage_status,
+        get_storage_config_fingerprint,
         require_published_report_storage_status,
     )
 
@@ -238,7 +243,9 @@ def report_credentials_store(action: str, revision: str | None = None) -> None:
     try:
         _, version = selector()
         if action == 'verify-candidate':
-            from app.integrations.secrets_management.secrets_pki.providers.openbao.service import internal_provider_enabled
+            from app.integrations.secrets_management.secrets_pki.providers.openbao.service import (
+                internal_provider_enabled,
+            )
             from app.reports.storage.service import verify_active_report_storage
 
             if (
@@ -250,6 +257,7 @@ def report_credentials_store(action: str, revision: str | None = None) -> None:
             ):
                 raise ValueError('Unqualified candidate verification context')
             from sqlalchemy import or_, select
+
             from app.extensions.db import db
             from app.models.archive import ArchiveArtifact
             from app.models.report import Report

@@ -9,6 +9,7 @@ from wtforms.validators import ValidationError
 
 from app.access.rbac.decorators import permission_required
 from app.common.http import htmx_target, is_htmx_request
+from app.common.pagination import paginate_query
 from app.infrastructure_automation.kubernetes.execution_compatibility import (
     assess_kubespray_execution_compatibility,
 )
@@ -110,7 +111,6 @@ from app.integrations.source_control.source_control.providers.github.public_auto
 )
 from app.integrations.taxonomy import get_domain_definition
 from app.models.integration import IntegrationInstance, IntegrationOriginApproval
-from app.common.pagination import paginate_query
 from app.platform_operations.jobs.dispatcher import JobWorkerUnavailable
 from app.platform_operations.notifications.feedback import OperationalDeliveryPolicy
 from app.platform_operations.notifications.service import (

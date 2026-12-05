@@ -8,10 +8,17 @@ from datetime import UTC, datetime
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.extensions.db import db
-from app.integrations.secrets_management.secrets_pki.commit_inventory import KV2CommitSummary, commit_local_openbao_inventory
+from app.integrations.secrets_management.secrets_pki.commit_inventory import (
+    KV2CommitSummary,
+    commit_local_openbao_inventory,
+)
 from app.integrations.secrets_management.secrets_pki.providers.kv2_http import KV2HTTPTransport, SecretProviderError
 from app.integrations.secrets_management.secrets_pki.providers.kv2_metadata import collect_kv2_metadata_with_token
-from app.integrations.secrets_management.secrets_pki.providers.openbao.client import OpenBaoClient, _read_metadata, _verify_inspection_authority
+from app.integrations.secrets_management.secrets_pki.providers.openbao.client import (
+    OpenBaoClient,
+    _read_metadata,
+    _verify_inspection_authority,
+)
 from app.integrations.secrets_management.secrets_pki.providers.openbao.inventory_scope import (
     LocalOpenBaoInventoryScope,
     require_local_inventory_source,

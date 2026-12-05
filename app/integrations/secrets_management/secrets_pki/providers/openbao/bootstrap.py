@@ -22,11 +22,13 @@ from app.integrations.secrets_management.secrets_pki.providers.openbao.client im
 from app.integrations.secrets_management.secrets_pki.providers.openbao.native_registration import (
     REGISTRATION_AUTH_MOUNT,
     REGISTRATION_POLICY,
-    REGISTRATION_ROLE as REGISTRATION_PROXY_ROLE,
     TOKEN_MAX_TTL,
     TOKEN_TTL,
     registration_leaf,
     same_registration_leaf,
+)
+from app.integrations.secrets_management.secrets_pki.providers.openbao.native_registration import (
+    REGISTRATION_ROLE as REGISTRATION_PROXY_ROLE,
 )
 from app.integrations.secrets_management.secrets_pki.providers.openbao.qualification import _require_current_cluster
 from app.integrations.secrets_management.secrets_pki.providers.openbao.service import (
@@ -36,8 +38,8 @@ from app.integrations.secrets_management.secrets_pki.providers.openbao.service i
     internal_provider_enabled,
     local_provider_enabled,
     register_native_proxy,
-    verify_native_registration_values,
     verify_health,
+    verify_native_registration_values,
 )
 from app.models.openbao import OpenBaoInstance
 
@@ -320,7 +322,10 @@ def enroll_runtime_readers(cluster_id: str, token: str, declarations: object) ->
     the provider enrollment job. The caller must separately qualify delivery.
     """
     from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_workload_identity import (
-        publisher_policy, reader_contract, reader_workload_enrollment, storage_publisher_enrollment,
+        publisher_policy,
+        reader_contract,
+        reader_workload_enrollment,
+        storage_publisher_enrollment,
     )
 
     if not isinstance(declarations, list) or not 1 <= len(declarations) <= 32:
