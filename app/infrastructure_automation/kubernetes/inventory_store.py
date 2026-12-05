@@ -11,6 +11,7 @@ from uuid import UUID
 
 from sqlalchemy.orm import joinedload
 
+from app.common.kubespray_inventory_contracts import InventoryProviderHandle
 from app.common.secret_provider_contracts import SecretProviderError, validate_auth_mount
 from app.config.local_provider_policy import local_provider_enabled
 from app.extensions.db import db
@@ -18,10 +19,7 @@ from app.infrastructure_automation.kubernetes.inventory_document import build_in
 from app.infrastructure_automation.kubernetes.inventory_kv import InventoryStoreReference, stored_document
 from app.infrastructure_automation.kubernetes.inventory_parser import verify_ansible_inventory
 from app.infrastructure_automation.kubernetes.source_policy import ANSIBLE_CORE_VERSION
-from app.infrastructure_automation.provider_operations import (
-    InventoryProviderHandle,
-    require_automation_provider_operations,
-)
+from app.infrastructure_automation.provider_operations import require_automation_provider_operations
 from app.models.automation import AutomationInventoryAssignment
 from app.models.integration import IntegrationInstance
 from app.platform_operations.notifications.service import stage_operational_activity
@@ -177,7 +175,13 @@ def observe_inventory_store(
         provider = _provider(intent)
         reference = _reference(intent, provider.provider_key, inventory)
         db.session.rollback()
-        provider.observe(reference, inventory, token=token, publish=publish)
+        provider.observe(
+            reference.connection_id,
+            reference.fingerprint,
+            stored_document(reference, inventory),
+            token=token,
+            publish=publish,
+        )
         if check_ansible:
             verify_ansible_inventory(inventory)
         return _commit_receipt(intent, reference, provider.endpoint, publish=publish, parser_verified=check_ansible)

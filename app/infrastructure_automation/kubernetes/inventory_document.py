@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-import hashlib
-import json
 from ipaddress import IPv4Network
 from typing import Any
 
+from app.common.kubespray_inventory_contracts import canonical_bytes as canonical_bytes
+from app.common.kubespray_inventory_contracts import digest as digest
 from app.infrastructure_automation.host_registry import preview_inventory_intent
 from app.infrastructure_automation.kubernetes.kubespray_preflight import (
     KUBESPRAY_COMMIT,
@@ -20,14 +20,6 @@ from app.infrastructure_automation.kubernetes.source_policy import (
 )
 from app.models.automation import AutomationInventoryAssignment
 from app.models.integration import IntegrationInstance
-
-
-def canonical_bytes(value: dict[str, Any]) -> bytes:
-    return json.dumps(value, sort_keys=True, separators=(',', ':'), ensure_ascii=True).encode('ascii')
-
-
-def digest(value: dict[str, Any]) -> str:
-    return hashlib.sha256(canonical_bytes(value)).hexdigest()
 
 
 def _network(value: str) -> IPv4Network:

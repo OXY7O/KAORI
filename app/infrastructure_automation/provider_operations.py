@@ -8,10 +8,10 @@ from typing import TYPE_CHECKING, Any, Protocol
 
 from flask import current_app, has_app_context
 
+from app.common.kubespray_inventory_contracts import InventoryProviderHandle
 from app.common.secret_provider_contracts import SecretProviderError
 
 if TYPE_CHECKING:
-    from app.infrastructure_automation.kubernetes.inventory_kv import InventoryStoreReference
     from app.models.integration import IntegrationInstance
     from app.models.kubernetes import KubernetesConnection
 
@@ -30,19 +30,6 @@ class InventoryDeploymentResolver(Protocol):
     ) -> str | None: ...
 
 
-class InventoryObserver(Protocol):
-    def __call__(
-        self, reference: InventoryStoreReference, inventory: dict[str, Any], *, token: str, publish: bool
-    ) -> None: ...
-
-
-@dataclass(frozen=True, slots=True)
-class InventoryProviderHandle:
-    provider_key: str
-    endpoint: str
-    observe: InventoryObserver
-
-
 class InventoryProviderResolver(Protocol):
     def __call__(self, provider_id: int, *, cluster_id: str, mount: str) -> InventoryProviderHandle: ...
 
@@ -55,9 +42,7 @@ class AutomationProviderOperations:
 
 
 def require_automation_provider_operations() -> AutomationProviderOperations:
-    operations = (
-        current_app.extensions.get(AUTOMATION_PROVIDER_OPERATIONS_EXTENSION) if has_app_context() else None
-    )
+    operations = current_app.extensions.get(AUTOMATION_PROVIDER_OPERATIONS_EXTENSION) if has_app_context() else None
     if not isinstance(operations, AutomationProviderOperations) or not all(
         callable(operation)
         for operation in (
@@ -77,7 +62,9 @@ def local_inventory_deployment_ref(
         operations = require_automation_provider_operations()
     except SecretProviderError:
         return None
-    return operations.inventory_deployment_ref(identity, namespace=namespace, mount=mount, environment=environment, lock=lock)
+    return operations.inventory_deployment_ref(
+        identity, namespace=namespace, mount=mount, environment=environment, lock=lock
+    )
 
 
 def build_kubernetes_client(connection: KubernetesConnection) -> Any:

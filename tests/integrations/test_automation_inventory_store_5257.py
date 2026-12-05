@@ -5,6 +5,7 @@ from unittest.mock import Mock
 
 import pytest
 
+from app.common.kubespray_inventory_contracts import InventoryProviderHandle
 from app.infrastructure_automation.kubernetes import inventory_store
 from app.infrastructure_automation.kubernetes.inventory_document import build_inventory_document, digest
 from app.infrastructure_automation.kubernetes.inventory_kv import InventoryStoreReference, stored_document
@@ -16,7 +17,6 @@ from app.infrastructure_automation.kubernetes.source_policy import (
     REPOSITORY,
     SOURCE_CANDIDATE_SHA,
 )
-from app.infrastructure_automation.provider_operations import InventoryProviderHandle
 from app.integrations.secrets_management.secrets_pki.providers.automation_inventory_store import verify_or_publish
 from app.integrations.secrets_management.secrets_pki.providers.kv2_http import SecretProviderError
 
@@ -36,7 +36,9 @@ def test_publish_uses_cas_zero_and_exact_readback():
     inventory, reference, response = _fixture()
     transport = Mock()
     transport._request.side_effect = [(404, {}), (200, {'data': {'version': 1}}), (200, response)]
-    verify_or_publish(transport, reference, inventory, token='fixture', publish=True)
+    verify_or_publish(
+        transport, reference.path, stored_document(reference, inventory), reference.fingerprint, token='fixture', publish=True
+    )
     assert transport._request.call_count == 3
     assert transport._request.call_args_list[1].kwargs['payload']['options'] == {'cas': 0}
 
@@ -45,7 +47,9 @@ def test_existing_exact_document_is_not_overwritten():
     inventory, reference, response = _fixture()
     transport = Mock()
     transport._request.return_value = (200, response)
-    verify_or_publish(transport, reference, inventory, token='fixture', publish=True)
+    verify_or_publish(
+        transport, reference.path, stored_document(reference, inventory), reference.fingerprint, token='fixture', publish=True
+    )
     assert transport._request.call_count == 1
 
 
@@ -55,7 +59,9 @@ def test_read_only_denies_missing_or_unavailable(status):
     transport = Mock()
     transport._request.return_value = (status, {})
     with pytest.raises(SecretProviderError):
-        verify_or_publish(transport, reference, inventory, token='fixture', publish=False)
+        verify_or_publish(
+            transport, reference.path, stored_document(reference, inventory), reference.fingerprint, token='fixture', publish=False
+        )
     assert transport._request.call_count == 1
 
 
@@ -68,7 +74,9 @@ def test_version_drift_or_deleted_document_never_overwritten(field, value):
     transport = Mock()
     transport._request.return_value = (200, response)
     with pytest.raises(SecretProviderError):
-        verify_or_publish(transport, reference, inventory, token='fixture', publish=True)
+        verify_or_publish(
+        transport, reference.path, stored_document(reference, inventory), reference.fingerprint, token='fixture', publish=True
+    )
     assert transport._request.call_count == 1
 
 

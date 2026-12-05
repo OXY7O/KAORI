@@ -4,14 +4,14 @@ from __future__ import annotations
 
 import os
 from typing import Any
+from uuid import UUID
 
 from sqlalchemy.orm import defer
 
-from app.common.secret_provider_contracts import SecretProviderError
+from app.common.kubespray_inventory_contracts import InventoryProviderHandle, canonical_bytes, digest, inventory_store_path
+from app.common.secret_provider_contracts import SecretProviderError, validate_auth_mount
+from app.config.local_provider_policy import local_provider_enabled
 from app.extensions.db import db
-from app.infrastructure_automation.kubernetes.inventory_document import canonical_bytes, digest
-from app.infrastructure_automation.kubernetes.inventory_kv import InventoryStoreReference, stored_document
-from app.infrastructure_automation.provider_operations import InventoryProviderHandle
 from app.integrations.secrets_management.secrets_pki.providers.kv2_http import KV2HTTPTransport
 from app.integrations.secrets_management.secrets_pki.providers.openbao.client import (
     OpenBaoClient,
@@ -24,7 +24,21 @@ from app.models.openbao import OpenBaoInstance
 from app.models.vault import VaultInstance
 
 
+def _require_local_provider_scope(provider_id: int, *, cluster_id: str, mount: str) -> None:
+    if (
+        not local_provider_enabled()
+        or type(provider_id) is not int
+        or provider_id < 1
+        or os.getenv('KAORI_LOCAL_INVENTORY_PROVIDER_ID') != str(provider_id)
+        or os.getenv('KAORI_LOCAL_INVENTORY_KV_MOUNT') != mount
+        or validate_auth_mount(mount) != mount
+        or str(UUID(cluster_id)) != cluster_id
+    ):
+        raise SecretProviderError('Explicit independently approved local inventory store scope is required.')
+
+
 def resolve_inventory_provider(provider_id: int, *, cluster_id: str, mount: str) -> InventoryProviderHandle:
+    _require_local_provider_scope(provider_id, cluster_id=cluster_id, mount=mount)
     identity = db.session.get(IntegrationInstance, provider_id, populate_existing=True)
     if (
         identity is None
@@ -75,18 +89,30 @@ def resolve_inventory_provider(provider_id: int, *, cluster_id: str, mount: str)
     provider_key = identity.provider_key
 
     def observe(
-        reference: InventoryStoreReference, inventory: dict[str, Any], *, token: str, publish: bool
+        connection_id: int, fingerprint: str, document: dict[str, Any], *, token: str, publish: bool
     ) -> None:
+        _require_local_provider_scope(provider_id, cluster_id=cluster_id, mount=mount)
         if (
-            reference.provider_id != provider_id
-            or reference.provider_key != provider_key
-            or reference.cluster_id != cluster_id
-            or reference.mount != mount
+            type(connection_id) is not int
+            or connection_id < 1
+            or not isinstance(document, dict)
+            or document.get('schema') != 'kaori.provider.inventory_config.v1'
+            or document.get('provider_id') != provider_id
+            or document.get('provider_key') != provider_key
+            or document.get('cluster_id') != cluster_id
+            or document.get('mount') != mount
+            or not isinstance(fingerprint, str)
+            or digest(document) != fingerprint
+            or not isinstance(token, str)
+            or not 1 <= len(token) <= 4096
+            or not token.isascii()
+            or any(not 33 <= ord(char) <= 126 for char in token)
         ):
             raise SecretProviderError('Inventory store reference does not match the qualified provider.')
+        path = inventory_store_path(mount, connection_id, fingerprint)
         _cluster(transport, provider_key, cluster_id)
         _verify_inspection_authority(transport, token, max_ttl=3600)
-        verify_or_publish(transport, reference, inventory, token=token, publish=publish)
+        verify_or_publish(transport, path, document, fingerprint, token=token, publish=publish)
         _cluster(transport, provider_key, cluster_id)
         _verify_inspection_authority(transport, token, max_ttl=3600)
 
@@ -129,21 +155,21 @@ def _exact_readback(body: dict[str, Any], expected: dict[str, Any]) -> bool:
 
 def verify_or_publish(
     transport: KV2HTTPTransport,
-    reference: InventoryStoreReference,
-    inventory: dict[str, Any],
+    path: str,
+    expected: dict[str, Any],
+    fingerprint: str,
     *,
     token: str,
     publish: bool,
 ) -> None:
-    expected = stored_document(reference, inventory)
-    if digest(expected) != reference.fingerprint:
+    if digest(expected) != fingerprint:
         raise SecretProviderError('Inventory store reference does not match the exact document.')
-    status, body = transport._request(reference.path, token=token)
+    status, body = transport._request(path, token=token)
     if status == 404 and publish:
         # CAS zero only admits a never-created path, including after a soft
         # deletion. A collision or concurrent write is never overwritten.
         status, written = transport._request(
-            reference.path, method='POST', token=token, payload={'options': {'cas': 0}, 'data': {'document': expected}}
+            path, method='POST', token=token, payload={'options': {'cas': 0}, 'data': {'document': expected}}
         )
         native = written.get('data')
         if (
@@ -153,6 +179,6 @@ def verify_or_publish(
             or native['version'] != 1
         ):
             raise SecretProviderError('Immutable inventory publication was not confirmed; review the exact path.')
-        status, body = transport._request(reference.path, token=token)
+        status, body = transport._request(path, token=token)
     if status != 200 or not _exact_readback(body, expected):
         raise SecretProviderError('Exact inventory version readback is unavailable or mismatched.')

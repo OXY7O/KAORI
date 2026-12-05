@@ -484,7 +484,8 @@ The shared worker-memory-only SSH material type, sanitized provider error and sa
 contract live in `app/common/secret_provider_contracts.py`. Existing provider APIs consume
 these same definitions. The exact local development predicate lives in
 `app/config/local_provider_policy.py`; no environment or scope policy changes. The unwired
-native exact-version reader belongs to the Secrets & PKI provider adapter at
-`app/integrations/secrets_management/secrets_pki/providers/native_credential_reader.py`.
+native exact-version reader belongs to the Secrets & PKI domain service at
+`app/secrets_pki/native_credential_reader.py`. It consumes the existing native provider
+adapters and independently resolved issuer authority without a reverse domain dependency.
 It remains unregistered and cannot independently authorize credential use. The composed
 metadata-only deployment resolver does not acquire material or grant execution permission.

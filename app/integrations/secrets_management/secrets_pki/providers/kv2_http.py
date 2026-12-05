@@ -15,7 +15,6 @@ from app.integrations.secrets_management.secrets_pki.providers.kv2_transport imp
 )
 from app.security.public_ca import scoped_public_ca, validate_public_ca
 
-
 _HEALTH_STATUS = {
     200: 'active',
     429: 'standby',

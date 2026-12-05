@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
+from app.common.kubespray_inventory_contracts import inventory_store_path
 
 
 @dataclass(frozen=True, slots=True)
@@ -18,7 +19,7 @@ class InventoryStoreReference:
 
     @property
     def path(self) -> str:
-        return f'/v1/{self.mount}/data/kubespray/connection-{self.connection_id}/{self.fingerprint}'
+        return inventory_store_path(self.mount, self.connection_id, self.fingerprint)
 
 
 def stored_document(reference: InventoryStoreReference, inventory: dict[str, Any]) -> dict[str, Any]:
