@@ -34,47 +34,9 @@ class FakeResponse:
 
 
 @pytest.fixture
-def approved(monkeypatch):
-    from datetime import UTC, datetime
-
-    from app.extensions.db import db
-    from app.models.integration import IntegrationOriginApproval
-
-    monkeypatch.delenv('INTEGRATION_VAULT_ALLOWED_ORIGINS', raising=False)
-
-    app = Flask(__name__)
-    app.config.update(
-        TESTING=True,
-        SECRET_KEY='test-only',
-        WTF_CSRF_ENABLED=False,
-        SQLALCHEMY_DATABASE_URI='sqlite:///:memory:',
-        SQLALCHEMY_TRACK_MODIFICATIONS=False,
-    )
-
-    db.init_app(app)
-
-    with app.app_context():
-        table = db.metadata.tables['integration_origin_approvals']
-        table.create(db.engine)
-
-        db.session.add(
-            IntegrationOriginApproval(
-                provider_key='vault',
-                origin='https://vault.example.internal:8200',
-                approved=True,
-                revision=1,
-                actor_id=1,
-                evidence_reference='synthetic-test-origin-approval',
-                updated_at=datetime.now(UTC),
-            )
-        )
-        db.session.commit()
-
-        try:
-            yield app
-        finally:
-            db.session.remove()
-            table.drop(db.engine)
+def approved(vault_origin_approval):
+    with vault_origin_approval('https://vault.example.internal:8200') as app:
+        yield app
 
 
 def test_endpoint_fails_closed_when_allowlist_missing(monkeypatch):

@@ -50,6 +50,9 @@ def test_registration_action_produces_one_canonical_receipt_without_source_leak(
     diagnostic = 'private-provider-or-storage-diagnostic-must-not-leak'
 
     class FakeForm:
+        def __init__(self, *, data: dict[str, Any] | None = None) -> None:
+            assert data is None
+
         errors = (
             {'csrf_token': [diagnostic]}
             if outcome == 'expired_form'
@@ -84,11 +87,24 @@ def test_registration_action_produces_one_canonical_receipt_without_source_leak(
     monkeypatch.setattr(routes, 'current_user', SimpleNamespace(id=42))
     monkeypatch.setattr(routes, 'AnsibleSourceConnectionForm', FakeForm)
     monkeypatch.setattr(routes, 'verify_public_kubespray_source', fake_verify)
-    monkeypatch.setattr(routes, 'issue_source_proof', lambda *args: 'signed-source-proof')
+    def issue_proof(form_values, evidence, actor_id, *, scope):
+        assert form_values is values
+        assert actor_id == 42
+        assert scope == ''
+        return 'signed-source-proof'
+
+    def verify_proof(proof, form_values, actor_id, *, scope):
+        assert proof == 'previous-proof'
+        assert form_values is values
+        assert actor_id == 42
+        assert scope == ''
+        return None if outcome == 'save_missing_proof' else {'status': 'source_checked'}
+
+    monkeypatch.setattr(routes, 'issue_source_proof', issue_proof)
     monkeypatch.setattr(
         routes,
         'verified_source_proof',
-        lambda *args: None if outcome == 'save_missing_proof' else {'status': 'source_checked'},
+        verify_proof,
     )
     monkeypatch.setattr(routes, 'save_source_connection', fake_save)
     monkeypatch.setattr(routes, 'record_operational_activity', lambda **kwargs: captured.append(kwargs))
@@ -147,7 +163,7 @@ def test_form_feedback_has_no_runtime_notification_on_initial_get(monkeypatch: p
     monkeypatch.setattr(
         routes,
         'AnsibleSourceConnectionForm',
-        lambda: SimpleNamespace(errors={}, source_test_proof=SimpleNamespace(data='')),
+        lambda *, data: SimpleNamespace(errors={}, source_test_proof=SimpleNamespace(data='')),
     )
     monkeypatch.setattr(routes, 'record_operational_activity', lambda **kwargs: feedback.append(kwargs))
     monkeypatch.setattr(routes, 'get_navigation_notification_context', lambda **kwargs: {})

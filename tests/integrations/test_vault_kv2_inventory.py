@@ -13,13 +13,13 @@ from app.integrations.secrets_management.secrets_pki.providers.vault.kv2_invento
 
 
 @pytest.fixture
-def client(monkeypatch):
-    monkeypatch.setenv('INTEGRATION_VAULT_ALLOWED_ORIGINS', 'https://vault.example.internal:8200')
-    return VaultClient(
-        endpoint='https://vault.example.internal:8200',
-        role_id='reader',
-        secret_id='test-only-secret-id',
-    )
+def client(vault_origin_approval):
+    with vault_origin_approval('https://vault.example.internal:8200'):
+        yield VaultClient(
+            endpoint='https://vault.example.internal:8200',
+            role_id='reader',
+            secret_id='test-only-secret-id',
+        )
 
 
 def _detail(version: int = 2):

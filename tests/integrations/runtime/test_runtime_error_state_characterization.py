@@ -9,6 +9,7 @@ from flask import Flask
 
 from app.integrations.validation import scheduling
 from app.platform_operations.jobs import service as job_service
+from app.reports.generated import service as report_service
 
 ROOT = Path(__file__).resolve().parents[3]
 
@@ -35,12 +36,35 @@ def test_runtime_audit_has_executable_recovery_transition_evidence() -> None:
     assert 'Recovery dispatch is best-effort.' in recovery
 
 
-def test_runtime_audit_keeps_report_storage_outage_degraded_not_successful() -> None:
-    service = read('app/reports/generated/service.py')
-    template = read('app/templates/reports/generated/index.html')
+@pytest.mark.parametrize('backend_available', [False, True])
+def test_runtime_audit_keeps_report_storage_outage_degraded_not_successful(monkeypatch, backend_available) -> None:
+    backend = {'available': backend_available}
+    report = {'id': 1, 'status': 'ready', 'file_path': 'fixture.pdf', 'storage_reachable': False}
+    monkeypatch.setattr(report_service, 'get_report_storage_backend_status', lambda: backend)
+    monkeypatch.setattr(report_service, 'get_selected_filters', lambda *args: {})
+    monkeypatch.setattr(report_service, 'get_reports', lambda *args, **kwargs: ([report], 1))
+    monkeypatch.setattr(report_service, 'get_summary_cards', lambda: [])
+    monkeypatch.setattr(report_service, '_has_pending_reports_for_filters', lambda *args: False)
+    monkeypatch.setattr(report_service, 'get_filter_options', lambda: {})
+    monkeypatch.setattr(report_service, 'get_active_filter_count', lambda *args: 0)
+    monkeypatch.setattr(report_service, 'get_pagination', lambda *args: {})
 
-    assert 'Report records remain available' in service
-    assert 'actions stay paused until connectivity returns.' in service
+    payload = report_service.get_generated_reports_payload()
+    assert payload['reports'] == [report]
+    assert payload['backend_status']['available'] is backend_available
+    assert 'Report records remain available' in payload['storage_notice']
+    if backend_available:
+        assert 'actions for affected references are paused until storage is restored.' in payload['storage_notice']
+    else:
+        assert 'active backend readiness state' in payload['storage_notice']
+
+    artifact = SimpleNamespace(status='ready', file_path='fixture.pdf')
+    for verify in (False, True):
+        assert not report_service._can_download_artifact(
+            artifact, {'reachable': False, 'state': 'disconnected'}, False, verify
+        )
+
+    template = read('app/templates/reports/generated/index.html')
     assert 'data-generated-storage-degraded="true"' in template
     assert 'Artifact Storage Needs Review' in template
 
