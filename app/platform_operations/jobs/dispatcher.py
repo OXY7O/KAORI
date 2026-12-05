@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from collections.abc import Callable
+from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass
 from typing import Any, cast
 
@@ -8,8 +10,8 @@ from celery.exceptions import CeleryError
 from flask import current_app
 from kombu.exceptions import OperationalError as KombuOperationalError
 
-from app.artifact_storage.runtime_lock import storage_job_dispatch_guard
 from app.models.job import JobExecution
+from app.platform_operations.jobs.constants import STORAGE_DISPATCH_GUARD_EXTENSION, STORAGE_FENCED_JOB_TYPES
 from app.platform_operations.jobs.definitions.base import RegisteredJobDispatchResult
 from app.platform_operations.jobs.service import create_or_attach_job, mark_job_failed, require_generic_job_creation
 
@@ -23,6 +25,17 @@ class JobDispatchOptions:
 
 class JobWorkerUnavailable(RuntimeError):
     """Raised when no live worker can safely accept a registered job task."""
+
+
+def storage_job_dispatch_guard(job_type: str, scope_key: str | None) -> AbstractContextManager[None]:
+    """Use the storage-owned admission guard wired by the application factory."""
+    if job_type not in STORAGE_FENCED_JOB_TYPES:
+        return nullcontext()
+    provider = current_app.extensions.get(STORAGE_DISPATCH_GUARD_EXTENSION)
+    if not callable(provider):
+        raise RuntimeError('Storage dispatch admission is not initialized.')
+    guard = cast(Callable[[str, str | None], AbstractContextManager[None]], provider)
+    return guard(job_type, scope_key)
 
 
 def ensure_task_registered_for_queue(*, task: object, queue_name: str) -> None:

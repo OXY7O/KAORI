@@ -23,7 +23,9 @@ def _apply_proxy_fix(app: Flask) -> None:
 
 
 def _initialize_extensions(app: Flask) -> None:
+    from app.artifact_storage.runtime_lock import storage_job_dispatch_guard
     from app.integrations.resolver_bootstrap import init_resolver_registry
+    from app.platform_operations.jobs.constants import STORAGE_DISPATCH_GUARD_EXTENSION
 
     db.init_app(app)
     login_manager.init_app(app)
@@ -34,6 +36,8 @@ def _initialize_extensions(app: Flask) -> None:
     # The registry must be identical in web and worker processes before Celery
     # imports task modules or request handlers enqueue resolver work.
     init_resolver_registry(app)
+    # The storage owner supplies admission for both web and Celery producers.
+    app.extensions[STORAGE_DISPATCH_GUARD_EXTENSION] = storage_job_dispatch_guard
     init_celery(app)
 
 

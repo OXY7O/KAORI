@@ -24,6 +24,7 @@ from app.artifact_storage.runtime_state import (
     require_runtime_open,
 )
 from app.extensions.db import db
+from app.platform_operations.jobs.constants import REPORT_STORAGE_JOB_TYPES
 
 _P = ParamSpec('_P')
 _R = TypeVar('_R')
@@ -166,7 +167,7 @@ def storage_job_dispatch_guard(job_type: str, scope_key: str | None) -> Iterator
     artifacts; acquire Report before Archive, as in the retention engine.
     Other canonical jobs do not acquire storage locks.
     """
-    if job_type in {'report_generation', 'report_schedule', 'report_storage'}:
+    if job_type in REPORT_STORAGE_JOB_TYPES:
         domains = ('report',)
     elif job_type == 'data_lifecycle':
         domains = ('report', 'archive') if scope_key == 'generated_report' else ('archive',)
