@@ -80,7 +80,7 @@ def main() -> int:
     for required in (
         'Notification.actor_key == normalized_actor_key',
         'Notification.category_key == normalized_category',
-        'Notification.actor_label.ilike(pattern)',
+        'Notification.actor_label.icontains(normalized_search, autoescape=True)',
         'func.count(func.distinct(Notification.actor_key))',
         "('all', 'All Hot Records')",
     ):
@@ -126,7 +126,17 @@ def main() -> int:
         'Clear Filters must reset Activity Audit to canonical 7-day range',
         errors,
     )
-    require("time_range='7d'" in table, 'Clear Filters must preserve canonical 7-day range', errors)
+    registry = read('app/templates/components/table_registry.html')
+    require(
+        "registry_ui.clear_filters_link('access.activity_audit.index'," in table
+        and "query_params={'view': 'activity', 'time_range': '7d'}" in table
+        and 'clear_query = query_params.copy() if query_params else {}' in registry
+        and 'clear_url = url_for(endpoint, **clear_query)' in registry
+        and "time_range=request.args.get('time_range', '7d')" in routes
+        and "normalized_time_range = time_range if time_range in _ACTIVITY_TIME_RANGES else '7d'" in queries,
+        'Clear Filters must preserve canonical 7-day range',
+        errors,
+    )
 
     for required in (
         'schema_version = 2',
