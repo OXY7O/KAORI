@@ -5,6 +5,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
 STORAGE_SERVICE = ROOT / 'app/reports/storage/service.py'
+STORAGE_INTEGRITY = ROOT / 'app/reports/storage/integrity.py'
 STORAGE_ROUTES = ROOT / 'app/reports/storage/routes.py'
 STORAGE_TEMPLATE = ROOT / 'app/templates/reports/storage/index.html'
 GENERATED_SERVICE = ROOT / 'app/reports/generated/service.py'
@@ -112,7 +113,13 @@ def test_s3_client_has_bounded_timeout_and_retry_configuration() -> None:
 
 
 def test_integrity_results_do_not_expose_raw_storage_exception_text() -> None:
-    source = read(STORAGE_SERVICE)
+    service = read(STORAGE_SERVICE)
+    source = read(STORAGE_INTEGRITY)
+
+    assert 'return scan_integrity(' in service
+    assert 'cleanup preview' not in service.lower()
+    assert "'error': str(" not in service
+    assert 'error=str(' not in service
 
     assert "'error': 'Storage backend was unavailable during this integrity check.'" in source
     assert 'cleanup preview' not in source.lower()
