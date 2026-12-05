@@ -18,6 +18,7 @@ from app.artifact_storage import retained_readers as retained
 from app.artifact_storage.artifact_binding import build_artifact_binding
 from app.artifact_storage.database_cutover import require_custodied_generation, require_verified_committed_generation
 from app.artifact_storage.local_profile import CommittedLocalStorage, require_local_profile
+from app.artifact_storage.report_operations import require_report_operations
 from app.artifact_storage.runtime_lock import require_exclusive_runtime_lock
 from app.artifact_storage.service import resolve_app_path
 from app.extensions.db import db
@@ -128,9 +129,7 @@ def _verify_local_inventory(
         from app.artifact_storage.runtime_lock import development_report_storage
 
         if domain == 'report' and development_report_storage():
-            from app.reports.storage.local import report_local_root
-
-            legacy_root = report_local_root()
+            legacy_root = require_report_operations().local_root()
         if legacy_root != Path(target.root_dir):
             raise ValueError('Historical Local root differs from the qualified managed root.')
     else:
@@ -247,9 +246,7 @@ def stage_initial_artifact_bindings(
         target = targets[backend]
         revision, digest = identities[backend]
         if backend == 's3' and development_retained_reader:
-            from app.reports.storage.legacy_reader import verify_retained_inventory
-
-            counts[backend] = verify_retained_inventory(revision, inventory)
+            counts[backend] = require_report_operations().verify_retained_inventory(revision, inventory)
         else:
             counts[backend] = (
                 _verify_local_inventory(domain, target, inventory, relocation_source=relocation_source)

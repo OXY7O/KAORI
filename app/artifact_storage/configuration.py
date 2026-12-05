@@ -16,6 +16,7 @@ from sqlalchemy import select
 from app.artifact_storage.archive_operations import require_archive_operations
 from app.artifact_storage.database_cutover import candidate_digest, latest_candidate, require_custodied_generation
 from app.artifact_storage.local_profile import stage_configured_local_profile, validate_managed_local_directory
+from app.artifact_storage.report_operations import require_report_operations
 from app.artifact_storage.runtime_lock import (
     StorageRuntimeBusy,
     require_exclusive_runtime_lock,
@@ -160,13 +161,12 @@ def _verify_s3(domain: str, revision: str) -> str:
         if require_archive_operations().verify_candidate(revision) != digest:
             raise ValueError('Archive target changed during verification.')
     else:
-        from app.reports.storage.database_candidate import build_candidate_backend
-        from app.reports.storage.service import verify_report_storage_backend
+        operations = require_report_operations()
 
         with TemporaryDirectory(prefix='kaori-report-configuration-') as directory:
-            storage = build_candidate_backend(revision, ca_directory=Path(directory))
+            storage = operations.build_candidate_backend(revision, ca_directory=Path(directory))
             try:
-                result = verify_report_storage_backend(
+                result = operations.verify_backend(
                     storage,
                     's3',
                     publish_readiness=False,

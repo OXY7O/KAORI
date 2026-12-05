@@ -8,12 +8,14 @@ from flask import Flask
 
 from app.artifact_storage import committed_adapter as adapter
 from app.artifact_storage import database_cutover as cutover
+from app.bootstrap.storage_operations import register_storage_operations
 from app.reports.storage import legacy_reader
 
 
 @pytest.fixture
 def reader(monkeypatch):
     app = Flask(__name__)
+    register_storage_operations(app)
     app.config.update(
         ARCHIVE_S3_ENDPOINT_URL='https://storage.example.invalid',
         ARCHIVE_S3_BUCKET='legacy',

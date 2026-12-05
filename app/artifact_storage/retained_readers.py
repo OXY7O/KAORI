@@ -25,6 +25,7 @@ from app.artifact_storage.database_cutover import (
     qualification_digest,
     require_verified_committed_generation,
 )
+from app.artifact_storage.report_operations import require_report_operations
 from app.artifact_storage.s3 import S3ArtifactStorage
 from app.config.storage_helpers import select_storage_credential_source
 from app.extensions.db import db
@@ -235,8 +236,6 @@ def _candidate_reader(domain: str, revision: str, directory: Path) -> Iterator[S
 
 
 def _legacy_report_reader(row: Any, directory: Path) -> S3ArtifactStorage:
-    from app.reports.storage.s3 import build_s3_report_storage
-
     # A historical Report URI has no destination or checksum. Only compare
     # against the exact existing reader; never assume a candidate's key match
     # proves continuity or let the SDK resolve an ambient identity.
@@ -249,7 +248,7 @@ def _legacy_report_reader(row: Any, directory: Path) -> S3ArtifactStorage:
                 raise _deny()
     elif source not in {'openbao', 'database'}:
         raise _deny()
-    backend = build_s3_report_storage()
+    backend = require_report_operations().build_legacy_backend()
     backend.cache_dir = directory / 'legacy-cache'
     return backend
 

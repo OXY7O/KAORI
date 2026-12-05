@@ -18,6 +18,7 @@ from app.artifact_storage.base import ArtifactStorageBackend
 from app.artifact_storage.committed_adapter import open_committed_s3
 from app.artifact_storage.database_cutover import require_custodied_generation
 from app.artifact_storage.local_profile import CommittedLocalStorage, require_local_profile
+from app.artifact_storage.report_operations import require_report_operations
 from app.artifact_storage.runtime_lock import runtime_selection
 from app.artifact_storage.runtime_state import RuntimeSelection
 
@@ -77,7 +78,6 @@ def committed_report_status(
     expected_fingerprint: str | None = None,
 ) -> dict[str, Any]:
     """Never probe an ENV adapter or promote a candidate receipt to active readiness."""
-    from app.reports.storage.state import get_shared_report_storage_status
 
     if selection.source == 'fenced':
         if expected_fingerprint is not None:
@@ -92,7 +92,7 @@ def committed_report_status(
     if expected_fingerprint is not None and expected_fingerprint != fingerprint:
         raise RuntimeError('Committed storage readiness identity changed.')
     try:
-        status = get_shared_report_storage_status(backend_name)
+        status = require_report_operations().get_shared_status(backend_name)
         if (
             status is not None
             and status.get('config_fingerprint') == fingerprint
@@ -133,11 +133,7 @@ def verify_committed_report_readiness(
     *, publish_readiness: bool = True, source: str = 'manual_verification'
 ) -> dict[str, Any]:
     """Reuse strong Report verification and existing shared evidence publication."""
-    from app.reports.storage.service import verify_report_storage_backend
-    from app.reports.storage.state import (
-        publish_shared_report_storage_status,
-        require_published_report_storage_status,
-    )
+    operations = require_report_operations()
 
     if source not in {'manual_verification', 'periodic'}:
         raise ValueError('Committed readiness source is unqualified.')
@@ -147,7 +143,7 @@ def verify_committed_report_readiness(
     try:
         with TemporaryDirectory(prefix='kaori-committed-report-probe-') as directory:
             with _open_probe(selection, Path(directory)) as storage:
-                result = verify_report_storage_backend(storage, backend, require_readback=True)
+                result = operations.verify_backend(storage, backend, require_readback=True)
         if (
             not all(result.get(key) is True for key in ('verified', 'readback_verified', 'cleanup_confirmed'))
             or runtime_selection('report') != selection
@@ -160,17 +156,17 @@ def verify_committed_report_readiness(
                 'readback_verified': True,
                 'cleanup_confirmed': True,
             }
-            readiness = publish_shared_report_storage_status(
+            readiness = operations.publish_shared_status(
                 status,
                 source=source,
                 expected_fingerprint=fingerprint,
             )
-            require_published_report_storage_status(readiness, expected_fingerprint=fingerprint, expected_source=source)
+            operations.require_published_status(readiness, expected_fingerprint=fingerprint, expected_source=source)
             return {**result, 'readiness': readiness}
         return result
     except Exception:
         if publish_readiness and committed_fingerprint('report', selection, backend) == fingerprint:
-            publish_shared_report_storage_status(
+            operations.publish_shared_status(
                 _status(backend, False),
                 source='manual_verification_failure',
                 expected_fingerprint=fingerprint,
@@ -181,13 +177,12 @@ def verify_committed_report_readiness(
 def renew_committed_report_readiness() -> dict[str, Any]:
     """Canonical worker-only readiness; committed Local can initialize an absent snapshot."""
     from app.artifact_storage.runtime_lock import storage_runtime_lock
-    from app.reports.storage.state import get_shared_report_storage_status
 
     with storage_runtime_lock('report'):
         selection = runtime_selection('report')
         backend, _, _ = _profile('report', selection)
         fingerprint = committed_fingerprint('report', selection, backend)
-        previous = get_shared_report_storage_status(backend, allow_stale=True)
+        previous = require_report_operations().get_shared_status(backend, allow_stale=True)
         if previous is None:
             # Local has no external credentials or outbound trust. An exact
             # committed profile can be probed after first boot or cache loss.

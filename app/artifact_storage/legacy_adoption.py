@@ -13,6 +13,7 @@ from flask import current_app
 
 from app.artifact_storage.candidate_profile import validate_candidate_profile
 from app.artifact_storage.database_cutover import qualification_digest
+from app.artifact_storage.report_operations import require_report_operations
 from app.config.storage_helpers import select_storage_credential_source
 
 
@@ -76,9 +77,7 @@ def legacy_adoption_values(domain: str) -> dict[str, str]:
         access_key = os.environ[f'{prefix}_S3_ACCESS_KEY_ID']
         secret_key = os.environ[f'{prefix}_S3_SECRET_ACCESS_KEY']
     elif domain == 'report':
-        from app.reports.storage.openbao_credentials import resolve_runtime_credentials
-
-        pair = resolve_runtime_credentials()
+        pair = require_report_operations().resolve_runtime_credentials()
         access_key, secret_key = pair.access_key_id, pair.secret_access_key
     else:
         from app.artifact_storage.openbao_credentials import resolve_runtime_credentials

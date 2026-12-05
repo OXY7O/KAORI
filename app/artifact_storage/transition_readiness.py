@@ -18,6 +18,7 @@ from app.artifact_storage.binding_migration import _locked_authority
 from app.artifact_storage.committed_adapter import open_committed_s3
 from app.artifact_storage.database_cutover import require_custodied_generation
 from app.artifact_storage.local_profile import _verify_local, require_local_profile
+from app.artifact_storage.report_operations import require_report_operations
 from app.artifact_storage.transition_estate import bound_estate_fingerprint
 from app.models.storage_runtime import StorageRuntimeAuthority
 from app.platform_operations.notifications.service import stage_operational_activity
@@ -68,9 +69,7 @@ def _probe(domain: str, target: tuple[str, str, str]) -> None:
             writable=True,
         ) as storage:
             if domain == 'report':
-                from app.reports.storage.service import verify_report_storage_backend
-
-                result = verify_report_storage_backend(
+                result = require_report_operations().verify_backend(
                     storage,
                     's3',
                     publish_readiness=False,

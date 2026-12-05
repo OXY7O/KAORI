@@ -338,6 +338,7 @@ def test_fresh_storage_rejects_existing_files_before_profile_io(fresh_local_boot
 )
 def test_committed_periodic_readiness_initializes_only_local(monkeypatch, backend, previous, expected):
     from app.artifact_storage import runtime_lock
+    from app.bootstrap.storage_operations import register_storage_operations
     from app.reports.storage import state
 
     monkeypatch.setattr(runtime_lock, 'storage_runtime_lock', lambda domain: nullcontext())
@@ -350,7 +351,10 @@ def test_committed_periodic_readiness_initializes_only_local(monkeypatch, backen
     monkeypatch.setattr(active_readiness, 'committed_fingerprint', Mock(return_value='exact'))
     probe = Mock(return_value={'readiness': {'available': True}})
     monkeypatch.setattr(active_readiness, 'verify_committed_report_readiness', probe)
-    assert active_readiness.renew_committed_report_readiness()['available'] is expected
+    app = Flask(__name__)
+    register_storage_operations(app)
+    with app.app_context():
+        assert active_readiness.renew_committed_report_readiness()['available'] is expected
     if expected:
         probe.assert_called_once_with(source='periodic')
     else:

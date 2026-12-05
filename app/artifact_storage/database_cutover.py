@@ -14,6 +14,7 @@ from sqlalchemy import or_, select, text
 from sqlalchemy.orm import undefer
 
 from app.artifact_storage.candidate_profile import validate_candidate_profile
+from app.artifact_storage.report_operations import require_report_operations
 from app.artifact_storage.target_admission import StorageOutboundPolicyAbsent, require_new_target_trust
 from app.artifact_storage.transport_policy import https_origin
 from app.config.storage_helpers import select_storage_credential_source
@@ -835,7 +836,5 @@ def materialize_custodied_ca(
 
 def _reader_or_writer_digest(domain: str, row: Any, *, retained_reader: bool) -> str:
     if retained_reader and domain == 'report' and getattr(row, 'retained_read_only', False):
-        from app.reports.storage.legacy_reader import retained_reader_digest
-
-        return retained_reader_digest(row, require_verified=True)
+        return require_report_operations().retained_reader_digest(row, require_verified=True)
     return custodied_generation_digest(domain, row)
