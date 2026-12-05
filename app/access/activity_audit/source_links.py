@@ -24,7 +24,11 @@ def _source_identifier(value: object) -> str | None:
 
 
 def _exact_source_reference(
-    raw: dict[str, Any], sanitized: dict[str, Any], key: str, *, limit: int,
+    raw: dict[str, Any],
+    sanitized: dict[str, Any],
+    key: str,
+    *,
+    limit: int,
 ) -> str | None:
     """Redaction may withhold a reference, but must never create a new identity."""
     value = raw.get(key)

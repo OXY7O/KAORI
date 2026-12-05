@@ -38,7 +38,9 @@ def _initialize_extensions(app: Flask) -> None:
 
 
 def create_app(
-    config_name: str | None = None, *, _migration_database_url: str | None = None,
+    config_name: str | None = None,
+    *,
+    _migration_database_url: str | None = None,
     _external_migration: tuple[str, tuple[str, int, str, str, str], tuple[str, int, str, str, str], str] | None = None,
     _external_first_admin: tuple[str, tuple[str, int, str, str, str], str] | None = None,
     _external_registration: tuple[str, tuple[str, int, str, str, str], str] | None = None,
@@ -58,8 +60,10 @@ def create_app(
     ):
         raise ValueError('External first administrator requires separate production runtime authority.')
     if _external_registration is not None and (
-        environment != 'production' or _migration_database_url is not None
-        or _external_migration is not None or _external_first_admin is not None
+        environment != 'production'
+        or _migration_database_url is not None
+        or _external_migration is not None
+        or _external_first_admin is not None
     ):
         raise ValueError('External registration requires separate production runtime authority.')
     if _external_registration_readonly and _external_registration is None:
@@ -69,17 +73,26 @@ def create_app(
     if profile not in ('bundled', 'external'):
         raise ValueError('Unsupported PostgreSQL deployment profile.')
     if profile == 'external':
-        if environment != 'production' or any(value is not None for value in (
-            _migration_database_url, _external_migration, _external_first_admin, _external_registration,
-        )):
+        if environment != 'production' or any(
+            value is not None
+            for value in (
+                _migration_database_url,
+                _external_migration,
+                _external_first_admin,
+                _external_registration,
+            )
+        ):
             raise ValueError('External normal runtime requires separate runtime-only authority.')
         from scripts.server_database_boundary import external_normal_runtime_authority
 
         _, external_normal_runtime = external_normal_runtime_authority()
     external_runtime = _external_first_admin or _external_registration or external_normal_runtime
     external_material = (
-        _external_migration[:2] if _external_migration is not None else
-        external_runtime[:2] if external_runtime is not None else None
+        _external_migration[:2]
+        if _external_migration is not None
+        else external_runtime[:2]
+        if external_runtime is not None
+        else None
     )
     app.config.from_object(CONFIG_MAP[environment])
     if environment == 'production':
@@ -130,7 +143,8 @@ def create_app(
                 external_database_identity(runtime) != runtime_identity
                 or external_database_identity(migrator) != migrator_identity
                 or runtime_identity[:3] != migrator_identity[:3]
-                or runtime['user'] == migrator['user'] or runtime['password'] == migrator['password']
+                or runtime['user'] == migrator['user']
+                or runtime['password'] == migrator['password']
                 or storage_database == runtime['dbname']
             ):
                 raise ValueError('External migration authority differs from runtime material.')
@@ -140,8 +154,11 @@ def create_app(
             def creator():
                 nonlocal first_connection
                 connection = external_migrator_connection(
-                    _migration_database_url, system_id=system_id, runtime_identity=runtime_identity,
-                    migrator_identity=migrator_identity, storage_database=storage_database,
+                    _migration_database_url,
+                    system_id=system_id,
+                    runtime_identity=runtime_identity,
+                    migrator_identity=migrator_identity,
+                    storage_database=storage_database,
                     require_virgin=first_connection,
                 )
                 first_connection = False
@@ -149,7 +166,8 @@ def create_app(
 
             app.config['SQLALCHEMY_DATABASE_URI'] = _migration_database_url
             app.config['SQLALCHEMY_ENGINE_OPTIONS'] = {
-                **app.config.get('SQLALCHEMY_ENGINE_OPTIONS', {}), 'creator': creator,
+                **app.config.get('SQLALCHEMY_ENGINE_OPTIONS', {}),
+                'creator': creator,
             }
     if external_runtime is not None:
         if app.config.get('DATABASE_URL_SOURCE') != 'protected-file':
@@ -169,13 +187,17 @@ def create_app(
 
                 return external_normal_runtime_connect(runtime_url)
             return external_runtime_connection(
-                runtime_url, system_id=system_id, runtime_identity=runtime_identity,
-                storage_database=storage_database, require_admin=_external_first_admin is None,
+                runtime_url,
+                system_id=system_id,
+                runtime_identity=runtime_identity,
+                storage_database=storage_database,
+                require_admin=_external_first_admin is None,
                 **({'readonly': True} if _external_registration_readonly else {}),
             )
 
         app.config['SQLALCHEMY_ENGINE_OPTIONS'] = {
-            **app.config.get('SQLALCHEMY_ENGINE_OPTIONS', {}), 'creator': runtime_creator,
+            **app.config.get('SQLALCHEMY_ENGINE_OPTIONS', {}),
+            'creator': runtime_creator,
         }
     _apply_proxy_fix(app)
     _initialize_extensions(app)

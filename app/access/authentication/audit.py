@@ -146,7 +146,9 @@ def record_authentication_activity(
         )
     )
     if issued_session_reference is not None:
-        activity.detail = 'KAORI verified the identity and committed session admission; browser delivery is not asserted.'
+        activity.detail = (
+            'KAORI verified the identity and committed session admission; browser delivery is not asserted.'
+        )
     activity.metadata_json = {
         'audit_schema': AUTHENTICATION_AUDIT_SCHEMA,
         'access_action': action,
@@ -214,13 +216,15 @@ def stage_session_expiry(user: User, *, reason: str) -> Notification:
     event.title = 'Session expired'
     event.message = 'KAORI rejected and revoked an expired authentication generation.'
     event.detail = 'Server-side session admission requires a new authenticated login.'
-    event.metadata_json = redact_operational_metadata({
-        'audit_schema': AUTHENTICATION_AUDIT_SCHEMA,
-        'access_action': 'session_expired',
-        'reason_code': reason,
-        'target_user_id': user.id,
-        'session_reference': _audit_session_reference(),
-    })
+    event.metadata_json = redact_operational_metadata(
+        {
+            'audit_schema': AUTHENTICATION_AUDIT_SCHEMA,
+            'access_action': 'session_expired',
+            'reason_code': reason,
+            'target_user_id': user.id,
+            'session_reference': _audit_session_reference(),
+        }
+    )
     event.deck_visible = False
     event.read_at = now
     event.created_at = now

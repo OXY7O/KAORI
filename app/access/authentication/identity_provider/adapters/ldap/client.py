@@ -44,7 +44,9 @@ def qualified_ldap_ca(mode: object, value: object) -> str | None:
             raise ValueError('CA bundle exceeds the form limit.')
         validate_public_ca(material, label='LDAP CA bundle')
     except (UnicodeError, ValueError):
-        raise ExternalProviderError('LDAP CA bundle must contain valid public PEM CA certificates (up to 128 KiB).') from None
+        raise ExternalProviderError(
+            'LDAP CA bundle must contain valid public PEM CA certificates (up to 128 KiB).'
+        ) from None
     return normalized
 
 

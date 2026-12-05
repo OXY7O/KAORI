@@ -59,7 +59,9 @@ def _administrative_context() -> dict[str, Any]:
 def index() -> ResponseReturnValue:
     is_htmx = _is_htmx_request()
     target = request.headers.get('HX-Target') if is_htmx else None
-    has_administrative_sources = current_user.has_permission('jobs.view') or current_user.has_permission('tenant.manage')
+    has_administrative_sources = current_user.has_permission('jobs.view') or current_user.has_permission(
+        'tenant.manage'
+    )
     requested_view = request.args.get('view')
     # Retain published admin_scope/admin_page URLs until consumer retirement is qualified.
     admin_view_requested = requested_view == 'administrative' or (
