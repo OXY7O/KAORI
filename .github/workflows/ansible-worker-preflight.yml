@@ -500,15 +500,18 @@ jobs:
           uid_num="$(id -u)"
           gid_num="$(id -g)"
           test "$uid_num" != 0
+          # Keep positional arguments for expansion only inside the isolated shell.
+          namespace_script=$(cat <<'NAMESPACE_SCRIPT'
+          umount /dev/shm
+          mount -t tmpfs -o rw,nosuid,nodev,mode=1777,size=128m tmpfs /dev/shm
+          exec setpriv --reuid="$1" --regid="$2" --clear-groups \
+            --bounding-set=-all --inh-caps=-all --ambient-caps=-all --no-new-privs \
+            env -i PATH=/usr/bin:/bin LANG=C.UTF-8 HOME=/tmp \
+            "$3" -I -c "import runpy, sys; from pathlib import Path; sys.path.insert(0, str(Path.cwd())); runpy.run_path(str(Path.cwd() / \"tests/integrations/test_native_runner_callback_5515.py\"))[\"_watchdog_facts_probe\"]()"
+          NAMESPACE_SCRIPT
+          )
           output=$(timeout --kill-after=5s 90s sudo -n unshare \
             --mount --pid --net --fork --kill-child=SIGKILL --mount-proc \
-            /bin/sh -eu -c '
-              umount /dev/shm
-              mount -t tmpfs -o rw,nosuid,nodev,mode=1777,size=128m tmpfs /dev/shm
-              exec setpriv --reuid="$1" --regid="$2" --clear-groups \
-                --bounding-set=-all --inh-caps=-all --ambient-caps=-all --no-new-privs \
-                env -i PATH=/usr/bin:/bin LANG=C.UTF-8 HOME=/tmp \
-                "$3" -I -c "import runpy, sys; from pathlib import Path; sys.path.insert(0, str(Path.cwd())); runpy.run_path(str(Path.cwd() / \"tests/integrations/test_native_runner_callback_5515.py\"))[\"_watchdog_facts_probe\"]()"
-            ' sh "$uid_num" "$gid_num" "$python_bin")
+            /bin/sh -eu -c "$namespace_script" sh "$uid_num" "$gid_num" "$python_bin")
           printf '%s\n' "$output"
           test "$output" = 'supervised-native-facts-qualified'
