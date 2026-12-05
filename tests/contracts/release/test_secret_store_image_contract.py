@@ -39,8 +39,21 @@ def test_devcontainer_secret_store_matches_server_private_profile() -> None:
 
 def test_canonical_native_overlay_preserves_scoped_consumers() -> None:
     services = yaml.safe_load((ROOT / '.devcontainer/compose.openbao.yml').read_text(encoding='utf-8'))['services']
-    spec = json.loads((ROOT / '.devcontainer/devcontainer.json').read_text(encoding='utf-8'))
-    consumers = set(spec['runServices']) - {'db', 'redis', 'db-first-run'}
+    # The native lifecycle owns workers; the VS Code projection owns only workspace.
+    consumers = {
+        'workspace',
+        'inventory-worker',
+        'registry-security-worker',
+        'maintenance-worker',
+        'runtime-worker',
+        'validation-worker',
+        'analytics-worker',
+        'reports-worker',
+        'forecasting-worker',
+        'resolver-execution-worker',
+        'resolver-maintenance-worker',
+        'beat',
+    }
     assert set(services) == consumers | {'db-first-run', 'db-bootstrap'}
     report_sources = set()
     for name in consumers:
@@ -51,9 +64,10 @@ def test_canonical_native_overlay_preserves_scoped_consumers() -> None:
         assert env['FLASK_SKIP_DOTENV'] == '1'
         assert env['DATABASE_URL_SOURCE'] == 'protected-file'
         assert env['DATABASE_URL'] == env['SECRET_KEY'] == ''
-        assert {f'/run/kaori/startup/{scope}.json' for scope in (
-            'flask-signing', 'integration-keyring', 'resolver-signing', 'postgresql-runtime'
-        )} <= set(mounts)
+        assert {
+            f'/run/kaori/startup/{scope}.json'
+            for scope in ('flask-signing', 'integration-keyring', 'resolver-signing', 'postgresql-runtime')
+        } <= set(mounts)
         for mount in mounts.values():
             assert mount['type'] == 'bind'
             assert mount['read_only'] is True
@@ -88,14 +102,14 @@ def test_devcontainer_debugger_preserves_compose_runtime_environment() -> None:
     assert all(not line.strip() or line.lstrip().startswith('#') for line in env_file.read_text().splitlines())
 
 
-def test_default_devcontainer_reuses_generated_runtime_overlay() -> None:
+def test_default_devcontainer_reuses_generated_workspace_projection() -> None:
     spec = json.loads((ROOT / '.devcontainer/devcontainer.json').read_text(encoding='utf-8'))
-    assert spec['dockerComposeFile'] == [
-        '../compose.yml',
-        'compose.devcontainer.yml',
-        '../secrets/devcontainer/compose.host-overrides.yml',
-        '../secrets/devcontainer/compose.runtime-overrides.yml',
-    ]
+    assert spec['dockerComposeFile'] == ['../secrets/devcontainer/compose.vscode-workspace.json']
+    assert spec['service'] == 'workspace'
+    assert spec['runServices'] == ['workspace']
+    assert spec['initializeCommand'] == ['python', '${localWorkspaceFolder}/.devcontainer/initialize-portable.py']
+    assert spec['shutdownAction'] == 'none'
+    assert spec['waitFor'] == 'postStartCommand'
     assert 'db-bootstrap' not in spec['runServices']
     assert 'secret-store' not in spec['runServices']
     assert not (ROOT / '.devcontainer/compose.report-openbao.yml').exists()
