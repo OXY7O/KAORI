@@ -49,12 +49,24 @@ def test_invalid_or_noninteractive_install_fails_closed(args):
     assert 'ABORT' in result.stderr
 
 
-def test_read_only_diagnostics_do_not_take_lifecycle_writer_lock():
+def test_status_bypasses_writer_lock_and_doctor_uses_guarded_readiness():
     source = (ROOT / 'kaori').read_text()
+    lifecycle = (ROOT / 'scripts/devcontainer/lifecycle.sh').read_text()
+    status = source.split('if [[ "$command_name" = status ]]; then', 1)[1].split('if [[ "$command_name" = doctor', 1)[0]
     assert 'inspect_target()' in source
     assert 'life inspect' not in source
-    assert 'ps -a' in source
-    assert '--noproxy "*" ' in source
+    assert 'ps -a' in source.split('inspect_target() {', 1)[1].split('}', 1)[0]
+    assert 'inspect_target' in status
+    assert 'exit 0' in status
+    assert 'flock' not in status
+    assert source.index('life doctor') < source.index('flock -n 7')
+    assert 'flock -n 8' in lifecycle
+    doctor_lock = lifecycle.split('if [[ "$action" = doctor ]]; then', 1)[1].split('else', 1)[0]
+    assert 'flock -sn 9' in doctor_lock
+    doctor = lifecycle.split('  doctor)\n', 1)[1].split('  bootstrap)', 1)[0]
+    assert 'curl --noproxy "*" --fail --silent --show-error --max-time 10' in doctor
+    assert '"http://127.0.0.1:$port/health/ready"' in doctor
+    assert 'CREDENTIAL_DURABILITY=NOT_ADMITTED' in doctor
 
 
 def test_presentation_plain_output_has_no_ansi_or_unicode(monkeypatch):
@@ -271,7 +283,7 @@ def config_profile(tmp_path, monkeypatch):
     root = tmp_path / 'source'
     scripts = root / 'scripts/devcontainer'
     scripts.mkdir(parents=True)
-    for name in ('configuration.sh', 'fresh-common.sh'):
+    for name in ('configuration.sh', 'fresh-common.sh', 'cli-presentation.sh'):
         (scripts / name).write_text((ROOT / 'scripts/devcontainer' / name).read_text())
     (root / '.env.example').write_text(
         'KAORI_PUBLIC_BASE_URL=http://localhost:5000\nREPORT_STORAGE_STATUS_CACHE_SECONDS=15\n'
@@ -430,12 +442,27 @@ def test_recovery_resume_uses_only_completed_boundaries():
     assert '"$project_explicit" = true' in guard
 
 
-def test_registration_recovery_requires_explicit_target_and_private_terminal():
-    assert cli('registration-recover').returncode != 0
-    assert cli('registration-recover', '--project', 'kaori-dev-fresh-example').returncode != 0
-    source = (ROOT / 'kaori').read_text()
-    assert 'life rotate-registration' in source
-    assert 'CREDENTIAL_DURABILITY=NOT_ADMITTED' in source
+def test_retired_registration_recovery_fails_closed_before_target_access():
+    denial = 'legacy registration command retired; native identity recovery requires qualification (#5968)'
+    for args in (('registration-recover',), ('registration-recover', '--project', 'kaori-dev-fresh-example')):
+        result = cli(*args)
+        assert result.returncode != 0
+        assert 'ABORT' in result.stderr
+        assert denial in result.stderr
+    result = subprocess.run(
+        [
+            'bash',
+            str(ROOT / 'scripts/devcontainer/lifecycle.sh'),
+            'rotate-registration',
+            'kaori-dev-fresh-example',
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode != 0
+    assert 'ABORT' in result.stderr
+    assert denial in result.stderr
 
 
 def test_primary_migrate_help_is_available_without_docker():
