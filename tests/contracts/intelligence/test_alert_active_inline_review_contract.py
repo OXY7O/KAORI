@@ -32,7 +32,7 @@ def test_active_alert_list_keeps_long_evidence_out_of_scan_view() -> None:
 
     assert '· {{ case.summary }}' not in table
     assert '{{ case.asset_name }}' in table
-    assert "title=\"{{ case.asset_name }}{% if case.namespace != '-' %} · {{ case.namespace }}{% endif %}\"" in table
+    assert 'title="{{ case.asset_name }}{% if case.namespace != \'-\' %} · {{ case.namespace }}{% endif %}"' in table
     namespace = table.split("{% if case.namespace != '-' %}", 2)[2].split('{% endif %}', 1)[0]
     assert 'data-lucide="layers-3"' in namespace
     assert '{{ case.namespace }}' in namespace
