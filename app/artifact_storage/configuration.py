@@ -100,9 +100,14 @@ def require_configuration_quiescence(*, current_job_id: int) -> None:
     if (
         db.session.scalar(active_storage_jobs.limit(1)) is not None
         or db.session.scalar(select(Report.id).where(Report.status == 'generating').limit(1)) is not None
-        or db.session.scalar(select(ArchiveArtifact.id).where(
-            ArchiveArtifact.status.in_(ACTIVE_ARCHIVE_STATUSES),
-        ).limit(1)) is not None
+        or db.session.scalar(
+            select(ArchiveArtifact.id)
+            .where(
+                ArchiveArtifact.status.in_(ACTIVE_ARCHIVE_STATUSES),
+            )
+            .limit(1)
+        )
+        is not None
     ):
         raise ValueError('Storage operation estate is not quiescent.')
 
@@ -115,13 +120,25 @@ def configuration_presentation(domain: str) -> dict[str, Any]:
     if selected is None or selected.source not in {'legacy', 'committed'}:
         return {}
     profile = db.session.get(StorageLocalProfile, domain)
-    kind, operation = ('report_storage', 'recover_same_target') if domain == 'report' else (
-        'data_lifecycle', 'apply_archive_storage',
+    kind, operation = (
+        ('report_storage', 'recover_same_target')
+        if domain == 'report'
+        else (
+            'data_lifecycle',
+            'apply_archive_storage',
+        )
     )
-    jobs = db.session.query(JobExecution).filter(
-        JobExecution.job_type == kind, JobExecution.operation == operation,
-        JobExecution.status.in_(('queued', 'running', 'retrying', 'cancel_requested')),
-    ).order_by(JobExecution.created_at.desc()).limit(20).all()
+    jobs = (
+        db.session.query(JobExecution)
+        .filter(
+            JobExecution.job_type == kind,
+            JobExecution.operation == operation,
+            JobExecution.status.in_(('queued', 'running', 'retrying', 'cancel_requested')),
+        )
+        .order_by(JobExecution.created_at.desc())
+        .limit(20)
+        .all()
+    )
     return {
         'epoch': selected.epoch,
         'root_dir': profile.root_dir if profile else str(Path(current_app.instance_path) / 'artifact-storage' / domain),
@@ -151,7 +168,10 @@ def _verify_s3(domain: str, revision: str) -> str:
             storage = build_candidate_backend(revision, ca_directory=Path(directory))
             try:
                 result = verify_report_storage_backend(
-                    storage, 's3', publish_readiness=False, require_readback=True,
+                    storage,
+                    's3',
+                    publish_readiness=False,
+                    require_readback=True,
                 )
             finally:
                 storage.client.close()
@@ -179,7 +199,8 @@ def stage_storage_configuration(domain: str, job: JobExecution) -> dict[str, Any
     payload = job.payload_json or {}
     expected = {'configuration_only', 'epoch', 'backend', 'revision', 'auth_generation', 'local_path'}
     if (
-        set(payload) - {'_progress'} != expected or payload['configuration_only'] is not True
+        set(payload) - {'_progress'} != expected
+        or payload['configuration_only'] is not True
         or ('_progress' in payload and not isinstance(payload['_progress'], dict))
     ):
         raise ValueError('Storage configuration payload is unqualified.')
@@ -188,11 +209,15 @@ def stage_storage_configuration(domain: str, job: JobExecution) -> dict[str, Any
     permission = 'reports.manage_storage' if domain == 'report' else 'platform_operations.manage_data_lifecycle'
     actor = db.session.get(User, job.requested_by_user_id, with_for_update={'of': User}, populate_existing=True)
     if (
-        job.status != 'running' or actor is None or not actor.is_active or actor.is_external
+        job.status != 'running'
+        or actor is None
+        or not actor.is_active
+        or actor.is_external
         or type(payload['auth_generation']) is not int
         or actor.auth_session_version != payload['auth_generation']
         or not actor.has_permission(permission)
-        or type(epoch) is not int or backend not in {'local', 's3'}
+        or type(epoch) is not int
+        or backend not in {'local', 's3'}
         or (backend == 'local' and (revision is not None or not isinstance(local_path, str)))
         or (backend == 's3' and (not isinstance(revision, str) or local_path is not None))
     ):
@@ -203,10 +228,18 @@ def stage_storage_configuration(domain: str, job: JobExecution) -> dict[str, Any
         raise ValueError('Storage authority changed.')
     if authority.active_source == 'committed':
         previous = require_committed_selection(
-            domain, authority.active_backend, authority.active_revision, epoch, authority.active_receipt,
+            domain,
+            authority.active_backend,
+            authority.active_revision,
+            epoch,
+            authority.active_receipt,
         )
-        prior = {'source': previous.source, 'backend': previous.backend,
-                 'revision': previous.revision, 'target_digest': previous.target_digest}
+        prior = {
+            'source': previous.source,
+            'backend': previous.backend,
+            'revision': previous.revision,
+            'target_digest': previous.target_digest,
+        }
     elif authority.active_source == 'legacy' and authority.active_receipt is None:
         prior = {'source': 'legacy', 'backend': None, 'revision': None, 'target_digest': None}
     else:
@@ -223,27 +256,52 @@ def stage_storage_configuration(domain: str, job: JobExecution) -> dict[str, Any
     db.session.flush()
     require_configuration_quiescence(current_job_id=job.id)
     return _stage_configuration_receipt(
-        authority, domain=domain, backend=backend, revision=revision,
-        target_revision=target_revision, digest=digest, prior=prior, actor_id=actor.id,
+        authority,
+        domain=domain,
+        backend=backend,
+        revision=revision,
+        target_revision=target_revision,
+        digest=digest,
+        prior=prior,
+        actor_id=actor.id,
     )
 
 
 def _stage_configuration_receipt(
-    authority: StorageRuntimeAuthority, *, domain: str, backend: str,
-    revision: str | None, target_revision: str, digest: str,
-    prior: dict[str, Any], actor_id: int,
+    authority: StorageRuntimeAuthority,
+    *,
+    domain: str,
+    backend: str,
+    revision: str | None,
+    target_revision: str,
+    digest: str,
+    prior: dict[str, Any],
+    actor_id: int,
 ) -> dict[str, Any]:
     """Reuse the same exact atomic selection receipt for bootstrap and UI."""
     epoch = authority.epoch
     token = uuid4().hex
-    identity = {'schema_version': 2, 'domain': domain, 'transition_id': token, 'epoch': epoch,
-                'backend': backend, 'revision': target_revision, 'target_digest': digest}
+    identity = {
+        'schema_version': 2,
+        'domain': domain,
+        'transition_id': token,
+        'epoch': epoch,
+        'backend': backend,
+        'revision': target_revision,
+        'target_digest': digest,
+    }
     # Version 2 proves the requested configuration only. It deliberately makes
     # no claim about the historical estate; version 1 receipts remain readable.
     receipt = {
-        'schema_version': 2, 'domain': domain, 'backend': backend, 'revision': revision,
-        'target_revision': target_revision, 'target_digest': digest, 'epoch': epoch + 1,
-        'transition_id': token, 'estate_fingerprint': None,
+        'schema_version': 2,
+        'domain': domain,
+        'backend': backend,
+        'revision': revision,
+        'target_revision': target_revision,
+        'target_digest': digest,
+        'epoch': epoch + 1,
+        'transition_id': token,
+        'estate_fingerprint': None,
         'prepared_fingerprint': hashlib.sha256(
             json.dumps(identity, sort_keys=True, separators=(',', ':')).encode(),
         ).hexdigest(),
@@ -262,7 +320,9 @@ def _stage_configuration_receipt(
     authority.requested_revision = None
     authority.updated_at = datetime.now(UTC)
     stage_operational_activity(
-        user_id=actor_id, event_type=f'{domain}_storage_transition', status='success',
+        user_id=actor_id,
+        event_type=f'{domain}_storage_transition',
+        status='success',
         title='Storage Configuration Verified',
         message='Verified storage configuration selected. Existing artifact references were not changed.',
         metadata={**receipt, 'feedback_delivery': 'activity_center'},
@@ -284,11 +344,21 @@ def stage_fresh_local_storage(*, actor_id: int) -> None:
         raise ValueError('Fresh storage bootstrap requires PostgreSQL.')
     actor = db.session.get(User, actor_id)
     if (
-        actor is None or not actor.is_super_admin or not actor.is_active or actor.is_external
+        actor is None
+        or not actor.is_super_admin
+        or not actor.is_active
+        or actor.is_external
         or db.session.scalar(select(User.id).where(User.id != actor_id).limit(1)) is not None
     ):
         raise ValueError('Fresh storage bootstrap requires the first local administrator.')
-    for model in (Report, ArchiveArtifact, ReportStorageCandidate, ArchiveStorageCandidate, JobExecution, StorageLocalProfile):
+    for model in (
+        Report,
+        ArchiveArtifact,
+        ReportStorageCandidate,
+        ArchiveStorageCandidate,
+        JobExecution,
+        StorageLocalProfile,
+    ):
         if db.session.execute(select(model).limit(1)).first() is not None:
             raise ValueError('Fresh storage bootstrap requires an empty artifact and job registry.')
 
@@ -298,12 +368,20 @@ def stage_fresh_local_storage(*, actor_id: int) -> None:
     for domain in ('archive', 'report'):
         authority = _locked_state(domain, 0)
         if (
-            authority.active_source != 'legacy' or authority.phase != 'idle'
-            or any(value is not None for value in (
-                authority.active_backend, authority.active_revision, authority.active_receipt,
-                authority.target_readiness, authority.transition_id,
-                authority.requested_backend, authority.requested_revision,
-            ))
+            authority.active_source != 'legacy'
+            or authority.phase != 'idle'
+            or any(
+                value is not None
+                for value in (
+                    authority.active_backend,
+                    authority.active_revision,
+                    authority.active_receipt,
+                    authority.target_readiness,
+                    authority.transition_id,
+                    authority.requested_backend,
+                    authority.requested_revision,
+                )
+            )
         ):
             raise ValueError('Fresh storage bootstrap requires virgin storage authority.')
         root = validate_managed_local_directory(str(instance / 'artifact-storage' / domain), domain=domain)
@@ -314,12 +392,20 @@ def stage_fresh_local_storage(*, actor_id: int) -> None:
     prior = {'source': 'legacy', 'backend': None, 'revision': None, 'target_digest': None}
     for domain in ('archive', 'report'):
         profile = stage_configured_local_profile(
-            domain, str(roots[domain]), actor_id=actor_id, fresh_bootstrap=True,
+            domain,
+            str(roots[domain]),
+            actor_id=actor_id,
+            fresh_bootstrap=True,
         )
         db.session.flush()
         _stage_configuration_receipt(
-            authorities[domain], domain=domain, backend='local', revision=None,
-            target_revision=profile.revision, digest=profile.verified_digest,
-            prior=prior, actor_id=actor_id,
+            authorities[domain],
+            domain=domain,
+            backend='local',
+            revision=None,
+            target_revision=profile.revision,
+            digest=profile.verified_digest,
+            prior=prior,
+            actor_id=actor_id,
         )
     db.session.flush()

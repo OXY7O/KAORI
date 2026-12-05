@@ -68,9 +68,13 @@ def _checksum(value: object) -> str:
 
 def _locator(row: Any, domain: str) -> dict[str, object]:
     return {
-        'profile_name': domain, 'backend': 's3', 's3_bucket': row.bucket,
-        's3_region': row.region, 's3_endpoint_url': row.endpoint_url,
-        's3_prefix': row.prefix, 's3_force_path_style': row.force_path_style,
+        'profile_name': domain,
+        'backend': 's3',
+        's3_bucket': row.bucket,
+        's3_region': row.region,
+        's3_endpoint_url': row.endpoint_url,
+        's3_prefix': row.prefix,
+        's3_force_path_style': row.force_path_style,
     }
 
 
@@ -83,13 +87,21 @@ def _match_locator(actual: object, expected: dict[str, object]) -> None:
 
 
 def _report_inventory(
-    prefix: str, backend: str = 's3', *, rows: list[Report] | None = None,
+    prefix: str,
+    backend: str = 's3',
+    *,
+    rows: list[Report] | None = None,
 ) -> list[dict[str, Any]]:
     if rows is None:
-        rows = list(db.session.scalars(
-            select(Report).where(Report.file_path.is_not(None), Report.file_path != '')
-            .order_by(Report.id).limit(_MAX_ROWS + 1).execution_options(populate_existing=True)
-        ).all())
+        rows = list(
+            db.session.scalars(
+                select(Report)
+                .where(Report.file_path.is_not(None), Report.file_path != '')
+                .order_by(Report.id)
+                .limit(_MAX_ROWS + 1)
+                .execution_options(populate_existing=True)
+            ).all()
+        )
     if len(rows) > _MAX_ROWS:
         raise _deny()
     result = []
@@ -101,25 +113,41 @@ def _report_inventory(
         if name != backend:
             _key(key, '')
             continue
-        result.append({
-            'id': row.id, 'updated_at': str(row.updated_at), 'status': row.status,
-            'key': _key(key, prefix), 'size': _size(row.file_size_bytes),
-        })
+        result.append(
+            {
+                'id': row.id,
+                'updated_at': str(row.updated_at),
+                'status': row.status,
+                'key': _key(key, prefix),
+                'size': _size(row.file_size_bytes),
+            }
+        )
     return result
 
 
 def _archive_inventory(
-    expected: dict[str, object], prefix: str, backend: str = 's3',
-    *, rows: list[ArchiveArtifact] | None = None,
+    expected: dict[str, object],
+    prefix: str,
+    backend: str = 's3',
+    *,
+    rows: list[ArchiveArtifact] | None = None,
 ) -> list[dict[str, Any]]:
     if rows is None:
-        rows = list(db.session.scalars(
-            select(ArchiveArtifact).where(or_(
-                ArchiveArtifact.storage_backend == backend,
-                ArchiveArtifact.data_uri.like(f'{backend}:%'),
-                ArchiveArtifact.manifest_uri.like(f'{backend}:%'),
-            )).order_by(ArchiveArtifact.id).limit(_MAX_ROWS + 1).execution_options(populate_existing=True)
-        ).all())
+        rows = list(
+            db.session.scalars(
+                select(ArchiveArtifact)
+                .where(
+                    or_(
+                        ArchiveArtifact.storage_backend == backend,
+                        ArchiveArtifact.data_uri.like(f'{backend}:%'),
+                        ArchiveArtifact.manifest_uri.like(f'{backend}:%'),
+                    )
+                )
+                .order_by(ArchiveArtifact.id)
+                .limit(_MAX_ROWS + 1)
+                .execution_options(populate_existing=True)
+            ).all()
+        )
     if len(rows) > _MAX_ROWS:
         raise _deny()
     result = []
@@ -134,10 +162,13 @@ def _archive_inventory(
         supplements = metadata.get('supplemental_artifacts', [])
         if not isinstance(supplements, list) or any(not isinstance(item, dict) for item in supplements):
             raise _deny()
-        if row.data_uri != f'{backend}:{row.data_object_key}' or row.manifest_uri != f'{backend}:{row.manifest_object_key}':
+        if (
+            row.data_uri != f'{backend}:{row.data_object_key}'
+            or row.manifest_uri != f'{backend}:{row.manifest_object_key}'
+        ):
             raise _deny()
         if any(
-            item.get('storage_backend') != backend or item.get('uri') != f"{backend}:{item.get('object_key')}"
+            item.get('storage_backend') != backend or item.get('uri') != f'{backend}:{item.get("object_key")}'
             for item in supplements
         ):
             raise _deny()
@@ -152,17 +183,26 @@ def _archive_inventory(
         count += len(objects)
         if count > _MAX_OBJECTS:
             raise _deny()
-        result.append({
-            'id': row.id, 'updated_at': str(row.updated_at), 'status': row.status,
-            'locator': metadata['storage_locator'], 'objects': objects,
-        })
+        result.append(
+            {
+                'id': row.id,
+                'updated_at': str(row.updated_at),
+                'status': row.status,
+                'locator': metadata['storage_locator'],
+                'objects': objects,
+            }
+        )
     return result
 
 
 def _fingerprint(domain: str, revision: str, digest: str, inventory: list[dict[str, Any]]) -> str:
-    return hashlib.sha256(json.dumps(
-        [domain, revision, digest, inventory], sort_keys=True, separators=(',', ':'),
-    ).encode()).hexdigest()
+    return hashlib.sha256(
+        json.dumps(
+            [domain, revision, digest, inventory],
+            sort_keys=True,
+            separators=(',', ':'),
+        ).encode()
+    ).hexdigest()
 
 
 def _read_digest(backend: S3ArtifactStorage, key: str, size: int) -> str:
@@ -237,15 +277,23 @@ def qualify_retained_s3_references(domain: str, revision: str) -> dict[str, obje
     if refreshed.approved_target_digest != digest or _fingerprint(domain, revision, digest, after) != fingerprint:
         raise _deny()
     return {
-        'domain': domain, 'revision': revision, 'target_digest': digest,
-        'estate_fingerprint': fingerprint, 'reference_count': len(inventory),
-        'verified_objects': verified_objects, 'qualification_only': True,
+        'domain': domain,
+        'revision': revision,
+        'target_digest': digest,
+        'estate_fingerprint': fingerprint,
+        'reference_count': len(inventory),
+        'verified_objects': verified_objects,
+        'qualification_only': True,
     }
 
 
 def _verify_s3_inventory(
-    domain: str, revision: str, row: Any, inventory: list[dict[str, Any]],
-    *, development_same_target: bool = False,
+    domain: str,
+    revision: str,
+    row: Any,
+    inventory: list[dict[str, Any]],
+    *,
+    development_same_target: bool = False,
 ) -> int:
     """Read exact historical object evidence; never mutate the provider."""
     if development_same_target:
@@ -253,7 +301,8 @@ def _verify_s3_inventory(
 
         require_exclusive_runtime_lock('report')
         if (
-            domain != 'report' or not development_report_storage()
+            domain != 'report'
+            or not development_report_storage()
             or qualification_digest('report', row) != row.approved_target_digest
         ):
             raise _deny()

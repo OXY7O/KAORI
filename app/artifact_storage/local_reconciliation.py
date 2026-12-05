@@ -61,8 +61,11 @@ def _managed_roots() -> dict[str, Path]:
 
 
 def _copy_verified_object(
-    source: CommittedLocalStorage, target: CommittedLocalStorage,
-    key: str, size: int, expected_checksum: str | None,
+    source: CommittedLocalStorage,
+    target: CommittedLocalStorage,
+    key: str,
+    size: int,
+    expected_checksum: str | None,
 ) -> str:
     """Publish a complete private copy without replacing any existing object."""
     original = source.build_download_path(key)
@@ -104,30 +107,37 @@ def _copy_verified_object(
             os.close(fd)
         if directory == target.root_dir.parent.parent:
             break
-    if destination.stat().st_nlink != 1 or original.samefile(destination) or (
-        _read_local_digest(target, key, size) != digest
-        or _read_local_digest(source, key, size) != digest
+    if (
+        destination.stat().st_nlink != 1
+        or original.samefile(destination)
+        or (_read_local_digest(target, key, size) != digest or _read_local_digest(source, key, size) != digest)
     ):
         raise ValueError('Relocated Local copy differs or aliases its source.')
     return digest
 
 
 def _stage_pair(
-    tokens: dict[str, str], epochs: dict[str, int], retained_revisions: dict[str, str | None],
-    *, actor_id: int,
+    tokens: dict[str, str],
+    epochs: dict[str, int],
+    retained_revisions: dict[str, str | None],
+    *,
+    actor_id: int,
 ) -> dict[str, Any]:
     for domain in _DOMAINS:
         require_exclusive_runtime_lock(domain)
         state = _locked_authority(domain, tokens[domain], epochs[domain])
         if (
-            state.active_source != 'legacy' or state.requested_backend != 'local'
-            or state.active_receipt is not None or state.target_readiness is not None
+            state.active_source != 'legacy'
+            or state.requested_backend != 'local'
+            or state.active_receipt is not None
+            or state.target_readiness is not None
             or db.session.get(StorageLocalProfile, domain, populate_existing=True) is not None
         ):
             raise ValueError('Paired Local reconciliation requires unprepared legacy drains.')
     legacy_roots = {
         domain: resolve_app_path(
-            current_app.config.get(f'{domain.upper()}_LOCAL_STORAGE_DIR'), Path(current_app.instance_path),
+            current_app.config.get(f'{domain.upper()}_LOCAL_STORAGE_DIR'),
+            Path(current_app.instance_path),
         )
         for domain in _DOMAINS
     }
@@ -153,11 +163,12 @@ def _stage_pair(
                     raise ValueError('Pending Archive lifecycle evidence requires reconciliation first.')
             inventory[domain] = retained._archive_inventory(
                 {'profile_name': domain, 'backend': 'local', 'local_root': str(legacy_roots[domain])},
-                '', 'local', rows=[row for row in rows[domain] if row.storage_backend == 'local'],
+                '',
+                'local',
+                rows=[row for row in rows[domain] if row.storage_backend == 'local'],
             )
             objects.extend(
-                (domain, key, size, checksum)
-                for item in inventory[domain] for key, size, checksum in item['objects']
+                (domain, key, size, checksum) for item in inventory[domain] for key, size, checksum in item['objects']
             )
     if len(objects) > retained._MAX_OBJECTS:
         raise ValueError('Paired Local estate exceeds bounded qualification.')
@@ -178,10 +189,15 @@ def _stage_pair(
         root = roots[domain]
         _verify_local(root)
         revision = uuid4().hex
-        db.session.add(StorageLocalProfile(
-            domain=domain, revision=revision, root_dir=str(root),
-            verified_digest=local_profile_digest(domain, revision, root), verified_at=datetime.now(UTC),
-        ))
+        db.session.add(
+            StorageLocalProfile(
+                domain=domain,
+                revision=revision,
+                root_dir=str(root),
+                verified_digest=local_profile_digest(domain, revision, root),
+                verified_at=datetime.now(UTC),
+            )
+        )
     # Preserve the original locator as historical evidence; never rewrite the
     # stored manifest or its checksum. The registry points to the verified copy.
     for row in rows['archive']:
@@ -195,20 +211,28 @@ def _stage_pair(
     receipts = {}
     for domain in _DOMAINS:
         binding, _ = stage_initial_artifact_bindings(
-            domain, transition_id=tokens[domain], expected_epoch=epochs[domain],
-            retained_s3_revision=retained_revisions[domain], actor_id=actor_id,
+            domain,
+            transition_id=tokens[domain],
+            expected_epoch=epochs[domain],
+            retained_s3_revision=retained_revisions[domain],
+            actor_id=actor_id,
             relocation_source=legacy_roots[domain],
         )
         db.session.flush()
         stage_requested_target_readiness(
-            domain, transition_id=tokens[domain], expected_epoch=epochs[domain], actor_id=actor_id,
+            domain,
+            transition_id=tokens[domain],
+            expected_epoch=epochs[domain],
+            actor_id=actor_id,
         )
         receipts[domain] = binding
     db.session.flush()
     for domain in _DOMAINS:
         require_requested_target_readiness(domain, transition_id=tokens[domain], expected_epoch=epochs[domain])
     stage_operational_activity(
-        user_id=actor_id, event_type='storage_local_reconciliation', status='success',
+        user_id=actor_id,
+        event_type='storage_local_reconciliation',
+        status='success',
         title='Independent Local Copies Qualified',
         message='Both managed roots and all retained references verified. Original files remain untouched.',
         metadata={'transition_ids': tokens, 'epochs': epochs, 'verified_objects': len(objects)},
@@ -224,7 +248,10 @@ def _require_pair_arguments(epochs: dict[str, int], retained_revisions: dict[str
 
 
 def prepare_reconciled_local_pair(
-    *, expected_epochs: dict[str, int], retained_revisions: dict[str, str | None], actor_id: int,
+    *,
+    expected_epochs: dict[str, int],
+    retained_revisions: dict[str, str | None],
+    actor_id: int,
 ) -> dict[str, Any]:
     """Explicitly request Local for both domains; no implicit S3 fallback."""
     _require_pair_arguments(expected_epochs, retained_revisions)
@@ -233,8 +260,13 @@ def prepare_reconciled_local_pair(
             require_transition_quiescence()
             tokens = {
                 domain: stage_transition_intent(
-                    domain, backend='local', revision=None, expected_epoch=expected_epochs[domain], actor_id=actor_id,
-                )[0] for domain in _DOMAINS
+                    domain,
+                    backend='local',
+                    revision=None,
+                    expected_epoch=expected_epochs[domain],
+                    actor_id=actor_id,
+                )[0]
+                for domain in _DOMAINS
             }
             db.session.commit()
             epochs = {domain: expected_epochs[domain] + 1 for domain in _DOMAINS}
@@ -249,8 +281,11 @@ def prepare_reconciled_local_pair(
 
 
 def resume_reconciled_local_pair(
-    *, tokens: dict[str, str], epochs: dict[str, int],
-    retained_revisions: dict[str, str | None], actor_id: int,
+    *,
+    tokens: dict[str, str],
+    epochs: dict[str, int],
+    retained_revisions: dict[str, str | None],
+    actor_id: int,
 ) -> dict[str, Any]:
     """Resume an unprepared interrupted pair using the exact durable tokens."""
     _require_pair_arguments(epochs, retained_revisions)
@@ -268,7 +303,10 @@ def resume_reconciled_local_pair(
 
 
 def commit_reconciled_local_pair(
-    *, tokens: dict[str, str], epochs: dict[str, int], actor_id: int,
+    *,
+    tokens: dict[str, str],
+    epochs: dict[str, int],
+    actor_id: int,
 ) -> dict[str, Any]:
     """Commit both prepared Local selections together after external admission."""
     from app.artifact_storage.local_profile import require_local_profile
@@ -290,8 +328,12 @@ def commit_reconciled_local_pair(
                 raise ValueError('Paired Local targets overlap.')
             receipts = {
                 domain: _stage_prepared_selection(
-                    domain, transition_id=tokens[domain], expected_epoch=epochs[domain], actor_id=actor_id,
-                ) for domain in _DOMAINS
+                    domain,
+                    transition_id=tokens[domain],
+                    expected_epoch=epochs[domain],
+                    actor_id=actor_id,
+                )
+                for domain in _DOMAINS
             }
             require_transition_quiescence()
             db.session.commit()

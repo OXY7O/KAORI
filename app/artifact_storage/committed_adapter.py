@@ -24,8 +24,11 @@ from app.artifact_storage.s3 import S3ArtifactStorage
 
 def require_scoped_key(key: str, prefix: str) -> str:
     if (
-        not isinstance(key, str) or not key or key != key.strip()
-        or '\\' in key or any(part in {'', '.', '..'} for part in key.split('/'))
+        not isinstance(key, str)
+        or not key
+        or key != key.strip()
+        or '\\' in key
+        or any(part in {'', '.', '..'} for part in key.split('/'))
         or any(ord(char) < 32 or ord(char) == 127 for char in key)
         or (prefix and not key.startswith(prefix + '/'))
     ):
@@ -49,7 +52,10 @@ class CommittedS3Storage(S3ArtifactStorage):
         return require_scoped_key(super()._build_key(object_key), self.prefix)
 
     def save_file(
-        self, source_path: Path, object_key: str, *,
+        self,
+        source_path: Path,
+        object_key: str,
+        *,
         content_type: str = 'application/octet-stream',
         metadata: Mapping[str, str] | None = None,
     ) -> StoredArtifact:
@@ -76,8 +82,13 @@ class CommittedS3Storage(S3ArtifactStorage):
 
 @contextmanager
 def open_committed_s3(
-    domain: str, revision: str, *, cache_root: Path, writable: bool = False,
-    expected_digest: str | None = None, retained_reader: bool = False,
+    domain: str,
+    revision: str,
+    *,
+    cache_root: Path,
+    writable: bool = False,
+    expected_digest: str | None = None,
+    retained_reader: bool = False,
 ) -> Iterator[CommittedS3Storage]:
     """Own TLS material and client lifetime for one exact generation.
 
@@ -87,8 +98,11 @@ def open_committed_s3(
     """
     if retained_reader and writable:
         raise ValueError('Historical reader cannot grant write or purge authority.')
-    row = (require_custodied_generation(domain, revision, secrets=True, retained_reader=True)
-           if retained_reader else require_custodied_generation(domain, revision, secrets=True))
+    row = (
+        require_custodied_generation(domain, revision, secrets=True, retained_reader=True)
+        if retained_reader
+        else require_custodied_generation(domain, revision, secrets=True)
+    )
     if expected_digest is not None and row.approved_target_digest != expected_digest:
         raise ValueError('Committed S3 target differs from the artifact binding.')
     access_key, secret_key = _qualified_pair(domain, row)
@@ -100,12 +114,23 @@ def open_committed_s3(
         raise ValueError('Committed storage cache namespace is unqualified.')
     with TemporaryDirectory(prefix='kaori-committed-storage-ca-') as directory:
         backend = CommittedS3Storage(
-            domain=domain, writable=writable, bucket=row.bucket, region=row.region, endpoint_url=row.endpoint_url,
-            prefix=row.prefix, force_path_style=row.force_path_style,
-            access_key_id=access_key, secret_access_key=secret_key, cache_dir=cache,
-            ca_bundle=(materialize_custodied_ca(domain, row, Path(directory), retained_reader=True)
-                       if retained_reader else materialize_custodied_ca(domain, row, Path(directory))),
-            explicit_tls_trust=True, strict_profile=True,
+            domain=domain,
+            writable=writable,
+            bucket=row.bucket,
+            region=row.region,
+            endpoint_url=row.endpoint_url,
+            prefix=row.prefix,
+            force_path_style=row.force_path_style,
+            access_key_id=access_key,
+            secret_access_key=secret_key,
+            cache_dir=cache,
+            ca_bundle=(
+                materialize_custodied_ca(domain, row, Path(directory), retained_reader=True)
+                if retained_reader
+                else materialize_custodied_ca(domain, row, Path(directory))
+            ),
+            explicit_tls_trust=True,
+            strict_profile=True,
         )
         try:
             yield backend

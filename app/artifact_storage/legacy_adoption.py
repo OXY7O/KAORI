@@ -61,8 +61,10 @@ def legacy_adoption_presentation(domain: str) -> dict[str, object]:
     except (ValueError, OSError):
         return {}
     return {
-        **values, 'force_path_style': values['force_path_style'] == 'true',
-        'legacy_adoption_available': True, 'legacy_source': source,
+        **values,
+        'force_path_style': values['force_path_style'] == 'true',
+        'legacy_adoption_available': True,
+        'legacy_source': source,
     }
 
 

@@ -102,6 +102,7 @@ def storage_trust_identity(domain: str) -> str:
 def _validate_ca_material(content: bytes) -> None:
     validate_public_ca(content, label='Storage CA bundle')
 
+
 def _require_legacy_destination(domain: str, row: Any) -> None:
     """Preserve the exact legacy destination fence without reading trust."""
     prefix = domain.upper()
@@ -154,11 +155,22 @@ def qualification_digest(domain: str, row: Any) -> str:
 
 
 def _profile_digest(domain: str, row: Any, trust: str) -> str:
-    return hashlib.sha256(json.dumps([
-        domain, row.revision, row.endpoint_url, row.bucket, row.region, row.prefix,
-        row.force_path_style, trust,
-        *(['report-readback-v1'] if domain == 'report' else []),
-    ], separators=(',', ':')).encode()).hexdigest()
+    return hashlib.sha256(
+        json.dumps(
+            [
+                domain,
+                row.revision,
+                row.endpoint_url,
+                row.bucket,
+                row.region,
+                row.prefix,
+                row.force_path_style,
+                trust,
+                *(['report-readback-v1'] if domain == 'report' else []),
+            ],
+            separators=(',', ':'),
+        ).encode()
+    ).hexdigest()
 
 
 def _has_committed_runtime_authority(domain: str) -> bool:
@@ -183,7 +195,11 @@ def _has_committed_runtime_authority(domain: str) -> bool:
     if row.active_source != 'committed' or phase_delta is None:
         raise ValueError('Storage runtime authority is unqualified.')
     require_committed_selection(
-        domain, row.active_backend, row.active_revision, row.epoch - phase_delta, row.active_receipt,
+        domain,
+        row.active_backend,
+        row.active_revision,
+        row.epoch - phase_delta,
+        row.active_receipt,
     )
     return True
 
@@ -223,13 +239,15 @@ def legacy_report_destination() -> dict[str, Any]:
     style = config.get('REPORT_S3_FORCE_PATH_STYLE')
     if type(style) is not bool:
         raise ValueError('Legacy Report storage destination is unqualified.')
-    return validate_candidate_profile({
-        'endpoint_url': str(config.get('REPORT_S3_ENDPOINT_URL') or ''),
-        'bucket': str(config.get('REPORT_S3_BUCKET') or ''),
-        'region': str(config.get('REPORT_S3_REGION') or 'us-east-1'),
-        'prefix': str(config.get('REPORT_S3_PREFIX') or ''),
-        'force_path_style': 'true' if style else 'false',
-    })
+    return validate_candidate_profile(
+        {
+            'endpoint_url': str(config.get('REPORT_S3_ENDPOINT_URL') or ''),
+            'bucket': str(config.get('REPORT_S3_BUCKET') or ''),
+            'region': str(config.get('REPORT_S3_REGION') or 'us-east-1'),
+            'prefix': str(config.get('REPORT_S3_PREFIX') or ''),
+            'force_path_style': 'true' if style else 'false',
+        }
+    )
 
 
 def matches_legacy_report_destination(row: Any) -> bool:
@@ -254,7 +272,9 @@ def _development_report_target_trust(row: Any) -> bytes | None:
         _require_legacy_destination('report', row)
         return _read_legacy_ca('report')
     if (
-        profile and profile['force_path_style'] is True and row.force_path_style is True
+        profile
+        and profile['force_path_style'] is True
+        and row.force_path_style is True
         and https_origin(str(profile['endpoint_url']), endpoint=True) == https_origin(row.endpoint_url, endpoint=True)
     ):
         return _read_legacy_ca('report')
@@ -272,14 +292,18 @@ def _require_independent_committed_target(domain: str, row: Any) -> None:
     ):
         raise ValueError('Storage targets must be independent.')
     if _development_report_target_admission(domain):
-        reserved = db.session.execute(select(ReportStorageCandidate.endpoint_url).where(
-            ReportStorageCandidate.retained_read_only.is_(True),
-            ReportStorageCandidate.bucket == row.bucket,
-            ReportStorageCandidate.approved_target_digest.is_not(None),
-            ReportStorageCandidate.verified_target_digest.is_not(None),
-        )).all()
-        if any(https_origin(endpoint, endpoint=True) == https_origin(row.endpoint_url, endpoint=True)
-               for (endpoint,) in reserved):
+        reserved = db.session.execute(
+            select(ReportStorageCandidate.endpoint_url).where(
+                ReportStorageCandidate.retained_read_only.is_(True),
+                ReportStorageCandidate.bucket == row.bucket,
+                ReportStorageCandidate.approved_target_digest.is_not(None),
+                ReportStorageCandidate.verified_target_digest.is_not(None),
+            )
+        ).all()
+        if any(
+            https_origin(endpoint, endpoint=True) == https_origin(row.endpoint_url, endpoint=True)
+            for (endpoint,) in reserved
+        ):
             raise ValueError('Historical Report bucket is reserved for read-only access.')
     peer_model = _MODELS[peer]
     # Preserve admitted writer and verified reader reservations. A staged
@@ -290,10 +314,12 @@ def _require_independent_committed_target(domain: str, row: Any) -> None:
         peer_model.bucket == row.bucket,
     )
     if peer == 'report':
-        statement = statement.where(or_(
-            ReportStorageCandidate.retained_read_only.is_(False),
-            ReportStorageCandidate.verified_target_digest.is_not(None),
-        ))
+        statement = statement.where(
+            or_(
+                ReportStorageCandidate.retained_read_only.is_(False),
+                ReportStorageCandidate.verified_target_digest.is_not(None),
+            )
+        )
     existing = db.session.execute(statement).all()
     if any(endpoint.rstrip('/') == row.endpoint_url.rstrip('/') for endpoint, _ in existing):
         raise ValueError('Committed storage targets must be independent.')
@@ -384,17 +410,23 @@ def _prior_custodied_target(domain: str, row: Any) -> bytes | None:
     credential fallback is permitted.
     """
     model = _MODELS[domain]
-    previous = db.session.scalars(select(model).where(
-        model.id < row.id,
-        model.endpoint_url == row.endpoint_url,
-        model.bucket == row.bucket,
-        model.region == row.region,
-        model.prefix == row.prefix,
-        model.force_path_style == row.force_path_style,
-        model.approved_target_digest.is_not(None),
-        model.verified_target_digest == model.approved_target_digest,
-        *([ReportStorageCandidate.retained_read_only.is_(False)] if domain == 'report' else []),
-    ).order_by(model.id.desc()).limit(1).execution_options(populate_existing=True)).first()
+    previous = db.session.scalars(
+        select(model)
+        .where(
+            model.id < row.id,
+            model.endpoint_url == row.endpoint_url,
+            model.bucket == row.bucket,
+            model.region == row.region,
+            model.prefix == row.prefix,
+            model.force_path_style == row.force_path_style,
+            model.approved_target_digest.is_not(None),
+            model.verified_target_digest == model.approved_target_digest,
+            *([ReportStorageCandidate.retained_read_only.is_(False)] if domain == 'report' else []),
+        )
+        .order_by(model.id.desc())
+        .limit(1)
+        .execution_options(populate_existing=True)
+    ).first()
     if previous is None:
         raise NoPriorStorageTarget('No verified identical storage destination is available for rotation.')
     custodied_generation_digest(domain, previous)
@@ -461,7 +493,11 @@ def _require_expected_tls_trust(material: bytes | None, mode: str | None) -> Non
 
 
 def _require_uploaded_ca(
-    material: bytes | None, mode: str | None, uploaded_ca: bytes | None, *, required: bool,
+    material: bytes | None,
+    mode: str | None,
+    uploaded_ca: bytes | None,
+    *,
+    required: bool,
 ) -> None:
     """Check operator-supplied public material against independently admitted trust."""
     if uploaded_ca is None:
@@ -476,8 +512,12 @@ def _require_uploaded_ca(
 
 
 def stage_candidate_target(
-    domain: str, revision: str, *, trust_mode: str | None = None,
-    uploaded_ca: bytes | None = None, require_custom_ca_file: bool = False,
+    domain: str,
+    revision: str,
+    *,
+    trust_mode: str | None = None,
+    uploaded_ca: bytes | None = None,
+    require_custom_ca_file: bool = False,
 ) -> bool:
     """Bind an exact legacy-approved target and trust in the audited transaction.
 
@@ -551,7 +591,12 @@ def candidate_digest(domain: str, revision: str) -> str:
 
 
 def commit_verified_generation(
-    domain: str, revision: str, digest: str, job_execution_id: int | None, *, task_id: str,
+    domain: str,
+    revision: str,
+    digest: str,
+    job_execution_id: int | None,
+    *,
+    task_id: str,
     readback_verified: bool = False,
 ) -> dict[str, Any]:
     """Commit exact revision proof and canonical terminal success in one transaction.
@@ -571,7 +616,9 @@ def commit_verified_generation(
     )
     revision_key = 'config_fingerprint' if domain == 'report' else 'revision'
     if (
-        job is None or job.status != 'running' or job.celery_task_id != task_id
+        job is None
+        or job.status != 'running'
+        or job.celery_task_id != task_id
         or (job.job_type, job.operation, job.scope_type, job.scope_key) != expected_scope
         or (job.payload_json or {}).get(revision_key) != revision
     ):
@@ -592,8 +639,10 @@ def commit_verified_generation(
     # No intermediate commit. The existing writer uses this same locked job
     # and session; cancellation must acquire the row lock before changing it.
     mark_job_succeeded(
-        task_id, result_type=f'{domain}_storage_verification',
-        result_reference=revision, result_summary=summary,
+        task_id,
+        result_type=f'{domain}_storage_verification',
+        result_reference=revision,
+        result_summary=summary,
     )
     return summary
 
@@ -605,8 +654,11 @@ def _selected_row(domain: str, *, secrets: bool = False) -> Any:
         raise ValueError('Database storage source or revision is unqualified.')
     # Existing active native contracts require coupled admission. No mixed
     # native/database deployment or implicit bypass of native authority.
-    if any(os.getenv(f'KAORI_{name}_NATIVE_{mode}') == 'true'
-           for name in ('REPORT', 'ARCHIVE') for mode in ('ACTIVE', 'CANDIDATE')):
+    if any(
+        os.getenv(f'KAORI_{name}_NATIVE_{mode}') == 'true'
+        for name in ('REPORT', 'ARCHIVE')
+        for mode in ('ACTIVE', 'CANDIDATE')
+    ):
         raise ValueError('Native storage cutover requires coordinated qualification.')
     other = 'ARCHIVE' if domain == 'report' else 'REPORT'
     other_source = select_storage_credential_source(other, config, os.environ)
@@ -617,9 +669,7 @@ def _selected_row(domain: str, *, secrets: bool = False) -> Any:
         raise ValueError('Mixed or inconsistent peer storage source is not qualified.')
     # A legacy peer with an S3 target must have its own explicit pair.
     # Do not let Archive inherit Report material or SDK ambient identity.
-    if other_source == 'env' and (
-        config.get(f'{other}_STORAGE_BACKEND') == 's3' or config.get(f'{other}_S3_BUCKET')
-    ):
+    if other_source == 'env' and (config.get(f'{other}_STORAGE_BACKEND') == 's3' or config.get(f'{other}_S3_BUCKET')):
         if not all(os.getenv(f'{other}_S3_{name}', '').strip() for name in ('ACCESS_KEY_ID', 'SECRET_ACCESS_KEY')):
             raise ValueError('Independent peer storage credentials are required.')
         if config.get('REPORT_S3_BUCKET') == config.get('ARCHIVE_S3_BUCKET'):
@@ -670,7 +720,8 @@ def _qualified_pair(domain: str, row: Any) -> tuple[str, str]:
     if domain not in _MODELS:
         raise ValueError('Unsupported storage domain.')
     schema, qualify = (
-        (REPORT_SCHEMA, qualify_report_s3_credential_payload) if domain == 'report'
+        (REPORT_SCHEMA, qualify_report_s3_credential_payload)
+        if domain == 'report'
         else (ARCHIVE_SCHEMA, qualify_archive_s3_credential_payload)
     )
     pair = qualify({'schema': schema, 'access_key_id': row.access_key_id, 'secret_access_key': row.secret_access_key})
@@ -717,12 +768,22 @@ def custodied_generation_digest(domain: str, row: Any) -> str:
     if os.getenv('AWS_CA_BUNDLE') and not storage_configuration_available():
         raise ValueError('Unexpected ambient AWS trust configuration.')
     profile = {
-        'endpoint_url': row.endpoint_url, 'bucket': row.bucket, 'region': row.region,
-        'prefix': row.prefix, 'force_path_style': row.force_path_style,
+        'endpoint_url': row.endpoint_url,
+        'bucket': row.bucket,
+        'region': row.region,
+        'prefix': row.prefix,
+        'force_path_style': row.force_path_style,
     }
-    if type(row.force_path_style) is not bool or validate_candidate_profile({
-        **profile, 'force_path_style': 'true' if row.force_path_style else 'false',
-    }) != profile:
+    if (
+        type(row.force_path_style) is not bool
+        or validate_candidate_profile(
+            {
+                **profile,
+                'force_path_style': 'true' if row.force_path_style else 'false',
+            }
+        )
+        != profile
+    ):
         raise ValueError('Unqualified committed storage profile.')
     material = row.approved_ca_bundle
     if material is not None:
@@ -735,7 +796,11 @@ def custodied_generation_digest(domain: str, row: Any) -> str:
 
 
 def require_custodied_generation(
-    domain: str, revision: str, *, secrets: bool = False, retained_reader: bool = False,
+    domain: str,
+    revision: str,
+    *,
+    secrets: bool = False,
+    retained_reader: bool = False,
 ) -> Any:
     """Resolve an exact independently custodied generation, never the latest."""
     if domain not in _MODELS:
@@ -750,7 +815,11 @@ def require_custodied_generation(
 
 
 def materialize_custodied_ca(
-    domain: str, row: Any, directory: Path, *, retained_reader: bool = False,
+    domain: str,
+    row: Any,
+    directory: Path,
+    *,
+    retained_reader: bool = False,
 ) -> str | None:
     """Materialize stored public CA only; never use a legacy file fallback."""
     _reader_or_writer_digest(domain, row, retained_reader=retained_reader)

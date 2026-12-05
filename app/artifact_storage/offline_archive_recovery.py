@@ -33,8 +33,11 @@ def _private_file(path: Path, limit: int) -> bytes:
     with os.fdopen(fd, 'rb') as stream:
         info = os.fstat(stream.fileno())
         if (
-            not stat.S_ISREG(info.st_mode) or stat.S_IMODE(info.st_mode) != 0o600
-            or info.st_uid != os.geteuid() or info.st_nlink != 1 or not 0 < info.st_size <= limit
+            not stat.S_ISREG(info.st_mode)
+            or stat.S_IMODE(info.st_mode) != 0o600
+            or info.st_uid != os.geteuid()
+            or info.st_nlink != 1
+            or not 0 < info.st_size <= limit
         ):
             raise ValueError('Owner-only recovery custody is required.')
         value = stream.read(limit + 1)
@@ -77,8 +80,12 @@ def _json_file(path: Path, limit: int = _MAX_INPUT) -> dict[str, Any]:
 
 def _key(value: object, prefix: str) -> str:
     if (
-        not isinstance(value, str) or not value or value != value.strip() or len(value) > 1024
-        or '\\' in value or any(part in ('', '.', '..') for part in value.split('/'))
+        not isinstance(value, str)
+        or not value
+        or value != value.strip()
+        or len(value) > 1024
+        or '\\' in value
+        or any(part in ('', '.', '..') for part in value.split('/'))
         or any(ord(ch) < 32 or ord(ch) == 127 for ch in value)
         or (prefix and not value.startswith(prefix + '/'))
     ):
@@ -93,7 +100,11 @@ def _object(key: object, size: object, digest: object, prefix: str) -> tuple[str
 
 
 def _select(catalog: dict[str, Any], archive_id: str) -> dict[str, Any]:
-    if type(catalog.get('schema_version')) is not int or catalog['schema_version'] != 1 or not isinstance(catalog.get('archives'), list):
+    if (
+        type(catalog.get('schema_version')) is not int
+        or catalog['schema_version'] != 1
+        or not isinstance(catalog.get('archives'), list)
+    ):
         raise ValueError('Recovery catalog is unqualified.')
     matches = [row for row in catalog['archives'] if isinstance(row, dict) and row.get('id') == archive_id]
     if len(matches) != 1 or not re.fullmatch(r'[a-f0-9-]{36}', archive_id):
@@ -106,28 +117,36 @@ def _profile(row: dict[str, Any], reader: dict[str, Any]) -> tuple[dict[str, Any
         raise ValueError('Offline S3 recovery requires an exact S3 Archive locator.')
     locator = row['locator']
     fields = {
-        'endpoint_url': 's3_endpoint_url', 'bucket': 's3_bucket', 'region': 's3_region',
-        'prefix': 's3_prefix', 'force_path_style': 's3_force_path_style',
+        'endpoint_url': 's3_endpoint_url',
+        'bucket': 's3_bucket',
+        'region': 's3_region',
+        'prefix': 's3_prefix',
+        'force_path_style': 's3_force_path_style',
     }
     if locator.get('profile_name') != 'archive' or locator.get('backend') != 's3':
         raise ValueError('Archive-specific destination is required.')
     target = {name: locator.get(key) for name, key in fields.items()}
     if (
         set(reader) != {*fields, 'schema_version', 'domain', 'access_key_id', 'secret_access_key', 'ca_sha256'}
-        or type(reader.get('schema_version')) is not int or reader['schema_version'] != 1
+        or type(reader.get('schema_version')) is not int
+        or reader['schema_version'] != 1
         or reader.get('domain') != 'archive'
         or any(type(reader[name]) is not type(value) or reader[name] != value for name, value in target.items())
         or any(not isinstance(target[name], str) for name in ('endpoint_url', 'bucket', 'region', 'prefix'))
         or type(target['force_path_style']) is not bool
-        or any(not isinstance(reader[key], str) or not re.fullmatch(r'[!-~]{1,4096}', reader[key])
-               or reader[key].startswith('enc:v1:') for key in ('access_key_id', 'secret_access_key'))
+        or any(
+            not isinstance(reader[key], str)
+            or not re.fullmatch(r'[!-~]{1,4096}', reader[key])
+            or reader[key].startswith('enc:v1:')
+            for key in ('access_key_id', 'secret_access_key')
+        )
     ):
         raise ValueError('Independent Archive recovery reader does not match the catalog.')
     https_origin(target['endpoint_url'], endpoint=True)
     prefix = target['prefix']
     if prefix and _key(prefix, '') != prefix:
         raise ValueError('Recovery prefix is unqualified.')
-    if row.get('data_uri') != f"s3:{row.get('data_key')}" or row.get('manifest_uri') != f"s3:{row.get('manifest_key')}":
+    if row.get('data_uri') != f's3:{row.get("data_key")}' or row.get('manifest_uri') != f's3:{row.get("manifest_key")}':
         raise ValueError('Recovery object URI differs from catalog.')
     objects = [
         _object(row.get('data_key'), row.get('data_size'), row.get('data_checksum'), prefix),
@@ -137,7 +156,11 @@ def _profile(row: dict[str, Any], reader: dict[str, Any]) -> tuple[dict[str, Any
     if not isinstance(supplements, list) or len(supplements) > _MAX_OBJECTS - 2:
         raise ValueError('Recovery supplements are unqualified.')
     for item in supplements:
-        if not isinstance(item, dict) or item.get('storage_backend') != 's3' or item.get('uri') != f"s3:{item.get('object_key')}":
+        if (
+            not isinstance(item, dict)
+            or item.get('storage_backend') != 's3'
+            or item.get('uri') != f's3:{item.get("object_key")}'
+        ):
             raise ValueError('Recovery supplement locator is unqualified.')
         objects.append(_object(item.get('object_key'), item.get('size_bytes'), item.get('checksum_sha256'), prefix))
     keys = {item[0] for item in objects}
@@ -145,21 +168,38 @@ def _profile(row: dict[str, Any], reader: dict[str, Any]) -> tuple[dict[str, Any
         raise ValueError('Recovery object keys overlap.')
     binding = row.get('binding')
     if binding is not None and (
-        not isinstance(binding, dict) or binding.get('domain') != 'archive' or binding.get('backend') != 's3'
-        or type(binding.get('schema_version')) is not int or binding['schema_version'] != 1
-        or not isinstance(binding.get('object_keys'), list) or sorted(keys) != binding['object_keys']
-        or not isinstance(binding.get('revision'), str) or not re.fullmatch(r'[a-f0-9]{32}', binding['revision'])
-        or not isinstance(binding.get('target_digest'), str) or not re.fullmatch(r'[a-f0-9]{64}', binding['target_digest'])
+        not isinstance(binding, dict)
+        or binding.get('domain') != 'archive'
+        or binding.get('backend') != 's3'
+        or type(binding.get('schema_version')) is not int
+        or binding['schema_version'] != 1
+        or not isinstance(binding.get('object_keys'), list)
+        or sorted(keys) != binding['object_keys']
+        or not isinstance(binding.get('revision'), str)
+        or not re.fullmatch(r'[a-f0-9]{32}', binding['revision'])
+        or not isinstance(binding.get('target_digest'), str)
+        or not re.fullmatch(r'[a-f0-9]{64}', binding['target_digest'])
     ):
         raise ValueError('Recovery binding is unqualified.')
     if binding is not None:
         trust = row.get('ca_sha256')
         if not isinstance(trust, str) or trust != reader['ca_sha256']:
             raise ValueError('Recovery trust differs from committed custody.')
-        digest = hashlib.sha256(json.dumps([
-            'archive', binding['revision'], target['endpoint_url'], target['bucket'], target['region'],
-            target['prefix'], target['force_path_style'], trust,
-        ], separators=(',', ':')).encode()).hexdigest()
+        digest = hashlib.sha256(
+            json.dumps(
+                [
+                    'archive',
+                    binding['revision'],
+                    target['endpoint_url'],
+                    target['bucket'],
+                    target['region'],
+                    target['prefix'],
+                    target['force_path_style'],
+                    trust,
+                ],
+                separators=(',', ':'),
+            ).encode()
+        ).hexdigest()
         if digest != binding['target_digest']:
             raise ValueError('Recovery target differs from committed binding.')
     return target, objects
@@ -192,7 +232,9 @@ def _download(storage: S3ArtifactStorage, evidence: tuple[str, int, str], root: 
         raise ValueError('Recovery object checksum differs.')
 
 
-def recover(catalog_path: Path, reader_path: Path, archive_id: str, output: Path, *, ca_path: Path | None = None) -> int:
+def recover(
+    catalog_path: Path, reader_path: Path, archive_id: str, output: Path, *, ca_path: Path | None = None
+) -> int:
     """Recover verified object bytes into a new owner-only directory, never restore DB."""
     row = _select(_checkpoint_catalog(catalog_path), archive_id)
     reader = _json_file(reader_path, 16384)
@@ -200,9 +242,13 @@ def recover(catalog_path: Path, reader_path: Path, archive_id: str, output: Path
     parent = output.parent
     info = parent.stat()
     if (
-        not output.is_absolute() or parent.resolve(strict=True) != parent
-        or output.exists() or output.is_symlink() or not stat.S_ISDIR(info.st_mode)
-        or info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o700
+        not output.is_absolute()
+        or parent.resolve(strict=True) != parent
+        or output.exists()
+        or output.is_symlink()
+        or not stat.S_ISDIR(info.st_mode)
+        or info.st_uid != os.geteuid()
+        or stat.S_IMODE(info.st_mode) != 0o700
         or sum(size for _, size, _ in objects) > shutil.disk_usage(parent).free
     ):
         raise ValueError('Private new recovery output and sufficient capacity are required.')
@@ -224,9 +270,13 @@ def recover(catalog_path: Path, reader_path: Path, archive_id: str, output: Path
             bundle.write_bytes(ca)
             bundle.chmod(0o600)
         storage = S3ArtifactStorage(
-            **target, access_key_id=reader['access_key_id'], secret_access_key=reader['secret_access_key'],
-            cache_dir=work / 'unused-cache', ca_bundle=str(bundle) if ca is not None else None,
-            explicit_tls_trust=True, strict_profile=True,
+            **target,
+            access_key_id=reader['access_key_id'],
+            secret_access_key=reader['secret_access_key'],
+            cache_dir=work / 'unused-cache',
+            ca_bundle=str(bundle) if ca is not None else None,
+            explicit_tls_trust=True,
+            strict_profile=True,
         )
         try:
             for evidence in objects:
@@ -235,7 +285,8 @@ def recover(catalog_path: Path, reader_path: Path, archive_id: str, output: Path
             storage.client.close()
         manifest = json.loads((data / row['manifest_key']).read_text(encoding='utf-8'))
         if (
-            not isinstance(manifest, dict) or manifest.get('archive_id') != archive_id
+            not isinstance(manifest, dict)
+            or manifest.get('archive_id') != archive_id
             or manifest.get('domain') != row.get('domain')
             or manifest.get('supplemental_artifacts') != row['supplements']
             or not isinstance(manifest.get('archive'), dict)
@@ -263,7 +314,9 @@ def main() -> None:
     try:
         count = recover(args.catalog, args.reader, args.archive_id, args.output, ca_path=args.ca)
     except Exception:
-        raise SystemExit('ARCHIVE_OFFLINE_RECOVERY=FAIL; review private custody, exact scope and content evidence.') from None
+        raise SystemExit(
+            'ARCHIVE_OFFLINE_RECOVERY=FAIL; review private custody, exact scope and content evidence.'
+        ) from None
     print(f'ARCHIVE_OFFLINE_RECOVERY=PASS; verified_objects={count}; database_unchanged=true')
 
 
