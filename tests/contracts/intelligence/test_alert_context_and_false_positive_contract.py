@@ -126,7 +126,9 @@ def test_false_positive_is_governed_closure_without_source_resolution() -> None:
     )
     assert "/false-positive'" in routes
     assert 'Close as False Positive' in workspace
-    assert "'false_positive': 'False Positive'" in service
+    presentation = read('app/intelligence/alert_intelligence/case_presentation.py')
+    assert "'false_positive': 'False Positive'" in presentation
+    assert "'closure_label': _closure_label(case.closure_reason)" in service
 
 
 def test_false_positive_migration_extends_closure_reason_constraint() -> None:
