@@ -47,6 +47,7 @@ def test_workspace_empty_state_renders_canonical_ui_without_provision_actions():
     with app.test_request_context('/platform-operations/infrastructure-automation/'):
         rendered = render_template(
             PARTIAL,
+            active_tab='connections',
             connections=[],
             pagination=pagination_payload(build_pagination_window(total_items=0)),
             selected_query='',
@@ -56,12 +57,16 @@ def test_workspace_empty_state_renders_canonical_ui_without_provision_actions():
             can_jobs=False,
             can_inventory=False,
         )
-    assert 'Kubernetes Lifecycle' in rendered
+    assert 'Ansible Connections' in rendered
     assert 'No Ansible Connections' in rendered
     assert 'data-kaori-canonical-registry-filter' in rendered
     assert 'data-kaori-canonical-registry-footer' in rendered
     assert 'data-kaori-info-tip-variant="guide"' in rendered
-    assert 'Cluster Mutation Not Admitted' in rendered
+    assert 'Setup Required' in rendered
+    assert 'Register Connection' in rendered
+    assert 'data-kaori-empty-state' in rendered
+    assert 'Cluster Mutation Not Admitted' not in rendered
+    assert 'data-kaori-infrastructure-automation-detail' not in rendered
     assert 'name="per_page"' in rendered
     assert 'value="5"' in rendered
     assert '<form method="POST"' not in rendered
@@ -88,3 +93,338 @@ def test_workspace_does_not_trust_unbounded_or_unqualified_input():
 
     assert _bounded_query('  kubespray  ') == 'kubespray'
     assert _bounded_query('a' * 150) == 'a' * 80
+
+
+def test_provider_inventory_evidence_is_permission_scoped_and_non_executable():
+    workspace = (ROOT / 'app/infrastructure_automation/workspace.py').read_text()
+    projection = (ROOT / 'app/infrastructure_automation/kubernetes/inventory_receipt.py').read_text()
+    template = (ROOT / 'app/templates/infrastructure_automation/_lifecycle_workspace.html').read_text()
+    assert (
+        "'inventory_store': committed_inventory_receipt_review(selected).presentation() if can_inventory else None"
+        in workspace
+    )
+    assert 'data-kaori-inventory-store-evidence' in template
+    assert '{% if not details.can_inventory %}' in template
+    assert 'Historical Source Aligned' in template
+    assert 'Run Kubespray' not in template
+    assert "'execution_authorized': False" not in projection or 'execution_authorized: bool = False' in projection
+    for prohibited in ('requests.get(', 'ansible_runner.run', 'subprocess.run(', 'secret_id.data'):
+        assert prohibited not in projection
+    assert 'defer(OpenBaoInstance.secret_id)' in projection
+    assert 'defer(VaultInstance.secret_id)' in projection
+
+
+def test_remote_review_posture_is_jobs_permission_scoped_and_non_authorizing():
+    workspace = (ROOT / 'app/infrastructure_automation/workspace.py').read_text()
+    projection = (ROOT / 'app/infrastructure_automation/remote_review_posture.py').read_text()
+    template = (ROOT / 'app/templates/infrastructure_automation/_lifecycle_workspace.html').read_text()
+    assert (
+        "'remote_review': committed_remote_review_posture(selected).presentation() if can_jobs else None" in workspace
+    )
+    assert '{% if details.can_jobs and details.remote_review %}' in template
+    assert 'data-kaori-remote-review-evidence' in template
+    assert 'Historical Review' in projection
+    assert 'execution_authorized: bool = False' in projection
+    assert '.order_by(JobExecution.created_at.desc(), JobExecution.id.desc()).first()' in projection
+    for prohibited in (
+        'ansible_runner.run',
+        '.apply_async(',
+        'review_remote_preflight_target(',
+        'resolve_remote_worker_review(',
+    ):
+        assert prohibited not in projection
+
+
+def test_filtered_connections_are_not_initial_setup():
+    app = create_app('testing')
+    with app.test_request_context('/platform-operations/infrastructure-automation/?q=missing'):
+        rendered = render_template(
+            PARTIAL,
+            active_tab='connections',
+            connections=[],
+            pagination=pagination_payload(build_pagination_window(total_items=0)),
+            selected_query='missing',
+            selected_connection_id=None,
+            total_connections=2,
+            details=None,
+            can_jobs=False,
+            can_inventory=False,
+        )
+    assert 'No Matching Connections' in rendered
+    assert 'No Results' in rendered
+    assert 'Clear Filters' in rendered
+    assert 'No Ansible Connections' not in rendered
+    assert 'Cluster Mutation Not Admitted' not in rendered
+
+
+def test_lifecycle_workspace_uses_shared_hero_and_separate_operational_sections():
+    hero = (ROOT / 'app/templates/infrastructure_automation/_hero.html').read_text()
+    workspace = (ROOT / 'app/templates/infrastructure_automation/_lifecycle_workspace.html').read_text()
+    assert 'page_hero.context_header(' in hero
+    assert 'data-kaori-automation-connection-registry' in workspace
+    assert 'data-kaori-automation-lifecycle-posture' in workspace
+    assert 'section_intro.render(' in workspace
+    assert workspace.index('data-kaori-automation-lifecycle-posture') < workspace.index(
+        'data-kaori-remote-review-evidence'
+    )
+    assert workspace.index('data-kaori-remote-review-evidence') < workspace.index(
+        'id="infrastructure-automation-assets"'
+    )
+    assert 'components/states/_empty_state.html' in workspace
+    assert 'Run Kubespray' not in workspace
+
+
+def test_selected_source_only_connection_renders_lifecycle_only():
+    app = create_app('testing')
+    connection = SimpleNamespace(id=11, name='Kubespray Fixture', environment='development')
+    details = {
+        'connection': connection,
+        'repository': 'OXY7O/kaori-operations',
+        'source_revision': 'a' * 40,
+        'source_state': 'not_checked',
+        'preflight': {
+            'state': 'blocked',
+            'review_verified_gates': 0,
+            'review_required_gates': 8,
+            'governance_verified_gates': 0,
+            'governance_required_gates': 2,
+            'next_review_requirement': 'Revalidate the exact approved source.',
+        },
+        'plan': {'state': 'not_generated', 'description': 'No review-only Plan.'},
+        'can_inventory': True,
+        'assets': {'is_empty': True, 'state': 'blocked'},
+        'inventory_store': {'state': 'not_recorded', 'description': 'No provider receipt.', 'fingerprint': None},
+        'cluster_bindings': [],
+        'can_jobs': True,
+        'remote_review': {'tone': 'unknown', 'label': 'Not Recorded', 'description': 'No review receipt.'},
+        'jobs': [],
+    }
+    with app.test_request_context('/platform-operations/infrastructure-automation/'):
+        rendered = render_template(
+            PARTIAL,
+            active_tab='lifecycle',
+            connections=[connection],
+            pagination=pagination_payload(build_pagination_window(total_items=1)),
+            selected_query='',
+            selected_connection_id=11,
+            total_connections=1,
+            details=details,
+            can_jobs=True,
+            can_inventory=True,
+        )
+    for label in (
+        'Kubespray Fixture',
+        'Validation Required',
+        '0/8',
+        '0/2',
+        'Not Generated',
+        'Cluster Mutation Not Admitted',
+    ):
+        assert label in rendered
+    assert 'No Ansible Connections' not in rendered
+    assert 'Run Kubespray' not in rendered
+    assert 'No Registered Hosts' not in rendered
+    assert 'No Automation Executions' not in rendered
+
+
+def test_automation_hero_uses_compact_description_and_three_metadata_items():
+    hero = (ROOT / 'app/templates/infrastructure_automation/_hero.html').read_text()
+    assert 'Manage governed automation and review committed execution evidence.' in hero
+    assert hero.count('page_hero.meta_label(') == 3
+    assert "page_hero.meta_label('layers-3', '1 Available Profile')" in hero
+    assert 'page_hero.metadata_row_classes()' in hero
+
+
+def test_overview_has_no_connection_selector_or_scoped_details():
+    app = create_app('testing')
+    with app.test_request_context('/platform-operations/infrastructure-automation/'):
+        rendered = render_template(
+            PARTIAL,
+            active_tab='overview',
+            total_connections=2,
+            selected_connection_id=None,
+            details=None,
+            overview={'host_assignments': 6, 'cluster_bindings': 0, 'executions': None},
+        )
+    assert 'Automation Overview' not in rendered
+    assert 'Automation Estate' in rendered
+    assert 'Execution Activity Restricted' in rendered
+    assert 'Host Assignments' in rendered
+    assert 'Restricted' in rendered
+    assert 'data-kaori-automation-selected-scope' not in rendered
+    assert 'data-kaori-canonical-registry-filter' not in rendered
+    assert 'data-kaori-automation-lifecycle-posture' not in rendered
+    assert 'data-kaori-tab-variant="integrated-workspace-server"' in rendered
+
+
+def test_tabs_preserve_scope_and_isolate_inventory_from_execution_history():
+    app = create_app('testing')
+    connection = SimpleNamespace(id=11, name='Kubespray Fixture', environment='development')
+    details = {
+        'connection': connection,
+        'repository': 'OXY7O/kaori-operations',
+        'can_inventory': True,
+        'assets': {'is_empty': True, 'state': 'blocked'},
+        'inventory_store': {'state': 'not_recorded', 'description': 'No provider receipt.', 'fingerprint': None},
+        'cluster_bindings': [],
+        'can_jobs': True,
+        'jobs': [],
+    }
+    with app.test_request_context('/platform-operations/infrastructure-automation/'):
+        context = dict(total_connections=1, selected_connection_id=11, details=details)
+        inventory = render_template(PARTIAL, active_tab='inventory', **context)
+        executions = render_template(PARTIAL, active_tab='executions', **context)
+    assert 'No Registered Hosts' in inventory
+    assert 'No Cluster Associations' in inventory
+    assert 'No Automation Executions' not in inventory
+    assert 'No Automation Executions' in executions
+    assert 'No Registered Hosts' not in executions
+    assert 'connection_id=11' in inventory
+    assert 'connection_id=11' in executions
+    assert 'Change Connection' in inventory
+
+
+def test_profile_catalog_distinguishes_available_and_planned_workspaces():
+    app = create_app('testing')
+    with app.test_request_context('/platform-operations/infrastructure-automation/?tab=profiles'):
+        rendered = render_template(
+            PARTIAL,
+            active_tab='profiles',
+            total_connections=0,
+            selected_connection_id=None,
+            details=None,
+        )
+    for label in ('Kubernetes Lifecycle', 'Linux Hosts', 'Middleware &amp; Database', 'Network Automation'):
+        assert label in rendered
+    assert rendered.count('Open Workspace') == 1
+    assert rendered.count('>Unavailable</span>') == 3
+    assert 'data-kaori-automation-selected-scope' not in rendered
+    assert 'data-kaori-canonical-registry-filter' not in rendered
+
+
+def test_automation_overview_reuses_tenant_estate_components():
+    template = (ROOT / 'app/templates/infrastructure_automation/_overview.html').read_text()
+    assert 'resource_posture_grid.render(estate_metrics, columns=5)' in template
+    assert 'operational_section_card.render(' in template
+    assert 'Operational Attention & Activity' not in template
+    assert 'data-kaori-automation-oversight' in template
+    assert 'xl:grid-cols-2' in template
+    assert 'Needs Attention' in template
+    assert 'Recent Execution Activity' in template
+    assert 'components/states/_empty_state.html' in template
+    assert 'bg-surface-hover' not in template
+    assert 'operational_metric_card' not in template
+    assert 'workspace_summary_card' not in template
+
+
+def test_primary_navigation_precedes_hero_and_covers_foundation_surfaces():
+    workspace = (ROOT / 'app/templates/infrastructure_automation/_lifecycle_workspace.html').read_text()
+    assert workspace.index('workspace_tabs.render_navigation(') < workspace.index(
+        'infrastructure_automation/_hero.html'
+    )
+    assert 'class="min-w-0 space-y-6"' in workspace
+    assert 'data-kaori-automation-navigation' in workspace
+    assert 'class="pointer-events-none absolute inset-x-0 top-full"' in workspace
+    navigation_index = workspace.index('data-kaori-automation-navigation')
+    loading_index = workspace.index("loading_bar.render('infrastructure-automation-loading'")
+    hero_index = workspace.index('infrastructure_automation/_hero.html')
+    assert navigation_index < loading_index < hero_index
+    for label in (
+        'Overview',
+        'Hosts & Inventories',
+        'Profiles',
+        'Patching',
+        'Plans',
+        'Runs & Evidence',
+        'Schedules',
+        'Compliance',
+    ):
+        assert label in workspace
+    overview = (ROOT / 'app/templates/infrastructure_automation/_overview.html').read_text()
+    assert '_profiles.html' not in overview
+
+
+def test_planned_capabilities_are_read_only_and_do_not_require_a_connection():
+    app = create_app('testing')
+    with app.test_request_context('/platform-operations/infrastructure-automation/'):
+        for tab, label in (
+            ('patching', 'Patch Discovery'),
+            ('schedules', 'Scheduled Discovery'),
+            ('compliance', 'Baseline Evaluation'),
+        ):
+            rendered = render_template(
+                PARTIAL, active_tab=tab, total_connections=0, selected_connection_id=None, details=None
+            )
+            assert f'data-kaori-automation-planned="{tab}"' in rendered
+            assert label in rendered
+            assert 'Planned' in rendered
+            assert 'data-kaori-automation-selected-scope' not in rendered
+            assert '<form' not in rendered
+            assert 'Run Kubespray' not in rendered
+
+
+def test_overview_attention_and_empty_execution_use_independent_cards():
+    app = create_app('testing')
+    with app.test_request_context('/platform-operations/infrastructure-automation/'):
+        rendered = render_template(
+            'infrastructure_automation/_overview.html',
+            total_connections=1,
+            overview={
+                'host_assignments': 0,
+                'cluster_bindings': 0,
+                'executions': 0,
+                'attention': [SimpleNamespace(id=11, name='Kubespray Fixture')],
+                'connections_reviewed': 1,
+                'recent_jobs': [],
+            },
+        )
+    for label in (
+        'Automation Estate',
+        'Needs Attention',
+        'Kubespray Fixture',
+        'Validation Required',
+        'Review Lifecycle',
+        'Recent Execution Activity',
+        'No Automation Executions',
+        'Runs &amp; Evidence',
+        'not a full readiness assessment',
+    ):
+        assert label in rendered
+    assert 'connection_id=11' in rendered
+    assert 'tab=runs-evidence' in rendered
+    assert 'data-kaori-empty-state' in rendered
+    assert 'Automation Overview' not in rendered
+    assert 'Operational Attention &amp; Activity' not in rendered
+
+
+def test_overview_restricted_activity_does_not_expose_job_navigation():
+    app = create_app('testing')
+    with app.test_request_context('/platform-operations/infrastructure-automation/'):
+        rendered = render_template(
+            'infrastructure_automation/_overview.html',
+            total_connections=1,
+            overview={
+                'host_assignments': None,
+                'cluster_bindings': None,
+                'executions': None,
+                'recent_jobs': [SimpleNamespace(operation='hidden_operation')],
+            },
+        )
+    assert 'Jobs view permission is required.' in rendered
+    assert 'Hidden Operation' not in rendered
+    assert 'tab=runs-evidence' not in rendered
+
+
+def test_automation_hero_keeps_registration_and_execution_admission_independent():
+    app = create_app('testing')
+    with app.test_request_context('/platform-operations/infrastructure-automation/'):
+        registered = render_template('infrastructure_automation/_hero.html', total_connections=1)
+        empty = render_template('infrastructure_automation/_hero.html', total_connections=0)
+    assert 'Not Admitted' in registered
+    assert registered.count('>Not Admitted</span>') == 1
+    assert 'Open Ansible Integrations' in registered
+    assert 'data-kaori-hero-header-accessory="status"' in registered
+    assert 'Not Admitted' in empty
+    assert 'Register a source connection to begin.' in empty
+    assert 'Open Ansible Integrations' not in empty
+    assert 'data-kaori-hero-cta="integration-navigation"' not in empty

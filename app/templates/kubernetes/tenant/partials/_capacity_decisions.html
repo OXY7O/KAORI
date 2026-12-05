@@ -42,7 +42,8 @@
         none,
         none,
         header_actions=header_actions,
-        title_extra=title_info) }}
+        result_count=capacity_decision_pagination.total_items,
+        guide=title_info) }}
     <div class="{{ table_ui.inventory_filter_bar_classes() }}">
         {% call registry_ui.filter_form(
             'tenant.namespace_provisioning',

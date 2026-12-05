@@ -80,7 +80,7 @@ def _signed_admin_get(
     secret_key: str,
     region: str,
     timeout: int,
-    verify_ssl: bool,
+    verify_ssl: bool | str,
 ) -> tuple[Response | None, str | None]:
     prepared = requests.Request('GET', url, params=params).prepare()
     if not prepared.url:
@@ -153,7 +153,7 @@ def collect_bucket_quota(
     region: str,
     bucket_name: str,
     timeout: int,
-    verify_ssl: bool,
+    verify_ssl: bool | str,
 ) -> MinioQuotaEvidence:
     checked_at = datetime.now(UTC)
     parsed = urlsplit(endpoint)
@@ -229,7 +229,7 @@ def signed_admin_get(
     secret_key: str,
     region: str,
     timeout: int,
-    verify_ssl: bool,
+    verify_ssl: bool | str,
 ) -> tuple[Response | None, str | None]:
     return _signed_admin_get(
         request_get=request_get,

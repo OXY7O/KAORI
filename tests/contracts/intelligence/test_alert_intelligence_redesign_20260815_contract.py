@@ -14,7 +14,7 @@ def test_alert_intelligence_is_alert_operations_workspace() -> None:
     service = read('app/intelligence/alert_intelligence/service.py')
 
     assert 'Alert Operations' in page
-    assert 'Manage alert routing, silences, recovery, and incident evidence.' in page
+    assert 'Triage alerts, take ownership, review delivery, and verify recovery.' in page
     assert page.count('page_hero.meta_label(') == 3
     assert '_alert_intelligence_summary.html' in page
     assert '_alert_intelligence_workspace.html' in page
@@ -36,25 +36,28 @@ def test_active_alert_filters_are_tab_local_auto_refresh_and_keep_clear_filters(
     workspace = read('app/templates/intelligence/partials/_alert_intelligence_workspace.html')
     active = read('app/templates/intelligence/partials/_alert_ops_active.html')
 
-    assert 'Operational Context' in workspace
-    assert 'id="alert-intelligence-context-form"' in workspace
-    assert 'id="alert-intelligence-domain-select"' in workspace
-    assert 'id="alert-intelligence-asset-select"' in workspace
-    context_form = workspace.split('id="alert-intelligence-context-form"', 1)[1].split('</form>', 1)[0]
-    assert 'hx-get="{{ url_for(\'alert_intelligence.index\') }}"' in context_form
-    assert 'hx-trigger="change"' in context_form
+    context = read('app/templates/intelligence/partials/_alert_intelligence_context.html')
+    context_form = read('app/templates/intelligence/partials/_alert_scope_form.html')
+    assert 'data-kaori-native-dialog' in context
+    assert 'Change Scope' in context
+    assert 'id="alert-intelligence-context-form"' not in workspace
+    assert 'id="alert-intelligence-context-form"' in context_form
+    assert 'id="alert-intelligence-domain-select"' in context_form
+    assert 'id="alert-intelligence-asset-select"' in context_form
+    assert 'hx-trigger="submit"' in context_form
     assert 'name="domain"' in context_form
     assert 'name="asset"' in context_form
-    assert 'hx-disabled-elt=' not in context_form
-    assert 'hx-include=' not in context_form
+    assert 'Apply Scope' in context_form
+    assert 'hx-trigger="change"' in context_form
+    assert 'hx-params="tab,domain"' in context_form
     assert 'id="alert-operations-filter-form"' in active
     assert 'id="alert-operations-active-registry"' in active
     assert 'alert-operations-active-loading' in active
     assert 'loading_bar.render' in active
     assert 'Active Alert Triage' in active
-    assert 'Triage Guidance' in active
+    assert 'Triage Guidance' not in active
     assert 'bg-kaori-soft' in active
-    assert 'Quick Views' in active
+    assert 'Quick Views' not in active
     assert 'hx-trigger="change, input changed delay:350ms"' in active
     assert 'from:select' not in active.split('id="alert-operations-filter-form"', 1)[1].split('</form>', 1)[0]
     assert 'Search' in active
@@ -90,7 +93,7 @@ def test_alert_operations_sections_own_distinct_operator_responsibilities() -> N
         'Verification Evidence',
     ):
         assert required in case_workspace
-    for required in ('Routing & Channels', 'Policy Registry', 'Channel Readiness', 'Routing Guidance', 'New Policy'):
+    for required in ('Routing & Channels', 'Policy Registry', 'Channel Readiness', 'View Channels', 'New Policy'):
         assert required in routing
     assert "table_ui.table_classes('w-full table-fixed')" in routing
     assert 'overflow-x-auto' not in routing
@@ -99,7 +102,10 @@ def test_alert_operations_sections_own_distinct_operator_responsibilities() -> N
     assert 'data-resource-detail-toggle' in routing
     assert 'alert_intelligence.routing_policy_details' in routing
     assert 'table_registry.footer' in routing
-    assert 'max-h-[30rem]' in routing
+    assert 'max-h-[30rem]' not in routing
+    assert 'data-dialog-target="alert-channel-readiness-dialog"' in routing
+    assert 'Routing Guidance' not in routing
+    assert 'Routing Guidance' in workspace
     assert 'Template Registry' in templates
     assert '<details class="group bg-surface-card">' in templates
     assert 'Save Override' in templates

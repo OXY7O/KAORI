@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import os
 from collections.abc import Callable
 from time import perf_counter, sleep
 from typing import Any
@@ -17,6 +16,8 @@ from app.integrations.registry.providers.harbor.exceptions import (
     HarborResponseError,
 )
 from app.integrations.registry.providers.harbor.transport_policy import validate_harbor_endpoint
+from app.security.public_ca import scoped_public_ca as _request_ca
+from app.security.public_ca import validate_public_ca
 
 _TRANSIENT_STATUS_CODES = frozenset({429, 502, 503, 504})
 
@@ -40,6 +41,7 @@ class HarborClient:
         password: str | None = None,
         timeout: int = 5,
         verify_ssl: bool = True,
+        tls_ca_pem: str | None = None,
         retry_policy: HarborRetryPolicy | None = None,
     ) -> None:
         self.endpoint = validate_harbor_endpoint(endpoint, verify_ssl=verify_ssl)
@@ -48,6 +50,9 @@ class HarborClient:
         self.password = password
         self.timeout = max(1, min(int(timeout or 5), 30))
         self.verify_ssl = bool(verify_ssl)
+        if tls_ca_pem is not None:
+            validate_public_ca(tls_ca_pem.encode('ascii'))
+        self.tls_ca_pem = tls_ca_pem
         retry_policy = retry_policy or HarborRetryPolicy()
         self.transport_retries = max(0, min(int(retry_policy.transport_retries or 0), 3))
         self.retry_backoff_seconds = max(0.0, min(float(retry_policy.backoff_seconds or 0.0), 2.0))
@@ -309,15 +314,17 @@ class HarborClient:
         request_headers.update(headers or {})
         last_transport_error: requests.RequestException | None = None
         for attempt in range(self.transport_retries + 1):
+            validate_harbor_endpoint(self.endpoint, verify_ssl=self.verify_ssl)
             try:
-                response = _direct_get(
-                    f'{self.endpoint}{path}',
-                    params=params,
-                    auth=auth,
-                    timeout=self.timeout,
-                    verify=os.getenv('INTEGRATION_HARBOR_CA_BUNDLE', '').strip() or True,
-                    headers=request_headers,
-                )
+                with _request_ca(self.tls_ca_pem) as verify:
+                    response = _direct_get(
+                        f'{self.endpoint}{path}',
+                        params=params,
+                        auth=auth,
+                        timeout=self.timeout,
+                        verify=verify,
+                        headers=request_headers,
+                    )
             except requests.RequestException as exc:
                 last_transport_error = exc
                 if attempt >= self.transport_retries:

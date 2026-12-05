@@ -79,6 +79,7 @@
         const previewPeriod = documentRoot.getElementById('preview-period')
         const previewSections = documentRoot.getElementById('preview-sections')
         const previewIncludedSections = documentRoot.getElementById('preview-included-sections')
+        const previewSectionLabelTemplate = documentRoot.querySelector('[data-preview-section-label-template]')
         const previewOutputFormat = documentRoot.getElementById('preview-output-format')
         const previewReportScopeRequirement = documentRoot.getElementById('preview-report-scope-requirement')
         const previewReportSectionCount = documentRoot.getElementById('preview-report-section-count')
@@ -140,6 +141,13 @@
             })
         }
 
+        function syncReadinessGlyph(wrapper, isReady) {
+            if (!wrapper) return
+            wrapper.querySelectorAll('[data-readiness-glyph]').forEach(function (glyph) {
+                glyph.classList.toggle('hidden', glyph.dataset.readinessGlyph !== (isReady ? 'normal' : 'warning'))
+            })
+        }
+
         function setReadinessItemTone(icon, status, isReady) {
             if (icon) {
                 icon.setAttribute(
@@ -159,13 +167,7 @@
                 : 'inline-flex min-h-6 shrink-0 items-center gap-1 rounded-md border border-status-warning-border bg-status-warning-soft px-2 py-0.5 text-xs font-semibold leading-4 text-status-warning-text'
 
             const statusIcon = status.querySelector('[data-readiness-status-icon]')
-            if (statusIcon) {
-                statusIcon.setAttribute('data-lucide', isReady ? 'check' : 'triangle-alert')
-                statusIcon.setAttribute(
-                    'class',
-                    isReady ? 'h-3 w-3 shrink-0 text-status-normal' : 'h-3 w-3 shrink-0 text-status-warning'
-                )
-            }
+            syncReadinessGlyph(statusIcon, isReady)
         }
 
         function setReadinessStatusLabel(status, label) {
@@ -187,8 +189,8 @@
                 button.disabled = !isVisited
                 button.setAttribute('aria-current', isCurrent ? 'step' : 'false')
                 button.className = isCurrent
-                    ? 'flex w-full items-center gap-2 rounded-lg border border-kaori-primary/40 bg-kaori-soft px-3 py-2.5 text-left transition'
-                    : 'flex w-full items-center gap-2 rounded-lg border border-outline-subtle bg-surface-card px-3 py-2.5 text-left transition hover:border-kaori-primary/40 disabled:cursor-not-allowed disabled:opacity-60'
+                    ? 'flex h-full min-h-14 w-full items-center gap-2 rounded-lg border border-kaori-primary/40 bg-kaori-soft px-3 py-2.5 text-left transition'
+                    : 'flex h-full min-h-14 w-full items-center gap-2 rounded-lg border border-outline-subtle bg-surface-card px-3 py-2.5 text-left transition hover:border-kaori-primary/40 disabled:cursor-not-allowed disabled:opacity-60'
 
                 const marker = button.querySelector('[data-wizard-step-marker]')
                 if (marker) {
@@ -229,18 +231,10 @@
             }
             if (readinessSummary) {
                 readinessSummary.className = isReady
-                    ? 'flex min-w-0 items-start gap-2 text-xs leading-5 text-status-normal-text'
-                    : 'flex min-w-0 items-start gap-2 text-xs leading-5 text-status-warning-text'
+                    ? 'mt-3 flex min-w-0 items-start gap-2 border-t border-outline-subtle pt-3 text-xs leading-5 text-status-normal-text'
+                    : 'mt-3 flex min-w-0 items-start gap-2 border-t border-outline-subtle pt-3 text-xs leading-5 text-status-warning-text'
             }
-            if (readinessSummaryIcon) {
-                readinessSummaryIcon.setAttribute('data-lucide', isReady ? 'circle-check' : 'circle-alert')
-                readinessSummaryIcon.setAttribute(
-                    'class',
-                    isReady
-                        ? 'mt-0.5 h-4 w-4 shrink-0 text-status-normal'
-                        : 'mt-0.5 h-4 w-4 shrink-0 text-status-warning'
-                )
-            }
+            syncReadinessGlyph(readinessSummaryIcon, isReady)
             if (readinessSummaryText) {
                 readinessSummaryText.textContent = isReady
                     ? 'Scope and artifact requirements are valid. The request is ready to queue.'
@@ -251,13 +245,7 @@
             if (previewEligibilityStatus) {
                 previewEligibilityStatus.className = isReady ? readyStatusClasses : warningStatusClasses
             }
-            if (previewEligibilityIcon) {
-                previewEligibilityIcon.setAttribute('data-lucide', isReady ? 'circle-check' : 'triangle-alert')
-                previewEligibilityIcon.setAttribute(
-                    'class',
-                    isReady ? 'h-3 w-3 shrink-0 text-status-normal' : 'h-3 w-3 shrink-0 text-status-warning'
-                )
-            }
+            syncReadinessGlyph(previewEligibilityIcon, isReady)
             if (previewEligibilityLabel) {
                 previewEligibilityLabel.textContent = isReady ? 'Ready to Queue' : 'Action Required'
             }
@@ -337,9 +325,27 @@
                 previewSections.textContent = selectedCount + ' ' + sectionStateLabel
             }
             if (previewIncludedSections) {
-                previewIncludedSections.textContent = selectedLabels.length
-                    ? selectedLabels.join(', ')
-                    : 'No sections selected.'
+                const labels = selectedLabels.length ? selectedLabels : ['No sections selected.']
+                previewIncludedSections.replaceChildren(
+                    ...labels.map(function (label) {
+                        const item = document.createElement('li')
+                        item.className = 'min-w-0 max-w-full'
+                        if (selectedLabels.length && previewSectionLabelTemplate) {
+                            const content = previewSectionLabelTemplate.content.cloneNode(true)
+                            const name = content.querySelector('.kaori-semantic-label > span')
+                            if (name) {
+                                name.textContent = label
+                                item.appendChild(content)
+                                return item
+                            }
+                        }
+                        const name = document.createElement('span')
+                        name.className = 'text-xs leading-5 text-content-muted'
+                        name.textContent = label
+                        item.appendChild(name)
+                        return item
+                    })
+                )
             }
             if (selectedSectionValidation) {
                 selectedSectionValidation.classList.toggle('hidden', selectedCount > 0)
@@ -371,14 +377,16 @@
             const selectedSections = new Set(getSelectedSections())
             const selectedOptions = sectionOptionsByReportType[reportTypeSelect.value] || []
 
-            selectedSectionList.className = 'mt-3 grid gap-2 sm:grid-cols-2'
+            selectedSectionList.className = inventoryContractLocked
+                ? 'grid gap-3 sm:grid-cols-2 xl:grid-cols-3'
+                : 'grid gap-3 sm:grid-cols-2'
             selectedSectionList.replaceChildren()
 
             selectedOptions.forEach(function (section) {
                 if (inventoryContractLocked) {
                     const row = document.createElement('div')
                     row.className =
-                        'flex min-w-0 items-start gap-2.5 rounded-lg border border-outline-subtle bg-surface-hover px-3 py-3'
+                        'flex min-w-0 items-start gap-3 rounded-lg border border-outline-subtle bg-surface-subtle p-4'
                     const marker = document.createElement('span')
                     marker.className =
                         'inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-kaori-soft text-kaori-primary'
@@ -410,7 +418,7 @@
 
                 const label = document.createElement('label')
                 label.className =
-                    'flex min-w-0 cursor-pointer items-start gap-2.5 rounded-lg border border-outline-subtle bg-surface-card px-3 py-3 transition hover:border-kaori-primary/40 hover:bg-kaori-soft/30'
+                    'flex min-w-0 cursor-pointer items-start gap-3 rounded-lg border border-outline-subtle bg-surface-card p-4 transition hover:border-kaori-primary/40 hover:bg-kaori-soft/30 focus-within:ring-1 focus-within:ring-kaori-primary/30'
                 const input = document.createElement('input')
                 input.type = 'checkbox'
                 input.name = 'sections'
@@ -574,8 +582,8 @@
             if (wizardContentGuidance) {
                 wizardContentGuidance.textContent =
                     reportType.family === 'inventory'
-                        ? 'Inventory content is contract-locked so workbook structure stays consistent across generations.'
-                        : 'Analytics content is selectable. At least one published section must remain selected before the request can be queued.'
+                        ? 'Inventory content is contract-locked for consistent workbook structure.'
+                        : 'Analytics content is selectable; keep at least one published section selected.'
             }
             if (previewReportType) previewReportType.textContent = reportType.label
             if (previewReportDescription) previewReportDescription.textContent = reportType.description
@@ -755,10 +763,10 @@
             }
             if (scopeTipCopy) {
                 scopeTipCopy.textContent = objectStorageScope
-                    ? 'This report is bound to one registered Object Storage system; Kubernetes cluster and namespace fields are not part of the contract.'
+                    ? 'One registered storage system; no cluster or namespace scope.'
                     : artifactRegistryScope
-                      ? 'This report is bound to one active Artifact Registry integration and renders committed KAORI evidence only.'
-                      : 'This report is bound to one Kubernetes cluster; namespace optionally narrows the selected cluster.'
+                      ? 'One active registry; committed KAORI evidence only.'
+                      : 'One cluster; optionally narrow by namespace.'
             }
             if (selectedReportScope)
                 selectedReportScope.textContent = objectStorageScope

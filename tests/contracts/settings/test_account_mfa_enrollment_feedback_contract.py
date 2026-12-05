@@ -15,6 +15,8 @@ from app.settings.routes import _mfa_account_error_message
     [
         ('Sign in again before changing MFA.', 'Sign out and sign back in'),
         ('Your current password was not accepted.', 'Verify your password'),
+        ('Recent sign-in required before changing MFA.', 'within five minutes'),
+        ('Verified provider reauthentication is required.', 'identity provider must verify'),
         ('MFA is already enrolled.', 'recovery section'),
         ('Start MFA enrollment again.', 'Generate a new setup key'),
         ('MFA enrollment expired; start again.', 'Setup key expired'),
@@ -36,8 +38,10 @@ def test_existing_route_distinguishes_expired_form_and_service_errors() -> None:
     routes = (Path(__file__).resolve().parents[3] / 'app/settings/routes.py').read_text(encoding='utf-8')
     assert "validate_csrf(request.form.get('csrf_token'))" in routes
     assert 'if not login_fresh():' in routes
-    assert "if action in {'begin', 'regenerate'} and user.auth_source == 'database':" in routes
-    assert 'mfa_setup_secret = begin_mfa_enrollment(user)' in routes
+    assert "if user.auth_source == 'database' else None" in routes
+    assert 'user.check_password(password)' not in routes
+    assert 'mfa_setup_secret = begin_mfa_enrollment(' in routes
+    assert 'expected_generation=generation, current_password=password' in routes
     assert 'except ValidationError:' in routes
     assert 'except MfaVerificationError as exc:' in routes
     rejection = routes.split('except MfaVerificationError as exc:', 1)[1].split(
@@ -53,3 +57,32 @@ def test_existing_route_distinguishes_expired_form_and_service_errors() -> None:
     assert 'queue_operational_feedback(mfa_toast)' in routes
     assert 'mfa_feedback' not in routes
     assert "response.headers['Cache-Control'] = 'no-store'" in routes
+
+
+def test_required_mfa_enrollment_and_recovery_responses_are_sensitive() -> None:
+    routes = (Path(__file__).resolve().parents[3] / 'app/access/authentication/routes.py').read_text(encoding='utf-8')
+    challenge = routes.split('def mfa_challenge():', 1)[1].split('def _session_lifecycle_payload', 1)[0]
+    assert "expected_generation=pending['version']" in challenge
+    assert "'access/authentication/mfa_enrollment.html'" in challenge
+    assert "'access/authentication/mfa_recovery_codes.html'" in challenge
+    for header in (
+        "response.headers['Cache-Control'] = 'no-store'",
+        "response.headers['Pragma'] = 'no-cache'",
+        "response.headers['Referrer-Policy'] = 'no-referrer'",
+    ):
+        assert challenge.count(header) == 2
+
+
+def test_required_enrollment_cancellation_does_not_admit_primary_only_login() -> None:
+    root = Path(__file__).resolve().parents[3]
+    routes = (root / 'app/access/authentication/routes.py').read_text(encoding='utf-8')
+    template = (root / 'app/templates/access/authentication/mfa_enrollment.html').read_text(encoding='utf-8')
+    branch = routes.split("elif action == 'cancel':", 1)[1].split("elif action == 'confirm'", 1)[0]
+    assert "expected_generation=pending['version']" in branch
+    assert 'authenticated=False' in branch
+    assert 'external_credential_proof=external_proof' in branch
+    assert 'session.pop(MFA_PENDING_SESSION_KEY, None)' in branch
+    assert "return redirect(url_for('auth.login'))" in branch
+    assert 'complete_pending_mfa_login' not in branch
+    assert '{% if pending_setup_owned %}' in template
+    assert 'name="mfa_action" value="cancel"' in template

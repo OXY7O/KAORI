@@ -23,12 +23,12 @@ def test_overview_two_large_blocks_keep_visible_operational_icons() -> None:
     assert 'data-lucide="{{ item.icon }}"' in posture
     evidence_tile = read(ROOT / 'app/templates/components/operational_evidence_tile.html')
     assert '{% import "components/operational_evidence_tile.html" as evidence_tile %}' in estate
-    assert "evidence_tile.snapshot(item.label, item.value, item.icon, 'Retained family')" in estate
+    assert 'evidence_tile.snapshot(item.label, item.value, item.icon, none, compact=true)' in estate
     assert 'data-lucide="{{ icon }}"' in evidence_tile
     assert "'icon': 'calendar-range'" in service
     assert "'icon': 'chart-no-axes-combined'" in service
     assert 'Reporting Operational Posture' in posture
-    assert 'Report Coverage &amp; Artifact Estate' in estate
+    assert 'Reporting Domain Coverage' in estate
 
 
 def test_report_detail_storage_probe_is_failure_tolerant() -> None:
@@ -66,3 +66,18 @@ def test_report_download_storage_failure_returns_friendly_feedback() -> None:
     assert 'Unable to access report artifact for download.' in service
     assert 'Report storage is temporarily unavailable. Restore storage connectivity and try again.' in service
     assert 'except Exception:' in service
+
+
+def test_recovery_hero_preserves_reports_identity_and_shared_context() -> None:
+    template = read(ROOT / 'app/templates/reports/_unavailable.html')
+    hero = template.split('data-kaori-hero-state="degraded"', 1)[1].split('data-reports-recovery-panel', 1)[0]
+    for title in ('Overview', 'Generated', 'Storage'):
+        assert f"set hero_title = '{title}'" in template
+    assert 'page_hero.persistent_metadata(hero_metadata)' in hero
+    assert 'page_hero.blocked_context_body(' in hero
+    assert 'hero_metrics' in hero
+    assert 'Protected Degraded Mode' not in hero
+    assert 'Raw Error Hidden' not in hero
+    assert 'payload.retry_url' not in hero
+    assert 'payload.storage_url' not in hero
+    assert 'recovery_context and current_user.has_permission' in template

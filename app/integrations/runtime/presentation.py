@@ -186,6 +186,7 @@ def runtime_history_view(
     rows: list[IntegrationRuntimeObservation],
     *,
     pagination: dict[str, object],
+    job_public_ids: Mapping[int, str] | None = None,
 ) -> dict[str, object]:
     per_page = _safe_int(pagination.get('per_page'), default=5)
     rendered_source_rows = rows[:per_page]
@@ -211,6 +212,7 @@ def runtime_history_view(
         diagnostics = _diagnostic_rows(row.diagnostics or [])
         lifecycle_context = _kubernetes_lifecycle_context(row.integration_type, metadata)
         effective_status = _effective_runtime_posture(row.health_status, row.readiness)
+        job_execution_id = snapshot.get('job_execution_id')
         rendered_rows.append(
             {
                 'id': row.id,
@@ -219,6 +221,15 @@ def runtime_history_view(
                 'observed_at_display': present_user_datetime(row.observed_at, empty='Unknown', include_seconds=True),
                 'trigger_type': row.trigger_type,
                 'trigger_type_label': present_key_label(row.trigger_type),
+                'operation_label': (
+                    present_key_label(snapshot.get('operation') or 'unclassified')
+                    if row.integration_type == 'source_control' and row.provider_key == 'github'
+                    else None
+                ),
+                'job_execution_id': job_execution_id,
+                'job_execution_public_id': (job_public_ids or {}).get(job_execution_id)
+                if isinstance(job_execution_id, int) and not isinstance(job_execution_id, bool)
+                else None,
                 'readiness': row.readiness,
                 'readiness_label': present_key_label(row.readiness),
                 'health_status': row.health_status,

@@ -334,7 +334,7 @@ def test_jobs_catalog_footer_follows_data_lifecycle_boundary_guidance_pattern() 
     jobs = _read('app/templates/platform_operations/jobs/configuration/_workspace.html')
     lifecycle = _read('app/templates/platform_operations/data_lifecycle/index.html')
     assert "current_user.has_permission('jobs.view')" in jobs
-    assert 'jobs-configuration-catalog-guide' in jobs
+    assert 'jobs-configuration-execution-boundary-description' in jobs
     assert 'data-lifecycle-execution-boundary' in lifecycle
 
     job_footer = jobs.split('<footer ', 1)[1].split('</footer>', 1)[0]
@@ -344,14 +344,15 @@ def test_jobs_catalog_footer_follows_data_lifecycle_boundary_guidance_pattern() 
             'flex shrink-0 items-center justify-between gap-2',
             'flex min-w-0 items-center gap-1.5',
             'title="Execution Boundary"',
-            "placement='top'",
-            "variant='guide'",
+            'aria-describedby=',
+            'class="sr-only"',
             'Jobs &amp; Executions',
             'aria-label="Open Jobs & Executions"',
             "current_user.has_permission('jobs.view')",
             "url_for('jobs.executions')",
         ):
             assert component in footer
+        assert 'info_tip.render(' not in footer
         assert 'overflow-x-auto' not in footer
         assert 'overflow-y-auto' not in footer
         assert 'flex-wrap' not in footer
@@ -359,3 +360,20 @@ def test_jobs_catalog_footer_follows_data_lifecycle_boundary_guidance_pattern() 
     assert '<span class="sr-only">Jobs shown:</span>' in jobs
     assert 'x-text="visibleJobCount"' in jobs.split('<footer ', 1)[0]
     assert 'x-text="visibleJobCount"' not in job_footer
+
+
+def test_job_configuration_title_metadata_and_policy_guides() -> None:
+    from jinja2 import Environment
+
+    root = 'app/templates/platform_operations/jobs/configuration/'
+    overview = _read(root + '_job_overview.html')
+    activity = _read(root + '_execution_activity.html')
+    policy = _read(root + '_schedule_policy.html')
+    for source in (overview, activity, policy):
+        Environment().parse(source)
+    assert "table_label.count_text(overview_metrics|length, 'Indicator')" in overview
+    assert "table_label.metadata_label(definition.queue_name, icon='network')" in activity
+    assert "table_label.count_text(selected_job.recent_jobs|length, 'Record')" in activity
+    assert policy.count("variant='guide'") == 2
+    assert 'jobs-schedule-policy-guide' in policy
+    assert 'jobs-manual-policy-guide' in policy

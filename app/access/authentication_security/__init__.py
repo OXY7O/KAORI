@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+from dataclasses import asdict
 from datetime import UTC, datetime, timedelta
 from typing import cast
 
-from flask import Blueprint, abort, current_app, redirect, render_template, request, url_for
-from flask_login import current_user, logout_user
+from flask import Blueprint, abort, current_app, redirect, render_template, request, session, url_for
+from flask_login import current_user, login_fresh, logout_user
 from flask_wtf.csrf import validate_csrf
 from sqlalchemy import func, update
 from sqlalchemy.exc import SQLAlchemyError
@@ -19,12 +20,18 @@ from app.access.authentication.bot_protection.turnstile import (
     _configuration_ready,
     verify_turnstile,
 )
+from app.access.authentication.lockout_governance import GovernanceEvidence, stage_policy_change
+from app.access.authentication.lockout_policy import LockoutMode
+from app.access.authentication.login_protection import LoginProtectionUnavailable
 from app.access.authentication.mfa.audit import stage_authentication_security_event
 from app.access.authentication.mfa.policy import MfaPolicyMode
 from app.access.authentication.mfa.service import mfa_enrolled, mfa_policy_mode
-from app.access.authentication.session import clear_authenticated_session
+from app.access.authentication.session import clear_authenticated_session, parse_authenticated_user_identifier
+from app.access.authentication.session_lifecycle import SessionPolicy
+from app.access.authentication_security.presentation import security_policy_summary, security_tab_badges
 from app.access.rbac.decorators import permission_required
 from app.extensions.db import db
+from app.extensions.limiter import limiter
 from app.models import User
 from app.models.authentication_security import AuthenticationSecurityPolicy
 from app.platform_operations.notifications.feedback import (
@@ -34,6 +41,7 @@ from app.platform_operations.notifications.feedback import (
     queue_operational_feedback,
 )
 from app.platform_operations.notifications.service import queue_transient_feedback
+from app.security.credentials import CredentialEncryptionError
 
 bp = Blueprint('authentication_security', __name__)
 
@@ -41,6 +49,7 @@ _TABS = (
     ('overview', 'Overview', 'layout-dashboard'),
     ('mfa', 'Multi-Factor Authentication', 'shield-check'),
     ('bot', 'Bot Protection', 'bot'),
+    ('login-protection', 'Login Protection', 'shield-alert'),
     ('sessions', 'Session Security', 'monitor-check'),
 )
 
@@ -57,10 +66,23 @@ def index():
     tabs = tuple(
         (key, label, icon, url_for('access.authentication_security.index', tab=key)) for key, label, icon in _TABS
     )
-    submenu_tabs = tuple((key, label, icon, None, href) for key, label, icon, href in tabs)
     row = db.session.get(AuthenticationSecurityPolicy, 1)
+    mfa_mode = mfa_policy_mode()
+    bot_mode = row.bot_mode if row is not None else 'disabled'
+    lockout_mode = row.lockout_mode if row is not None else 'disabled'
+    tab_badges = security_tab_badges(mfa_mode, bot_mode, lockout_mode)
+    security_summary = security_policy_summary(mfa_mode, bot_mode, lockout_mode)
+    submenu_tabs = tuple((key, label, icon, href, tab_badges.get(key)) for key, label, icon, href in tabs)
     context = {
-        'bot_mode': row.bot_mode if row is not None else 'disabled',
+        'lockout_mode': lockout_mode,
+        'lockout_revision': row.lockout_revision if row is not None else 1,
+        'lockout_initialized': row is not None,
+        'lockout_monitor_allowed': bool(current_app.config.get('AUTH_LOCKOUT_MONITOR_ALLOWED')),
+        'lockout_enforcement_allowed': bool(current_app.config.get('AUTH_LOCKOUT_ENFORCEMENT_ALLOWED')),
+        'can_manage_lockout': bool(
+            current_user.has_permission('identity_providers.manage') and current_user.auth_source == 'database'
+        ),
+        'bot_mode': bot_mode,
         'bot_provider_key': row.bot_provider_key if row is not None else 'cloudflare_turnstile',
         'bot_site_key': row.bot_site_key if row is not None else '',
         'bot_hostname': row.bot_hostname if row is not None else '',
@@ -69,8 +91,10 @@ def index():
         'active_tab': active_tab,
         'tabs': tabs,
         'submenu_tabs': submenu_tabs,
+        'security_summary': security_summary,
         'mfa_modes': tuple(mode.value for mode in MfaPolicyMode),
-        'mfa_policy_mode': mfa_policy_mode(),
+        'mfa_policy_mode': mfa_mode,
+        'session_policy': SessionPolicy.from_record(row),
         'can_manage_authentication_security': current_user.has_permission('identity_providers.manage'),
         'bot_providers': bot_provider_definitions(),
     }
@@ -96,6 +120,92 @@ def queue_committed_mfa_policy_feedback(*, status: str, title: str, message: str
             )
         )
     )
+
+
+@bp.post('/session/policy')
+@permission_required('identity_providers.manage')
+def save_session_policy():
+    """Persist policy and invalidate generations atomically; no-op is audit-only."""
+    try:
+        validate_csrf(request.form.get('csrf_token'))
+        remember = request.form.get('session_regular_remember')
+        if remember not in ('enabled', 'disabled'):
+            raise ValueError('Invalid Remember Me policy.')
+        requested = SessionPolicy(
+            privileged_idle_minutes=int(request.form.get('session_privileged_idle_minutes', '')),
+            privileged_absolute_hours=int(request.form.get('session_privileged_absolute_hours', '')),
+            regular_idle_minutes=int(request.form.get('session_regular_idle_minutes', '')),
+            regular_absolute_hours=int(request.form.get('session_regular_absolute_hours', '')),
+            warning_minutes=int(request.form.get('session_warning_minutes', '')),
+            regular_remember=remember == 'enabled',
+        )
+    except (ValidationError, TypeError, ValueError):
+        abort(400)
+    if request.form.get('acknowledge_session_policy_impact') != 'yes':
+        abort(400)
+
+    actor = cast(User, current_user._get_current_object())
+    try:
+        policy = db.session.get(AuthenticationSecurityPolicy, 1, with_for_update=True)
+        previous = SessionPolicy.from_record(policy)
+        changed = previous != requested
+        if changed:
+            if policy is None:
+                policy = AuthenticationSecurityPolicy(id=1)
+                db.session.add(policy)
+            policy.session_privileged_idle_minutes = requested.privileged_idle_minutes
+            policy.session_privileged_absolute_hours = requested.privileged_absolute_hours
+            policy.session_regular_idle_minutes = requested.regular_idle_minutes
+            policy.session_regular_absolute_hours = requested.regular_absolute_hours
+            policy.session_warning_minutes = requested.warning_minutes
+            policy.session_regular_remember = requested.regular_remember
+            # Revoke all existing human generations, including inactive users.
+            # A subsequent enablement must not resurrect a cookie governed by
+            # a previous policy. Worker identities are not User sessions.
+            db.session.execute(
+                update(User).values(
+                    auth_session_version=func.coalesce(User.auth_session_version, 1) + 1,
+                    auth_session_issued_at=None,
+                    auth_session_activity_at=None,
+                    updated_at=User.updated_at,
+                )
+            )
+        db.session.add(
+            stage_authentication_security_event(
+                actor,
+                action='session_policy_changed' if changed else 'session_policy_unchanged',
+                authenticated=True,
+                success=True,
+                previous_policy=asdict(previous),
+                next_policy=asdict(requested),
+            )
+        )
+        db.session.commit()
+    except (SQLAlchemyError, ValueError):
+        db.session.rollback()
+        current_app.logger.warning('Session policy change was not committed.', exc_info=True)
+        queue_transient_feedback(
+            status='error',
+            title='Session policy not saved',
+            message='The policy could not be committed; no session changes were applied.',
+        )
+        abort(503)
+
+    if changed:
+        logout_user()
+        clear_authenticated_session()
+        queue_committed_mfa_policy_feedback(
+            status='success',
+            title='Session policy updated',
+            message='Session policy saved and existing sessions revoked; sign in again to continue.',
+        )
+        return redirect(url_for('auth.login'))
+    queue_committed_mfa_policy_feedback(
+        status='info',
+        title='Session policy unchanged',
+        message='The selected session policy is already active; no sessions were revoked.',
+    )
+    return redirect(url_for('access.authentication_security.index', tab='sessions'))
 
 
 @bp.post('/mfa/policy')
@@ -340,3 +450,66 @@ def test_bot_provider():
         current_app.logger.warning('Bot provider verification evidence could not be saved.', exc_info=True)
         abort(503)
     return redirect(url_for('access.authentication_security.index', tab='bot'))
+
+
+@bp.post('/login-protection/policy')
+@permission_required('identity_providers.manage')
+@limiter.limit(lambda: current_app.config.get('AUTH_LOGIN_RATE_LIMIT', '5 per minute'))
+def save_lockout_policy():
+    destination = url_for(
+        'access.authentication_security.index', tab='login-protection', _anchor='login-protection-control'
+    )
+    try:
+        validate_csrf(request.form.get('csrf_token'))
+        if request.form.get('acknowledge_lockout_impact') != 'yes':
+            raise ValueError('Acknowledgement required.')
+        requested = LockoutMode(request.form.get('lockout_mode', ''))
+        revision = int(request.form.get('lockout_revision', ''))
+        evidence = GovernanceEvidence.parse(request.form.get('ticket', ''), request.form.get('reason', ''))
+        actor_id, generation = parse_authenticated_user_identifier(session.get('_user_id'))
+        if not login_fresh() or actor_id != current_user.id or generation is None:
+            abort(403)
+    except (ValidationError, ValueError, TypeError):
+        abort(400)
+    try:
+        changed = stage_policy_change(
+            actor_id=actor_id,
+            generation=generation,
+            requested=requested,
+            expected_revision=revision,
+            evidence=evidence,
+            password=request.form.get('current_password', ''),
+            code=request.form.get('verification_code', ''),
+        )
+        db.session.commit()
+    except (ValueError, LoginProtectionUnavailable):
+        db.session.rollback()
+        queue_transient_feedback(
+            status='warning',
+            title='Login protection not saved',
+            message='Verify administrator assurance, current policy revision and activation prerequisites.',
+        )
+        return redirect(destination)
+    except (SQLAlchemyError, CredentialEncryptionError):
+        db.session.rollback()
+        queue_transient_feedback(
+            status='error',
+            title='Login protection not saved',
+            message='The security change could not be committed.',
+        )
+        return redirect(destination)
+    queue_operational_feedback(
+        build_operational_feedback(
+            OperationalFeedbackSpec(
+                status='success' if changed else 'info',
+                title='Login protection updated' if changed else 'Policy unchanged',
+                message='Committed policy recorded. Existing authenticated sessions are unchanged.',
+                activity_audit_saved=True,
+                notification_deck_visible=changed,
+                delivery_policy=OperationalDeliveryPolicy.PERSISTENT
+                if changed
+                else OperationalDeliveryPolicy.AUDIT_ONLY,
+            )
+        )
+    )
+    return redirect(destination)

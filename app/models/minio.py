@@ -49,6 +49,7 @@ class MinioInstance(db.Model):
     addressing_style: Mapped[str] = mapped_column(String(20), nullable=False, default='path')
     timeout: Mapped[int] = mapped_column(Integer, nullable=False, default=5)
     verify_ssl: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    tls_ca_pem: Mapped[str | None] = mapped_column(Text, nullable=True)
     declared_release: Mapped[str] = mapped_column(String(96), nullable=False)
     detected_product: Mapped[str | None] = mapped_column(String(80), nullable=True)
     observed_server_header: Mapped[str | None] = mapped_column(String(255), nullable=True)

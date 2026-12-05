@@ -24,7 +24,18 @@ def test_registry_controls_are_owned_by_one_shared_component() -> None:
     assert 'data-kaori-canonical-registry-pagination' in component
     assert 'data-kaori-canonical-registry-footer' in component
     assert 'hx-trigger="change, input changed delay:450ms"' in component
-    assert 'hx-sync="closest section:replace"' in component
+    for name in ('filter_form', 'clear_filters_link', 'footer'):
+        macro = component.split(f'{{% macro {name}(', 1)[1].split('{%- endmacro %}', 1)[0]
+        signature = macro.split('-%}', 1)[0]
+        assert "sync='closest section:replace'" in signature, name
+        if name == 'clear_filters_link':
+            assert 'sync=sync' in macro
+        else:
+            assert 'hx-sync="{{ sync }}"' in macro, name
+
+    clear_action = component.split('{% macro clear_filters_action(', 1)[1].split('{%- endmacro %}', 1)[0]
+    assert 'hx-sync="{{ sync }}"' in clear_action
+    assert component.count('hx-sync="{{ sync }}"') >= 3
     assert "page_param='page'" in component
     assert "per_page_param='per_page'" in component
     assert '<input type="hidden" name="{{ page_param }}" value="1">' in component

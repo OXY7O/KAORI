@@ -66,7 +66,13 @@ def test_intelligence_operational_context_and_queue_share_primary_heading_scale(
     active = read('app/templates/intelligence/partials/_alert_ops_active.html')
     automation = read('app/templates/intelligence/automation_control.html')
 
-    assert '<h3 class="{{ table_ui.block_title_classes() }}">Operational Context</h3>' in workspace
+    context = read('app/templates/intelligence/partials/_alert_intelligence_context.html')
+    assert 'intelligence/partials/_alert_intelligence_context.html' in workspace
+    assert 'data-alert-operational-context' in context
+    assert 'aria-label="Current operational scope"' in context
+    assert 'aria-labelledby="alert-scope-title"' in context
+    assert 'text-lg font-semibold leading-7 text-content-primary">Change Operational Scope</h2>' in context
+    assert 'Operational Context</h3>' not in workspace
     assert '<h3 class="{{ table_ui.block_title_classes() }}">Active Alert Triage</h3>' in active
     assert '<h3 class="{{ table_ui.block_title_classes() }}">Active Alert Queue</h3>' in active
     assert '<h2 class="{{ table_ui.block_title_classes() }}">Automation Control Workspace</h2>' in automation

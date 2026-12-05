@@ -1,6 +1,9 @@
 import re
 from pathlib import Path
 
+import pytest
+from jinja2 import ChoiceLoader, DictLoader, Environment, FileSystemLoader
+
 ROOT = Path(__file__).resolve().parents[3]
 
 
@@ -34,7 +37,8 @@ def test_activity_audit_uses_availability_posture_without_treating_warning_event
     assert 'Attention · 24H' in page
     assert 'Audit Evidence Overview' in summary
     assert 'Successful · 24H' in summary
-    assert 'Actors · 24H' in summary
+    assert 'Actor Keys · 24H' in summary
+    assert 'Distinct recorded actor keys, including system and unauthenticated actors.' in summary
     assert 'Actor Evidence' in summary
     assert 'Hot Evidence Scope' in summary
     assert 'Notification-backed' in summary
@@ -65,7 +69,9 @@ def test_activity_register_uses_immutable_actor_and_persisted_category_filters()
         'Status',
         'Actor',
         'Time Range',
-        'table_ui.filter_layout_classes()',
+        'components/table_registry.html',
+        'registry_ui.filter_form(',
+        'table_ui.inventory_filter_bar_classes()',
         "loading_bar.render('operational-activity-loading'",
         'Refreshing Activity Register',
     ):
@@ -74,27 +80,42 @@ def test_activity_register_uses_immutable_actor_and_persisted_category_filters()
     assert 'name="actor_key"' in card
     assert '{% for option in actor_options %}' in card
     assert "filters.time_range != '7d'" in card
-    assert "time_range='7d'" in card
+    assert 'registry_ui.clear_filters_link(' in card
+    assert "query_params={'view': 'activity', 'time_range': '7d'}" in card
+    registry = read('app/templates/components/table_registry.html')
+    assert 'table_primitives.filter_layout_classes()' in registry
+    assert 'data-kaori-canonical-registry-filter="{{ registry_id }}"' in registry
     assert "actor_key=request.args.get('actor_key')" in routes
     assert "time_range=request.args.get('time_range', '7d')" in routes
     assert 'Notification.actor_key == normalized_actor_key' in queries
     assert 'Notification.category_key == normalized_category' in queries
-    assert 'Notification.actor_label.ilike(pattern)' in queries
+    assert 'Notification.actor_label.icontains(normalized_search, autoescape=True)' in queries
     assert "('all', 'All Hot Records')" in queries
     assert '_activity_category_condition' not in queries
     assert 'def activity_category_keys()' in catalog
 
     for token in (
-        'components/pagination.html',
+        'components/table_registry.html',
         'Actor',
         'Recorded',
         'Rows Per Page',
-        'Previous',
-        'Next',
-        "endpoint='access.activity_audit.index'",
+        "registry_ui.footer('access.activity_audit.index'",
         "url_for('access.activity_audit.detail'",
+        "'view': 'activity'",
+        'noscript_submit=true',
+        'sync=audit_sync',
     ):
         assert token in content
+
+    for token in (
+        'components/pagination.html',
+        'Previous',
+        'Next',
+        'data-kaori-canonical-registry-footer',
+        'data-kaori-canonical-registry-rows',
+        'name="{{ key }}" value="{{ value }}"',
+    ):
+        assert token in registry
 
 
 def test_activity_actor_snapshot_is_immutable_and_recipient_fk_does_not_own_history() -> None:
@@ -115,8 +136,14 @@ def test_activity_actor_snapshot_is_immutable_and_recipient_fk_does_not_own_hist
     assert 'notification.actor_label = evidence.actor.label' in writer
     assert 'activity.actor_snapshot_json = actor.as_json()' in auth_audit
     assert 'activity.deck_visible = False' in auth_audit
-    assert 'actor_snapshot = notification.actor_snapshot_json or {}' in presentation
-    assert 'user_label = str(notification.actor_label' in presentation
+    assert 'raw_snapshot = notification.actor_snapshot_json' in presentation
+    assert 'actor_snapshot = raw_snapshot if isinstance(raw_snapshot, dict) else {}' in presentation
+    assert 'value = actor_snapshot.get(key)' in presentation
+    assert "redact_operational_text(value, limit=255) if isinstance(value, str) else ''" in presentation
+    assert (
+        "redact_operational_text(notification.actor_label, limit=255) or snapshot_text('label') or 'Not Recorded'"
+        in presentation
+    )
     assert "ondelete='SET NULL'" in migration
     assert "revision = '20260817_activity_audit_v1'" in migration
 
@@ -147,7 +174,16 @@ def test_activity_detail_uses_content_driven_curated_and_sensitive_safe_evidence
     assert '_ACTIVITY_EXECUTION_EVIDENCE_KEYS' in presentation
     assert '_ACTIVITY_TECHNICAL_EVIDENCE_KEYS' in presentation
     assert 'redact_operational_text(value, limit=1200)' in presentation
-    assert 'redact_operational_metadata(notification.metadata_json)' in presentation
+    assert (
+        'metadata, metadata_projection_limited = project_operational_metadata(notification.metadata_json)'
+        in presentation
+    )
+    assert 'def project_operational_metadata(' in metadata
+    projection = metadata.split('def project_operational_metadata(', 1)[1].split('def changed_fields(', 1)[0]
+    assert 'if not isinstance(metadata, dict):' in projection
+    assert 'if not admit(metadata, 0):' in projection
+    assert 'return {}, True' in projection
+    assert 'return redact_operational_metadata(metadata) or {}, False' in projection
     for token in ('password', 'secret', 'token', 'private_key', 'kubeconfig', 'credential_value'):
         assert repr(token) in metadata
     assert 'def redact_operational_metadata(' in metadata
@@ -266,10 +302,16 @@ def test_activity_detail_links_only_permissioned_committed_source_workspaces() -
     # Deny links unless one of the separately permissioned committed sources is visible.
     assert 'if not can_view_jobs and not can_view_tenants and not can_view_deliveries:' in links
     assert 'if can_view_deliveries:' in links
-    assert "metadata.get('job_public_id')" in links
+    assert "job_id = _source_identifier(_exact_source_reference(raw, metadata, 'job_public_id', limit=64))" in links
+    assert 'metadata, limited = project_operational_metadata(raw)' in links
+    assert 'if limited:' in links
+    assert 'sanitized.get(key) != value' in links
     assert 'JobExecution.query.filter_by(public_id=job_id).first()' in links
     assert "url_for('jobs.executions', execution_tab='registry', search=job_id)" in links
-    assert "metadata.get('tenant_audit_evidence_id')" in links
+    assert (
+        "evidence_id = _source_identifier(_exact_source_reference(raw, metadata, 'tenant_audit_evidence_id', limit=64))"
+        in links
+    )
     assert 'TenantAuditEvidence.query.filter_by(public_id=evidence_id).first()' in links
     assert "url_for('tenant.tenant_detail', tenant_id=evidence.tenant_id)" in links
     assert 'data-activity-related-sources="committed-only"' in detail
@@ -281,7 +323,12 @@ def test_activity_source_link_to_delivery_requires_permission_and_exact_committe
     links = read('app/access/activity_audit/source_links.py')
 
     assert "current_user.has_permission('integrations.manage')" in routes
-    assert "metadata.get('delivery_event_key') or metadata.get('event_key')" in links
+    assert "reference_key = 'delivery_event_key' if 'delivery_event_key' in raw else 'event_key'" in links
+    assert 'delivery_key = _exact_source_reference(raw, metadata, reference_key, limit=255)' in links
+    assert 'if delivery_key is not None:' in links
+    assert 'sanitized.get(key) != value' in links
+    assert 'or value != value.strip()' in links
+    assert 'or not value.isprintable()' in links
     assert 'NotificationDelivery.query.filter_by(event_key=delivery_key).first()' in links
     assert "url_for('notification_channels.index', tab='delivery', delivery_event_key=delivery_key)" in links
     assert 'can_view_deliveries: bool = False' in links
@@ -359,7 +406,12 @@ def test_activity_audit_inventory_hierarchy_and_shared_two_tab_workspace() -> No
     assert 'embedded|default(false)' in administrative
     assert 'name="view" value="activity"' in activity_card
     assert "'view': 'activity'" in activity_rows
-    assert 'name="view" value="activity"' in activity_rows
+    assert "registry_ui.footer('access.activity_audit.index'" in activity_rows
+    assert 'query_params,' in activity_rows
+    registry = read('app/templates/components/table_registry.html')
+    assert 'for key, value in query_params.items()' in registry
+    assert 'name="{{ key }}" value="{{ value }}"' in registry
+    assert 'canonical_query = query_params.copy()' in registry
     assert 'name="view" value="administrative"' in administrative
     assert 'name="admin_scope"' in administrative
     assert 'Source Scope' in administrative
@@ -384,11 +436,17 @@ def test_activity_audit_inventory_hierarchy_and_shared_two_tab_workspace() -> No
     assert "'status_tone': status_tone" in source
     assert "'actor_detail': 'Actor FK · not a snapshot'" in source
     assert "action_suffix.endswith('partially_succeeded')" in source
-    assert 'has_administrative_sources = can_view_jobs or can_manage_tenants' in routes
-    assert "selected_audit_tab == 'administrative' and not has_administrative_sources" in routes
+    assert "current_user.has_permission('jobs.view')" in routes
+    assert "'tenant.manage'" in routes
+    assert "selected_audit_tab = 'administrative' if admin_view_requested else 'activity'" in routes
+    administrative_branch = routes.split('    if admin_view_requested:', 1)[1].split('    context.update(', 1)[0]
+    assert 'if not has_administrative_sources:' in administrative_branch
+    assert 'abort(403)' in administrative_branch
+    assert "context['administrative_evidence'] = _administrative_context()" in administrative_branch
     assert "target == 'activity-administrative-evidence'" in routes
     assert "target == 'activity-audit-records'" in routes
-    assert "context['administrative_evidence'] = build_administrative_evidence_context(" in routes
+    assert "context['administrative_evidence'] = _administrative_context()" in routes
+    assert 'evidence = build_administrative_evidence_context(' in routes
     assert "view='administrative'" in routes
 
 
@@ -408,9 +466,15 @@ def test_activity_audit_tab_navigation_preserves_independent_permissions_and_fal
     assert "form_id='administrative-evidence-filter-form'" in administrative
     assert "aria_label='Administrative source filters'" in administrative
     assert 'method="GET"' in registry
-    assert 'hx-push-url="true"' in registry
+    assert "push_url='true'" in registry
+    assert 'hx-push-url="{{ push_url }}"' in registry
     assert 'hx-target="#{{ registry_id }}"' in registry
-    assert 'hx-sync="closest section:replace"' in registry
+    assert 'hx-select="#{{ registry_id }}"' in registry
+    assert 'hx-swap="outerHTML"' in registry
+    assert "sync='closest section:replace'" in registry
+    assert 'hx-sync="{{ sync }}"' in registry
+    assert "hx_sync='#activity-audit-records:replace'" in workspace
+    assert 'sync=audit_sync' in administrative
     assert 'data-activity-evidence-source="administrative-audit-events"' in administrative
 
 
@@ -464,7 +528,10 @@ def test_activity_audit_framed_tabs_and_canonical_administrative_filters() -> No
     assert 'selected != available[0]' in source
     assert "current_user.has_permission('jobs.view')" in routes
     assert "current_user.has_permission('tenant.manage')" in routes
-    assert "if selected_audit_tab == 'administrative' and not has_administrative_sources:" in routes
+    administrative_branch = routes.split('    if admin_view_requested:', 1)[1].split('    context.update(', 1)[0]
+    assert 'if not has_administrative_sources:' in administrative_branch
+    assert 'abort(403)' in administrative_branch
+    assert "context['administrative_evidence'] = _administrative_context()" in administrative_branch
     for param in ('admin_search', 'admin_outcome', 'admin_time_range', 'admin_per_page'):
         assert f"request.args.get('{param}'" in routes or f"_request_int('{param}'" in routes
 
@@ -481,41 +548,85 @@ def test_uat_administrative_evidence_uses_shared_title_result_count() -> None:
     assert "loading_bar.render('administrative-activity-loading'" in header
 
 
-def test_activity_audit_overview_owns_single_shared_accessible_evidence_guide() -> None:
-    from jinja2 import Environment
-
+def test_activity_audit_workspaces_own_guides_and_overview_has_24h_metadata() -> None:
     overview = read('app/templates/access/activity_audit/partials/_activity_summary_cards.html')
     activity = read('app/templates/access/activity_audit/partials/_activity_table_card.html')
     administrative = read('app/templates/access/activity_audit/partials/_administrative_evidence.html')
     shared = read('app/templates/components/info_tip.html')
     workspace = read('app/templates/access/activity_audit/partials/_audit_records_workspace.html')
 
-    for fragment in (overview, activity, administrative):
+    for fragment in (overview, activity, administrative, workspace):
         Environment().parse(fragment)
-    assert '{% import "components/info_tip.html" as info_tip %}' in overview
-    assert overview.count('info_tip.render(') == 1
-    assert overview.count("variant='guide'") == 1
-    assert (
-        overview.index('>Audit Evidence Overview</h2>')
-        < overview.index("info_tip.render('activity-audit-overview-guide'")
-        < overview.index('Recent evidence volume')
-    )
-    for fragment in (activity, administrative):
-        assert 'info_tip.render(' not in fragment
-        assert "variant='guide'" not in fragment
+    assert 'info_tip.render(' not in overview
+    assert "table_label.count_text(summary.events_24h, 'Event') ~ ' · 24H'" in overview
+    for fragment, title, guide in (
+        (activity, 'Activity Register', 'activity-register-guide'),
+        (administrative, 'Administrative Source Evidence', 'administrative-source-evidence-guide'),
+    ):
+        assert fragment.count('info_tip.render(') == 1
+        assert fragment.count("variant='guide'") == 1
+        heading = fragment.index(f'>{title}</h2>')
+        count = fragment.index('table_label.result_count(')
+        assert heading < count < fragment.index(f"info_tip.render('{guide}'")
+        assert 'table_ui.block_classes(allow_overflow=true)' in fragment
+        assert 'Notification-backed activity with actor identity snapshotted at commit' in fragment
+        assert 'hot AuditEvent records; actor references are foreign keys' in fragment
+        assert 'Automatic Jobs and Tenant Inventory Sync remain source-owned' in fragment
+        assert 'Register filters and totals do not cover administrative sources' in fragment
+        assert 'browsing archive bundles does not prove a specific job match' in fragment
 
-    assert 'Notification-backed activity with actor identity snapshotted at commit' in overview
-    assert 'hot AuditEvent records; actor references are foreign keys' in overview
-    assert 'Automatic Jobs and Tenant Inventory Sync remain source-owned' in overview
-    assert 'Register filters and totals do not cover administrative sources' in overview
-    assert 'browsing archive bundles does not prove a specific job match' in overview
-
+    assert 'table_ui.block_classes(allow_overflow=true)' in workspace
     assert 'data-kaori-info-tip-trigger' in shared
     assert 'aria-expanded="false"' in shared
     assert 'role="tooltip"' in shared
     assert 'focus-visible:ring-2' in shared
     assert "selected_audit_tab == 'administrative'" in workspace
-    assert 'registry_ui.clear_filters_action(' in activity
+    assert 'registry_ui.clear_filters_link(' in activity
     assert 'registry_ui.clear_filters_action(' in administrative
+    registry = read('app/templates/components/table_registry.html')
+    assert 'macro clear_filters_link(' in registry
+    assert 'clear_filters_action(clear_url,' in registry
+    assert 'sync=sync' in registry
+    assert 'sync=audit_sync' in activity
+    assert 'sync=audit_sync' in administrative
     assert activity.count('table_label.result_count(') == 1
     assert administrative.count('table_label.result_count(') == 1
+
+
+def test_activity_audit_tabs_distinguish_evidence_ownership_without_count_badges() -> None:
+    workspace = read('app/templates/access/activity_audit/partials/_audit_records_workspace.html')
+    assert "url_for('access.activity_audit.index', view='activity'), 'Committed')" in workspace
+    gated = workspace.split('{% if has_administrative_sources %}', 1)[1].split('{% endif %}', 1)[0]
+    assert "url_for('access.activity_audit.index', view='administrative'), 'Source-owned')" in gated
+    assert 'summary.' not in workspace
+    assert 'matching_count' not in workspace
+
+
+@pytest.mark.parametrize('has_sources', [False, True])
+def test_rendered_activity_audit_tab_indicators_respect_source_access(has_sources: bool) -> None:
+    # Isolate navigation while keeping the real shared macro and workspace.
+    loader = ChoiceLoader(
+        [
+            DictLoader(
+                {
+                    'access/activity_audit/partials/_activity_table_card.html': '',
+                    'access/activity_audit/partials/_administrative_evidence.html': '',
+                }
+            ),
+            FileSystemLoader(ROOT / 'app/templates'),
+        ]
+    )
+    from app.kubernetes.cluster.constants import get_environment_label
+
+    environment = Environment(loader=loader, autoescape=True)
+    environment.filters['environment_name'] = get_environment_label
+    environment.globals['url_for'] = lambda endpoint, **kwargs: f'/{endpoint}?view={kwargs["view"]}'
+    html = environment.get_template('access/activity_audit/partials/_audit_records_workspace.html').render(
+        selected_audit_tab='activity', has_administrative_sources=has_sources
+    )
+    assert 'id="audit-records-activity-nav-badge"' in html
+    assert '>Committed</span>' in html
+    assert ('id="audit-records-administrative-nav-badge"' in html) is has_sources
+    assert ('>Source-owned</span>' in html) is has_sources
+    assert 'aria-current="page"' in html
+    assert 'hx-target="#activity-audit-records"' in html

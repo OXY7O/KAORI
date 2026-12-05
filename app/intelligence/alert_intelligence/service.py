@@ -10,6 +10,7 @@ from werkzeug.datastructures import MultiDict
 from app.common.alert_case_source_state import is_active_alert_case
 from app.common.pagination import paginate_query, paginate_sequence
 from app.integrations.delivery.notification_channels.service import notification_channel_summary
+from app.intelligence.alert_intelligence.delivery_mode import routing_mode_view
 from app.intelligence.alert_intelligence.lifecycle import active_delivery_silence
 from app.intelligence.alert_intelligence.notifications import case_delivery_rows
 from app.intelligence.alert_intelligence.routing import notification_channel_options, routing_policy_rows
@@ -34,8 +35,88 @@ _VALID_ROUTING_DOMAINS = {'all', 'kubernetes', 'object_storage', 'registry'}
 _VALID_ROUTING_STATUSES = {'all', 'enabled', 'disabled'}
 
 
+def get_alert_overview_payload() -> dict[str, Any]:
+    """Selector-free committed recommendation overview under intelligence.view.
+
+    Provider-origin cases have separate exact-instance grants and audited reads;
+    they must not be queried or counted by this fleet projection.
+    """
+    from app.intelligence.alert_intelligence.provider_coverage import provider_coverage_rows
+
+    domains = ('kubernetes', 'object_storage', 'registry')
+    cases = AlertCase.query.filter(AlertCase.domain.in_(domains), AlertCase.source_type == 'recommendation')
+    now = datetime.now(UTC)
+    silenced = (
+        AlertSilence.query.join(AlertCase, AlertCase.id == AlertSilence.case_id)
+        .filter(
+            AlertCase.domain.in_(domains),
+            AlertCase.source_type == 'recommendation',
+            AlertSilence.starts_at <= now,
+            AlertSilence.ends_at > now,
+            AlertSilence.revoked_at.is_(None),
+        )
+        .count()
+    )
+    channels = notification_channel_summary()
+    return {
+        'tab': 'overview',
+        'global_overview': True,
+        'provider_case_mode': False,
+        'scope_invalid': False,
+        'domain_label': 'Cross-Domain Overview',
+        'selected_asset_name': 'Recommendation Cases',
+        'provider_coverage': provider_coverage_rows(),
+        'snapshot': {
+            'label': 'Committed Cases · 3 Domains',
+            'tone': 'info',
+            'available': False,
+            'serving_last_good': False,
+        },
+        'summary': {
+            **_case_counts_from_query(cases),
+            'silenced': int(silenced),
+            'delivery_failures': sum(_delivery_failure_count(domain=domain, asset_key='all') for domain in domains),
+            'routing_policies': len(routing_policy_rows()),
+            'channels': channels.get('eligible', 0),
+        },
+    }
+
+
+def get_alert_scope_draft(args: MultiDict[str, str]) -> dict[str, Any]:
+    """Resolve selector metadata only; do not read cases or apply the draft."""
+    from app.intelligence.alert_intelligence import provider_case_scope
+
+    tab = _choice(args.get('tab'), _VALID_TABS - {'overview'}, 'active')
+    if tab == 'history':
+        tab = 'resolved'
+    domain = str(args.get('domain') or '')
+    if provider_case_scope.is_provider_case_domain(domain):
+        return {
+            'tab': tab,
+            'domain': domain,
+            'domain_options': provider_case_scope.DOMAIN_OPTIONS,
+            'provider_case_mode': True,
+            **provider_case_scope.provider_scope_context(args),
+        }
+    clusters = Cluster.query.order_by(Cluster.name.asc()).all()
+    systems = ObjectStorageSystem.query.order_by(ObjectStorageSystem.name.asc()).all()
+    domain = _selected_domain(args, clusters=clusters, systems=systems)
+    assets = _asset_options(domain, clusters=clusters, systems=systems)
+    requested = str(args.get('asset') or '')
+    selected = requested if any(option['value'] == requested for option in assets) else ''
+    return {
+        'tab': tab,
+        'domain': domain,
+        'domain_options': provider_case_scope.DOMAIN_OPTIONS,
+        'provider_case_mode': False,
+        'assets': assets,
+        'selected_asset_key': selected,
+    }
+
+
 def get_alert_intelligence_payload(args: MultiDict[str, str]) -> dict[str, Any]:
     from app.intelligence.alert_intelligence import provider_case_scope
+    from app.intelligence.alert_intelligence.provider_coverage import provider_coverage_rows
 
     if provider_case_scope.is_provider_case_domain(str(args.get('domain') or '')):
         return provider_case_scope.build_provider_case_payload(args, domain_options=provider_case_scope.DOMAIN_OPTIONS)
@@ -165,6 +246,9 @@ def get_alert_intelligence_payload(args: MultiDict[str, str]) -> dict[str, Any]:
     )
     selected_policy = _selected_routing_policy(args.get('policy'), all_routing)
     channels = notification_channel_options()
+    channel_readiness = (
+        build_channel_readiness(channels, args, domain=domain) if tab == 'routing' and not scope_invalid else None
+    )
     templates = built_in_templates()
     active_silences = (
         []
@@ -186,6 +270,7 @@ def get_alert_intelligence_payload(args: MultiDict[str, str]) -> dict[str, Any]:
         'domain_label': _DOMAIN_LABELS[domain],
         'scope_invalid': scope_invalid,
         'domain_options': provider_case_scope.DOMAIN_OPTIONS,
+        'provider_coverage': provider_coverage_rows(),
         'assets': assets,
         'selected_asset_key': selected_asset_key,
         'selected_asset_name': selected_asset_name,
@@ -208,6 +293,7 @@ def get_alert_intelligence_payload(args: MultiDict[str, str]) -> dict[str, Any]:
             'q': search,
         },
         'silence_filters': {'q': silence_search, 'severity': silence_severity},
+        'routing_mode': routing_mode_view() if tab == 'routing' else None,
         'routing_filters': {'q': routing_search, 'domain': routing_domain, 'status': routing_status},
         'active_cases': active_page,
         'active_pagination': active_pagination,
@@ -218,6 +304,7 @@ def get_alert_intelligence_payload(args: MultiDict[str, str]) -> dict[str, Any]:
         'routing_pagination': routing_pagination,
         'selected_policy': selected_policy,
         'channel_options': channels,
+        'channel_readiness': channel_readiness,
         'notification': channel_summary,
         'templates': templates,
         'silences': silence_page,
@@ -230,6 +317,42 @@ def get_alert_intelligence_payload(args: MultiDict[str, str]) -> dict[str, Any]:
             'channels': 'Integrations → Notification Channels owns provider credentials and destination configuration.',
             'archive': 'Platform Operations → Data Lifecycle owns Local/S3 archive storage and verification.',
         },
+    }
+
+
+def build_channel_readiness(
+    channels: list[dict[str, Any]], args: MultiDict[str, str], *, domain: str
+) -> dict[str, Any]:
+    """Read-only projection of the existing recommendation routing options."""
+    search = str(args.get('channel_q') or '').strip()[:200]
+    readiness = _choice(args.get('channel_readiness'), {'all', 'eligible', 'unavailable'}, 'all')
+    rows = [
+        {
+            'name': channel['name'],
+            'provider': channel['provider'],
+            'icon': channel['icon'],
+            'status': channel['status'],
+            'eligible': bool(channel['eligible'] and (domain != 'registry' or channel['registry_eligible'])),
+        }
+        for channel in channels
+    ]
+    eligible = sum(row['eligible'] for row in rows)
+    filtered = [
+        row
+        for row in rows
+        if (readiness == 'all' or row['eligible'] == (readiness == 'eligible'))
+        and (not search or search.casefold() in f'{row["name"]} {row["provider"]}'.casefold())
+    ]
+    page, pagination = paginate_sequence(
+        filtered, page=args.get('channel_page', 1), per_page=args.get('channel_per_page', 5)
+    )
+    return {
+        'total': len(rows),
+        'eligible': eligible,
+        'unavailable': len(rows) - eligible,
+        'rows': page,
+        'pagination': pagination,
+        'filters': {'channel_q': search, 'channel_readiness': readiness},
     }
 
 

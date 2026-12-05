@@ -50,7 +50,7 @@ The ownership migration renames the former `settings.*_data_lifecycle` permissio
 
 ## Workspace Contract
 
-1. The page uses the shared KAORI Page Hero and Framed Workspace Tabs.
+1. The page uses the shared KAORI Page Hero and above-Hero Minimal Focus Navigation (`workspace_tabs.render_navigation(..., header=true)`, #5818). Route peers have no supplementary badges; posture remains in the Hero and content. This supersedes the historical framed-tab treatment.
 2. It does not own page-local tab geometry or hardcoded light-only tab surfaces.
 3. Only registered archive adapters appear as managed domains. Roadmap/Planned Domain placeholders are not shown.
 4. Retention Policies owns policy intent, exact preview, schedule intent, and manual archive requests.

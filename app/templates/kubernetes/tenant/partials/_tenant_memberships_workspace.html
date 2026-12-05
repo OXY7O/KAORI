@@ -1,3 +1,4 @@
+{% import "components/table_label.html" as table_label %}
 {% import "components/action_button.html" as action_button %}
 {% import "components/workspace_tabs.html" as workspace_tabs %}
 {% import "components/form_field.html" as form_field %}
@@ -256,8 +257,8 @@
         </div>
     </section>
     {% set membership_registry_tabs = [
-            ('memberships', 'Membership Registry', 'users-round', url_for('tenant.tenants', section='memberships', membership_view='memberships')),
-            ('groups', 'Tenant Group Registry', 'users', url_for('tenant.tenants', section='memberships', membership_view='groups'))
+            ('memberships', 'Membership Registry', 'users-round', url_for('tenant.tenants', section='memberships', membership_view='memberships'), table_label.count_text(membership_pagination.total_items, 'Membership')),
+            ('groups', 'Tenant Group Registry', 'users', url_for('tenant.tenants', section='memberships', membership_view='groups'), table_label.count_text(group_pagination.total_items, 'Group'))
         ] %}
     <section id="tenant-membership-registries"
              class="min-w-0 overflow-hidden rounded-2xl border border-outline-default bg-surface-card shadow-sm"

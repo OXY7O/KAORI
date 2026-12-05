@@ -18,6 +18,7 @@ from app.reports.generated.service import (
     archive_report_record,
     bulk_archive_report_records,
     get_generated_reports_payload,
+    get_historical_reconnect_job,
     get_report_detail_payload,
     restore_archived_report_record,
 )
@@ -85,8 +86,19 @@ def generated_reports() -> ResponseReturnValue:
 def generated_report_detail(report_id: int) -> ResponseReturnValue:
     registry_return_url = _generated_registry_return_url(request.args.get('next'))
     try:
-        payload = get_report_detail_payload(report_id)
+        payload = get_report_detail_payload(report_id, revision_page=request.args.get('revision_page', 1))
         payload['registry_return_url'] = registry_return_url
+        payload['historical_reconnect_job'] = None
+        historical_job_id = request.args.get('historical_job', type=int)
+        if historical_job_id and current_user.has_permission('reports.manage_storage'):
+            reconnect_job = get_historical_reconnect_job(
+                job_id=historical_job_id,
+                report_id=report_id,
+                actor_user_id=_current_user_id(),
+            )
+            payload['historical_reconnect_job'] = reconnect_job
+            if reconnect_job is not None and reconnect_job['pending']:
+                payload['poll_interval_seconds'] = 8
     except HTTPException:
         raise
     except Exception:

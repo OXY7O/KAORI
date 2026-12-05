@@ -1,4 +1,4 @@
-"""The four Authentication Security tabs reuse KAORI Role Registry overview grammar (#3305)."""
+"""The five Authentication Security tabs reuse KAORI Role Registry overview grammar (#3305)."""
 
 from pathlib import Path
 
@@ -20,12 +20,14 @@ def tabs() -> dict[str, str]:
         "{% elif active_tab == 'mfa' %}", 1
     )
     mfa, remaining = remaining.split("{% elif active_tab == 'bot' %}", 1)
-    bot, session = remaining.split(
+    bot, remaining = remaining.split("{% elif active_tab == 'login-protection' %}", 1)
+    login, session = remaining.split(
         '{% else %}\n                {{ assurance.render(',
         1,
     )
     session = 'assurance.render(' + session
-    return {'overview': overview, 'mfa': mfa, 'bot': bot, 'sessions': session}
+    login += read(AUTH.parent / '_login_protection_controls.html')
+    return {'overview': overview, 'mfa': mfa, 'bot': bot, 'login-protection': login, 'sessions': session}
 
 
 def test_shared_assurance_summary_matches_role_registry_pattern() -> None:
@@ -44,7 +46,7 @@ def test_shared_assurance_summary_matches_role_registry_pattern() -> None:
     assert 'data-auth-assurance-metrics="four"' in component
     assert 'data-auth-assurance-boundaries="four"' in component
     assert 'data-auth-assurance-summary="{{ id }}"' in component
-    assert page.count('assurance.render(') == 4
+    assert page.count('assurance.render(') == 5
 
 
 def test_each_tab_starts_with_single_governed_summary() -> None:
@@ -53,6 +55,7 @@ def test_each_tab_starts_with_single_governed_summary() -> None:
         'overview': "'authentication-posture',",
         'mfa': "'mfa-policy',",
         'bot': "'bot-protection',",
+        'login-protection': "'login-protection-posture',",
         'sessions': "'session-security',",
     }
     for name, marker in expected.items():
@@ -74,7 +77,7 @@ def test_every_tab_has_shared_header_inside_single_accessible_control_hub() -> N
     shared = read(SUMMARY)
     Environment().parse(source)
     Environment().parse(shared)
-    assert '{% macro control_header(id, title, description, status, status_tone, icon) -%}' in shared
+    assert 'macro control_header(id, title, description, status, status_tone, icon, guide=none)' in shared
     assert 'data-auth-security-card-header="{{ id }}"' in shared
     assert 'table_label.status_indicator_label(status, status_tone)' in shared
     for name, tab in data.items():
@@ -86,8 +89,15 @@ def test_every_tab_has_shared_header_inside_single_accessible_control_hub() -> N
         assert tab.count(hub_marker) == 1
         assert intro_marker in tab
         assert tab.index(intro_marker) < tab.index(hub_marker) < tab.index('assurance.control_header(')
-    assert source.count('assurance.render(') == 4
-    assert source.count('assurance.control_header(') == 4
+        posture, controls = tab.split('assurance.control_header(', 1)
+        assert 'metadata=table_label.metadata_label(' in posture
+        assert 'guide=info_tip.render(' not in posture
+        assert controls.count('guide=info_tip.render(') == 1
+        assert 'overflow-visible rounded-2xl' in posture
+    assert '{% if metadata %}{{ metadata }}{% endif %}' in shared
+    assert '{% if guide %}{{ guide }}{% endif %}' in shared
+    assert source.count('assurance.render(') == 5
+    assert source.count('assurance.control_header(') == 4  # Login Protection header lives in its existing partial.
 
 
 def test_control_header_statuses_come_from_committed_security_state() -> None:
@@ -96,77 +106,70 @@ def test_control_header_statuses_come_from_committed_security_state() -> None:
     mfa = data['mfa']
     bot = data['bot']
     session = data['sessions']
-    assert "'Controls Enabled' if mfa_active or bot_active else 'Optional Controls Disabled'" in overview
+    assert 'security_summary.posture_label' in overview
+    assert 'security_summary.posture_tone' in overview
     assert "'Policy Active' if mfa_policy_mode != 'disabled' else 'Disabled'" in mfa
     assert "'Enforced' if bot_mode == 'always' else 'Disabled'" in bot
-    assert "'Generation Active'" in session
+    assert "'Policy Configured'" in session
     assert "'info'" in session
     assert "'monitor-check'" in session
 
 
-def test_session_detail_hub_describes_only_confirmed_read_only_boundaries() -> None:
+def test_session_detail_hub_uses_committed_policy_and_preserves_inventory_boundary() -> None:
     session = tabs()['sessions']
+    partial = read(AUTH.parent / '_session_policy_controls.html')
+    Environment().parse(partial)
     assert 'Session Security Controls' in session
+    assert 'Session Policy & Enforcement' in session
     assert 'data-auth-security-session-stack="true"' in session
-    assert 'data-auth-session-boundaries="read-only"' in session
-    assert 'Governed in Access' in session
-    assert 'Outside Current Scope' in session
-    assert 'Protected requests validate the committed login generation.' in session
-    assert 'New logins and provider disablement revoke affected prior sessions.' in session
-    assert 'Idle and absolute session timeouts are not qualified as enforced controls.' in session
-    assert 'No active-device inventory or remote session registry is claimed.' in session
-    assert '<form' not in session
-    assert 'hx-post=' not in session
-    assert 'Active device count' not in session
+    assert 'session_policy.privileged_idle_minutes' in session
+    assert 'session_policy.regular_absolute_hours' in session
+    assert 'session_policy.regular_remember' in session
+    assert 'data-auth-session-layout="policy-enforcement"' in partial
+    assert 'grid items-stretch gap-4 p-4 lg:p-5 xl:grid-cols-5' in partial
+    assert 'xl:col-span-3' in partial and 'xl:col-span-2' in partial
+    assert 'Outside Current Scope' in partial
+    assert "table_label.status_indicator_label('Not Qualified', 'unknown')" in partial
+    assert 'No active-device inventory or remote session registry is claimed.' in partial
+    assert 'Active device count' not in session + partial
+    assert 'Idle and absolute session timeouts are not qualified' not in session + partial
+
+
+def test_session_configuration_is_server_owned_and_permission_scoped() -> None:
+    partial = read(AUTH.parent / '_session_policy_controls.html')
+    assert '{% if can_manage_authentication_security %}' in partial
+    manager, viewer = partial.split('{% if can_manage_authentication_security %}', 1)[1].split('{% else %}', 1)
+    assert "url_for('access.authentication_security.save_session_policy')" in manager
+    assert 'name="csrf_token"' in manager
+    assert 'name="acknowledge_session_policy_impact"' in manager
+    for field in (
+        'session_privileged_idle_minutes',
+        'session_privileged_absolute_hours',
+        'session_regular_idle_minutes',
+        'session_regular_absolute_hours',
+        'session_regular_remember',
+        'session_warning_minutes',
+    ):
+        assert field in manager
+    assert 'Policy configuration is read-only for your permission scope.' in viewer
+    assert '<form' not in viewer
+    assert 'hx-post=' not in partial
+    assert 'whitespace-nowrap' not in partial
 
 
 def test_session_assurance_descriptions_fit_desktop_without_forced_truncation() -> None:
     session = tabs()['sessions']
     for detail in (
         'Provider disablement revokes sessions.',
-        'Timeout enforcement is not qualified.',
-        'Requests check committed generation.',
+        'Requests check committed deadlines.',
+        'Never bypasses server deadlines.',
     ):
         assert detail in session
         assert len(detail) <= 40
-    for outdated in (
-        'Linked session generations are revoked on disable.',
-        'Requires separate qualification; no enforced timeout claim.',
-        'Protected requests check the committed login generation.',
-    ):
-        assert outdated not in session
     summary = read(SUMMARY)
     assert '{{ detail }}' in summary
     assert 'whitespace-nowrap' not in summary
     assert 'text-ellipsis' not in summary
-
-
-def test_session_controls_visually_distinguish_enforced_from_unqualified() -> None:
-    session = tabs()['sessions']
-    assert 'data-auth-session-layout="functional-posture"' in session
-    assert 'grid gap-4 p-4 lg:grid-cols-2 lg:p-5' in session
-    assert session.count('data-auth-session-control-group=') == 2
-    assert 'data-auth-session-control-group="enforced"' in session
-    assert 'data-auth-session-control-group="unqualified"' in session
-    assert "table_label.status_indicator_label('Enforced', 'normal')" in session
-    assert "table_label.status_indicator_label('Not Qualified', 'unknown')" in session
-    assert 'aria-labelledby="auth-session-governed-heading"' in session
-    assert 'aria-labelledby="auth-session-scope-heading"' in session
-    for title in (
-        'Admission Gate',
-        'Session Revocation',
-        'Remember Me',
-        'Idle Timeout',
-        'Absolute Timeout',
-        'Device / Remote Sessions',
-    ):
-        assert title in session
-    assert session.count('data-lucide="check-circle-2"') == 3
-    assert session.count('data-lucide="circle-help"') == 3
-    assert 'No active-device inventory or remote session registry is claimed.' in session
-    assert '<form' not in session
-    assert 'hx-post=' not in session
-    assert 'name="csrf_token"' not in session
 
 
 def test_mfa_and_bot_policy_forms_remain_server_owned_and_permission_scoped() -> None:
@@ -197,10 +200,40 @@ def test_posture_values_are_factual_without_fake_inventory_or_provider_health() 
     assert "'Recorded' if bot_tested_at else 'Not Recorded'" in bot
     assert "'Configured' if bot_has_secret and bot_site_key and bot_hostname" in bot
     assert "'Disabled'" in bot and "'Always'" in bot
-    assert "'Not Qualified'" in session
+    assert "'Policy Configured'" in session
     assert "'No Inventory'" in session
     assert 'Single active login generation per human account.' in session
     assert 'Provider Setup' in overview
     assert 'Total enrolled users' not in mfa
     assert "'Healthy' if" not in bot
     assert 'Active device count' not in session
+
+
+def test_login_protection_recovery_panel_groups_existing_policy_boundaries() -> None:
+    partial = read(AUTH.parent / '_login_protection_controls.html')
+    Environment().parse(partial)
+    configuration, recovery = partial.split('aria-labelledby="login-protection-recovery-heading"', 1)
+    assert 'xl:col-span-3' in configuration
+    assert 'xl:col-span-2' in configuration
+    assert 'grid items-stretch gap-4 p-4 lg:p-5 xl:grid-cols-5' in configuration
+    assert 'data-auth-login-recovery-layout="grouped"' in recovery
+    for heading in ('Threshold Summary', 'Applies To', 'Recovery Boundary'):
+        assert recovery.count(heading) == 1
+    for detail in (
+        '5 seconds cooldown',
+        '30 seconds cooldown',
+        '15-minute lock',
+        'Monitor Only observes; Enforced applies these gates.',
+        'Super Admin is excluded from durable lockout, not request limits.',
+        'Existing authenticated sessions are preserved.',
+        'LDAP and SSO retain upstream credential authority.',
+        'Automatic unlock at expiry; rejected attempts do not extend the lock.',
+        'Authorized unlock is governed in Access → Users.',
+        'Independent recovery must be qualified before activation.',
+    ):
+        assert detail in recovery
+    assert '<form' not in recovery
+    assert '<button' not in recovery
+    assert 'hx-history="false"' in configuration
+    assert 'name="lockout_revision"' in configuration
+    assert '_lockout_assurance_fields.html' in configuration

@@ -24,7 +24,7 @@ It does not redesign identity-provider administration, User Management, Roles & 
 6. Login feedback keeps semantic success/error roles and an `aria-live` region.
 7. Database readiness fails closed to the Database Setup Required surface with operator-safe initialization guidance.
 8. Auth templates use canonical typography tokens: no arbitrary text sizes/tracking, no `font-extrabold`, no presentation-only uppercase utilities, and no inline DOM event handlers.
-9. Password/theme interaction runtime is owned by `app/static/js/auth_login.js`; only the pre-paint theme bootstrap remains inline to prevent theme flash.
+9. Password visibility is owned by the shared `components/form_field.html` component and `app/static/js/password_fields.js`. Theme interaction is owned by `app/static/js/auth_login.js`; only the pre-paint theme bootstrap remains inline to prevent theme flash.
 
 ### Browser SSO Action Region
 
@@ -194,7 +194,7 @@ the browser never starts a DB operation.
 - Post-login and SSO callback redirects accept only same-origin absolute paths.
 - Successful authentication rotates session state before retaining authentication ownership.
 - Logout is POST-only, authenticated, and preserves remember-cookie revocation.
-- Remember Me defaults to 7 days, is bounded to 1–30 days, and remains default-deny for `super_admin` unless explicitly enabled.
+- Remember cookie duration defaults to 7 days and is bounded to 1–30 days. Privileged human accounts never receive persistent remember cookies. Ordinary-account Remember Me requires committed session policy approval and remains subject to server-side idle and absolute deadlines (#5282).
 - Production session and remember cookies remain Secure, HttpOnly, and SameSite=Lax.
 - SSO state is fingerprinted, nonce is used when required, and the browser flow is TTL bounded.
 - Failed authentication may identify a target account for evidence but never claims that target as the authenticated actor.

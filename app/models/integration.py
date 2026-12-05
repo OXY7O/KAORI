@@ -1,8 +1,20 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from typing import TYPE_CHECKING
 
-from sqlalchemy import JSON, Boolean, DateTime, ForeignKey, Index, Integer, String, Text, UniqueConstraint
+from sqlalchemy import (
+    JSON,
+    Boolean,
+    CheckConstraint,
+    DateTime,
+    ForeignKey,
+    Index,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
+)
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.extensions.db import db
@@ -92,3 +104,39 @@ class IntegrationBinding(db.Model):
         Index('ix_integration_bindings_provider_role', 'integration_instance_id', 'binding_role'),
         Index('ix_integration_bindings_validation', 'asset_type', 'validation_status'),
     )
+
+
+class IntegrationOriginApproval(db.Model):
+    """Independent provider-scoped application origin authority; not a DNS pin."""
+
+    __tablename__ = 'integration_origin_approvals'
+    __table_args__ = (
+        UniqueConstraint('provider_key', 'origin', name='uq_integration_origin_provider'),
+        CheckConstraint("provider_key IN ('harbor', 'vault', 'openbao')", name='ck_integration_origin_provider'),
+        CheckConstraint('revision >= 1', name='ck_integration_origin_revision'),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    provider_key: Mapped[str] = mapped_column(String(80), nullable=False)
+    origin: Mapped[str] = mapped_column(String(500), nullable=False)
+    approved: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    revision: Mapped[int] = mapped_column(Integer, nullable=False)
+    actor_id: Mapped[int] = mapped_column(Integer, nullable=False)
+    evidence_reference: Mapped[str] = mapped_column(String(500), nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+    if TYPE_CHECKING:
+        # SQLAlchemy owns the runtime constructor.
+        # This declaration is for static verification only.
+        def __init__(
+            self,
+            *,
+            id: int | None = None,
+            provider_key: str | None = None,
+            origin: str | None = None,
+            approved: bool | None = None,
+            revision: int | None = None,
+            actor_id: int | None = None,
+            evidence_reference: str | None = None,
+            updated_at: datetime | None = None,
+        ) -> None: ...

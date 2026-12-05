@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from calendar import monthrange
 from collections.abc import Callable, Mapping
+from contextlib import ExitStack
 from datetime import (
     UTC,
     datetime,
@@ -14,6 +15,7 @@ from flask import current_app
 from sqlalchemy import func, or_, select
 from werkzeug.datastructures import ImmutableMultiDict, MultiDict
 
+from app.artifact_storage.runtime_lock import StorageJobDispatchDeferred, storage_job_dispatch_guard
 from app.common.celery_queue_health import get_queue_readiness
 from app.common.pagination import PER_PAGE_OPTIONS, paginate_select
 from app.extensions.db import db
@@ -264,28 +266,28 @@ def get_summary_cards(
         {
             'label': 'Total Schedules',
             'value': str(total_schedules),
-            'caption': 'Persisted recurring definitions',
+            'caption': 'Saved definitions',
             'icon': 'calendar-clock',
             'tone': 'blue',
         },
         {
             'label': 'Active Schedules',
             'value': str(active_count),
-            'caption': 'Enabled schedules with next run tracking',
+            'caption': 'Enabled · Next run',
             'icon': 'play-circle',
             'tone': 'green',
         },
         {
             'label': 'Paused Schedules',
             'value': str(paused_count),
-            'caption': 'Disabled schedules kept for later',
+            'caption': 'Disabled definitions',
             'icon': 'pause-circle',
             'tone': 'purple',
         },
         {
-            'label': 'Recent Successful Runs',
+            'label': 'Successful Runs',
             'value': str(successful_runs),
-            'caption': 'Latest recorded scheduler executions',
+            'caption': 'Recent run sample',
             'icon': 'check-circle-2',
             'tone': 'green',
         },
@@ -478,6 +480,27 @@ def _retry_unadmitted_schedule(schedule: ReportSchedule, *, failed_at: datetime,
 
 
 def execute_schedule(
+    schedule: ReportSchedule,
+    *,
+    trigger_source: str,
+) -> tuple[bool, str, int | None]:
+    # Acquire before creating a run, changing its due time or publishing a job.
+    # Only admission denial is a deferral; an uncertain unlock after publication
+    # must not be misrepresented as an unqueued schedule.
+    with ExitStack() as stack:
+        try:
+            stack.enter_context(storage_job_dispatch_guard('report_schedule', None))
+        except StorageJobDispatchDeferred:
+            db.session.rollback()
+            return (
+                trigger_source == 'scheduler',
+                'Storage transition in progress. Schedule occurrence remains due.',
+                None,
+            )
+        return _execute_schedule_locked(schedule, trigger_source=trigger_source)
+
+
+def _execute_schedule_locked(
     schedule: ReportSchedule,
     *,
     trigger_source: str,
@@ -892,7 +915,7 @@ def _get_storage_context() -> dict[str, Any]:
             'backend': 'unknown',
             'status': 'Needs Review',
             'tone': 'warning',
-            'description': 'Storage readiness could not be evaluated. Review Reports Storage and server logs.',
+            'description': 'Readiness unknown. Review storage and logs.',
             'ready': False,
             'state': 'unknown',
             'checked_at': None,

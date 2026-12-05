@@ -82,5 +82,5 @@ def test_save_always_targets_create_or_edit_after_test_render_roundtrip() -> Non
     assert template.count(test_url) == 1, 'only Test Connection may submit to the test endpoint'
     assert routes.index(
         "return redirect(url_for('identity_providers.index'))", routes.index('def create(')
-    ) > routes.index('create_identity_provider(configuration_from_form(form))', routes.index('def create('))
+    ) > routes.index('create_identity_provider(', routes.index('def create('))
     assert 'registration_proof=registration_proof' in routes

@@ -2,6 +2,70 @@
 
 **Authority:** #1427 and the #1405 immutable Capsule ledger contract. **Scope:** trusted, disposable **local** `kaori-dev` on Docker Desktop. This is not the production/DBA provisioning procedure. Do not apply any local bootstrap command to external PostgreSQL.
 
+## Primary Development DevContainer schema migration (#5747)
+
+For an existing primary VS Code DevContainer, run the product CLI from the
+repository checkout on Linux/WSL or native Windows PowerShell. Keep the database and Redis running; drain
+application writers and retain an appropriate backup before approving DDL.
+
+```bash
+./kaori migrate --check
+./kaori migrate
+```
+
+On Windows, use native Python 3 and Docker Desktop in Linux-container mode
+from the same repository checkout (not a WSL shell):
+
+```powershell
+py -3 scripts/devcontainer/migrate.py --check
+py -3 scripts/devcontainer/migrate.py
+```
+
+If the Windows Python launcher is absent, use an existing native Python 3
+installation with `python` instead of `py -3`. This is the same adapter,
+not a separate migration implementation. It preserves native Windows/UNC
+paths and admits only the local Docker Desktop named pipes and Linux engine.
+For an existing Windows/OneDrive checkout whose protected files are readable
+from Windows but not WSL, use this native host path; do not elevate, change
+permissions or recreate credentials to bypass the WSL access boundary.
+
+The first command runs the existing database source resolver and checks the
+current Alembic revision against the checkout graph without schema mutation.
+The second repeats preflight and calls the existing operator-only
+`db-bootstrap --upgrade-only` service, preserving restricted runtime grants,
+RBAC synchronization and immutable ledger verification. Neither command
+starts/recreates dependencies, deletes orphans, initializes OpenBao, or changes
+credential custody. A failed migration must be inspected before retry.
+
+The adapter uses the four primary DevContainer Compose files, explicit
+`kaori-dev` project identity and the checkout's existing ignored configuration.
+In OpenBao mode it translates known UNC bind paths from the current WSL
+distribution to existing Linux files only in the child process environment;
+foreign or missing UNC sources fail closed. No persistent .env, permission,
+key or envelope rewrite is performed. The Windows VS Code configuration is
+preserved. For WSL, run within the owning distribution with WSL_DISTRO_NAME
+available. Run as the owning host user, outside the DevContainer, without
+switching to a root login shell. The adapter checks readability of existing
+Compose files and both PostgreSQL role credential files before invoking Docker.
+It reports the affected relative file name or missing WSL distribution identity
+without emitting raw Compose diagnostics, file contents, or bind path values.
+If host file access is denied, restore authorized access through the existing
+host filesystem/Windows ACL procedure below; do not weaken permissions or
+regenerate credentials. Host Python 3 and local Docker Compose are required for the migration adapter. The wrapper
+does not rebuild images or migrate automatically during reopen. If dependencies
+are stale, rebuild the existing development image using the same overlays.
+Use isolated native `./kaori upgrade` for separately installed targets, not
+this primary DevContainer command.
+
+Manual UAT on 2026-12-01 demonstrated the four new credential migrations,
+runtime grants, RBAC (5 roles, 72 permissions), and immutable ledger guard
+after explicit Compose overlay and WSL path correction. This is baseline
+evidence, not acceptance of the new wrapper; wrapper UAT remains required.
+
+## Configuration boundary
+
+The workflow below describes the simple ENV-compatible first-run mode. An existing admitted OpenBao runtime uses protected PostgreSQL material and read-only existing-schema admission; it never recreates the retired application ENV. A virgin isolated native-first candidate is available through [FRESH_INSTALL.md](../../deploy/server/secret-store/FRESH_INSTALL.md) (#5629). Do not use the default fixed-project initializer or legacy recovery commands for that isolated target. See [environment configuration](environment-configuration.md).
+
 ## Standard operator workflow
 
 1. Open the Windows or Linux checkout in VS Code and run **Dev Containers →
@@ -202,67 +266,20 @@ DevContainer hosts only. It does not authorize CI/CD, staging/production
 DDL, DBA credential sharing, provider mutations or schema-gate bypass.
 The migration itself remains subject to explicit local UAT authorization.
 
-## One-time recovery after upgrading from Docker secret volumes (#1499 → #1500)
+## Fresh-only boundary (#5961)
 
-If **Reopen in Container** aborts with:
-
-`existing PostgreSQL data has no matching local secrets; recovery required`
-
-and `docker volume ls --filter "name=kaori-dev"` shows all three
-`kaori-dev-pg-admin-secrets`, `kaori-dev-pg-migrator-secrets`,
-and `kaori-dev_kaori_postgres_data`, **do not reset anything**.
-The previous three-role implementation stored role passwords inside
-those first two Docker named volumes, while the current
-DevContainer expects `secrets/devcontainer/*.env` in the ignored checkout.
-
-Run the following one-time **read-only source recovery** from
-**Windows PowerShell in the KAORI repository root** after fetching the
-review branch with `.devcontainer/recover-legacy-postgres-secrets.py`:
-
-```powershell
-docker run --rm `
-  --mount "type=bind,source=$($PWD.Path),target=/workspace" `
-  --mount "type=volume,source=kaori-dev_kaori_postgres_data,target=/pgdata,readonly" `
-  --mount "type=volume,source=kaori-dev-pg-admin-secrets,target=/legacy-admin,readonly" `
-  --mount "type=volume,source=kaori-dev-pg-migrator-secrets,target=/legacy-migrator,readonly" `
-  -e KAORI_DEV_LEGACY_RECOVERY=1 `
-  python:3.12-alpine python /workspace/.devcontainer/recover-legacy-postgres-secrets.py
-```
-
-The script refuses recovery unless **all** checks pass:
-PostgreSQL 16 `PG_VERSION` exists, both previous volumes contain all
-three format-validated, distinct role passwords, and the existing
-application `.env` has `APP_ENV=development` and its **exact**
-`kaori_runtime` `DATABASE_URL` matches the legacy runtime secret.
-It refuses external DB URLs, altered secrets, missing `.env`, mismatched
-already-created files or symlinked destinations. This does **not** start
-PostgreSQL, change SQL users/passwords, run Alembic, alter `.env`, or
-delete any volume. It writes only the two ignored local files
-`secrets/devcontainer/postgres-bootstrap.env` and
-`secrets/devcontainer/postgres-migrate.env`; previous Docker volumes
-stay intact and the command is idempotent if rerun with matching files.
-Success output never includes a password.
-
-After `PASS`, retry **VS Code Windows → Dev Containers: Rebuild and
-Reopen in Container** without clearing data. This only proves credential
-**handoff**, not that the existing cluster contains the expected role
-and schema ownership: inspect subsequent PostgreSQL startup/UAT evidence.
-If recovery refuses a mismatch, **stop and share only the error text**;
-do not invent replacement passwords, delete PGDATA or edit the connection
-URL to bypass it.
-
-Because new files are inside the full bind-mounted checkout and on
-OneDrive-backed Windows storage, Git-ignore and Docker-build exclusion
-do **not** protect them from programs with workspace access or OneDrive
-sync. Use this only on the trusted development host; it is not approved
-for external/production DBA databases.
+The one-time Docker-secret-volume transition (#1499 → #1500) is retired.
+Its script and behavior tests are removed. Current native checkpoint/restore,
+independent recovery custody and normal schema upgrades are separate
+supported-source workstreams. Do not attempt to recover legacy volume
+credentials through the current product installer.
 
 ## Data preservation and recovery
 
 - If the PostgreSQL data volume contains `PG_VERSION` but either ignored local secret file is missing, the initializer **ABORTS**. It never generates a new owner/migrator password against existing PGDATA. Restore the original matching secrets or use a separately reviewed, data-preserving credential recovery procedure.
 - If the volume is partially initialized and nonempty without `PG_VERSION`, it **ABORTS** for manual review.
 - If one local credential file exists but its counterpart does not, or the runtime `DATABASE_URL` differs from the recorded `KAORI_RUNTIME_PASSWORD`, it **ABORTS** rather than rotating.
-- Legacy local `.env` reconciliation is permitted **only when the PostgreSQL volume is provably empty**. The original file is archived under ignored `secrets/devcontainer/` before changing `DATABASE_URL`. If that backup already exists, operator review is required, not overwrite.
+- A fresh target accepts an absent database URL or the canonical placeholder only. An existing configured URL without matching local credentials is rejected before writing credential files; no legacy ENV backup, import or URL reconciliation is performed.
 - Reopen with existing database and matching credentials preserves database, roles, application administrator, encryption keys and runtime URL.
 - A pre-existing two-role database with owner `kaori` must follow the separate #1405 data-preserving cutover runbook. Never run `docker compose down --volumes` or drop the PostgreSQL volume to make initialization pass.
 - For later schema upgrades, use the explicit host command:
@@ -287,3 +304,32 @@ The host pre-init intentionally mounts `kaori-dev_kaori_postgres_data`; Compose 
 ## Production/DBA boundary
 
 Server and DBA-managed PostgreSQL must not use repo-local dev secret files or this bootstrap. Keep normal production runtime as a restricted user and grant separate DBA-owned DDL through #1439/#1440/#1469 (governed SQL migration package, provider evidence, backup/recovery and admission). No real production provider mutation is authorized by this workstream.
+
+## PostgreSQL init script permission and incomplete initialization (#5629)
+
+The Development database image copies only reviewed non-secret bootstrap scripts
+with explicit executable permissions; the isolated native target adds the exact
+storage SQL assets with readable permissions. This avoids dependence on host
+checkout mode or UID when the official entrypoint switches to postgres. The
+separate allowlisted Docker build context excludes generated credentials. Do not
+weaken permissions of `.env`, `secrets/`, TLS private keys or the checkout as a whole.
+The Development healthcheck requires the final TCP server and the restricted
+application roles/ownership. The isolated native variant additionally requires
+its dedicated storage and TLS; full schema/transport verification remains in the
+native lifecycle. A restart after failed initdb is not successful bootstrap.
+Preserve a partially initialized volume and its evidence; use a separate virgin
+checkout/project for a fresh qualification. Do not rerun role initialization on
+an existing volume or delete it automatically.
+
+### Native storage SQL access regression (#5629)
+
+A WSL fresh native UAT successfully initialized application roles but failed
+with permission denied on /opt/kaori-secret-store/prepare-storage-database.sql.
+The native development image explicitly establishes root-owned mode 0755 on
+that public SQL directory, copies only the reviewed SQL files as mode 0644,
+and verifies directory traversal and every required script/SQL read as the
+actual postgres user during the build. No changes to private key or credential
+permissions. A failing build cannot admit a new database initialization.
+The healthcheck reports fixed names-only query failures, not SQL output or
+passwords. Preserve a partially initialized database; a fresh UAT requires a
+separate virgin target. Native runtime acceptance remains pending.

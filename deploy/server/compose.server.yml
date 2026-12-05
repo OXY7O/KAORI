@@ -122,8 +122,13 @@ services:
     environment:
       APP_ENV: production
       WAIT_FOR_DB: "true"
+      XDG_CACHE_HOME: /tmp/.cache
     command: ["flask", "--app", "run:app", "bootstrap-admin"]
     restart: "no"
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=32m
+    volumes:
+      - kaori_production_instance:/app/instance
     networks:
       - kaori_production
     security_opt:

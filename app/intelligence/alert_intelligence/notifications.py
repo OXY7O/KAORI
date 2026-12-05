@@ -10,6 +10,7 @@ from sqlalchemy import and_, exists, literal, or_
 from app.extensions.db import db
 from app.integrations.delivery.notification_channels.contracts import NotificationEvent, NotificationMessage
 from app.integrations.delivery.notification_channels.service import dispatch_notification_event
+from app.intelligence.alert_intelligence.delivery_mode import DELIVERY_DISABLED, POLICY_REQUIRED, effective_routing_mode
 from app.intelligence.alert_intelligence.lifecycle import (
     acknowledgement_suppresses_delivery,
     active_delivery_silence,
@@ -66,6 +67,7 @@ def dispatch_case_notifications() -> dict[str, int]:
             AlertCase.query.filter(
                 AlertCase.id > last_id,
                 AlertCase.source_type == 'recommendation',
+                AlertCase.domain != 'authentication',
                 or_(
                     and_(AlertCase.source_state == 'firing', AlertCase.workflow_state != 'closed'),
                     and_(
@@ -128,6 +130,9 @@ def case_delivery_rows(case: AlertCase, *, limit: int = 20) -> list[dict[str, An
 
 def _dispatch_firing(case: AlertCase) -> dict[str, int]:
     stats = {'firing': 0, 'resolved': 0, 'failed': 0, 'skipped': 0}
+    if case.domain == 'authentication' or case.source_type != 'recommendation':
+        stats['skipped'] += 1
+        return stats
     now = datetime.now(UTC)
     if active_delivery_silence(case, now=now) is not None:
         stats['skipped'] += 1
@@ -212,7 +217,14 @@ def _pending_resolved_channel_ids(
 
 def _dispatch_resolved(case: AlertCase) -> dict[str, int]:
     stats = {'firing': 0, 'resolved': 0, 'failed': 0, 'skipped': 0}
+    if case.domain == 'authentication' or case.source_type != 'recommendation':
+        stats['skipped'] += 1
+        return stats
     if case.domain == 'registry' and not registry_case_route_eligible(case):
+        stats['skipped'] += 1
+        return stats
+    mode = effective_routing_mode()
+    if mode == DELIVERY_DISABLED:
         stats['skipped'] += 1
         return stats
     firing_channels = _successful_firing_channels(case)
@@ -221,7 +233,7 @@ def _dispatch_resolved(case: AlertCase) -> dict[str, int]:
         return stats
     delivered = _successful_resolved_channels(case)
     pending = _pending_resolved_channel_ids(firing_channels, delivered)
-    if case.domain == 'registry':
+    if case.domain == 'registry' or mode == POLICY_REQUIRED:
         pending = [channel_id for channel_id in pending if policy_allows_resolved(case, channel_id)]
     for channel_id in pending:
         result = _deliver_case_event(
@@ -269,6 +281,9 @@ def _deliver_case_event(
     sequence: str,
     route: FiringRoute | None = None,
 ) -> dict[str, Any]:
+    # Guard the transport seam even when a caller bypasses worker selection.
+    if case.domain == 'authentication' or case.source_type != 'recommendation':
+        return {'successful': 0, 'failed': 0, 'skipped': 1}
     channel = db.session.get(NotificationChannel, channel_id)
     if channel is None:
         return {'successful': 0, 'failed': 0, 'skipped': 1}

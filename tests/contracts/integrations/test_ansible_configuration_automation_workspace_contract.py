@@ -119,6 +119,64 @@ def test_frontpage_choose_form_and_four_tab_detail_render_with_violet_components
             jobs=[],
             pagination=pagination_payload(build_pagination_window(total_items=0)),
         )
+        allowed_inventory = render_template(
+            DETAIL.replace('detail.html', '_detail_inventory.html'),
+            connection=connection,
+            inventory_targets=[],
+            inventory_pagination=pagination_payload(build_pagination_window(total_items=0)),
+            pagination=pagination_payload(build_pagination_window(total_items=0)),
+            current_user=SimpleNamespace(
+                is_authenticated=True, has_permission=lambda permission: permission == 'integrations.manage'
+            ),
+        )
+        allowed_configuration = render_template(
+            DETAIL.replace('detail.html', '_detail_configuration.html'),
+            connection=connection,
+            source=connection.metadata_json,
+            evidence={'tree_sha': 'b' * 40},
+            source_posture=source_validation_posture(connection),
+            current_user=SimpleNamespace(
+                is_authenticated=True, has_permission=lambda permission: permission == 'integrations.manage'
+            ),
+        )
+    assert 'href="/integrations/ansible/connections/1/configure"' in allowed_configuration
+    assert 'Configure Connection' in allowed_configuration
+    assert 'ansible-configure-connection-dialog' not in allowed_configuration
+    assert 'data-dialog-target="ansible-minimum-validation-setup-dialog"' in allowed_configuration
+    assert 'id="ansible-minimum-validation-setup-dialog"' in allowed_configuration
+    assert allowed_configuration.count('data-kaori-compact-evidence-value') == 3
+    assert 'ansible-evidence-' not in allowed_configuration
+    assert 'truncate font-mono' in allowed_configuration
+    for character in ('a', 'b'):
+        assert character * 40 in allowed_configuration
+    assert allowed_configuration.count('Copy Evidence') >= 1
+    assert f'Git Commit SHA: {"a" * 40}' in allowed_configuration
+    assert f'Git Tree SHA: {"b" * 40}' in allowed_configuration
+    assert 'data-kaori-dialog-integrated-navigation' in allowed_configuration
+    assert 'id="ansible-setup-tab-source"' in allowed_configuration
+    assert 'id="ansible-setup-tab-execution"' in allowed_configuration
+    assert 'aria-controls="ansible-setup-panel-source"' in allowed_configuration
+    assert 'aria-controls="ansible-setup-panel-execution"' in allowed_configuration
+    guide = allowed_configuration.split('id="ansible-minimum-validation-setup-dialog"', 1)[1].split('</dialog>', 1)[0]
+    assert guide.count('data-kaori-provider-capability-technical-check') == 1
+    assert guide.count('Registered Source Evidence') == 1
+    assert 'x-show="activeTab === \'source\'"' in guide
+    assert 'x-show="activeTab === \'execution\'"' in guide
+    assert 'Source &amp; Versions' not in detail
+    assert 'Source & Versions' not in detail
+    configuration_tab = detail.split('id="ansible-tab-configuration"', 1)[1].split('</button>', 1)[0]
+    assert 'Laboratory' in configuration_tab
+    hero = detail.split('data-kaori-ansible-framed-detail', 1)[0]
+    assert 'data-kaori-provider-detail-posture' in hero
+    assert 'data-kaori-hero-header-accessory="status"' in hero
+    assert 'data-kaori-hero-metadata-policy="persistent"' in hero
+    assert 'Source qualification requires review' in hero
+    assert 'Independent execution approval required' in hero
+    assert source_validation_posture(connection)['source_description'] not in hero
+    assert 'Open Infrastructure Automation' not in detail  # Denied principal.
+    assert allowed_inventory.count('Open Infrastructure Automation') == 1
+    assert 'connection_id=1' in allowed_inventory
+    assert 'Open Cluster Integrations' in allowed_inventory
     assert 'data-kaori-ansible-workspace' in full
     assert 'Connection Registry' in full
     assert 'No Ansible Connections' in full
@@ -197,7 +255,7 @@ def test_frontpage_choose_form_and_four_tab_detail_render_with_violet_components
     ):
         assert name in detail
     # Configuration reuses the same canonical Connection Contract as the
-    # other integration providers, without fabricating an Ansible Edit route.
+    # other integration providers; unauthorized users see no configure link.
     configuration = detail.split('id="ansible-panel-configuration"', 1)[1].split('id="ansible-panel-validation"', 1)[0]
     assert configuration.count('data-kaori-provider-configuration-contract') == 1
     assert configuration.count('data-kaori-provider-operational-context') == 1
@@ -225,7 +283,16 @@ def test_frontpage_choose_form_and_four_tab_detail_render_with_violet_components
     assert 'Not Checked' in configuration  # Fixture has no committed tree evidence.
     assert 'Not Provided' in configuration  # No Execution Environment has been admitted.
     assert 'data-kaori-provider-immutable-connection' in configuration
-    assert 'Configure Connection' not in configuration
+    assert 'data-dialog-target="ansible-configure-connection-dialog"' not in configuration
+    assert 'id="ansible-configure-connection-dialog"' not in configuration
+    assert 'href="/integrations/ansible/connections/1/configure"' not in configuration
+    assert 'data-kaori-ansible-minimum-validation-setup' in configuration
+    assert 'Open Setup Guide' in configuration
+    assert (
+        configuration.index('data-kaori-provider-operational-context')
+        < configuration.index('data-kaori-ansible-minimum-validation-setup')
+        < configuration.index('data-kaori-provider-immutable-connection')
+    )
     assert 'data-kaori-authority-boundary-metadata' in configuration
     assert 'Execution · Blocked' in configuration
     assert 'Source validation does not authorize SSH or Kubernetes mutation.' in configuration
@@ -254,3 +321,5 @@ def test_registry_does_not_read_live_runner_or_fabricate_inventory() -> None:
     detail = (ROOT / 'app/templates/' / DETAIL).read_text()
     assert 'framed_workspace_tabs' in detail
     assert 'integrationWorkspaceTabs' in detail
+    assert re.search(r'</section>\s*<section id="ansible-detail-tabs"', detail)
+    assert 'Open Infrastructure Automation' not in detail

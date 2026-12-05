@@ -1,8 +1,11 @@
 # OpenBao — shared Secrets & PKI provider (#5200/#5201)
 
+> **Refined target direction (#5723):** see the [canonical configuration ownership architecture](../../../../../../docs/architecture/internal-secret-configuration-bootstrap.md#native-first-target-architecture). OpenBao retains governed Secrets & PKI, SSH/PKI/automation and platform startup material. Ordinary static provider credentials default to existing encrypted PostgreSQL fields, including external provider connection credentials. Native Auto-Auth/Proxy is scoped to actual remaining native consumers; external provider contracts remain unchanged.
+
 The accepted direction is one OpenBao provider for both bundled platform-owned
 and optional external managed instances. Ownership is not inferred from an
-endpoint or name. This package is not yet registered in the runtime catalog.
+endpoint or name. The local Dev Container implementation is registered in the
+Integration Kernel; independent operational authority remains pending.
 
 The read-only `OpenBaoClient` and existing `VaultClient` share
 `providers/kv2_http.py`, `kv2_transport.py` and `kv2_metadata.py`. Existing
@@ -99,3 +102,105 @@ The caller must independently resolve the admitted issuer revision and
 public key, current version, scope, operation, worker and audit evidence.
 No signing key generation, provider retrieval, runtime activation or
 privilege is introduced; exact mount names remain under separate review.
+
+## Local pre-registration qualification (#5203 / #2227)
+
+The same read-only provider transport can inspect an internal deployment or
+an explicitly selected external deployment. Run `flask qualify-openbao --help`
+in an isolated Dev Container with explicit `APP_ENV=development`. Use the
+deployment-owned internal endpoint (omit `--endpoint`) or an approved external
+HTTPS origin (`--ownership external --endpoint ...`). Supply the expected
+native cluster UUID obtained independently, and the exact operator-approved KV
+v2, AppRole and audit mount segments. Do not invent or apply mount names from a
+proposal. The internal audit device must be the existing `kaori-operator` file
+audit configuration. Both ownership modes use the same implementation and the
+selected OpenBao v2.7.3 release; other versions are not qualified by this slice.
+
+A transient inspection token is prompted without echo. It must be non-root,
+expiring within one hour, and independently issued with only the read authority
+required by lookup-self, sys/mounts, sys/auth and sys/audit. Never pass the token
+as an argument or environment variable. Exact mount and audit metadata are
+checked against the approved names. The cluster UUID and active version are
+rechecked after inspection. The emitted digest identifies a sanitized observation;
+it is not a signed deployment receipt, authorization, or persisted admission
+evidence. It does not prove complete ACL containment, AppRole login, audit delivery,
+provider provenance, or worker credential compatibility.
+
+The provider selector permits local registration after this implementation;
+registration is distinct from operational qualification.
+No runtime registration, database write, provider modification, secret retrieval,
+ENV migration or credential activation is performed. Qualify the disposable
+deployment, preserve the evidence in the issue, and obtain the separate
+independent approval before changing the provider lifecycle or bootstrap policy.
+
+## Local provider integration (#5203)
+
+OpenBao has a separate provider record and migration, canonical IntegrationInstance
+identity, distinct openbao_http_v1 adapter, explicit internal/external ownership,
+unique cluster and endpoint, and encrypted AppRole SecretID. Vault records are
+unchanged. Local activation requires explicit APP_ENV=development in both the
+process and Flask config. The provider matrix makes the implementation available;
+outside this local context registration and adapter execution are denied.
+
+External: Integrations → Secrets Management → Secrets & PKI → Choose Provider →
+OpenBao. Enter the independently verified cluster UUID and approved HTTPS origin,
+AppRole mount, RoleID and SecretID. Verify and Register performs a fresh pinned
+2.7.3 active-health and bounded non-root AppRole lookup before committing the
+canonical connection and mandatory audit. SecretID is never rendered back.
+Use the existing local pre-registration CLI to qualify exact audit and mount
+metadata independently; connection registration does not attest those policies.
+
+Internal: use deployment-owned KAORI_INTERNAL_SECRET_STORE_PROVIDER=openbao
+and KAORI_INTERNAL_SECRET_STORE_ENDPOINT=https://secret-store:8200, with the
+OpenBao-specific CA and allowlist. In the isolated Dev Container run
+`flask register-internal-openbao --help`. The CLI obtains the AppRole SecretID
+without echo, checks the configured endpoint and operator-pinned cluster, and
+uses the same registration service. It creates one bundled connection, never
+registers it as external, and refuses duplicates without destructive replacement.
+
+The connection detail reads committed state, provides the canonical validation
+worker action and runtime health refresh, and displays independent credential
+authority as pending. Validation confirms connection evidence, never grants
+ready status; scheduled health does not authenticate or retrieve secret data.
+No generic client.build, credential onboarding, secret read/write, issuer
+activation, worker material delivery, live policy change or production activation
+is admitted. OpenBao-specific runtime history uses the canonical identity to
+avoid cross-provider record-ID collisions. Local tests, migration rehearsal,
+real provider UAT and official admission remain mandatory before promotion.
+
+## Local metadata inventory (#5203 / #5204)
+
+The local operator may collect one independently approved disposable KV v2
+mount on an exact registered OpenBao connection. Set
+`KAORI_LOCAL_OPENBAO_INVENTORY_PROVIDER_ID` to its canonical integration ID
+and `KAORI_LOCAL_OPENBAO_INVENTORY_MOUNT` to the independently approved
+mount, with the existing explicit development mode and provider-specific
+TLS/CA/allowlist. Run `flask collect-openbao-inventory --help`. Supply the
+short-lived non-root metadata token at the hidden prompt; its policy must be
+limited to lookup-self, sys/mounts and LIST/GET on the approved metadata
+mount, never KV data, Transit signing or administration. No mount/policy is
+created. The scope, pinned native cluster UUID, exact KV v2 engine, token and
+local registration are checked before/after the bounded metadata-only scan.
+The commit requalifies the exact connection under lock and uses the existing
+atomic SecretIdentity, SecretProviderRepresentation, SecretVersionObservation
+and collection-state reconciliation, plus mandatory Activity Audit.
+A failed scan retains history as stale/failed if the exact source remains
+eligible; no partial snapshot is committed. OpenBao Detail shows counts and
+timestamps only. Credential type, signed version proof, independent host
+trust and worker use remain separate; metadata does not mark the integration
+ready. No global Secret Detail exposure or provider access from GET.
+
+
+### Exact issuer administration in local review (#5204)
+
+OpenBao connection validation intentionally remains degraded until credential authority
+is separately qualified. The existing issuer administration service can now qualify
+a connected local OpenBao source on the independently configured inventory mount
+without falsely promoting overall provider readiness. It requires the canonical
+provider record, exact signed deployment receipt (including endpoint and cluster
+identity), explicit current Access issuer scope and provider-native Transit inspection.
+The canonical source is checked before native inspection and again in the locked
+write transaction. Revocation remains available even when the source is disabled.
+This does not qualify a credential type, activate automation credential-use grants,
+or allow SSH/worker execution. Independent Access review, PostgreSQL and native
+provider UAT remain required.

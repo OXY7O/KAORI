@@ -427,9 +427,10 @@ def test_notification_delivery_journal_filters_use_committed_sql_and_canonical_t
     assert "normalized_delivery_domain in {item['value'] for item in domain_options()}" in service
     assert 'normalized_delivery_severity in _SEVERITY_RANK' in service
     assert "normalized_delivery_status in {'queued', 'sent', 'failed', 'skipped'}" in service
-    assert service.index('if status:', service.index('def _delivery_registry_page(')) < service.index(
-        'rows, pagination = paginate_query(', service.index('def _delivery_registry_page(')
-    )
+    scope = service.split('def _filter_delivery_query(', 1)[1].split('def _delivery_statistics(', 1)[0]
+    registry = service.split('def _delivery_registry_page(', 1)[1].split('def _report_id_for_delivery(', 1)[0]
+    assert 'if status:' in scope
+    assert registry.index('_filter_delivery_query(') < registry.index('rows, pagination = paginate_query(')
     assert "'delivery_filters_active': any(" in service
     assert 'if payload.delivery_filters_active' in page
     assert 'result_count=payload.delivery_pagination.total_items' in page
@@ -448,7 +449,7 @@ def test_notification_delivery_journal_filters_use_committed_sql_and_canonical_t
     assert channels.index(intro) < channels.index('id="notification-channel-registry"')
     assert channels.index('id="notification-channel-registry"') < channels.index('table_block.inventory_block_header(')
     assert 'header_actions=channel_clear_action' in channels
-    assert 'title_extra=info_tip.render(' in channels
+    assert 'guide=info_tip.render(' in channels
     assert page.count("('Events', payload.delivery_contract.events") == 1
     assert "section_intro.render('Delivery Contract & Ownership'" in page
     assert "'Delivery Ownership'," not in page
@@ -477,13 +478,11 @@ def test_notification_refinement_reuses_header_info_tip_and_trailing_clear_filte
     assert 'Activity Audit:' in channels
     assert '<section class="grid gap-4 lg:grid-cols-3">' not in channels
     assert 'operational_section_card.render(' in index
-    assert index.count('integration_ui.interpretation_panel(') == 1
-    assert "'Provider Accepted ≠ Recipient Read'" in index
+    assert "'Delivery Statistics'" in index
     assert 'not receipt or readership by a person.' in index
-    assert 'sm:divide-x sm:divide-outline-subtle' in index
-    assert 'Committed Delivery Journal' in index
-    assert 'Independent Activity Audit' in index
-    assert 'sending a notification does not create an audit event.' in index
+    assert 'Notification Delivery Journal records committed attempts' in index
+    assert 'Activity Audit records governed actions separately' in index
+    assert 'notification delivery alone does not create an audit event.' in index
     assert "variant='guide'" in channels
     assert channels.index('info_tip.render(') < channels.index("variant='guide'")
     assert (
@@ -520,7 +519,7 @@ def test_notification_registry_headers_follow_kubernetes_inventory_clear_filter_
         )
         assert 'table_block.inventory_filter_bar_classes()' in source
         assert 'classes=table_ui.inventory_filter_bar_classes()' not in source
-    assert channels.index('title_extra=info_tip.render(') < channels.index(
+    assert channels.index('guide=info_tip.render(') < channels.index(
         "table_registry.filter_form('notification_channels.index'"
     )
     assert '{% set channel_clear_action = none %}' in channels
@@ -543,7 +542,8 @@ def test_notification_registry_headers_follow_kubernetes_inventory_clear_filter_
     assert "page_param='delivery_page'" in delivery
     assert "'tab': 'channels'" in channels
     assert "'tab': 'delivery'" in delivery
-    assert delivery.count('integration_ui.interpretation_panel(') == 1
+    assert 'integration_ui.interpretation_panel(' not in delivery
+    assert "'Delivery Statistics'" in delivery
     assert 'md:grid-cols-3' not in delivery
 
 
@@ -1193,25 +1193,28 @@ def test_channel_registry_guide_and_primary_action_follow_shared_kaori_contract(
     assert "table_label.metadata_label('Guided Setup', icon='book-open-check')" in modal
 
 
-def test_delivery_evidence_boundary_guide_retains_persistent_delivery_truth() -> None:
+def test_delivery_statistics_and_guide_retain_delivery_truth() -> None:
     page = read('app/templates/integrations/delivery/notification_channels/index.html')
     shared = read('app/templates/components/operational_section_card.html')
     Environment().parse(page)
     delivery = page.split("{% elif active_tab == 'delivery' %}", 1)[1]
 
-    assert delivery.count("info_tip.render('notification-delivery-evidence-boundary-guide'") == 1
+    assert delivery.count("info_tip.render('notification-delivery-records-guide'") == 1
     assert "variant='guide'" in delivery
     assert "placement='right'" in delivery
-    assert 'header_badge=delivery_evidence_boundary_guide' in delivery
-    assert delivery.index('delivery_evidence_boundary_guide') < delivery.index(
-        '{% call operational_section_card.render('
+    assert "header_badge=table_label.metadata_label('Committed Records', icon='database')" in delivery
+    assert (
+        delivery.index('id="notification-delivery-registry"')
+        < delivery.index('{% call operational_section_card.render(')
+        < delivery.index("section_intro.render('Delivery Journal'")
+        < delivery.index('table_block.inventory_block_header(')
     )
     assert '{% if header_badge %}{{ header_badge }}{% endif %}' in shared
-    assert 'Provider Accepted ≠ Recipient Read' in delivery
     assert 'not receipt or readership by a person.' in delivery
-    assert 'Independent Activity Audit' in delivery
-    assert 'sending a notification does not create an audit event.' in delivery
+    assert 'Activity Audit records governed actions separately' in delivery
+    assert 'notification delivery alone does not create an audit event.' in delivery
     assert 'Hot delivery records and verified Data Lifecycle archive bundles' in delivery
+    assert 'all matching retained journal records, not individual transport attempts' in delivery
 
 
 def test_channel_details_drawer_uses_compact_inspection_without_nested_outcome_cards() -> None:
@@ -1310,3 +1313,121 @@ def test_notification_snapshot_verifier_accepts_shared_recent_delivery_title_cel
     assert 'title="{{ delivery.event_label }}"' not in verifier
     assert 'title="{{ delivery.channel_name }}"' not in verifier
     assert "'unified notification snapshot outside-card section intro'" in verifier
+
+
+def test_notification_workspaces_use_posture_metadata_and_results_before_guides() -> None:
+    page = read('app/templates/integrations/delivery/notification_channels/index.html')
+    channels = read('app/templates/integrations/delivery/notification_channels/partials/_channels_workspace.html')
+    overview = page.split("{% if active_tab == 'overview' %}", 1)[1].split(
+        "{% elif active_tab == 'channels' %}",
+        1,
+    )[0]
+    delivery = page.split("{% elif active_tab == 'delivery' %}", 1)[1]
+
+    for source in (page, channels):
+        Environment().parse(source)
+
+    assert "table_label.count_text(payload.summary.total, 'Active Channel')" in overview
+    assert "table_label.count_text(payload.providers|length, 'Provider')" in channels
+    assert "table_label.metadata_label('Committed Records', icon='database')" in delivery
+    assert 'notification-delivery-overview-guide' not in overview
+    assert 'notification-channel-registry-guide' not in channels
+    assert 'notification-delivery-evidence-boundary-guide' not in delivery
+    assert 'notification-recent-delivery-guide' in overview
+    assert "table_label.count_text(payload.overview.recent|length, 'Record')" in overview
+    assert overview.index('table_label.count_text(payload.overview.recent|length') < overview.index(
+        '{{ recent_delivery_guide }}'
+    )
+    assert 'guide=info_tip.render(' in channels
+    assert 'result_count=payload.channel_pagination.total_items' in channels
+    assert "'Archived Channels' if payload.channel_lifecycle == 'retired' else 'Channel Inventory'" in channels
+    assert 'guide=info_tip.render(' in delivery
+    assert 'result_count=payload.delivery_pagination.total_items' in delivery
+    assert 'notification-delivery-records-guide' in delivery
+    assert 'notification-channel-guide-dialog' in channels
+    assert overview.count("variant='guide'") == 1
+    assert channels.count("variant='guide'") == 1
+    assert delivery.count("variant='guide'") == 1
+
+
+def test_delivery_statistics_share_filtered_read_scope_and_htmx_registry() -> None:
+    service = read('app/integrations/delivery/notification_channels/service.py')
+    routes = read('app/integrations/delivery/notification_channels/routes.py')
+    page = read('app/templates/integrations/delivery/notification_channels/index.html')
+    delivery = page.split("{% elif active_tab == 'delivery' %}", 1)[1]
+    aggregate = service.split('def _delivery_statistics(', 1)[1].split('def _delivery_registry_page(', 1)[0]
+
+    assert "include_delivery_statistics=active_tab == 'delivery'" in routes
+    assert "'delivery_statistics': delivery_statistics" in service
+    assert service.count('_filter_delivery_query(') == 3
+    assert 'if include_delivery_statistics' in service
+    assert 'NotificationDelivery.attempt_count > 1' in aggregate
+    assert "NotificationChannel.lifecycle_state == 'active'" in aggregate
+    assert 'func.distinct(' in aggregate
+    assert 'round(sent * 100 / resolved, 1) if resolved else None' in aggregate
+    assert '.limit(' not in aggregate and '.offset(' not in aggregate
+    assert '.all(' not in aggregate
+    assert delivery.count('id="notification-delivery-registry"') == 1
+    for label, key in (
+        ('Total Deliveries', 'total'),
+        ('Delivered', 'sent'),
+        ('Failed', 'failed'),
+        ('Success Rate', 'success_rate'),
+        ('Queued', 'queued'),
+        ('Skipped', 'skipped'),
+        ('Retried', 'retried'),
+        ('Active Providers', 'active_providers'),
+    ):
+        assert f"'{label}'" in delivery
+        assert f'statistics.{key}' in delivery
+    assert "if statistics.success_rate is not none else '—'" in delivery
+    statistics_card = delivery.split('{% call operational_section_card.render(', 1)[1].split('{% endcall %}', 1)[0]
+    assert 'Filtered hot records' not in statistics_card
+    assert 'All retained hot records' not in statistics_card
+    assert 'All pages' not in statistics_card
+    assert 'not receipt or readership by a person.' not in statistics_card
+    guide = delivery.split("info_tip.render('notification-delivery-records-guide'", 1)[1].split("variant='guide'", 1)[0]
+    assert 'not receipt or readership by a person.' in guide
+    assert 'across all pages' in guide
+    assert 'result_count=payload.delivery_pagination.total_items' in delivery
+    assert delivery.count("'notification-delivery-registry'") == 3
+
+
+def test_channel_lifecycle_indicators_use_unfiltered_posture_and_read_only_boundary() -> None:
+    source = read('app/templates/integrations/delivery/notification_channels/partials/_channels_workspace.html')
+    start = source.index('{% set channel_lifecycle_tabs =')
+    end = source.index('{% set channel_clear_action', start)
+    environment = Environment(autoescape=True)
+    environment.globals['framed_tabs'] = environment.from_string(
+        read('app/templates/components/framed_workspace_tabs.html')
+    ).module
+    environment.globals['url_for'] = lambda _endpoint, **kwargs: '/' + kwargs['channel_lifecycle']
+    template = environment.from_string(source[start:end])
+    for posture in (
+        'Operational',
+        'Ready',
+        'Degraded',
+        'Validation Failed',
+        'Validation Required',
+        'Disabled',
+        'Not Configured',
+    ):
+        for lifecycle in ('active', 'retired'):
+            html = template.render(
+                payload={
+                    'posture': {'label': posture},
+                    'channel_lifecycle': lifecycle,
+                    'channel_pagination': {'per_page': 5},
+                }
+            )
+            active = html.split('id="notification-channel-lifecycle-active-nav-badge"', 1)[1].split('</span>', 1)[0]
+            archived = html.split('id="notification-channel-lifecycle-retired-nav-badge"', 1)[1].split('</span>', 1)[0]
+            assert f'>{posture}' in active
+            assert '>Read-only' in archived
+            selected = active if lifecycle == 'active' else archived
+            unselected = archived if lifecycle == 'active' else active
+            assert 'bg-kaori-soft' in selected
+            assert 'bg-surface-card text-content-muted' in unselected
+            assert html.count('aria-current="page"') == 1
+            assert 'hx-target="#notification-channel-registry"' in html
+            assert 'hx-select="#notification-channel-registry"' in html

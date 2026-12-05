@@ -20,6 +20,7 @@ class HarborConnectionSpec:
     password: str | None = None
     timeout: int = 5
     verify_ssl: bool = True
+    tls_ca_pem: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

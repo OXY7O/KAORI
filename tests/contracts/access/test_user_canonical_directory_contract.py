@@ -35,7 +35,8 @@ def test_user_directory_uses_shared_registry_interactions() -> None:
     assert 'users-pagination-form' not in table
     assert 'pagination_ui.numeric_pages(' not in table
     assert 'expandable.static_detail_row(' in table
-    assert 'hx-sync="closest section:replace"' in shared
+    assert "sync='closest section:replace'" in shared
+    assert 'hx-sync="{{ sync }}"' in shared
     assert 'hx-select="#{{ registry_id }}"' in shared
 
 

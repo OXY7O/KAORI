@@ -121,3 +121,14 @@ def test_stable_release_validates_real_uat_before_privileged_approval_and_rechec
     assert '--uat-acceptance "$RELEASE_VERSION" "$CANDIDATE_TAG"' in publish
     assert 'GH_TOKEN: ${{ github.token }}' in preflight
     assert 'GH_TOKEN: ${{ github.token }}' in publish
+
+
+def test_retired_template_driven_release_preflight_is_absent():
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[3]
+    source = (root / '.github/ci/release-lib.sh').read_text(encoding='utf-8')
+    assert 'ensure_release_preflight' not in source
+    assert '.env.production.example' not in source
+    assert 'verify_image_labels()' in source
+    assert 'ensure_registry_tag_identity()' in source

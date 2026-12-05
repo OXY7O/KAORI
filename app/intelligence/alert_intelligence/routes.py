@@ -10,6 +10,7 @@ from app.access.rbac.decorators import permission_required
 from app.intelligence.alert_intelligence.application import (
     apply_case_mutation,
     delete_routing_policy_command,
+    save_routing_mode_command,
     save_routing_policy_command,
 )
 from app.intelligence.alert_intelligence.case_state import (
@@ -110,6 +111,49 @@ def vault_case_details(public_id: str) -> ResponseReturnValue:
 @permission_required('intelligence.view')
 def case_details(public_id: str) -> ResponseReturnValue:
     return _case_details_response(public_id)
+
+
+@alert_intelligence_bp.post('/vault-cases/<string:public_id>/operator')
+@permission_required('intelligence.view')
+@permission_required('secrets_pki.view')
+@permission_required('intelligence.decisions.create')
+def vault_case_operator(public_id: str) -> ResponseReturnValue:
+    from app.intelligence.alert_intelligence.vault_operator_web import operator_action_response
+
+    return operator_action_response(public_id)
+
+
+@alert_intelligence_bp.post('/vault-cases/local-reconcile')
+@permission_required('intelligence.view')
+@permission_required('secrets_pki.view')
+@permission_required('secrets_pki.sync')
+@permission_required('intelligence.decisions.create')
+def vault_case_local_reconcile() -> ResponseReturnValue:
+    from app.intelligence.alert_intelligence.vault_operator_web import local_reconcile_response
+
+    return local_reconcile_response()
+
+
+@alert_intelligence_bp.post('/vault-cases/local-routing')
+@permission_required('integrations.manage')
+@permission_required('intelligence.view')
+@permission_required('secrets_pki.view')
+@permission_required('intelligence.decisions.create')
+def vault_case_local_routing() -> ResponseReturnValue:
+    from app.intelligence.alert_intelligence.vault_delivery_web import local_policy_response
+
+    return local_policy_response()
+
+
+@alert_intelligence_bp.post('/vault-cases/<string:public_id>/local-delivery')
+@permission_required('integrations.manage')
+@permission_required('intelligence.view')
+@permission_required('secrets_pki.view')
+@permission_required('intelligence.decisions.create')
+def vault_case_local_delivery(public_id: str) -> ResponseReturnValue:
+    from app.intelligence.alert_intelligence.vault_delivery_web import local_delivery_response
+
+    return local_delivery_response(public_id)
 
 
 @alert_intelligence_bp.get('/records')
@@ -585,6 +629,35 @@ def delete_routing_policy(policy_id: int) -> ResponseReturnValue:
             else 'The selected policy no longer exists.',
             delivery_policy='audit_only' if changed else 'deck_on_failure',
             metadata={'policy_id': policy_id},
+        )
+    return _redirect(tab='routing')
+
+
+@alert_intelligence_bp.post('/routing/mode')
+@permission_required('intelligence.view')
+@permission_required('integrations.manage')
+def update_routing_mode() -> ResponseReturnValue:
+    try:
+        revision = _optional_positive_int(request.form.get('revision'))
+        changed = save_routing_mode_command(
+            mode=str(request.form.get('mode') or ''),
+            revision=revision,
+            actor_user_id=_actor_user_id(),
+        )
+    except (ValueError, SQLAlchemyError):
+        _queue_intelligence_activity(
+            event_type='alert_delivery_mode_update_failed',
+            status='error',
+            title='Routing mode not saved',
+            message='Invalid or stale routing configuration. Reload and try again.',
+            delivery_policy='deck_on_failure',
+        )
+    else:
+        _queue_intelligence_activity(
+            event_type='alert_delivery_mode_updated',
+            status='success',
+            title='Routing mode saved' if changed else 'Routing mode unchanged',
+            message='New recommendation alert delivery attempts use the effective routing mode.',
         )
     return _redirect(tab='routing')
 

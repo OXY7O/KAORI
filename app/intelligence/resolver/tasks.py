@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import socket
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, NoReturn, cast
 from uuid import uuid4
 
@@ -51,7 +51,7 @@ from app.platform_operations.jobs.execution import JobExecutionContext
 class ResolverExecutionLease:
     owner: str
     registry: ResolverRegistry
-    secret_key: str
+    secret_key: str = field(repr=False)
     lease: Lease
 
 

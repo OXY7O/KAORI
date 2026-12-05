@@ -23,6 +23,11 @@ def test_environment_templates_cover_current_operational_contract() -> None:
         source = read(relative)
         for token in (
             'KAORI_PUBLIC_BASE_URL=',
+            'AUTH_LOCKOUT_MONITOR_ALLOWED=false',
+            'AUTH_LOCKOUT_ENFORCEMENT_ALLOWED=false',
+            'AUTH_BREAK_GLASS_RECOVERY_ALLOWED=false',
+            'AUTH_ABUSE_SIGNAL_ENABLED=false',
+            'AUTH_LOGIN_ORIGIN_BUDGET_ENABLED=false',
             'TLS_CERTIFICATE_RENEWAL_WINDOW_DAYS=30',
             'TLS_CERTIFICATE_CRITICAL_WINDOW_DAYS=7',
             'INTEGRATION_RUNTIME_MONITORING_ENABLED=true',
@@ -46,12 +51,40 @@ def test_production_environment_keeps_release_identity_deployment_managed() -> N
     for variable in ('KAORI_IMAGE', 'APP_VERSION', 'APP_BUILD_SHA', 'APP_BUILD_DATE'):
         assert f'\n{variable}=' not in normalized
 
-    deprecated = read('.env.production.example')
-    assert 'DEPRECATED' in deprecated
-    assert 'deploy/env/app.env.example' in deprecated
-    assert 'deploy/env/secrets.env.example' in deprecated
-    assert 'deploy/env/deploy.env.example' in deprecated
-    assert '/var/lib/kaori/deploy-state/release.env' in deprecated
+    for relative in ('.env.example', '.env.production.example'):
+        for variable in ('KAORI_IMAGE', 'APP_VERSION', 'APP_BUILD_SHA', 'APP_BUILD_DATE'):
+            assert f'\n{variable}=' not in read(relative)
+
+
+def test_canonical_product_template_parity() -> None:
+    contract = runpy.run_path(str(ROOT / 'scripts/verify_environment_contract.py'))
+    contract['verify_product_template_parity']()
+
+
+@pytest.mark.parametrize(
+    'key,value',
+    [
+        ('PROXY_FIX_ENABLED', 'true'),
+        ('AUTH_LOCKOUT_ENFORCEMENT_ALLOWED', 'true'),
+        ('KAORI_PUBLIC_BASE_URL', 'https://other.example.invalid'),
+    ],
+)
+def test_product_template_rejects_non_capacity_drift(monkeypatch, key, value):
+    contract = runpy.run_path(str(ROOT / 'scripts/verify_environment_contract.py'))
+    validate = contract['verify_product_template_parity']
+    original = validate.__globals__['read']
+
+    def changed(path):
+        source = original(path)
+        if path != '.env.production.example':
+            return source
+        return (
+            '\n'.join(f'{key}={value}' if line.startswith(f'{key}=') else line for line in source.splitlines()) + '\n'
+        )
+
+    monkeypatch.setitem(validate.__globals__, 'read', changed)
+    with pytest.raises(AssertionError, match='outside reviewed capacity'):
+        validate()
 
 
 def test_environment_contract_uses_canonical_storage_and_public_url_names() -> None:
@@ -77,8 +110,11 @@ def test_environment_contract_uses_canonical_storage_and_public_url_names() -> N
         assert legacy not in sources
 
     production = read(APP_ENV)
-    assert 'REPORT_STORAGE_BACKEND=s3' in production
-    assert 'REPORT_S3_BUCKET=kaori-production' in production
+    for domain in ('REPORT', 'ARCHIVE'):
+        assert f'{domain}_STORAGE_BACKEND=' not in production
+        assert f'{domain}_LOCAL_STORAGE_DIR=' not in production
+    assert '\nREPORT_S3_BUCKET=' not in production
+    assert '\nARCHIVE_S3_BUCKET=' not in production
     assert 'KAORI_PUBLIC_BASE_URL=https://change-me.example.com' in production
 
 
@@ -179,6 +215,11 @@ def test_rc_example_keeps_only_required_operator_overrides() -> None:
     for inherited_default in (
         'RATELIMIT_ENABLED=',
         'AUTH_ALLOW_SUPER_ADMIN_REMEMBER_ME=',
+        'AUTH_LOCKOUT_MONITOR_ALLOWED=',
+        'AUTH_LOCKOUT_ENFORCEMENT_ALLOWED=',
+        'AUTH_BREAK_GLASS_RECOVERY_ALLOWED=',
+        'AUTH_ABUSE_SIGNAL_ENABLED=',
+        'AUTH_LOGIN_ORIGIN_BUDGET_ENABLED=',
         'KUBERNETES_SECRET_REVEAL_ENABLED=',
         'REPORT_STORAGE_BACKEND=',
         'REPORT_LOCAL_STORAGE_DIR=',
@@ -202,7 +243,7 @@ def test_environment_documentation_explains_split_and_minimal_rc_authorities() -
     assert 'intentionally minimal' in documentation
     assert 'safe application defaults' in documentation
     assert '.env.production.example' in documentation
-    assert 'deprecated and inactive' in documentation
+    assert 'product installation candidate' in documentation
 
 
 def test_testing_environment_overrides_remain_test_harness_only() -> None:
@@ -222,3 +263,177 @@ def test_testing_environment_overrides_remain_test_harness_only() -> None:
     ):
         assert token in testing
         assert f'{token}=' not in persistent
+
+
+def test_fresh_templates_preserve_private_and_mode_specific_ownership() -> None:
+    contract = runpy.run_path(str(ROOT / 'scripts/verify_environment_contract.py'))
+    development = contract['documented_env_keys']('.env.example')
+    persistent = {path: contract['documented_env_keys'](path) for path in contract['PERSISTENT_PRODUCTION_TEMPLATES']}
+    owned = contract['verify_mode_specific_ownership'](development, persistent)
+    assert {'ADMIN_PASSWORD', 'SECRET_KEY', 'DATABASE_URL', 'DATABASE_MATERIAL_FILE'} <= owned
+    assert 'REPORT_S3_BUCKET' in owned
+    assert 'ARCHIVE_S3_BUCKET' in owned
+    for key in contract['INSTALLER_SELECTION_KEYS']:
+        assert key in owned
+        assert key not in development
+        assert all(key not in values for values in persistent.values())
+    scoped_ca = {'INTEGRATION_OPENBAO_CA_BUNDLE', 'INTEGRATION_VAULT_CA_BUNDLE'}
+    assert scoped_ca == contract['SCOPED_PROVIDER_CA_KEYS']
+    assert scoped_ca <= owned
+    assert not scoped_ca & development
+    assert all(not scoped_ca & keys for keys in persistent.values())
+    scoped_origins = {'INTEGRATION_VAULT_ALLOWED_ORIGINS', 'INTEGRATION_OPENBAO_ALLOWED_ORIGINS'}
+    assert scoped_origins == contract['SCOPED_PROVIDER_ORIGIN_KEYS']
+    provider_trust = contract['SHARED_PROVIDER_TRUST_KEYS']
+    assert len(provider_trust) == 7
+    assert not provider_trust & development
+    assert all(not provider_trust & keys for keys in persistent.values())
+    for key in provider_trust:
+        with pytest.raises(AssertionError, match='Private or mode-specific'):
+            contract['verify_mode_specific_ownership'](development | {key}, persistent)
+        with pytest.raises(AssertionError, match='Mode-specific inputs in normal server templates'):
+            contract['verify_mode_specific_ownership'](
+                development, {**persistent, APP_ENV: persistent[APP_ENV] | {key}}
+            )
+    assert 'KAORI_LDAP_CA_BUNDLE' not in development
+    assert all('KAORI_LDAP_CA_BUNDLE' not in values for values in persistent.values())
+    selectors = {
+        'REPORT_STORAGE_BACKEND',
+        'REPORT_LOCAL_STORAGE_DIR',
+        'ARCHIVE_STORAGE_BACKEND',
+        'ARCHIVE_LOCAL_STORAGE_DIR',
+    }
+    assert selectors == contract['LEGACY_STORAGE_SELECTOR_KEYS']
+    assert selectors <= owned
+    assert not selectors & development
+    assert all(not selectors & keys for keys in persistent.values())
+    assert 'KAORI_UNKNOWN_UNDOCUMENTED_KEY' not in owned
+    qualification_readers = {
+        'app/integrations/secrets_management/secrets_pki/providers/openbao/inventory_scope.py': {
+            'KAORI_LOCAL_OPENBAO_AUTOMATION_ENVIRONMENT',
+            'KAORI_LOCAL_OPENBAO_INVENTORY_MOUNT',
+            'KAORI_LOCAL_OPENBAO_INVENTORY_PROVIDER_ID',
+        },
+        'app/integrations/secrets_management/secrets_pki/providers/openbao/service.py': {
+            'KAORI_SERVER_NATIVE_TARGET',
+        },
+    }
+    for path, keys in qualification_readers.items():
+        assert keys <= contract['accessed_env_keys'](path)
+        assert keys <= owned
+        assert not keys & development
+        assert all(not keys & values for values in persistent.values())
+    for key in contract['LEGACY_STATIC_CREDENTIAL_KEYS']:
+        assert key in owned
+        assert all(key not in keys for keys in persistent.values())
+    with pytest.raises(AssertionError, match='Private or mode-specific'):
+        contract['verify_mode_specific_ownership'](development | {'SECRET_KEY'}, persistent)
+    with pytest.raises(AssertionError, match='Mode-specific inputs in normal server templates'):
+        contract['verify_mode_specific_ownership'](
+            development, {**persistent, APP_ENV: persistent[APP_ENV] | {'DATABASE_MATERIAL_FILE'}}
+        )
+
+
+def test_report_domain_defaults_are_not_environment_inputs() -> None:
+    contract = runpy.run_path(str(ROOT / 'scripts/verify_environment_contract.py'))
+    keys = {'REPORT_SCHEDULE_TIMEZONE', 'REPORT_PDF_CLASSIFICATION'}
+    assert contract['RETIRED_REPORT_DOMAIN_KEYS'] == keys
+    for path in ('.env.example', APP_ENV, SECRETS_ENV, DEPLOY_ENV, RC_ENV):
+        assert not keys & contract['documented_env_keys'](path), path
+    for path in ('app/config/default.py', 'app/reports/domain_policy.py'):
+        assert not keys & contract['accessed_env_keys'](path), path
+        assert all(key not in read(path) for key in keys), path
+
+
+def test_fresh_storage_selector_ownership_rejects_template_reintroduction() -> None:
+    contract = runpy.run_path(str(ROOT / 'scripts/verify_environment_contract.py'))
+    development = contract['documented_env_keys']('.env.example')
+    persistent = {path: contract['documented_env_keys'](path) for path in contract['PERSISTENT_PRODUCTION_TEMPLATES']}
+    for key in contract['LEGACY_STORAGE_SELECTOR_KEYS']:
+        with pytest.raises(AssertionError, match='Private or mode-specific'):
+            contract['verify_mode_specific_ownership'](development | {key}, persistent)
+        with pytest.raises(AssertionError, match='Mode-specific inputs in normal server templates'):
+            contract['verify_mode_specific_ownership'](
+                development,
+                {**persistent, APP_ENV: persistent[APP_ENV] | {key}},
+            )
+
+
+def test_report_retention_aliases_are_retired() -> None:
+    contract = runpy.run_path(str(ROOT / 'scripts/verify_environment_contract.py'))
+    keys = {'REPORT_RETENTION_DAYS', 'REPORT_ARCHIVE_RETENTION_DAYS'}
+    assert contract['RETIRED_REPORT_RETENTION_KEYS'] == keys
+    for path in ('.env.example', APP_ENV, SECRETS_ENV, DEPLOY_ENV, RC_ENV):
+        assert not keys & contract['documented_env_keys'](path), path
+    for path in ('app/config/default.py', 'app/reports/storage/health.py'):
+        assert not keys & contract['accessed_env_keys'](path), path
+        assert all(f"'{key}'" not in read(path) for key in keys), path
+
+
+@pytest.mark.parametrize(
+    ('line', 'key'),
+    [
+        ('REPORT_STORAGE_BACKEND=local', 'REPORT_STORAGE_BACKEND'),
+        ('export ARCHIVE_S3_BUCKET = sensitive-value', 'ARCHIVE_S3_BUCKET'),
+        (" 'REPORT_PDF_CLASSIFICATION' = secret-value", 'REPORT_PDF_CLASSIFICATION'),
+        ('ARCHIVE_S3_SECRET_ACCESS_KEY=', 'ARCHIVE_S3_SECRET_ACCESS_KEY'),
+        ('KAORI_REPORT_NATIVE_ACTIVE=false', 'KAORI_REPORT_NATIVE_ACTIVE'),
+        ('AWS_CA_BUNDLE=/some/path', 'AWS_CA_BUNDLE'),
+        ('\ufeffREPORT_RETENTION_DAYS=90', 'REPORT_RETENTION_DAYS'),
+    ],
+)
+def test_fresh_storage_env_rejects_actual_retired_assignments(tmp_path, line, key):
+    path = tmp_path / 'app.env'
+    path.write_text(line + '\n', encoding='utf-8')
+    result = subprocess.run(
+        [sys.executable, str(ROOT / 'scripts/verify_environment_contract.py'), '--fresh-storage-env', str(path)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 1
+    assert key in result.stderr
+    assert 'sensitive-value' not in result.stderr
+    assert 'secret-value' not in result.stderr
+    assert '/some/path' not in result.stderr
+
+
+def test_fresh_storage_env_accepts_platform_and_lifecycle_settings(tmp_path):
+    path = tmp_path / 'app.env'
+    path.write_text(
+        '# REPORT_STORAGE_BACKEND=local\nAPP_ENV=production\n'
+        'REPORT_RENDER_STAGING_DIR=/app/instance/report-render-staging\n'
+        'GENERATED_REPORT_RETENTION_DAYS=90\nREPORT_S3_CONNECT_TIMEOUT_SECONDS=2\n',
+        encoding='utf-8',
+    )
+    result = subprocess.run(
+        [sys.executable, str(ROOT / 'scripts/verify_environment_contract.py'), '--fresh-storage-env', str(path)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0
+    assert 'FRESH_STORAGE_ENV=PASS' in result.stdout
+
+
+def test_fresh_installers_gate_application_env_before_database_start():
+    local = read('scripts/devcontainer/fresh-install.sh')
+    server = read('deploy/server/native-lifecycle.sh')
+    environment_gate = local.index('--fresh-storage-env /workspace/.env')
+    database_stage = local.index('stage database-redis-start')
+    database_start = local.index('up -d --build --wait db redis')
+    assert environment_gate < database_stage < database_start
+    install_anchor = '\n  --native-install)\n'
+    assert server.count(install_anchor) == 1
+    install = server.split(install_anchor, 1)[1].split('\n    ;;', 1)[0]
+    assert install.index('--fresh-storage-env') < install.index('record "$pending" "$binding"')
+    assert install.index('--fresh-storage-env') < install.index('up -d --no-deps --pull never postgres redis')
+
+
+def test_fresh_application_env_rejects_all_provider_trust_inputs(tmp_path):
+    contract = runpy.run_path(str(ROOT / 'scripts/verify_environment_contract.py'))
+    path = tmp_path / 'app.env'
+    for key in contract['SHARED_PROVIDER_TRUST_KEYS']:
+        path.write_text(key + '=\n', encoding='utf-8')
+        with pytest.raises(AssertionError, match='retired provider trust inputs'):
+            contract['verify_fresh_storage_env'](path)

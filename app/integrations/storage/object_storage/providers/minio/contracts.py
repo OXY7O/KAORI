@@ -76,7 +76,7 @@ class MinioInventoryConnection:
     secret_key: str
     region: str
     timeout: int
-    verify_ssl: bool
+    verify_ssl: bool | str
 
 
 class MinioInventoryOptions(TypedDict, total=False):

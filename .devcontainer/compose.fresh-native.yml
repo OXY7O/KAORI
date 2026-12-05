@@ -1,0 +1,471 @@
+# Isolated native-first startup only; never append to the primary project (#5629).
+x-runtime-env: &runtime-env
+  KAORI_CONFIG_ENV_MODE: process
+  FLASK_SKIP_DOTENV: "1"
+  # Only the explicit workspace/operator override selects internal provider access.
+  KAORI_INTERNAL_SECRET_STORE_PROVIDER: ""
+  KAORI_INTERNAL_SECRET_STORE_ENDPOINT: ""
+  REPORT_S3_CREDENTIAL_SOURCE: env
+  ARCHIVE_S3_CREDENTIAL_SOURCE: env
+  # Fresh storage selection is committed by the first-admin bootstrap.
+  REPORT_S3_ACCESS_KEY_ID: ""
+  REPORT_S3_SECRET_ACCESS_KEY: ""
+  ARCHIVE_S3_ACCESS_KEY_ID: ""
+  ARCHIVE_S3_SECRET_ACCESS_KEY: ""
+  KAORI_LDAP_BIND_PASSWORD: ""
+  KAORI_GOOGLE_CLIENT_SECRET: ""
+  KAORI_GITHUB_CLIENT_SECRET: ""
+  ADMIN_PASSWORD: ""
+  SECRET_KEY_SOURCE: protected-file
+  FLASK_OPENBAO_VERSION: ${FLASK_OPENBAO_VERSION:?Supply admitted exact KV version}
+  FLASK_SIGNING_KEY_FILE: /run/kaori/startup/flask-signing.json
+  SECRET_KEY: ""
+  INTEGRATION_CREDENTIAL_KEY_SOURCE: protected-file
+  INTEGRATION_OPENBAO_VERSION: ${INTEGRATION_OPENBAO_VERSION:?Supply admitted exact KV version}
+  INTEGRATION_KEYRING_FILE: /run/kaori/startup/integration-keyring.json
+  INTEGRATION_CREDENTIAL_KEY: ""
+  INTEGRATION_CREDENTIAL_PREVIOUS_KEYS: ""
+  RESOLVER_TOKEN_SIGNING_KEY_SOURCE: protected-file
+  RESOLVER_OPENBAO_VERSION: ${RESOLVER_OPENBAO_VERSION:?Supply admitted exact KV version}
+  RESOLVER_SIGNING_KEY_FILE: /run/kaori/startup/resolver-signing.json
+  RESOLVER_TOKEN_SIGNING_KEY: ""
+  DATABASE_URL_SOURCE: protected-file
+  DATABASE_OPENBAO_VERSION: ${DATABASE_OPENBAO_VERSION:?Supply admitted exact KV version}
+  DATABASE_MATERIAL_FILE: /run/kaori/startup/postgresql-runtime.json
+  DATABASE_URL: ""
+  REDIS_CONNECTION_SOURCE: protected-file
+  REDIS_OPENBAO_VERSION: ${REDIS_OPENBAO_VERSION:?Supply admitted exact KV version}
+  REDIS_MATERIAL_FILE: /run/kaori/startup/redis-clients.json
+  REDIS_URL: ""
+  CELERY_BROKER_URL: ""
+  CELERY_RESULT_BACKEND: ""
+  RATELIMIT_STORAGE_URI: ""
+
+x-flask-signing: &flask-signing
+  type: bind
+  source: ${KAORI_FRESH_NATIVE_DIR:?Supply isolated startup directory}/flask-signing.json
+  target: /run/kaori/startup/flask-signing.json
+  read_only: true
+  bind:
+    create_host_path: false
+
+x-integration-keyring: &integration-keyring
+  type: bind
+  source: ${KAORI_FRESH_NATIVE_DIR:?Supply isolated startup directory}/integration-keyring.json
+  target: /run/kaori/startup/integration-keyring.json
+  read_only: true
+  bind:
+    create_host_path: false
+
+x-resolver-signing: &resolver-signing
+  type: bind
+  source: ${KAORI_FRESH_NATIVE_DIR:?Supply isolated startup directory}/resolver-signing.json
+  target: /run/kaori/startup/resolver-signing.json
+  read_only: true
+  bind:
+    create_host_path: false
+
+x-postgresql-runtime: &postgresql-runtime
+  type: bind
+  source: ${KAORI_FRESH_NATIVE_DIR:?Supply isolated startup directory}/postgresql-runtime.json
+  target: /run/kaori/startup/postgresql-runtime.json
+  read_only: true
+  bind:
+    create_host_path: false
+
+x-redis-clients: &redis-clients
+  type: bind
+  source: ${KAORI_FRESH_NATIVE_DIR:?Supply isolated startup directory}/redis-clients.json
+  target: /run/kaori/startup/redis-clients.json
+  read_only: true
+  bind:
+    create_host_path: false
+
+services:
+  db:
+    # Replace checkout-local legacy env files, including the inherited list.
+    # Compose reads these from the private target state, not the source mount.
+    env_file: !override
+      - ${KAORI_FRESH_NATIVE_DIR:?Supply isolated startup directory}/../postgres-credentials/postgres-bootstrap.env
+      - ${KAORI_FRESH_NATIVE_DIR:?Supply isolated startup directory}/../postgres-credentials/postgres-migrate.env
+      - ${KAORI_FRESH_DB_ENV_FILE:?Supply fresh dedicated storage credentials}
+  redis:
+    env_file:
+      - ${KAORI_FRESH_NATIVE_DIR:?Supply isolated startup directory}/../redis/redis.env
+    command: ["redis-server", "--appendonly", "yes", "--appendfsync", "everysec", "--aclfile", "/run/kaori/redis/users.acl"]
+    volumes:
+      - type: bind
+        source: ${KAORI_FRESH_NATIVE_DIR:?Supply isolated startup directory}/../redis/users.acl
+        target: /run/kaori/redis/users.acl
+        read_only: true
+        bind:
+          create_host_path: false
+    healthcheck:
+      test: ["CMD-SHELL", "REDISCLI_AUTH=\"$$REDIS_PASSWORD\" redis-cli ping | grep -qx PONG"]
+
+  workspace:
+    environment:
+      <<: *runtime-env
+      KAORI_INTERNAL_SECRET_STORE_PROVIDER: openbao
+      KAORI_INTERNAL_SECRET_STORE_ENDPOINT: https://secret-store:8200
+      KAORI_DEV_VSCODE_NATIVE: "1"
+    volumes:
+      - *flask-signing
+      - *integration-keyring
+      - *resolver-signing
+      - *postgresql-runtime
+      - *redis-clients
+  inventory-worker:
+    environment: *runtime-env
+    volumes:
+      - *flask-signing
+      - *integration-keyring
+      - *resolver-signing
+      - *postgresql-runtime
+      - *redis-clients
+  registry-security-worker:
+    environment: *runtime-env
+    volumes:
+      - *flask-signing
+      - *integration-keyring
+      - *resolver-signing
+      - *postgresql-runtime
+      - *redis-clients
+  maintenance-worker:
+    environment: *runtime-env
+    volumes:
+      - *flask-signing
+      - *integration-keyring
+      - *resolver-signing
+      - *postgresql-runtime
+      - *redis-clients
+  runtime-worker:
+    environment: *runtime-env
+    volumes:
+      - *flask-signing
+      - *integration-keyring
+      - *resolver-signing
+      - *postgresql-runtime
+      - *redis-clients
+  validation-worker:
+    environment: *runtime-env
+    volumes:
+      - *flask-signing
+      - *integration-keyring
+      - *resolver-signing
+      - *postgresql-runtime
+      - *redis-clients
+  analytics-worker:
+    environment: *runtime-env
+    volumes:
+      - *flask-signing
+      - *integration-keyring
+      - *resolver-signing
+      - *postgresql-runtime
+      - *redis-clients
+  reports-worker:
+    environment: *runtime-env
+    volumes:
+      - *flask-signing
+      - *integration-keyring
+      - *resolver-signing
+      - *postgresql-runtime
+      - *redis-clients
+  forecasting-worker:
+    environment: *runtime-env
+    volumes:
+      - *flask-signing
+      - *integration-keyring
+      - *resolver-signing
+      - *postgresql-runtime
+      - *redis-clients
+  resolver-execution-worker:
+    environment: *runtime-env
+    volumes:
+      - *flask-signing
+      - *integration-keyring
+      - *resolver-signing
+      - *postgresql-runtime
+      - *redis-clients
+  resolver-maintenance-worker:
+    environment: *runtime-env
+    volumes:
+      - *flask-signing
+      - *integration-keyring
+      - *resolver-signing
+      - *postgresql-runtime
+      - *redis-clients
+  beat:
+    environment: *runtime-env
+    volumes:
+      - *flask-signing
+      - *integration-keyring
+      - *resolver-signing
+      - *postgresql-runtime
+      - *redis-clients
+  db-first-run:
+    env_file: !override
+      - .env
+      - ${KAORI_FRESH_NATIVE_DIR:?Supply isolated startup directory}/../postgres-credentials/postgres-migrate.env
+    environment: *runtime-env
+    volumes:
+      - *flask-signing
+      - *integration-keyring
+      - *resolver-signing
+      - *postgresql-runtime
+      - *redis-clients
+  db-bootstrap:
+    env_file: !override
+      - .env
+      - ${KAORI_FRESH_NATIVE_DIR:?Supply isolated startup directory}/../postgres-credentials/postgres-migrate.env
+    environment: *runtime-env
+    volumes:
+      - *flask-signing
+      - *integration-keyring
+      - *resolver-signing
+      - *postgresql-runtime
+      - *redis-clients
+  native-startup-provision:
+    profiles: [operator-bootstrap]
+    build: &startup-build
+      context: .
+      dockerfile: Dockerfile
+      target: development
+    user: "1000:1000"
+    working_dir: /workspace/kaori
+    entrypoint: &startup-entrypoint ["python", "-m", "scripts.devcontainer.provision_native_startup"]
+    environment: &startup-env
+      APP_ENV: development
+      KAORI_CONFIG_ENV_MODE: process
+      FLASK_SKIP_DOTENV: "1"
+      PYTHONDONTWRITEBYTECODE: "1"
+      INTEGRATION_OPENBAO_ALLOWED_ORIGINS: https://secret-store:8200
+      INTEGRATION_OPENBAO_CA_BUNDLE: /run/kaori/openbao-ca.crt
+    volumes:
+      - ./app:/workspace/kaori/app:ro
+      - ./scripts:/workspace/kaori/scripts:ro
+      - type: bind
+        source: ${KAORI_FRESH_NATIVE_DIR:?Supply isolated startup directory}/../postgres-runtime.input
+        target: /run/kaori/postgres-runtime.input
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${KAORI_FRESH_NATIVE_DIR:?Supply isolated startup directory}/../redis/redis.env
+        target: /run/kaori/redis-auth.input
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${KAORI_FRESH_PUBLIC_CA_FILE:?Supply approved public CA}
+        target: /run/kaori/openbao-ca.crt
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${KAORI_FRESH_NATIVE_DIR:?Supply isolated startup directory}/../proxy-identities/checkpoint/client.crt
+        target: /run/kaori/checkpoint-public/client.crt
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${KAORI_FRESH_NATIVE_DIR:?Supply isolated startup directory}
+        target: /run/kaori/native-startup
+        bind:
+          create_host_path: false
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    restart: "no"
+
+  native-startup-recover:
+    profiles: [operator-bootstrap]
+    build: *startup-build
+    user: "1000:1000"
+    working_dir: /workspace/kaori
+    entrypoint: *startup-entrypoint
+    environment: *startup-env
+    volumes:
+      - ./app:/workspace/kaori/app:ro
+      - ./scripts:/workspace/kaori/scripts:ro
+      - type: bind
+        source: ${KAORI_FRESH_PUBLIC_CA_FILE:?Supply approved public CA}
+        target: /run/kaori/openbao-ca.crt
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${KAORI_FRESH_NATIVE_DIR:?Supply isolated startup directory}
+        target: /run/kaori/native-startup
+        bind:
+          create_host_path: false
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    restart: "no"
+
+  native-runtime-reconcile:
+    profiles: [operator-bootstrap]
+    build: *startup-build
+    user: "1000:1000"
+    working_dir: /workspace/kaori
+    entrypoint: *startup-entrypoint
+    environment: *startup-env
+    volumes:
+      - ./app:/workspace/kaori/app:ro
+      - ./scripts:/workspace/kaori/scripts:ro
+      - type: bind
+        source: ${KAORI_FRESH_NATIVE_DIR:?Supply isolated startup directory}/../postgres-credentials/postgres-bootstrap.env
+        target: /run/kaori/recovery-db-admin.env
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${KAORI_FRESH_PUBLIC_CA_FILE:?Supply approved public CA}
+        target: /run/kaori/openbao-ca.crt
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${KAORI_FRESH_NATIVE_DIR:?Supply isolated startup directory}/postgresql-runtime.json
+        target: /run/kaori/native-startup/postgresql-runtime.json
+        read_only: true
+        bind:
+          create_host_path: false
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    restart: "no"
+
+  native-startup-compare:
+    profiles: [operator-bootstrap]
+    build: *startup-build
+    user: "1000:1000"
+    working_dir: /workspace/kaori
+    entrypoint: *startup-entrypoint
+    environment: *startup-env
+    volumes:
+      - ./app:/workspace/kaori/app:ro
+      - ./scripts:/workspace/kaori/scripts:ro
+      - type: bind
+        source: ${KAORI_FRESH_PUBLIC_CA_FILE:?Supply approved public CA}
+        target: /run/kaori/openbao-ca.crt
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${KAORI_FRESH_NATIVE_DIR:?Supply isolated startup directory}
+        target: /run/kaori/native-startup
+        read_only: true
+        bind:
+          create_host_path: false
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    restart: "no"
+
+  native-registration:
+    profiles: [operator-bootstrap]
+    image: ${KAORI_FRESH_PROJECT:?Supply fresh project}-workspace
+    user: "1000:1000"
+    working_dir: /workspace/kaori
+    entrypoint: ["flask", "--app", "run:app"]
+    env_file:
+      - .env
+    environment:
+      <<: *runtime-env
+      APP_ENV: development
+      WAIT_FOR_DB: "false"
+      KAORI_DEV_SESSION_NAMESPACE: ${KAORI_FRESH_PROJECT:?Supply fresh project}
+      KAORI_INTERNAL_SECRET_STORE_PROVIDER: openbao
+      KAORI_INTERNAL_SECRET_STORE_ENDPOINT: https://secret-store:8200
+      INTEGRATION_OPENBAO_ALLOWED_ORIGINS: https://secret-store:8200
+      INTEGRATION_OPENBAO_CA_BUNDLE: /run/kaori/openbao-ca.crt
+      PYTHONDONTWRITEBYTECODE: "1"
+    volumes:
+      - *flask-signing
+      - *integration-keyring
+      - *resolver-signing
+      - *postgresql-runtime
+      - *redis-clients
+      - ./app:/workspace/kaori/app:ro
+      - ./run.py:/workspace/kaori/run.py:ro
+      - kaori_instance_data:/workspace/kaori/instance
+      - type: bind
+        source: ${KAORI_FRESH_PUBLIC_CA_FILE:?Supply approved public CA}
+        target: /run/kaori/openbao-ca.crt
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${KAORI_FRESH_NATIVE_DIR:?Supply isolated startup directory}/../proxy-identities/registration/client.crt
+        target: /run/kaori/registration-public/client.crt
+        read_only: true
+        bind:
+          create_host_path: false
+    network_mode: service:native-registration-proxy
+    read_only: true
+    tmpfs: ["/tmp:rw,noexec,nosuid,size=32m"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: "no"
+
+  native-startup-proxy-compare:
+    profiles: [operator-bootstrap]
+    build: *startup-build
+    user: "1000:1000"
+    working_dir: /workspace/kaori
+    entrypoint: *startup-entrypoint
+    environment: *startup-env
+    volumes:
+      - ./app:/workspace/kaori/app:ro
+      - ./scripts:/workspace/kaori/scripts:ro
+      - type: bind
+        source: ${KAORI_FRESH_PUBLIC_CA_FILE:?Supply approved public CA}
+        target: /run/kaori/openbao-ca.crt
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${KAORI_FRESH_NATIVE_DIR:?Supply isolated startup directory}
+        target: /run/kaori/native-startup
+        read_only: true
+        bind:
+          create_host_path: false
+    network_mode: service:native-checkpoint-proxy
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    restart: "no"
+
+
+  native-registration-proxy:
+    profiles: [operator-bootstrap]
+    image: ${KAORI_SECRET_STORE_IMAGE:?Supply the pinned provider image}
+    user: "openbao"
+    entrypoint: ["bao", "proxy", "-config=/run/kaori/registration-proxy/proxy.hcl"]
+    volumes:
+      - type: bind
+        source: ${KAORI_FRESH_NATIVE_DIR:?Supply isolated startup directory}/../proxy-identities/registration
+        target: /run/kaori/registration-proxy
+        read_only: true
+        bind:
+          create_host_path: false
+    read_only: true
+    tmpfs: ["/tmp:rw,noexec,nosuid,size=32m"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: "no"
+
+  native-checkpoint-proxy:
+    profiles: [operator-bootstrap]
+    image: ${KAORI_SECRET_STORE_IMAGE:?Supply the pinned provider image}
+    user: "openbao"
+    entrypoint: ["bao", "proxy", "-config=/run/kaori/checkpoint-proxy/proxy.hcl"]
+    volumes:
+      - type: bind
+        source: ${KAORI_FRESH_NATIVE_DIR:?Supply isolated startup directory}/../proxy-identities/checkpoint
+        target: /run/kaori/checkpoint-proxy
+        read_only: true
+        bind:
+          create_host_path: false
+    read_only: true
+    tmpfs: ["/tmp:rw,noexec,nosuid,size=32m"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: "no"

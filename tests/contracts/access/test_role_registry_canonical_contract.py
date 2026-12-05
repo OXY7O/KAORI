@@ -27,7 +27,8 @@ def test_roles_registry_uses_shared_filter_clear_and_footer() -> None:
         assert f'name="{field}"' in registry or (field == 'search' and "table_ui.search_field('search'" in registry)
     assert 'pagination_ui.numeric_pages(' not in registry
     assert 'hx-trigger="keyup changed delay' not in registry
-    assert 'hx-sync="closest section:replace"' in shared
+    assert "sync='closest section:replace'" in shared
+    assert 'hx-sync="{{ sync }}"' in shared
     assert 'hx-select="#{{ registry_id }}"' in shared
     assert 'data-kaori-canonical-registry-footer' in shared
     assert 'name="{{ per_page_param }}"' in shared

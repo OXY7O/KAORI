@@ -20,8 +20,21 @@ def test_user_detail_is_one_compact_full_width_resource_sheet() -> None:
     assert 'data-user-detail-workspace' in detail
     assert 'data-kaori-user-detail-layout="unified-resource-sheet"' in detail
     assert detail.count('detail_ui.resource_sheet()') == 1
-    assert detail.count('detail_ui.inventory_section(') == 5
-    assert detail.count('compact_layout=true') == 5
+    assert detail.count('detail_ui.inventory_section(') == 6
+    assert 'if user_lockout_views is defined and user.id in user_lockout_views' in detail
+    assert detail.count('compact_layout=true') == 6
+    protection = detail.split('{% if user_lockout_views is defined and user.id in user_lockout_views %}', 1)[1].split(
+        "            'Authorization', 'shield-check',", 1
+    )[0]
+    assert "'Login Protection', 'shield-alert'" in protection
+    assert 'Protection State' in protection
+    assert 'Protection Until' in protection
+    assert '{% if lockout.can_unlock %}' in protection
+    assert "url_for('users.unlock', user_id=user.id)" in protection
+    assert 'name="lockout_revision"' in protection
+    assert 'name="locked_until"' in protection
+    assert 'name="acknowledge_unlock"' in protection
+    assert 'Clear this lock only; password, MFA and lifecycle remain unchanged.' in protection
     assert 'data-kaori-unified-resource-sheet' in shared
     assert 'data-kaori-inventory-section-layout="resource-sheet-band"' in shared
     assert 'xl:grid-cols-2' not in detail
@@ -31,6 +44,7 @@ def test_user_detail_is_one_compact_full_width_resource_sheet() -> None:
     sections = (
         "'Identity', 'contact'",
         "'Authentication', 'fingerprint'",
+        "'Login Protection', 'shield-alert'",
         "'Authorization', 'shield-check'",
         "'Lifecycle', 'history'",
         "'Administrative Actions', 'settings-2'",
@@ -249,7 +263,8 @@ def test_uat6_user_detail_left_headers_use_source_backed_labels() -> None:
     assert "badge_type='status', badge_tone=user_view.access.tone" in authorization
     assert 'badge=user_view.role.label' not in detail
     assert 'detail_ui.inventory_section(' in detail
-    assert detail.count('detail_ui.inventory_section(') == 5
+    assert detail.count('detail_ui.inventory_section(') == 6
+    assert 'if user_lockout_views is defined and user.id in user_lockout_views' in detail
     assert 'data-kaori-user-identity-facts' in detail
     assert 'data-kaori-user-authentication-facts' in detail
     assert 'data-kaori-user-authorization-facts' in detail

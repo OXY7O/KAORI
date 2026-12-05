@@ -1,8 +1,76 @@
 # KAORI Deployment
 
-**Canonical governed server mode:** split `/etc/kaori/app.env`, `/etc/kaori/secrets.env`, and `/etc/kaori/deploy.env`, plus pipeline-generated `/var/lib/kaori/deploy-state/release.env`. The base `compose.production.yml` is always merged with `deploy/server/compose.server.yml`. The root `.env.production.example` is **deprecated** and must never be copied to create a runtime environment.
+**Canonical governed server mode:** split `/etc/kaori/app.env`, `/etc/kaori/secrets.env`, and `/etc/kaori/deploy.env`, plus pipeline-generated `/var/lib/kaori/deploy-state/release.env`. The base `compose.production.yml` is always merged with `deploy/server/compose.server.yml`. The root `.env.production.example` is a **product installation candidate**; the shared product engine is not yet admitted. Do not use it in place of the current governed adapter inputs.
 
 For the other two modes, use [`docs/RUNNING.md`](RUNNING.md): root `.env` + Dev Container for live development, or `example/kaori/.env` + its own Compose stack for a disposable admitted-RC laptop run.
+
+## Portable runtime and deployment adapter boundary (#5667)
+
+Maintainer direction: KAORI itself must support server and Kubernetes deployment.
+This is separate from managing customer Kubernetes clusters or provisioning
+them with Kubespray. Development, Staging and Production are environments;
+Docker Compose and Kubernetes are deployment adapters. An environment name
+never grants activation authority or determines runtime topology (#5093).
+
+Use the same admitted immutable OCI production image, application config
+semantics, typed native secret material, database migrations, worker queues,
+health endpoints and release evidence on either adapter. The app does not
+need Docker socket access or Kubernetes deployment permissions to start.
+Existing server deployment remains the supported path until the candidate
+native lifecycle is independently admitted. Kubernetes is a target contract,
+not a claim that a chart or cluster runtime is currently qualified.
+
+| Shared contract | Server adapter | Kubernetes adapter (qualification target) |
+| --- | --- | --- |
+| Release identity | Digest + source/release receipt | Same image digest and source/release evidence; chart version is separate |
+| Application configuration | Portable app.env, deployment-owned selectors | ConfigMap or equivalent, same non-secret keys; no credential values in values.yaml |
+| Five native startup scopes | Read-only owner-only file binds | Independently authorized delivery to pod-local protected files; same schema and exact version |
+| Database and Redis | Target-owned bundled services | Private Services with independently admitted bundled or external state ownership |
+| Migration and first admin | Explicit one-shot scoped jobs | Explicit Jobs/operator actions, no concurrent migrations or privileged runtime identity |
+| Web and ten queue-isolated worker types | Containers | Workloads with equivalent queue isolation; scaling separately qualified |
+| Single Beat | One admitted container | One logical scheduler; prevent overlap during rollout |
+| Persistent artifacts | Instance volume and optional object storage | Qualified PVC/object storage semantics; prove access across replicas |
+| Health and release admission | Existing readiness and worker checks | Equivalent probes and runtime evidence, not pod Ready alone |
+| Paired backup/recovery | Quiesced application/provider databases and artifacts | Same consistency/identity/custody contract, adapter-specific capture/restore |
+| Edge and TLS | Separately governed reverse proxy | Independently governed Service/Ingress or Gateway and certificates |
+
+The portable native reader enforces an actual runtime-owned regular file
+with mode 0600, no symlink and an exact numeric envelope version. A projected
+Kubernetes Secret volume, CSI mount or external-secret sync is **not**
+automatically compatible: qualify its real file ownership/mode and delivery
+semantics or use a narrowly scoped init/delivery step to write a protected
+file into an isolated volume. Native OpenBao remains authoritative, no broad
+writer or root token in normal pods, no raw credential ENV fallback, and no
+credential material in chart defaults or Helm release values. Initialization,
+unseal, recovery and rotation remain independently authorized. Avoid adding
+a Kubernetes dependency to the application solely to implement delivery.
+
+### Adapter-specific assumptions to resolve
+
+- Current server preparation assumes local rootful Docker, measured image
+  UID/GID, host paths and Compose resource labels. Those are server-only,
+  not portable runtime requirements. Kubernetes must prove securityContext,
+  storage and non-root ownership independently, not require privileged app pods.
+- Current bundled provider provisioning and registration assume private DNS
+  names postgres, redis and secret-store and corresponding TLS identity.
+  Preserve qualified names via Services where possible; different endpoints
+  require explicit compatible provider/DB authority and identity validation,
+  never a blind hostname substitution.
+- Server lifecycle locks and private receipts protect one host. Kubernetes
+  needs target-bound durable transition evidence, concurrency fencing and
+  explicit quiescence; do not treat Helm hooks or helm rollback alone as
+  database migration or recovery authority.
+- Current fresh server Local storage is a single-target profile. Multi-pod
+  workloads must prove persistent artifact visibility, access modes and
+  concurrency; external state services and HA are separate admission profiles.
+
+Implement the Helm/Kubernetes adapter as bounded child work under #5667
+after the shared foundation audit. Reuse existing quality gates and prove
+rendered objects, actual pod security and delivery, migration, login, all
+worker queues, scheduled work, backup/recovery and independent rollback in
+an isolated cluster. Staging and Production acceptance remain separate
+protected release decisions for either adapter. No new deployment engine
+or alternate application image is authorized by this contract.
 
 ## Governed server release deployment
 

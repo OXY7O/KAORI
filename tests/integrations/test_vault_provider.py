@@ -35,12 +35,51 @@ class FakeResponse:
 
 @pytest.fixture
 def approved(monkeypatch):
-    monkeypatch.setenv('INTEGRATION_VAULT_ALLOWED_ORIGINS', 'https://vault.example.internal:8200')
+    from datetime import UTC, datetime
+
+    from app.extensions.db import db
+    from app.models.integration import IntegrationOriginApproval
+
+    monkeypatch.delenv('INTEGRATION_VAULT_ALLOWED_ORIGINS', raising=False)
+
+    app = Flask(__name__)
+    app.config.update(
+        TESTING=True,
+        SECRET_KEY='test-only',
+        WTF_CSRF_ENABLED=False,
+        SQLALCHEMY_DATABASE_URI='sqlite:///:memory:',
+        SQLALCHEMY_TRACK_MODIFICATIONS=False,
+    )
+
+    db.init_app(app)
+
+    with app.app_context():
+        table = db.metadata.tables['integration_origin_approvals']
+        table.create(db.engine)
+
+        db.session.add(
+            IntegrationOriginApproval(
+                provider_key='vault',
+                origin='https://vault.example.internal:8200',
+                approved=True,
+                revision=1,
+                actor_id=1,
+                evidence_reference='synthetic-test-origin-approval',
+                updated_at=datetime.now(UTC),
+            )
+        )
+        db.session.commit()
+
+        try:
+            yield app
+        finally:
+            db.session.remove()
+            table.drop(db.engine)
 
 
 def test_endpoint_fails_closed_when_allowlist_missing(monkeypatch):
     monkeypatch.delenv('INTEGRATION_VAULT_ALLOWED_ORIGINS', raising=False)
-    with pytest.raises(ValueError, match='approved'):
+    with pytest.raises(ValueError, match='Independent integration origin approval is required'):
         validate_vault_endpoint('https://vault.example.internal:8200')
 
 
@@ -75,19 +114,18 @@ def test_mount_cannot_be_arbitrary_path():
     ],
 )
 def test_vault_registration_requires_secret_id_for_test_but_allows_signed_save(
-    monkeypatch: pytest.MonkeyPatch,
+    approved,
     action: str,
     secret: str,
     proof: str,
     is_valid: bool,
 ) -> None:
-    monkeypatch.setenv('INTEGRATION_VAULT_ALLOWED_ORIGINS', 'https://vault.example.internal:8200')
-    app = Flask(__name__)
-    app.config.update(SECRET_KEY='test-only', WTF_CSRF_ENABLED=False)
+    app = approved
     data = {
         'name': 'Vault Lab',
         'environment': 'development',
         'endpoint': 'https://vault.example.internal:8200',
+        'ca_trust_mode': 'system',
         'auth_mount_mode': 'approle',
         'auth_mount': 'approle',
         'role_id': 'test-role',
@@ -131,6 +169,7 @@ def _vault_form_data(*, mode: str, mount: str) -> dict[str, str]:
         'name': 'Vault Lab',
         'environment': 'development',
         'endpoint': 'https://vault.example.internal:8200',
+        'ca_trust_mode': 'system',
         'auth_mount_mode': mode,
         'auth_mount': mount,
         'role_id': 'read-only-role',
@@ -149,21 +188,17 @@ def _vault_form_data(*, mode: str, mount: str) -> dict[str, str]:
     ],
 )
 def test_vault_approle_mount_selector_normalizes_existing_connection_input(
-    monkeypatch, mode: str, submitted_mount: str, expected_mount: str
+    approved, mode: str, submitted_mount: str, expected_mount: str
 ) -> None:
-    monkeypatch.setenv('INTEGRATION_VAULT_ALLOWED_ORIGINS', 'https://vault.example.internal:8200')
-    app = Flask(__name__)
-    app.config.update(SECRET_KEY='test-only', WTF_CSRF_ENABLED=False)
+    app = approved
     with app.test_request_context('/', method='POST', data=_vault_form_data(mode=mode, mount=submitted_mount)):
         form = VaultConnectionForm()
         assert form.validate(), form.errors
         assert form.to_input().auth_mount == expected_mount
 
 
-def test_vault_blank_optional_evidence_scopes_remain_disabled(monkeypatch) -> None:
-    monkeypatch.setenv('INTEGRATION_VAULT_ALLOWED_ORIGINS', 'https://vault.example.internal:8200')
-    app = Flask(__name__)
-    app.config.update(SECRET_KEY='test-only', WTF_CSRF_ENABLED=False)
+def test_vault_blank_optional_evidence_scopes_remain_disabled(approved) -> None:
+    app = approved
     with app.test_request_context(
         '/',
         method='POST',
@@ -179,10 +214,8 @@ def test_vault_blank_optional_evidence_scopes_remain_disabled(monkeypatch) -> No
         assert values.auth_mount == 'approle'
 
 
-def test_vault_legacy_form_post_keeps_existing_custom_approle_mount(monkeypatch) -> None:
-    monkeypatch.setenv('INTEGRATION_VAULT_ALLOWED_ORIGINS', 'https://vault.example.internal:8200')
-    app = Flask(__name__)
-    app.config.update(SECRET_KEY='test-only', WTF_CSRF_ENABLED=False)
+def test_vault_legacy_form_post_keeps_existing_custom_approle_mount(approved) -> None:
+    app = approved
     payload = _vault_form_data(mode='approle', mount='team-approle')
     del payload['auth_mount_mode']
     with app.test_request_context('/', method='POST', data=payload):
@@ -201,12 +234,8 @@ def test_vault_legacy_form_post_keeps_existing_custom_approle_mount(monkeypatch)
         ('kubernetes', 'approle'),
     ],
 )
-def test_vault_approle_mount_selector_rejects_invalid_or_unsupported_choices(
-    monkeypatch, mode: str, mount: str
-) -> None:
-    monkeypatch.setenv('INTEGRATION_VAULT_ALLOWED_ORIGINS', 'https://vault.example.internal:8200')
-    app = Flask(__name__)
-    app.config.update(SECRET_KEY='test-only', WTF_CSRF_ENABLED=False)
+def test_vault_approle_mount_selector_rejects_invalid_or_unsupported_choices(approved, mode: str, mount: str) -> None:
+    app = approved
     with app.test_request_context('/', method='POST', data=_vault_form_data(mode=mode, mount=mount)):
         form = VaultConnectionForm()
         assert not form.validate()
@@ -224,6 +253,7 @@ def test_vault_edit_preselects_approved_mount_without_decrypting_secret_id(
     app.config.update(SECRET_KEY='test-only', WTF_CSRF_ENABLED=False)
     existing = SimpleNamespace(
         auth_mount=stored_mount,
+        tls_ca_pem=None,
         secret_id='encrypted-not-for-form',
         kv2_mounts=[],
         pki_mounts=[],
@@ -329,3 +359,34 @@ def test_registration_proof_bound_to_exact_secret_and_user():
         assert verified_secret(proof, replace(values, secret_id='rotated'), 42) is None
         assert verified_secret(proof, replace(values, endpoint='https://elsewhere'), 42) is None
         assert verified_secret(proof, replace(values, auth_mount='other-approle'), 42) is None
+
+
+def test_vault_committed_origin_approval_is_exact(approved):
+    from app.integrations.origin_approval import require_origin_revision
+
+    origin = 'https://vault.example.internal:8200'
+
+    assert validate_vault_endpoint(origin) == origin
+    assert require_origin_revision('vault', origin) == 1
+
+    with pytest.raises(ValueError, match='Independent integration origin approval'):
+        require_origin_revision('openbao', origin)
+
+    with pytest.raises(ValueError, match='Independent integration origin approval'):
+        validate_vault_endpoint('https://other.example.internal:8200')
+
+
+def test_vault_revoked_origin_cannot_fall_back_to_env(monkeypatch, approved):
+    from app.extensions.db import db
+    from app.models.integration import IntegrationOriginApproval
+
+    origin = 'https://vault.example.internal:8200'
+    monkeypatch.setenv('INTEGRATION_VAULT_ALLOWED_ORIGINS', origin)
+
+    row = IntegrationOriginApproval.query.one()
+    row.approved = False
+    row.revision += 1
+    db.session.commit()
+
+    with pytest.raises(ValueError, match='Independent integration origin approval'):
+        validate_vault_endpoint(origin)
