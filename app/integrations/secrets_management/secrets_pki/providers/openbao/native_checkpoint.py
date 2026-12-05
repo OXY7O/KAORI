@@ -7,8 +7,8 @@ from uuid import UUID
 
 import requests
 
-from app.integrations.secrets_management.secrets_pki.providers.openbao import native_registration as native
 from app.integrations.secrets_management.secrets_pki.providers.kv2_http import SecretProviderError
+from app.integrations.secrets_management.secrets_pki.providers.openbao import native_registration as native
 
 MOUNT = 'kaori-checkpoint-cert'
 ROLE = 'checkpoint'
@@ -78,7 +78,9 @@ def compare_material(cluster_id: str, scopes: dict, versions: dict[str, int], ex
                      *, external_source: str | None = None, recovery: bool = False) -> None:
     """Only the canonical startup scopes passed by the operator checkpoint job."""
     from scripts.devcontainer.provision_native_startup import (
-        _read_external_authority, _read_external_recovery_authority, _startup_read_scopes,
+        _read_external_authority,
+        _read_external_recovery_authority,
+        _startup_read_scopes,
     )
 
     if recovery and external_source is None:

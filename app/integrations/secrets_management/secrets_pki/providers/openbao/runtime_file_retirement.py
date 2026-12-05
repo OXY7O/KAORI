@@ -20,9 +20,9 @@ from uuid import UUID
 from app.integrations.secrets_management.secrets_pki.providers.kv2_http import KV2HTTPTransport
 from app.integrations.secrets_management.secrets_pki.providers.openbao.client import OpenBaoClient
 from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_expiry import (
-    RuntimeExpiryObservation,
     _REF,
     _ROLE_PATHS,
+    RuntimeExpiryObservation,
     _printable,
     expiry_state,
 )
@@ -39,7 +39,9 @@ from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_f
     publish_directory_successors,
     verify_directory_topology,
 )
-from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_issuer_admission import plan_development_rotation
+from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_issuer_admission import (
+    plan_development_rotation,
+)
 from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_retirement import (
     _accessors,
     _native_role,

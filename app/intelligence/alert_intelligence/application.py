@@ -8,7 +8,11 @@ from app.extensions.db import db
 from app.integrations.delivery.notification_channels.contracts import NotificationMessage
 from app.integrations.delivery.notification_channels.service import send_channel_preview_message
 from app.intelligence.alert_intelligence.lifecycle import get_case
-from app.intelligence.alert_intelligence.routing import RoutingPolicyConfig, is_provider_origin_policy, upsert_routing_policy
+from app.intelligence.alert_intelligence.routing import (
+    RoutingPolicyConfig,
+    is_provider_origin_policy,
+    upsert_routing_policy,
+)
 from app.intelligence.alert_intelligence.templates import (
     render_template_preview,
     reset_template_override,

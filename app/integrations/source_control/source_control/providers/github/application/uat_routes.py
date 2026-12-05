@@ -60,8 +60,10 @@ from app.integrations.source_control.source_control.providers.github.registratio
 )
 from app.integrations.source_control.source_control.providers.github.transport import GitHubProviderError
 from app.integrations.source_control.sync_jobs import (
-    NoEligibleSourceControlTargets,
     OPERATION as REPOSITORY_SYNC_OPERATION,
+)
+from app.integrations.source_control.sync_jobs import (
+    NoEligibleSourceControlTargets,
     enqueue_source_repository_sync,
 )
 from app.integrations.source_control.uat_access import require_uat_access

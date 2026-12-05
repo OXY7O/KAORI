@@ -7,6 +7,7 @@ from flask.typing import ResponseReturnValue
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.access.rbac.decorators import permission_required
+from app.extensions.db import db
 from app.intelligence.alert_intelligence.application import (
     apply_case_mutation,
     delete_routing_policy_command,
@@ -19,7 +20,6 @@ from app.intelligence.alert_intelligence.case_state import (
     suppress_case_routing,
     withdraw_manual_alert,
 )
-from app.extensions.db import db
 from app.intelligence.alert_intelligence.delivery_mode import save_routing_mode
 from app.intelligence.alert_intelligence.lifecycle import (
     acknowledge_case,

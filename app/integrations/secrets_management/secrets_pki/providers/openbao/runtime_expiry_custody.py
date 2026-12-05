@@ -16,9 +16,9 @@ import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
+from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_credentials import protected_secret_id
 from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_expiry import _REF, _printable
 from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_expiry_collector import CurrentDelivery
-from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_credentials import protected_secret_id
 
 _MOUNTS = {
     'report-workspace': ('workspace', '/run/kaori/report-openbao/secret-id'),

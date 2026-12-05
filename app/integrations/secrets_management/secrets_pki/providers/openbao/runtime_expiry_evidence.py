@@ -15,13 +15,13 @@ from sqlalchemy import select
 from app.extensions.db import db
 from app.integrations.delivery.notification_channels.contracts import NotificationEvent, NotificationMessage
 from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_expiry import (
-    RuntimeExpiryObservation,
     _REF,
+    RuntimeExpiryObservation,
     expiry_state,
 )
 from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_expiry_collector import (
-    ConsumerExpiry,
     _DEVELOPMENT_SCOPES,
+    ConsumerExpiry,
     lifetime_readiness,
 )
 from app.models.notification import Notification

@@ -34,7 +34,6 @@ from app.models.source_control import (
     SourceRepositoryGrant,
 )
 
-
 REVISION_BATCH_SIZE = 20
 
 

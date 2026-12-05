@@ -20,8 +20,8 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path, PurePosixPath
 
 from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_expiry import (
-    RuntimeExpiryObservation,
     _REF,
+    RuntimeExpiryObservation,
     _printable,
     expiry_state,
 )

@@ -20,7 +20,10 @@ from app.intelligence.alert_intelligence.vault_case_workspace import (
     vault_case_details_response,
 )
 from app.intelligence.alert_intelligence.vault_delivery_command import read_local_vault_policies
-from app.intelligence.alert_intelligence.vault_operator_service import local_reconcile_available, resolve_operator_binding
+from app.intelligence.alert_intelligence.vault_operator_service import (
+    local_reconcile_available,
+    resolve_operator_binding,
+)
 from app.models.integration import IntegrationInstance
 from app.models.scope_access import ScopeAccessPolicy
 

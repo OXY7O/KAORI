@@ -13,9 +13,9 @@ import json
 import os
 import re
 import stat
-from hashlib import sha256
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from hashlib import sha256
 from pathlib import Path
 from uuid import UUID, uuid4
 
@@ -30,11 +30,17 @@ from app.integrations.secrets_management.secrets_pki.providers.openbao.client im
 from app.integrations.secrets_management.secrets_pki.providers.openbao.qualification import _require_current_cluster
 from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_expiry import (
     _POLICY as _INSPECTION_POLICY,
+)
+from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_expiry import (
     _authority as _inspect_token,
+)
+from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_expiry import (
     _printable,
 )
 from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_issuer_admission import (
     _ISSUER_POLICIES,
+)
+from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_issuer_admission import (
     _authority as _inspect_issuer_token,
 )
 
@@ -329,7 +335,9 @@ def _runtime_login(
     ):
         raise _deny()
     if publisher:
-        from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_credentials import publisher_token
+        from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_credentials import (
+            publisher_token,
+        )
 
         publisher_token(transport, auth['client_token'], policy=policy)
     _require_current_cluster(transport, cluster_id=cluster_id)

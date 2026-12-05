@@ -14,10 +14,10 @@ from datetime import UTC, datetime
 from uuid import UUID
 
 from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_expiry import (
+    _REF,
     ExpiryState,
     RuntimeExpiryObservation,
     _printable,
-    _REF,
     expiry_state,
     observe_runtime_expiry,
 )

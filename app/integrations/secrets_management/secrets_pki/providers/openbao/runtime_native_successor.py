@@ -17,25 +17,27 @@ from app.integrations.secrets_management.secrets_pki.providers.kv2_http import K
 from app.integrations.secrets_management.secrets_pki.providers.openbao.client import OpenBaoClient
 from app.integrations.secrets_management.secrets_pki.providers.openbao.qualification import _require_current_cluster
 from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_expiry import (
-    RuntimeExpiryObservation,
     _REF,
     _ROLE_PATHS,
+    RuntimeExpiryObservation,
     _printable,
     observe_runtime_expiry,
 )
 from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_expiry_collector import (
-    ConsumerExpiry,
     _DEVELOPMENT_SCOPES,
+    ConsumerExpiry,
 )
 from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_issuer_admission import (
     _authority,
     inspect_issuer_candidate,
 )
-from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_workload_identity import acquire_operator_token
 from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_successor_custody import (
     IssuedDelivery,
     StagedGeneration,
     stage_file_successors,
+)
+from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_workload_identity import (
+    acquire_operator_token,
 )
 
 

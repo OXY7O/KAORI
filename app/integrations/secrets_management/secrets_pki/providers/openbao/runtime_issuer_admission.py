@@ -24,8 +24,8 @@ from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_e
     expiry_state,
 )
 from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_expiry_collector import (
-    ConsumerExpiry,
     _DEVELOPMENT_SCOPES,
+    ConsumerExpiry,
 )
 
 _RUNTIME_POLICIES = {
