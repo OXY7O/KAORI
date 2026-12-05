@@ -457,6 +457,7 @@ def verify_archive_storage_candidate_task(self, *, revision: str, job_execution_
 def apply_archive_storage_task(self, *, job_execution_id: int) -> dict[str, Any]:
     """Verify and save Archive storage through the canonical maintenance queue."""
     from app.artifact_storage.configuration import configuration_failure_code, configuration_failure_message
+
     task_id = str(self.request.id)
     operations = require_archive_operations()
     operations.require_apply_job(job_execution_id, task_id)

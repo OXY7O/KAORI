@@ -10,7 +10,10 @@ from app.artifact_storage.report_operations import REPORT_OPERATIONS_EXTENSION, 
 
 def register_storage_operations(app: Flask) -> None:
     from app.platform_operations.data_lifecycle.storage_apply import apply_storage_configuration, require_apply_job
-    from app.platform_operations.data_lifecycle.storage_candidate import verify_archive_synthetic_backend, verify_candidate
+    from app.platform_operations.data_lifecycle.storage_candidate import (
+        verify_archive_synthetic_backend,
+        verify_candidate,
+    )
 
     app.extensions[ARCHIVE_OPERATIONS_EXTENSION] = ArchiveStorageOperations(
         verify_candidate=verify_candidate,
@@ -18,7 +21,6 @@ def register_storage_operations(app: Flask) -> None:
         require_apply_job=require_apply_job,
         apply_storage_configuration=apply_storage_configuration,
     )
-
 
     from app.reports.storage import database_candidate, legacy_reader, local, openbao_credentials, s3, service, state
 

@@ -11,8 +11,8 @@ from sqlalchemy.exc import SQLAlchemyError
 from app import create_app
 from app.infrastructure_automation.kubernetes import committed_preflight
 from app.infrastructure_automation.kubernetes.committed_preflight import build_kubespray_preflight
-from app.integrations.orchestration.configuration_automation.providers.ansible import service as ansible_service
 from app.integrations.orchestration.configuration_automation.providers.ansible import preflight as automation_port
+from app.integrations.orchestration.configuration_automation.providers.ansible import service as ansible_service
 from app.integrations.orchestration.configuration_automation.providers.ansible.service import (
     source_validation_posture,
 )

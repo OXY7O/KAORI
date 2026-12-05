@@ -103,7 +103,6 @@ def test_tls_integrations_platform_operations_access_and_settings_are_covered() 
         for event in events:
             assert event in text
 
-
     routes = read('app/access/identity_providers/routes.py')
     service = read('app/access/identity_providers/service.py')
     notifications = read('app/access/identity_providers/notifications.py')

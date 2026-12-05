@@ -8,7 +8,6 @@ from dataclasses import dataclass
 from typing import cast
 
 from flask import current_app, has_app_context
-
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 

@@ -14,7 +14,9 @@ from app.access.authentication.identity_provider.credential_material import (
     IdentityServiceCredential,
 )
 from app.access.authentication.identity_provider.credential_source import IdentityCredentialUnavailable
-from app.integrations.secrets_management.secrets_pki.providers.openbao import identity_runtime_credentials as native_credentials
+from app.integrations.secrets_management.secrets_pki.providers.openbao import (
+    identity_runtime_credentials as native_credentials,
+)
 
 
 def _scope(adapter: str = 'ldap') -> IdentityCredentialScope:
@@ -48,7 +50,9 @@ def native(monkeypatch: pytest.MonkeyPatch) -> Iterator[SimpleNamespace]:
     for name, value in vars(deps).items():
         monkeypatch.setattr(native_credentials, name, value)
     app = Flask(__name__)
-    app.extensions[credentials.IDENTITY_CREDENTIAL_RESOLVER_EXTENSION] = native_credentials.read_identity_service_credential
+    app.extensions[credentials.IDENTITY_CREDENTIAL_RESOLVER_EXTENSION] = (
+        native_credentials.read_identity_service_credential
+    )
     with app.app_context():
         yield deps
 

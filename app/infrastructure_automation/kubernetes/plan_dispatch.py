@@ -19,7 +19,6 @@ from app.platform_operations.jobs.dispatcher import (
 )
 
 
-
 def dispatch_kubespray_plan_review(
     connection: IntegrationInstance,
     *,

@@ -25,23 +25,23 @@ from app.integrations.delivery.notification_channels.config import (
     notification_delivery_timeout_seconds,
 )
 from app.integrations.delivery.notification_channels.contracts import (
-    DeliveryResult,
-    NotificationChannelFormInput,
-    NotificationEvent,
-    NotificationMessage,
-)
-from app.integrations.delivery.notification_channels.contracts import (
     RECOMMENDATION_DOMAINS as DOMAINS,
 )
 from app.integrations.delivery.notification_channels.contracts import (
     RECOMMENDATION_EVENTS as EVENTS,
 )
+from app.integrations.delivery.notification_channels.contracts import (
+    DeliveryResult,
+    NotificationChannelFormInput,
+    NotificationEvent,
+    NotificationMessage,
+)
 from app.integrations.delivery.notification_channels.lifecycle import channel_usage_map
-from app.integrations.delivery.notification_channels.recommendation_admission import recommendation_event_allowed
 from app.integrations.delivery.notification_channels.providers import (
     get_notification_provider,
     provider_catalog,
 )
+from app.integrations.delivery.notification_channels.recommendation_admission import recommendation_event_allowed
 from app.integrations.delivery.notification_channels.service_helpers import (
     _PROVIDER_LABELS,
     ChannelRegistryFilters,

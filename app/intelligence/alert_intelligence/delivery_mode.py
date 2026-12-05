@@ -34,6 +34,7 @@ from app.models.alert_ops import AlertCase, AlertDeliveryMode, AlertRoutingPolic
 from app.models.audit import AuditEvent
 from app.models.notification_channel import NotificationDelivery
 
+
 def save_routing_mode(*, mode: str, revision: int, actor_user_id: int | None) -> bool:
     if mode not in MODES or revision < 1 or actor_user_id is None:
         raise ValueError('Select a valid routing mode and reload the current revision.')

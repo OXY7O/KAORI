@@ -15,7 +15,6 @@ from app.models.automation import AutomationRunTargetClaim
 from app.platform_operations.jobs.service import acquire_resource_admission_locks
 
 
-
 def host_resource(host_id: str) -> str:
     return f'kubespray:host:{host_id}'
 
