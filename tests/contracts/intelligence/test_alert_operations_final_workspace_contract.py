@@ -1,3 +1,4 @@
+import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -20,7 +21,11 @@ def test_active_queue_owns_loading_filter_actions_and_modal_review() -> None:
         'id="alert-operations-filter-form"'
     )
     assert 'table_label.result_count(payload.active_pagination.total_items)' in active
-    assert 'Clear Filters' in active
+    registry = read('app/templates/components/table_registry.html')
+    assert '{% import "components/table_registry.html" as registry_ui %}' in active
+    assert "registry_ui.clear_filters_link('alert_intelligence.index'," in active
+    assert 'query_params=clear_query' in active
+    assert "label='Clear Filters'" in registry
     assert 'data-resource-detail-toggle' in table
     assert 'data-alert-case-expanded-row=' not in table
     assert "resource_detail_modal.host('Alert Operations'" in page
@@ -594,7 +599,7 @@ def test_routing_editor_cadence_alignment_and_non_destructive_channel_search() -
     assert toggles.count('flex h-10 min-w-0 items-center') == 2
     assert 'pt-6' not in editor
     assert 'payload.channel_options|length > 3' not in editor
-    assert 'type="search" x-model="query"' in editor
+    assert re.search(r'<input\b[^>]*\btype="search"\s+x-model="query"', editor)
     assert 'aria-label="Search notification channels"' in editor
     assert 'data-routing-channel-row' in editor
     assert 'x-show="$el.dataset.channelSearch.toLowerCase().includes(query.trim().toLowerCase())"' in editor
@@ -713,7 +718,7 @@ def test_routing_editor_matcher_panels_preserve_native_form_and_checklist() -> N
     assert 'data-routing-matcher-input' in section
     assert 'data-routing-matcher-examples' in section
     assert 'data-routing-matcher-guidance' in section
-    assert "table_label.metadata_label('Optional')" in section
+    assert 'table_label.metadata_label("Optional")' in section
     assert "table_label.metadata_label('One per line', 'list')" in section
     assert "table_label.metadata_label('environment=production', 'tag', wrap=true)" in section
     assert "table_label.metadata_label('namespace=billing', 'tag', wrap=true)" in section

@@ -144,9 +144,13 @@ def test_registry_recommendation_alerts_use_registry_instance_source_lifecycle()
 
     assert "'registry': 'registry_instance'" in recommendation_source
     assert "if normalized_domain == 'registry':" in recommendation_source
-    assert "identity.integration_type != 'registry'" in recommendation_source
-    assert "str(identity.lifecycle_status or '').lower() != 'active'" in recommendation_source
-    assert "str(identity.readiness_status or '').lower() == 'blocked'" in recommendation_source
+    assert 'return _registry_collection_posture(normalized_asset, cutoff)' in recommendation_source
+    assert "identity.integration_type != 'registry'" in support
+    assert "str(identity.lifecycle_status or '').lower() != 'active'" in support
+    assert "str(identity.readiness_status or '').lower() == 'blocked'" in support
+    assert "collection.status != 'ready'" in support
+    assert 'collection.last_committed_at is None' in support
+    assert '_as_utc(collection.last_committed_at) < cutoff' in support
     assert "evidence.get('registry_instance_id')" in recommendation_source
 
     assert "evidence.get('registry_instance_id')" in support

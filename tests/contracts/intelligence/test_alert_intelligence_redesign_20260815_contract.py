@@ -14,7 +14,7 @@ def test_alert_intelligence_is_alert_operations_workspace() -> None:
     service = read('app/intelligence/alert_intelligence/service.py')
 
     assert 'Alert Operations' in page
-    assert 'Triage alerts, take ownership, review delivery, and verify recovery.' in page
+    assert 'Review alerts, take ownership, track delivery, and verify recovery.' in page
     assert page.count('page_hero.meta_label(') == 3
     assert '_alert_intelligence_summary.html' in page
     assert '_alert_intelligence_workspace.html' in page
@@ -63,7 +63,11 @@ def test_active_alert_filters_are_tab_local_auto_refresh_and_keep_clear_filters(
     assert 'Search' in active
     assert 'Severity' in active
     assert 'Workflow' in active
-    assert 'Clear Filters' in active
+    registry = read('app/templates/components/table_registry.html')
+    assert '{% import "components/table_registry.html" as registry_ui %}' in active
+    assert "registry_ui.clear_filters_link('alert_intelligence.index'," in active
+    assert 'query_params=clear_query' in active
+    assert "label='Clear Filters'" in registry
     assert 'Reset Filters' not in active
     assert '>Apply<' not in active
 

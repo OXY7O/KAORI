@@ -1,5 +1,6 @@
 """Operational scope is a draft dialog, never an inline Overview selector."""
 
+import re
 from pathlib import Path
 
 import pytest
@@ -62,10 +63,12 @@ def test_context_modal_render_preserves_scope_and_apply_boundary() -> None:
                 assert 'hx-trigger="submit"' in dialog
                 assert 'name="domain"' in dialog
                 assert f'name="tab" value="{tab}"' in dialog
-                assert 'name="asset" required' in dialog
-                assert 'value="asset-123" selected' in dialog
+                assert re.search(r'<select\b[^>]*\bname="asset"\s+required\b', dialog)
+                assert re.search(r'<option\b[^>]*\bvalue="asset-123"\s+selected\b', dialog)
                 assert 'Apply Scope' in dialog and 'Cancel' in dialog
-                assert ('name="provider" required' in dialog) == (domain == 'secrets_pki')
+                assert bool(re.search(r'<select\b[^>]*\bname="provider"\s+required\b', dialog)) == (
+                    domain == 'secrets_pki'
+                )
                 assert 'hx-params="tab,domain"' in dialog
 
         invalid = scope_for('registry', asset='__invalid_registry_scope__')

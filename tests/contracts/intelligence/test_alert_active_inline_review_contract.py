@@ -32,8 +32,12 @@ def test_active_alert_list_keeps_long_evidence_out_of_scan_view() -> None:
 
     assert '· {{ case.summary }}' not in table
     assert '{{ case.asset_name }}' in table
-    assert "{% if case.namespace != '-' %}· {{ case.namespace }}{% endif %}" in table
-    assert '· {{ case.source_type_label }}' in table
+    assert "title=\"{{ case.asset_name }}{% if case.namespace != '-' %} · {{ case.namespace }}{% endif %}\"" in table
+    namespace = table.split("{% if case.namespace != '-' %}", 2)[2].split('{% endif %}', 1)[0]
+    assert 'data-lucide="layers-3"' in namespace
+    assert '{{ case.namespace }}' in namespace
+    source_column = table.split('table_label.status_indicator_label(case.source_state_label', 1)[1].split('</td>', 1)[0]
+    assert '{{ case.source_type_label }}' in source_column
     assert '{{ case.summary }}' not in table
 
 
@@ -107,7 +111,9 @@ def test_review_evidence_and_timeline_use_horizontal_scan_layout() -> None:
     assert 'md:grid-cols-4' in workspace
     assert "case.evidence.get('recommendation_count', 1)" in workspace
     activity = read('app/templates/intelligence/partials/_alert_ops_case_activity_streams.html')
-    assert 'sm:grid-cols-[2rem_minmax(0,1fr)_9rem]' in activity
+    assert 'grid-cols-[1.75rem_minmax(0,1fr)]' in activity
+    assert 'xl:grid-cols-[1.75rem_minmax(0,1fr)_9rem]' in activity
+    assert 'xl:col-start-3 xl:row-start-1 xl:text-right' in activity
     assert 'Notification Delivery Ledger' in activity
     for key in ("'source'", "'source_type'", "'rule_key'", "'recommendation_count'"):
         assert key in service
