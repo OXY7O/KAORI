@@ -1,6 +1,9 @@
 from types import SimpleNamespace
 from unittest.mock import Mock
 
+from flask import Flask
+
+from app.extensions.db import db
 from app.reports.storage import integrity, service
 from app.reports.storage.service import build_storage_integrity_presentation
 
@@ -23,6 +26,10 @@ def test_zero_and_missing_reference_states_are_not_green():
 
 
 def test_integrity_scan_sanitizes_storage_exception(monkeypatch):
+    app = Flask(__name__)
+    app.config['SQLALCHEMY_DATABASE_URI'] = 'sqlite:///:memory:'
+    db.init_app(app)
+
     private_detail = 'synthetic-private-storage-error'
     report = SimpleNamespace(
         id=1,
@@ -38,7 +45,8 @@ def test_integrity_scan_sanitizes_storage_exception(monkeypatch):
     failed_reader = Mock(side_effect=ConnectionError(private_detail))
     monkeypatch.setattr(service, 'report_file_exists', failed_reader)
 
-    result = service.scan_report_storage_integrity()
+    with app.app_context():
+        result = service.scan_report_storage_integrity()
 
     failed_reader.assert_called_once_with(report.file_path)
     assert result['checked_count'] == 1
