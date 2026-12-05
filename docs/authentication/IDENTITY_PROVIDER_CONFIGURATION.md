@@ -632,6 +632,13 @@ mode. Publication, revision transition and native delivery/ACL admission
 remain separate gates.
 Retain the independent Local Database recovery path throughout qualification.
 
+Authentication owns committed scope derivation, selector validation and the
+before/after revision fence. The application factory registers the OpenBao-owned
+native reader; authentication has no direct dependency on the provider package.
+Missing reader registration or invalid material denies authentication without
+ENV fallback. Native role, cluster, token policy and exact-version checks remain
+in the provider-owned reader.
+
 Candidate selectors (per persisted numeric provider ID, never a shared ENV
 secret-name map): `KAORI_IDP_<id>_CREDENTIAL_SOURCE=openbao`,
 `KAORI_IDP_<id>_OPENBAO_PROVIDER_ID`, `KAORI_IDP_<id>_OPENBAO_VERSION`,

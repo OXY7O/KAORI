@@ -8,7 +8,7 @@ from app.access.authentication.identity_provider.credential_material import (
     IdentityCredentialScope,
     qualify_identity_service_credential,
 )
-from app.integrations.secrets_management.secrets_pki.providers.kv2_http import SecretProviderError
+from app.access.authentication.identity_provider.credential_source import IdentityCredentialUnavailable
 
 
 def _scope(adapter: str = 'ldap') -> IdentityCredentialScope:
@@ -61,7 +61,7 @@ def test_mismatched_binding_or_material_denied(field: str, value: object) -> Non
     scope = _scope()
     payload = _payload(scope)
     payload[field] = value
-    with pytest.raises(SecretProviderError, match='unqualified'):
+    with pytest.raises(IdentityCredentialUnavailable, match='unqualified'):
         qualify_identity_service_credential(payload, scope=scope)
 
 
@@ -72,7 +72,7 @@ def test_cross_provider_and_extra_or_missing_fields_denied() -> None:
         {**_payload(scope), 'extra': 'synthetic'},
         {key: value for key, value in _payload(scope).items() if key != 'secret'},
     ):
-        with pytest.raises(SecretProviderError):
+        with pytest.raises(IdentityCredentialUnavailable):
             qualify_identity_service_credential(payload, scope=scope)
 
 
@@ -89,5 +89,5 @@ def test_cross_provider_and_extra_or_missing_fields_denied() -> None:
     ],
 )
 def test_invalid_or_unpersisted_scope_denied(changes: dict[str, object]) -> None:
-    with pytest.raises(SecretProviderError):
+    with pytest.raises(IdentityCredentialUnavailable):
         replace(_scope(), **changes)

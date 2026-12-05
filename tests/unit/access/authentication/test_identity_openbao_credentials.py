@@ -1,17 +1,20 @@
 """Shared identity service secret resolution boundary (#5611)."""
 
+from collections.abc import Iterator
 from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
+from flask import Flask
 
 from app.access.authentication.identity_provider import openbao_credentials as credentials
 from app.access.authentication.identity_provider.credential_material import (
     IdentityCredentialScope,
     IdentityServiceCredential,
 )
-from app.integrations.secrets_management.secrets_pki.providers.kv2_http import SecretProviderError
+from app.access.authentication.identity_provider.credential_source import IdentityCredentialUnavailable
+from app.integrations.secrets_management.secrets_pki.providers.openbao import identity_runtime_credentials as native_credentials
 
 
 def _scope(adapter: str = 'ldap') -> IdentityCredentialScope:
@@ -30,7 +33,7 @@ def _selection(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture
-def native(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
+def native(monkeypatch: pytest.MonkeyPatch) -> Iterator[SimpleNamespace]:
     row = SimpleNamespace(endpoint='https://secret-store:8200', cluster_id='synthetic-cluster')
     client = Mock()
     client.login.return_value = 'synthetic-token'
@@ -43,8 +46,11 @@ def native(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
         read_exact_material=Mock(return_value=IdentityServiceCredential('synthetic-material')),
     )
     for name, value in vars(deps).items():
-        monkeypatch.setattr(credentials, name, value)
-    return deps
+        monkeypatch.setattr(native_credentials, name, value)
+    app = Flask(__name__)
+    app.extensions[credentials.IDENTITY_CREDENTIAL_RESOLVER_EXTENSION] = native_credentials.read_identity_service_credential
+    with app.app_context():
+        yield deps
 
 
 @pytest.mark.parametrize('adapter', ['ldap', 'google_oidc', 'github_oauth2'])
@@ -88,7 +94,7 @@ def test_invalid_selector_denied_before_provider(
     monkeypatch.setenv('KAORI_LDAP_BIND_PASSWORD', 'synthetic-legacy')
     monkeypatch.setattr(credentials, '_current_scope', Mock(return_value=scope))
 
-    with pytest.raises(SecretProviderError, match='unqualified'):
+    with pytest.raises(IdentityCredentialUnavailable, match='unqualified'):
         credentials.resolve_service_credential(scope)
 
     native.registered_target.assert_not_called()
@@ -104,7 +110,7 @@ def test_committed_revision_change_denied(
     observations = [scope, changed] if changed_after_read else [changed]
     monkeypatch.setattr(credentials, '_current_scope', Mock(side_effect=observations))
 
-    with pytest.raises(SecretProviderError):
+    with pytest.raises(IdentityCredentialUnavailable):
         credentials.resolve_service_credential(scope)
 
     if not changed_after_read:
@@ -118,7 +124,7 @@ def test_native_failure_redacted_without_env_fallback(monkeypatch: pytest.Monkey
     monkeypatch.setattr(credentials, '_current_scope', Mock(return_value=scope))
     native.read_exact_material.side_effect = RuntimeError('synthetic-sensitive-detail')
 
-    with pytest.raises(SecretProviderError, match='unqualified') as error:
+    with pytest.raises(IdentityCredentialUnavailable, match='unqualified') as error:
         credentials.resolve_service_credential(scope)
 
     assert 'synthetic-sensitive-detail' not in str(error.value)
@@ -131,11 +137,26 @@ def test_server_ldap_candidate_is_explicit_and_instance_bound(monkeypatch, nativ
     monkeypatch.setenv('KAORI_IDP_17_OPENBAO_ROLE_ID', 'kaori-ldap-17-reader-jwt')
     monkeypatch.setattr(credentials, '_current_scope', Mock(return_value=scope))
     monkeypatch.delenv('KAORI_LDAP_NATIVE_CANDIDATE', raising=False)
-    with pytest.raises(SecretProviderError):
+    with pytest.raises(IdentityCredentialUnavailable):
         credentials.resolve_service_credential(scope)
     native.registered_target.assert_not_called()
     monkeypatch.setenv('KAORI_LDAP_NATIVE_CANDIDATE', 'true')
     monkeypatch.setenv('KAORI_LDAP_NATIVE_PROVIDER_ID', '18')
-    with pytest.raises(SecretProviderError):
+    with pytest.raises(IdentityCredentialUnavailable):
         credentials.resolve_service_credential(scope)
     native.registered_target.assert_not_called()
+
+
+def test_missing_native_resolver_fails_closed(monkeypatch: pytest.MonkeyPatch) -> None:
+    scope = _scope()
+    _selection(monkeypatch)
+    monkeypatch.setattr(credentials, '_current_scope', Mock(return_value=scope))
+    monkeypatch.setenv('KAORI_LDAP_BIND_PASSWORD', 'synthetic-legacy')
+    with pytest.raises(IdentityCredentialUnavailable, match='unqualified'):
+        credentials.resolve_service_credential(scope)
+    app = Flask(__name__)
+    with app.app_context():
+        for provider in (None, object(), Mock(return_value=None)):
+            app.extensions[credentials.IDENTITY_CREDENTIAL_RESOLVER_EXTENSION] = provider
+            with pytest.raises(IdentityCredentialUnavailable, match='unqualified'):
+                credentials.resolve_service_credential(scope)

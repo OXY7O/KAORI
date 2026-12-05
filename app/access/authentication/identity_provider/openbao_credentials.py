@@ -3,7 +3,11 @@
 from __future__ import annotations
 
 import os
+from collections.abc import Callable
 from dataclasses import dataclass
+from typing import cast
+
+from flask import current_app, has_app_context
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -12,30 +16,16 @@ from app.access.authentication.identity_provider.catalog import provider_definit
 from app.access.authentication.identity_provider.credential_material import (
     IdentityCredentialScope,
     IdentityServiceCredential,
-    qualify_identity_service_credential,
 )
+from app.access.authentication.identity_provider.credential_source import IdentityCredentialUnavailable
 from app.extensions.db import db
-from app.integrations.secrets_management.secrets_pki.providers.kv2_http import SecretProviderError
-from app.integrations.secrets_management.secrets_pki.providers.openbao.client import OpenBaoClient
-from app.integrations.secrets_management.secrets_pki.providers.openbao.qualification import _require_current_cluster
-from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_credentials import (
-    protected_secret_id,
-    read_exact_material,
-    registered_target,
-    runtime_token,
-)
-from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_workload_identity import (
-    acquire_reader_token,
-    reader_role,
-)
-from app.integrations.secrets_management.secrets_pki.providers.openbao.service import REGISTRATION_JWT_MOUNT
 from app.models import IdentityProvider
 
-AUTH_MOUNT = 'kaori-identity-approle'
+IDENTITY_CREDENTIAL_RESOLVER_EXTENSION = 'kaori_identity_openbao_credential_resolver'
 
 
-def _deny() -> SecretProviderError:
-    return SecretProviderError('Identity provider OpenBao service credential is unavailable or unqualified.')
+def _deny() -> IdentityCredentialUnavailable:
+    return IdentityCredentialUnavailable('Identity provider OpenBao service credential is unavailable or unqualified.')
 
 
 def scope_for_provider(provider: IdentityProvider) -> IdentityCredentialScope:
@@ -133,51 +123,15 @@ def resolve_service_credential(scope: IdentityCredentialScope) -> IdentityServic
         if _current_scope(scope.provider_id) != scope:
             raise _deny()
         selection = _selection(scope)
-        server = os.getenv('APP_ENV') == 'production'
-        if server:
-            if (
-                os.getenv('KAORI_LDAP_NATIVE_CANDIDATE') != 'true'
-                or scope.adapter_key != 'ldap'
-                or selection.role_id != reader_role(f'ldap-{scope.provider_id}')
-                or os.getenv('KAORI_LDAP_NATIVE_PROVIDER_ID') != str(scope.provider_id)
-            ):
-                raise _deny()
-            row = registered_target(selection.store_provider_id, ldap_server=True)
-            if row.auth_mount != REGISTRATION_JWT_MOUNT or os.getenv('KAORI_LDAP_NATIVE_CLUSTER_ID') != row.cluster_id:
-                raise _deny()
-        else:
-            row = registered_target(selection.store_provider_id)
-        policy = f'kaori-identity-{scope.adapter_key}-{scope.provider_id}-read'
-        if selection.role_id.endswith('-reader-jwt'):
-            reader_scope = f'ldap-{scope.provider_id}'
-            if scope.adapter_key != 'ldap' or selection.role_id != reader_role(reader_scope):
-                raise _deny()
-            client, token = acquire_reader_token(
-                endpoint=row.endpoint,
-                cluster_id=row.cluster_id,
-                scope=reader_scope,
-                identity_file=selection.secret_id_file,
-            )
-        else:
-            client = OpenBaoClient(
-                endpoint=row.endpoint,
-                auth_mount=AUTH_MOUNT,
-                role_id=selection.role_id,
-                secret_id=protected_secret_id(selection.secret_id_file),
-            )
-            _require_current_cluster(client, cluster_id=row.cluster_id)
-            token = client.login()
-        runtime_token(client, token, policy=policy)
-        material = read_exact_material(
-            client,
-            token,
-            selection.version,
-            row.cluster_id,
-            data_path=scope.data_path,
-            metadata_path=scope.metadata_path,
-            qualify=lambda payload: qualify_identity_service_credential(payload, scope=scope),
-        )
-        runtime_token(client, token, policy=policy)
+        if not has_app_context():
+            raise _deny()
+        provider = current_app.extensions.get(IDENTITY_CREDENTIAL_RESOLVER_EXTENSION)
+        if not callable(provider):
+            raise _deny()
+        resolve = cast(Callable[[IdentityCredentialScope, _RuntimeSelection], IdentityServiceCredential], provider)
+        material = resolve(scope, selection)
+        if not isinstance(material, IdentityServiceCredential):
+            raise _deny()
         if _current_scope(scope.provider_id) != scope or _selection(scope) != selection:
             raise _deny()
         return material

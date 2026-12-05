@@ -10,7 +10,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
-from app.integrations.secrets_management.secrets_pki.providers.kv2_http import SecretProviderError
+from app.access.authentication.identity_provider.credential_source import IdentityCredentialUnavailable
 
 _ADAPTER_SCHEMAS = {
     'ldap': 'kaori.secrets.kv2.ldap_bind_password.v1',
@@ -20,8 +20,8 @@ _ADAPTER_SCHEMAS = {
 _KEY_PATTERN = re.compile(r'[a-z0-9][a-z0-9_-]{0,79}')
 
 
-def _deny() -> SecretProviderError:
-    return SecretProviderError('Identity provider service credential scope or material is unqualified.')
+def _deny() -> IdentityCredentialUnavailable:
+    return IdentityCredentialUnavailable('Identity provider service credential scope or material is unqualified.')
 
 
 @dataclass(frozen=True, slots=True, repr=False)
