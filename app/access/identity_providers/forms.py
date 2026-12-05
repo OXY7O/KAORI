@@ -121,7 +121,9 @@ class IdentityProviderForm(FlaskForm):
                 material = raw.decode('ascii')
             self.ca_pem.data = qualified_ldap_ca(field.data, material)
         except (OSError, UnicodeError, ValueError, ExternalProviderError):
-            raise ValidationError('Select a valid trust mode and upload public PEM CA certificates (up to 128 KiB).') from None
+            raise ValidationError(
+                'Select a valid trust mode and upload public PEM CA certificates (up to 128 KiB).'
+            ) from None
 
     def validate_username_attribute(self, field) -> None:
         self._require_ldap_attribute(field, 'Username attribute')
@@ -144,7 +146,9 @@ class IdentityProviderForm(FlaskForm):
             if not all(value and str(value).strip() for value in required) or not (
                 self.bind_password.data or self.bind_password_env.data or self.existing_credential
             ):
-                raise ValidationError('Enabled LDAP providers require server, base DN, bind DN, and a service credential.')
+                raise ValidationError(
+                    'Enabled LDAP providers require server, base DN, bind DN, and a service credential.'
+                )
         elif definition.configuration_profile == 'browser_client':
             if not self.client_id.data or not (
                 self.client_secret.data or self.client_secret_env.data or self.existing_credential

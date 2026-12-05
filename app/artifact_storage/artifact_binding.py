@@ -32,13 +32,21 @@ def _identity(domain: str, backend: str, revision: str, digest: str, keys: Itera
     if not values or len(values) != len(set(values)) or len(values) > 1000:
         raise ValueError('Invalid artifact binding object scope.')
     return {
-        'schema_version': 1, 'domain': domain, 'backend': backend,
-        'revision': revision, 'target_digest': digest, 'object_keys': values,
+        'schema_version': 1,
+        'domain': domain,
+        'backend': backend,
+        'revision': revision,
+        'target_digest': digest,
+        'object_keys': values,
     }
 
 
 def build_artifact_binding(
-    domain: str, backend: str, *, revision: str, object_keys: Iterable[str],
+    domain: str,
+    backend: str,
+    *,
+    revision: str,
+    object_keys: Iterable[str],
 ) -> dict[str, Any]:
     """Build identity from verified metadata, not supplied endpoint or credentials."""
     if backend == 'local':
@@ -47,15 +55,22 @@ def build_artifact_binding(
             raise ValueError('Local profile revision differs.')
         return _identity(domain, backend, revision, row.verified_digest, object_keys)
     if backend == 's3':
-        row = (require_custodied_generation(domain, revision, retained_reader=True)
-               if domain == 'report' else require_custodied_generation(domain, revision))
+        row = (
+            require_custodied_generation(domain, revision, retained_reader=True)
+            if domain == 'report'
+            else require_custodied_generation(domain, revision)
+        )
         keys = [require_scoped_key(key, row.prefix) for key in object_keys]
         return _identity(domain, backend, revision, row.approved_target_digest, keys)
     raise ValueError('Unsupported artifact binding.')
 
 
 def require_exact_binding(
-    domain: str, backend: str, binding: object, *, object_keys: Iterable[str],
+    domain: str,
+    backend: str,
+    binding: object,
+    *,
+    object_keys: Iterable[str],
 ) -> dict[str, Any]:
     require_runtime_lock(domain)
     if not isinstance(binding, dict) or not isinstance(binding.get('revision'), str):
@@ -68,7 +83,12 @@ def require_exact_binding(
 
 @contextmanager
 def open_bound_reader(
-    domain: str, backend: str, binding: object, *, object_keys: Iterable[str], cache_root: Path,
+    domain: str,
+    backend: str,
+    binding: object,
+    *,
+    object_keys: Iterable[str],
+    cache_root: Path,
 ) -> Iterator[ArtifactStorageBackend]:
     """Resolve a complete binding, never infer a destination from active state.
 
@@ -84,15 +104,23 @@ def open_bound_reader(
         with _reader_scope(domain, CommittedLocalStorage(Path(row.root_dir)), expected) as reader:
             yield reader
     else:
-        with open_committed_s3(
-            domain, expected['revision'], cache_root=cache_root, expected_digest=expected['target_digest'],
-            **({'retained_reader': True} if domain == 'report' else {}),
-        ) as storage, _reader_scope(domain, storage, expected) as reader:
+        with (
+            open_committed_s3(
+                domain,
+                expected['revision'],
+                cache_root=cache_root,
+                expected_digest=expected['target_digest'],
+                **({'retained_reader': True} if domain == 'report' else {}),
+            ) as storage,
+            _reader_scope(domain, storage, expected) as reader,
+        ):
             yield reader
 
 
 @contextmanager
-def _reader_scope(domain: str, storage: ArtifactStorageBackend, identity: dict[str, Any]) -> Iterator[ArtifactStorageBackend]:
+def _reader_scope(
+    domain: str, storage: ArtifactStorageBackend, identity: dict[str, Any]
+) -> Iterator[ArtifactStorageBackend]:
     reader = _BoundReader(domain, storage, set(identity['object_keys']))
     try:
         yield reader

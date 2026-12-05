@@ -242,9 +242,7 @@ def build_access_overview() -> dict[str, Any]:
             {
                 'key': 'activity-audit',
                 'label': 'Activity Audit',
-                'description': (
-                    'Notification-backed activity; other sources remain separate.'
-                ),
+                'description': ('Notification-backed activity; other sources remain separate.'),
                 'icon': 'history',
                 'status_label': activity['posture_label'],
                 'status_tone': activity['posture_tone'],

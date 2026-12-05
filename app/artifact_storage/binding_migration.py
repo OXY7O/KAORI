@@ -29,12 +29,20 @@ from app.platform_operations.notifications.service import stage_operational_acti
 
 def _locked_authority(domain: str, transition_id: str, expected_epoch: int) -> StorageRuntimeAuthority:
     require_exclusive_runtime_lock(domain)
-    row = db.session.scalars(select(StorageRuntimeAuthority).where(
-        StorageRuntimeAuthority.domain == domain,
-    ).with_for_update().execution_options(populate_existing=True)).one_or_none()
+    row = db.session.scalars(
+        select(StorageRuntimeAuthority)
+        .where(
+            StorageRuntimeAuthority.domain == domain,
+        )
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    ).one_or_none()
     if (
-        row is None or row.active_source not in {'legacy', 'committed'} or row.phase != 'draining'
-        or row.transition_id != transition_id or row.epoch != expected_epoch
+        row is None
+        or row.active_source not in {'legacy', 'committed'}
+        or row.phase != 'draining'
+        or row.transition_id != transition_id
+        or row.epoch != expected_epoch
     ):
         raise ValueError('Storage transition requires the exact draining authority.')
     return row
@@ -44,16 +52,26 @@ def _registry_rows(domain: str) -> list[Any]:
     if domain == 'report':
         statement = select(Report).where(Report.file_path.is_not(None), Report.file_path != '').order_by(Report.id)
     elif domain == 'archive':
-        statement = select(ArchiveArtifact).where(or_(
-            ArchiveArtifact.storage_backend.is_not(None), ArchiveArtifact.data_uri.is_not(None),
-            ArchiveArtifact.manifest_uri.is_not(None), ArchiveArtifact.data_object_key.is_not(None),
-            ArchiveArtifact.manifest_object_key.is_not(None),
-        )).order_by(ArchiveArtifact.id)
+        statement = (
+            select(ArchiveArtifact)
+            .where(
+                or_(
+                    ArchiveArtifact.storage_backend.is_not(None),
+                    ArchiveArtifact.data_uri.is_not(None),
+                    ArchiveArtifact.manifest_uri.is_not(None),
+                    ArchiveArtifact.data_object_key.is_not(None),
+                    ArchiveArtifact.manifest_object_key.is_not(None),
+                )
+            )
+            .order_by(ArchiveArtifact.id)
+        )
     else:
         raise ValueError('Unsupported storage domain.')
-    rows = list(db.session.scalars(
-        statement.limit(retained._MAX_ROWS + 1).with_for_update().execution_options(populate_existing=True),
-    ).all())
+    rows = list(
+        db.session.scalars(
+            statement.limit(retained._MAX_ROWS + 1).with_for_update().execution_options(populate_existing=True),
+        ).all()
+    )
     if len(rows) > retained._MAX_ROWS:
         raise ValueError('Storage binding scope exceeds bounded qualification.')
     if domain == 'archive':
@@ -66,9 +84,15 @@ def _inventory(domain: str, rows: list[Any], backend: str, target: Any) -> list[
     if domain == 'report':
         return retained._report_inventory(prefix, backend, rows=rows)
     selected = [row for row in rows if row.storage_backend == backend]
-    expected = retained._locator(target, domain) if backend == 's3' else {
-        'profile_name': domain, 'backend': 'local', 'local_root': target.root_dir,
-    }
+    expected = (
+        retained._locator(target, domain)
+        if backend == 's3'
+        else {
+            'profile_name': domain,
+            'backend': 'local',
+            'local_root': target.root_dir,
+        }
+    )
     return retained._archive_inventory(expected, prefix, backend, rows=selected)
 
 
@@ -90,10 +114,15 @@ def _read_local_digest(storage: CommittedLocalStorage, key: str, size: int) -> s
 
 
 def _verify_local_inventory(
-    domain: str, target: Any, inventory: list[dict[str, Any]], *, relocation_source: Path | None = None,
+    domain: str,
+    target: Any,
+    inventory: list[dict[str, Any]],
+    *,
+    relocation_source: Path | None = None,
 ) -> int:
     legacy_root = resolve_app_path(
-        current_app.config.get(f'{domain.upper()}_LOCAL_STORAGE_DIR'), Path(current_app.instance_path),
+        current_app.config.get(f'{domain.upper()}_LOCAL_STORAGE_DIR'),
+        Path(current_app.instance_path),
     )
     if relocation_source is None:
         from app.artifact_storage.runtime_lock import development_report_storage
@@ -122,9 +151,8 @@ def _verify_local_inventory(
             count += 1
         else:
             for key, size, checksum in item['objects']:
-                if (
-                    _read_local_digest(storage, key, size) != checksum
-                    or (source is not None and _read_local_digest(source, key, size) != checksum)
+                if _read_local_digest(storage, key, size) != checksum or (
+                    source is not None and _read_local_digest(source, key, size) != checksum
                 ):
                     raise ValueError('Historical Local Archive checksum differs.')
                 count += 1
@@ -136,15 +164,24 @@ def _snapshot(domain: str, rows: list[Any], targets: dict[str, Any]) -> dict[str
     ids = [item['id'] for inventory in result.values() for item in inventory]
     if len(ids) != len(set(ids)) or set(ids) != {row.id for row in rows}:
         raise ValueError('Historical registry contains unqualified or ambiguous references.')
-    if sum(len(item.get('objects', [item])) for inventory in result.values() for item in inventory) > retained._MAX_OBJECTS:
+    if (
+        sum(len(item.get('objects', [item])) for inventory in result.values() for item in inventory)
+        > retained._MAX_OBJECTS
+    ):
         raise ValueError('Storage binding scope exceeds bounded object qualification.')
     return result
 
 
 def stage_initial_artifact_bindings(
-    domain: str, *, transition_id: str, expected_epoch: int,
-    retained_s3_revision: str | None, actor_id: int, relocation_source: Path | None = None,
-    development_same_target: bool = False, development_retained_reader: bool = False,
+    domain: str,
+    *,
+    transition_id: str,
+    expected_epoch: int,
+    retained_s3_revision: str | None,
+    actor_id: int,
+    relocation_source: Path | None = None,
+    development_same_target: bool = False,
+    development_retained_reader: bool = False,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Stage exact bindings and audit, with no provider writes or implicit commit.
 
@@ -157,10 +194,7 @@ def stage_initial_artifact_bindings(
         raise ValueError('Initial artifact binding requires legacy authority.')
     requested = (authority.requested_backend, authority.requested_revision)
     rows = _registry_rows(domain)
-    backends = {
-        (row.file_path or '').partition(':')[0] if domain == 'report' else row.storage_backend
-        for row in rows
-    }
+    backends = {(row.file_path or '').partition(':')[0] if domain == 'report' else row.storage_backend for row in rows}
     if not backends <= {'local', 's3'}:
         raise ValueError('Historical storage backend is unqualified.')
     targets: dict[str, Any] = {}
@@ -177,7 +211,12 @@ def stage_initial_artifact_bindings(
     if development_retained_reader:
         from app.artifact_storage.runtime_lock import development_report_storage
 
-        if domain != 'report' or not development_report_storage() or development_same_target or not retained_s3_revision:
+        if (
+            domain != 'report'
+            or not development_report_storage()
+            or development_same_target
+            or not retained_s3_revision
+        ):
             raise ValueError('Historical Report reader migration is unqualified.')
     if 's3' in backends:
         if retained_s3_revision is None:
@@ -190,7 +229,8 @@ def stage_initial_artifact_bindings(
             targets['s3'] = require_verified_committed_generation(domain, retained_s3_revision)
             require_custodied_generation(domain, retained_s3_revision)
     if development_same_target and (
-        domain != 'report' or retained_s3_revision is None
+        domain != 'report'
+        or retained_s3_revision is None
         or (requested[0] == 's3' and requested[1] != retained_s3_revision)
     ):
         raise ValueError('Same-target Report migration is unqualified.')
@@ -212,7 +252,8 @@ def stage_initial_artifact_bindings(
             counts[backend] = verify_retained_inventory(revision, inventory)
         else:
             counts[backend] = (
-                _verify_local_inventory(domain, target, inventory, relocation_source=relocation_source) if backend == 'local'
+                _verify_local_inventory(domain, target, inventory, relocation_source=relocation_source)
+                if backend == 'local'
                 else retained._verify_s3_inventory(domain, revision, target, inventory)
                 if not development_same_target
                 else retained._verify_s3_inventory(domain, revision, target, inventory, development_same_target=True)
@@ -256,16 +297,27 @@ def stage_initial_artifact_bindings(
     for row in refreshed:
         row.storage_binding = proposed[row.id]
     receipt = {
-        'domain': domain, 'transition_id': transition_id, 'epoch': expected_epoch,
-        'reference_count': len(refreshed), 'verified_objects': counts,
-        'estate_fingerprints': fingerprints, 'requested_backend': requested[0],
-        'requested_revision': requested[1], 'requested_target_digest': requested_digest,
+        'domain': domain,
+        'transition_id': transition_id,
+        'epoch': expected_epoch,
+        'reference_count': len(refreshed),
+        'verified_objects': counts,
+        'estate_fingerprints': fingerprints,
+        'requested_backend': requested[0],
+        'requested_revision': requested[1],
+        'requested_target_digest': requested_digest,
         'outcome': 'historical_bindings_staged',
         **({'historical_report_verification': 'same_target_key_size_readback'} if development_same_target else {}),
-        **({'historical_report_verification': 'legacy_read_only_key_size_readback'} if development_retained_reader else {}),
+        **(
+            {'historical_report_verification': 'legacy_read_only_key_size_readback'}
+            if development_retained_reader
+            else {}
+        ),
     }
     feedback = stage_operational_activity(
-        user_id=actor_id, event_type=f'{domain}_storage_transition', status='info',
+        user_id=actor_id,
+        event_type=f'{domain}_storage_transition',
+        status='info',
         title='Historical Storage Bindings Staged',
         message='Qualified historical references staged for committed readers. Active backend unchanged.',
         metadata=receipt,

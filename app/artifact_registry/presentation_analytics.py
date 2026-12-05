@@ -270,11 +270,7 @@ def _accumulate_metrics(
             # Registry project and must not become a synthetic activity row.
             if not isinstance(project_name, str) or not project_name.strip() or project_name != project_name.strip():
                 continue
-            if (
-                isinstance(raw_value, (int, float))
-                and not isinstance(raw_value, bool)
-                and 0 < raw_value < float('inf')
-            ):
+            if isinstance(raw_value, (int, float)) and not isinstance(raw_value, bool) and 0 < raw_value < float('inf'):
                 aggregate['pull_activity'] += float(raw_value)
                 activity_rows.append(
                     {

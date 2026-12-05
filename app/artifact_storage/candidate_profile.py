@@ -13,9 +13,14 @@ def validate_candidate_profile(values: Mapping[str, str]) -> dict[str, str | boo
     endpoint = values['endpoint_url'].strip()
     parsed = urlsplit(endpoint)
     if (
-        len(endpoint) > 500 or parsed.scheme != 'https' or not parsed.hostname
-        or parsed.username is not None or parsed.password is not None
-        or parsed.path not in {'', '/'} or parsed.query or parsed.fragment
+        len(endpoint) > 500
+        or parsed.scheme != 'https'
+        or not parsed.hostname
+        or parsed.username is not None
+        or parsed.password is not None
+        or parsed.path not in {'', '/'}
+        or parsed.query
+        or parsed.fragment
         or any(char.isspace() for char in endpoint)
     ):
         raise ValueError('Use an HTTPS S3 endpoint without credentials or path.')
@@ -27,13 +32,17 @@ def validate_candidate_profile(values: Mapping[str, str]) -> dict[str, str | boo
     if (
         not re.fullmatch(r'[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]', bucket)
         or not re.fullmatch(r'[a-z0-9-]{1,80}', region)
-        or len(prefix) > 500 or any(part in {'.', '..'} for part in prefix.split('/'))
-        or any(ord(char) < 32 for char in prefix) or '\\' in prefix
+        or len(prefix) > 500
+        or any(part in {'.', '..'} for part in prefix.split('/'))
+        or any(ord(char) < 32 for char in prefix)
+        or '\\' in prefix
         or path_style not in {'true', 'false'}
     ):
         raise ValueError('Invalid S3 profile.')
     return {
-        'endpoint_url': endpoint, 'bucket': bucket, 'region': region, 'prefix': prefix,
+        'endpoint_url': endpoint,
+        'bucket': bucket,
+        'region': region,
+        'prefix': prefix,
         'force_path_style': path_style == 'true',
     }
-

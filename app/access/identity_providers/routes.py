@@ -134,7 +134,10 @@ def create():
             )
         except (IdentityProviderCredentialError, ExternalProviderError, SsoProviderError, SsoAdmissionError):
             rollback_identity_provider_transaction()
-            form.key.errors = [*form.key.errors, 'Credential validation failed. Re-enter the credential and test again.']
+            form.key.errors = [
+                *form.key.errors,
+                'Credential validation failed. Re-enter the credential and test again.',
+            ]
         except IntegrityError:
             form.key.errors = [*form.key.errors, 'Provider key already exists.']
         except (SQLAlchemyError, IdentityProviderEvidenceError):
@@ -178,7 +181,10 @@ def edit(provider_id: int):
                 provider, configuration_from_form(form), actor=actor, service_secret=form.submitted_service_credential()
             )
         except (IdentityProviderCredentialError, ExternalProviderError, SsoProviderError, SsoAdmissionError):
-            form.key.errors = [*form.key.errors, 'Credential validation failed. Re-enter the credential and test again.']
+            form.key.errors = [
+                *form.key.errors,
+                'Credential validation failed. Re-enter the credential and test again.',
+            ]
         except ProviderIdentityRebindError as exc:
             if form.provider_key.data != provider.provider_key:
                 form.provider_key.errors = [*form.provider_key.errors, str(exc)]

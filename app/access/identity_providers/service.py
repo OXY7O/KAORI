@@ -342,9 +342,7 @@ def create_identity_provider(
         provider = database_credential_candidate(configuration, service_secret)
         db.session.add(provider)
         db.session.flush()
-        feedback = stage_identity_provider_mutation(
-            actor=actor, provider=provider, created=True, previous_enabled=None
-        )
+        feedback = stage_identity_provider_mutation(actor=actor, provider=provider, created=True, previous_enabled=None)
         db.session.commit()
     except Exception:
         db.session.rollback()
@@ -415,7 +413,9 @@ def update_identity_provider(
         ensure_provider_identity_continuity(provider, configuration)
         if service_secret is not None or credential_source(provider) == 'database':
             candidate = database_credential_candidate(
-                configuration, service_secret, provider,
+                configuration,
+                service_secret,
+                provider,
                 verify=service_secret is not None or configuration.enabled,
             )
             configuration = replace(configuration, configuration=candidate.configuration_json)

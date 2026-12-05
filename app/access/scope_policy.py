@@ -123,8 +123,13 @@ def evaluate_exact_vault_scope(
 ) -> ScopeAdmission:
     """Preserve the existing exact Vault mount admission contract."""
     return _evaluate_exact_metadata_scope(
-        actor_user_id=actor_user_id, instance_id=instance_id, provider_namespace=provider_namespace,
-        mount=mount, permission_key=permission_key, now=now, lock_for_read=lock_for_read,
+        actor_user_id=actor_user_id,
+        instance_id=instance_id,
+        provider_namespace=provider_namespace,
+        mount=mount,
+        permission_key=permission_key,
+        now=now,
+        lock_for_read=lock_for_read,
         scope_level='vault_mount',
     )
 
@@ -142,8 +147,13 @@ def evaluate_exact_openbao_scope(
     if provider_namespace != '' or not isinstance(mount, str) or '+' in mount:
         return ScopeAdmission('deny', 'invalid_scope')
     return _evaluate_exact_metadata_scope(
-        actor_user_id=actor_user_id, instance_id=instance_id, provider_namespace=provider_namespace,
-        mount=mount, permission_key=_SENSITIVE_PERMISSION, now=now, lock_for_read=lock_for_read,
+        actor_user_id=actor_user_id,
+        instance_id=instance_id,
+        provider_namespace=provider_namespace,
+        mount=mount,
+        permission_key=_SENSITIVE_PERMISSION,
+        now=now,
+        lock_for_read=lock_for_read,
         scope_level='openbao_mount',
     )
 
@@ -182,9 +192,7 @@ def _evaluate_exact_metadata_scope(
             vault = VaultInstance.query.filter_by(integration_instance_id=instance_id).first()
             if vault is None or (vault.namespace or '') != provider_namespace or mount not in (vault.kv2_mounts or ()):
                 return ScopeAdmission('deny', 'source_unqualified')
-        elif current_local_inventory_source(
-            source, namespace=provider_namespace, mount=mount, lock=False
-        ) is None:
+        elif current_local_inventory_source(source, namespace=provider_namespace, mount=mount, lock=False) is None:
             return ScopeAdmission('deny', 'source_unqualified')
 
         query = (
@@ -223,9 +231,7 @@ def _evaluate_exact_metadata_scope(
         if len(approved_matches) == 1:
             if scope_level == 'openbao_mount' and lock_for_read:
                 source = db.session.get(IntegrationInstance, instance_id, populate_existing=True, with_for_update=True)
-                if current_local_inventory_source(
-                    source, namespace=provider_namespace, mount=mount, lock=True
-                ) is None:
+                if current_local_inventory_source(source, namespace=provider_namespace, mount=mount, lock=True) is None:
                     return ScopeAdmission('deny', 'source_unqualified')
             policy, current, ends = approved_matches[0]
             return ScopeAdmission(
@@ -470,9 +476,10 @@ def _locked_issuer_source(scope: CredentialIssuerScope, permission_key: str) -> 
     if scope.provider_key == 'openbao':
         # Local OpenBao is deliberately degraded until credential authority exists.
         # This admits only issuer administration preconditions, not material use.
-        return current_local_inventory_source(
-            source, namespace=scope.provider_namespace, mount=scope.mount, lock=True
-        ) is not None
+        return (
+            current_local_inventory_source(source, namespace=scope.provider_namespace, mount=scope.mount, lock=True)
+            is not None
+        )
     return source.enabled is True and source.lifecycle_status == 'active' and source.readiness_status == 'ready'
 
 

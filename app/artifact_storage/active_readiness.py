@@ -42,17 +42,24 @@ def committed_fingerprint(domain: str, selection: RuntimeSelection, backend_name
     backend, revision, digest = _profile(domain, selection)
     if backend != backend_name:
         raise ValueError('Requested readiness backend differs from active authority.')
-    return hashlib.sha256(json.dumps(
-        ['committed-readiness-v1', domain, backend, revision, digest, selection.epoch],
-        separators=(',', ':'),
-    ).encode()).hexdigest()[:16]
+    return hashlib.sha256(
+        json.dumps(
+            ['committed-readiness-v1', domain, backend, revision, digest, selection.epoch],
+            separators=(',', ':'),
+        ).encode()
+    ).hexdigest()[:16]
 
 
 def _status(backend: str, verified: bool, *, fenced: bool = False) -> dict[str, Any]:
     return {
-        'backend': backend, 'label': 'Local filesystem' if backend == 'local' else 'S3-compatible storage',
-        'configured': not fenced, 'reachable': verified, 'available': verified,
-        'read_available': verified, 'write_available': verified, 'write_verification_required': not verified,
+        'backend': backend,
+        'label': 'Local filesystem' if backend == 'local' else 'S3-compatible storage',
+        'configured': not fenced,
+        'reachable': verified,
+        'available': verified,
+        'read_available': verified,
+        'write_available': verified,
+        'write_verification_required': not verified,
         'state': 'ready' if verified else 'unavailable',
         'status': 'Connected' if verified else 'Needs Review',
         'tone': 'green' if verified else 'amber',
@@ -64,7 +71,10 @@ def _status(backend: str, verified: bool, *, fenced: bool = False) -> dict[str, 
 
 
 def committed_report_status(
-    selection: RuntimeSelection, backend_name: str, *, expected_fingerprint: str | None = None,
+    selection: RuntimeSelection,
+    backend_name: str,
+    *,
+    expected_fingerprint: str | None = None,
 ) -> dict[str, Any]:
     """Never probe an ENV adapter or promote a candidate receipt to active readiness."""
     from app.reports.storage.state import get_shared_report_storage_status
@@ -84,7 +94,8 @@ def committed_report_status(
     try:
         status = get_shared_report_storage_status(backend_name)
         if (
-            status is not None and status.get('config_fingerprint') == fingerprint
+            status is not None
+            and status.get('config_fingerprint') == fingerprint
             and status.get('source') in {'manual_verification', 'periodic'}
             and status.get('readback_verified') is True
             and status.get('cleanup_confirmed') is True
@@ -109,12 +120,18 @@ def _open_probe(selection: RuntimeSelection, cache_root: Path) -> Iterator[Artif
         yield CommittedLocalStorage(Path(profile.root_dir))
     else:
         with open_committed_s3(
-            'report', revision, expected_digest=digest, writable=True, cache_root=cache_root,
+            'report',
+            revision,
+            expected_digest=digest,
+            writable=True,
+            cache_root=cache_root,
         ) as storage:
             yield storage
 
 
-def verify_committed_report_readiness(*, publish_readiness: bool = True, source: str = 'manual_verification') -> dict[str, Any]:
+def verify_committed_report_readiness(
+    *, publish_readiness: bool = True, source: str = 'manual_verification'
+) -> dict[str, Any]:
     """Reuse strong Report verification and existing shared evidence publication."""
     from app.reports.storage.service import verify_report_storage_backend
     from app.reports.storage.state import (
@@ -139,10 +156,14 @@ def verify_committed_report_readiness(*, publish_readiness: bool = True, source:
             raise RuntimeError('Committed Report verification proof is incomplete.')
         if publish_readiness:
             status = {
-                **_status(backend, True), 'readback_verified': True, 'cleanup_confirmed': True,
+                **_status(backend, True),
+                'readback_verified': True,
+                'cleanup_confirmed': True,
             }
             readiness = publish_shared_report_storage_status(
-                status, source=source, expected_fingerprint=fingerprint,
+                status,
+                source=source,
+                expected_fingerprint=fingerprint,
             )
             require_published_report_storage_status(readiness, expected_fingerprint=fingerprint, expected_source=source)
             return {**result, 'readiness': readiness}
@@ -150,7 +171,9 @@ def verify_committed_report_readiness(*, publish_readiness: bool = True, source:
     except Exception:
         if publish_readiness and committed_fingerprint('report', selection, backend) == fingerprint:
             publish_shared_report_storage_status(
-                _status(backend, False), source='manual_verification_failure', expected_fingerprint=fingerprint,
+                _status(backend, False),
+                source='manual_verification_failure',
+                expected_fingerprint=fingerprint,
             )
         raise
 
@@ -173,7 +196,8 @@ def renew_committed_report_readiness() -> dict[str, Any]:
         elif (
             previous.get('config_fingerprint') != fingerprint
             or previous.get('source') not in {'manual_verification', 'periodic'}
-            or previous.get('write_available') is not True or previous.get('readback_verified') is not True
+            or previous.get('write_available') is not True
+            or previous.get('readback_verified') is not True
             or previous.get('cleanup_confirmed') is not True
         ):
             return _status(backend, False)
