@@ -344,7 +344,7 @@ def test_verifier_checks_full_runtime_and_single_beat() -> None:
 
 
 def _validate_celery_worker_response(
-    payload: str, *, expected: list[str] | None = None
+    payload: str, *, expected: list[str] | None = None, expected_queues: list[str] | None = None
 ) -> subprocess.CompletedProcess[str]:
     source = _read(VERIFY)
     prefix = """docker exec -i "$probe_cid" python -c '"""
@@ -363,7 +363,7 @@ def _validate_celery_worker_response(
     ]
     names = expected if expected is not None else [f'celery@worker-{n}' for n in range(10)]
     return subprocess.run(
-        [sys.executable, '-c', script, ','.join(names), ','.join(workers)],
+        [sys.executable, '-c', script, ','.join(names), ','.join(workers), ','.join(expected_queues or [])],
         input=payload,
         capture_output=True,
         text=True,
@@ -381,7 +381,7 @@ def test_celery_worker_readiness_checks_all_nodes_using_one_targeted_inspect() -
     assert 'registry-security-worker) node_prefix=registry-security' in source
     assert 'reports-worker) node_prefix=reports' in source
     assert 'Beat PASS' in source
-    assert 'server_database_boundary.py runtime' in source
+    assert 'python -m scripts.server_database_boundary runtime' in source
     assert '/health/ready' in source
     assert '--restart-check' in source
 
@@ -404,6 +404,15 @@ def test_celery_worker_readiness_positive_and_negative_response_contracts() -> N
     assert _validate_celery_worker_response('not-json').returncode != 0
     assert _validate_celery_worker_response('[]').returncode != 0
     assert _validate_celery_worker_response(json.dumps(valid), expected=[names[0]] * 10).returncode != 0
+
+    queues = [f'queue-{n}' for n in range(10)]
+    exact = {name: [{'name': queue}] for name, queue in zip(names, queues, strict=True)}
+    assert _validate_celery_worker_response(json.dumps(exact), expected_queues=queues).returncode == 0
+    wrong_queue = {**exact, names[0]: [{'name': 'foreign-queue'}]}
+    assert _validate_celery_worker_response(json.dumps(wrong_queue), expected_queues=queues).returncode != 0
+    extra_node = {**exact, 'celery@unexpected': [{'name': 'foreign-queue'}]}
+    assert _validate_celery_worker_response(json.dumps(extra_node), expected_queues=queues).returncode != 0
+    assert _validate_celery_worker_response(json.dumps(exact), expected_queues=[queues[0]] * 10).returncode != 0
 
 
 def test_production_image_keeps_deployment_tooling_outside_runtime() -> None:
@@ -488,10 +497,10 @@ def test_expanded_uat_deployment_steps_expose_immutable_evidence_and_host_phases
         if 'printf ' in line and 'UAT backup ·' in line:
             assert '>&2' in line
 
-    assert 'UAT verification · checking exact Beat count' in verify
-    assert 'UAT verification · checking effective PostgreSQL access' in verify
-    assert 'UAT verification · probing internal web readiness' in verify
-    assert "printf '🩺 Internal web:5000 readiness PASS" in verify
+    assert 'Verifying exact Beat count and ten target worker queues' in verify
+    assert 'Verifying effective PostgreSQL access for every application service' in verify
+    assert 'Verifying internal web readiness (not public-edge acceptance)' in verify
+    assert "cli_evidence 'Internal application readiness verified' '🩺 Internal web:5000 readiness PASS'" in verify
 
 
 # Environment-configured runtime target selection: no slot-count mode.

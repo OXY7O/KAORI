@@ -73,9 +73,13 @@ def test_first_run_only_when_verifiably_empty() -> None:
     assert 'DROP ROLE' not in guard
     assert 'DROP DATABASE' not in guard
     assert 'REASSIGN OWNED' not in guard
-    assert 'scripts/server_database_boundary.py migrator' in migration
+    assert 'python -m scripts.server_database_boundary migrator' in migration
     assert 'DATABASE_URL="$KAORI_DB_MIGRATION_URL" flask --app run:app db upgrade' in migration
-    assert 'scripts/server_database_boundary.py grant' in migration
+    assert 'python -m scripts.server_native_migrate' in migration
+    assert migration.index('python -m scripts.server_database_boundary migrator') < migration.index(
+        'python -m scripts.server_native_migrate'
+    ) < migration.index('python -m scripts.server_database_boundary grant')
+    assert 'python -m scripts.server_database_boundary grant' in migration
 
 
 def test_acl_restore_and_running_services_are_guarded() -> None:
@@ -91,7 +95,7 @@ def test_acl_restore_and_running_services_are_guarded() -> None:
     assert 'REVOKE ALL PRIVILEGES ON TABLE public.alembic_version' in guard
     assert '--role=kaori_migrator' in restore
     assert 'server_database_boundary.py grant' in restore
-    assert 'server_database_boundary.py runtime' in verify
+    assert 'python -m scripts.server_database_boundary runtime' in verify
     assert 'postgres-admin.env' in bootstrap
     assert 'postgres-migrate.env' in bootstrap
     assert "{'development', 'production'}" in wait

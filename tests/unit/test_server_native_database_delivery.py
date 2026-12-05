@@ -933,3 +933,45 @@ def test_external_recovery_candidate_admission_before_publication(monkeypatch, t
             boundary.external_recovery_candidate_admission(cluster, source, raw)
         if scenario in ('committed', 'no-ca', 'invalid'):
             checks.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ('environment', 'operator', 'message'),
+    [
+        (
+            'development',
+            {
+                '_external_migration': (
+                    'system',
+                    ('host', 5432, 'db', 'runtime', 'role'),
+                    ('host', 5432, 'db', 'migrator', 'role'),
+                    'storage',
+                ),
+            },
+            'External migration requires explicit production operator authority.',
+        ),
+        (
+            'production',
+            {
+                '_external_first_admin': ('system', ('host', 5432, 'db', 'runtime', 'role'), 'storage'),
+                '_migration_database_url': 'synthetic',
+            },
+            'External first administrator requires separate production runtime authority.',
+        ),
+        (
+            'development',
+            {'_external_registration': ('system', ('host', 5432, 'db', 'runtime', 'role'), 'storage')},
+            'External registration requires separate production runtime authority.',
+        ),
+        (
+            'production',
+            {'_external_registration_readonly': True},
+            'Read-only registration requires explicit registration authority.',
+        ),
+    ],
+)
+def test_factory_rejects_invalid_operator_authority_before_material(environment, operator, message):
+    import app as app_module
+
+    with pytest.raises(ValueError, match=message):
+        app_module.create_app(environment, **operator)

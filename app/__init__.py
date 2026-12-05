@@ -150,6 +150,32 @@ def _configure_external_runtime(
         }
 
 
+def _validate_operator_authority(
+    environment: str,
+    _migration_database_url: str | None,
+    _external_migration: tuple[str, tuple[str, int, str, str, str], tuple[str, int, str, str, str], str] | None,
+    _external_first_admin: tuple[str, tuple[str, int, str, str, str], str] | None,
+    _external_registration: tuple[str, tuple[str, int, str, str, str], str] | None,
+    _external_registration_readonly: bool,
+) -> None:
+    """Reject mixed or unauthorized operator contexts before loading startup material."""
+    if _external_migration is not None and (environment != 'production' or _migration_database_url is None):
+        raise ValueError('External migration requires explicit production operator authority.')
+    if _external_first_admin is not None and (
+        environment != 'production' or _migration_database_url is not None or _external_migration is not None
+    ):
+        raise ValueError('External first administrator requires separate production runtime authority.')
+    if _external_registration is not None and (
+        environment != 'production'
+        or _migration_database_url is not None
+        or _external_migration is not None
+        or _external_first_admin is not None
+    ):
+        raise ValueError('External registration requires separate production runtime authority.')
+    if _external_registration_readonly and _external_registration is None:
+        raise ValueError('Read-only registration requires explicit registration authority.')
+
+
 def create_app(
     config_name: str | None = None,
     *,
@@ -166,21 +192,14 @@ def create_app(
         choices = ', '.join(CONFIG_MAP)
         raise ValueError(f'Invalid APP_ENV: {environment}. Must be one of: {choices}')
 
-    if _external_migration is not None and (environment != 'production' or _migration_database_url is None):
-        raise ValueError('External migration requires explicit production operator authority.')
-    if _external_first_admin is not None and (
-        environment != 'production' or _migration_database_url is not None or _external_migration is not None
-    ):
-        raise ValueError('External first administrator requires separate production runtime authority.')
-    if _external_registration is not None and (
-        environment != 'production'
-        or _migration_database_url is not None
-        or _external_migration is not None
-        or _external_first_admin is not None
-    ):
-        raise ValueError('External registration requires separate production runtime authority.')
-    if _external_registration_readonly and _external_registration is None:
-        raise ValueError('Read-only registration requires explicit registration authority.')
+    _validate_operator_authority(
+        environment,
+        _migration_database_url,
+        _external_migration,
+        _external_first_admin,
+        _external_registration,
+        _external_registration_readonly,
+    )
     external_normal_runtime = None
     profile = os.getenv('KAORI_POSTGRES_DEPLOYMENT_PROFILE', 'bundled')
     if profile not in ('bundled', 'external'):

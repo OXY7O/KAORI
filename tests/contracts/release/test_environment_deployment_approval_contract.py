@@ -146,6 +146,12 @@ def test_runtime_inventory_remote_shell_and_negative_cases(tmp_path: Path) -> No
             'receipt': str(receipt),
             'deploy_env': str(deploy_env),
             'inventory_requested': 'true',
+            'release_gate_requested': 'false',
+            'expected_rc_source_sha': '',
+            'expected_rc_image_digest': '',
+            'expected_release_version': '',
+            'expected_rc_tag': '',
+            'expected_runtime_version': '',
             'registry_image': 'docker.io/example/kaori',
         }
     )
