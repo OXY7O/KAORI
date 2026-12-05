@@ -222,11 +222,7 @@ def _replacement_scope_current(
         or len({member.assignment_id for member in review.members}) != 3
         or len({member.asset_id for member in review.members}) != 3
         or len(
-            {
-                identity
-                for member in review.members
-                for identity in (member.local_policy_id, member.remote_policy_id)
-            }
+            {identity for member in review.members for identity in (member.local_policy_id, member.remote_policy_id)}
         )
         != 6
         or review.expires_at <= now

@@ -214,9 +214,7 @@ def verify_database_retained_estate(revision: str, *, require_s3: bool = False) 
 
 
 def _verify_report_candidate_credentials() -> None:
-    from app.integrations.secrets_management.secrets_pki.providers.openbao.service import (
-        internal_provider_enabled,
-    )
+    from app.integrations.secrets_management.secrets_pki.providers.openbao.service import internal_provider_enabled
     from app.reports.storage.service import verify_active_report_storage
 
     if (
