@@ -3,8 +3,8 @@ from unittest.mock import Mock
 
 import pytest
 
-from app.reports.storage import native_publication as publication
 from app.integrations.secrets_management.secrets_pki.providers.report_s3_credential_material import SCHEMA
+from app.reports.storage import native_publication as publication
 from scripts import report_native_publication as operator
 
 CLUSTER = '12345678-1234-1234-1234-123456789abc'
@@ -78,7 +78,9 @@ def test_native_publication_unconfirmed_retirement_blocks_success(client, monkey
 
 
 def test_archive_native_publication_never_uses_report_publisher(client, monkeypatch):
-    from app.integrations.secrets_management.secrets_pki.providers.archive_s3_credential_material import SCHEMA as ARCHIVE_SCHEMA
+    from app.integrations.secrets_management.secrets_pki.providers.archive_s3_credential_material import (
+        SCHEMA as ARCHIVE_SCHEMA,
+    )
 
     archive = Mock(return_value='archive-writer')
     report = Mock(side_effect=AssertionError('cross-scope publisher'))

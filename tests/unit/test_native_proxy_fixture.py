@@ -1,6 +1,6 @@
 """Source and host-only qualification for the disposable proxy fixture (#5756)."""
-from copy import deepcopy
 import shutil
+from copy import deepcopy
 
 import pytest
 

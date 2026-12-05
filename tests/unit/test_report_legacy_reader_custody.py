@@ -6,8 +6,8 @@ from unittest.mock import Mock
 import pytest
 from flask import Flask
 
-from app.artifact_storage import database_cutover as cutover
 from app.artifact_storage import committed_adapter as adapter
+from app.artifact_storage import database_cutover as cutover
 from app.reports.storage import legacy_reader
 
 

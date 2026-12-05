@@ -1,6 +1,6 @@
 """Environment selection contracts, no host or Docker mutation."""
-from pathlib import Path
 import subprocess
+from pathlib import Path
 
 import pytest
 

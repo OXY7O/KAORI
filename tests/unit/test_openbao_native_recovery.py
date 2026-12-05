@@ -663,7 +663,9 @@ def test_certificate_replacement_plans_both_exact_roles_before_mutation(monkeypa
     from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID
 
     from app.integrations.secrets_management.secrets_pki.providers.openbao import (
-        bootstrap, native_checkpoint, native_registration,
+        bootstrap,
+        native_checkpoint,
+        native_registration,
     )
     from scripts.devcontainer import provision_native_startup as startup
 

@@ -130,8 +130,8 @@ def test_external_native_publication_reuses_create_only_engine(independent_input
     from unittest.mock import Mock
 
     from app.integrations.secrets_management.secrets_pki.providers.openbao import native_registration
-    from app.security.runtime_connection_material import external_database_payload
     from app.security.protected_startup_material import read_protected_material
+    from app.security.runtime_connection_material import external_database_payload
 
     database, _ = independent_inputs
     database.unlink()

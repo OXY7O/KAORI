@@ -36,6 +36,7 @@ def test_server_registration_is_explicit_internal_job():
 
 def test_server_registration_requires_native_admission_and_never_enables_external(monkeypatch):
     from flask import Flask
+
     from app.integrations.secrets_management.secrets_pki.providers.openbao import service
     from app.security import native_server_startup
 

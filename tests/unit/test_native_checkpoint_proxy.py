@@ -20,10 +20,12 @@ def test_checkpoint_cannot_accept_arbitrary_scope(monkeypatch):
 
 
 def test_external_checkpoint_scope_requires_independent_database_authority():
-    from scripts.devcontainer.provision_native_startup import _startup_read_scopes
     from app.security.runtime_connection_material import (
-        external_database_identity, external_database_payload, parse_external_database_url,
+        external_database_identity,
+        external_database_payload,
+        parse_external_database_url,
     )
+    from scripts.devcontainer.provision_native_startup import _startup_read_scopes
 
     url = 'postgresql://runtime_login:synthetic@db.invalid/appdb?sslmode=verify-full&sslrootcert=/ca.pem'
     system_id = '7450000000000000001'
@@ -41,10 +43,12 @@ def test_external_checkpoint_scope_requires_independent_database_authority():
 
 @pytest.mark.parametrize('scenario', ['missing-authority', 'wrong-scope', 'wrong-identity'])
 def test_external_checkpoint_rejects_unqualified_authority_before_proxy_read(monkeypatch, scenario):
-    from scripts.devcontainer import provision_native_startup as startup
     from app.security.runtime_connection_material import (
-        external_database_identity, external_database_payload, parse_external_database_url,
+        external_database_identity,
+        external_database_payload,
+        parse_external_database_url,
     )
+    from scripts.devcontainer import provision_native_startup as startup
 
     cluster = '12345678-1234-4234-9234-123456789abc'
     url = 'postgresql://runtime_login:synthetic@db.invalid/appdb?sslmode=verify-full&sslrootcert=/ca.pem'

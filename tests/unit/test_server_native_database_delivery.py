@@ -6,7 +6,6 @@ import psycopg2
 import pytest
 
 from scripts import server_database_boundary as boundary
-
 from scripts.server_database_boundary import (
     ensure_same_target,
     external_connection,
@@ -548,8 +547,8 @@ def test_external_first_admin_rejects_privileged_env_before_authority(monkeypatc
 @pytest.mark.parametrize('phase', ['enroll', 'observe', 'register', 'verify', 'invalid'])
 def test_external_registration_dispatch_uses_existing_commands_and_admitted_runtime(monkeypatch, phase):
     import app as app_module
-    from app.commands import secret_store
     import app.extensions as extensions
+    from app.commands import secret_store
 
     cluster, source = '11111111-1111-4111-8111-111111111111', 'a' * 40
     runtime_identity = ('db.invalid', 5432, 'appdb', 'app_login', '/ca.pem')
@@ -702,6 +701,7 @@ def test_external_recovery_database_admission_is_read_only(monkeypatch, tmp_path
 @pytest.mark.parametrize('scenario', ['valid', 'committed', 'no-ca', 'invalid', 'sql-failure', 'ca-drift'])
 def test_external_recovery_candidate_admission_before_publication(monkeypatch, tmp_path, scenario):
     import hashlib
+
     from scripts.devcontainer import provision_native_startup as native
 
     cluster, source = '12345678-1234-4234-9234-123456789abc', 'a' * 40

@@ -84,8 +84,10 @@ def test_failed_readback_never_activates_or_retries(transport):
 
 def test_ldap_publication_reuses_cas_boundary_with_exact_identity_scope(transport, monkeypatch):
     from dataclasses import asdict
+
     from app.access.authentication.identity_provider.credential_material import (
-        IdentityCredentialScope, qualify_identity_service_credential,
+        IdentityCredentialScope,
+        qualify_identity_service_credential,
     )
     scope = IdentityCredentialScope(17, 'synthetic', 'ldap', 3, 'ldaps:ldaps://ldap.invalid', 'cn=bind')
     payload = {**asdict(scope), 'schema': scope.schema, 'secret': 'synthetic'}

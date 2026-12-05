@@ -230,7 +230,9 @@ def test_external_material_only_admitted_by_explicit_migration_context(native_en
     from pathlib import Path
 
     from app.security.runtime_connection_material import (
-        external_database_identity, external_database_payload, parse_external_database_url,
+        external_database_identity,
+        external_database_payload,
+        parse_external_database_url,
     )
 
     url = 'postgresql://app_login:synthetic@db.invalid/appdb?sslmode=verify-full&sslrootcert=/ca.pem'
