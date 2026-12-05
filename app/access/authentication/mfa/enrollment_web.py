@@ -77,9 +77,7 @@ def pending_enrollment_response(
                     user,
                     str(form.verification_code.data or ''),
                     source=str(pending['source']),
-                    window=PendingMfaWindow(
-                        expected_generation=pending['version'], expires_at=pending['expires_at']
-                    ),
+                    window=PendingMfaWindow(expected_generation=pending['version'], expires_at=pending['expires_at']),
                     enrollment=True,
                     remember_requested=bool(pending.get('remember')),
                     client_ip=request.remote_addr,
