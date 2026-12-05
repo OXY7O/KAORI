@@ -109,18 +109,50 @@ def _review_source_only_runtime_scope(
     return evidence if isinstance(evidence, _SourceOnlyRuntimeScope) else None
 
 
-def _evaluate_remote_preflight_target(
-    *, actor_id: int, connection_id: int, now: datetime, allow_source_only_diagnostics: bool
-) -> tuple[str, RemoteTargetReview | _SourceOnlyRuntimeScope | None]:
-    """Evaluate shared locked evidence without granting runtime or execution admission."""
-    if (
+def _remote_scope_valid(actor_id: int, connection_id: int, now: datetime) -> bool:
+    return not (
         type(actor_id) is not int
         or actor_id <= 0
         or type(connection_id) is not int
         or connection_id <= 0
         or not isinstance(now, datetime)
         or now.utcoffset() is None
-    ):
+    )
+
+
+def _lock_remote_target_assignments(connection_id: int) -> list[AutomationInventoryAssignment] | None:
+    assignments = list(
+        db.session.execute(
+            select(AutomationInventoryAssignment)
+            .where(
+                AutomationInventoryAssignment.integration_instance_id == connection_id,
+                AutomationInventoryAssignment.enabled.is_(True),
+            )
+            .order_by(AutomationInventoryAssignment.id)
+            .limit(4)
+            .with_for_update(of=AutomationInventoryAssignment)
+            .execution_options(populate_existing=True)
+        )
+        .scalars()
+        .all()
+    )
+    if len(assignments) != 3 or any(assignment.host is None for assignment in assignments):
+        return None
+    for assignment in assignments:
+        db.session.refresh(assignment.host, with_for_update=True)
+    roles = [assignment.role for assignment in assignments]
+    if roles.count('control_plane') != 1 or roles.count('worker') != 2:
+        return None
+    if len({assignment.host.address for assignment in assignments}) != 3:
+        return None
+    return assignments
+
+
+def _evaluate_remote_preflight_target(
+    *, actor_id: int, connection_id: int, now: datetime, allow_source_only_diagnostics: bool
+) -> tuple[str, RemoteTargetReview | _SourceOnlyRuntimeScope | None]:
+    """Evaluate shared locked evidence without granting runtime or execution admission."""
+    if not _remote_scope_valid(actor_id, connection_id, now):
         return 'invalid_scope', None
     connection = db.session.get(IntegrationInstance, connection_id, populate_existing=True, with_for_update=True)
     if connection is None:
@@ -140,29 +172,8 @@ def _evaluate_remote_preflight_target(
     source_sha, ee_digest = metadata.get('source_sha'), metadata.get('execution_environment_digest')
     if not isinstance(source_sha, str) or not isinstance(ee_digest, str) or _EE.fullmatch(ee_digest) is None:
         return 'ee_digest_unqualified', None
-    assignments = list(
-        db.session.execute(
-            select(AutomationInventoryAssignment)
-            .where(
-                AutomationInventoryAssignment.integration_instance_id == connection_id,
-                AutomationInventoryAssignment.enabled.is_(True),
-            )
-            .order_by(AutomationInventoryAssignment.id)
-            .limit(4)
-            .with_for_update(of=AutomationInventoryAssignment)
-            .execution_options(populate_existing=True)
-        )
-        .scalars()
-        .all()
-    )
-    if len(assignments) != 3 or any(assignment.host is None for assignment in assignments):
-        return 'topology_unqualified', None
-    for assignment in assignments:
-        db.session.refresh(assignment.host, with_for_update=True)
-    roles = [assignment.role for assignment in assignments]
-    if roles.count('control_plane') != 1 or roles.count('worker') != 2:
-        return 'topology_unqualified', None
-    if len({assignment.host.address for assignment in assignments}) != 3:
+    assignments = _lock_remote_target_assignments(connection_id)
+    if assignments is None:
         return 'topology_unqualified', None
     preview = preview_inventory_intent(connection, assignments)
     if preview.inventory_fingerprint is None or preview.host_count != 3:

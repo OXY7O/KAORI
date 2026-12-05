@@ -211,6 +211,30 @@ def _review_replaced_member(
     return _ReplacementReadback(fingerprint, expires)
 
 
+def _replacement_scope_current(
+    review: RemoteCredentialTransitionReview, actor_id: int, checker_id: int, connection_id: int, now: datetime
+) -> bool:
+    return not (
+        type(review) is not RemoteCredentialTransitionReview
+        or review.execution_authorized is not False
+        or review.mutation_authorized is not False
+        or len(review.members) != 3
+        or len({member.assignment_id for member in review.members}) != 3
+        or len({member.asset_id for member in review.members}) != 3
+        or len(
+            {
+                identity
+                for member in review.members
+                for identity in (member.local_policy_id, member.remote_policy_id)
+            }
+        )
+        != 6
+        or review.expires_at <= now
+        or any(type(value) is not int or value <= 0 for value in (actor_id, checker_id, connection_id))
+        or actor_id == checker_id
+    )
+
+
 def _review_replacement_readback(
     *,
     review: RemoteCredentialTransitionReview,
@@ -228,23 +252,7 @@ def _review_replacement_readback(
         session = db.session()
         now = datetime.now(UTC)
         if (
-            type(review) is not RemoteCredentialTransitionReview
-            or review.execution_authorized is not False
-            or review.mutation_authorized is not False
-            or len(review.members) != 3
-            or len({member.assignment_id for member in review.members}) != 3
-            or len({member.asset_id for member in review.members}) != 3
-            or len(
-                {
-                    identity
-                    for member in review.members
-                    for identity in (member.local_policy_id, member.remote_policy_id)
-                }
-            )
-            != 6
-            or review.expires_at <= now
-            or any(type(value) is not int or value <= 0 for value in (actor_id, checker_id, connection_id))
-            or actor_id == checker_id
+            not _replacement_scope_current(review, actor_id, checker_id, connection_id, now)
             or not session.in_transaction()
             or session.new
             or session.dirty

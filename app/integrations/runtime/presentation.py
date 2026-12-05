@@ -231,8 +231,7 @@ def _runtime_history_row(
         'capability_count': len(current_capabilities),
         'capability_count_display': present_count(len(current_capabilities), 'observed capability'),
         'capabilities': [
-            {'key': capability, 'label': present_key_label(capability)}
-            for capability in sorted(current_capabilities)
+            {'key': capability, 'label': present_key_label(capability)} for capability in sorted(current_capabilities)
         ],
         'transition': transition,
         'added_capabilities': [present_key_label(value) for value in added_capabilities],
@@ -241,9 +240,7 @@ def _runtime_history_row(
         'message': row.message,
         'message_redundant': _message_repeats_diagnostic(row.message or '', diagnostics),
         'standalone_message': (
-            row.message
-            if row.message and not _message_repeats_diagnostic(row.message or '', diagnostics)
-            else None
+            row.message if row.message and not _message_repeats_diagnostic(row.message or '', diagnostics) else None
         ),
         'summary': _runtime_primary_summary(
             integration_type=row.integration_type,

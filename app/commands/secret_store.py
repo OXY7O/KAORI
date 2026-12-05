@@ -90,6 +90,21 @@ def _internal_endpoint() -> str:
     return endpoint
 
 
+def _require_bootstrap_options(
+    plan: bool, apply_changes: bool, installer_stdin: bool, enroll_native_proxy: bool, native_proxy: bool
+) -> None:
+    if (enroll_native_proxy or native_proxy) and (not installer_stdin or not apply_changes or plan):
+        raise click.ClickException('Native Proxy requires explicit fresh installer authority.')
+    if enroll_native_proxy and native_proxy:
+        raise click.ClickException('Enrollment and registration must be separate phases.')
+    if installer_stdin and not (native_proxy or enroll_native_proxy):
+        raise click.ClickException('Fresh installer requires native Proxy; custom JWT is retired.')
+    if plan == apply_changes:
+        raise click.ClickException('Only --plan or explicit --apply is permitted; select one.')
+    if apply_changes and not installer_stdin:
+        raise click.ClickException('Apply requires the qualified fresh native Proxy installer.')
+
+
 @click.command('bootstrap-secret-store', short_help='Inspect the internal Secret Store before governed bootstrap.')
 @click.option('--plan', is_flag=True, help='Read-only inspection; no provider or database writes.')
 @click.option(
@@ -111,16 +126,7 @@ def bootstrap_secret_store(
     enroll_native_proxy: bool = False,
     native_proxy: bool = False,
 ) -> None:
-    if (enroll_native_proxy or native_proxy) and (not installer_stdin or not apply_changes or plan):
-        raise click.ClickException('Native Proxy requires explicit fresh installer authority.')
-    if enroll_native_proxy and native_proxy:
-        raise click.ClickException('Enrollment and registration must be separate phases.')
-    if installer_stdin and not (native_proxy or enroll_native_proxy):
-        raise click.ClickException('Fresh installer requires native Proxy; custom JWT is retired.')
-    if plan == apply_changes:
-        raise click.ClickException('Only --plan or explicit --apply is permitted; select one.')
-    if apply_changes and not installer_stdin:
-        raise click.ClickException('Apply requires the qualified fresh native Proxy installer.')
+    _require_bootstrap_options(plan, apply_changes, installer_stdin, enroll_native_proxy, native_proxy)
     if apply_changes:
         _internal_endpoint()
         if not internal_provider_enabled() or not cluster_id:

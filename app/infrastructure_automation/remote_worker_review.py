@@ -80,20 +80,10 @@ def worker_review_selector(
     }
 
 
-def resolve_remote_worker_review(
-    source: RemoteSourceReview,
-    target: RemoteTargetReview,
-    *,
-    worker_identity: str,
-    now: datetime,
-) -> WorkerReviewEvidence | None:
-    """Verify external signed review of this exact source, EE and target scope.
-
-    The external operator is responsible for authenticating runtime identity,
-    native OCI signature/provenance and disposable host ownership. This reader
-    intentionally does not claim to perform those measurements itself.
-    """
-    if (
+def _worker_scope_current(
+    source: RemoteSourceReview, target: RemoteTargetReview, *, worker_identity: str, now: datetime
+) -> bool:
+    return not (
         not isinstance(source, RemoteSourceReview)
         or not isinstance(target, RemoteTargetReview)
         or not isinstance(now, datetime)
@@ -116,7 +106,23 @@ def resolve_remote_worker_review(
             )
         )
         or re.fullmatch(r'sha256:[a-f0-9]{64}', target.ee_digest) is None
-    ):
+    )
+
+
+def resolve_remote_worker_review(
+    source: RemoteSourceReview,
+    target: RemoteTargetReview,
+    *,
+    worker_identity: str,
+    now: datetime,
+) -> WorkerReviewEvidence | None:
+    """Verify external signed review of this exact source, EE and target scope.
+
+    The external operator is responsible for authenticating runtime identity,
+    native OCI signature/provenance and disposable host ownership. This reader
+    intentionally does not claim to perform those measurements itself.
+    """
+    if not _worker_scope_current(source, target, worker_identity=worker_identity, now=now):
         return None
     selector = worker_review_selector(source, target, worker_identity=worker_identity)
     name = 'worker-' + sha256(canonical_statement(selector)).hexdigest() + '.json'

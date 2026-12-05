@@ -7,6 +7,7 @@ consumer adoption or endpoint TLS serving. No Vault/HTTP read on page render.
 from __future__ import annotations
 
 from collections import Counter
+from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any, cast
 
@@ -112,6 +113,15 @@ def _record_validity_window(row: Any, *, instant: datetime, counts: Counter[str]
             expiry['expires_after_30d'] += 1
 
 
+def _approved_stored_scopes(sources: Sequence[Any]) -> set[tuple[int, str, str]]:
+    return {
+        (source.id, source.namespace or '', mount)
+        for source in sources
+        if source.pki_stored_certs_enabled
+        for mount in parse_approved_pki_mounts(','.join(source.pki_mounts or ()))
+    }
+
+
 def build_stored_pki_validity_posture(*, now: datetime | None = None) -> dict[str, Any]:
     """Require source-complete current observations before exposing any counts."""
     instant = _utc(now or datetime.now(UTC))
@@ -140,12 +150,7 @@ def build_stored_pki_validity_posture(*, now: datetime | None = None) -> dict[st
         ).all()
         if len(sources) > _MAX_SOURCES:
             return _result('blocked', 'PKI Source Limit Exceeded')
-        scopes = {
-            (source.id, source.namespace or '', mount)
-            for source in sources
-            if source.pki_stored_certs_enabled
-            for mount in parse_approved_pki_mounts(','.join(source.pki_mounts or ()))
-        }
+        scopes = _approved_stored_scopes(sources)
         if not scopes:
             return _result('not_configured', 'PKI Stored Certificates Not Enabled')
         if len(scopes) > _MAX_SCOPES:

@@ -16,6 +16,7 @@ from sqlalchemy.orm import selectinload
 from app.extensions.db import db
 from app.integrations.secrets_management.secrets_pki.providers.kv2_metadata import (
     KV2CollectionEvidence,
+    KV2SecretEvidence,
     parse_approved_kv2_mounts,
 )
 from app.integrations.secrets_management.secrets_pki.providers.openbao.inventory_scope import (
@@ -95,6 +96,27 @@ def commit_local_openbao_inventory(
     if scope.mount != evidence.mount:
         raise ValueError('OpenBao collection scope mismatch.')
     return _commit_inventory(scope.instance_id, evidence, openbao_scope=scope)
+
+
+def _reconcile_version_observations(
+    representation: SecretProviderRepresentation, record: KV2SecretEvidence, observed_at: datetime
+) -> int:
+    versions_count = 0
+    known_versions = {row.version: row for row in representation.versions}
+    for observed_version in record.versions:
+        version = known_versions.get(observed_version.version)
+        if version is None:
+            version = SecretVersionObservation()
+            version.version = observed_version.version
+            representation.versions.append(version)
+        elif version.destroyed and not observed_version.destroyed:
+            raise ValueError('KV v2 destroyed-version evidence cannot reverse.')
+        version.provider_created_time = observed_version.created_time
+        version.provider_deletion_time = observed_version.deletion_time
+        version.destroyed = observed_version.destroyed
+        version.last_observed_at = observed_at
+        versions_count += 1
+    return versions_count
 
 
 def _commit_inventory(
@@ -205,20 +227,7 @@ def _commit_inventory(
             representation.cas_required = record.cas_required
             representation.last_observed_at = evidence.observed_at
 
-            known_versions = {row.version: row for row in representation.versions}
-            for observed_version in record.versions:
-                version = known_versions.get(observed_version.version)
-                if version is None:
-                    version = SecretVersionObservation()
-                    version.version = observed_version.version
-                    representation.versions.append(version)
-                elif version.destroyed and not observed_version.destroyed:
-                    raise ValueError('KV v2 destroyed-version evidence cannot reverse.')
-                version.provider_created_time = observed_version.created_time
-                version.provider_deletion_time = observed_version.deletion_time
-                version.destroyed = observed_version.destroyed
-                version.last_observed_at = evidence.observed_at
-                versions_count += 1
+            versions_count += _reconcile_version_observations(representation, record, evidence.observed_at)
 
         # Absence from a successful complete scan is not proof of deletion,
         # revocation, compromise or material retirement. Preserve history.
