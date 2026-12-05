@@ -307,6 +307,7 @@ def main() -> int:
     provider_detail = read('app/templates/access/identity_providers/partials/_provider_detail.html')
     provider_overview = read('app/templates/access/identity_providers/partials/_overview.html')
     provider_routes = read('app/access/identity_providers/routes.py')
+    provider_service = read('app/access/identity_providers/service.py')
     provider_model = read('app/models/identity.py')
     provider_catalog = read('app/access/authentication/identity_provider/catalog.py')
     provider_registry = read('app/access/authentication/identity_provider/registry.py')
@@ -316,11 +317,18 @@ def main() -> int:
         "@permission_required('identity_providers.view')",
         "@permission_required('identity_providers.manage')",
         "@permission_required('identity_providers.provision')",
-        'validate_identity_provider(candidate)',
+        'database_credential_candidate(',
+        'legacy_credential_candidate(',
         'validate_identity_provider(provider)',
         'get_directory_provider_adapter(selected_provider.adapter_key)',
     ):
         require(required in provider_routes, f'Identity Provider route contract missing: {required}', errors)
+    for required in (
+        'def database_credential_candidate(',
+        'def legacy_credential_candidate(',
+        'validate_identity_provider(candidate)',
+    ):
+        require(required in provider_service, f'Identity Provider service contract missing: {required}', errors)
     for required in (
         'provider_key:',
         'adapter_key:',
@@ -384,8 +392,11 @@ def main() -> int:
     ):
         require(required in auth_config, f'Authentication persistence contract missing: {required}', errors)
     require(
-        "current_app.config.get('AUTH_ALLOW_SUPER_ADMIN_REMEMBER_ME', False)" in auth_session,
-        'Super-admin remember-me must be default deny',
+        'remember = bool(remember_requested and not user.is_admin_level)' in auth_session
+        and 'login_user(user, remember=remember, fresh=True)' in auth_session
+        and "session['_remember'] = 'clear'" in auth_session
+        and 'AUTH_ALLOW_SUPER_ADMIN_REMEMBER_ME' not in auth_session,
+        'Privileged remember-me must be denied unconditionally',
         errors,
     )
     for required in (
