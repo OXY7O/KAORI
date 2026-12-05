@@ -13,7 +13,7 @@ from flask import current_app, has_app_context
 from sqlalchemy.orm import defer
 
 from app.common.pagination import paginate_query
-from app.config.local_provider_policy import local_provider_enabled as local_provider_enabled
+from app.common.local_provider_policy import local_provider_enabled as local_provider_enabled
 from app.extensions.db import db
 from app.integrations.secrets_management.secrets_pki.providers.kv2_http import KV2HTTPTransport, SecretProviderError
 from app.integrations.secrets_management.secrets_pki.providers.kv2_transport import (

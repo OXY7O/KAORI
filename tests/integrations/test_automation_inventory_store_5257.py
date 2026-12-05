@@ -1,10 +1,12 @@
 """Exact immutable provider inventory readback regression (#5257)."""
 
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, call
 
 import pytest
+from flask import Flask
 
+from app.bootstrap.automation_operations import register_automation_provider_operations
 from app.common.kubespray_inventory_contracts import InventoryProviderHandle
 from app.infrastructure_automation.kubernetes import inventory_store
 from app.infrastructure_automation.kubernetes.inventory_document import build_inventory_document, digest
@@ -17,8 +19,16 @@ from app.infrastructure_automation.kubernetes.source_policy import (
     REPOSITORY,
     SOURCE_CANDIDATE_SHA,
 )
-from app.integrations.secrets_management.secrets_pki.providers.automation_inventory_store import verify_or_publish
+from app.infrastructure_automation.provider_operations import (
+    AUTOMATION_PROVIDER_OPERATIONS_EXTENSION,
+    local_inventory_deployment_ref,
+    require_automation_provider_operations,
+)
+from app.integrations.secrets_management.secrets_pki.providers import automation_inventory_store as adapter
 from app.integrations.secrets_management.secrets_pki.providers.kv2_http import SecretProviderError
+from app.integrations.secrets_management.secrets_pki.providers.openbao.inventory_scope import (
+    local_inventory_deployment_ref as provider_deployment_ref,
+)
 
 
 def _fixture():
@@ -36,8 +46,13 @@ def test_publish_uses_cas_zero_and_exact_readback():
     inventory, reference, response = _fixture()
     transport = Mock()
     transport._request.side_effect = [(404, {}), (200, {'data': {'version': 1}}), (200, response)]
-    verify_or_publish(
-        transport, reference.path, stored_document(reference, inventory), reference.fingerprint, token='fixture', publish=True
+    adapter._verify_or_publish(
+        transport,
+        reference.path,
+        stored_document(reference, inventory),
+        reference.fingerprint,
+        token='fixture',
+        publish=True,
     )
     assert transport._request.call_count == 3
     assert transport._request.call_args_list[1].kwargs['payload']['options'] == {'cas': 0}
@@ -47,8 +62,13 @@ def test_existing_exact_document_is_not_overwritten():
     inventory, reference, response = _fixture()
     transport = Mock()
     transport._request.return_value = (200, response)
-    verify_or_publish(
-        transport, reference.path, stored_document(reference, inventory), reference.fingerprint, token='fixture', publish=True
+    adapter._verify_or_publish(
+        transport,
+        reference.path,
+        stored_document(reference, inventory),
+        reference.fingerprint,
+        token='fixture',
+        publish=True,
     )
     assert transport._request.call_count == 1
 
@@ -59,8 +79,13 @@ def test_read_only_denies_missing_or_unavailable(status):
     transport = Mock()
     transport._request.return_value = (status, {})
     with pytest.raises(SecretProviderError):
-        verify_or_publish(
-            transport, reference.path, stored_document(reference, inventory), reference.fingerprint, token='fixture', publish=False
+        adapter._verify_or_publish(
+            transport,
+            reference.path,
+            stored_document(reference, inventory),
+            reference.fingerprint,
+            token='fixture',
+            publish=False,
         )
     assert transport._request.call_count == 1
 
@@ -74,9 +99,14 @@ def test_version_drift_or_deleted_document_never_overwritten(field, value):
     transport = Mock()
     transport._request.return_value = (200, response)
     with pytest.raises(SecretProviderError):
-        verify_or_publish(
-        transport, reference.path, stored_document(reference, inventory), reference.fingerprint, token='fixture', publish=True
-    )
+        adapter._verify_or_publish(
+            transport,
+            reference.path,
+            stored_document(reference, inventory),
+            reference.fingerprint,
+            token='fixture',
+            publish=True,
+        )
     assert transport._request.call_count == 1
 
 
@@ -199,3 +229,67 @@ def test_inventory_plan_derives_exact_path_without_provider_io_or_receipt(monkey
     observe.assert_not_called()
     session.rollback.assert_called_once_with()
     session.commit.assert_not_called()
+
+
+def test_automation_provider_composition_fails_closed_and_is_application_scoped():
+    app = Flask(__name__)
+    with app.app_context():
+        assert local_inventory_deployment_ref(None, namespace='', mount='fixture', environment=None, lock=False) is None
+        with pytest.raises(SecretProviderError, match='unavailable'):
+            require_automation_provider_operations()
+        app.extensions[AUTOMATION_PROVIDER_OPERATIONS_EXTENSION] = object()
+        with pytest.raises(SecretProviderError, match='unavailable'):
+            require_automation_provider_operations()
+        register_automation_provider_operations(app)
+        operations = require_automation_provider_operations()
+        assert operations.inventory_deployment_ref is provider_deployment_ref
+        assert operations.resolve_inventory_provider is adapter.resolve_inventory_provider
+    with Flask('separate-fixture').app_context():
+        with pytest.raises(SecretProviderError, match='unavailable'):
+            require_automation_provider_operations()
+
+
+def test_native_inventory_port_rechecks_provider_around_exact_readback(monkeypatch):
+    inventory, reference, _response = _fixture()
+    endpoint = 'https://fixture.invalid'
+    identity = SimpleNamespace(
+        id=reference.provider_id,
+        integration_type='secrets_pki',
+        provider_key='openbao',
+        adapter_key='openbao_http_v1',
+        enabled=True,
+        lifecycle_status='active',
+    )
+    row = SimpleNamespace(cluster_id=reference.cluster_id, ownership='external', endpoint=endpoint)
+    query = Mock()
+    query.options.return_value.filter_by.return_value.populate_existing.return_value.one_or_none.return_value = row
+    monkeypatch.setattr(adapter, '_require_local_provider_scope', Mock())
+    monkeypatch.setattr(adapter, 'db', SimpleNamespace(session=SimpleNamespace(get=Mock(return_value=identity))))
+    monkeypatch.setattr(adapter, 'OpenBaoInstance', SimpleNamespace(query=query, secret_id=object()))
+    monkeypatch.setattr(adapter, 'defer', Mock())
+    monkeypatch.setenv(adapter.OpenBaoClient.ca_bundle_env, '/fixture-ca.pem')
+    transport = Mock(endpoint=endpoint)
+    monkeypatch.setattr(adapter, 'KV2HTTPTransport', Mock(return_value=transport))
+    events = Mock()
+    monkeypatch.setattr(adapter, '_cluster', events.cluster)
+    monkeypatch.setattr(adapter, '_verify_inspection_authority', events.authority)
+    monkeypatch.setattr(adapter, '_verify_or_publish', events.readback)
+
+    provider = adapter.resolve_inventory_provider(
+        reference.provider_id, cluster_id=reference.cluster_id, mount=reference.mount
+    )
+    assert provider.provider_key == 'openbao'
+    assert provider.endpoint == endpoint
+    assert events.mock_calls == []
+    document = stored_document(reference, inventory)
+    with pytest.raises(SecretProviderError):
+        provider.observe(reference.connection_id + 1, reference.fingerprint, document, token='fixture', publish=False)
+    assert events.mock_calls == []
+    provider.observe(reference.connection_id, reference.fingerprint, document, token='fixture', publish=False)
+    assert events.mock_calls == [
+        call.cluster(transport, 'openbao', reference.cluster_id),
+        call.authority(transport, 'fixture', max_ttl=3600),
+        call.readback(transport, reference.path, document, reference.fingerprint, token='fixture', publish=False),
+        call.cluster(transport, 'openbao', reference.cluster_id),
+        call.authority(transport, 'fixture', max_ttl=3600),
+    ]

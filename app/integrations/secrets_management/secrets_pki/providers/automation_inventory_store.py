@@ -8,9 +8,14 @@ from uuid import UUID
 
 from sqlalchemy.orm import defer
 
-from app.common.kubespray_inventory_contracts import InventoryProviderHandle, canonical_bytes, digest, inventory_store_path
+from app.common.kubespray_inventory_contracts import (
+    InventoryProviderHandle,
+    canonical_bytes,
+    digest,
+    inventory_store_path,
+)
+from app.common.local_provider_policy import local_provider_enabled
 from app.common.secret_provider_contracts import SecretProviderError, validate_auth_mount
-from app.config.local_provider_policy import local_provider_enabled
 from app.extensions.db import db
 from app.integrations.secrets_management.secrets_pki.providers.kv2_http import KV2HTTPTransport
 from app.integrations.secrets_management.secrets_pki.providers.openbao.client import (
@@ -88,15 +93,17 @@ def resolve_inventory_provider(provider_id: int, *, cluster_id: str, mount: str)
         raise SecretProviderError('Provider origin is not canonical.')
     provider_key = identity.provider_key
 
-    def observe(
-        connection_id: int, fingerprint: str, document: dict[str, Any], *, token: str, publish: bool
-    ) -> None:
+    def observe(connection_id: int, fingerprint: str, document: dict[str, Any], *, token: str, publish: bool) -> None:
         _require_local_provider_scope(provider_id, cluster_id=cluster_id, mount=mount)
         if (
             type(connection_id) is not int
             or connection_id < 1
             or not isinstance(document, dict)
+            or set(document) != {'schema', 'provider_id', 'provider_key', 'cluster_id', 'mount', 'inventory'}
             or document.get('schema') != 'kaori.provider.inventory_config.v1'
+            or not isinstance(document.get('inventory'), dict)
+            or document['inventory'].get('connection_id') != connection_id
+            or document['inventory'].get('execution_authorized') is not False
             or document.get('provider_id') != provider_id
             or document.get('provider_key') != provider_key
             or document.get('cluster_id') != cluster_id
@@ -112,7 +119,7 @@ def resolve_inventory_provider(provider_id: int, *, cluster_id: str, mount: str)
         path = inventory_store_path(mount, connection_id, fingerprint)
         _cluster(transport, provider_key, cluster_id)
         _verify_inspection_authority(transport, token, max_ttl=3600)
-        verify_or_publish(transport, path, document, fingerprint, token=token, publish=publish)
+        _verify_or_publish(transport, path, document, fingerprint, token=token, publish=publish)
         _cluster(transport, provider_key, cluster_id)
         _verify_inspection_authority(transport, token, max_ttl=3600)
 
@@ -153,7 +160,7 @@ def _exact_readback(body: dict[str, Any], expected: dict[str, Any]) -> bool:
     )
 
 
-def verify_or_publish(
+def _verify_or_publish(
     transport: KV2HTTPTransport,
     path: str,
     expected: dict[str, Any],

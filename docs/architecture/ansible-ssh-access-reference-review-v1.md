@@ -483,7 +483,7 @@ The explicit active-role check is unchanged; no super-admin shortcut is introduc
 The shared worker-memory-only SSH material type, sanitized provider error and safe mount
 contract live in `app/common/secret_provider_contracts.py`. Existing provider APIs consume
 these same definitions. The exact local development predicate lives in
-`app/config/local_provider_policy.py`; no environment or scope policy changes. The unwired
+`app/common/local_provider_policy.py`; no environment or scope policy changes. The unwired
 native exact-version reader belongs to the Secrets & PKI domain service at
 `app/secrets_pki/native_credential_reader.py`. It consumes the existing native provider
 adapters and independently resolved issuer authority without a reverse domain dependency.

@@ -12,8 +12,8 @@ from uuid import UUID
 from sqlalchemy.orm import joinedload
 
 from app.common.kubespray_inventory_contracts import InventoryProviderHandle
+from app.common.local_provider_policy import local_provider_enabled
 from app.common.secret_provider_contracts import SecretProviderError, validate_auth_mount
-from app.config.local_provider_policy import local_provider_enabled
 from app.extensions.db import db
 from app.infrastructure_automation.kubernetes.inventory_document import build_inventory_document, digest
 from app.infrastructure_automation.kubernetes.inventory_kv import InventoryStoreReference, stored_document

@@ -15,7 +15,7 @@ from uuid import UUID
 
 from sqlalchemy.orm import defer, joinedload
 
-from app.config.local_provider_policy import local_provider_enabled
+from app.common.local_provider_policy import local_provider_enabled
 from app.extensions.db import db
 from app.infrastructure_automation.kubernetes.inventory_document import build_inventory_document, digest
 from app.infrastructure_automation.kubernetes.inventory_kv import InventoryStoreReference, stored_document
