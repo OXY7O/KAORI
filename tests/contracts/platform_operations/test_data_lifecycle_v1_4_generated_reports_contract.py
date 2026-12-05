@@ -123,7 +123,7 @@ def test_generated_registry_does_not_advertise_page_size_options_in_posture_bann
     generated = read('app/templates/reports/generated/index.html')
 
     assert 'Rows 5 / 10 / 25 / 50' not in generated
-    assert 'Storage-Aware Downloads' in generated
+    assert 'Downloads are storage-aware and evaluated per artifact.' in generated
     assert "domain='generated_report'" in generated
     assert 'Data Lifecycle' in generated
 

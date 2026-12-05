@@ -154,7 +154,7 @@ def test_lifecycle_minimal_focus_and_archive_title_guides_use_existing_authority
     assert "tab='storage'))" in tabs
     assert 'lifecycle.storage' not in tabs
     assert 'history_pagination' not in tabs
-    assert "table_label.metadata_label(table_label.count_text(pager.total, 'Archive'), icon='list-filter')" in history
+    assert "table_label.metadata_label(table_label.count_text(pager.total, 'Archive') , icon='list-filter')" in history
     assert "table_label.metadata_label('Storage Contract', icon='hard-drive')" in storage
     for name, template in (('history', history), ('storage', storage)):
         assert template.count(f"info_tip.render('data-lifecycle-archive-{name}-guide'") == 1

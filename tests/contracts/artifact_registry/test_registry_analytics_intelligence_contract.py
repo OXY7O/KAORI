@@ -202,7 +202,7 @@ def test_registry_growth_history_chart_points_are_bounded_measured_and_aligned()
 def test_registry_growth_chart_legacy_uses_only_committed_endpoints() -> None:
     from types import SimpleNamespace
 
-    from app.artifact_registry.presentation_analytics import (
+    from app.artifact_registry.presentation_analytics_charts import (
         _committed_growth_chart_points,
         _registry_growth_charts,
     )

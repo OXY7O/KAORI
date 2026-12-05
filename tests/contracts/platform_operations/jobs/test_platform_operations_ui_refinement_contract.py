@@ -54,7 +54,7 @@ def test_jobs_reuse_shared_metadata_status_and_pagination_components() -> None:
     registry = _read('app/templates/platform_operations/jobs/executions/partials/_registry.html')
     empty_state = _read('app/templates/platform_operations/jobs/configuration/_job_workspace.html')
 
-    assert 'table_label.metadata_label(definition.queue_name)' in activity
+    assert 'table_label.metadata_label(definition.queue_name, icon='network')' in activity
     assert "status_indicator_label('Ready for Execution', 'normal')" in activity
     assert 'table_registry.footer' in registry
     assert "resource_label='Executions'" in registry

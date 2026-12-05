@@ -442,7 +442,7 @@ def test_secret_reveal_controlled_content_tabs_preserve_security_and_scope() -> 
     assert "('policies', 'Namespace Policies', 'boxes', namespace_summary.total" not in workspace
     # Only the tab badge is removed; the unfiltered total stays explicitly scoped in the header.
     assert (
-        "table_label.metadata_label(table_label.count_text(namespace_summary.total, 'Namespace'), icon='list-filter')"
+        "table_label.metadata_label(table_label.count_text(namespace_summary.total, 'Namespace') , icon='list-filter')"
         in namespace
     )
     assert 'result_count=namespace_summary.total' not in namespace
@@ -586,7 +586,7 @@ def test_namespace_policy_editor_uses_full_width_companion_row() -> None:
     assert 'macro action_classes(' in shared
     assert 'header_actions=namespace_policy_header_actions' in section
     assert (
-        "table_label.metadata_label(table_label.count_text(namespace_summary.total, 'Namespace'), icon='list-filter')"
+        "table_label.metadata_label(table_label.count_text(namespace_summary.total, 'Namespace') , icon='list-filter')"
         in section
     )
     assert 'id="secret-reveal-live-source"' in section

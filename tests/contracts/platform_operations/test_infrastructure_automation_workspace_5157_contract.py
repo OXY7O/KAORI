@@ -125,7 +125,7 @@ def test_remote_review_posture_is_jobs_permission_scoped_and_non_authorizing():
     assert 'data-kaori-remote-review-evidence' in template
     assert 'Historical Review' in projection
     assert 'execution_authorized: bool = False' in projection
-    assert '.order_by(JobExecution.created_at.desc(), JobExecution.id.desc()).first()' in projection
+    assert '.order_by(JobExecution.created_at.desc(),JobExecution.id.desc()).first()' in ''.join(projection.split())
     for prohibited in (
         'ansible_runner.run',
         '.apply_async(',
@@ -160,7 +160,7 @@ def test_filtered_connections_are_not_initial_setup():
 def test_lifecycle_workspace_uses_shared_hero_and_separate_operational_sections():
     hero = (ROOT / 'app/templates/infrastructure_automation/_hero.html').read_text()
     workspace = (ROOT / 'app/templates/infrastructure_automation/_lifecycle_workspace.html').read_text()
-    assert 'page_hero.context_header(' in hero
+    assert "page_hero.context_header_status('Automation Control Plane', 'Execution Boundary', 'Not Admitted'" in hero
     assert 'data-kaori-automation-connection-registry' in workspace
     assert 'data-kaori-automation-lifecycle-posture' in workspace
     assert 'section_intro.render(' in workspace

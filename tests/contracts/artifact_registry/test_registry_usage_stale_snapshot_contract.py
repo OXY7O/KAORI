@@ -32,11 +32,15 @@ def test_stale_snapshot_cannot_contribute_current_usage(monkeypatch, is_current,
         def first(self):
             return snapshot
 
-    monkeypatch.setattr(analytics.RegistryAnalyticsSnapshot, 'query', SnapshotQuery())
     monkeypatch.setattr(
-        analytics.RegistryAnalyticsSnapshot, 'generated_at', SimpleNamespace(desc=lambda: None), raising=False
+        analytics,
+        'RegistryAnalyticsSnapshot',
+        SimpleNamespace(
+            query=SnapshotQuery(),
+            generated_at=SimpleNamespace(desc=lambda: None),
+            id=SimpleNamespace(desc=lambda: None),
+        ),
     )
-    monkeypatch.setattr(analytics.RegistryAnalyticsSnapshot, 'id', SimpleNamespace(desc=lambda: None), raising=False)
     monkeypatch.setattr(analytics, 'analytics_snapshot_matches_window', lambda *_args: True)
     monkeypatch.setattr(
         analytics,

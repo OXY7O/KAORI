@@ -170,7 +170,7 @@ def test_analytics_manual_archive_buttons_create_canonical_job_with_info_toast(m
 
 
 @pytest.mark.parametrize('cleanup', [False, True])
-def test_analytics_manual_engine_with_no_eligible_data_creates_no_archive(cleanup: bool) -> None:
+def test_analytics_manual_engine_with_no_eligible_data_creates_no_archive(archive_runtime_context, cleanup: bool) -> None:
     domain = SimpleNamespace(
         name='analytics_snapshot',
         cleanup_supported=True,
