@@ -17,7 +17,7 @@ def test_only_doctor_can_share_with_native_web():
     assert 'registration-workload-status' not in lock
     assert 'flock -sn 9' in lock and 'flock -n 9' in lock
     assert script.index('flock -n 8') < script.index('flock -sn 9')
-    web = script.split('  web)', 1)[1].split('  config-apply|config-rollback)', 1)[0]
+    web = script.split('  web|editor)', 1)[1].split('  config-apply|config-rollback)', 1)[0]
     assert 'registration.active.json' not in web
     assert web.index('require_native_registration_admission') < web.index('flock -s 9') < web.index('flock -u 8')
 
@@ -43,9 +43,11 @@ def test_existing_cli_delegates_native_doctor():
 
 def test_resume_and_web_require_native_proxy_admission():
     script = (ROOT / 'scripts/devcontainer/lifecycle.sh').read_text()
-    for action, following in (('resume', 'web'), ('web', 'config-apply|config-rollback')):
+    for action, following in (('resume', 'web|editor'), ('web|editor', 'config-apply|config-rollback')):
         section = script.split(f'  {action})', 1)[1].split(f'  {following})', 1)[0]
         assert section.index('verify_registration') < section.index('require_native_registration_admission')
+        if action == 'web|editor':
+            assert section.index('require_native_registration_admission') < section.index('if [[ "$action" = editor ]]')
 
 
 @pytest.mark.parametrize('method', ['', 'jwt', 'approle', 'native_proxy'])

@@ -92,11 +92,8 @@ def test_tls_integrations_platform_operations_access_and_settings_are_covered() 
             'user_updated',
             'user_deleted',
         ),
-        'app/access/identity_providers/routes.py': (
-            'identity_provider_created',
-            'identity_provider_updated',
-            'identity_provider_validated',
-        ),
+        'app/access/identity_providers/routes.py': ('identity_provider_validated',),
+        'app/access/identity_providers/notifications.py': ('identity_provider_created', 'identity_provider_updated'),
         'app/access/roles/routes.py': ('rbac_role_created', 'rbac_role_updated', 'rbac_role_deleted'),
         'app/settings/general/actions.py': ('user_preference',),
         'app/settings/account/actions.py': ('account_security',),
@@ -105,6 +102,24 @@ def test_tls_integrations_platform_operations_access_and_settings_are_covered() 
         text = read(path)
         for event in events:
             assert event in text
+
+
+    routes = read('app/access/identity_providers/routes.py')
+    service = read('app/access/identity_providers/service.py')
+    notifications = read('app/access/identity_providers/notifications.py')
+    for token in ('create_identity_provider(', 'update_identity_provider(', 'queue_operational_feedback(feedback)'):
+        assert token in routes
+    for token in (
+        'stage_identity_provider_mutation(',
+        'created=True',
+        'created=False',
+        'db.session.commit()',
+        'db.session.rollback()',
+    ):
+        assert token in service
+    assert "event_type='identity_provider_created' if created else 'identity_provider_updated'" in notifications
+    assert 'return stage_operational_activity(' in notifications
+    assert 'raise IdentityProviderEvidenceError(' in notifications
 
 
 def test_general_settings_preference_save_has_toast_and_audit_without_inbox_noise() -> None:

@@ -19,7 +19,7 @@ REGISTRIES = {
     '_operations_drift_registry': (1420, (17, 16, 19, 28, 20)),
     '_operations_provider_registry': (980, (23, 28, 31, 18)),
     '_operations_namespace_registry': (1100, (25, 18, 15, 16, 26)),
-    '_operations_access_reconciliation_registry': (1100, (22, 20, 25, 12, 21)),
+    '_operations_access_reconciliation_registry': (760, (24, 20, 24, 12, 20)),
     '_capsule_shared_allocation_drift': (840, (24, 21, 13, 27, 15)),
     '_capsule_tenant_quota_drift': (840, (24, 21, 13, 27, 15)),
 }
@@ -46,6 +46,9 @@ def test_tenant_registry_tables_use_bounded_existing_table_primitives() -> None:
         if name in {'_membership_registry', '_group_registry'}:
             assert f'min-w-[{minimum_width}px] table-fixed xl:min-w-0' in template, name
             assert 'w-full min-w-0 max-w-full overflow-x-auto' in template, name
+        elif name == '_operations_access_reconciliation_registry':
+            assert f"min-w-[{minimum_width}px] !table-fixed xl:min-w-0' if operations_access_rows else '!table-fixed'" in template
+            assert 'min-w-[1100px]' not in template
         else:
             assert f'min-w-[{minimum_width}px] !table-fixed' in template, name
         assert _header_widths(template) == percentages, name

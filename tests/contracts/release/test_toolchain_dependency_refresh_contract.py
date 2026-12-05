@@ -24,13 +24,12 @@ def test_node_and_npm_toolchain_is_exact_and_aligned() -> None:
     dockerfile = read('Dockerfile')
     ci_dockerfile = read('.github/ci/Dockerfile')
     devcontainer = json.loads(read('.devcontainer/devcontainer.json'))
-    legacy = json.loads(read('.devcontainer/legacy/devcontainer.json'))
-    devcontainer_lock = json.loads(read('.devcontainer/legacy/devcontainer-lock.json'))
     post_create = read('.devcontainer/post-create.sh')
     package = json.loads(read('package.json'))
 
     assert 'features' not in devcontainer
-    node_feature = legacy['features']['ghcr.io/devcontainers/features/node:1']
+    assert not (ROOT / '.devcontainer/legacy/devcontainer.json').exists()
+    assert not (ROOT / '.devcontainer/legacy/devcontainer-lock.json').exists()
 
     assert f'FROM node:{NODE_VERSION}-alpine AS frontend-build' in dockerfile
     assert f'FROM node:{NODE_VERSION}-bookworm-slim AS development-node' in dockerfile
@@ -39,12 +38,8 @@ def test_node_and_npm_toolchain_is_exact_and_aligned() -> None:
     editor_node = dockerfile.split('AS development-node', 1)[1].split('FROM development AS development-editor', 1)[0]
     assert f'npm install --global npm@{NPM_VERSION}' in editor_node
     assert f'FROM node:{NODE_VERSION}-bookworm-slim AS node-runtime' in ci_dockerfile
-    assert node_feature['version'] == NODE_VERSION
-    assert 'npmVersion' not in node_feature
-    assert 'ghcr.io/devcontainers/features/node:1' in devcontainer_lock['features']
-    assert 'ghcr.io/devcontainers/features/node:2' not in devcontainer_lock['features']
-    # The Node feature owns npm installation; do not race or replace it with
-    # an unconditional root-owned global upgrade during postCreate.
+    # The native development-editor image owns Node and npm installation;
+    # postCreate must not replace it with a root-owned global upgrade.
     assert 'sudo npm install --global' not in post_create
     assert 'bash .devcontainer/ensure-frontend.sh' in post_create
     frontend_bootstrap = read('.devcontainer/ensure-frontend.sh')
