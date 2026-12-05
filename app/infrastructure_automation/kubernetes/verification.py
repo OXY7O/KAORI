@@ -570,7 +570,9 @@ def observe_independent_pilot_api(
             raise _deny()
         _require_ready_endpoint(core.api_client, '/readyz')
         _require_ready_endpoint(core.api_client, '/readyz/etcd')
-        _require_current_pilot_connection(connection, intent.cluster_id, target, origin, (core, apps, version, discovery))
+        _require_current_pilot_connection(
+            connection, intent.cluster_id, target, origin, (core, apps, version, discovery)
+        )
         cluster_fingerprint = digest(
             {
                 'schema': 'kaori.kubespray.native_cluster_identity.v2',

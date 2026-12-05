@@ -113,7 +113,11 @@ def _lock_admitted_plan_connection(connection_id: int) -> IntegrationInstance:
 
 
 def _require_current_plan_summary(
-    summary: dict[str, Any], connection_id: int, expected_fingerprint: str, registry_fingerprint: str | None, expiry: datetime
+    summary: dict[str, Any],
+    connection_id: int,
+    expected_fingerprint: str,
+    registry_fingerprint: str | None,
+    expiry: datetime,
 ) -> None:
     if (
         type(summary.get('connection_id')) is not int
