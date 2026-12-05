@@ -7,22 +7,30 @@ import sys
 from getpass import getpass
 from uuid import UUID
 
+from app.access.authentication.identity_provider.credential_material import (
+    IdentityCredentialScope,
+    qualify_identity_service_credential,
+)
+from app.integrations.secrets_management.secrets_pki.providers.archive_s3_credential_material import (
+    SCHEMA as ARCHIVE_SCHEMA,
+)
+from app.integrations.secrets_management.secrets_pki.providers.archive_s3_credential_material import (
+    qualify_archive_s3_credential_payload,
+)
 from app.integrations.secrets_management.secrets_pki.providers.kv2_http import KV2HTTPTransport
 from app.integrations.secrets_management.secrets_pki.providers.openbao import bootstrap
 from app.integrations.secrets_management.secrets_pki.providers.openbao.qualification import _require_current_cluster
 from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_workload_identity import (
-    ARCHIVE_PUBLISHER_POLICY, REPORT_PUBLISHER_POLICY, acquire_archive_publisher_token, acquire_report_publisher_token,
-    acquire_ldap_publisher_token, publisher_policy,
+    ARCHIVE_PUBLISHER_POLICY,
+    REPORT_PUBLISHER_POLICY,
+    acquire_archive_publisher_token,
+    acquire_ldap_publisher_token,
+    acquire_report_publisher_token,
+    publisher_policy,
 )
 from app.integrations.secrets_management.secrets_pki.providers.report_s3_credential_material import (
     SCHEMA,
     qualify_report_s3_credential_payload,
-)
-from app.integrations.secrets_management.secrets_pki.providers.archive_s3_credential_material import (
-    SCHEMA as ARCHIVE_SCHEMA, qualify_archive_s3_credential_payload,
-)
-from app.access.authentication.identity_provider.credential_material import (
-    IdentityCredentialScope, qualify_identity_service_credential,
 )
 from app.reports.storage.native_publication import (
     PUBLISH_POLICY,

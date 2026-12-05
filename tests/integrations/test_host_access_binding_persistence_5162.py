@@ -67,8 +67,8 @@ from app.models.secrets_pki import (
     SecretVersionObservation,
 )
 from app.models.user import User
-from app.secrets_pki.issuer_authority import TypedCredentialEvidence
 from app.models.vault import VaultInstance
+from app.secrets_pki.issuer_authority import TypedCredentialEvidence
 
 
 def _source_metadata():

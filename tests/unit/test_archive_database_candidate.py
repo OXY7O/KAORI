@@ -6,7 +6,6 @@ import pytest
 from flask import Flask
 
 from app.artifact_storage import database_cutover, service
-
 from app.models.archive import ArchiveStorageCandidate
 from app.platform_operations.data_lifecycle.storage_candidate import _approved_target
 from app.security.credentials import EncryptedText

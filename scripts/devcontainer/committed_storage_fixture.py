@@ -25,12 +25,19 @@ from sqlalchemy import text
 from app.artifact_storage.database_cutover import candidate_digest, stage_candidate_target
 from app.artifact_storage.local_reconciliation import commit_reconciled_local_pair, prepare_reconciled_local_pair
 from app.artifact_storage.runtime_lock import (
-    StorageJobDispatchDeferred, StorageRuntimeBusy, runtime_status_selection, storage_runtime_lock,
+    StorageJobDispatchDeferred,
+    StorageRuntimeBusy,
+    runtime_status_selection,
+    storage_runtime_lock,
 )
 from app.artifact_storage.runtime_state import StorageRuntimeFenced
 from app.artifact_storage.transition_coordinator import (
-    commit_prepared_selection, prepare_committed_rollback, prepare_committed_transition,
-    recover_failed_committed_transition, recover_interrupted_committed_transition, renew_prepared_transition,
+    commit_prepared_selection,
+    prepare_committed_rollback,
+    prepare_committed_transition,
+    recover_failed_committed_transition,
+    recover_interrupted_committed_transition,
+    renew_prepared_transition,
 )
 from app.artifact_storage.transition_intent import stage_transition_failure
 from app.extensions.db import db
@@ -43,7 +50,8 @@ from app.models.report import Report
 from app.models.storage_runtime import StorageRuntimeAuthority
 from app.models.user import User
 from app.platform_operations.data_lifecycle.retention.service import (
-    get_archive_download_path, verify_archive_artifact,
+    get_archive_download_path,
+    verify_archive_artifact,
 )
 from app.platform_operations.data_lifecycle.retention.tasks import run_domain_retention_task
 from app.platform_operations.data_lifecycle.storage_candidate import save_candidate as save_archive_candidate
@@ -56,10 +64,17 @@ from app.reports.jobs.tasks import generate_report_job
 from app.reports.storage.database_candidate import save_candidate as save_report_candidate
 from app.reports.storage.jobs import enqueue_report_storage_candidate_verification, enqueue_report_storage_verification
 from app.reports.storage.state import (
-    get_shared_report_storage_status, get_storage_config_fingerprint, require_published_report_storage_status,
+    get_shared_report_storage_status,
+    get_storage_config_fingerprint,
+    require_published_report_storage_status,
 )
 from scripts.devcontainer.report_database_fixture import (
-    ROOT, clear_ambient_provider_environment, create_fixture_schema, mark, queued_candidate_job, require,
+    ROOT,
+    clear_ambient_provider_environment,
+    create_fixture_schema,
+    mark,
+    queued_candidate_job,
+    require,
 )
 from scripts.devcontainer.report_database_fixture_worker import configure_celery, require_empty_broker, workers
 

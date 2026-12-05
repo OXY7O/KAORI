@@ -10,11 +10,11 @@ from __future__ import annotations
 import base64
 import binascii
 import json
-import time
 import os
 import re
 import stat
 import sys
+import time
 import warnings
 from collections.abc import Callable
 from contextlib import contextmanager, redirect_stdout
@@ -26,7 +26,9 @@ from uuid import UUID
 
 from app.integrations.secrets_management.secrets_pki.providers.kv2_http import KV2HTTPTransport, SecretProviderError
 from app.integrations.secrets_management.secrets_pki.providers.openbao.client import (
-    OpenBaoClient, _read_metadata, _verify_internal_audit,
+    OpenBaoClient,
+    _read_metadata,
+    _verify_internal_audit,
 )
 from app.integrations.secrets_management.secrets_pki.providers.openbao.qualification import _require_current_cluster
 
@@ -294,6 +296,7 @@ def recover_startup_material(
 def certificate_recovery_inputs(fingerprints: list[str]) -> tuple[str, str]:
     """Require exact original and replacement host-approved leaf fingerprints."""
     from cryptography.hazmat.primitives import hashes, serialization
+
     from app.integrations.secrets_management.secrets_pki.providers.openbao import native_checkpoint, native_registration
 
     require(len(fingerprints) == 4 and len(set(fingerprints)) == 4
@@ -334,6 +337,7 @@ def previous_token_live(ttl: object, elapsed: float) -> bool:
 def negative_certificate_inputs(fingerprints: list[str]) -> dict[str, tuple[str, str]]:
     """Only the explicit custody overlay supplies the four matched private pairs."""
     from cryptography.hazmat.primitives import hashes, serialization
+
     from app.integrations.secrets_management.secrets_pki.providers.openbao import native_registration
 
     certificate_recovery_inputs(fingerprints)
@@ -452,8 +456,11 @@ def replace_native_certificate_roles(transport, cluster_id: str, root: str, fing
     from cryptography import x509
     from cryptography.hazmat.primitives import hashes, serialization
     from cryptography.x509.oid import ExtendedKeyUsageOID
+
     from app.integrations.secrets_management.secrets_pki.providers.openbao import (
-        bootstrap, native_checkpoint, native_registration,
+        bootstrap,
+        native_checkpoint,
+        native_registration,
     )
     from scripts.devcontainer import provision_native_startup as startup
 

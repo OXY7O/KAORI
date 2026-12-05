@@ -11,14 +11,13 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from app.extensions.db import db
 from app.integrations.secrets_management.secrets_pki import commit_inventory
-
+from app.integrations.secrets_management.secrets_pki.providers.kv2_http import SecretProviderError
 from app.integrations.secrets_management.secrets_pki.providers.kv2_metadata import (
     KV2CollectionEvidence,
     KV2SecretEvidence,
     KV2VersionEvidence,
     collect_kv2_metadata_with_token,
 )
-from app.integrations.secrets_management.secrets_pki.providers.kv2_http import SecretProviderError
 from app.integrations.secrets_management.secrets_pki.providers.openbao import inventory
 from app.integrations.secrets_management.secrets_pki.providers.openbao.inventory_scope import (
     LocalOpenBaoInventoryScope,

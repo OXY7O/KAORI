@@ -14,10 +14,14 @@ def external_main(cluster_id: str, source: str) -> None:
     """Explicit fresh-only operator command; normal application remains fenced."""
     from app.security.protected_startup_material import parse_version, read_protected_material
     from app.security.runtime_connection_material import qualify_external_database_payload
-    from scripts.devcontainer.provision_native_startup import _read_external_authority, _private_file
+    from scripts.devcontainer.provision_native_startup import _private_file, _read_external_authority
     from scripts.server_database_boundary import (
-        _EXTERNAL_INPUTS, external_migration_profile, external_migrator_connection,
-        external_runtime_grants, external_runtime_admission, external_virgin_application_guard,
+        _EXTERNAL_INPUTS,
+        external_migration_profile,
+        external_migrator_connection,
+        external_runtime_admission,
+        external_runtime_grants,
+        external_virgin_application_guard,
     )
 
     if (
@@ -50,8 +54,9 @@ def external_main(cluster_id: str, source: str) -> None:
     with closing(external_migrator_connection(migration, **connection_options)) as connection:
         with connection.cursor() as cursor:
             external_virgin_application_guard(cursor)
-    from app import create_app
     from flask_migrate import upgrade
+
+    from app import create_app
 
     app = create_app('production', _migration_database_url=migration,
                      _external_migration=(system_id, runtime_identity, migrator_identity, storage_identity[2]))
@@ -87,8 +92,9 @@ def main() -> None:
     # The isolated migration subprocess has independent authority. Keep the
     # normal native factory's raw/privileged ENV denial intact.
     os.environ.pop('KAORI_DB_MIGRATION_URL', None)
-    from app import create_app
     from flask_migrate import upgrade
+
+    from app import create_app
 
     app = create_app('production', _migration_database_url=migration)
     with app.app_context():

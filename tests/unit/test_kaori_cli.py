@@ -1,8 +1,8 @@
 """Host CLI argument and fail-closed boundary contracts without Docker."""
 import hashlib
 import json
-from pathlib import Path
 import subprocess
+from pathlib import Path
 
 import pytest
 

@@ -16,8 +16,8 @@ import sys
 from collections.abc import Callable
 from getpass import getpass
 from pathlib import Path
-from urllib.parse import quote, unquote, urlsplit
 from typing import Any
+from urllib.parse import quote, unquote, urlsplit
 from uuid import UUID
 
 from cryptography.hazmat.primitives import serialization
@@ -31,15 +31,24 @@ from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_c
     runtime_token,
 )
 from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_workload_identity import (
-    CHECKPOINT_MOUNT, CHECKPOINT_POLICY, acquire_checkpoint_token, checkpoint_workload_enrollment,
+    CHECKPOINT_MOUNT,
+    CHECKPOINT_POLICY,
+    acquire_checkpoint_token,
+    checkpoint_workload_enrollment,
 )
 from app.security import flask_signing_key, integration_keyring_material, resolver_signing_key
 from app.security.authority_files import read_authority_file
 from app.security.protected_startup_material import _unique_object, parse_version, read_protected_material
 from app.security.runtime_connection_material import (
-    DATABASE_DATA_PATH, DATABASE_SCHEMA, REDIS_DATA_PATH, REDIS_SCHEMA,
-    parse_external_database_url, qualify_database_payload, qualify_external_database_payload,
-    qualify_postgres_system_identifier, qualify_redis_payload,
+    DATABASE_DATA_PATH,
+    DATABASE_SCHEMA,
+    REDIS_DATA_PATH,
+    REDIS_SCHEMA,
+    parse_external_database_url,
+    qualify_database_payload,
+    qualify_external_database_payload,
+    qualify_postgres_system_identifier,
+    qualify_redis_payload,
 )
 
 OUTPUT = Path('/run/kaori/native-startup')
@@ -418,7 +427,10 @@ def provision(cluster_id: str, root: str, *, server: bool = False, native_worklo
     _require(not (native_workload and native_proxy))
     _require(external_authority is None or (server and native_proxy and not native_workload))
     if native_proxy:
-        from app.integrations.secrets_management.secrets_pki.providers.openbao import native_checkpoint, native_registration
+        from app.integrations.secrets_management.secrets_pki.providers.openbao import (
+            native_checkpoint,
+            native_registration,
+        )
 
         native_registration.read_public_leaf(native_checkpoint.PUBLIC_LEAF)
     if server:

@@ -15,7 +15,6 @@ from app.access.authentication.session_lifecycle import SessionPolicy
 from app.models.authentication_security import AuthenticationMfaFactor
 from app.models.user import User
 
-
 ReplacementFixture = tuple[User, AuthenticationMfaFactor, Mock, Mock]
 
 

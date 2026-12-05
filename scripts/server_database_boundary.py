@@ -919,7 +919,9 @@ def external_migration_profile(
 ) -> dict[str, str]:
     """Bind independent migrator credentials to the already admitted runtime profile."""
     from app.security.runtime_connection_material import (
-        external_database_identity, parse_external_database_url, qualify_external_database_payload,
+        external_database_identity,
+        parse_external_database_url,
+        qualify_external_database_payload,
     )
 
     raw = qualify_external_database_payload(
@@ -1201,7 +1203,8 @@ def external_fresh_preflight(
     except psycopg2.Error:
         raise RuntimeError('External PostgreSQL connection or SQL admission failed') from None
     from app.security.runtime_connection_material import (
-        external_database_payload, qualify_external_database_payload,
+        external_database_payload,
+        qualify_external_database_payload,
     )
 
     payload = external_database_payload(runtime_url, expected_system_id=expected_system_id)
@@ -1381,7 +1384,10 @@ def external_recovery_candidate_admission(cluster_id: str, source: str, raw: byt
     import hashlib
 
     from scripts.devcontainer.provision_native_startup import (
-        EXTERNAL_AUTHORITY, EXTERNAL_POSTGRES_TRUST, _qualify_external_authority, read_authority_file,
+        EXTERNAL_AUTHORITY,
+        EXTERNAL_POSTGRES_TRUST,
+        _qualify_external_authority,
+        read_authority_file,
     )
 
     if EXTERNAL_AUTHORITY.exists() or EXTERNAL_AUTHORITY.is_symlink():
@@ -1400,7 +1406,10 @@ def _external_runtime_operator(cluster_id: str, source: str, *, recovery: bool =
     """Common explicit operator authority; no raw DBA credentials."""
     from app.security.protected_startup_material import parse_version, read_protected_material
     from app.security.runtime_connection_material import qualify_external_database_payload
-    from scripts.devcontainer.provision_native_startup import _read_external_authority, _read_external_recovery_authority
+    from scripts.devcontainer.provision_native_startup import (
+        _read_external_authority,
+        _read_external_recovery_authority,
+    )
 
     if (
         os.getenv('APP_ENV') != 'production' or os.getenv('DATABASE_URL_SOURCE') != 'protected-file'
@@ -1495,7 +1504,9 @@ def external_registration(cluster_id: str, source: str, *, phase: str) -> None:
     external_runtime_admission(runtime, **options, require_admin=True)
     from app import create_app
     from app.commands.secret_store import (
-        bootstrap_secret_store, verify_secret_store, verify_internal_openbao_registration,
+        bootstrap_secret_store,
+        verify_internal_openbao_registration,
+        verify_secret_store,
     )
 
     app = create_app('production', _external_registration=(
@@ -1611,7 +1622,6 @@ def main() -> None:
     mode = sys.argv[1] if len(sys.argv) == 2 else ''
     if mode == 'external-preinit-authority':
         import json
-
         import re
 
         source = os.environ.get('APP_BUILD_SHA', '')

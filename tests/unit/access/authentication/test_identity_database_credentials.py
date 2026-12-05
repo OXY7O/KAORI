@@ -70,8 +70,8 @@ def test_encrypted_text_roundtrip_and_missing_credential(monkeypatch) -> None:
 
 
 def test_legacy_secret_reference_cannot_be_changed_without_replacement(monkeypatch) -> None:
-    from app.models import IdentityProvider
     from app.access.authentication.identity_provider.configuration import apply_identity_provider_configuration
+    from app.models import IdentityProvider
 
     monkeypatch.setattr(service, 'validate_identity_provider', Mock())
     config = _configuration()
