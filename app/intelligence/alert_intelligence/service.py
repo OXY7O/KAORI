@@ -10,6 +10,21 @@ from werkzeug.datastructures import MultiDict
 from app.common.alert_case_source_state import is_active_alert_case
 from app.common.pagination import paginate_query, paginate_sequence
 from app.integrations.delivery.notification_channels.service import notification_channel_summary
+from app.intelligence.alert_intelligence.case_presentation import (
+    _as_utc,
+    _closure_label,
+    _delivery_label,
+    _delivery_state,
+    _delivery_tone,
+    _duration_label,
+    _evidence_facts,
+    _severity_tone,
+    _source_state_label,
+    _source_state_tone,
+    _timeline_event_icon,
+    _timeline_event_tone,
+    _workflow_tone,
+)
 from app.intelligence.alert_intelligence.delivery_mode import routing_mode_view
 from app.intelligence.alert_intelligence.lifecycle import active_delivery_silence
 from app.intelligence.alert_intelligence.notifications import case_delivery_rows
@@ -153,81 +168,15 @@ def get_alert_intelligence_payload(args: MultiDict[str, str]) -> dict[str, Any]:
     routing_status = _choice(args.get('routing_status'), _VALID_ROUTING_STATUSES, 'all')
 
     scoped_cases = [] if scope_invalid else _case_rows(domain=domain, asset_key=selected_asset_key)
-    if isinstance(scoped_cases, list):
-        # Minimal compatibility for deterministic source fixtures. Production
-        # uses the SQL query branch below and does not hydrate the whole estate.
-        active_cases = [row for row in scoped_cases if is_active_alert_case(row)]
-        history_cases = [
-            row for row in scoped_cases if row.source_state == 'resolved' or row.workflow_state == 'closed'
-        ]
-        filtered_active = _filter_cases(
-            active_cases,
-            severity=severity,
-            workflow=workflow,
-            source_type=source_type,
-            search=search,
-            source_state=source_state,
-        )
-        filtered_history = _filter_cases(
-            history_cases,
-            severity=severity,
-            workflow='all',
-            source_type=source_type,
-            search=search,
-        )
-        active_page, active_pagination = paginate_sequence(
-            [_serialize_case(row) for row in filtered_active],
-            page=args.get('page', 1),
-            per_page=args.get('per_page', 5),
-        )
-        history_page, history_pagination = paginate_sequence(
-            [_serialize_case(row) for row in filtered_history],
-            page=args.get('history_page', 1),
-            per_page=args.get('history_per_page', 5),
-        )
-        selected_case = _selected_case(args.get('case'), scoped_cases)
-        metrics = _case_counts_from_rows(active_cases, history_cases)
-    else:
-        active = scoped_cases.filter(
-            AlertCase.source_state.in_(('firing', 'unknown')),
-            AlertCase.workflow_state != 'closed',
-        )
-        historical = scoped_cases.filter(
-            or_(AlertCase.source_state == 'resolved', AlertCase.workflow_state == 'closed')
-        )
-        filtered_active = _filter_case_query(
-            active,
-            severity=severity,
-            workflow=workflow,
-            source_type=source_type,
-            search=search,
-            source_state=source_state,
-        )
-        filtered_history = _filter_case_query(
-            historical,
-            severity=severity,
-            workflow='all',
-            source_type=source_type,
-            search=search,
-        )
-        active_rows, active_pagination = paginate_query(
-            filtered_active.options(selectinload(AlertCase.owner)),
-            page=args.get('page', 1),
-            per_page=args.get('per_page', 5),
-        )
-        history_rows, history_pagination = paginate_query(
-            filtered_history.options(selectinload(AlertCase.owner)),
-            page=args.get('history_page', 1),
-            per_page=args.get('history_per_page', 5),
-        )
-        silences_by_case = _page_silences([*active_rows, *history_rows])
-        active_page = [_serialize_case(row, silence=silences_by_case.get(row.id)) for row in active_rows]
-        history_page = [_serialize_case(row, silence=silences_by_case.get(row.id)) for row in history_rows]
-        selected_public_id = str(args.get('case') or '').strip()
-        selected_case = (
-            scoped_cases.filter(AlertCase.public_id == selected_public_id).first() if selected_public_id else None
-        )
-        metrics = _case_counts_from_query(scoped_cases)
+    active_page, active_pagination, history_page, history_pagination, selected_case, metrics = _case_workspace_rows(
+        args,
+        scoped_cases,
+        severity=severity,
+        workflow=workflow,
+        source_type=source_type,
+        search=search,
+        source_state=source_state,
+    )
     snapshot = _snapshot_context(domain=domain, asset_key=selected_asset_key)
     if scope_invalid:
         snapshot = {**snapshot, 'available': False, 'label': 'Registry Scope Unavailable', 'tone': 'warning'}
@@ -318,6 +267,95 @@ def get_alert_intelligence_payload(args: MultiDict[str, str]) -> dict[str, Any]:
             'archive': 'Platform Operations → Data Lifecycle owns Local/S3 archive storage and verification.',
         },
     }
+
+
+def _case_workspace_rows(
+    args: MultiDict[str, str],
+    scoped_cases,
+    *,
+    severity: str,
+    workflow: str,
+    source_type: str,
+    search: str,
+    source_state: str,
+) -> tuple[Any, Any, Any, Any, AlertCase | None, dict[str, int]]:
+    """Read the bounded case pages and metrics from the already qualified scope."""
+    if isinstance(scoped_cases, list):
+        # Minimal compatibility for deterministic source fixtures. Production
+        # uses the SQL query branch below and does not hydrate the whole estate.
+        active_cases = [row for row in scoped_cases if is_active_alert_case(row)]
+        history_cases = [
+            row for row in scoped_cases if row.source_state == 'resolved' or row.workflow_state == 'closed'
+        ]
+        filtered_active = _filter_cases(
+            active_cases,
+            severity=severity,
+            workflow=workflow,
+            source_type=source_type,
+            search=search,
+            source_state=source_state,
+        )
+        filtered_history = _filter_cases(
+            history_cases,
+            severity=severity,
+            workflow='all',
+            source_type=source_type,
+            search=search,
+        )
+        active_page, active_pagination = paginate_sequence(
+            [_serialize_case(row) for row in filtered_active],
+            page=args.get('page', 1),
+            per_page=args.get('per_page', 5),
+        )
+        history_page, history_pagination = paginate_sequence(
+            [_serialize_case(row) for row in filtered_history],
+            page=args.get('history_page', 1),
+            per_page=args.get('history_per_page', 5),
+        )
+        selected_case = _selected_case(args.get('case'), scoped_cases)
+        metrics = _case_counts_from_rows(active_cases, history_cases)
+    else:
+        active = scoped_cases.filter(
+            AlertCase.source_state.in_(('firing', 'unknown')),
+            AlertCase.workflow_state != 'closed',
+        )
+        historical = scoped_cases.filter(
+            or_(AlertCase.source_state == 'resolved', AlertCase.workflow_state == 'closed')
+        )
+        filtered_active = _filter_case_query(
+            active,
+            severity=severity,
+            workflow=workflow,
+            source_type=source_type,
+            search=search,
+            source_state=source_state,
+        )
+        filtered_history = _filter_case_query(
+            historical,
+            severity=severity,
+            workflow='all',
+            source_type=source_type,
+            search=search,
+        )
+        active_rows, active_pagination = paginate_query(
+            filtered_active.options(selectinload(AlertCase.owner)),
+            page=args.get('page', 1),
+            per_page=args.get('per_page', 5),
+        )
+        history_rows, history_pagination = paginate_query(
+            filtered_history.options(selectinload(AlertCase.owner)),
+            page=args.get('history_page', 1),
+            per_page=args.get('history_per_page', 5),
+        )
+        silences_by_case = _page_silences([*active_rows, *history_rows])
+        active_page = [_serialize_case(row, silence=silences_by_case.get(row.id)) for row in active_rows]
+        history_page = [_serialize_case(row, silence=silences_by_case.get(row.id)) for row in history_rows]
+        selected_public_id = str(args.get('case') or '').strip()
+        selected_case = (
+            scoped_cases.filter(AlertCase.public_id == selected_public_id).first() if selected_public_id else None
+        )
+        metrics = _case_counts_from_query(scoped_cases)
+    return active_page, active_pagination, history_page, history_pagination, selected_case, metrics
 
 
 def build_channel_readiness(
@@ -676,97 +714,6 @@ def _serialize_case_detail(case: AlertCase) -> dict[str, Any]:
     return base
 
 
-def _evidence_facts(evidence: dict[str, Any], *, limit: int = 4) -> list[dict[str, str]]:
-    preferred = (
-        ('accepted_risk_count', 'Accepted Risk Findings', 'shield-check'),
-        ('affected_count', 'Affected Assets', 'boxes'),
-        ('max_restart_count', 'Highest Restart Count', 'rotate-ccw'),
-        ('total_restart_count', 'Total Restarts', 'activity'),
-        ('max_restart_pod', 'Highest Impact Pod', 'box'),
-        ('threshold_display', 'Rule Threshold', 'gauge'),
-        ('observed_total_display', 'Observed Total', 'chart-no-axes-column'),
-        ('max_observation_display', 'Peak Observation', 'triangle-alert'),
-        ('snapshot_basis', 'Snapshot Basis', 'database'),
-        ('evidence_window', 'Evidence Window', 'clock-3'),
-        ('usage_percent', 'Usage', 'gauge'),
-        ('current_usage_percent', 'Current Usage', 'gauge'),
-    )
-    rows: list[dict[str, str]] = []
-    consumed: set[str] = set()
-    for key, label, icon in preferred:
-        value = evidence.get(key)
-        if value in (None, '', [], {}):
-            continue
-        rows.append({'label': label, 'value': str(value), 'icon': icon})
-        consumed.add(key)
-        if len(rows) >= limit:
-            return rows
-
-    excluded = {
-        'affected_assets',
-        'cluster_id',
-        'object_storage_system_id',
-        'asset_key',
-        'promotion_mode',
-        'automation_resolution',
-        'source',
-        'source_type',
-        'rule_key',
-        'recommendation_key',
-        'recommendation_count',
-    }
-    for key, value in evidence.items():
-        if key in consumed or key in excluded or isinstance(value, (dict, list, tuple, set)):
-            continue
-        rendered = str(value).strip()
-        if not rendered or len(rendered) > 96:
-            continue
-        rows.append(
-            {
-                'label': key.replace('_', ' ').title(),
-                'value': rendered,
-                'icon': 'database',
-            }
-        )
-        if len(rows) >= limit:
-            break
-    return rows
-
-
-def _timeline_event_icon(event_type: str) -> str:
-    normalized = str(event_type or '').strip().lower()
-    if 'severity_escalated' in normalized:
-        return 'triangle-alert'
-    if 'resolved' in normalized or 'closed' in normalized:
-        return 'badge-check'
-    if 'acknowledged' in normalized or 'assigned' in normalized:
-        return 'user-check'
-    if 'mitigat' in normalized:
-        return 'wrench'
-    if 'silence' in normalized:
-        return 'bell-off'
-    if 'routing' in normalized:
-        return 'route'
-    if 'notif' in normalized or 'delivery' in normalized:
-        return 'send-horizontal'
-    if 'source' in normalized and 'unknown' in normalized:
-        return 'circle-help'
-    if 'recommendation' in normalized or 'promoted' in normalized:
-        return 'sparkles'
-    return 'activity'
-
-
-def _timeline_event_tone(event_type: str) -> str:
-    normalized = str(event_type or '').strip().lower()
-    if 'severity_escalated' in normalized or 'failed' in normalized:
-        return 'critical'
-    if any(token in normalized for token in ('unknown', 'silence', 'suppress', 'mitigat', 'overdue')):
-        return 'warning'
-    if any(token in normalized for token in ('resolved', 'closed', 'resumed', 'restored')):
-        return 'normal'
-    return 'info'
-
-
 def _snapshot_context(*, domain: str, asset_key: str) -> dict[str, Any]:
     """Conservative committed inventory readiness, never a worker-health claim."""
     if asset_key == _INVALID_REGISTRY_SCOPE:
@@ -1019,101 +966,3 @@ def _selected_asset_key(args: MultiDict[str, str], assets: list[dict[str, str]],
 def _choice(value: Any, valid: set[str], default: str) -> str:
     normalized = str(value or '').strip().lower()
     return normalized if normalized in valid else default
-
-
-def _severity_tone(severity: str) -> str:
-    return {'critical': 'critical', 'warning': 'warning', 'info': 'info'}.get(severity, 'unknown')
-
-
-def _workflow_tone(state: str) -> str:
-    return {
-        'open': 'critical',
-        'acknowledged': 'info',
-        'mitigating': 'warning',
-        'verification_pending': 'warning',
-        'closed': 'normal',
-    }.get(state, 'unknown')
-
-
-def _source_state_label(case: AlertCase) -> str:
-    if case.source_state == 'unknown':
-        if case.source_state_reason == 'source_deleted':
-            return 'Unknown · Source Deleted'
-        return 'Unknown · Source Unavailable'
-    return case.source_state.replace('_', ' ').title()
-
-
-def _source_state_tone(state: str) -> str:
-    return {'firing': 'critical', 'resolved': 'normal', 'unknown': 'warning'}.get(state, 'unknown')
-
-
-def _closure_label(reason: str | None) -> str:
-    return {
-        'resolved': 'Resolved',
-        'manual_withdrawal': 'Withdrawn',
-        'source_decommissioned': 'Source Decommissioned',
-        'false_positive': 'False Positive',
-        'accepted_risk': 'Accepted Risk',
-        'superseded': 'Superseded',
-    }.get(str(reason or ''), '')
-
-
-def _delivery_state(case: AlertCase, *, silence: AlertSilence | None) -> str:
-    if case.routing_state == 'suppressed':
-        return 'suppressed'
-    if case.source_state == 'unknown':
-        return 'held'
-    if silence is not None:
-        return 'silenced'
-    if case.workflow_state == 'acknowledged' and case.acknowledgement_expires_at:
-        if _as_utc(case.acknowledgement_expires_at) > datetime.now(UTC):
-            return 'ack_paused'
-    return 'routed'
-
-
-def _delivery_label(case: AlertCase, *, silence: AlertSilence | None) -> str:
-    state = _delivery_state(case, silence=silence)
-    if state == 'suppressed':
-        if case.routing_override_reason == 'policy_ineligible':
-            return 'Suppressed · Policy'
-        if case.routing_override_reason == 'source_deleted':
-            return 'Suppressed · Source Deleted'
-        if case.routing_override_reason == 'source_unavailable':
-            return 'Held · Source Unavailable'
-        if case.routing_override_reason == 'accepted_risk':
-            return 'Suppressed · Accepted Risk'
-        if case.routing_override_reason == 'grouping_changed':
-            return 'Suppressed · Superseded'
-        return 'Notifications Suppressed'
-    return {
-        'held': 'Held · Source Unknown',
-        'silenced': 'Silenced',
-        'ack_paused': 'Repeat Paused',
-        'routed': 'Policy Managed',
-    }.get(state, 'Policy Managed')
-
-
-def _delivery_tone(case: AlertCase, *, silence: AlertSilence | None) -> str:
-    state = _delivery_state(case, silence=silence)
-    if state == 'suppressed' and case.routing_override_reason == 'accepted_risk':
-        return 'info'
-    if state == 'suppressed' and case.routing_override_reason == 'grouping_changed':
-        return 'unknown'
-    return {'suppressed': 'warning', 'held': 'warning', 'silenced': 'warning', 'ack_paused': 'info'}.get(state, 'info')
-
-
-def _duration_label(seconds: int) -> str:
-    minutes = seconds // 60
-    if minutes < 60:
-        return f'{minutes}m'
-    hours, minutes = divmod(minutes, 60)
-    if hours < 24:
-        return f'{hours}h {minutes}m'
-    days, hours = divmod(hours, 24)
-    return f'{days}d {hours}h'
-
-
-def _as_utc(value: datetime) -> datetime:
-    if value.tzinfo is None:
-        return value.replace(tzinfo=UTC)
-    return value.astimezone(UTC)

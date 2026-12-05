@@ -77,13 +77,15 @@ def test_operator_actions_preserve_no_javascript_fallback_and_htmx_updates() -> 
     ):
         assert f"action=\"{{{{ url_for('{action}'" in workspace
         assert f"htmx_form_attrs(url_for('{action}'" in workspace
-    assert 'modal_case_htmx_request as _modal_case_htmx_request' in routes
-    assert 'modal_case_response as _modal_case_response' in routes
+    case_routes = read('app/intelligence/alert_intelligence/case_route_support.py')
+    assert '_case_mutation,' in routes
+    assert 'modal_case_htmx_request as _modal_case_htmx_request' in case_routes
+    assert 'modal_case_response as _modal_case_response' in case_routes
     assert 'def modal_case_htmx_request()' in route_utils
     assert 'def modal_case_response(' in route_utils
     assert "request.headers.get('HX-Request') == 'true'" in route_utils
     assert ".strip().startswith('alert-case-modal-content-')" in route_utils
-    assert 'return _modal_case_response(case_id=case.public_id, tab=tab)' in routes
+    assert 'return _modal_case_response(case_id=case.public_id, tab=tab)' in case_routes
     assert 'operation_feedback_oob.html' in read('app/templates/intelligence/partials/_alert_ops_active_table.html')
 
 
@@ -115,8 +117,10 @@ def test_review_evidence_and_timeline_use_horizontal_scan_layout() -> None:
     assert 'xl:grid-cols-[1.75rem_minmax(0,1fr)_9rem]' in activity
     assert 'xl:col-start-3 xl:row-start-1 xl:text-right' in activity
     assert 'Notification Delivery Ledger' in activity
+    presentation = read('app/intelligence/alert_intelligence/case_presentation.py')
+    assert '_evidence_facts(evidence)' in service
     for key in ("'source'", "'source_type'", "'rule_key'", "'recommendation_count'"):
-        assert key in service
+        assert key in presentation
 
 
 def test_routes_import_routing_state_mutations_from_case_state_owner() -> None:

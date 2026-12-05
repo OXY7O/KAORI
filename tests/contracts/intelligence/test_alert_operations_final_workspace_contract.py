@@ -166,7 +166,9 @@ def test_resolved_case_review_uses_dedicated_modal_content_and_modal_refresh_con
     assert 'rounded-xl border border-outline-subtle bg-surface-card' in modal
     for required in ('Incident Timeline', 'Notification Delivery Ledger'):
         assert required in activity
-    assert 'modal_case_response as _modal_case_response' in routes
+    case_routes = read('app/intelligence/alert_intelligence/case_route_support.py')
+    assert '_case_mutation,' in routes
+    assert 'modal_case_response as _modal_case_response' in case_routes
     assert "if payload.get('tab') == 'resolved'" in route_utils
     assert "requested_tab = str(tab or request.form.get('tab') or 'active')" in route_utils
     assert "if payload.get('selected_case') is None:" in route_utils
@@ -217,7 +219,9 @@ def test_modal_case_mutations_refresh_visible_registry_via_htmx_event() -> None:
     silences = read('app/templates/intelligence/partials/_alert_ops_silences.html')
     resolved = read('app/templates/intelligence/partials/_alert_ops_history.html')
 
-    assert 'modal_case_response as _modal_case_response' in routes
+    case_routes = read('app/intelligence/alert_intelligence/case_route_support.py')
+    assert '_case_mutation,' in routes
+    assert 'modal_case_response as _modal_case_response' in case_routes
     assert "response.headers['HX-Trigger'] = 'alertCaseChanged'" in route_utils
     assert 'hx-trigger="alertCaseChanged from:body"' in active
     assert 'hx-trigger="alertCaseChanged from:body"' in silences
