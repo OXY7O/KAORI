@@ -51,6 +51,105 @@ def _initialize_extensions(app: Flask) -> None:
     init_celery(app)
 
 
+def _configure_migration_database(
+    app: Flask,
+    environment: str,
+    _migration_database_url: str | None,
+    _external_migration: tuple[str, tuple[str, int, str, str, str], tuple[str, int, str, str, str], str] | None,
+) -> None:
+    """Apply the dedicated migration authority before initializing database extensions."""
+    if _migration_database_url is not None:
+        # Only the dedicated server migration entrypoint supplies this argument.
+        # Never read a migrator override from the normal runtime ENV.
+        if environment != 'production' or app.config.get('DATABASE_URL_SOURCE') != 'protected-file':
+            raise ValueError('Native migration requires a qualified production runtime contract.')
+        from scripts.server_database_boundary import ensure_same_target, parsed_url
+
+        if _external_migration is None:
+            migration_url = parsed_url('KAORI_DB_MIGRATION_URL', 'kaori_migrator', supplied=_migration_database_url)
+            ensure_same_target(str(app.config['SQLALCHEMY_DATABASE_URI']), migration_url)
+            app.config['SQLALCHEMY_DATABASE_URI'] = migration_url
+        else:
+            from app.security.runtime_connection_material import external_database_identity, parse_external_database_url
+            from scripts.server_database_boundary import external_migrator_connection
+
+            system_id, runtime_identity, migrator_identity, storage_database = _external_migration
+            runtime = parse_external_database_url(str(app.config['SQLALCHEMY_DATABASE_URI']), runtime=True)
+            migrator = parse_external_database_url(_migration_database_url)
+            if (
+                external_database_identity(runtime) != runtime_identity
+                or external_database_identity(migrator) != migrator_identity
+                or runtime_identity[:3] != migrator_identity[:3]
+                or runtime['user'] == migrator['user']
+                or runtime['password'] == migrator['password']
+                or storage_database == runtime['dbname']
+            ):
+                raise ValueError('External migration authority differs from runtime material.')
+
+            first_connection = True
+
+            def creator():
+                nonlocal first_connection
+                connection = external_migrator_connection(
+                    _migration_database_url,
+                    system_id=system_id,
+                    runtime_identity=runtime_identity,
+                    migrator_identity=migrator_identity,
+                    storage_database=storage_database,
+                    require_virgin=first_connection,
+                )
+                first_connection = False
+                return connection
+
+            app.config['SQLALCHEMY_DATABASE_URI'] = _migration_database_url
+            app.config['SQLALCHEMY_ENGINE_OPTIONS'] = {
+                **app.config.get('SQLALCHEMY_ENGINE_OPTIONS', {}),
+                'creator': creator,
+            }
+
+
+def _configure_external_runtime(
+    app: Flask,
+    external_runtime: tuple[str, tuple[str, int, str, str, str], str] | None,
+    external_material: tuple[str, tuple[str, int, str, str, str]] | None,
+    external_normal_runtime: tuple[str, tuple[str, int, str, str, str], str] | None,
+    _external_registration: tuple[str, tuple[str, int, str, str, str], str] | None,
+    _external_first_admin: tuple[str, tuple[str, int, str, str, str], str] | None,
+    _external_registration_readonly: bool,
+) -> None:
+    """Bind runtime-only and explicit operator connections without changing their authority."""
+    if external_runtime is not None:
+        if app.config.get('DATABASE_URL_SOURCE') != 'protected-file':
+            raise ValueError('External runtime operator requires protected material.')
+        from scripts.server_database_boundary import external_runtime_connection
+
+        system_id, runtime_identity, storage_database = external_runtime
+        if _external_registration is not None:
+            # Only an explicitly authorized registration operator sets this
+            # in-process context; not an environment or public runtime selector.
+            app.extensions['kaori_external_registration_material'] = external_material
+        runtime_url = str(app.config['SQLALCHEMY_DATABASE_URI'])
+
+        def runtime_creator():
+            if external_normal_runtime is not None:
+                from scripts.server_database_boundary import external_normal_runtime_connect
+
+                return external_normal_runtime_connect(runtime_url)
+            return external_runtime_connection(
+                runtime_url,
+                system_id=system_id,
+                runtime_identity=runtime_identity,
+                storage_database=storage_database,
+                require_admin=_external_first_admin is None,
+                **({'readonly': True} if _external_registration_readonly else {}),
+            )
+
+        app.config['SQLALCHEMY_ENGINE_OPTIONS'] = {
+            **app.config.get('SQLALCHEMY_ENGINE_OPTIONS', {}),
+            'creator': runtime_creator,
+        }
+
+
 def create_app(
     config_name: str | None = None,
     *,
@@ -135,84 +234,16 @@ def create_app(
             init_runtime_connections(app)
         else:
             init_runtime_connections(app, external_migration=external_material)
-    if _migration_database_url is not None:
-        # Only the dedicated server migration entrypoint supplies this argument.
-        # Never read a migrator override from the normal runtime ENV.
-        if environment != 'production' or app.config.get('DATABASE_URL_SOURCE') != 'protected-file':
-            raise ValueError('Native migration requires a qualified production runtime contract.')
-        from scripts.server_database_boundary import ensure_same_target, parsed_url
-
-        if _external_migration is None:
-            migration_url = parsed_url('KAORI_DB_MIGRATION_URL', 'kaori_migrator', supplied=_migration_database_url)
-            ensure_same_target(str(app.config['SQLALCHEMY_DATABASE_URI']), migration_url)
-            app.config['SQLALCHEMY_DATABASE_URI'] = migration_url
-        else:
-            from app.security.runtime_connection_material import external_database_identity, parse_external_database_url
-            from scripts.server_database_boundary import external_migrator_connection
-
-            system_id, runtime_identity, migrator_identity, storage_database = _external_migration
-            runtime = parse_external_database_url(str(app.config['SQLALCHEMY_DATABASE_URI']), runtime=True)
-            migrator = parse_external_database_url(_migration_database_url)
-            if (
-                external_database_identity(runtime) != runtime_identity
-                or external_database_identity(migrator) != migrator_identity
-                or runtime_identity[:3] != migrator_identity[:3]
-                or runtime['user'] == migrator['user']
-                or runtime['password'] == migrator['password']
-                or storage_database == runtime['dbname']
-            ):
-                raise ValueError('External migration authority differs from runtime material.')
-
-            first_connection = True
-
-            def creator():
-                nonlocal first_connection
-                connection = external_migrator_connection(
-                    _migration_database_url,
-                    system_id=system_id,
-                    runtime_identity=runtime_identity,
-                    migrator_identity=migrator_identity,
-                    storage_database=storage_database,
-                    require_virgin=first_connection,
-                )
-                first_connection = False
-                return connection
-
-            app.config['SQLALCHEMY_DATABASE_URI'] = _migration_database_url
-            app.config['SQLALCHEMY_ENGINE_OPTIONS'] = {
-                **app.config.get('SQLALCHEMY_ENGINE_OPTIONS', {}),
-                'creator': creator,
-            }
-    if external_runtime is not None:
-        if app.config.get('DATABASE_URL_SOURCE') != 'protected-file':
-            raise ValueError('External runtime operator requires protected material.')
-        from scripts.server_database_boundary import external_runtime_connection
-
-        system_id, runtime_identity, storage_database = external_runtime
-        if _external_registration is not None:
-            # Only an explicitly authorized registration operator sets this
-            # in-process context; not an environment or public runtime selector.
-            app.extensions['kaori_external_registration_material'] = external_material
-        runtime_url = str(app.config['SQLALCHEMY_DATABASE_URI'])
-
-        def runtime_creator():
-            if external_normal_runtime is not None:
-                from scripts.server_database_boundary import external_normal_runtime_connect
-
-                return external_normal_runtime_connect(runtime_url)
-            return external_runtime_connection(
-                runtime_url,
-                system_id=system_id,
-                runtime_identity=runtime_identity,
-                storage_database=storage_database,
-                require_admin=_external_first_admin is None,
-                **({'readonly': True} if _external_registration_readonly else {}),
-            )
-
-        app.config['SQLALCHEMY_ENGINE_OPTIONS'] = {
-            **app.config.get('SQLALCHEMY_ENGINE_OPTIONS', {}),
-            'creator': runtime_creator,
-        }
+    _configure_migration_database(app, environment, _migration_database_url, _external_migration)
+    _configure_external_runtime(
+        app,
+        external_runtime,
+        external_material,
+        external_normal_runtime,
+        _external_registration,
+        _external_first_admin,
+        _external_registration_readonly,
+    )
     _apply_proxy_fix(app)
     _initialize_extensions(app)
 

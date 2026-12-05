@@ -3,6 +3,54 @@ from __future__ import annotations
 from flask import Flask
 
 
+def _register_tenant_handoff_operations(app: Flask) -> None:
+    """Bind Tenant-owned evidence providers to the application composition boundary."""
+    from app.kubernetes.tenant.capsule_handoff_worklist import build_capsule_handoff_worklist
+    from app.kubernetes.tenant.native_handoff_dry_run import _read_resource
+    from app.kubernetes.tenant.native_handoff_executor import (
+        latest_native_handoff_execution,
+        native_handoff_execution_history,
+    )
+    from app.kubernetes.tenant.native_handoff_readback import (
+        _latest_native_dry_run,
+        native_handoff_readback_history,
+        verify_external_native_component,
+    )
+    from app.kubernetes.tenant.native_handoff_recovery import readback_proves_handoff_not_started
+    from app.kubernetes.tenant.native_no_transfer_recovery import (
+        _source_history,
+        _verify_original_provider_state,
+        require_authorized_no_transfer_restart,
+    )
+    from app.kubernetes.tenant.native_successor_acceptance import latest_native_successor_acceptance
+    from app.kubernetes.tenant.release_handoff_approval import (
+        _plan_hash,
+        latest_release_handoff_approval,
+        latest_release_handoff_plan,
+    )
+
+    # Compose canonical Tenant handoff evidence producers once per Flask app.
+    # Approval and preflight consume them without circular imports or implicit
+    # provider actions; unchanged Tenant services enforce the same safeguards.
+    app.extensions['kaori_tenant_handoff_operations'] = {
+        'build_capsule_handoff_worklist': build_capsule_handoff_worklist,
+        'native_handoff_execution_history': native_handoff_execution_history,
+        'native_handoff_readback_history': native_handoff_readback_history,
+        'readback_proves_handoff_not_started': readback_proves_handoff_not_started,
+        '_source_history': _source_history,
+        '_verify_original_provider_state': _verify_original_provider_state,
+        'require_authorized_no_transfer_restart': require_authorized_no_transfer_restart,
+        '_read_resource': _read_resource,
+        'latest_native_handoff_execution': latest_native_handoff_execution,
+        '_latest_native_dry_run': _latest_native_dry_run,
+        'verify_external_native_component': verify_external_native_component,
+        'latest_native_successor_acceptance': latest_native_successor_acceptance,
+        '_plan_hash': _plan_hash,
+        'latest_release_handoff_approval': latest_release_handoff_approval,
+        'latest_release_handoff_plan': latest_release_handoff_plan,
+    }
+
+
 def register_blueprints(app: Flask) -> None:
     """Import and register KAORI web domains after extensions are initialized."""
     from app.access import bp as access_bp
@@ -41,33 +89,10 @@ def register_blueprints(app: Flask) -> None:
         get_secret_reveal_requester_work_inbox,
     )
     from app.kubernetes.tenant.approval_inbox import get_tenant_release_work_inbox
-    from app.kubernetes.tenant.capsule_handoff_worklist import build_capsule_handoff_worklist
     from app.kubernetes.tenant.capsule_rbac_bootstrap import (
         bootstrap_missing_capsule_roles,
         check_capsule_role_bootstrap,
         latest_capsule_role_bootstrap_evidence,
-    )
-    from app.kubernetes.tenant.native_handoff_dry_run import _read_resource
-    from app.kubernetes.tenant.native_handoff_executor import (
-        latest_native_handoff_execution,
-        native_handoff_execution_history,
-    )
-    from app.kubernetes.tenant.native_handoff_readback import (
-        _latest_native_dry_run,
-        native_handoff_readback_history,
-        verify_external_native_component,
-    )
-    from app.kubernetes.tenant.native_handoff_recovery import readback_proves_handoff_not_started
-    from app.kubernetes.tenant.native_no_transfer_recovery import (
-        _source_history,
-        _verify_original_provider_state,
-        require_authorized_no_transfer_restart,
-    )
-    from app.kubernetes.tenant.native_successor_acceptance import latest_native_successor_acceptance
-    from app.kubernetes.tenant.release_handoff_approval import (
-        _plan_hash,
-        latest_release_handoff_approval,
-        latest_release_handoff_plan,
     )
     from app.kubernetes.tenant.routes import tenant_bp
     from app.platform_operations import bp as platform_operations_bp
@@ -116,26 +141,7 @@ def register_blueprints(app: Flask) -> None:
         'latest_capsule_role_bootstrap_evidence': latest_capsule_role_bootstrap_evidence,
     }
 
-    # Compose canonical Tenant handoff evidence producers once per Flask app.
-    # Approval and preflight consume them without circular imports or implicit
-    # provider actions; unchanged Tenant services enforce the same safeguards.
-    app.extensions['kaori_tenant_handoff_operations'] = {
-        'build_capsule_handoff_worklist': build_capsule_handoff_worklist,
-        'native_handoff_execution_history': native_handoff_execution_history,
-        'native_handoff_readback_history': native_handoff_readback_history,
-        'readback_proves_handoff_not_started': readback_proves_handoff_not_started,
-        '_source_history': _source_history,
-        '_verify_original_provider_state': _verify_original_provider_state,
-        'require_authorized_no_transfer_restart': require_authorized_no_transfer_restart,
-        '_read_resource': _read_resource,
-        'latest_native_handoff_execution': latest_native_handoff_execution,
-        '_latest_native_dry_run': _latest_native_dry_run,
-        'verify_external_native_component': verify_external_native_component,
-        'latest_native_successor_acceptance': latest_native_successor_acceptance,
-        '_plan_hash': _plan_hash,
-        'latest_release_handoff_approval': latest_release_handoff_approval,
-        'latest_release_handoff_plan': latest_release_handoff_plan,
-    }
+    _register_tenant_handoff_operations(app)
 
     for blueprint in (
         auth_bp,
