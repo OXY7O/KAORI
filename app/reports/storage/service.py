@@ -13,7 +13,11 @@ from sqlalchemy import func, select
 from app.artifact_storage.artifact_binding import open_bound_reader
 from app.artifact_storage.base import ArtifactStorageBackend, StoredArtifact
 from app.artifact_storage.runtime_lock import (
-    development_report_storage, runtime_selection, runtime_status_selection, storage_operation, storage_runtime_lock,
+    development_report_storage,
+    runtime_selection,
+    runtime_status_selection,
+    storage_operation,
+    storage_runtime_lock,
 )
 from app.extensions.db import db
 from app.models.report import Report

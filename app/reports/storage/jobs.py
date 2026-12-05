@@ -12,7 +12,9 @@ from app.reports.storage.database_candidate import require_candidate_target
 from app.reports.storage.service import get_configured_storage_backend_name
 from app.reports.storage.state import get_storage_config_fingerprint
 from app.reports.storage.tasks import (
-    recover_report_storage_task, scan_report_storage_integrity_task, verify_report_storage_task,
+    recover_report_storage_task,
+    scan_report_storage_integrity_task,
+    verify_report_storage_task,
 )
 
 JOB_TYPE = 'report_storage'

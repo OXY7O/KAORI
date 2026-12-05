@@ -11,7 +11,11 @@ from flask import current_app
 from app.artifact_storage.artifact_binding import build_artifact_binding, require_exact_binding
 from app.artifact_storage.binding_migration import _read_local_digest, _registry_rows
 from app.artifact_storage.local_profile import (
-    CommittedLocalStorage, _canonical_root, _roots_overlap, _verify_local, local_profile_digest,
+    CommittedLocalStorage,
+    _canonical_root,
+    _roots_overlap,
+    _verify_local,
+    local_profile_digest,
     validate_managed_local_directory,
 )
 from app.artifact_storage.local_reconciliation import _copy_verified_object

@@ -47,7 +47,10 @@ def read_native_startup_material(
     from app.security.protected_startup_material import parse_version, read_protected_material
     from app.security.resolver_signing_key import select_startup_signing_key as select_resolver
     from app.security.runtime_connection_material import (
-        REDIS_KEYS, qualify_database_payload, qualify_external_database_payload, qualify_redis_payload,
+        REDIS_KEYS,
+        qualify_database_payload,
+        qualify_external_database_payload,
+        qualify_redis_payload,
     )
 
     def require(condition: bool) -> None:

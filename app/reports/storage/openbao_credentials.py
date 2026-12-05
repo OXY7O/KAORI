@@ -22,7 +22,8 @@ from app.integrations.secrets_management.secrets_pki.providers.openbao.client im
 )
 from app.integrations.secrets_management.secrets_pki.providers.openbao.qualification import _require_current_cluster
 from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_workload_identity import (
-    acquire_reader_token, reader_role,
+    acquire_reader_token,
+    reader_role,
 )
 from app.integrations.secrets_management.secrets_pki.providers.openbao.service import (
     REGISTRATION_JWT_MOUNT,

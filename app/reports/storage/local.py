@@ -7,9 +7,9 @@ from flask import current_app
 
 from app.artifact_storage.base import StoredArtifact
 from app.artifact_storage.local import LocalArtifactStorage
-from app.artifact_storage.service import resolve_app_path
-from app.artifact_storage.runtime_lock import development_report_storage
 from app.artifact_storage.local_profile import require_local_profile
+from app.artifact_storage.runtime_lock import development_report_storage
+from app.artifact_storage.service import resolve_app_path
 from app.extensions.db import db
 from app.models.storage_runtime import StorageLocalProfile
 

@@ -23,7 +23,8 @@ from app.artifact_storage.runtime_lock import development_report_storage, requir
 from app.artifact_storage.transport_policy import https_origin
 from app.extensions.db import db
 from app.integrations.secrets_management.secrets_pki.providers.report_s3_credential_material import (
-    SCHEMA, qualify_report_s3_credential_payload,
+    SCHEMA,
+    qualify_report_s3_credential_payload,
 )
 from app.models.archive import ArchiveStorageCandidate
 from app.models.report import Report, ReportStorageCandidate

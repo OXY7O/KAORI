@@ -1,22 +1,27 @@
 """Apply verified Report S3 configuration from the development UI."""
 
 from datetime import UTC, datetime, timedelta
-from typing import Any
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from typing import Any
 
 from flask import current_app
 from sqlalchemy import select
 
 from app.artifact_storage.binding_migration import stage_initial_artifact_bindings
 from app.artifact_storage.database_cutover import (
-    candidate_digest, latest_candidate, matches_legacy_report_destination, qualification_digest,
+    candidate_digest,
+    latest_candidate,
+    matches_legacy_report_destination,
+    qualification_digest,
     require_verified_committed_generation,
 )
-from app.artifact_storage.local_profile import stage_managed_local_profile, require_local_profile
+from app.artifact_storage.local_profile import require_local_profile, stage_managed_local_profile
 from app.artifact_storage.retained_readers import _report_inventory
 from app.artifact_storage.runtime_lock import (
-    development_report_storage, runtime_status_selection, storage_runtime_lock,
+    development_report_storage,
+    runtime_status_selection,
+    storage_runtime_lock,
 )
 from app.artifact_storage.transition_coordinator import _stage_prepared_selection
 from app.artifact_storage.transition_intent import stage_transition_intent
@@ -26,7 +31,11 @@ from app.models.job import JobExecution
 from app.models.report import ReportStorageCandidate
 from app.models.storage_runtime import StorageLocalProfile
 from app.models.user import User
-from app.reports.storage.database_candidate import build_candidate_backend, require_candidate_revision, require_candidate_target
+from app.reports.storage.database_candidate import (
+    build_candidate_backend,
+    require_candidate_revision,
+    require_candidate_target,
+)
 
 
 class RetainedReportQualificationRequired(ValueError):

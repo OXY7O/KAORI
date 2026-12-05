@@ -22,7 +22,8 @@ from app.artifact_storage.target_admission import require_new_target_trust
 from app.artifact_storage.transport_policy import https_origin
 from app.extensions.db import db
 from app.integrations.secrets_management.secrets_pki.providers.report_s3_credential_material import (
-    SCHEMA, qualify_report_s3_credential_payload,
+    SCHEMA,
+    qualify_report_s3_credential_payload,
 )
 from app.models.report import Report, ReportStorageCandidate
 from app.models.storage_runtime import StorageRuntimeAuthority

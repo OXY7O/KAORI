@@ -9,26 +9,32 @@ from flask_login import current_user, login_fresh
 from flask_wtf.csrf import validate_csrf
 from werkzeug.exceptions import HTTPException
 
-from app.access.rbac.decorators import permission_required
 from app.access.authentication.mfa.service import require_personal_factor_assurance
 from app.access.authentication.session import parse_authenticated_user_identifier
-from app.artifact_storage.database_cutover import stage_candidate_target
-from app.artifact_storage.configuration import configuration_presentation
+from app.access.rbac.decorators import permission_required
 from app.artifact_storage.ca_upload import submitted_storage_ca as _submitted_storage_ca
+from app.artifact_storage.configuration import configuration_presentation
+from app.artifact_storage.database_cutover import stage_candidate_target
 from app.artifact_storage.legacy_adoption import legacy_adoption_values
 from app.artifact_storage.runtime_lock import (
-    StorageJobDispatchDeferred, development_report_storage, runtime_status_selection, storage_configuration_available,
+    StorageJobDispatchDeferred,
+    development_report_storage,
+    runtime_status_selection,
+    storage_configuration_available,
 )
 from app.extensions.db import db
 from app.extensions.limiter import limiter
-from app.models.user import User
+from app.integrations.secrets_management.secrets_pki.providers.report_s3_credential_material import (
+    SCHEMA,
+    qualify_report_s3_credential_payload,
+)
 from app.models.job import JobExecution
+from app.models.user import User
 from app.platform_operations.jobs.constants import ACTIVE_JOB_STATUSES
 from app.platform_operations.jobs.dispatcher import JobWorkerUnavailable
 from app.platform_operations.jobs.service import JobQuotaExceeded
 from app.platform_operations.notifications.feedback import queue_operational_feedback
-from app.platform_operations.notifications.service import stage_operational_activity
-from app.integrations.secrets_management.secrets_pki.providers.report_s3_credential_material import SCHEMA, qualify_report_s3_credential_payload
+from app.platform_operations.notifications.service import record_operational_activity, stage_operational_activity
 from app.reports.domain_policy import get_report_domain_policy, stage_report_domain_policy
 from app.reports.storage import publication_handoff as handoff
 from app.reports.storage.database_candidate import (
@@ -37,12 +43,11 @@ from app.reports.storage.database_candidate import (
     require_candidate_target,
     save_candidate,
 )
-from app.platform_operations.notifications.service import record_operational_activity
 from app.reports.storage.jobs import (
     ReportStorageVerificationEnqueueError,
+    enqueue_report_storage_candidate_verification,
     enqueue_report_storage_integrity_scan,
     enqueue_report_storage_recovery,
-    enqueue_report_storage_candidate_verification,
     enqueue_report_storage_verification,
 )
 from app.reports.storage.service import (

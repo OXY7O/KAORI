@@ -9,6 +9,13 @@ from __future__ import annotations
 from dataclasses import dataclass
 from uuid import UUID
 
+from app.access.authentication.identity_provider.credential_material import (
+    IdentityCredentialScope,
+    qualify_identity_service_credential,
+)
+from app.integrations.secrets_management.secrets_pki.providers.archive_s3_credential_material import (
+    qualify_archive_s3_credential_payload,
+)
 from app.integrations.secrets_management.secrets_pki.providers.kv2_http import KV2HTTPTransport, SecretProviderError
 from app.integrations.secrets_management.secrets_pki.providers.openbao.qualification import _require_current_cluster
 from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_credentials import (
@@ -16,19 +23,17 @@ from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_c
     read_exact_material,
     runtime_token,
 )
+from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_workload_identity import (
+    ARCHIVE_PUBLISHER_POLICY,
+    REPORT_PUBLISHER_POLICY,
+    publisher_policy,
+    reader_contract,
+)
 from app.integrations.secrets_management.secrets_pki.providers.report_s3_credential_material import (
     qualify_report_s3_credential_payload,
 )
-from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_workload_identity import (
-    ARCHIVE_PUBLISHER_POLICY, REPORT_PUBLISHER_POLICY, publisher_policy, reader_contract,
-)
-from app.integrations.secrets_management.secrets_pki.providers.archive_s3_credential_material import (
-    qualify_archive_s3_credential_payload,
-)
-from app.access.authentication.identity_provider.credential_material import (
-    IdentityCredentialScope, qualify_identity_service_credential,
-)
-from app.reports.storage.openbao_credentials import DATA_PATH as DATA_PATH, METADATA_PATH as METADATA_PATH
+from app.reports.storage.openbao_credentials import DATA_PATH as DATA_PATH
+from app.reports.storage.openbao_credentials import METADATA_PATH as METADATA_PATH
 
 PUBLISH_POLICY = 'kaori-report-storage-publish'
 

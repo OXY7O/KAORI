@@ -14,7 +14,11 @@ from sqlalchemy.orm import undefer
 
 from app.artifact_storage.candidate_profile import validate_candidate_profile as _profile
 from app.artifact_storage.database_cutover import (
-    candidate_digest, candidate_qualification_digest, generation_verified, latest_candidate, materialize_candidate_ca,
+    candidate_digest,
+    candidate_qualification_digest,
+    generation_verified,
+    latest_candidate,
+    materialize_candidate_ca,
 )
 from app.artifact_storage.legacy_adoption import legacy_adoption_presentation
 from app.extensions.db import db
@@ -76,7 +80,11 @@ def require_candidate_target(revision: str) -> None:
 
 def candidate_presentation() -> dict[str, object]:
     """Metadata only; deferred credential columns are never loaded for presentation."""
-    from app.artifact_storage.runtime_lock import development_report_storage, runtime_status_selection, storage_configuration_available
+    from app.artifact_storage.runtime_lock import (
+        development_report_storage,
+        runtime_status_selection,
+        storage_configuration_available,
+    )
 
     selection = runtime_status_selection('report')
     selected_revision = ''

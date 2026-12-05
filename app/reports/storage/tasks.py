@@ -7,12 +7,12 @@ from typing import Any
 
 from celery import shared_task
 
+from app.artifact_storage.database_cutover import candidate_digest, commit_verified_generation
 from app.extensions.db import db
 from app.models.job import JobExecution
 from app.platform_operations.jobs.execution import JobExecutionContext
 from app.platform_operations.jobs.service import subscriber_user_ids
 from app.platform_operations.notifications.service import record_operational_activity
-from app.artifact_storage.database_cutover import candidate_digest, commit_verified_generation
 from app.reports.storage.database_candidate import build_candidate_backend, require_candidate_target
 from app.reports.storage.openbao_credentials import ReportOpenBaoCredentialError
 from app.reports.storage.service import (
@@ -468,7 +468,10 @@ def recover_report_storage_task(self, *, job_execution_id: int | None = None) ->
     """Apply one explicitly authorized, independently proven same-target migration."""
     from app.reports.storage.local_configuration import ReportLocalRelocationError
     from app.reports.storage.recovery import (
-        HistoricalHandlingReviewRequired, RetainedReportQualificationRequired, apply_recovery, require_recovery_job,
+        HistoricalHandlingReviewRequired,
+        RetainedReportQualificationRequired,
+        apply_recovery,
+        require_recovery_job,
     )
 
     task_id = str(self.request.id)
