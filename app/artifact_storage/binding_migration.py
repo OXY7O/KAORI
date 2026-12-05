@@ -274,7 +274,10 @@ def stage_initial_artifact_bindings(
     requested = (authority.requested_backend, authority.requested_revision)
     rows = _registry_rows(domain)
     targets, requested_digest = _qualify_binding_targets(
-        domain, authority, rows, retained_s3_revision,
+        domain,
+        authority,
+        rows,
+        retained_s3_revision,
         development_same_target=development_same_target,
         development_retained_reader=development_retained_reader,
     )

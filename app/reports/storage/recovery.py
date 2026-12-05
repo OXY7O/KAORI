@@ -138,9 +138,7 @@ def _verify_recovery_candidate(revision: str, candidate: Any) -> None:
             result = verify_report_storage_backend(storage, 's3', require_readback=True)
         finally:
             storage.client.close()
-    if not all(
-        result.get(key) is True for key in ('verified', 'readback_verified', 'cleanup_confirmed')
-    ):
+    if not all(result.get(key) is True for key in ('verified', 'readback_verified', 'cleanup_confirmed')):
         raise ValueError('S3 verification failed.')
     require_candidate_target(revision)
     if candidate_digest('report', revision) != digest:

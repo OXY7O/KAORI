@@ -116,9 +116,7 @@ def _copy_verified_object(
     return digest
 
 
-def _copy_pair_estate(
-    rows: dict[str, list[Any]], legacy_roots: dict[str, Path], roots: dict[str, Path]
-) -> int:
+def _copy_pair_estate(rows: dict[str, list[Any]], legacy_roots: dict[str, Path], roots: dict[str, Path]) -> int:
     inventory: dict[str, list[dict[str, Any]]] = {}
     objects: list[tuple[str, str, int, str | None]] = []
     for domain in _DOMAINS:
