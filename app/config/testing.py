@@ -14,6 +14,10 @@ class TestingConfig(Config):
 
     SQLALCHEMY_TRACK_MODIFICATIONS = False
 
+    # Test signing material has its own authority, not the deployed file selector.
+    SECRET_KEY_SOURCE = 'env'
+    FLASK_OPENBAO_VERSION = None
+    FLASK_SIGNING_KEY_FILE = None
     SECRET_KEY = os.getenv(
         'TEST_SECRET_KEY',
         'test-secret-key',

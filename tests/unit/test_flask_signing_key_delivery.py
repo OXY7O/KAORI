@@ -118,3 +118,19 @@ def test_unsafe_file_denied(tmp_path: Path) -> None:
     path.chmod(0o644)
     with pytest.raises(credentials.FlaskSigningKeyError):
         credentials.select_startup_signing_key(_config(path))
+
+
+def test_testing_profile_uses_explicit_test_key_not_deployment_file(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.config.default import Config
+    from app.config.testing import TestingConfig
+
+    monkeypatch.setattr(Config, 'SECRET_KEY_SOURCE', 'protected-file')
+    monkeypatch.setattr(Config, 'FLASK_OPENBAO_VERSION', '1')
+    monkeypatch.setattr(Config, 'FLASK_SIGNING_KEY_FILE', '/nonexistent/deployment-signing-key')
+    app = Flask(__name__)
+    app.config.from_object(TestingConfig)
+    assert app.config['SECRET_KEY_SOURCE'] == 'env'
+    assert app.config['FLASK_OPENBAO_VERSION'] is None
+    assert app.config['FLASK_SIGNING_KEY_FILE'] is None
+    assert credentials.select_startup_signing_key(app.config) == TestingConfig.SECRET_KEY
+    assert Config.SECRET_KEY_SOURCE == 'protected-file'

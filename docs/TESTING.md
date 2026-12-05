@@ -7,6 +7,10 @@ python scripts/verify_final_release.py --all --runtime
 ```
 
 
+## Testing signing material
+
+The explicit Flask `testing` profile uses `TEST_SECRET_KEY` and its existing synthetic default, independently of the deployed Flask signing-key file selector. It does not consume deployment signing-key files or their pinned versions. Protected-file startup qualification remains covered by dedicated positive and denial tests; production and development retain their configured source and reject mixed material.
+
 ## Reading Developer Check and Full Admission coverage
 
 **A small number of green gate rows does not mean only that many tests were run.** Each named verifier may inspect many modules, functions, templates, revisions and source contracts. Developer Check lists only checks **actually selected by changed-path routing**, including exact commands, elapsed durations, executed outcomes and the focused pytest path selection in the GitHub Step Summary. During execution, expand the relevant GitHub Actions step to see the current check's command and native diagnostic stdout, with a 60-second heartbeat for long-running commands. A check not selected is NOT RUN, not PASS. Do not divide selected-check counts by application domains as a proxy for coverage.
