@@ -37,8 +37,13 @@ def _target(domain: str, row: StorageRuntimeAuthority) -> tuple[str, str, str]:
 def _identity(domain: str, transition_id: str, epoch: int, target: tuple[str, str, str]) -> dict[str, Any]:
     backend, revision, digest = target
     fields = {
-        'schema_version': 1, 'domain': domain, 'transition_id': transition_id, 'epoch': epoch,
-        'backend': backend, 'revision': revision, 'target_digest': digest,
+        'schema_version': 1,
+        'domain': domain,
+        'transition_id': transition_id,
+        'epoch': epoch,
+        'backend': backend,
+        'revision': revision,
+        'target_digest': digest,
     }
     fingerprint = hashlib.sha256(json.dumps(fields, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
     return {**fields, 'fingerprint': fingerprint}
@@ -55,13 +60,20 @@ def _probe(domain: str, target: tuple[str, str, str]) -> None:
     with TemporaryDirectory(prefix='kaori-transition-storage-') as directory:
         root = Path(directory)
         with open_committed_s3(
-            domain, revision, cache_root=root / 'cache', expected_digest=digest, writable=True,
+            domain,
+            revision,
+            cache_root=root / 'cache',
+            expected_digest=digest,
+            writable=True,
         ) as storage:
             if domain == 'report':
                 from app.reports.storage.service import verify_report_storage_backend
 
                 result = verify_report_storage_backend(
-                    storage, 's3', publish_readiness=False, require_readback=True,
+                    storage,
+                    's3',
+                    publish_readiness=False,
+                    require_readback=True,
                 )
                 if not all(result.get(key) is True for key in ('verified', 'readback_verified', 'cleanup_confirmed')):
                     raise RuntimeError('Requested Report target proof is incomplete.')
@@ -72,7 +84,11 @@ def _probe(domain: str, target: tuple[str, str, str]) -> None:
 
 
 def stage_requested_target_readiness(
-    domain: str, *, transition_id: str, expected_epoch: int, actor_id: int,
+    domain: str,
+    *,
+    transition_id: str,
+    expected_epoch: int,
+    actor_id: int,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
     """Perform fresh synthetic proof and stage receipt/audit in caller transaction.
 
@@ -86,8 +102,7 @@ def stage_requested_target_readiness(
     estate = bound_estate_fingerprint(domain)
     _probe(domain, target)
     row = _locked_authority(domain, transition_id, expected_epoch)
-    if (_target(domain, row) != target or row.target_readiness is not None
-            or bound_estate_fingerprint(domain) != estate):
+    if _target(domain, row) != target or row.target_readiness is not None or bound_estate_fingerprint(domain) != estate:
         raise ValueError('Requested storage authority changed during verification.')
     receipt = {
         **_identity(domain, transition_id, expected_epoch, target),
@@ -97,7 +112,9 @@ def stage_requested_target_readiness(
     }
     row.target_readiness = receipt
     feedback = stage_operational_activity(
-        user_id=actor_id, event_type=f'{domain}_storage_transition', status='success',
+        user_id=actor_id,
+        event_type=f'{domain}_storage_transition',
+        status='success',
         title='Requested Storage Target Qualified',
         message='Synthetic write, readback and cleanup verified. Active runtime unchanged.',
         metadata=receipt,
@@ -106,7 +123,10 @@ def stage_requested_target_readiness(
 
 
 def require_requested_target_readiness(
-    domain: str, *, transition_id: str, expected_epoch: int,
+    domain: str,
+    *,
+    transition_id: str,
+    expected_epoch: int,
 ) -> dict[str, Any]:
     """Validate a fresh persisted exact transition receipt, not supplied proof."""
     row = _locked_authority(domain, transition_id, expected_epoch)

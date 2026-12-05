@@ -95,11 +95,11 @@ def bootstrap_admin(prompt_password: bool = False) -> None:
     if prompt_password:
         from sys import stdin
 
-        native_server = (
-            os.getenv('APP_ENV') == 'production' and os.getenv('DATABASE_URL_SOURCE') == 'protected-file'
-        )
+        native_server = os.getenv('APP_ENV') == 'production' and os.getenv('DATABASE_URL_SOURCE') == 'protected-file'
         if (os.getenv('APP_ENV') != 'development' and not native_server) or password or not stdin.isatty():
-            raise click.ClickException('Private first-admin prompt requires an interactive admitted target and no ADMIN_PASSWORD.')
+            raise click.ClickException(
+                'Private first-admin prompt requires an interactive admitted target and no ADMIN_PASSWORD.'
+            )
         password = _prompt_initial_admin_password()
 
     if not username:

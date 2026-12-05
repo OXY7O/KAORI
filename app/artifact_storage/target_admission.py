@@ -24,9 +24,12 @@ _MANIFEST = 'origins.json'
 def _entries(raw: bytes) -> dict[tuple[str, int], dict[str, Any]]:
     value = json.loads(raw)
     if (
-        not isinstance(value, dict) or set(value) != {'schema_version', 'origins'}
-        or type(value['schema_version']) is not int or value['schema_version'] != 1
-        or not isinstance(value['origins'], list) or not 1 <= len(value['origins']) <= 64
+        not isinstance(value, dict)
+        or set(value) != {'schema_version', 'origins'}
+        or type(value['schema_version']) is not int
+        or value['schema_version'] != 1
+        or not isinstance(value['origins'], list)
+        or not 1 <= len(value['origins']) <= 64
     ):
         raise ValueError('Storage outbound authority is unqualified.')
     result: dict[tuple[str, int], dict[str, Any]] = {}
@@ -38,10 +41,12 @@ def _entries(raw: bytes) -> dict[tuple[str, int], dict[str, Any]]:
             raise ValueError('Duplicate storage outbound authority.')
         trust = entry['trust']
         if trust != 'system' and (
-            not isinstance(trust, dict) or set(trust) != {'file', 'sha256'}
+            not isinstance(trust, dict)
+            or set(trust) != {'file', 'sha256'}
             or not isinstance(trust['file'], str)
             or not re.fullmatch(r'[a-z0-9][a-z0-9._-]{0,123}\.pem', trust['file'])
-            or not isinstance(trust['sha256'], str) or not re.fullmatch(r'[a-f0-9]{64}', trust['sha256'])
+            or not isinstance(trust['sha256'], str)
+            or not re.fullmatch(r'[a-f0-9]{64}', trust['sha256'])
         ):
             raise ValueError('Storage outbound trust authority is unqualified.')
         result[origin] = entry

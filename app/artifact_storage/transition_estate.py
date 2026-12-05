@@ -40,8 +40,11 @@ def bound_estate_fingerprint(domain: str, *, readback: bool = False) -> str:
                 prefix = ''
                 locator = {'profile_name': domain, 'backend': 'local', 'local_root': target.root_dir}
             elif backend == 's3':
-                target = (require_custodied_generation(domain, revision, retained_reader=True)
-                          if domain == 'report' else require_custodied_generation(domain, revision))
+                target = (
+                    require_custodied_generation(domain, revision, retained_reader=True)
+                    if domain == 'report'
+                    else require_custodied_generation(domain, revision)
+                )
                 prefix = target.prefix
                 locator = retained._locator(target, domain)
             else:
@@ -62,7 +65,9 @@ def bound_estate_fingerprint(domain: str, *, readback: bool = False) -> str:
                 objects = items[0]['objects']
             else:
                 raise ValueError('Unsupported storage domain.')
-            expected = build_artifact_binding(domain, backend, revision=revision, object_keys=[obj[0] for obj in objects])
+            expected = build_artifact_binding(
+                domain, backend, revision=revision, object_keys=[obj[0] for obj in objects]
+            )
             if binding != expected or any(type(binding[key]) is not type(value) for key, value in expected.items()):
                 raise ValueError('Retained artifact binding differs.')
             total += len(objects)
@@ -77,13 +82,17 @@ def bound_estate_fingerprint(domain: str, *, readback: bool = False) -> str:
                             raise ValueError('Retained Local content differs.')
                 else:
                     with open_committed_s3(
-                        domain, revision, cache_root=cache, expected_digest=expected['target_digest'],
+                        domain,
+                        revision,
+                        cache_root=cache,
+                        expected_digest=expected['target_digest'],
                         **({'retained_reader': True} if domain == 'report' else {}),
                     ) as storage:
                         for key, size, checksum in objects:
                             observed = retained._read_digest(storage, key, size)
                             if checksum is not None and observed != checksum:
                                 raise ValueError('Retained S3 content differs.')
-            entries.append({'id': row.id, 'status': row.status, 'binding': expected,
-                            'objects': objects, 'locator': locator})
+            entries.append(
+                {'id': row.id, 'status': row.status, 'binding': expected, 'objects': objects, 'locator': locator}
+            )
     return hashlib.sha256(json.dumps([domain, entries], sort_keys=True, separators=(',', ':')).encode()).hexdigest()

@@ -27,8 +27,13 @@ class CommittedWriter:
     """Track actual stored keys; deny arbitrary retained-object mutation."""
 
     def __init__(
-        self, domain: str, selection: RuntimeSelection, revision: str, digest: str,
-        backend: ArtifactStorageBackend, locator: dict[str, object],
+        self,
+        domain: str,
+        selection: RuntimeSelection,
+        revision: str,
+        digest: str,
+        backend: ArtifactStorageBackend,
+        locator: dict[str, object],
     ) -> None:
         self._domain = domain
         self._selection = selection
@@ -45,7 +50,10 @@ class CommittedWriter:
             raise RuntimeError('Committed writer operation authority changed.')
 
     def save_file(
-        self, source_path: Path, object_key: str, *,
+        self,
+        source_path: Path,
+        object_key: str,
+        *,
         content_type: str = 'application/octet-stream',
         metadata: Mapping[str, str] | None = None,
     ) -> StoredArtifact:
@@ -60,8 +68,10 @@ class CommittedWriter:
             raise ValueError('Committed artifact exceeds bounded object scope.')
         stored = self._backend.save_file(source_path, object_key, content_type=content_type, metadata=metadata)
         if (
-            stored.backend != self.backend_name or stored.uri != f'{stored.backend}:{stored.object_key}'
-            or stored.object_key != expected_key or stored.size_bytes != source_path.stat().st_size
+            stored.backend != self.backend_name
+            or stored.uri != f'{stored.backend}:{stored.object_key}'
+            or stored.object_key != expected_key
+            or stored.size_bytes != source_path.stat().st_size
         ):
             raise ValueError('Stored artifact evidence differs from the writer scope.')
         require_scoped_key(stored.object_key, '')
@@ -77,7 +87,10 @@ class CommittedWriter:
     def binding(self) -> dict[str, Any]:
         self._require_open()
         binding = build_artifact_binding(
-            self._domain, self.backend_name, revision=self._revision, object_keys=self._keys,
+            self._domain,
+            self.backend_name,
+            revision=self._revision,
+            object_keys=self._keys,
         )
         if binding['target_digest'] != self._digest:
             raise ValueError('Committed writer target changed.')
@@ -115,7 +128,10 @@ def open_committed_writer(domain: str) -> Iterator[CommittedWriter]:
         if selection.target_digest is not None and row.verified_digest != selection.target_digest:
             raise ValueError('Selected Local target differs from activation receipt.')
         writer = CommittedWriter(
-            domain, selection, row.revision, row.verified_digest,
+            domain,
+            selection,
+            row.revision,
+            row.verified_digest,
             CommittedLocalStorage(Path(row.root_dir)),
             {'profile_name': domain, 'backend': 'local', 'local_root': row.root_dir},
         )
@@ -129,12 +145,19 @@ def open_committed_writer(domain: str) -> Iterator[CommittedWriter]:
         if selection.target_digest is not None and digest != selection.target_digest:
             raise ValueError('Selected S3 target differs from activation receipt.')
         locator = {
-            'profile_name': domain, 'backend': 's3', 's3_bucket': row.bucket,
-            's3_region': row.region, 's3_endpoint_url': row.endpoint_url,
-            's3_prefix': row.prefix, 's3_force_path_style': row.force_path_style,
+            'profile_name': domain,
+            'backend': 's3',
+            's3_bucket': row.bucket,
+            's3_region': row.region,
+            's3_endpoint_url': row.endpoint_url,
+            's3_prefix': row.prefix,
+            's3_force_path_style': row.force_path_style,
         }
         with open_committed_s3(
-            domain, selection.revision, expected_digest=digest, writable=True,
+            domain,
+            selection.revision,
+            expected_digest=digest,
+            writable=True,
             cache_root=Path(current_app.instance_path) / 'committed-artifact-cache',
         ) as backend:
             writer = CommittedWriter(domain, selection, selection.revision, digest, backend, locator)

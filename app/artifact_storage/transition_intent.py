@@ -35,25 +35,40 @@ def require_transition_quiescence(*, current_job_id: int | None = None) -> None:
     if (
         db.session.scalar(active_jobs.limit(1)) is not None
         or db.session.scalar(select(Report.id).where(Report.status == 'generating').limit(1)) is not None
-        or db.session.scalar(select(ArchiveArtifact.id).where(
-            ArchiveArtifact.status.in_(ACTIVE_ARCHIVE_STATUSES),
-        ).limit(1)) is not None
+        or db.session.scalar(
+            select(ArchiveArtifact.id)
+            .where(
+                ArchiveArtifact.status.in_(ACTIVE_ARCHIVE_STATUSES),
+            )
+            .limit(1)
+        )
+        is not None
     ):
         raise ValueError('Operation estate is not quiescent.')
 
 
 def _locked_state(domain: str, expected_epoch: int) -> StorageRuntimeAuthority:
     require_exclusive_runtime_lock(domain)
-    row = db.session.scalars(select(StorageRuntimeAuthority).where(
-        StorageRuntimeAuthority.domain == domain,
-    ).with_for_update().execution_options(populate_existing=True)).one_or_none()
+    row = db.session.scalars(
+        select(StorageRuntimeAuthority)
+        .where(
+            StorageRuntimeAuthority.domain == domain,
+        )
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    ).one_or_none()
     if row is None or row.active_source not in {'legacy', 'committed'} or row.epoch != expected_epoch:
         raise ValueError('Storage transition authority changed or is unavailable.')
     return row
 
 
 def stage_transition_intent(
-    domain: str, *, backend: str, revision: str | None, expected_epoch: int, actor_id: int,
+    domain: str,
+    *,
+    backend: str,
+    revision: str | None,
+    expected_epoch: int,
+    actor_id: int,
     expected_source: str = 'legacy',
 ) -> tuple[str, dict[str, Any]]:
     """Stage a durable drain fence and audit in the caller-owned transaction.
@@ -89,17 +104,29 @@ def stage_transition_intent(
     row.requested_revision = revision
     row.updated_at = datetime.now(UTC)
     feedback = stage_operational_activity(
-        user_id=actor_id, event_type=f'{domain}_storage_transition', status='info',
+        user_id=actor_id,
+        event_type=f'{domain}_storage_transition',
+        status='info',
         title='Storage Transition Staged',
         message='Runtime fenced. No backend change has been applied.',
-        metadata={'domain': domain, 'transition_id': transition_id, 'epoch': row.epoch,
-                  'requested_backend': backend, 'revision': revision, 'outcome': 'draining'},
+        metadata={
+            'domain': domain,
+            'transition_id': transition_id,
+            'epoch': row.epoch,
+            'requested_backend': backend,
+            'revision': revision,
+            'outcome': 'draining',
+        },
     )
     return transition_id, feedback
 
 
 def stage_pre_activation_abort(
-    domain: str, *, transition_id: str, expected_epoch: int, actor_id: int,
+    domain: str,
+    *,
+    transition_id: str,
+    expected_epoch: int,
+    actor_id: int,
 ) -> dict[str, Any]:
     """Abort only a drain intent that has not entered provider mutation.
 
@@ -107,8 +134,12 @@ def stage_pre_activation_abort(
     Caller owns the same transaction and exclusive lock contract.
     """
     row = _locked_state(domain, expected_epoch)
-    if (row.active_source != 'legacy' or row.phase != 'draining'
-            or row.transition_id != transition_id or row.target_readiness is not None):
+    if (
+        row.active_source != 'legacy'
+        or row.phase != 'draining'
+        or row.transition_id != transition_id
+        or row.target_readiness is not None
+    ):
         raise ValueError('Storage transition cannot be aborted after target preparation.')
     row.target_readiness = None
     row.phase = 'idle'
@@ -118,16 +149,26 @@ def stage_pre_activation_abort(
     row.requested_revision = None
     row.updated_at = datetime.now(UTC)
     return stage_operational_activity(
-        user_id=actor_id, event_type=f'{domain}_storage_transition', status='info',
+        user_id=actor_id,
+        event_type=f'{domain}_storage_transition',
+        status='info',
         title='Storage Transition Aborted',
         message='Pre-activation intent cleared. Existing legacy backend remains authoritative.',
-        metadata={'domain': domain, 'transition_id': transition_id, 'epoch': row.epoch,
-                  'outcome': 'aborted_before_activation'},
+        metadata={
+            'domain': domain,
+            'transition_id': transition_id,
+            'epoch': row.epoch,
+            'outcome': 'aborted_before_activation',
+        },
     )
 
 
 def stage_transition_failure(
-    domain: str, *, transition_id: str, expected_epoch: int, actor_id: int,
+    domain: str,
+    *,
+    transition_id: str,
+    expected_epoch: int,
+    actor_id: int,
 ) -> dict[str, Any]:
     """Retain the pending target and fence after an interrupted transition."""
     row = _locked_state(domain, expected_epoch)
@@ -138,9 +179,10 @@ def stage_transition_failure(
     row.epoch += 1
     row.updated_at = datetime.now(UTC)
     return stage_operational_activity(
-        user_id=actor_id, event_type=f'{domain}_storage_transition', status='error',
+        user_id=actor_id,
+        event_type=f'{domain}_storage_transition',
+        status='error',
         title='Storage Transition Fenced',
         message='Transition interrupted. Runtime remains fenced pending coordinated recovery.',
-        metadata={'domain': domain, 'transition_id': transition_id, 'epoch': row.epoch,
-                  'outcome': 'failed'},
+        metadata={'domain': domain, 'transition_id': transition_id, 'epoch': row.epoch, 'outcome': 'failed'},
     )

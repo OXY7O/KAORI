@@ -37,12 +37,22 @@ def require_legacy_runtime_open(connection: Connection, domain: str) -> RuntimeS
     """
     if domain not in {'report', 'archive'}:
         raise ValueError('Unsupported storage domain.')
-    row = connection.execute(text(
-        'SELECT active_source, active_backend, active_revision, phase, epoch '
-        'FROM storage_runtime_authority WHERE domain = :domain',
-    ), {'domain': domain}).mappings().one_or_none()
+    row = (
+        connection.execute(
+            text(
+                'SELECT active_source, active_backend, active_revision, phase, epoch '
+                'FROM storage_runtime_authority WHERE domain = :domain',
+            ),
+            {'domain': domain},
+        )
+        .mappings()
+        .one_or_none()
+    )
     if row is None or (
-        row['active_source'], row['active_backend'], row['active_revision'], row['phase'],
+        row['active_source'],
+        row['active_backend'],
+        row['active_revision'],
+        row['phase'],
     ) != ('legacy', None, None, 'idle'):
         raise StorageRuntimeFenced('Storage runtime authority requires coordinated recovery.')
 
@@ -63,52 +73,87 @@ def _valid_previous(value: object) -> bool:
         and re.fullmatch(r'[a-f0-9]{64}', value['target_digest']) is not None
         and (
             (value['backend'] == 'local' and value['revision'] is None)
-            or (value['backend'] == 's3' and isinstance(value['revision'], str)
-                and re.fullmatch(r'[a-f0-9]{32}', value['revision']) is not None)
+            or (
+                value['backend'] == 's3'
+                and isinstance(value['revision'], str)
+                and re.fullmatch(r'[a-f0-9]{32}', value['revision']) is not None
+            )
         )
     )
 
 
 def require_committed_selection(
-    domain: str, backend: str | None, revision: str | None, epoch: int, receipt: object,
+    domain: str,
+    backend: str | None,
+    revision: str | None,
+    epoch: int,
+    receipt: object,
 ) -> RuntimeSelection:
     """Validate selector against the exact committed transaction receipt."""
     if (
-        domain not in {'report', 'archive'} or type(epoch) is not int or epoch < 1
+        domain not in {'report', 'archive'}
+        or type(epoch) is not int
+        or epoch < 1
         or not isinstance(receipt, dict)
-        or set(receipt) != {
-            'schema_version', 'domain', 'backend', 'revision', 'target_revision', 'target_digest',
-            'epoch', 'transition_id', 'estate_fingerprint', 'prepared_fingerprint', 'previous',
+        or set(receipt)
+        != {
+            'schema_version',
+            'domain',
+            'backend',
+            'revision',
+            'target_revision',
+            'target_digest',
+            'epoch',
+            'transition_id',
+            'estate_fingerprint',
+            'prepared_fingerprint',
+            'previous',
         }
-        or type(receipt['schema_version']) is not int or receipt['schema_version'] not in {1, 2}
-        or receipt['domain'] != domain or receipt['backend'] != backend or receipt['revision'] != revision
-        or type(receipt['epoch']) is not int or receipt['epoch'] != epoch
+        or type(receipt['schema_version']) is not int
+        or receipt['schema_version'] not in {1, 2}
+        or receipt['domain'] != domain
+        or receipt['backend'] != backend
+        or receipt['revision'] != revision
+        or type(receipt['epoch']) is not int
+        or receipt['epoch'] != epoch
         or not isinstance(receipt['target_revision'], str)
         or re.fullmatch(r'[a-f0-9]{32}', receipt['target_revision']) is None
         or not isinstance(receipt['transition_id'], str)
         or re.fullmatch(r'[a-f0-9]{32}', receipt['transition_id']) is None
-        or any(not isinstance(receipt[key], str) or re.fullmatch(r'[a-f0-9]{64}', receipt[key]) is None
-               for key in ('target_digest', 'prepared_fingerprint'))
-        or (receipt['schema_version'] == 1 and (
-            not isinstance(receipt['estate_fingerprint'], str)
-            or re.fullmatch(r'[a-f0-9]{64}', receipt['estate_fingerprint']) is None
-        ))
+        or any(
+            not isinstance(receipt[key], str) or re.fullmatch(r'[a-f0-9]{64}', receipt[key]) is None
+            for key in ('target_digest', 'prepared_fingerprint')
+        )
+        or (
+            receipt['schema_version'] == 1
+            and (
+                not isinstance(receipt['estate_fingerprint'], str)
+                or re.fullmatch(r'[a-f0-9]{64}', receipt['estate_fingerprint']) is None
+            )
+        )
         or (receipt['schema_version'] == 2 and receipt['estate_fingerprint'] is not None)
         or not _valid_previous(receipt['previous'])
         or not (
-            (backend == 'local' and revision is None)
-            or (backend == 's3' and revision == receipt['target_revision'])
+            (backend == 'local' and revision is None) or (backend == 's3' and revision == receipt['target_revision'])
         )
     ):
         raise StorageRuntimeFenced('Committed storage activation receipt is unqualified.')
     prepared_identity = {
-        'schema_version': receipt['schema_version'], 'domain': domain,
-        'transition_id': receipt['transition_id'], 'epoch': epoch - 1,
-        'backend': backend, 'revision': receipt['target_revision'], 'target_digest': receipt['target_digest'],
+        'schema_version': receipt['schema_version'],
+        'domain': domain,
+        'transition_id': receipt['transition_id'],
+        'epoch': epoch - 1,
+        'backend': backend,
+        'revision': receipt['target_revision'],
+        'target_digest': receipt['target_digest'],
     }
-    fingerprint = hashlib.sha256(json.dumps(
-        prepared_identity, sort_keys=True, separators=(',', ':'),
-    ).encode()).hexdigest()
+    fingerprint = hashlib.sha256(
+        json.dumps(
+            prepared_identity,
+            sort_keys=True,
+            separators=(',', ':'),
+        ).encode()
+    ).hexdigest()
     if receipt['prepared_fingerprint'] != fingerprint:
         raise StorageRuntimeFenced('Committed storage prepared fingerprint differs.')
     return RuntimeSelection('committed', backend, revision, epoch, receipt['target_digest'])
@@ -117,10 +162,17 @@ def require_committed_selection(
 def _read_state(connection: Connection, domain: str) -> Any:
     if domain not in {'report', 'archive'}:
         raise ValueError('Unsupported storage domain.')
-    row = connection.execute(text(
-        'SELECT active_source, active_backend, active_revision, phase, epoch, active_receipt '
-        'FROM storage_runtime_authority WHERE domain = :domain',
-    ), {'domain': domain}).mappings().one_or_none()
+    row = (
+        connection.execute(
+            text(
+                'SELECT active_source, active_backend, active_revision, phase, epoch, active_receipt '
+                'FROM storage_runtime_authority WHERE domain = :domain',
+            ),
+            {'domain': domain},
+        )
+        .mappings()
+        .one_or_none()
+    )
     if row is None:
         raise StorageRuntimeFenced('Storage runtime authority is missing.')
     return row

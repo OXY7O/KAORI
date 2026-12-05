@@ -97,12 +97,19 @@ def build_active_storage_profile(domain: str) -> StorageProfile:
         return build_storage_profile(domain)
     root = Path(current_app.instance_path)
     fields: dict[str, Any] = {
-        'name': domain, 'backend': 'fenced', 'local_root': root,
+        'name': domain,
+        'backend': 'fenced',
+        'local_root': root,
         'download_cache': root / 'committed-artifact-cache',
-        's3_bucket': '', 's3_region': '', 's3_endpoint_url': None,
-        's3_access_key_id': None, 's3_secret_access_key': None,
-        's3_prefix': '', 's3_force_path_style': False,
-        'runtime_source': selection.source, 'runtime_epoch': selection.epoch,
+        's3_bucket': '',
+        's3_region': '',
+        's3_endpoint_url': None,
+        's3_access_key_id': None,
+        's3_secret_access_key': None,
+        's3_prefix': '',
+        's3_force_path_style': False,
+        'runtime_source': selection.source,
+        'runtime_epoch': selection.epoch,
     }
     if selection.source == 'fenced':
         return StorageProfile(**fields)
@@ -111,17 +118,24 @@ def build_active_storage_profile(domain: str) -> StorageProfile:
         if local.verified_digest != selection.target_digest:
             raise ValueError('Committed Local presentation identity differs.')
         fields.update(
-            backend='local', local_root=Path(local.root_dir),
-            revision=local.revision, target_digest=local.verified_digest,
+            backend='local',
+            local_root=Path(local.root_dir),
+            revision=local.revision,
+            target_digest=local.verified_digest,
         )
     elif selection.backend == 's3' and selection.revision is not None:
         target = require_custodied_generation(domain, selection.revision)
         if target.approved_target_digest != selection.target_digest:
             raise ValueError('Committed S3 presentation identity differs.')
         fields.update(
-            backend='s3', revision=target.revision, target_digest=target.approved_target_digest,
-            s3_bucket=target.bucket, s3_region=target.region, s3_endpoint_url=target.endpoint_url,
-            s3_prefix=target.prefix, s3_force_path_style=target.force_path_style,
+            backend='s3',
+            revision=target.revision,
+            target_digest=target.approved_target_digest,
+            s3_bucket=target.bucket,
+            s3_region=target.region,
+            s3_endpoint_url=target.endpoint_url,
+            s3_prefix=target.prefix,
+            s3_force_path_style=target.force_path_style,
         )
     else:
         raise ValueError('Committed presentation selector is unqualified.')

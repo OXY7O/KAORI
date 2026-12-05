@@ -54,8 +54,10 @@ class S3ArtifactStorage:
         normalized_access_key = normalize_optional_string(access_key_id)
         normalized_secret_key = normalize_optional_string(secret_access_key)
         if strict_profile and (
-            not normalized_access_key or not normalized_secret_key
-            or not endpoint_url or not endpoint_url.startswith('https://')
+            not normalized_access_key
+            or not normalized_secret_key
+            or not endpoint_url
+            or not endpoint_url.startswith('https://')
             or not explicit_tls_trust
         ):
             raise ValueError('Committed S3 profile requires explicit credentials and TLS.')

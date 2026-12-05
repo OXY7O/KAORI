@@ -77,9 +77,12 @@ def _storage_runtime_lock(domain: str, *, exclusive: bool, paired: bool = False)
             acquired = False
             try:
                 try:
-                    acquired = bool(connection.execute(
-                        text(f'SELECT {acquire}(hashtext(:key))'), {'key': key},
-                    ).scalar())
+                    acquired = bool(
+                        connection.execute(
+                            text(f'SELECT {acquire}(hashtext(:key))'),
+                            {'key': key},
+                        ).scalar()
+                    )
                     connection.commit()
                 except BaseException:
                     # A transport error may occur after PostgreSQL granted
@@ -111,9 +114,12 @@ def _storage_runtime_lock(domain: str, *, exclusive: bool, paired: bool = False)
                     try:
                         # A failed state query can leave an aborted SQL transaction.
                         connection.rollback()
-                        released = bool(connection.execute(
-                            text(f'SELECT {release}(hashtext(:key))'), {'key': key},
-                        ).scalar())
+                        released = bool(
+                            connection.execute(
+                                text(f'SELECT {release}(hashtext(:key))'),
+                                {'key': key},
+                            ).scalar()
+                        )
                         connection.commit()
                         if not released:
                             raise StorageRuntimeBusy('Storage runtime lock ownership was lost.')
@@ -238,6 +244,7 @@ def require_exclusive_runtime_lock(domain: str) -> None:
 
 def storage_operation(domain: str) -> Callable[[Callable[_P, _R]], Callable[_P, _R]]:
     """Keep a canonical synchronous operation fenced through its return/commit."""
+
     def decorate(function: Callable[_P, _R]) -> Callable[_P, _R]:
         @wraps(function)
         def guarded(*args: _P.args, **kwargs: _P.kwargs) -> _R:
