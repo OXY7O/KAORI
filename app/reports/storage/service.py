@@ -9,7 +9,6 @@ from typing import Any
 from uuid import uuid4
 
 from flask import current_app, g
-from sqlalchemy import func, select
 from werkzeug.exceptions import HTTPException
 
 from app.artifact_storage.artifact_binding import open_bound_reader
@@ -25,6 +24,7 @@ from app.extensions.db import db
 from app.models.job import JobExecution
 from app.models.report import Report
 from app.reports.storage import verification as storage_check
+from app.reports.storage.errors import ReportStorageUnavailable as ReportStorageUnavailable
 from app.reports.storage.health import (
     build_local_storage_health,
     build_report_storage_configuration,
@@ -32,8 +32,21 @@ from app.reports.storage.health import (
     build_storage_artifact_summary,
     build_storage_retention_policy,
 )
+from app.reports.storage.integrity import scan_integrity
 from app.reports.storage.local import build_local_report_storage
 from app.reports.storage.openbao_credentials import ReportOpenBaoCredentialError
+from app.reports.storage.readiness_presentation import (
+    _format_storage_backend_label,
+    credential_source_unqualified_status,
+    development_configuration_required_status,
+    local_status,
+    openbao_unqualified_status,
+    s3_configuration_incomplete_status,
+    s3_connected_status,
+    s3_unreachable_status,
+    s3_write_verification_required_status,
+    unsupported_status,
+)
 from app.reports.storage.s3 import build_s3_report_storage
 from app.reports.storage.state import (
     clear_shared_report_storage_status,
@@ -44,6 +57,18 @@ from app.reports.storage.state import (
     publish_shared_report_storage_status,
     require_published_report_storage_status,
 )
+from app.reports.storage.workspace_presentation import (
+    STORAGE_WORKSPACES as STORAGE_WORKSPACES,
+)
+from app.reports.storage.workspace_presentation import (
+    build_storage_integrity_presentation as build_storage_integrity_presentation,
+)
+from app.reports.storage.workspace_presentation import (
+    build_storage_operations_posture as build_storage_operations_posture,
+)
+from app.reports.storage.workspace_presentation import (
+    normalize_storage_workspace as normalize_storage_workspace,
+)
 
 SUPPORTED_REPORT_STORAGE_BACKENDS = {
     'local',
@@ -51,192 +76,9 @@ SUPPORTED_REPORT_STORAGE_BACKENDS = {
 }
 
 
-STORAGE_WORKSPACES = {
-    'overview',
-    'integrity',
-    'retention',
-}
-
-
-def normalize_storage_workspace(value: str | None) -> str:
-    normalized = str(value or 'overview').strip().lower()
-    return normalized if normalized in STORAGE_WORKSPACES else 'overview'
-
-
-def build_storage_operations_posture(
-    *,
-    backend_name: str,
-    backend_status: dict[str, Any],
-    artifact_summary: dict[str, Any],
-    readiness_monitor: dict[str, Any],
-) -> dict[str, Any]:
-    read_available = bool(backend_status.get('read_available', False))
-    write_available = bool(backend_status.get('write_available', False))
-    reachable = bool(backend_status.get('reachable', False))
-    verification_required = bool(backend_status.get('write_verification_required', False))
-
-    if write_available:
-        status_label = 'Storage Ready'
-        status_tone = 'normal'
-        title = 'Artifact Storage Ready'
-        description = (
-            'The active backend is ready for report generation, downloads, scheduled execution, '
-            'and retained artifact verification.'
-        )
-        tip_title = 'Use Strong Verification for Recovery Events'
-        tip_text = (
-            'Automatic readiness is intentionally lightweight. Run Verify Storage after a write failure, '
-            'endpoint or credential change, or recovery from a storage outage.'
-        )
-    elif read_available and verification_required:
-        status_label = 'Verification Required'
-        status_tone = 'warning'
-        title = 'Write Verification Required'
-        description = (
-            'Existing artifacts remain readable, but new artifact writes stay paused until '
-            'strong storage verification succeeds.'
-        )
-        tip_title = 'Complete Strong Verification Before Resuming Writes'
-        tip_text = (
-            'Connectivity has recovered, but write readiness is still guarded. Use Verify Storage to '
-            'confirm the write, existence, and cleanup path before retrying generation.'
-        )
-    elif backend_status.get('state') == 'misconfigured':
-        status_label = 'Needs Review'
-        status_tone = 'warning'
-        title = 'Artifact Storage Configuration Needs Review'
-        description = str(backend_status.get('description') or 'Storage access is not qualified.')
-        tip_title = 'Review Storage Authority'
-        tip_text = 'Restore qualified configuration and complete Verify Storage before resuming writes.'
-    elif backend_status.get('state') == 'unsupported':
-        status_label = 'Needs Review'
-        status_tone = 'warning'
-        title = 'Unsupported Artifact Storage Backend'
-        description = 'The configured artifact backend is unsupported. All new artifact writes remain paused.'
-        tip_title = 'Correct Storage Configuration'
-        tip_text = 'Use the supported local or s3 backend and verify readiness before generating artifacts.'
-    elif reachable:
-        status_label = 'Needs Review'
-        status_tone = 'warning'
-        title = 'Artifact Writes Paused'
-        description = 'The active backend is reachable, but the report artifact write path is not ready.'
-        tip_title = 'Review the Write Path'
-        tip_text = (
-            'Check bucket or directory permissions, object prefix, and backend configuration. After the '
-            'write path is corrected, run Verify Storage before resuming report generation.'
-        )
-    else:
-        status_label = 'Disconnected'
-        status_tone = 'warning'
-        title = 'Artifact Execution Paused'
-        description = (
-            'Storage-dependent generation, downloads, verification, and scheduled artifact execution '
-            'remain paused until backend connectivity is restored.'
-        )
-        tip_title = 'Restore Connectivity First'
-        tip_text = (
-            'Check the endpoint or filesystem path, credentials, bucket access, and network reachability. '
-            'After recovery, run Verify Storage before allowing new artifact writes.'
-        )
-
-    return {
-        'status_label': status_label,
-        'status_tone': status_tone,
-        'title': title,
-        'description': description,
-        'backend_label': str(backend_status.get('label') or backend_name.upper()),
-        'read_label': 'Available' if read_available else 'Paused',
-        'read_tone': 'normal' if read_available else 'warning',
-        'write_label': 'Ready' if write_available else 'Paused',
-        'write_tone': 'normal' if write_available else 'warning',
-        'verification_label': 'Required' if verification_required else 'Not Required',
-        'verification_tone': 'warning' if verification_required else 'normal',
-        'monitor_label': 'Automatic' if readiness_monitor.get('enabled') else 'Manual',
-        'monitor_tone': 'normal' if readiness_monitor.get('enabled') else 'unknown',
-        'ready_reports': int(artifact_summary.get('ready_reports', 0) or 0),
-        'checked_label': str(readiness_monitor.get('checked_label') or 'Not Checked'),
-        'source_label': str(readiness_monitor.get('source_label') or 'Unknown'),
-        'tip_title': tip_title,
-        'tip_text': tip_text,
-    }
-
-
-def build_storage_integrity_presentation(result: dict[str, Any]) -> dict[str, Any]:
-    presented = dict(result or {})
-    samples: list[dict[str, Any]] = []
-    for item in list(presented.get('missing_samples') or []):
-        samples.append(
-            {
-                'report_id': item.get('report_id'),
-                'name': item.get('name') or 'Generated Report',
-                'backend': item.get('backend') or 'Unknown',
-                'reference': item.get('file_path') or 'Not Available',
-                'issue': 'Artifact reference is missing from the configured backend.',
-                'tone': 'critical',
-                'status': 'Missing',
-            }
-        )
-    for item in list(presented.get('error_samples') or []):
-        samples.append(
-            {
-                'report_id': item.get('report_id'),
-                'name': item.get('name') or 'Generated Report',
-                'backend': item.get('backend') or 'Unknown',
-                'reference': item.get('file_path') or 'Not Available',
-                'issue': item.get('error') or 'Storage verification returned an error.',
-                'tone': 'warning',
-                'status': 'Error',
-            }
-        )
-    presented['review_samples'] = samples
-    checked = int(presented.get('checked_count') or 0)
-    available = int(presented.get('available_count') or 0)
-    missing = int(presented.get('missing_count') or 0)
-    errors = int(presented.get('error_count') or 0)
-    total = int(presented.get('total_reference_count') or 0)
-    limited = total > checked
-    if errors:
-        status, tone = 'Errors Detected', 'critical'
-    elif missing:
-        status, tone = 'Missing Artifacts', 'critical'
-    elif limited:
-        status, tone = 'Partial Coverage', 'warning'
-    elif checked == 0:
-        status, tone = 'No References', 'unknown'
-    else:
-        status, tone = 'Verified Sample', 'normal'
-    presented.update(
-        {
-            'checked': checked,
-            'available': available,
-            'missing': missing,
-            'errors': errors,
-            'status': status,
-            'tone': tone,
-            'total_reference_count': total,
-            'is_limited': limited,
-            'coverage_label': f'{checked} of {total} retained references checked',
-        }
-    )
-    return presented
-
-
 _STORAGE_STATUS_CACHE_KEY = '_kaori_report_storage_status'
 _PROCESS_STORAGE_STATUS_CACHE: dict[tuple[object, ...], tuple[float, dict[str, Any]]] = {}
 _PROCESS_STORAGE_STATUS_CACHE_LOCK = Lock()
-
-
-class ReportStorageUnavailable(RuntimeError):
-    """Raised when a configured artifact backend cannot be reached safely."""
-
-
-def _format_storage_backend_label(backend_name: str) -> str:
-    normalized = str(backend_name or '').lower().strip()
-    if normalized == 's3':
-        return 'S3-compatible storage'
-    if normalized == 'local':
-        return 'Local filesystem'
-    return 'Report storage'
 
 
 def _get_storage_status_cache_ttl_seconds() -> int:
@@ -338,6 +180,31 @@ def _cache_storage_status(
     return published
 
 
+def _get_current_cached_status(
+    normalized_backend: str, fingerprint: str, cache: dict[str, dict[str, Any]]
+) -> dict[str, Any] | None:
+    def matches_current(status: dict[str, Any] | None) -> bool:
+        return bool(
+            status is not None
+            and status.get('config_fingerprint') == fingerprint
+            and get_storage_config_fingerprint(normalized_backend) == fingerprint
+        )
+
+    cached = cache.get(normalized_backend)
+    if cached is not None and matches_current(cached):
+        return cached
+    shared_status = get_shared_report_storage_status(normalized_backend)
+    if shared_status is not None and matches_current(shared_status):
+        cache[normalized_backend] = shared_status
+        _set_process_cached_storage_status(normalized_backend, shared_status)
+        return shared_status
+    process_cached = _get_process_cached_storage_status(normalized_backend)
+    if process_cached is not None and matches_current(process_cached):
+        cache[normalized_backend] = process_cached
+        return process_cached
+    return None
+
+
 def get_report_storage_backend_status(
     backend_name: str | None = None,
     *,
@@ -366,48 +233,10 @@ def get_report_storage_backend_status(
         return _cache_storage_status(backend, status, source=source, expected_fingerprint=fingerprint)
 
     if normalized_backend not in SUPPORTED_REPORT_STORAGE_BACKENDS:
-        return cache_status(
-            normalized_backend,
-            {
-                'backend': normalized_backend or 'unknown',
-                'label': _format_storage_backend_label(normalized_backend),
-                'configured': False,
-                'reachable': False,
-                'available': False,
-                'read_available': False,
-                'write_available': False,
-                'state': 'unsupported',
-                'status': 'Needs Review',
-                'tone': 'amber',
-                'icon': 'circle-alert',
-                'title': 'Storage Configuration Needs Review',
-                'description': 'The configured report storage backend is not supported.',
-                'action_label': 'Review Storage',
-            },
-            source=source,
-        )
+        return cache_status(normalized_backend, unsupported_status(normalized_backend), source=source)
 
     if normalized_backend == 's3' and development_report_storage():
-        return cache_status(
-            normalized_backend,
-            {
-                'backend': 's3',
-                'label': 'S3-compatible storage',
-                'configured': False,
-                'reachable': False,
-                'available': False,
-                'read_available': False,
-                'write_available': False,
-                'state': 'misconfigured',
-                'status': 'Configuration Required',
-                'tone': 'amber',
-                'icon': 'database',
-                'title': 'Configure Report S3 Storage',
-                'description': 'Save, verify and apply an encrypted S3 configuration in Reports Storage. Legacy credentials are not used in development.',
-                'action_label': 'Configure Storage',
-            },
-            source=source,
-        )
+        return cache_status(normalized_backend, development_configuration_required_status(), source=source)
 
     if normalized_backend == 's3':
         from app.artifact_storage.database_cutover import database_configuration_ready
@@ -418,49 +247,13 @@ def get_report_storage_backend_status(
         if selected_source == 'unsupported' or (
             selected_source == 'database' and not database_configuration_ready('report')
         ):
-            return cache_status(
-                normalized_backend,
-                {
-                    'backend': 's3',
-                    'label': 'S3-compatible storage',
-                    'configured': False,
-                    'reachable': False,
-                    'available': False,
-                    'read_available': False,
-                    'write_available': False,
-                    'state': 'misconfigured',
-                    'status': 'Needs Review',
-                    'tone': 'amber',
-                    'icon': 'cloud-off',
-                    'title': 'Storage Credential Source Is Unqualified',
-                    'description': 'Review the selected revision and approved storage destination.',
-                    'action_label': 'Review Storage',
-                },
-                source=source,
-            )
+            return cache_status(normalized_backend, credential_source_unqualified_status(), source=source)
 
     cache = _get_storage_status_cache()
-
-    def matches_current(status: dict[str, Any] | None) -> bool:
-        return bool(
-            status is not None
-            and status.get('config_fingerprint') == fingerprint
-            and get_storage_config_fingerprint(normalized_backend) == fingerprint
-        )
-
     if not force:
-        cached = cache.get(normalized_backend)
-        if cached is not None and matches_current(cached):
+        cached = _get_current_cached_status(normalized_backend, fingerprint, cache)
+        if cached is not None:
             return cached
-        shared_status = get_shared_report_storage_status(normalized_backend)
-        if shared_status is not None and matches_current(shared_status):
-            cache[normalized_backend] = shared_status
-            _set_process_cached_storage_status(normalized_backend, shared_status)
-            return shared_status
-        process_cached = _get_process_cached_storage_status(normalized_backend)
-        if process_cached is not None and matches_current(process_cached):
-            cache[normalized_backend] = process_cached
-            return process_cached
 
     previous_shared_status = storage_check.get_stale_shared_storage_status(normalized_backend)
     if normalized_backend == 'local':
@@ -468,56 +261,12 @@ def get_report_storage_backend_status(
         readable = bool(health.get('root_exists', False))
         writable = bool(health.get('root_writable', False))
         available = readable and writable
-        return cache_status(
-            normalized_backend,
-            {
-                'backend': 'local',
-                'label': 'Local filesystem',
-                'configured': True,
-                'reachable': readable,
-                'available': available,
-                'read_available': readable,
-                'write_available': writable,
-                'state': 'ready' if available else 'unavailable',
-                'status': 'Connected' if available else 'Needs Review',
-                'tone': 'green' if available else 'amber',
-                'icon': 'hard-drive' if available else 'circle-alert',
-                'title': 'Local Report Storage Is Ready' if available else 'Local Report Storage Needs Review',
-                'description': (
-                    'The local report storage path is writable.'
-                    if available
-                    else 'KAORI cannot write to the configured local report storage path. Existing report records remain available.'
-                ),
-                'action_label': 'Review Storage',
-            },
-            source=source,
-        )
+        return cache_status(normalized_backend, local_status(readable, writable, available), source=source)
 
     health = build_s3_storage_health()
     configured = bool(health.get('configuration_complete', False))
     if not configured:
-        return cache_status(
-            normalized_backend,
-            {
-                'backend': 's3',
-                'label': 'S3-compatible storage',
-                'configured': False,
-                'reachable': False,
-                'available': False,
-                'read_available': False,
-                'write_available': False,
-                'state': 'misconfigured',
-                'status': 'Needs Review',
-                'tone': 'amber',
-                'icon': 'cloud-off',
-                'title': 'S3 Storage Configuration Is Incomplete',
-                'description': (
-                    'KAORI will keep report pages available, but generation and download actions remain paused until the bucket and S3 dependency are configured.'
-                ),
-                'action_label': 'Review Storage',
-            },
-            source=source,
-        )
+        return cache_status(normalized_backend, s3_configuration_incomplete_status(), source=source)
 
     if fallback := storage_check.request_readiness_fallback(normalized_backend, previous_shared_status, force=force):
         if get_storage_config_fingerprint(normalized_backend) != fingerprint:
@@ -529,110 +278,22 @@ def get_report_storage_backend_status(
         if callable(test_connection):
             test_connection()
     except ReportOpenBaoCredentialError:
-        return cache_status(
-            normalized_backend,
-            {
-                'backend': 's3',
-                'label': 'S3-compatible storage',
-                'configured': True,
-                'reachable': False,
-                'available': False,
-                'read_available': False,
-                'write_available': False,
-                'write_verification_required': True,
-                'state': 'misconfigured',
-                'status': 'Needs Review',
-                'tone': 'amber',
-                'icon': 'shield-alert',
-                'title': 'Report Storage Credential Source Needs Review',
-                'description': (
-                    'The legacy OpenBao credential source could not be qualified before S3 access. '
-                    'Review the worker credential authority, then verify storage. '
-                    'Existing report records remain available.'
-                ),
-                'action_label': 'Verify Storage',
-            },
-            source=source,
-        )
+        return cache_status(normalized_backend, openbao_unqualified_status(), source=source)
     except Exception:
         current_app.logger.warning(
             'S3-compatible report storage is configured but unreachable.',
             exc_info=True,
         )
-        return cache_status(
-            normalized_backend,
-            {
-                'backend': 's3',
-                'label': 'S3-compatible storage',
-                'configured': True,
-                'reachable': False,
-                'available': False,
-                'read_available': False,
-                'write_available': False,
-                'state': 'unavailable',
-                'status': 'Disconnected',
-                'tone': 'amber',
-                'icon': 'cloud-off',
-                'title': 'S3 Report Storage Is Temporarily Unavailable',
-                'description': (
-                    'KAORI could not reach the configured S3 or MinIO endpoint. Report pages and database records remain available; S3-dependent generation, verification, and downloads are paused until connectivity returns. Artifacts on other reachable backends remain usable.'
-                ),
-                'action_label': 'Retry Connection',
-            },
-            source=source,
-        )
+        return cache_status(normalized_backend, s3_unreachable_status(), source=source)
 
     if (
         source != 'manual_verification'
         and previous_shared_status is not None
         and bool(previous_shared_status.get('write_verification_required', False))
     ):
-        return cache_status(
-            normalized_backend,
-            {
-                'backend': 's3',
-                'label': 'S3-compatible storage',
-                'configured': True,
-                'reachable': True,
-                'available': False,
-                'read_available': True,
-                'write_available': False,
-                'write_verification_required': True,
-                'state': 'degraded',
-                'status': 'Verification Required',
-                'tone': 'amber',
-                'icon': 'shield-alert',
-                'title': 'S3 Storage Is Reachable but Write Verification Is Required',
-                'description': (
-                    'KAORI can reach the configured S3 or MinIO bucket, but a previous write or strong verification failure remains unresolved. '
-                    'New report generation stays paused until Test Storage succeeds.'
-                ),
-                'action_label': 'Verify Storage',
-            },
-            source=source,
-        )
+        return cache_status(normalized_backend, s3_write_verification_required_status(), source=source)
 
-    return cache_status(
-        normalized_backend,
-        {
-            'backend': 's3',
-            'label': 'S3-compatible storage',
-            'configured': True,
-            'reachable': True,
-            'available': True,
-            'read_available': True,
-            'write_available': True,
-            'write_verification_required': False,
-            'state': 'ready',
-            'status': 'Connected',
-            'tone': 'green',
-            'icon': 'cloud-check',
-            'title': 'S3 Report Storage Is Connected',
-            'description': 'KAORI can reach the configured S3 or MinIO bucket for report artifacts.',
-            'action_label': 'Test Storage',
-        },
-        source=source,
-    )
+    return cache_status(normalized_backend, s3_connected_status(), source=source)
 
 
 def refresh_report_storage_readiness(
@@ -1190,130 +851,12 @@ def verify_report_storage_backend(
 def scan_report_storage_integrity(
     max_items: int = 500,
 ) -> dict[str, Any]:
-    max_items = max(1, min(int(max_items), 500))
-    reference_filter = (Report.file_path.is_not(None), Report.file_path != '')
-    total_reference_count = int(db.session.scalar(select(func.count(Report.id)).where(*reference_filter)) or 0)
-    checked_reports = (
-        db.session.execute(
-            select(
-                Report,
-            )
-            .where(*reference_filter)
-            .order_by(
-                Report.updated_at.desc(),
-                Report.id.desc(),
-            )
-            .limit(
-                max_items,
-            )
-        )
-        .scalars()
-        .all()
+    return scan_integrity(
+        max_items,
+        parse_uri=parse_report_storage_uri,
+        file_exists=report_file_exists,
+        probe_record=probe_report_record,
     )
-
-    available_count = 0
-    missing_count = 0
-    error_count = 0
-    backend_counts: dict[str, int] = {
-        'local': 0,
-        's3': 0,
-        'unknown': 0,
-    }
-    missing_samples: list[dict[str, str]] = []
-    error_samples: list[dict[str, str]] = []
-
-    for report in checked_reports:
-        stored_path = report.file_path or ''
-
-        try:
-            backend_name, _object_key = parse_report_storage_uri(
-                stored_path,
-            )
-        except ValueError:
-            backend_name = 'unknown'
-
-        backend_counts[backend_name] = (
-            backend_counts.get(
-                backend_name,
-                0,
-            )
-            + 1
-        )
-
-        try:
-            if report.storage_binding is None:
-                exists = report_file_exists(stored_path)
-            else:
-                probe = probe_report_record(report)
-                if not probe['reachable']:
-                    raise ReportStorageUnavailable('Historical report storage is unavailable.')
-                exists = bool(probe['exists'])
-        except Exception:
-            error_count += 1
-
-            if (
-                len(
-                    error_samples,
-                )
-                < 10
-            ):
-                error_samples.append(
-                    {
-                        'report_id': str(
-                            report.id,
-                        ),
-                        'name': report.name,
-                        'file_path': stored_path,
-                        'backend': backend_name,
-                        'error': 'Storage backend was unavailable during this integrity check.',
-                    }
-                )
-
-            continue
-
-        if exists:
-            available_count += 1
-            continue
-
-        missing_count += 1
-
-        if (
-            len(
-                missing_samples,
-            )
-            < 10
-        ):
-            missing_samples.append(
-                {
-                    'report_id': str(
-                        report.id,
-                    ),
-                    'name': report.name,
-                    'file_path': stored_path,
-                    'backend': backend_name,
-                }
-            )
-
-    checked_count = len(
-        checked_reports,
-    )
-
-    return {
-        'checked_count': checked_count,
-        'available_count': available_count,
-        'missing_count': missing_count,
-        'error_count': error_count,
-        'backend_counts': backend_counts,
-        'missing_samples': missing_samples,
-        'error_samples': error_samples,
-        'max_items': max_items,
-        'total_reference_count': total_reference_count,
-        'is_limited': checked_count < total_reference_count,
-        'is_healthy': checked_count > 0
-        and checked_count == total_reference_count
-        and missing_count == 0
-        and error_count == 0,
-    }
 
 
 def load_report_storage_workspace(

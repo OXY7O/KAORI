@@ -12,7 +12,7 @@ def read(path: str) -> str:
 
 
 def load_service_symbols(*names: str) -> dict[str, object]:
-    source = read('app/reports/storage/service.py')
+    source = read('app/reports/storage/workspace_presentation.py')
     tree = ast.parse(source)
     selected: list[ast.stmt] = []
     for node in tree.body:

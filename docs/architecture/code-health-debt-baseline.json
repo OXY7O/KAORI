@@ -214,7 +214,6 @@
     "app/platform_operations/jobs/routes.py::run_now": 168,
     "app/platform_operations/notifications/event_catalog.py::build_event_context": 186,
     "app/platform_operations/notifications/metadata.py::metadata_items": 180,
-    "app/reports/storage/service.py::get_report_storage_backend_status": 193,
     "app/storage/object_storage/inventory/tasks.py::sync_all_object_storage_task": 179
   },
   "module_line_limits": {
