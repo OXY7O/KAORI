@@ -9,16 +9,7 @@ from wtforms.validators import ValidationError
 
 from app.access.rbac.decorators import permission_required
 from app.common.http import htmx_target, is_htmx_request
-from app.infrastructure_automation.kubernetes.execution_compatibility import (
-    assess_kubespray_execution_compatibility,
-)
-from app.infrastructure_automation.kubernetes.plan_currentness import (
-    committed_kubespray_plan_currentness,
-)
-from app.infrastructure_automation.kubernetes.plan_dispatch import (
-    KubesprayPlanNotQualified,
-    dispatch_kubespray_plan_review,
-)
+from app.common.kubespray_contracts import KubesprayPlanNotQualified
 from app.integrations.binding_web import binding_response as _binding_response
 from app.integrations.domain_service import (
     BindingRegistryFilters,
@@ -33,7 +24,8 @@ from app.integrations.observability.metrics_source.providers import provider_def
 from app.integrations.orchestration.configuration_automation.frontpage import build_ansible_frontpage
 from app.integrations.orchestration.configuration_automation.providers.ansible.forms import AnsibleSourceConnectionForm
 from app.integrations.orchestration.configuration_automation.providers.ansible.preflight import (
-    committed_kubespray_preflight,
+    committed_automation_review_context,
+    dispatch_kubespray_plan_review,
 )
 from app.integrations.orchestration.configuration_automation.providers.ansible.proof import (
     issue_source_proof,
@@ -477,17 +469,13 @@ def ansible_connection_detail(instance_id: int) -> ResponseReturnValue:
         if is_htmx_request() and htmx_target() == 'ansible-inventory-registry'
         else 'integrations/orchestration/configuration_automation/providers/ansible/detail.html'
     )
-    preflight = committed_kubespray_preflight(connection)
+    review_context = committed_automation_review_context(connection)
     return render_template(
         template,
         connection=connection,
         source=connection.metadata_json or {},
         source_posture=source_validation_posture(connection),
-        kubespray_preflight=preflight.presentation(),
-        kubespray_execution_compatibility=assess_kubespray_execution_compatibility(
-            connection, preflight
-        ).presentation(),
-        kubespray_plan_currentness=committed_kubespray_plan_currentness(connection, preflight=preflight).presentation(),
+        **review_context,
         can_generate_review_plan=bool(
             connection.enabled and getattr(current_user, 'has_permission', lambda _: False)('jobs.execute')
         ),

@@ -7,13 +7,13 @@ from ipaddress import IPv4Address
 
 from sqlalchemy import select
 
+from app.common.kubespray_contracts import (
+    connection_resource as connection_resource,
+)
 from app.extensions.db import db
 from app.models.automation import AutomationRunTargetClaim
 from app.platform_operations.jobs.service import acquire_resource_admission_locks
 
-
-def connection_resource(connection_id: int) -> str:
-    return f'kubespray:connection:{connection_id}'
 
 
 def host_resource(host_id: str) -> str:

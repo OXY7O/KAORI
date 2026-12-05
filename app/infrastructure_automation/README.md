@@ -461,3 +461,7 @@ review-only job/grant as material authority. Canonical admitted worker
 operation, actual signed EE/runtime identity, independently approved
 disposable target, job/operation-specific grant and mandatory pre-use audit
 are still required before wiring this private transport to the worker.
+
+## Integration review dependency boundary (#6025)
+
+The shared pure `app.common.kubespray_contracts` owns the single immutable source-profile values, exact committed source-evidence predicate, reservation key contract and review rejection type; Infrastructure Automation retains authority over changes to those contracts. The Ansible Integration consumer uses the application-scoped `AnsibleAutomationPort` composed during blueprint registration. Automation retains the actual committed preflight, compatibility and Plan currentness projections, review-only dispatch, and transactional reservation check. Missing registration blocks review dispatch and reservation-sensitive source writes; it does not enable a fallback or authorize a Run. GitHub continues to own source transport and Git objects. No change to the source pin, job admission, mutation authority or target locks.

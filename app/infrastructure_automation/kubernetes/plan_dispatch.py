@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+from app.common.kubespray_contracts import (
+    KubesprayPlanNotQualified as KubesprayPlanNotQualified,
+)
 from app.infrastructure_automation.kubernetes.committed_preflight import committed_kubespray_preflight
 from app.infrastructure_automation.kubernetes.plan_review import (
     PLAN_OPERATION,
@@ -15,9 +18,6 @@ from app.platform_operations.jobs.dispatcher import (
     enqueue_canonical_job,
 )
 
-
-class KubesprayPlanNotQualified(ValueError):
-    """No usable current source, target, worker evidence, or review plan exists."""
 
 
 def dispatch_kubespray_plan_review(

@@ -11,13 +11,16 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 
+from app.common.kubespray_contracts import committed_source_state, connection_resource
 from app.common.pagination import paginate_query
 from app.extensions.db import db
-from app.infrastructure_automation.kubernetes.source_policy import committed_source_state
-from app.infrastructure_automation.target_claims import connection_resource, has_active_target_claim
 from app.integrations.orchestration.configuration_automation.providers.ansible.contract import (
     AnsibleConnectionInput,
     require_registration_policy,
+)
+from app.integrations.orchestration.configuration_automation.providers.ansible.preflight import (
+    AutomationReviewUnavailable,
+    require_automation_port,
 )
 from app.models.automation import AutomationInventoryAssignment, AutomationRunTargetClaim
 from app.models.cluster import Cluster
@@ -242,6 +245,14 @@ def update_source_connection(
 
 class SourceRevalidationDenied(ValueError):
     """Safe rejection of a conflicting or stale source revalidation."""
+
+
+def has_active_target_claim(key: str) -> bool:
+    """Use the domain-owned transactional reservation guard."""
+    try:
+        return require_automation_port().has_active_target_claim(key)
+    except AutomationReviewUnavailable:
+        raise SourceRevalidationDenied('Automation reservation admission is unavailable.') from None
 
 
 def commit_source_revalidation(connection: IntegrationInstance, *, evidence: dict[str, Any]) -> None:

@@ -10,11 +10,9 @@ from flask import render_template
 
 from app import create_app
 from app.common.pagination import build_pagination_window, pagination_payload
+from app.infrastructure_automation.kubernetes.committed_preflight import build_kubespray_preflight
 from app.integrations.orchestration.configuration_automation import frontpage, integration_module
 from app.integrations.orchestration.configuration_automation.providers.ansible import provider_implementation
-from app.integrations.orchestration.configuration_automation.providers.ansible.preflight import (
-    build_kubespray_preflight,
-)
 from app.integrations.orchestration.configuration_automation.providers.ansible.service import source_validation_posture
 from app.integrations.provider_matrix import provider_kind
 from app.integrations.taxonomy import get_capability_definition

@@ -10,10 +10,9 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from app import create_app
 from app.infrastructure_automation.kubernetes import committed_preflight
+from app.infrastructure_automation.kubernetes.committed_preflight import build_kubespray_preflight
 from app.integrations.orchestration.configuration_automation.providers.ansible import service as ansible_service
-from app.integrations.orchestration.configuration_automation.providers.ansible.preflight import (
-    build_kubespray_preflight,
-)
+from app.integrations.orchestration.configuration_automation.providers.ansible import preflight as automation_port
 from app.integrations.orchestration.configuration_automation.providers.ansible.service import (
     source_validation_posture,
 )
@@ -161,7 +160,6 @@ def test_positive_revalidation_denies_conflicts_without_persistence(monkeypatch,
 def test_valid_source_only_is_checked_but_all_operations_blocked():
     result = source_validation_posture(_connection())
     assert result['source_state'] == 'checked'
-    assert build_kubespray_preflight is committed_preflight.build_kubespray_preflight
     assert committed_preflight.build_kubespray_preflight(_connection()).gates[0].state == 'ready'
     assert result['source_label'] == 'Source Checked'
     assert result['source_tone'] == 'normal'
@@ -261,3 +259,47 @@ def test_superseded_source_and_toolchain_evidence_are_blocked_together():
     assert not posture['mutation_authorized']
     assert committed_preflight.build_kubespray_preflight(connection).gates[0].state == 'blocked'
     assert connection.metadata_json['source_sha'] == '831ab7c114b1c1ba777c08ab79c91415ad8d465d'
+
+
+def test_automation_review_port_is_composed_and_fails_closed():
+    from unittest.mock import Mock
+
+    from flask import Flask
+
+    from app.common.kubespray_contracts import KubesprayPlanNotQualified
+    from app.infrastructure_automation.kubernetes.integration_review import build_ansible_review_context
+    from app.infrastructure_automation.kubernetes.plan_dispatch import dispatch_kubespray_plan_review
+    from app.infrastructure_automation.target_claims import has_active_target_claim
+
+    app = create_app('testing')
+    with app.app_context():
+        port = automation_port.require_automation_port()
+        assert port.review_context is build_ansible_review_context
+        assert port.dispatch_plan_review is dispatch_kubespray_plan_review
+        assert port.has_active_target_claim is has_active_target_claim
+
+    with Flask(__name__).app_context():
+        connection = _connection()
+        with pytest.raises(automation_port.AutomationReviewUnavailable):
+            automation_port.committed_automation_review_context(connection)
+        with pytest.raises(KubesprayPlanNotQualified):
+            automation_port.dispatch_kubespray_plan_review(connection, user_id=7)
+        with pytest.raises(ansible_service.SourceRevalidationDenied):
+            ansible_service.has_active_target_claim('kubespray:connection:12')
+
+        from flask import current_app
+
+        review = Mock(return_value={'kubespray_preflight': {'state': 'blocked'}})
+        dispatch = Mock(return_value=(object(), False))
+        claim = Mock(return_value=True)
+        current_app.extensions[automation_port.AUTOMATION_REVIEW_EXTENSION] = automation_port.AnsibleAutomationPort(
+            review_context=review,
+            dispatch_plan_review=dispatch,
+            has_active_target_claim=claim,
+        )
+        assert automation_port.committed_automation_review_context(connection) == review.return_value
+        assert automation_port.dispatch_kubespray_plan_review(connection, user_id=7) == dispatch.return_value
+        assert ansible_service.has_active_target_claim('kubespray:connection:12') is True
+        review.assert_called_once_with(connection)
+        dispatch.assert_called_once_with(connection, user_id=7)
+        claim.assert_called_once_with('kubespray:connection:12')

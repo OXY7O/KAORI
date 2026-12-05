@@ -11,9 +11,16 @@ def register_blueprints(app: Flask) -> None:
     from app.access.users.routes import bp as users_bp
     from app.analytics.routes import analytics_bp
     from app.artifact_registry.routes import artifact_registry_bp
+    from app.infrastructure_automation.kubernetes.integration_review import build_ansible_review_context
+    from app.infrastructure_automation.kubernetes.plan_dispatch import dispatch_kubespray_plan_review
+    from app.infrastructure_automation.target_claims import has_active_target_claim
     from app.integrations.delivery.notification_channels.routes import notification_channels_bp
     from app.integrations.observability.alert_source.providers.alertmanager.application.routes import alertmanager_bp
     from app.integrations.observability.metrics_source.application.routes import metrics_bp
+    from app.integrations.orchestration.configuration_automation.providers.ansible.preflight import (
+        AUTOMATION_REVIEW_EXTENSION,
+        AnsibleAutomationPort,
+    )
     from app.integrations.registry.providers.harbor.application.routes import harbor_bp
     from app.integrations.routes import integrations_bp
     from app.integrations.secrets_management.secrets_pki.providers.openbao.routes import openbao_bp
@@ -77,6 +84,14 @@ def register_blueprints(app: Flask) -> None:
     from app.storage.object_storage.dashboard.routes import object_storage_dashboard_bp
     from app.storage.object_storage.inventory.routes import object_storage_inventory_bp
     from app.welcome.routes import welcome_bp
+
+    # Integrations consumes the Automation-owned read and reservation/dispatch
+    # contracts without importing execution-domain modules.
+    app.extensions[AUTOMATION_REVIEW_EXTENSION] = AnsibleAutomationPort(
+        review_context=build_ansible_review_context,
+        dispatch_plan_review=dispatch_kubespray_plan_review,
+        has_active_target_claim=has_active_target_claim,
+    )
 
     # Compose Secrets & PKI-owned committed PKI projections into Vault detail
     # without making the provider web route import the operational domain.

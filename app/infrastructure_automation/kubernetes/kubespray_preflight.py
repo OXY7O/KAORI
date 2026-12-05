@@ -14,9 +14,14 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
+from app.common.kubespray_contracts import (
+    KUBESPRAY_COMMIT as KUBESPRAY_COMMIT,
+)
+from app.common.kubespray_contracts import (
+    KUBESPRAY_RELEASE as KUBESPRAY_RELEASE,
+)
+
 KUBESPRAY_REPOSITORY = 'kubernetes-sigs/kubespray'
-KUBESPRAY_RELEASE = 'v2.32.0'
-KUBESPRAY_COMMIT = '9751ea6f63244e433a7a6263d9ecf381e57bb8e9'
 KUBESPRAY_KUBERNETES_MINOR = '1.36'
 KUBESPRAY_ANSIBLE_PACKAGE = '12.3.0'
 SUPPORTED_OPERATING_SYSTEMS = frozenset({('Ubuntu', '24.04'), ('OracleLinux', '9'), ('CentOSStream', '10')})
