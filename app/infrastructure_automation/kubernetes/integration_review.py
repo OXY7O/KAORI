@@ -4,14 +4,12 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
+from app.common.kubespray_contracts import KubesprayReviewContext
 from app.infrastructure_automation.kubernetes.committed_preflight import committed_kubespray_preflight
 from app.infrastructure_automation.kubernetes.execution_compatibility import assess_kubespray_execution_compatibility
 from app.infrastructure_automation.kubernetes.plan_currentness import committed_kubespray_plan_currentness
 
 if TYPE_CHECKING:
-    from app.integrations.orchestration.configuration_automation.providers.ansible.preflight import (
-        KubesprayReviewContext,
-    )
     from app.models.integration import IntegrationInstance
 
 

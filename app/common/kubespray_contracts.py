@@ -7,6 +7,8 @@ pure values without importing the operational execution domain.
 
 from __future__ import annotations
 
+from typing import Any, TypedDict
+
 KUBESPRAY_COMMIT = '9751ea6f63244e433a7a6263d9ecf381e57bb8e9'
 KUBESPRAY_RELEASE = 'v2.32.0'
 REPOSITORY = 'OXY7O/kaori-operations'
@@ -15,6 +17,12 @@ SOURCE_CANDIDATE_SHA = '63db48309cbb6d261c27cf54f60bfe885a21f770'
 PROFILE_KEY = 'kubernetes_lifecycle'
 ANSIBLE_CORE_VERSION = '2.19.15'
 ANSIBLE_RUNNER_VERSION = '2.4.3'
+
+
+class KubesprayReviewContext(TypedDict):
+    kubespray_preflight: dict[str, Any]
+    kubespray_execution_compatibility: dict[str, Any]
+    kubespray_plan_currentness: dict[str, Any]
 
 
 def committed_source_state(metadata: object) -> str:

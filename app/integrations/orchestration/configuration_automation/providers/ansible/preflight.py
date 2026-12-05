@@ -4,23 +4,17 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Protocol, TypedDict
+from typing import TYPE_CHECKING, Protocol
 
 from flask import current_app, has_app_context
 
-from app.common.kubespray_contracts import KubesprayPlanNotQualified
+from app.common.kubespray_contracts import KubesprayPlanNotQualified, KubesprayReviewContext
 
 if TYPE_CHECKING:
     from app.models.integration import IntegrationInstance
     from app.models.job import JobExecution
 
 AUTOMATION_REVIEW_EXTENSION = 'kaori_ansible_automation_review'
-
-
-class KubesprayReviewContext(TypedDict):
-    kubespray_preflight: dict[str, Any]
-    kubespray_execution_compatibility: dict[str, Any]
-    kubespray_plan_currentness: dict[str, Any]
 
 
 class PlanReviewDispatch(Protocol):
