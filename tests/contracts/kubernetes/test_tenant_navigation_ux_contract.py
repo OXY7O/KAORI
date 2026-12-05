@@ -220,9 +220,8 @@ def test_tenant_blocked_state_reuses_general_kubernetes_prerequisite_family() ->
     assert "page_hero.context_card('Tenant context'" not in blocked_hero
     assert 'cluster_blocked_action_label = "Open Cluster Integrations"' in blocked_hero
     assert "url_for('integrations.kubernetes')" in blocked_hero
-    assert (
-        "if current_user.is_authenticated and current_user.has_permission('integrations.manage') else none" in blocked_hero
-    )
+    permission_guard = "if current_user.is_authenticated and current_user.has_permission('integrations.manage') else none"
+    assert permission_guard in blocked_hero
 
 
 def test_tenant_readiness_matches_runtime_fallback_and_blocker_distinguishes_validation() -> None:
