@@ -459,6 +459,9 @@ class Config:
             'app.platform_operations.data_lifecycle.retention.tasks.verify_archive_storage_candidate': {
                 'queue': RETENTION_CELERY_QUEUE,
             },
+            'app.platform_operations.data_lifecycle.retention.tasks.apply_archive_storage': {
+                'queue': RETENTION_CELERY_QUEUE,
+            },
             'app.reports.storage.tasks.refresh_report_storage_readiness_task': {
                 'queue': REPORT_STORAGE_HEALTH_CELERY_QUEUE,
             },

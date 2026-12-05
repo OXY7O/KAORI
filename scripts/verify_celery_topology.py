@@ -270,6 +270,34 @@ def validate_automation_pilot(
     return errors
 
 
+def validate_development_activation(
+    run_services: list[str], lifecycle: str, canonical_services: set[str]
+) -> list[str]:
+    """The portable editor owns workspace only; guarded resume owns the fleet."""
+    errors: list[str] = []
+    if run_services != ['workspace']:
+        errors.append('Dev Container runServices must start only workspace.')
+    workers = re.search(r'(?m)^workers=\(([^)]*)\)', lifecycle)
+    names = workers.group(1).split() if workers else []
+    if set(names) != canonical_services or len(names) != len(canonical_services) or names[-1:] != ['beat']:
+        errors.append('Guarded development lifecycle worker inventory differs from canonical services.')
+    resume = re.search(r'(?ms)^  resume\)\n(.*?)^    ;;', lifecycle)
+    body = resume.group(1) if resume else ''
+    split = 'queue_workers=("${workers[@]:0:${#workers[@]}-1}")'
+    stop = '"${compose[@]}" stop beat'
+    if stop not in body or split not in body or body.index(stop) > body.index(split):
+        errors.append('Guarded resume must stop Beat and separate task workers before startup.')
+    for flags in ('--build --force-recreate', '--no-recreate'):
+        sequence = (
+            f'"${{compose[@]}}" up -d --no-deps {flags} "${{queue_workers[@]}}"\n'
+            '      verify_worker_replies\n'
+            f'      "${{compose[@]}}" up -d --no-deps {flags} beat'
+        )
+        if sequence not in body:
+            errors.append(f'Guarded resume must verify task workers before Beat ({flags}).')
+    return errors
+
+
 def validate(root: Path) -> list[str]:
     app_root = root / 'app'
     tasks = discover_tasks(app_root)
@@ -341,12 +369,13 @@ def validate(root: Path) -> list[str]:
         errors.append('Production registry-security-worker has no canonical registry-security hostname.')
 
     devcontainer_config = json.loads((root / '.devcontainer' / 'devcontainer.json').read_text(encoding='utf-8'))
-    run_services = set(devcontainer_config.get('runServices') or [])
-    if 'automation-worker' in run_services:
-        errors.append('Dev Container runServices must not start the opt-in automation worker.')
-    for service in sorted(canonical_development_services):
-        if service not in run_services:
-            errors.append(f'Dev Container runServices does not start {service}.')
+    errors.extend(
+        validate_development_activation(
+            devcontainer_config.get('runServices') or [],
+            (root / 'scripts/devcontainer/lifecycle.sh').read_text(encoding='utf-8'),
+            canonical_development_services,
+        )
+    )
 
     definitions_by_symbol = {f'{task.module}.{task.function}': task for task in tasks.values()}
     for symbol in sorted(discover_canonical_dispatch_targets(app_root)):
