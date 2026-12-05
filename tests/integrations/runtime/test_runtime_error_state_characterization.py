@@ -59,10 +59,9 @@ def test_runtime_audit_keeps_report_storage_outage_degraded_not_successful(monke
         assert 'active backend readiness state' in payload['storage_notice']
 
     artifact = SimpleNamespace(status='ready', file_path='fixture.pdf')
+    access = {'reachable': False, 'state': 'disconnected'}
     for verify in (False, True):
-        assert not report_service._can_download_artifact(
-            artifact, {'reachable': False, 'state': 'disconnected'}, False, verify
-        )
+        assert not report_service._can_download_artifact(artifact, access, False, verify)
 
     template = read('app/templates/reports/generated/index.html')
     assert 'data-generated-storage-degraded="true"' in template

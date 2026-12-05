@@ -84,9 +84,6 @@ def test_registration_action_produces_one_canonical_receipt_without_source_leak(
             raise SQLAlchemyError(diagnostic)
         return SimpleNamespace(id=17)
 
-    monkeypatch.setattr(routes, 'current_user', SimpleNamespace(id=42))
-    monkeypatch.setattr(routes, 'AnsibleSourceConnectionForm', FakeForm)
-    monkeypatch.setattr(routes, 'verify_public_kubespray_source', fake_verify)
     def issue_proof(form_values, evidence, actor_id, *, scope):
         assert form_values is values
         assert actor_id == 42
@@ -100,12 +97,11 @@ def test_registration_action_produces_one_canonical_receipt_without_source_leak(
         assert scope == ''
         return None if outcome == 'save_missing_proof' else {'status': 'source_checked'}
 
+    monkeypatch.setattr(routes, 'current_user', SimpleNamespace(id=42))
+    monkeypatch.setattr(routes, 'AnsibleSourceConnectionForm', FakeForm)
+    monkeypatch.setattr(routes, 'verify_public_kubespray_source', fake_verify)
     monkeypatch.setattr(routes, 'issue_source_proof', issue_proof)
-    monkeypatch.setattr(
-        routes,
-        'verified_source_proof',
-        verify_proof,
-    )
+    monkeypatch.setattr(routes, 'verified_source_proof', verify_proof)
     monkeypatch.setattr(routes, 'save_source_connection', fake_save)
     monkeypatch.setattr(routes, 'record_operational_activity', lambda **kwargs: captured.append(kwargs))
     monkeypatch.setattr(routes, 'get_navigation_notification_context', lambda **kwargs: {})
