@@ -32,9 +32,7 @@ def test_expected_archive_metadata_failure_rolls_back(monkeypatch, error):
 def test_unexpected_archive_metadata_failure_reaches_request_owner(monkeypatch):
     session = Mock()
     monkeypatch.setattr(storage_candidate, 'db', SimpleNamespace(session=session))
-    monkeypatch.setattr(
-        storage_candidate, 'candidate_presentation', Mock(side_effect=RuntimeError('fixture defect'))
-    )
+    monkeypatch.setattr(storage_candidate, 'candidate_presentation', Mock(side_effect=RuntimeError('fixture defect')))
     with Flask(__name__).app_context(), pytest.raises(RuntimeError, match='fixture defect'):
         storage_candidate.load_archive_candidate_presentation()
     session.rollback.assert_not_called()
