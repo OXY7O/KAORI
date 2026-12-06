@@ -13,7 +13,11 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from uuid import UUID
 
-from app.integrations.secrets_management.secrets_pki.providers.kv2_http import KV2HTTPTransport, SecretProviderError
+from app.integrations.secrets_management.secrets_pki.providers.kv2_http import (
+    KV2HTTPTransport,
+    KV2TransportPolicy,
+    SecretProviderError,
+)
 from app.integrations.secrets_management.secrets_pki.providers.openbao.client import OpenBaoClient
 from app.integrations.secrets_management.secrets_pki.providers.openbao.policy_contract import (
     _policy,
@@ -104,9 +108,11 @@ def inspect_issuer_candidate(*, scope: str, cluster_id: str, token: str) -> Issu
             raise _deny()
         transport = KV2HTTPTransport(
             endpoint='https://secret-store:8200',
-            provider_label=OpenBaoClient.provider_label,
-            allowed_origins_env=OpenBaoClient.allowed_origins_env,
-            ca_bundle_env=OpenBaoClient.ca_bundle_env,
+            policy=KV2TransportPolicy(
+                provider_label=OpenBaoClient.provider_label,
+                allowed_origins_env=OpenBaoClient.allowed_origins_env,
+                ca_bundle_env=OpenBaoClient.ca_bundle_env,
+            ),
         )
         _require_current_cluster(transport, cluster_id=cluster_id)
         started = datetime.now(UTC)

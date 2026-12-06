@@ -16,7 +16,10 @@ from app.common.kubespray_inventory_contracts import (
 from app.common.local_provider_policy import require_local_inventory_provider_scope as _require_local_provider_scope
 from app.common.secret_provider_contracts import SecretProviderError
 from app.extensions.db import db
-from app.integrations.secrets_management.secrets_pki.providers.kv2_http import KV2HTTPTransport
+from app.integrations.secrets_management.secrets_pki.providers.kv2_http import (
+    KV2HTTPTransport,
+    KV2TransportPolicy,
+)
 from app.integrations.secrets_management.secrets_pki.providers.openbao.client import (
     OpenBaoClient,
     _verify_inspection_authority,
@@ -69,9 +72,11 @@ def _qualified_transport(provider_id: int, *, cluster_id: str, mount: str) -> tu
         raise SecretProviderError('Explicit provider-specific CA trust is required.')
     transport = KV2HTTPTransport(
         endpoint=endpoint,
-        provider_label=provider.provider_label,
-        allowed_origins_env=provider.allowed_origins_env,
-        ca_bundle_env=provider.ca_bundle_env,
+        policy=KV2TransportPolicy(
+            provider_label=provider.provider_label,
+            allowed_origins_env=provider.allowed_origins_env,
+            ca_bundle_env=provider.ca_bundle_env,
+        ),
         namespace=namespace,
     )
     if transport.endpoint != endpoint:

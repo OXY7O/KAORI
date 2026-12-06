@@ -9,7 +9,10 @@ import sys
 from datetime import UTC, datetime
 from getpass import getpass
 
-from app.integrations.secrets_management.secrets_pki.providers.kv2_http import KV2HTTPTransport
+from app.integrations.secrets_management.secrets_pki.providers.kv2_http import (
+    KV2HTTPTransport,
+    KV2TransportPolicy,
+)
 from app.integrations.secrets_management.secrets_pki.providers.openbao import bootstrap
 from app.reports.storage import publication_handoff as handoff
 from scripts.report_native_publication import publish_as_native_workload, publish_as_operator, verify_policy
@@ -33,9 +36,11 @@ def main() -> None:
             raise ValueError('Approved CA required')
         transport = KV2HTTPTransport(
             endpoint=bootstrap.ENDPOINT,
-            provider_label='OpenBao',
-            allowed_origins_env='INTEGRATION_OPENBAO_ALLOWED_ORIGINS',
-            ca_bundle_env='INTEGRATION_OPENBAO_CA_BUNDLE',
+            policy=KV2TransportPolicy(
+                provider_label='OpenBao',
+                allowed_origins_env='INTEGRATION_OPENBAO_ALLOWED_ORIGINS',
+                ca_bundle_env='INTEGRATION_OPENBAO_CA_BUNDLE',
+            ),
         )
         if input(f'Confirm isolated publication operation {approved.operation}: ') != approved.operation:
             raise ValueError('Operation not confirmed')

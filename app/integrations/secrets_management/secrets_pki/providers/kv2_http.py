@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 import re
 from contextlib import nullcontext
+from dataclasses import dataclass
 from time import perf_counter
 from typing import Any
 
@@ -27,6 +28,17 @@ _HEALTH_STATUS = {
 }
 
 
+@dataclass(frozen=True, slots=True, repr=False)
+class KV2TransportPolicy:
+    """Concrete provider origin and mutually exclusive CA trust sources."""
+
+    provider_label: str
+    allowed_origins_env: str
+    ca_bundle_env: str | None
+    committed_provider: str | None = None
+    tls_ca_pem: str | None = None
+
+
 class KV2HTTPTransport:
     """Shared HTTPS transport and unauthenticated status, independent of AppRole."""
 
@@ -34,14 +46,15 @@ class KV2HTTPTransport:
         self,
         *,
         endpoint: str,
-        provider_label: str,
-        allowed_origins_env: str,
-        ca_bundle_env: str | None,
-        committed_provider: str | None = None,
-        tls_ca_pem: str | None = None,
+        policy: KV2TransportPolicy,
         namespace: str | None = None,
         timeout: int = 5,
     ) -> None:
+        provider_label = policy.provider_label
+        allowed_origins_env = policy.allowed_origins_env
+        ca_bundle_env = policy.ca_bundle_env
+        committed_provider = policy.committed_provider
+        tls_ca_pem = policy.tls_ca_pem
         if not allowed_origins_env or (ca_bundle_env == '') or (ca_bundle_env and tls_ca_pem is not None):
             raise SecretProviderError('A concrete, unambiguous provider transport policy is required.')
         if tls_ca_pem is not None:
@@ -194,11 +207,13 @@ class KV2HTTPClient(KV2HTTPTransport):
     ) -> None:
         super().__init__(
             endpoint=endpoint,
-            provider_label=self.provider_label,
-            allowed_origins_env=self.allowed_origins_env,
-            ca_bundle_env=None if self.instance_ca_owned else self.ca_bundle_env,
-            committed_provider=self.committed_provider,
-            tls_ca_pem=tls_ca_pem,
+            policy=KV2TransportPolicy(
+                provider_label=self.provider_label,
+                allowed_origins_env=self.allowed_origins_env,
+                ca_bundle_env=None if self.instance_ca_owned else self.ca_bundle_env,
+                committed_provider=self.committed_provider,
+                tls_ca_pem=tls_ca_pem,
+            ),
             namespace=namespace,
             timeout=timeout,
         )
@@ -219,11 +234,13 @@ class KV2HTTPClient(KV2HTTPTransport):
         """Read unauthenticated status through the concrete provider's TLS policy."""
         return KV2HTTPTransport(
             endpoint=endpoint,
-            provider_label=cls.provider_label,
-            allowed_origins_env=cls.allowed_origins_env,
-            ca_bundle_env=None if cls.instance_ca_owned else cls.ca_bundle_env,
-            committed_provider=cls.committed_provider,
-            tls_ca_pem=tls_ca_pem,
+            policy=KV2TransportPolicy(
+                provider_label=cls.provider_label,
+                allowed_origins_env=cls.allowed_origins_env,
+                ca_bundle_env=None if cls.instance_ca_owned else cls.ca_bundle_env,
+                committed_provider=cls.committed_provider,
+                tls_ca_pem=tls_ca_pem,
+            ),
             timeout=timeout,
         ).health()
 

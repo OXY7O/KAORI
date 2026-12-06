@@ -1407,7 +1407,10 @@ def external_preflight_inputs(
 
 def external_recovery_provider_health(cluster_id: str) -> None:
     """Fixed private TLS endpoint; no root, app credentials or provider writes."""
-    from app.integrations.secrets_management.secrets_pki.providers.kv2_http import KV2HTTPTransport
+    from app.integrations.secrets_management.secrets_pki.providers.kv2_http import (
+        KV2HTTPTransport,
+        KV2TransportPolicy,
+    )
     from app.integrations.secrets_management.secrets_pki.providers.openbao.qualification import _require_current_cluster
 
     origins = 'INTEGRATION_OPENBAO_ALLOWED_ORIGINS'
@@ -1416,9 +1419,11 @@ def external_recovery_provider_health(cluster_id: str) -> None:
         fail('External recovery provider transport differs')
     transport = KV2HTTPTransport(
         endpoint='https://secret-store:8200',
-        provider_label='OpenBao',
-        allowed_origins_env=origins,
-        ca_bundle_env=ca,
+        policy=KV2TransportPolicy(
+            provider_label='OpenBao',
+            allowed_origins_env=origins,
+            ca_bundle_env=ca,
+        ),
     )
     _require_current_cluster(transport, cluster_id=cluster_id)
 

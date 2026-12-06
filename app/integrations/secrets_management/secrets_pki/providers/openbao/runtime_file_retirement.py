@@ -17,7 +17,10 @@ from pathlib import Path
 from typing import Any
 from uuid import UUID
 
-from app.integrations.secrets_management.secrets_pki.providers.kv2_http import KV2HTTPTransport
+from app.integrations.secrets_management.secrets_pki.providers.kv2_http import (
+    KV2HTTPTransport,
+    KV2TransportPolicy,
+)
 from app.integrations.secrets_management.secrets_pki.providers.openbao.client import OpenBaoClient
 from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_expiry import (
     _REF,
@@ -382,9 +385,11 @@ def finalize_file_rotation(
         token = acquire_operator_token(authority=scope + '-retirement', cluster_id=cluster_id)
         transport = KV2HTTPTransport(
             endpoint='https://secret-store:8200',
-            provider_label=OpenBaoClient.provider_label,
-            allowed_origins_env=OpenBaoClient.allowed_origins_env,
-            ca_bundle_env=OpenBaoClient.ca_bundle_env,
+            policy=KV2TransportPolicy(
+                provider_label=OpenBaoClient.provider_label,
+                allowed_origins_env=OpenBaoClient.allowed_origins_env,
+                ca_bundle_env=OpenBaoClient.ca_bundle_env,
+            ),
         )
         _native_role(transport, cluster_id=cluster_id, token=token, scope=scope)
         role = '/v1/auth/' + _ROLE_PATHS[scope]
@@ -418,6 +423,16 @@ def finalize_file_rotation(
             os.close(root_fd)
 
 
+@dataclass(frozen=True, slots=True, repr=False)
+class FileCycleAdapters:
+    """Independently admitted deployment adapters; not an approval flag."""
+
+    observe: Callable[[str, CurrentDelivery], RuntimeExpiryObservation]
+    verify_consumer: Callable[[str, str], bool]
+    stage: Callable[[tuple[ConsumerExpiry, ...], Mapping[str, str], Mapping[str, str]], None]
+    finalize: Callable[[Mapping[str, DirectoryDelivery]], str]
+
+
 def file_cycle(
     *,
     root: Path,
@@ -426,10 +441,7 @@ def file_cycle(
     cluster_id: str,
     deployment: Mapping[str, DirectoryDelivery],
     execution_budget: timedelta,
-    observe: Callable[[str, CurrentDelivery], RuntimeExpiryObservation],
-    verify_consumer: Callable[[str, str], bool],
-    stage: Callable[[tuple[ConsumerExpiry, ...], Mapping[str, str], Mapping[str, str]], None],
-    finalize: Callable[[Mapping[str, DirectoryDelivery]], str],
+    adapters: FileCycleAdapters,
 ) -> CycleResult:
     """Connect existing stage, cutover and retirement; at most one phase per tick.
 
@@ -468,7 +480,7 @@ def file_cycle(
             pending_fd = os.open(pending_name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
             _private_directory(pending_fd)
             if _exists(pending_fd, 'cutover-complete.json'):
-                state = finalize(current)
+                state = adapters.finalize(current)
                 if state not in ('completed', 'residual_wait'):
                     raise _cycle_denied()
                 return CycleResult(scope, state)
@@ -480,8 +492,8 @@ def file_cycle(
                 scope=scope,
                 cluster_id=cluster_id,
                 current=current,
-                observe=observe,
-                verify_consumer=verify_consumer,
+                observe=adapters.observe,
+                verify_consumer=adapters.verify_consumer,
             )
             return CycleResult(scope, 'cutover_complete')
 
@@ -511,7 +523,7 @@ def file_cycle(
             values.add(secret)
             refs[consumer] = item.delivery_ref
             accessors[consumer] = item.accessor
-            observation = observe(consumer, CurrentDelivery(item.delivery_ref, secret, item.accessor))
+            observation = adapters.observe(consumer, CurrentDelivery(item.delivery_ref, secret, item.accessor))
             rows.append(ConsumerExpiry(consumer, scope, cluster_id, item.delivery_ref, observation))
         plan = plan_development_rotation(
             tuple(rows),
@@ -525,7 +537,7 @@ def file_cycle(
             return CycleResult(scope, 'not_due')
         if plan.mode != 'overlap_candidate':
             raise _cycle_denied()
-        stage(tuple(rows), refs, accessors)
+        adapters.stage(tuple(rows), refs, accessors)
         pending_fd = os.open(pending_name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
         _private_directory(pending_fd)
         if not _exists(pending_fd, 'staged.json') or _exists(pending_fd, 'cutover-intent.json'):

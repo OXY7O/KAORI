@@ -12,7 +12,11 @@ from app.integrations.secrets_management.secrets_pki.commit_inventory import (
     KV2CommitSummary,
     commit_local_openbao_inventory,
 )
-from app.integrations.secrets_management.secrets_pki.providers.kv2_http import KV2HTTPTransport, SecretProviderError
+from app.integrations.secrets_management.secrets_pki.providers.kv2_http import (
+    KV2HTTPTransport,
+    KV2TransportPolicy,
+    SecretProviderError,
+)
 from app.integrations.secrets_management.secrets_pki.providers.kv2_metadata import collect_kv2_metadata_with_token
 from app.integrations.secrets_management.secrets_pki.providers.openbao.client import (
     OpenBaoClient,
@@ -88,10 +92,12 @@ def collect_local_inventory(scope: LocalOpenBaoInventoryScope, *, token: str) ->
     db.session.rollback()
     transport = KV2HTTPTransport(
         endpoint=scope.endpoint,
-        provider_label=OpenBaoClient.provider_label,
-        allowed_origins_env=OpenBaoClient.allowed_origins_env,
-        ca_bundle_env=OpenBaoClient.ca_bundle_env if scope.ownership == 'internal' else None,
-        tls_ca_pem=scope.tls_ca_pem,
+        policy=KV2TransportPolicy(
+            provider_label=OpenBaoClient.provider_label,
+            allowed_origins_env=OpenBaoClient.allowed_origins_env,
+            ca_bundle_env=OpenBaoClient.ca_bundle_env if scope.ownership == 'internal' else None,
+            tls_ca_pem=scope.tls_ca_pem,
+        ),
     )
     if transport.endpoint != scope.endpoint:
         raise SecretProviderError('Canonical OpenBao endpoint required.')

@@ -46,10 +46,12 @@ def files(tmp_path, monkeypatch):
             )
         },
         'execution_budget': timedelta(hours=1),
-        'observe': Mock(),
-        'verify_consumer': Mock(),
-        'stage': Mock(),
-        'finalize': Mock(return_value='completed'),
+        'adapters': file_lifecycle.FileCycleAdapters(
+            observe=Mock(),
+            verify_consumer=Mock(),
+            stage=Mock(),
+            finalize=Mock(return_value='completed'),
+        ),
     }
     return args, pending, publish
 
@@ -61,8 +63,8 @@ def test_file_partial_cutover_never_replays(files):
     with pytest.raises(ValueError, match='cycle blocked'):
         file_lifecycle.file_cycle(**args)
     publish.assert_not_called()
-    args['stage'].assert_not_called()
-    args['finalize'].assert_not_called()
+    args['adapters'].stage.assert_not_called()
+    args['adapters'].finalize.assert_not_called()
 
 
 def test_file_staged_routes_to_cutover(files):
@@ -70,7 +72,7 @@ def test_file_staged_routes_to_cutover(files):
     (pending / 'staged.json').touch()
     assert file_lifecycle.file_cycle(**args).state == 'cutover_complete'
     assert publish.call_args.kwargs['current']['ldap-workspace'].delivery_ref == REF
-    args['stage'].assert_not_called()
+    args['adapters'].stage.assert_not_called()
 
 
 def test_file_completed_cutover_routes_to_finalizer(files):
@@ -78,8 +80,8 @@ def test_file_completed_cutover_routes_to_finalizer(files):
     (pending / 'cutover-complete.json').touch()
     assert file_lifecycle.file_cycle(**args).state == 'completed'
     publish.assert_not_called()
-    args['stage'].assert_not_called()
-    args['finalize'].assert_called_once()
+    args['adapters'].stage.assert_not_called()
+    args['adapters'].finalize.assert_called_once()
 
 
 def test_file_cycle_primary_refused_before_callbacks(files):
@@ -89,5 +91,5 @@ def test_file_cycle_primary_refused_before_callbacks(files):
     with pytest.raises(ValueError, match='cycle blocked'):
         file_lifecycle.file_cycle(**args)
     publish.assert_not_called()
-    args['stage'].assert_not_called()
-    args['finalize'].assert_not_called()
+    args['adapters'].stage.assert_not_called()
+    args['adapters'].finalize.assert_not_called()

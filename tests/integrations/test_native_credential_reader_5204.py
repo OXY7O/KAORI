@@ -17,7 +17,11 @@ from app.common.credential_version_proof import (
 from app.infrastructure_automation import ephemeral_ssh
 from app.infrastructure_automation.remote_preflight_facts import RemoteFactsTarget, normalize_remote_facts
 from app.integrations.secrets_management.secrets_pki.providers.issuer_transit import TransitIssuerBinding
-from app.integrations.secrets_management.secrets_pki.providers.kv2_http import KV2HTTPTransport, SecretProviderError
+from app.integrations.secrets_management.secrets_pki.providers.kv2_http import (
+    KV2HTTPTransport,
+    KV2TransportPolicy,
+    SecretProviderError,
+)
 from app.integrations.secrets_management.secrets_pki.providers.ssh_credential_material import SCHEMA
 from app.secrets_pki import native_credential_reader as service
 from app.secrets_pki.issuer_authority import DeploymentAuthority, deployment_identity_ref
@@ -191,9 +195,11 @@ def test_transport_rejects_non_exact_version_operation(monkeypatch, path, method
     monkeypatch.setenv('FIXTURE_ORIGINS', 'https://fixture.invalid')
     transport = KV2HTTPTransport(
         endpoint='https://fixture.invalid',
-        provider_label='Fixture',
-        allowed_origins_env='FIXTURE_ORIGINS',
-        ca_bundle_env='FIXTURE_CA',
+        policy=KV2TransportPolicy(
+            provider_label='Fixture',
+            allowed_origins_env='FIXTURE_ORIGINS',
+            ca_bundle_env='FIXTURE_CA',
+        ),
     )
     with pytest.raises(SecretProviderError):
         transport._request(path, method=method, token=_TOKEN, kv2_version=version)

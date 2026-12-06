@@ -10,6 +10,7 @@ from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_e
 from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_expiry_collector import ConsumerExpiry
 from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_successor_custody import (
     IssuedDelivery,
+    SuccessorStagingEvidence,
     stage_file_successors,
 )
 
@@ -43,16 +44,19 @@ def candidate(tmp_path):
         'root': tmp_path,
         'scope': 'ldap-1',
         'cluster_id': CLUSTER,
-        'expected': {CONSUMER: REF},
-        'prior': (prior,),
-        'prior_accessors': {CONSUMER: 'old-accessor'},
-        'execution_budget': timedelta(hours=1),
+        'evidence': SuccessorStagingEvidence(
+            expected={CONSUMER: REF},
+            prior=(prior,),
+            prior_accessors={CONSUMER: 'old-accessor'},
+            execution_budget=timedelta(hours=1),
+        ),
         'issue': Mock(side_effect=issue),
         'verify': Mock(side_effect=verify),
     }
 
 
 def test_create_only_staged_generation(candidate):
+    assert 'old-accessor' not in repr(candidate['evidence'])
     result = stage_file_successors(**candidate)
     pending = candidate['root'] / 'ldap-1.pending'
     receipt = json.loads((pending / 'staged.json').read_text())

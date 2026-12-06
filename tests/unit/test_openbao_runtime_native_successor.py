@@ -1,7 +1,7 @@
 """Synthetic native adapter tests; never execute real issuance."""
 
 from datetime import UTC, datetime, timedelta
-from unittest.mock import Mock
+from unittest.mock import Mock, call
 
 import pytest
 
@@ -104,3 +104,65 @@ def test_exact_metadata_and_independent_inspection(adapter, monkeypatch):
     assert instance.verify(CONSUMER, REF, IssuedDelivery('synthetic-secret', 'synthetic-accessor')) == observation
     assert observe.call_args.kwargs['token'] == 'synthetic-inspector'
     assert observe.call_args.kwargs['expected_accessor'] == 'synthetic-accessor'
+
+
+def test_native_staging_passes_exact_evidence_to_create_only_custody(monkeypatch, tmp_path):
+    evidence = native.SuccessorStagingEvidence(
+        expected={CONSUMER: REF},
+        prior=(),
+        prior_accessors={CONSUMER: 'synthetic-accessor'},
+        execution_budget=timedelta(hours=1),
+    )
+    issuer = Mock()
+    factory = Mock(return_value=issuer)
+    stage = Mock()
+    monkeypatch.setattr(native, 'NativeRuntimeIssuer', factory)
+    monkeypatch.setattr(native, 'stage_file_successors', stage)
+    assert native.stage_native_file_successors(
+        root=tmp_path,
+        scope='ldap-1',
+        cluster_id=CLUSTER,
+        evidence=evidence,
+        issuer_token='synthetic-issuer',
+        inspection_token='synthetic-inspector',
+    ) is stage.return_value
+    factory.assert_called_once_with(
+        scope='ldap-1', cluster_id=CLUSTER, issuer_token='synthetic-issuer', inspection_token='synthetic-inspector'
+    )
+    stage.assert_called_once_with(
+        root=tmp_path, scope='ldap-1', cluster_id=CLUSTER, evidence=evidence, issue=issuer.issue, verify=issuer.verify
+    )
+
+
+def test_workload_staging_acquires_distinct_authorities_in_order(monkeypatch, tmp_path):
+    acquire = Mock(side_effect=['synthetic-issuer', 'synthetic-inspector'])
+    stage = Mock()
+    monkeypatch.setattr(native, 'acquire_operator_token', acquire)
+    monkeypatch.setattr(native, 'stage_native_file_successors', stage)
+    result = native.stage_workload_file_successors(
+        root=tmp_path,
+        scope='ldap-1',
+        cluster_id=CLUSTER,
+        expected={CONSUMER: REF},
+        prior=(),
+        prior_accessors={CONSUMER: 'synthetic-accessor'},
+        execution_budget=timedelta(hours=1),
+    )
+    assert result is stage.return_value
+    assert acquire.call_args_list == [
+        call(authority='ldap-1', cluster_id=CLUSTER),
+        call(authority='inspection', cluster_id=CLUSTER),
+    ]
+    stage.assert_called_once_with(
+        root=tmp_path,
+        scope='ldap-1',
+        cluster_id=CLUSTER,
+        evidence=native.SuccessorStagingEvidence(
+            expected={CONSUMER: REF},
+            prior=(),
+            prior_accessors={CONSUMER: 'synthetic-accessor'},
+            execution_budget=timedelta(hours=1),
+        ),
+        issuer_token='synthetic-issuer',
+        inspection_token='synthetic-inspector',
+    )

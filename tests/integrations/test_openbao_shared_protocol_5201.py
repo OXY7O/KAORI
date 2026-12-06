@@ -5,7 +5,12 @@ import requests
 from flask import Flask
 
 from app.commands.secret_store import secret_store_status
-from app.integrations.secrets_management.secrets_pki.providers.kv2_http import KV2HTTPClient, SecretProviderError
+from app.integrations.secrets_management.secrets_pki.providers.kv2_http import (
+    KV2HTTPClient,
+    KV2HTTPTransport,
+    KV2TransportPolicy,
+    SecretProviderError,
+)
 from app.integrations.secrets_management.secrets_pki.providers.kv2_metadata import collect_kv2_metadata
 from app.integrations.secrets_management.secrets_pki.providers.openbao.client import OpenBaoClient
 from app.integrations.secrets_management.secrets_pki.providers.vault.client import VaultClient, VaultProviderError
@@ -247,3 +252,33 @@ def test_external_openbao_client_does_not_inherit_bundled_ca(provider_env, monke
     client = _client(ExternalOpenBaoClient, 'https://bao.example.invalid:8200')
     assert client.health()['status'] == 'active'
     assert observed == [True]
+
+
+@pytest.mark.parametrize(('timeout', 'expected'), [(0, 1), (5, 5), (99, 30)])
+def test_explicit_transport_policy_retains_timeout_bounds(provider_env, timeout, expected):
+    transport = KV2HTTPTransport(
+        endpoint='https://openbao:8200',
+        policy=KV2TransportPolicy(
+            provider_label=OpenBaoClient.provider_label,
+            allowed_origins_env=OpenBaoClient.allowed_origins_env,
+            ca_bundle_env=OpenBaoClient.ca_bundle_env,
+        ),
+        namespace='/team/',
+        timeout=timeout,
+    )
+    assert transport.timeout == expected
+    assert transport.namespace == 'team'
+    assert transport.ca_bundle_env == OpenBaoClient.ca_bundle_env
+
+
+def test_explicit_transport_policy_rejects_ambiguous_ca_source(provider_env):
+    with pytest.raises(SecretProviderError, match='unambiguous provider transport policy'):
+        KV2HTTPTransport(
+            endpoint='https://openbao:8200',
+            policy=KV2TransportPolicy(
+                provider_label=OpenBaoClient.provider_label,
+                allowed_origins_env=OpenBaoClient.allowed_origins_env,
+                ca_bundle_env=OpenBaoClient.ca_bundle_env,
+                tls_ca_pem='synthetic-public-ca',
+            ),
+        )

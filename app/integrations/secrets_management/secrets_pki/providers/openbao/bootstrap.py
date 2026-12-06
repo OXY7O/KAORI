@@ -13,7 +13,11 @@ from uuid import UUID
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 
-from app.integrations.secrets_management.secrets_pki.providers.kv2_http import KV2HTTPTransport, SecretProviderError
+from app.integrations.secrets_management.secrets_pki.providers.kv2_http import (
+    KV2HTTPTransport,
+    KV2TransportPolicy,
+    SecretProviderError,
+)
 from app.integrations.secrets_management.secrets_pki.providers.openbao.client import (
     OpenBaoClient,
     _read_metadata,
@@ -97,9 +101,11 @@ def _transport(cluster_id: str) -> KV2HTTPTransport:
         raise _deny()
     transport = KV2HTTPTransport(
         endpoint=ENDPOINT,
-        provider_label=OpenBaoClient.provider_label,
-        allowed_origins_env=OpenBaoClient.allowed_origins_env,
-        ca_bundle_env=OpenBaoClient.ca_bundle_env,
+        policy=KV2TransportPolicy(
+            provider_label=OpenBaoClient.provider_label,
+            allowed_origins_env=OpenBaoClient.allowed_origins_env,
+            ca_bundle_env=OpenBaoClient.ca_bundle_env,
+        ),
     )
     _require_current_cluster(transport, cluster_id=cluster_id)
     return transport

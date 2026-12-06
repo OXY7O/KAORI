@@ -24,7 +24,10 @@ from uuid import UUID
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 
-from app.integrations.secrets_management.secrets_pki.providers.kv2_http import KV2HTTPTransport
+from app.integrations.secrets_management.secrets_pki.providers.kv2_http import (
+    KV2HTTPTransport,
+    KV2TransportPolicy,
+)
 from app.integrations.secrets_management.secrets_pki.providers.openbao import bootstrap
 from app.integrations.secrets_management.secrets_pki.providers.openbao.qualification import _require_current_cluster
 from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_credentials import (
@@ -575,9 +578,11 @@ def provision(
     )
     transport = KV2HTTPTransport(
         endpoint=bootstrap.ENDPOINT,
-        provider_label='OpenBao',
-        allowed_origins_env='INTEGRATION_OPENBAO_ALLOWED_ORIGINS',
-        ca_bundle_env='INTEGRATION_OPENBAO_CA_BUNDLE',
+        policy=KV2TransportPolicy(
+            provider_label='OpenBao',
+            allowed_origins_env='INTEGRATION_OPENBAO_ALLOWED_ORIGINS',
+            ca_bundle_env='INTEGRATION_OPENBAO_CA_BUNDLE',
+        ),
     )
     _require_current_cluster(transport, cluster_id=cluster_id)
     authority = bootstrap._data(transport, root, '/v1/auth/token/lookup-self')
@@ -776,9 +781,11 @@ def recover(
     )
     transport = KV2HTTPTransport(
         endpoint=bootstrap.ENDPOINT,
-        provider_label='OpenBao',
-        allowed_origins_env='INTEGRATION_OPENBAO_ALLOWED_ORIGINS',
-        ca_bundle_env='INTEGRATION_OPENBAO_CA_BUNDLE',
+        policy=KV2TransportPolicy(
+            provider_label='OpenBao',
+            allowed_origins_env='INTEGRATION_OPENBAO_ALLOWED_ORIGINS',
+            ca_bundle_env='INTEGRATION_OPENBAO_CA_BUNDLE',
+        ),
     )
     _require_current_cluster(transport, cluster_id=cluster_id)
     authority = bootstrap._data(transport, root, '/v1/auth/token/lookup-self')
@@ -912,9 +919,11 @@ def compare_native(cluster_id: str, references: list[str], *, server: bool = Fal
     key = _checkpoint_key(read_protected_material(str(path), version=1), cluster_id)
     transport = KV2HTTPTransport(
         endpoint=bootstrap.ENDPOINT,
-        provider_label='OpenBao',
-        allowed_origins_env='INTEGRATION_OPENBAO_ALLOWED_ORIGINS',
-        ca_bundle_env='INTEGRATION_OPENBAO_CA_BUNDLE',
+        policy=KV2TransportPolicy(
+            provider_label='OpenBao',
+            allowed_origins_env='INTEGRATION_OPENBAO_ALLOWED_ORIGINS',
+            ca_bundle_env='INTEGRATION_OPENBAO_CA_BUNDLE',
+        ),
     )
     token = acquire_checkpoint_token(transport, cluster_id=cluster_id, key=key)
     runtime_token(transport, token, policy=CHECKPOINT_POLICY)

@@ -12,7 +12,10 @@ from flask.cli import with_appcontext
 from app.access.authentication.identity_provider.adapters.ldap.client import LdapDirectoryClient
 from app.access.authentication.identity_provider.openbao_credentials import _current_scope, scope_for_provider
 from app.extensions.db import db
-from app.integrations.secrets_management.secrets_pki.providers.kv2_http import KV2HTTPTransport
+from app.integrations.secrets_management.secrets_pki.providers.kv2_http import (
+    KV2HTTPTransport,
+    KV2TransportPolicy,
+)
 from app.integrations.secrets_management.secrets_pki.providers.openbao.bootstrap import (
     ENDPOINT,
     verify_registered_internal,
@@ -66,9 +69,11 @@ def ldap_credentials_store(action: str, provider_id: int, cluster_id: str) -> No
 
             transport = KV2HTTPTransport(
                 endpoint=ENDPOINT,
-                provider_label='OpenBao',
-                allowed_origins_env='INTEGRATION_OPENBAO_ALLOWED_ORIGINS',
-                ca_bundle_env='INTEGRATION_OPENBAO_CA_BUNDLE',
+                policy=KV2TransportPolicy(
+                    provider_label='OpenBao',
+                    allowed_origins_env='INTEGRATION_OPENBAO_ALLOWED_ORIGINS',
+                    ca_bundle_env='INTEGRATION_OPENBAO_CA_BUNDLE',
+                ),
             )
             result = publish_as_native_workload(
                 transport,

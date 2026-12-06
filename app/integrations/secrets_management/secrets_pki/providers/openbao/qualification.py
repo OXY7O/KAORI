@@ -9,7 +9,11 @@ from datetime import UTC, datetime
 from hashlib import sha256
 from uuid import UUID
 
-from app.integrations.secrets_management.secrets_pki.providers.kv2_http import KV2HTTPTransport, SecretProviderError
+from app.integrations.secrets_management.secrets_pki.providers.kv2_http import (
+    KV2HTTPTransport,
+    KV2TransportPolicy,
+    SecretProviderError,
+)
 from app.integrations.secrets_management.secrets_pki.providers.kv2_transport import validate_auth_mount
 from app.integrations.secrets_management.secrets_pki.providers.openbao.client import (
     OpenBaoClient,
@@ -114,9 +118,11 @@ def inspect_registration_candidate(
         raise SecretProviderError('Explicit OpenBao CA trust is required.')
     transport = KV2HTTPTransport(
         endpoint=target.endpoint,
-        provider_label=OpenBaoClient.provider_label,
-        allowed_origins_env=OpenBaoClient.allowed_origins_env,
-        ca_bundle_env=OpenBaoClient.ca_bundle_env,
+        policy=KV2TransportPolicy(
+            provider_label=OpenBaoClient.provider_label,
+            allowed_origins_env=OpenBaoClient.allowed_origins_env,
+            ca_bundle_env=OpenBaoClient.ca_bundle_env,
+        ),
     )
     if transport.endpoint != target.endpoint:
         raise SecretProviderError('The expected origin must be canonical.')

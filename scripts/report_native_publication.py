@@ -18,7 +18,10 @@ from app.integrations.secrets_management.secrets_pki.providers.archive_s3_creden
 from app.integrations.secrets_management.secrets_pki.providers.archive_s3_credential_material import (
     qualify_archive_s3_credential_payload,
 )
-from app.integrations.secrets_management.secrets_pki.providers.kv2_http import KV2HTTPTransport
+from app.integrations.secrets_management.secrets_pki.providers.kv2_http import (
+    KV2HTTPTransport,
+    KV2TransportPolicy,
+)
 from app.integrations.secrets_management.secrets_pki.providers.openbao import bootstrap
 from app.integrations.secrets_management.secrets_pki.providers.openbao.qualification import _require_current_cluster
 from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_workload_identity import (
@@ -200,9 +203,11 @@ def main() -> None:
         require(input(f'Confirm independently observed cluster {cluster_id}: ') == cluster_id)
         transport = KV2HTTPTransport(
             endpoint=bootstrap.ENDPOINT,
-            provider_label='OpenBao',
-            allowed_origins_env='INTEGRATION_OPENBAO_ALLOWED_ORIGINS',
-            ca_bundle_env='INTEGRATION_OPENBAO_CA_BUNDLE',
+            policy=KV2TransportPolicy(
+                provider_label='OpenBao',
+                allowed_origins_env='INTEGRATION_OPENBAO_ALLOWED_ORIGINS',
+                ca_bundle_env='INTEGRATION_OPENBAO_CA_BUNDLE',
+            ),
         )
         if legacy:
             root = getpass('Transient independent operator root token: ')

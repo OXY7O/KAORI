@@ -25,7 +25,11 @@ from pathlib import Path
 from typing import TextIO
 from uuid import UUID
 
-from app.integrations.secrets_management.secrets_pki.providers.kv2_http import KV2HTTPTransport, SecretProviderError
+from app.integrations.secrets_management.secrets_pki.providers.kv2_http import (
+    KV2HTTPTransport,
+    KV2TransportPolicy,
+    SecretProviderError,
+)
 from app.integrations.secrets_management.secrets_pki.providers.openbao.client import (
     OpenBaoClient,
     _read_metadata,
@@ -921,9 +925,11 @@ def main() -> None:
         stage = 'trusted provider transport setup'
         transport = KV2HTTPTransport(
             endpoint='https://secret-store:8200',
-            provider_label=OpenBaoClient.provider_label,
-            allowed_origins_env=OpenBaoClient.allowed_origins_env,
-            ca_bundle_env=OpenBaoClient.ca_bundle_env,
+            policy=KV2TransportPolicy(
+                provider_label=OpenBaoClient.provider_label,
+                allowed_origins_env=OpenBaoClient.allowed_origins_env,
+                ca_bundle_env=OpenBaoClient.ca_bundle_env,
+            ),
         )
         if installer:
             stage = 'private installer input validation'

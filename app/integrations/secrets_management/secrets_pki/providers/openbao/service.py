@@ -15,7 +15,11 @@ from sqlalchemy.orm import defer
 from app.common.local_provider_policy import local_provider_enabled as local_provider_enabled
 from app.common.pagination import paginate_query
 from app.extensions.db import db
-from app.integrations.secrets_management.secrets_pki.providers.kv2_http import KV2HTTPTransport, SecretProviderError
+from app.integrations.secrets_management.secrets_pki.providers.kv2_http import (
+    KV2HTTPTransport,
+    KV2TransportPolicy,
+    SecretProviderError,
+)
 from app.integrations.secrets_management.secrets_pki.providers.kv2_transport import (
     validate_auth_mount,
     validate_secret_endpoint,
@@ -136,11 +140,13 @@ def verify_health(row: OpenBaoInstance) -> None:
         raise SecretProviderError('The bundled endpoint cannot be registered as external.')
     transport = KV2HTTPTransport(
         endpoint=row.endpoint,
-        provider_label=OpenBaoClient.provider_label,
-        allowed_origins_env=OpenBaoClient.allowed_origins_env,
-        ca_bundle_env=OpenBaoClient.ca_bundle_env if row.ownership == 'internal' else None,
-        committed_provider='openbao' if row.ownership == 'external' else None,
-        tls_ca_pem=row.tls_ca_pem,
+        policy=KV2TransportPolicy(
+            provider_label=OpenBaoClient.provider_label,
+            allowed_origins_env=OpenBaoClient.allowed_origins_env,
+            ca_bundle_env=OpenBaoClient.ca_bundle_env if row.ownership == 'internal' else None,
+            committed_provider='openbao' if row.ownership == 'external' else None,
+            tls_ca_pem=row.tls_ca_pem,
+        ),
     )
     if transport.endpoint != row.endpoint:
         raise SecretProviderError('OpenBao endpoint is not canonical.')

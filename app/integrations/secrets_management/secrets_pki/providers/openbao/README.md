@@ -204,3 +204,9 @@ write transaction. Revocation remains available even when the source is disabled
 This does not qualify a credential type, activate automation credential-use grants,
 or allow SSH/worker execution. Independent Access review, PostgreSQL and native
 provider UAT remain required.
+
+### Internal transport and retained custody contracts
+
+`KV2TransportPolicy` groups the explicit provider label, origin policy, CA source and committed provider authority. The endpoint, namespace and timeout remain explicit transport inputs; TLS and origin checks are unchanged.
+
+Retained isolated file custody uses `SuccessorStagingEvidence` for predecessor observations, accessors and execution budget, and `FileCycleAdapters` for independently admitted phase callbacks. Both wrappers suppress field representations; neither grants access, freezes underlying records, authorizes execution or reactivates retired entrypoints. Issuer and inspection tokens remain separate native inputs. This internal signature change does not qualify live provider mutation.

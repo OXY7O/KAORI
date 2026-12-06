@@ -72,15 +72,22 @@ def _json(fd: int, name: str, data: Mapping[str, object]) -> None:
     _create(fd, name, (json.dumps(data, sort_keys=True, separators=(',', ':')) + '\n').encode('ascii'))
 
 
+@dataclass(frozen=True, slots=True, repr=False)
+class SuccessorStagingEvidence:
+    """Exact predecessor observations and accessors, not issuance authority."""
+
+    expected: Mapping[str, str]
+    prior: tuple[ConsumerExpiry, ...]
+    prior_accessors: Mapping[str, str]
+    execution_budget: timedelta
+
+
 def stage_file_successors(
     *,
     root: Path,
     scope: str,
     cluster_id: str,
-    expected: Mapping[str, str],
-    prior: tuple[ConsumerExpiry, ...],
-    prior_accessors: Mapping[str, str],
-    execution_budget: timedelta,
+    evidence: SuccessorStagingEvidence,
     issue: Callable[[str, str], IssuedDelivery],
     verify: Callable[[str, str, IssuedDelivery], RuntimeExpiryObservation],
 ) -> StagedGeneration:
@@ -97,15 +104,15 @@ def stage_file_successors(
     try:
         if scope not in ('report', 'archive', 'ldap-1') or not root.is_absolute():
             raise _deny()
-        refs = dict(expected)
-        accessors = dict(prior_accessors)
+        refs = dict(evidence.expected)
+        accessors = dict(evidence.prior_accessors)
         plan = plan_development_rotation(
-            prior,
+            evidence.prior,
             scope=scope,
             cluster_id=cluster_id,
             expected=refs,
             now=datetime.now(UTC),
-            execution_budget=execution_budget,
+            execution_budget=evidence.execution_budget,
         )
         if (
             plan.mode != 'overlap_candidate'

@@ -13,7 +13,11 @@ from collections.abc import Mapping
 from datetime import timedelta
 from pathlib import Path
 
-from app.integrations.secrets_management.secrets_pki.providers.kv2_http import KV2HTTPTransport, SecretProviderError
+from app.integrations.secrets_management.secrets_pki.providers.kv2_http import (
+    KV2HTTPTransport,
+    KV2TransportPolicy,
+    SecretProviderError,
+)
 from app.integrations.secrets_management.secrets_pki.providers.openbao.client import OpenBaoClient
 from app.integrations.secrets_management.secrets_pki.providers.openbao.qualification import _require_current_cluster
 from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_expiry import (
@@ -34,6 +38,7 @@ from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_i
 from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_successor_custody import (
     IssuedDelivery,
     StagedGeneration,
+    SuccessorStagingEvidence,
     stage_file_successors,
 )
 from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_workload_identity import (
@@ -68,9 +73,11 @@ class NativeRuntimeIssuer:
             self._inspection_token = inspection_token
             self._transport = KV2HTTPTransport(
                 endpoint='https://secret-store:8200',
-                provider_label=OpenBaoClient.provider_label,
-                allowed_origins_env=OpenBaoClient.allowed_origins_env,
-                ca_bundle_env=OpenBaoClient.ca_bundle_env,
+                policy=KV2TransportPolicy(
+                    provider_label=OpenBaoClient.provider_label,
+                    allowed_origins_env=OpenBaoClient.allowed_origins_env,
+                    ca_bundle_env=OpenBaoClient.ca_bundle_env,
+                ),
             )
         except Exception:
             raise _deny() from None
@@ -145,10 +152,7 @@ def stage_native_file_successors(
     root: Path,
     scope: str,
     cluster_id: str,
-    expected: Mapping[str, str],
-    prior: tuple[ConsumerExpiry, ...],
-    prior_accessors: Mapping[str, str],
-    execution_budget: timedelta,
+    evidence: SuccessorStagingEvidence,
     issuer_token: str,
     inspection_token: str,
 ) -> StagedGeneration:
@@ -170,10 +174,7 @@ def stage_native_file_successors(
         root=root,
         scope=scope,
         cluster_id=cluster_id,
-        expected=expected,
-        prior=prior,
-        prior_accessors=prior_accessors,
-        execution_budget=execution_budget,
+        evidence=evidence,
         issue=adapter.issue,
         verify=adapter.verify,
     )
@@ -201,10 +202,12 @@ def stage_workload_file_successors(
         root=root,
         scope=scope,
         cluster_id=cluster_id,
-        expected=expected,
-        prior=prior,
-        prior_accessors=prior_accessors,
-        execution_budget=execution_budget,
+        evidence=SuccessorStagingEvidence(
+            expected=expected,
+            prior=prior,
+            prior_accessors=prior_accessors,
+            execution_budget=execution_budget,
+        ),
         issuer_token=acquire_operator_token(authority=scope, cluster_id=cluster_id),
         inspection_token=acquire_operator_token(authority='inspection', cluster_id=cluster_id),
     )

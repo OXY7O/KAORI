@@ -11,6 +11,7 @@ from typing import Any
 from app.integrations.secrets_management.secrets_pki.providers.kv2_http import (
     KV2HTTPClient,
     KV2HTTPTransport,
+    KV2TransportPolicy,
     SecretProviderError,
 )
 
@@ -25,9 +26,11 @@ class OpenBaoClient(KV2HTTPClient):
         """Require the selected release's strict active health without an authentication token."""
         KV2HTTPTransport(
             endpoint=endpoint,
-            provider_label=cls.provider_label,
-            allowed_origins_env=cls.allowed_origins_env,
-            ca_bundle_env=cls.ca_bundle_env,
+            policy=KV2TransportPolicy(
+                provider_label=cls.provider_label,
+                allowed_origins_env=cls.allowed_origins_env,
+                ca_bundle_env=cls.ca_bundle_env,
+            ),
         ).verify_active_version(expected_version='2.7.3')
 
     @classmethod
@@ -39,9 +42,11 @@ class OpenBaoClient(KV2HTTPClient):
             raise SecretProviderError('A valid transient inspection token is required.')
         transport = KV2HTTPTransport(
             endpoint=endpoint,
-            provider_label=cls.provider_label,
-            allowed_origins_env=cls.allowed_origins_env,
-            ca_bundle_env=cls.ca_bundle_env,
+            policy=KV2TransportPolicy(
+                provider_label=cls.provider_label,
+                allowed_origins_env=cls.allowed_origins_env,
+                ca_bundle_env=cls.ca_bundle_env,
+            ),
         )
         transport.verify_active_version(expected_version='2.7.3')
         _verify_inspection_authority(transport, token)
