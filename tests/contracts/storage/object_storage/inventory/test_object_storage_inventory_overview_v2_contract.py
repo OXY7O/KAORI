@@ -28,7 +28,8 @@ def test_object_storage_overview_is_high_level_fleet_composition() -> None:
     assert 'Inventory Coverage' in hero
     assert "integration_endpoint='integrations.storage'" in hero
     assert (
-        "integration_permitted=current_user.is_authenticated and current_user.has_permission('integrations.manage')" in hero
+        "integration_permitted=current_user.is_authenticated and current_user.has_permission('integrations.manage')"
+        in hero
     )
     assert 'Manage Storage' not in hero
     assert 'object_storage_snapshot.render(overview.snapshot)' in snapshot
