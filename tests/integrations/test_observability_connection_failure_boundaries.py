@@ -6,7 +6,9 @@ from unittest.mock import Mock
 import pytest
 
 from app.integrations.observability.alert_source.providers.alertmanager.application import service as alert_service
-from app.integrations.observability.alert_source.providers.alertmanager.application.forms import AlertmanagerInstanceForm
+from app.integrations.observability.alert_source.providers.alertmanager.application.forms import (
+    AlertmanagerInstanceForm,
+)
 from app.integrations.observability.alert_source.providers.alertmanager.exceptions import AlertmanagerConnectionError
 from app.integrations.observability.metrics_source.adapters.prometheus_http.client import PrometheusHttpQueryClient
 from app.integrations.observability.metrics_source.adapters.prometheus_http.runtime import PrometheusHttpRuntimeService
@@ -109,3 +111,22 @@ def test_alertmanager_draft_unexpected_defect_is_not_provider_failure(monkeypatc
     monkeypatch.setattr(alert_service, 'get_integration', Mock(return_value=provider))
     with pytest.raises(LookupError, match='fixture defect'):
         alert_service.test_alertmanager_form_connection(_alert_configuration())
+
+
+@pytest.mark.parametrize('payload', [{'data': {}}, {}])
+def test_metrics_build_info_missing_version_retains_unknown(payload):
+    config = SimpleNamespace(provider_key='prometheus', compatibility_profile_override=None)
+    client = Mock()
+    client.get_build_info.return_value = payload
+    resolution = PrometheusHttpRuntimeService(config, client=client)._resolve_compatibility()
+    assert resolution.endpoint_version == 'unknown'
+
+
+def test_metrics_http_object_payload_is_preserved(monkeypatch):
+    config = SimpleNamespace(endpoint='https://metrics.invalid', auth_type='none', timeout=5, verify_ssl=True)
+    client = PrometheusHttpQueryClient(config)
+    payload = {'status': 'success', 'data': {'resultType': 'vector', 'result': []}}
+    response = Mock(status_code=200)
+    response.json.return_value = payload
+    monkeypatch.setattr(client.session, 'get', Mock(return_value=response))
+    assert client.query('vector(1)') == payload
