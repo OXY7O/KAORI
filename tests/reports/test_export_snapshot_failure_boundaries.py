@@ -9,9 +9,13 @@ from sqlalchemy.exc import OperationalError
 
 from app.kubernetes.analytics.materialization import service
 from app.reports.export.payloads import capacity, forecast, storage, utilization
+from app.reports.export.payloads.common import ReportSnapshotReadError
 
 
-@pytest.fixture(params=[capacity, forecast, storage, utilization], ids=['capacity', 'forecast', 'storage', 'utilization'])
+@pytest.fixture(
+    params=[capacity, forecast, storage, utilization],
+    ids=['capacity', 'forecast', 'storage', 'utilization'],
+)
 def collector(request):
     module = request.param
     if module is forecast:
@@ -20,9 +24,7 @@ def collector(request):
             ({}, None),
         )
     return (
-        lambda: module._collect_forecast(
-            cluster=SimpleNamespace(id='fixture-cluster'), namespace='', period='7d'
-        ),
+        lambda: module._collect_forecast(cluster=SimpleNamespace(id='fixture-cluster'), namespace='', period='7d'),
         {},
     )
 
@@ -51,12 +53,15 @@ def test_expected_snapshot_read_failure_is_explicitly_unavailable(monkeypatch, c
 
 def test_missing_snapshot_remains_unavailable(monkeypatch, collector):
     collect, unavailable = collector
-    monkeypatch.setattr(service, 'read_snapshot', Mock(return_value=service.SnapshotResult(None, None, 'missing', False)))
+    result = service.SnapshotResult(None, None, 'missing', False)
+    monkeypatch.setattr(service, 'read_snapshot', Mock(return_value=result))
     assert collect() == unavailable
 
 
 def test_unexpected_snapshot_fault_is_not_optional_evidence(monkeypatch, collector):
     collect, _ = collector
     monkeypatch.setattr(service, 'read_snapshot', Mock(side_effect=RuntimeError('fixture-unexpected-fault')))
-    with pytest.raises(RuntimeError, match='fixture-unexpected-fault'):
+    with pytest.raises(ReportSnapshotReadError, match='Committed forecast evidence could not be evaluated') as exc:
         collect()
+    assert 'fixture-unexpected-fault' not in str(exc.value)
+    assert exc.value.__suppress_context__

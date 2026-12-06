@@ -1,14 +1,15 @@
 from __future__ import annotations
 
-from decimal import InvalidOperation
 from typing import Any
-
-from sqlalchemy.exc import SQLAlchemyError
 
 from app.kubernetes.analytics.forecast.presentation import present_forecast_materialized_context
 from app.kubernetes.cluster.constants import get_environment_label
 from app.models.report import Report
-from app.reports.export.payloads.common import get_report_selected_cluster, report_payload_error
+from app.reports.export.payloads.common import (
+    get_report_selected_cluster,
+    read_snapshot_for_report,
+    report_payload_error,
+)
 
 
 def get_report_resource_forecast_payload(report: Report) -> dict[str, Any]:
@@ -86,21 +87,16 @@ def _read_committed_context(
     namespace: str,
     history_window: str,
 ) -> tuple[dict[str, Any], Any]:
-    from app.kubernetes.analytics.materialization.service import read_snapshot
-
-    try:
-        result = read_snapshot(
-            cluster_id=cluster_id,
-            dataset_key='analytics.forecast',
-            parameters={
-                'cluster_id': cluster_id,
-                'history_window': history_window,
-                'namespace': namespace,
-            },
-        )
-    except (SQLAlchemyError, ValueError, KeyError, InvalidOperation):
-        # Missing or stale committed evidence is a reportable state. The PDF is
-        # still generated with explicit Not Available values.
+    result = read_snapshot_for_report(
+        cluster_id=cluster_id,
+        dataset_key='analytics.forecast',
+        parameters={
+            'cluster_id': cluster_id,
+            'history_window': history_window,
+            'namespace': namespace,
+        },
+    )
+    if result is None:
         return {}, None
 
     context = result.context or {}

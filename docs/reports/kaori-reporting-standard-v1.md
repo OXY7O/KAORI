@@ -272,9 +272,12 @@ Capacity, Storage, Utilization and Resource Forecast exports use the committed
 `analytics.forecast` snapshot read. Missing, expired, blocked or invalid
 snapshot states remain explicit unavailable evidence. SQLAlchemy read errors and
 the tagged value decoder's date, missing-value and decimal failures preserve the
-existing unavailable projection. Unexpected implementation faults must not be
-silently downgraded to an optional-evidence gap; they flow to the existing
-required report payload failure boundary. No live forecast fallback is added.
+existing unavailable projection. The shared report snapshot read boundary
+retains one intentional unexpected-exception containment handler: it raises a
+publication-safe `ReportSnapshotReadError` without the original exception text.
+Unexpected implementation faults therefore reach the existing required report
+payload failure boundary instead of silently becoming optional-evidence gaps.
+No live forecast fallback is added.
 
 ## Analytics PDF publication contract
 
