@@ -118,14 +118,17 @@ def test_native_staging_passes_exact_evidence_to_create_only_custody(monkeypatch
     stage = Mock()
     monkeypatch.setattr(native, 'NativeRuntimeIssuer', factory)
     monkeypatch.setattr(native, 'stage_file_successors', stage)
-    assert native.stage_native_file_successors(
-        root=tmp_path,
-        scope='ldap-1',
-        cluster_id=CLUSTER,
-        evidence=evidence,
-        issuer_token='synthetic-issuer',
-        inspection_token='synthetic-inspector',
-    ) is stage.return_value
+    assert (
+        native.stage_native_file_successors(
+            root=tmp_path,
+            scope='ldap-1',
+            cluster_id=CLUSTER,
+            evidence=evidence,
+            issuer_token='synthetic-issuer',
+            inspection_token='synthetic-inspector',
+        )
+        is stage.return_value
+    )
     factory.assert_called_once_with(
         scope='ldap-1', cluster_id=CLUSTER, issuer_token='synthetic-issuer', inspection_token='synthetic-inspector'
     )
