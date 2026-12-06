@@ -31,7 +31,7 @@ _METADATA_READERS = (
     ],
 )
 def test_expected_metadata_failure_rolls_back_and_preserves_unavailability(
-    monkeypatch, read, owner, dependency, fallback
+    monkeypatch, read, owner, dependency, fallback, error
 ):
     session = Mock()
     monkeypatch.setattr(service, 'db', SimpleNamespace(session=session))
