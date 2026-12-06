@@ -4,6 +4,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
+from sqlalchemy.exc import OperationalError
 
 from app.access.authentication.identity_provider import browser, credential_source, openbao_credentials
 from app.access.authentication.identity_provider.adapters.ldap import client as ldap_client
@@ -179,3 +180,42 @@ def test_deployment_cannot_select_uncommitted_database_source(monkeypatch, adapt
         assert not _browser_configuration_ready(provider)
         with pytest.raises(browser.SsoProviderError):
             browser.load_client_secret(provider)
+
+
+@pytest.mark.parametrize(
+    'error',
+    [
+        credential_source.IdentityCredentialUnavailable(),
+        ldap_client.ExternalProviderError('fixture transport'),
+        ValueError('fixture catalog'),
+        OperationalError('fixture-query', {}, RuntimeError('fixture-db')),
+    ],
+)
+def test_expected_structural_credential_failure_is_unavailable(monkeypatch, error):
+    monkeypatch.setenv('KAORI_IDP_17_CREDENTIAL_SOURCE', 'openbao')
+    monkeypatch.setattr(openbao_credentials, 'scope_for_provider', Mock(side_effect=error))
+    resolver = Mock()
+    monkeypatch.setattr(openbao_credentials, 'resolve_service_credential', resolver)
+    assert not credential_source.provider_owned_configuration_present(_provider())
+    resolver.assert_not_called()
+
+
+@pytest.mark.parametrize('configuration', [[], ['credential_source'], 'invalid', 17])
+def test_malformed_structural_configuration_denies_without_resolution(monkeypatch, configuration):
+    monkeypatch.setenv('KAORI_IDP_17_CREDENTIAL_SOURCE', 'openbao')
+    provider = _provider()
+    provider.configuration_json = configuration
+    scope = Mock()
+    monkeypatch.setattr(openbao_credentials, 'scope_for_provider', scope)
+    assert not credential_source.provider_owned_configuration_present(provider)
+    scope.assert_not_called()
+
+
+def test_unexpected_structural_credential_fault_reaches_request_owner(monkeypatch):
+    monkeypatch.setenv('KAORI_IDP_17_CREDENTIAL_SOURCE', 'openbao')
+    monkeypatch.setattr(openbao_credentials, 'scope_for_provider', Mock(side_effect=RuntimeError('fixture defect')))
+    resolver = Mock()
+    monkeypatch.setattr(openbao_credentials, 'resolve_service_credential', resolver)
+    with pytest.raises(RuntimeError, match='fixture defect'):
+        credential_source.provider_owned_configuration_present(_provider())
+    resolver.assert_not_called()

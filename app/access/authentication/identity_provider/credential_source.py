@@ -5,6 +5,10 @@ from __future__ import annotations
 import os
 from typing import TYPE_CHECKING
 
+from sqlalchemy.exc import SQLAlchemyError
+
+from app.access.authentication.identity_provider.adapters.ldap.transport import ExternalProviderError
+
 from app.access.authentication.identity_provider.credential_errors import (
     IdentityCredentialUnavailable as IdentityCredentialUnavailable,
 )
@@ -61,6 +65,9 @@ def provider_owned_secret(provider: IdentityProvider) -> str:
 def provider_owned_configuration_present(provider: IdentityProvider) -> bool:
     """Structural source declaration only, not provider readiness or credential proof."""
     try:
+        configuration = provider.configuration_json
+        if configuration is not None and not isinstance(configuration, dict):
+            return False
         if credential_source(provider) != 'openbao':
             return False
         from app.access.authentication.identity_provider.openbao_credentials import (
@@ -70,5 +77,5 @@ def provider_owned_configuration_present(provider: IdentityProvider) -> bool:
 
         _selection(scope_for_provider(provider))
         return True
-    except Exception:
+    except (IdentityCredentialUnavailable, ExternalProviderError, ValueError, SQLAlchemyError):
         return False

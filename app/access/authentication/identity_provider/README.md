@@ -30,3 +30,12 @@ selector fails closed. Retain legacy
 sources only until explicit migration acceptance. LDAP end-user bind,
 provider OAuth exchange and MFA remain unchanged. Never include credentials
 in configuration JSON, registration proof, logs or audit.
+
+### Structural OpenBao configuration presence
+
+The structural metadata check rejects non-object configuration and returns
+unavailable for expected credential scope/selector, LDAP transport, catalog
+or URL qualification and SQLAlchemy dependency failures. Unexpected defects
+reach the normal request failure owner; a structural check never reads native
+credential material or proves provider readiness. Actual secret resolution
+retains its existing sanitized fail-closed boundary and never falls back.
