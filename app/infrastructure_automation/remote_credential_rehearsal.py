@@ -89,7 +89,9 @@ def _stage_replacement_revisions_and_audit(
     checker_id: int,
     now: datetime,
 ) -> None:
-    policy_ids = {identity for member in review.members for identity in (member.local_policy_id, member.remote_policy_id)}
+    policy_ids = {
+        identity for member in review.members for identity in (member.local_policy_id, member.remote_policy_id)
+    }
     if len(policy_ids) != 6:
         raise _deny()
     staged: list[tuple[ScopeAccessPolicy, ScopeAccessPolicyRevision]] = []
