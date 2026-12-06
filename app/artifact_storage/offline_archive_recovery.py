@@ -19,7 +19,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
 
-from app.artifact_storage.s3 import S3ArtifactStorage
+from app.artifact_storage.s3 import S3ArtifactStorage, S3TransportOptions
 from app.artifact_storage.transport_policy import https_origin
 
 _MAX_INPUT = 16 * 1024 * 1024
@@ -285,9 +285,11 @@ def recover(
             access_key_id=reader['access_key_id'],
             secret_access_key=reader['secret_access_key'],
             cache_dir=work / 'unused-cache',
-            ca_bundle=str(bundle) if ca is not None else None,
-            explicit_tls_trust=True,
-            strict_profile=True,
+            transport=S3TransportOptions(
+                ca_bundle=str(bundle) if ca is not None else None,
+                explicit_tls_trust=True,
+                strict_profile=True,
+            ),
         )
         try:
             for evidence in objects:

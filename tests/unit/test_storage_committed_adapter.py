@@ -8,7 +8,7 @@ import pytest
 
 from app.artifact_storage import committed_adapter as adapter
 from app.artifact_storage import database_cutover as cutover
-from app.artifact_storage.s3 import S3ArtifactStorage
+from app.artifact_storage.s3 import S3ArtifactStorage, S3TransportOptions
 
 
 @pytest.mark.parametrize('key', ['outside/key', 'reports/../key', 'reports//key', '/reports/key', 'reports/./key'])
@@ -49,10 +49,11 @@ def test_adapter_owns_exact_generation_and_closes_client(monkeypatch, tmp_path, 
         assert result is storage
         kwargs = factory.call_args.kwargs
         assert kwargs['cache_dir'] == tmp_path / domain / revision
-        assert kwargs['strict_profile'] and kwargs['explicit_tls_trust']
+        transport = kwargs['transport']
+        assert transport.strict_profile and transport.explicit_tls_trust
         assert kwargs['writable'] is False
         assert kwargs['access_key_id'] == 'synthetic-access'
-        ca_path = Path(kwargs['ca_bundle'])
+        ca_path = Path(transport.ca_bundle)
         assert ca_path.exists()
     assert not ca_path.exists()
     storage.client.close.assert_called_once()
@@ -111,8 +112,10 @@ def test_strict_transport_denies_ambient_credentials(monkeypatch, tmp_path):
             bucket='report-bucket',
             cache_dir=tmp_path,
             endpoint_url='https://objects.example.invalid',
-            explicit_tls_trust=True,
-            strict_profile=True,
+            transport=S3TransportOptions(
+                explicit_tls_trust=True,
+                strict_profile=True,
+            ),
         )
     client.assert_not_called()
 
@@ -128,8 +131,10 @@ def test_strict_transport_sets_virtual_addressing_and_tls(monkeypatch, tmp_path)
         endpoint_url='https://objects.example.invalid',
         access_key_id='access',
         secret_access_key='secret',
-        explicit_tls_trust=True,
-        strict_profile=True,
+        transport=S3TransportOptions(
+            explicit_tls_trust=True,
+            strict_profile=True,
+        ),
     )
     kwargs = client.call_args.kwargs
     assert kwargs['verify'] is True
@@ -153,8 +158,10 @@ def test_committed_object_scope_denies_transport(monkeypatch, tmp_path, operatio
         prefix='reports',
         access_key_id='access',
         secret_access_key='secret',
-        explicit_tls_trust=True,
-        strict_profile=True,
+        transport=S3TransportOptions(
+            explicit_tls_trust=True,
+            strict_profile=True,
+        ),
     )
     with pytest.raises(ValueError):
         getattr(storage, operation)('outside/key')
@@ -174,8 +181,10 @@ def test_read_only_adapter_denies_provider_mutation(monkeypatch, tmp_path):
         prefix='archives',
         access_key_id='access',
         secret_access_key='secret',
-        explicit_tls_trust=True,
-        strict_profile=True,
+        transport=S3TransportOptions(
+            explicit_tls_trust=True,
+            strict_profile=True,
+        ),
     )
     with pytest.raises(RuntimeError, match='read-only'):
         storage.save_file(tmp_path / 'source', 'archives/key')

@@ -19,7 +19,7 @@ from app.artifact_storage.database_cutover import (
     materialize_custodied_ca,
     require_custodied_generation,
 )
-from app.artifact_storage.s3 import S3ArtifactStorage
+from app.artifact_storage.s3 import S3ArtifactStorage, S3TransportOptions
 
 
 def require_scoped_key(key: str, prefix: str) -> str:
@@ -124,13 +124,15 @@ def open_committed_s3(
             access_key_id=access_key,
             secret_access_key=secret_key,
             cache_dir=cache,
-            ca_bundle=(
-                materialize_custodied_ca(domain, row, Path(directory), retained_reader=True)
-                if retained_reader
-                else materialize_custodied_ca(domain, row, Path(directory))
+            transport=S3TransportOptions(
+                ca_bundle=(
+                    materialize_custodied_ca(domain, row, Path(directory), retained_reader=True)
+                    if retained_reader
+                    else materialize_custodied_ca(domain, row, Path(directory))
+                ),
+                explicit_tls_trust=True,
+                strict_profile=True,
             ),
-            explicit_tls_trust=True,
-            strict_profile=True,
         )
         try:
             yield backend

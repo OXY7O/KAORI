@@ -25,7 +25,7 @@ from app.artifact_storage.database_cutover import (
     materialize_candidate_ca,
 )
 from app.artifact_storage.legacy_adoption import legacy_adoption_presentation
-from app.artifact_storage.s3 import S3ArtifactStorage
+from app.artifact_storage.s3 import S3ArtifactStorage, S3TransportOptions
 from app.artifact_storage.service import selected_database_revision
 from app.extensions.db import db
 from app.integrations.secrets_management.secrets_pki.providers.archive_s3_credential_material import (
@@ -173,9 +173,11 @@ def verify_candidate(revision: str) -> str:
             prefix=row.prefix,
             force_path_style=row.force_path_style,
             cache_dir=root / 'download',
-            ca_bundle=materialize_candidate_ca('archive', row, root),
-            explicit_tls_trust=True,
-            strict_profile=True,
+            transport=S3TransportOptions(
+                ca_bundle=materialize_candidate_ca('archive', row, root),
+                explicit_tls_trust=True,
+                strict_profile=True,
+            ),
         )
         try:
             verify_archive_synthetic_backend(backend, root)

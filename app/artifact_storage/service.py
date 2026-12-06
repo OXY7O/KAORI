@@ -10,7 +10,7 @@ from flask import current_app
 from app.artifact_storage.base import ArtifactStorageBackend
 from app.artifact_storage.local import LocalArtifactStorage
 from app.artifact_storage.paths import resolve_app_path as resolve_app_path
-from app.artifact_storage.s3 import S3ArtifactStorage
+from app.artifact_storage.s3 import S3ArtifactStorage, S3TransportOptions
 from app.config.storage_helpers import select_storage_credential_source
 
 
@@ -260,7 +260,9 @@ def build_artifact_storage_for_backend(
         secret_access_key=secret_access_key,
         prefix=str(s3_prefix or ''),
         force_path_style=parse_bool_config(force_path_style),
-        ca_bundle=current_app.config.get('ARCHIVE_S3_CA_BUNDLE') if profile.name == 'archive' else None,
+        transport=S3TransportOptions(
+            ca_bundle=current_app.config.get('ARCHIVE_S3_CA_BUNDLE') if profile.name == 'archive' else None,
+        ),
     )
 
 

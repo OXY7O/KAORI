@@ -20,6 +20,7 @@ from app.artifact_storage import database_cutover as cutover
 from app.artifact_storage.committed_adapter import CommittedS3Storage, require_scoped_key
 from app.artifact_storage.retained_readers import _read_digest, _report_inventory
 from app.artifact_storage.runtime_lock import development_report_storage, require_exclusive_runtime_lock
+from app.artifact_storage.s3 import S3TransportOptions
 from app.artifact_storage.transport_policy import https_origin
 from app.extensions.db import db
 from app.integrations.secrets_management.secrets_pki.providers.report_s3_credential_material import (
@@ -237,9 +238,11 @@ def verify_original_reader(revision: str) -> int:
             access_key_id=pair[0],
             secret_access_key=pair[1],
             cache_dir=directory / 'cache',
-            ca_bundle=ca,
-            explicit_tls_trust=True,
-            strict_profile=True,
+            transport=S3TransportOptions(
+                ca_bundle=ca,
+                explicit_tls_trust=True,
+                strict_profile=True,
+            ),
         )
         try:
             for item in inventory:

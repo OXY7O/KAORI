@@ -1,11 +1,24 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from app.artifact_storage.base import ArtifactStat, StoredArtifact
 from app.artifact_storage.transport_policy import ExactS3Origin
+
+
+@dataclass(frozen=True, slots=True)
+class S3TransportOptions:
+    """Bounded SDK transport policy; target and credentials remain caller-owned."""
+
+    connect_timeout_seconds: int = 2
+    read_timeout_seconds: int = 3
+    max_attempts: int = 1
+    ca_bundle: str | None = None
+    explicit_tls_trust: bool = False
+    strict_profile: bool = False
 
 
 class S3ArtifactStorage:
@@ -22,12 +35,7 @@ class S3ArtifactStorage:
         secret_access_key: str | None = None,
         prefix: str | None = None,
         force_path_style: bool = False,
-        connect_timeout_seconds: int = 2,
-        read_timeout_seconds: int = 3,
-        max_attempts: int = 1,
-        ca_bundle: str | None = None,
-        explicit_tls_trust: bool = False,
-        strict_profile: bool = False,
+        transport: S3TransportOptions | None = None,
     ) -> None:
         if not bucket:
             raise RuntimeError('An S3 bucket is required for S3-compatible artifact storage.')
@@ -39,6 +47,7 @@ class S3ArtifactStorage:
         except ImportError as exc:
             raise RuntimeError('boto3 is required for S3-compatible artifact storage.') from exc
 
+        transport = transport or S3TransportOptions()
         self.bucket = bucket
         self.cache_dir = cache_dir
         self.prefix = normalize_s3_prefix(prefix)
@@ -48,17 +57,17 @@ class S3ArtifactStorage:
         }
         if endpoint := normalize_optional_string(endpoint_url):
             client_kwargs['endpoint_url'] = endpoint
-        if ca_bundle or explicit_tls_trust:
-            client_kwargs['verify'] = ca_bundle or True
+        if transport.ca_bundle or transport.explicit_tls_trust:
+            client_kwargs['verify'] = transport.ca_bundle or True
 
         normalized_access_key = normalize_optional_string(access_key_id)
         normalized_secret_key = normalize_optional_string(secret_access_key)
-        if strict_profile and (
+        if transport.strict_profile and (
             not normalized_access_key
             or not normalized_secret_key
             or not endpoint_url
             or not endpoint_url.startswith('https://')
-            or not explicit_tls_trust
+            or not transport.explicit_tls_trust
         ):
             raise ValueError('Committed S3 profile requires explicit credentials and TLS.')
         if normalized_access_key and normalized_secret_key:
@@ -66,22 +75,22 @@ class S3ArtifactStorage:
             client_kwargs['aws_secret_access_key'] = normalized_secret_key
 
         config_kwargs: dict[str, Any] = {
-            'connect_timeout': max(int(connect_timeout_seconds), 1),
-            'read_timeout': max(int(read_timeout_seconds), 1),
+            'connect_timeout': max(int(transport.connect_timeout_seconds), 1),
+            'read_timeout': max(int(transport.read_timeout_seconds), 1),
             'retries': {
-                'total_max_attempts': max(int(max_attempts), 1),
+                'total_max_attempts': max(int(transport.max_attempts), 1),
                 'mode': 'standard',
             },
         }
         origin_guard = None
-        if strict_profile:
+        if transport.strict_profile:
             if endpoint_url is None:
                 raise ValueError('Committed S3 endpoint is required.')
             origin_guard = ExactS3Origin(endpoint_url, bucket, path_style=force_path_style)
             # Do not inherit HTTP(S)_PROXY or provider endpoint overrides.
             config_kwargs['proxies'] = {}
             config_kwargs['ignore_configured_endpoint_urls'] = True
-        if force_path_style or strict_profile:
+        if force_path_style or transport.strict_profile:
             config_kwargs['s3'] = {'addressing_style': 'path' if force_path_style else 'virtual'}
         client_kwargs['config'] = BotoCoreConfig(**config_kwargs)
 

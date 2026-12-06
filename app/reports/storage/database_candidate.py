@@ -21,6 +21,7 @@ from app.artifact_storage.database_cutover import (
     materialize_candidate_ca,
 )
 from app.artifact_storage.legacy_adoption import legacy_adoption_presentation
+from app.artifact_storage.s3 import S3TransportOptions
 from app.extensions.db import db
 from app.integrations.secrets_management.secrets_pki.providers.report_s3_credential_material import (
     SCHEMA,
@@ -231,10 +232,12 @@ def build_candidate_backend(revision: str, *, ca_directory: Path) -> S3ReportSto
         secret_access_key=pair.secret_access_key,
         prefix=row.prefix,
         force_path_style=row.force_path_style,
-        ca_bundle=materialize_candidate_ca('report', row, ca_directory),
-        explicit_tls_trust=True,
-        strict_profile=True,
-        connect_timeout_seconds=int(current_app.config.get('REPORT_S3_CONNECT_TIMEOUT_SECONDS', 2) or 2),
-        read_timeout_seconds=int(current_app.config.get('REPORT_S3_READ_TIMEOUT_SECONDS', 3) or 3),
-        max_attempts=int(current_app.config.get('REPORT_S3_MAX_ATTEMPTS', 1) or 1),
+        transport=S3TransportOptions(
+            ca_bundle=materialize_candidate_ca('report', row, ca_directory),
+            explicit_tls_trust=True,
+            strict_profile=True,
+            connect_timeout_seconds=int(current_app.config.get('REPORT_S3_CONNECT_TIMEOUT_SECONDS', 2) or 2),
+            read_timeout_seconds=int(current_app.config.get('REPORT_S3_READ_TIMEOUT_SECONDS', 3) or 3),
+            max_attempts=int(current_app.config.get('REPORT_S3_MAX_ATTEMPTS', 1) or 1),
+        ),
     )
