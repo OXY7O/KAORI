@@ -14,6 +14,7 @@ from uuid import uuid4
 
 from flask import current_app
 from sqlalchemy import select
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import undefer
 
 from app.artifact_storage.candidate_profile import validate_candidate_profile
@@ -25,6 +26,8 @@ from app.artifact_storage.database_cutover import (
     materialize_candidate_ca,
 )
 from app.artifact_storage.legacy_adoption import legacy_adoption_presentation
+from app.artifact_storage.runtime_lock import StorageRuntimeBusy
+from app.artifact_storage.runtime_state import StorageRuntimeFenced
 from app.artifact_storage.s3 import S3ArtifactStorage, S3TransportOptions
 from app.artifact_storage.service import selected_database_revision
 from app.extensions.db import db
@@ -239,7 +242,7 @@ def load_archive_candidate_presentation() -> dict[str, object] | None:
     """Read committed candidate metadata with bounded failure recovery."""
     try:
         return candidate_presentation()
-    except Exception:
+    except (SQLAlchemyError, StorageRuntimeBusy, StorageRuntimeFenced):
         db.session.rollback()
         current_app.logger.warning('Archive S3 candidate metadata is unavailable.')
         return None

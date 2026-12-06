@@ -91,6 +91,15 @@ or activate the committed candidate. Unexpected defects outside the submission
 contract reach normal request failure handling. Authorization, CSRF, audit,
 HTMX, no-store responses, and canonical job and storage authority are unchanged.
 
+## Archive Storage metadata boundary
+
+Candidate presentation is a metadata-only read, not admission to storage I/O.
+SQLAlchemy dependency failures and typed runtime busy or fenced conditions
+retain rollback and the unavailable projection. Unexpected implementation
+faults reach the normal request failure owner instead of appearing as missing
+candidate metadata. Credential qualification, verified-generation checks,
+storage selection, transition cleanup and provider authority remain unchanged.
+
 ## Workspace contract
 
 The page contains three controlled, server-owned workspaces. Only the active workspace is built on a request, so Archive History queries and Archive Storage probes do not run while an operator is editing Retention Policies:
