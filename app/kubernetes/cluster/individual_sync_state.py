@@ -7,7 +7,9 @@ from typing import Any, cast
 from celery.result import AsyncResult
 from flask import current_app
 from redis import Redis
+from redis.exceptions import RedisError
 
+from app.kubernetes.cluster.sync_state import ClusterSyncMetadataUnavailable
 from app.models.job import JobExecution, JobExecutionSubscriber
 from app.platform_operations.jobs.constants import ACTIVE_JOB_STATUSES
 
@@ -22,8 +24,11 @@ ACTIVE_CELERY_STATES = {'PENDING', 'RECEIVED', 'STARTED', 'PROGRESS', 'RETRY'}
 def _redis_client() -> Redis:
     redis_url = current_app.config.get('REDIS_URL')
     if not redis_url:
-        raise RuntimeError('REDIS_URL is required for persistent individual cluster synchronization.')
-    return Redis.from_url(redis_url, decode_responses=True)
+        raise ClusterSyncMetadataUnavailable('REDIS_URL is required for persistent individual cluster synchronization.')
+    try:
+        return Redis.from_url(redis_url, decode_responses=True)
+    except ValueError as exc:
+        raise ClusterSyncMetadataUnavailable('Individual cluster synchronization Redis configuration is invalid.') from exc
 
 
 def _result_ttl_seconds() -> int:
@@ -85,7 +90,7 @@ def get_tracked_individual_sync_task_ids(user_id: int) -> list[str]:
     task_ids = {str(job.celery_task_id) for job in jobs if job.celery_task_id}
     try:
         task_ids.update(cast(set[str], _redis_client().smembers(_active_key(user_id))))
-    except Exception:
+    except (RedisError, ClusterSyncMetadataUnavailable, UnicodeDecodeError):
         pass
     return sorted(task_ids)
 
@@ -133,7 +138,7 @@ def build_individual_sync_snapshot(task_id: str) -> dict[str, Any]:
     result: AsyncResult = current_app.extensions['celery'].AsyncResult(task_id)
     try:
         payload = get_individual_sync_metadata(task_id)
-    except Exception:
+    except (RedisError, ClusterSyncMetadataUnavailable, UnicodeDecodeError):
         payload = {}
     job = JobExecution.query.filter_by(celery_task_id=task_id).first()
     if job is not None:

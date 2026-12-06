@@ -7,6 +7,7 @@ from typing import Any, cast
 from celery.result import AsyncResult
 from flask import current_app
 from redis import Redis
+from redis.exceptions import RedisError
 
 from app.common.job_execution_contract import KUBERNETES_INVENTORY_SYNC_OPERATION
 from app.models.job import JobExecution
@@ -40,16 +41,20 @@ return 0
 """
 
 
+class ClusterSyncMetadataUnavailable(RuntimeError):
+    """Supplemental synchronization tracking configuration is unavailable."""
+
+
 def _redis_client() -> Redis:
     redis_url = current_app.config.get('REDIS_URL')
 
     if not redis_url:
-        raise RuntimeError('REDIS_URL is required for persistent cluster synchronization.')
+        raise ClusterSyncMetadataUnavailable('REDIS_URL is required for persistent cluster synchronization.')
 
-    return Redis.from_url(
-        redis_url,
-        decode_responses=True,
-    )
+    try:
+        return Redis.from_url(redis_url, decode_responses=True)
+    except ValueError as exc:
+        raise ClusterSyncMetadataUnavailable('Cluster synchronization Redis configuration is invalid.') from exc
 
 
 def _metadata_key(task_id: str) -> str:
@@ -130,7 +135,7 @@ def get_active_cluster_sync_task_id() -> str | None:
         return str(job.celery_task_id)
     try:
         task_id = _redis_client().get(CLUSTER_SYNC_LOCK_KEY)
-    except Exception:
+    except (RedisError, ClusterSyncMetadataUnavailable, UnicodeDecodeError):
         return None
     return cast(str | None, task_id) or None
 
@@ -335,7 +340,7 @@ def build_cluster_sync_snapshot(task_id: str) -> dict[str, Any]:
         }.get(job.status, state)
     try:
         payload = get_cluster_sync_metadata(task_id)
-    except Exception:
+    except (RedisError, ClusterSyncMetadataUnavailable, UnicodeDecodeError):
         payload = {}
     job = JobExecution.query.filter_by(celery_task_id=task_id).first()
     if job is not None:
