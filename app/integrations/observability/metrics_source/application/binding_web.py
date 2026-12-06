@@ -98,6 +98,7 @@ def add_instance_binding(instance_id: int) -> ResponseReturnValue:
             ),
         )
     except ValueError as exc:
+        rollback_metrics_source_transaction()
         error = str(exc)
         operation_feedback = record_operational_activity(
             user_id=current_user.id,
@@ -119,9 +120,9 @@ def add_instance_binding(instance_id: int) -> ResponseReturnValue:
             },
             queue_feedback=not is_htmx,
         )
-    except Exception as exc:
+    except SQLAlchemyError as exc:
         rollback_metrics_source_transaction()
-        logger.exception('Metrics Source binding creation failed for instance %s.', instance_id)
+        logger.error('Metrics Source binding creation failed for instance %s (%s).', instance_id, type(exc).__name__)
         error = 'KAORI could not save the consumer binding. Review database connectivity and retry.'
         operation_feedback = record_operational_activity(
             user_id=current_user.id,
@@ -197,6 +198,8 @@ def update_instance_binding_selector(instance_id: int, binding_id: int) -> Respo
             routing_policy=routing_policy,
         )
     except ValueError as exc:
+        # Selector changes can be pending before routing policy validation.
+        rollback_metrics_source_transaction()
         feedback = record_operational_activity(
             user_id=current_user.id,
             event_type='metrics_binding_selector_update_rejected',
@@ -210,9 +213,11 @@ def update_instance_binding_selector(instance_id: int, binding_id: int) -> Respo
             metadata={'instance_id': instance.id, 'binding_id': binding.id},
             queue_feedback=not is_htmx,
         )
-    except Exception as exc:
+    except SQLAlchemyError as exc:
         rollback_metrics_source_transaction()
-        logger.exception('Metrics Source binding selector update failed for binding %s.', binding_id)
+        logger.error(
+            'Metrics Source binding selector update failed for binding %s (%s).', binding_id, type(exc).__name__
+        )
         feedback = record_operational_activity(
             user_id=current_user.id,
             event_type='metrics_binding_selector_update_failed',
