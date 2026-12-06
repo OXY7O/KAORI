@@ -8,6 +8,7 @@ from uuid import uuid4
 import pytest
 
 from app.infrastructure_automation.host_access_reference import (
+    HostAccessReferenceEvidence,
     assess_bound_host_access_references,
     assess_host_access_references,
     assess_scoped_host_access_references,
@@ -231,8 +232,31 @@ def _scoped_evidence():
     }
 
 
+def _reference_evidence(fields):
+    return HostAccessReferenceEvidence(
+        connection=fields['connection'],
+        assignment=fields['assignment'],
+        provider=fields['provider'],
+        representation=fields['representation'],
+        collection=fields['collection'],
+        version=fields['version'],
+        now=fields['now'],
+        provider_deployment_ref=fields.get('provider_deployment_ref'),
+    )
+
+
+def _scoped_review(fields):
+    return assess_scoped_host_access_references(
+        evidence=_reference_evidence(fields), host_key_digest=fields['host_key_digest']
+    )
+
+
+def _bound_review(fields):
+    return assess_bound_host_access_references(evidence=_reference_evidence(fields), binding=fields['binding'])
+
+
 def test_scoped_reference_uses_current_member_and_available_version_metadata_only():
-    result = assess_scoped_host_access_references(**_scoped_evidence())
+    result = _scoped_review(_scoped_evidence())
     assert result.state == 'references_recorded'
     assert result.execution_authorized is False
     assert result.ssh_trust_verified is False
@@ -266,7 +290,7 @@ def test_scoped_reference_uses_current_member_and_available_version_metadata_onl
 def test_scoped_reference_rejects_scope_or_version_drift(record, field, value, reason):
     evidence = _scoped_evidence()
     setattr(evidence[record], field, value)
-    result = assess_scoped_host_access_references(**evidence)
+    result = _scoped_review(evidence)
     assert result.reason_code == reason
     assert result.fingerprint is None
     assert result.execution_authorized is False
@@ -278,7 +302,7 @@ def _bound_evidence():
     assignment.id = 23
     assignment.updated_at = _NOW
     assignment.host.updated_at = _NOW
-    review = assess_scoped_host_access_references(**evidence)
+    review = _scoped_review(evidence)
     evidence['binding'] = AutomationHostAccessBinding(
         assignment_id=assignment.id,
         secret_representation_id=17,
@@ -293,7 +317,7 @@ def _bound_evidence():
 
 
 def test_bound_reference_is_current_but_never_trusted_or_authorized():
-    result = assess_bound_host_access_references(**_bound_evidence())
+    result = _bound_review(_bound_evidence())
     assert result.state == 'references_recorded'
     assert result.execution_authorized is False
     assert result.ssh_trust_verified is False
@@ -303,7 +327,7 @@ def test_bound_reference_is_current_but_never_trusted_or_authorized():
 def test_missing_binding_does_not_infer_access_from_inventory():
     evidence = _bound_evidence()
     evidence['binding'] = None
-    assert assess_bound_host_access_references(**evidence).reason_code == 'HOST_ACCESS_BINDING_REQUIRED'
+    assert _bound_review(evidence).reason_code == 'HOST_ACCESS_BINDING_REQUIRED'
 
 
 @pytest.mark.parametrize(
@@ -321,7 +345,7 @@ def test_missing_binding_does_not_infer_access_from_inventory():
 def test_bound_reference_rejects_identity_or_generation_drift(record, field, value, reason):
     evidence = _bound_evidence()
     setattr(evidence[record], field, value)
-    result = assess_bound_host_access_references(**evidence)
+    result = _bound_review(evidence)
     assert result.reason_code == reason
     assert result.fingerprint is None
     assert result.execution_authorized is False
@@ -330,7 +354,7 @@ def test_bound_reference_rejects_identity_or_generation_drift(record, field, val
 def test_bound_reference_rejects_endpoint_drift():
     evidence = _bound_evidence()
     evidence['assignment'].host.address = '10.0.0.2'
-    assert assess_bound_host_access_references(**evidence).reason_code == 'HOST_ACCESS_BINDING_STALE'
+    assert _bound_review(evidence).reason_code == 'HOST_ACCESS_BINDING_STALE'
 
 
 def test_binding_schema_contains_only_reference_metadata():
@@ -355,22 +379,22 @@ def test_binding_schema_contains_only_reference_metadata():
 
 def test_openbao_reference_is_deployment_bound_and_not_authorizing():
     evidence = _scoped_evidence()
-    vault = assess_scoped_host_access_references(**evidence)
+    vault = _scoped_review(evidence)
     evidence['provider'].provider_key = 'openbao'
     evidence['provider'].readiness_status = 'degraded'
     evidence['provider'].health_status = 'connected'
     evidence['representation'].provider_key = 'openbao'
-    assert assess_scoped_host_access_references(**evidence).fingerprint is None
+    assert _scoped_review(evidence).fingerprint is None
     evidence['provider_deployment_ref'] = 'b' * 64
-    result = assess_scoped_host_access_references(**evidence)
+    result = _scoped_review(evidence)
     assert result.state == 'references_recorded'
     assert result.fingerprint != vault.fingerprint
     assert result.execution_authorized is False
     assert result.ssh_trust_verified is False
     evidence['provider_deployment_ref'] = 'c' * 64
-    assert assess_scoped_host_access_references(**evidence).fingerprint != result.fingerprint
+    assert _scoped_review(evidence).fingerprint != result.fingerprint
     evidence['provider'].provider_key = 'vault'
-    assert assess_scoped_host_access_references(**evidence).fingerprint is None
+    assert _scoped_review(evidence).fingerprint is None
 
 
 def test_openbao_binding_fails_on_deployment_or_health_drift():
@@ -381,11 +405,13 @@ def test_openbao_binding_fails_on_deployment_or_health_drift():
     evidence['representation'].provider_key = 'openbao'
     evidence['provider_deployment_ref'] = 'b' * 64
     binding = evidence.pop('binding')
-    review = assess_scoped_host_access_references(**evidence, host_key_digest=binding.host_key_digest)
+    review = assess_scoped_host_access_references(
+        evidence=_reference_evidence(evidence), host_key_digest=binding.host_key_digest
+    )
     binding.reference_fingerprint = review.fingerprint
     evidence['binding'] = binding
-    assert assess_bound_host_access_references(**evidence).state == 'references_recorded'
+    assert _bound_review(evidence).state == 'references_recorded'
     evidence['provider_deployment_ref'] = 'c' * 64
-    assert assess_bound_host_access_references(**evidence).reason_code == 'HOST_ACCESS_BINDING_STALE'
+    assert _bound_review(evidence).reason_code == 'HOST_ACCESS_BINDING_STALE'
     evidence['provider'].health_status = 'disconnected'
-    assert assess_bound_host_access_references(**evidence).reason_code == 'SECRET_SOURCE_SCOPE_UNQUALIFIED'
+    assert _bound_review(evidence).reason_code == 'SECRET_SOURCE_SCOPE_UNQUALIFIED'

@@ -12,7 +12,10 @@ from datetime import datetime
 from sqlalchemy.orm import load_only
 
 from app.extensions.db import db
-from app.infrastructure_automation.host_access_reference import assess_bound_host_access_references
+from app.infrastructure_automation.host_access_reference import (
+    HostAccessReferenceEvidence,
+    assess_bound_host_access_references,
+)
 from app.infrastructure_automation.host_enrollment import get_scoped_host_assignment
 from app.infrastructure_automation.kubernetes.source_policy import PROFILE_KEY, SOURCE_CANDIDATE_SHA
 from app.infrastructure_automation.provider_operations import local_inventory_deployment_ref
@@ -197,13 +200,15 @@ def _exact_reference_current(
     # interpretation of host revision, source, EE and metadata freshness.
     review = assess_bound_host_access_references(
         binding=binding,
-        connection=connection,
-        assignment=assignment,
-        provider=provider,
-        representation=representation,
-        collection=collection,
-        version=version,
-        now=now,
-        provider_deployment_ref=deployment_ref,
+        evidence=HostAccessReferenceEvidence(
+            connection=connection,
+            assignment=assignment,
+            provider=provider,
+            representation=representation,
+            collection=collection,
+            version=version,
+            now=now,
+            provider_deployment_ref=deployment_ref,
+        ),
     )
     return review.state == 'references_recorded' and review.fingerprint == target.reference_fingerprint

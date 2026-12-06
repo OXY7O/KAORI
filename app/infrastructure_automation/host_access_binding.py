@@ -17,6 +17,7 @@ from sqlalchemy.orm import load_only
 from app.access.scope_policy import evaluate_exact_openbao_scope, evaluate_exact_vault_scope
 from app.extensions.db import db
 from app.infrastructure_automation.host_access_reference import (
+    HostAccessReferenceEvidence,
     HostAccessReferenceReview,
     assess_scoped_host_access_references,
 )
@@ -242,15 +243,17 @@ def record_host_access_reference(*, actor_id: int, intent: HostAccessBindingInte
             if deployment_ref is None:
                 raise _deny()
         review = assess_scoped_host_access_references(
-            connection=connection,
-            assignment=assignment,
-            provider=provider,
-            representation=representation,
-            collection=collection,
-            version=version,
+            evidence=HostAccessReferenceEvidence(
+                connection=connection,
+                assignment=assignment,
+                provider=provider,
+                representation=representation,
+                collection=collection,
+                version=version,
+                now=instant,
+                provider_deployment_ref=deployment_ref,
+            ),
             host_key_digest=intent.host_key_digest,
-            now=instant,
-            provider_deployment_ref=deployment_ref,
         )
         if review.state != 'references_recorded' or review.fingerprint is None:
             raise _deny()

@@ -46,7 +46,7 @@ def transaction(monkeypatch):
     monkeypatch.setattr(service, '_locked_collection', lambda item: object())
     monkeypatch.setattr(service, '_selected_representation', lambda *args: representation)
     monkeypatch.setattr(service, '_selected_version', lambda *args: SimpleNamespace(version=2))
-    monkeypatch.setattr(service, 'assess_scoped_host_access_references', lambda **kwargs: review)
+    monkeypatch.setattr(service, 'assess_scoped_host_access_references', lambda *, evidence, host_key_digest: review)
     monkeypatch.setattr(service.db.session, 'get', get)
     monkeypatch.setattr(service.db.session, 'add', lambda row: events.append(('add', row)))
     monkeypatch.setattr(service.db.session, 'commit', lambda: events.append(('commit', None)))

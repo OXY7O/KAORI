@@ -1,5 +1,7 @@
 """Explicit disposable inventory/config migration and readback."""
 
+from typing import TypedDict, Unpack
+
 import click
 from flask.cli import with_appcontext
 
@@ -8,6 +10,14 @@ from app.infrastructure_automation.kubernetes.inventory_store import (
     observe_inventory_store,
     plan_inventory_store,
 )
+
+
+class _InventoryStoreOperationOptions(TypedDict):
+    """Exact Click operation flags, separate from inventory identity."""
+
+    publish: bool
+    check_ansible: bool
+    plan: bool
 
 
 @click.command(
@@ -34,11 +44,13 @@ def automation_inventory_store(
     mount: str,
     pod_cidr: str,
     service_cidr: str,
-    publish: bool,
-    check_ansible: bool,
-    plan: bool,
+    **operation: Unpack[_InventoryStoreOperationOptions],
 ) -> None:
     intent = LocalInventoryStoreIntent(connection_id, provider_id, cluster_id, mount, pod_cidr, service_cidr)
+    _run_inventory_store(intent, **operation)
+
+
+def _run_inventory_store(intent: LocalInventoryStoreIntent, *, publish: bool, check_ansible: bool, plan: bool) -> None:
     if plan:
         if publish or check_ansible:
             raise click.ClickException('Plan must be separate from publication and parser verification.')

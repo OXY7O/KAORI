@@ -261,17 +261,24 @@ def _current_secret_version(
     )
 
 
+@dataclass(frozen=True, slots=True, repr=False)
+class HostAccessReferenceEvidence:
+    """Caller-authorized committed records; not independent trust or execution proof."""
+
+    connection: IntegrationInstance
+    assignment: AutomationInventoryAssignment
+    provider: IntegrationInstance
+    representation: SecretProviderRepresentation
+    collection: SecretInventoryCollectionState
+    version: SecretVersionObservation
+    now: datetime
+    provider_deployment_ref: str | None = None
+
+
 def assess_scoped_host_access_references(
     *,
-    connection: IntegrationInstance,
-    assignment: AutomationInventoryAssignment,
-    provider: IntegrationInstance,
-    representation: SecretProviderRepresentation,
-    collection: SecretInventoryCollectionState,
-    version: SecretVersionObservation,
+    evidence: HostAccessReferenceEvidence,
     host_key_digest: str | None,
-    now: datetime,
-    provider_deployment_ref: str | None = None,
 ) -> HostAccessReferenceReview:
     """Qualify reference metadata only, after caller-enforced exact resource policy.
 
@@ -279,13 +286,16 @@ def assess_scoped_host_access_references(
     replace the audited #724 policy evaluator, prove secret type or authorize
     material access, and must not be exposed as a browser-supplied decision.
     """
+    connection = evidence.connection
+    assignment = evidence.assignment
+    representation = evidence.representation
     if not _current_membership(connection, assignment):
         return _blocked('HOST_MEMBERSHIP_UNQUALIFIED')
-    if not _matching_provider_source(connection, provider, representation):
+    if not _matching_provider_source(connection, evidence.provider, representation):
         return _blocked('SECRET_SOURCE_SCOPE_UNQUALIFIED')
-    if not _current_collection(representation, collection, now):
+    if not _current_collection(representation, evidence.collection, evidence.now):
         return _blocked('SECRET_COLLECTION_UNQUALIFIED')
-    if not _current_secret_version(representation, version, now):
+    if not _current_secret_version(representation, evidence.version, evidence.now):
         return _blocked('SECRET_VERSION_UNQUALIFIED')
     return assess_host_access_references(
         connection=connection,
@@ -293,21 +303,14 @@ def assess_scoped_host_access_references(
         secret_identity=representation.secret_identity,
         secret_representation=representation,
         host_key_digest=host_key_digest,
-        provider_deployment_ref=provider_deployment_ref,
+        provider_deployment_ref=evidence.provider_deployment_ref,
     )
 
 
 def assess_bound_host_access_references(
     *,
     binding: AutomationHostAccessBinding | None,
-    connection: IntegrationInstance,
-    assignment: AutomationInventoryAssignment,
-    provider: IntegrationInstance,
-    representation: SecretProviderRepresentation,
-    collection: SecretInventoryCollectionState,
-    version: SecretVersionObservation,
-    now: datetime,
-    provider_deployment_ref: str | None = None,
+    evidence: HostAccessReferenceEvidence,
 ) -> HostAccessReferenceReview:
     """Requalify a persisted candidate; never infer credential use or SSH trust.
 
@@ -316,6 +319,8 @@ def assess_bound_host_access_references(
     """
     if binding is None:
         return _blocked('HOST_ACCESS_BINDING_REQUIRED')
+    assignment = evidence.assignment
+    representation = evidence.representation
     if (
         type(assignment.id) is not int
         or assignment.id <= 0
@@ -325,15 +330,8 @@ def assess_bound_host_access_references(
     ):
         return _blocked('HOST_ACCESS_BINDING_MISMATCH')
     review = assess_scoped_host_access_references(
-        connection=connection,
-        assignment=assignment,
-        provider=provider,
-        representation=representation,
-        collection=collection,
-        version=version,
+        evidence=evidence,
         host_key_digest=binding.host_key_digest,
-        now=now,
-        provider_deployment_ref=provider_deployment_ref,
     )
     if review.state != 'references_recorded':
         return review

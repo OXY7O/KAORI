@@ -7,6 +7,7 @@ import pytest
 from flask import Flask
 
 from app.bootstrap.automation_operations import register_automation_provider_operations
+from app.commands import automation_inventory as cli
 from app.common.kubespray_inventory_contracts import InventoryProviderHandle
 from app.infrastructure_automation.kubernetes import inventory_store
 from app.infrastructure_automation.kubernetes.inventory_document import build_inventory_document, digest
@@ -293,3 +294,65 @@ def test_native_inventory_port_rechecks_provider_around_exact_readback(monkeypat
         call.cluster(transport, 'openbao', reference.cluster_id),
         call.authority(transport, 'fixture', max_ttl=3600),
     ]
+
+
+_CLI_OPTIONS = [
+    '--connection-id',
+    '3',
+    '--provider-id',
+    '7',
+    '--cluster-id',
+    'fixture',
+    '--mount',
+    'fixture-kv',
+    '--pod-cidr',
+    '10.244.0.0/16',
+    '--service-cidr',
+    '10.96.0.0/16',
+]
+
+
+@pytest.mark.parametrize(
+    ('flags', 'publish', 'check_ansible'),
+    [([], False, False), (['--publish'], True, False), (['--check-ansible'], False, True)],
+)
+def test_inventory_cli_preserves_operation_flags(monkeypatch, flags, publish, check_ansible):
+    app = Flask(__name__)
+    app.cli.add_command(cli.automation_inventory_store)
+    observe = Mock(return_value={'version': 1, 'fingerprint': 'synthetic', 'ansible_inventory_parser': 'not_checked'})
+    monkeypatch.setattr(cli, 'observe_inventory_store', observe)
+    result = app.test_cli_runner().invoke(args=['automation-inventory-store', *_CLI_OPTIONS, *flags], input='fixture\n')
+    assert result.exit_code == 0, result.output
+    observe.assert_called_once_with(
+        inventory_store.LocalInventoryStoreIntent(3, 7, 'fixture', 'fixture-kv', '10.244.0.0/16', '10.96.0.0/16'),
+        token='fixture',
+        publish=publish,
+        check_ansible=check_ansible,
+    )
+    assert 'No host or cluster execution authorized.' in result.output
+
+
+@pytest.mark.parametrize(
+    'flags', [['--plan'], ['--plan', '--publish'], ['--plan', '--check-ansible'], ['--publish', '--check-ansible']]
+)
+def test_inventory_cli_plan_and_conflicts_never_prompt_or_observe(monkeypatch, flags):
+    app = Flask(__name__)
+    app.cli.add_command(cli.automation_inventory_store)
+    plan = Mock(return_value=SimpleNamespace(path='/v1/fixture-kv/data/inventory'))
+    observe = Mock()
+    prompt = Mock(side_effect=AssertionError('unexpected prompt'))
+    monkeypatch.setattr(cli, 'plan_inventory_store', plan)
+    monkeypatch.setattr(cli, 'observe_inventory_store', observe)
+    monkeypatch.setattr(cli.click, 'prompt', prompt)
+    result = app.test_cli_runner().invoke(args=['automation-inventory-store', *_CLI_OPTIONS, *flags])
+    if flags == ['--plan']:
+        assert result.exit_code == 0, result.output
+        plan.assert_called_once_with(
+            inventory_store.LocalInventoryStoreIntent(3, 7, 'fixture', 'fixture-kv', '10.244.0.0/16', '10.96.0.0/16')
+        )
+        assert 'PLAN ONLY: no provider access or write.' in result.output
+    else:
+        assert result.exit_code == 1, result.output
+        plan.assert_not_called()
+    prompt.assert_not_called()
+    observe.assert_not_called()

@@ -9,7 +9,10 @@ from datetime import UTC, datetime
 from sqlalchemy.orm import joinedload, load_only
 
 from app.extensions.db import db
-from app.infrastructure_automation.host_access_reference import assess_bound_host_access_references
+from app.infrastructure_automation.host_access_reference import (
+    HostAccessReferenceEvidence,
+    assess_bound_host_access_references,
+)
 from app.infrastructure_automation.provider_operations import local_inventory_deployment_ref
 from app.models.automation import AutomationHostAccessBinding, AutomationInventoryAssignment
 from app.models.integration import IntegrationInstance
@@ -79,14 +82,16 @@ def _member_reference(
             return None
     review = assess_bound_host_access_references(
         binding=binding,
-        connection=connection,
-        assignment=assignment,
-        provider=provider,
-        representation=representation,
-        collection=collection,
-        version=version,
-        now=now,
-        provider_deployment_ref=deployment_ref,
+        evidence=HostAccessReferenceEvidence(
+            connection=connection,
+            assignment=assignment,
+            provider=provider,
+            representation=representation,
+            collection=collection,
+            version=version,
+            now=now,
+            provider_deployment_ref=deployment_ref,
+        ),
     )
     generation = collection.last_committed_at
     if review.state != 'references_recorded' or review.fingerprint is None or generation is None:
