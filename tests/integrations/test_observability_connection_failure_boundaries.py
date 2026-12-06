@@ -4,6 +4,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
+from sqlalchemy.exc import OperationalError
 
 from app.integrations.observability.alert_source.providers.alertmanager import runtime as alert_runtime
 from app.integrations.observability.alert_source.providers.alertmanager.application import service as alert_service
@@ -15,11 +16,16 @@ from app.integrations.observability.alert_source.providers.alertmanager.exceptio
     AlertmanagerConnectionError,
     AlertmanagerResponseError,
 )
+from app.integrations.observability.metrics_source.adapters.prometheus_http import runtime as metrics_runtime
 from app.integrations.observability.metrics_source.adapters.prometheus_http.client import PrometheusHttpQueryClient
 from app.integrations.observability.metrics_source.adapters.prometheus_http.runtime import PrometheusHttpRuntimeService
 from app.integrations.observability.metrics_source.application import service as metrics_service
 from app.integrations.observability.metrics_source.application.contracts import MetricsSourceConfigurationInput
-from app.integrations.observability.metrics_source.exceptions import MetricsQueryError, MetricsSourceConnectionError
+from app.integrations.observability.metrics_source.exceptions import (
+    MetricsQueryError,
+    MetricsSourceAuthenticationError,
+    MetricsSourceConnectionError,
+)
 
 
 @pytest.mark.parametrize('payload', [None, [], 'invalid', 12, True])
@@ -186,4 +192,102 @@ def test_alertmanager_runtime_success_preserves_capability_readiness(monkeypatch
     if readiness:
         assert instance.validation_message == 'existing'
     mark.assert_called_once_with(instance, status='connected', error=None, response_time_ms=12, commit=False)
+    session.commit.assert_called_once_with()
+
+
+@pytest.mark.parametrize(
+    'error_type', [MetricsSourceConnectionError, MetricsSourceAuthenticationError, MetricsQueryError]
+)
+def test_metrics_runtime_records_only_bounded_provider_failure(monkeypatch, error_type):
+    instance = SimpleNamespace(last_status='connected', last_error=None)
+    error = error_type('fixture-private-provider-detail')
+    client = Mock()
+    client.query.side_effect = error
+    session = Mock()
+    monkeypatch.setattr(metrics_runtime, 'db', SimpleNamespace(session=session))
+
+    with pytest.raises(error_type) as caught:
+        PrometheusHttpRuntimeService(instance, client=client).refresh_health()
+
+    assert caught.value is error
+    assert instance.last_status == 'disconnected'
+    assert instance.last_response_time_ms is None
+    assert 'fixture-private' not in instance.last_error
+    session.rollback.assert_called_once_with()
+    session.commit.assert_called_once_with()
+
+
+def test_metrics_runtime_unexpected_defect_does_not_record_disconnection(monkeypatch):
+    instance = SimpleNamespace(last_status='connected', last_error=None)
+    client = Mock()
+    client.query.side_effect = RuntimeError('fixture defect')
+    session = Mock()
+    monkeypatch.setattr(metrics_runtime, 'db', SimpleNamespace(session=session))
+
+    with pytest.raises(RuntimeError, match='fixture defect'):
+        PrometheusHttpRuntimeService(instance, client=client).refresh_health()
+
+    assert instance.last_status == 'connected'
+    assert instance.last_error is None
+    session.commit.assert_not_called()
+
+
+@pytest.mark.parametrize('fail_commit', [False, True])
+def test_metrics_runtime_preserves_validation_and_rolls_back_commit_failure(monkeypatch, fail_commit):
+    instance = SimpleNamespace(
+        last_status='connected',
+        last_error=None,
+        last_validated_at=object(),
+        capability_profile='existing capability',
+        readiness_status='ready',
+        validation_message='existing evidence',
+    )
+    client = Mock()
+    client.query.return_value = {'status': 'success'}
+    runtime = PrometheusHttpRuntimeService(instance, client=client)
+    monkeypatch.setattr(
+        runtime,
+        '_resolve_compatibility',
+        lambda: SimpleNamespace(
+            endpoint_compatibility=SimpleNamespace(readiness='ready'),
+        ),
+    )
+    monkeypatch.setattr(runtime, '_store_identity', Mock())
+    monkeypatch.setattr(runtime, '_result_payload', Mock(return_value={'last_status': 'connected'}))
+    session = Mock()
+    monkeypatch.setattr(metrics_runtime, 'db', SimpleNamespace(session=session))
+
+    if fail_commit:
+        error = OperationalError('fixture statement', {}, RuntimeError('fixture database failure'))
+        session.commit.side_effect = error
+        with pytest.raises(OperationalError) as caught:
+            runtime.refresh_health()
+        assert caught.value is error
+        session.rollback.assert_called_once_with()
+    else:
+        assert runtime.refresh_health() == {'last_status': 'connected'}
+        session.rollback.assert_not_called()
+
+    session.commit.assert_called_once_with()
+    assert instance.last_error is None
+    assert instance.last_status == 'connected'
+    assert instance.capability_profile == 'existing capability'
+    assert instance.readiness_status == 'ready'
+    assert instance.validation_message == 'existing evidence'
+
+
+def test_metrics_runtime_rolls_back_failed_disconnection_record(monkeypatch):
+    instance = SimpleNamespace(last_status='connected', last_error=None)
+    client = Mock()
+    client.query.side_effect = MetricsSourceConnectionError('private provider detail')
+    session = Mock()
+    error = OperationalError('fixture statement', {}, RuntimeError('fixture database failure'))
+    session.commit.side_effect = error
+    monkeypatch.setattr(metrics_runtime, 'db', SimpleNamespace(session=session))
+
+    with pytest.raises(OperationalError) as caught:
+        PrometheusHttpRuntimeService(instance, client=client).refresh_health()
+
+    assert caught.value is error
+    assert session.rollback.call_count == 2
     session.commit.assert_called_once_with()

@@ -5,6 +5,8 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
+from sqlalchemy.exc import SQLAlchemyError
+
 from app.extensions.db import db
 from app.integrations.compatibility import (
     CompatibilityProfile,
@@ -125,13 +127,22 @@ class PrometheusHttpRuntimeService:
                     'Runtime health is available. Run Full Validation to establish the metrics query API contract.'
                 )
             db.session.commit()
-        except Exception as exc:
+        except MetricsSourceError:
             db.session.rollback()
             config.last_checked_at = datetime.now(UTC)
             config.last_response_time_ms = None
             config.last_status = 'disconnected'
-            config.last_error = str(exc)[:1000]
-            db.session.commit()
+            config.last_error = (
+                'Metrics endpoint health check failed. Review connectivity, authentication, and the query response.'
+            )
+            try:
+                db.session.commit()
+            except SQLAlchemyError:
+                db.session.rollback()
+                raise
+            raise
+        except SQLAlchemyError:
+            db.session.rollback()
             raise
         return self._result_payload(config, response_time=time.perf_counter() - started)
 
