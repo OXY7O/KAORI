@@ -26,8 +26,11 @@ def test_object_storage_overview_is_high_level_fleet_composition() -> None:
     assert 'Systems Registered' in hero
     assert 'Inventory Assets' in hero
     assert 'Inventory Coverage' in hero
-    assert 'Manage Storage' in hero
-    assert "url_for('integrations.storage')" in hero
+    assert "integration_endpoint='integrations.storage'" in hero
+    assert (
+        "integration_permitted=current_user.is_authenticated and current_user.has_permission('integrations.manage')" in hero
+    )
+    assert 'Manage Storage' not in hero
     assert 'object_storage_snapshot.render(overview.snapshot)' in snapshot
     assert 'components/section_intro.html' in fleet
     assert 'Fleet Inventory Posture' in fleet
@@ -304,3 +307,17 @@ def test_resource_posture_compact_governance_mode_preserves_default_and_unknown_
     assert 'text-xl font-semibold leading-7 text-content-primary' in original
     assert 'overflow-hidden rounded-xl border border-outline-subtle' not in original
     assert 'bg-status-warning-soft text-status-warning-text' in original
+
+
+def test_overview_hero_uses_permission_scoped_storage_navigation() -> None:
+    from jinja2 import Environment, FileSystemLoader
+
+    env = Environment(loader=FileSystemLoader(str(ROOT / 'app/templates')), autoescape=True)
+    env.globals['url_for'] = lambda endpoint: '/' + endpoint.replace('.', '/')
+    navigation = env.get_template('components/page_hero.html').module.integration_navigation
+    permitted = navigation('integrations.storage', True)
+    assert 'Open Storage Integrations' in permitted
+    assert '/integrations/storage' in permitted
+    assert 'data-kaori-hero-cta="integration-navigation"' in permitted
+    assert 'plug-zap' in permitted
+    assert not navigation('integrations.storage', False).strip()
