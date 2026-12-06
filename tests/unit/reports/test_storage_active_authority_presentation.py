@@ -140,3 +140,29 @@ def test_legacy_report_render_path_preserved(monkeypatch, tmp_path):
         assert get_report_staging_dir() == tmp_path / 'report-render-staging'
         app.config['REPORT_RENDER_STAGING_DIR'] = str(tmp_path / 'legacy')
         assert get_report_staging_dir() == tmp_path / 'legacy'
+
+
+@pytest.mark.parametrize('backend', ['local', 's3'])
+def test_unqualified_committed_configuration_has_typed_read_error(monkeypatch, backend):
+    from app.reports.storage.errors import ReportStorageConfigurationUnavailable
+
+    revision = 'revision' if backend == 's3' else None
+    monkeypatch.setattr(
+        runtime_lock,
+        'runtime_status_selection',
+        Mock(return_value=RuntimeSelection('committed', backend, revision, 4, 'digest')),
+    )
+    owner, reader = (
+        (database_cutover, 'require_custodied_generation')
+        if backend == 's3'
+        else (local_profile, 'require_local_profile')
+    )
+    monkeypatch.setattr(owner, reader, Mock(side_effect=ValueError('fixture-private-target')))
+    legacy = Mock()
+    monkeypatch.setattr(health, f'build_{backend}_storage_health', legacy)
+
+    with Flask(__name__).app_context(), pytest.raises(ReportStorageConfigurationUnavailable) as caught:
+        health.build_report_storage_configuration(backend)
+
+    assert 'fixture-private' not in str(caught.value)
+    legacy.assert_not_called()

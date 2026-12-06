@@ -313,6 +313,13 @@ containment are not narrowed by this change. The existing verification read
 model owns the actor-scoped configuration job lookup; the service retains its
 public import for existing consumers.
 
+The Reports Storage workspace preserves its page-specific unavailable and
+no-store recovery responses for database, filesystem, and typed storage
+availability or committed configuration failures. It never substitutes a
+legacy target when a committed profile is unqualified. Unexpected defects and
+HTTP exceptions reach the existing Reports workspace handler; transaction
+rollback and recovery control isolation remain unchanged.
+
 ### Report registry metadata failure boundaries
 
 Reports Overview, the Generated Reports list and detail, and the Report

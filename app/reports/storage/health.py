@@ -11,6 +11,7 @@ from sqlalchemy import case, func, select
 from app.extensions.db import db
 from app.models.lifecycle import DataLifecyclePolicy
 from app.models.report import Report
+from app.reports.storage.errors import ReportStorageConfigurationUnavailable
 
 
 def parse_bool_config(
@@ -258,20 +259,26 @@ def build_report_storage_configuration(backend_name: str) -> dict[str, Any]:
         return result
     if selection is not None and source == 'committed':
         if selection.backend != backend_name:
-            raise ValueError('Active storage selection changed during presentation.')
+            raise ReportStorageConfigurationUnavailable('Active storage selection changed during presentation.')
         result['configuration_source'] = 'Committed KAORI configuration'
         if backend_name == 'local':
-            profile = require_local_profile('report')
+            try:
+                profile = require_local_profile('report')
+            except ValueError as exc:
+                raise ReportStorageConfigurationUnavailable('Committed Local profile is unqualified.') from exc
             if profile.verified_digest != selection.target_digest:
-                raise ValueError('Committed Local target differs.')
+                raise ReportStorageConfigurationUnavailable('Committed Local target differs.')
             result['local'] = build_local_storage_health(
                 include_artifact_inventory=False,
                 root_override=Path(profile.root_dir),
             )
         elif backend_name == 's3' and selection.revision is not None:
-            target = require_custodied_generation('report', selection.revision)
+            try:
+                target = require_custodied_generation('report', selection.revision)
+            except ValueError as exc:
+                raise ReportStorageConfigurationUnavailable('Committed S3 generation is unqualified.') from exc
             if target.approved_target_digest != selection.target_digest:
-                raise ValueError('Committed S3 target differs.')
+                raise ReportStorageConfigurationUnavailable('Committed S3 target differs.')
             result['s3'] = {
                 'endpoint_url': target.endpoint_url,
                 'bucket': target.bucket,
@@ -282,7 +289,7 @@ def build_report_storage_configuration(backend_name: str) -> dict[str, Any]:
                 'configuration_complete': True,
             }
         else:
-            raise ValueError('Unsupported committed storage target.')
+            raise ReportStorageConfigurationUnavailable('Unsupported committed storage target.')
         return result
     result['configuration_source'] = (
         'Development default (Local)' if development_report_storage() else 'Legacy deployment configuration'

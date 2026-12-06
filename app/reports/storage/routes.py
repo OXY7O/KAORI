@@ -6,14 +6,15 @@ from flask import current_app, make_response, redirect, render_template, request
 from flask.typing import ResponseReturnValue
 from flask_login import current_user, login_fresh
 from sqlalchemy.exc import SQLAlchemyError
-from werkzeug.exceptions import HTTPException
 
 from app.access.rbac.decorators import permission_required
 from app.artifact_storage.ca_upload import submitted_storage_ca as _submitted_storage_ca
 from app.artifact_storage.runtime_lock import (
     StorageJobDispatchDeferred,
+    StorageRuntimeBusy,
     storage_configuration_available,
 )
+from app.artifact_storage.runtime_state import StorageRuntimeFenced
 from app.extensions.limiter import limiter
 from app.models.job import JobExecution
 from app.platform_operations.jobs.constants import ACTIVE_JOB_STATUSES
@@ -32,6 +33,7 @@ from app.reports.storage.configuration_service import (
     submit_report_local_configuration,
     submit_report_s3_configuration,
 )
+from app.reports.storage.errors import ReportStorageConfigurationUnavailable, ReportStorageUnavailable
 from app.reports.storage.jobs import (
     ReportStorageVerificationEnqueueError,
     enqueue_report_storage_integrity_scan,
@@ -66,9 +68,14 @@ def storage() -> ResponseReturnValue:
             configuration_job = None
     try:
         payload, report_domain_policy = load_report_storage_workspace(workspace=workspace)
-    except HTTPException:
-        raise
-    except Exception:
+    except (
+        OSError,
+        SQLAlchemyError,
+        ReportStorageUnavailable,
+        StorageRuntimeBusy,
+        StorageRuntimeFenced,
+        ReportStorageConfigurationUnavailable,
+    ):
         logger.exception('Reports Storage could not be loaded.')
 
         recovery_context = _development_storage_recovery_context(configuration_job, configuration_result)
