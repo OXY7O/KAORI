@@ -22,6 +22,11 @@ from app.integrations.storage.object_storage.adapters.s3 import (
 from app.integrations.storage.object_storage.adapters.s3 import (
     list_buckets as list_s3_buckets,
 )
+from app.integrations.storage.object_storage.providers.minio.admin import (
+    _coerce_non_negative_usage_counter,
+    _parse_minio_timestamp,
+    _usage_error_evidence,
+)
 from app.integrations.storage.object_storage.providers.minio.contracts import (
     MinioConnectionError,
     MinioConnectionResult,
@@ -318,60 +323,6 @@ def _minio_admin_bucket_quota(
             provider_code=evidence.provider_code,
         )
     return evidence
-
-
-def _usage_error_evidence(
-    *,
-    code: str,
-    source: str,
-    checked_at: datetime,
-    status_code: int | None = None,
-    provider_code: str | None = None,
-    state: str = 'not_collected',
-) -> MinioUsageEvidence:
-    return MinioUsageEvidence(
-        buckets={},
-        state=state,
-        code=code,
-        source=source,
-        checked_at=checked_at,
-        status_code=status_code,
-        provider_code=provider_code,
-    )
-
-
-def _parse_minio_timestamp(value: object) -> datetime | None:
-    raw = str(value or '').strip()
-    if not raw:
-        return None
-    try:
-        parsed = datetime.fromisoformat(raw.replace('Z', '+00:00'))
-    except ValueError:
-        return None
-    return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=UTC)
-
-
-def _coerce_non_negative_usage_counter(value: object) -> int | None:
-    """Normalize provider usage counters without relying on untyped JSON values."""
-    if isinstance(value, bool):
-        return None
-    if isinstance(value, int):
-        return value if value >= 0 else None
-    if isinstance(value, float):
-        if not value.is_integer():
-            return None
-        parsed = int(value)
-        return parsed if parsed >= 0 else None
-    if isinstance(value, str):
-        raw = value.strip()
-        if not raw:
-            return None
-        try:
-            parsed = int(raw)
-        except ValueError:
-            return None
-        return parsed if parsed >= 0 else None
-    return None
 
 
 def _minio_admin_data_usage(

@@ -6,7 +6,7 @@ ordered. HTTP routes retain their own RBAC/UAT privilege checks.
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import TypedDict
 
 from flask import request
@@ -21,6 +21,8 @@ from app.integrations.validation.state import build_validation_snapshot, get_act
 from app.models.job import JobExecution
 from app.models.runtime import IntegrationRuntimeObservation
 from app.models.source_control import SourceInstallation, SourceWebhookDelivery
+from app.platform_operations.jobs.service import job_snapshot, subscriber_user_ids
+from app.platform_operations.notifications.service import create_transient_feedback
 
 
 def _validation_job_for(canonical, *, operation: str = 'full_validation') -> dict | None:
@@ -213,3 +215,61 @@ def _runtime_observation_context(installation: SourceInstallation) -> dict:
             rows, pagination=pagination, job_public_ids=_observation_job_public_ids(installation, rows)
         ),
     }
+
+
+def _repository_sync_snapshot(job: JobExecution | None) -> dict | None:
+    if job is None:
+        return None
+    started_at = job.started_at or job.created_at
+    if started_at.tzinfo is None:
+        started_at = started_at.replace(tzinfo=UTC)
+    return {
+        **job_snapshot(job),
+        'task_id': job.celery_task_id or '',
+        'title': 'Repository synchronization',
+        'state_label': job.status.replace('_', ' '),
+        'elapsed_seconds': max(0, int((datetime.now(UTC) - started_at).total_seconds())),
+    }
+
+
+def _repository_sync_feedback(job: JobExecution | None) -> dict | None:
+    """Project committed terminal job feedback only for its requesting/subscribed actor."""
+    if job is None or not job.is_terminal:
+        return None
+    user_id = int(current_user.id)
+    if user_id != job.requested_by_user_id and user_id not in subscriber_user_ids(job):
+        return None
+    outcomes = {
+        'succeeded': (
+            'success',
+            'Repository Sync Completed',
+            'Repository synchronization completed. Review the committed inventory.',
+        ),
+        'partially_succeeded': (
+            'warning',
+            'Repository Sync Partially Completed',
+            'Some revision checks failed or were deferred by the collection budget. Review coverage and Jobs.',
+        ),
+        'failed': (
+            'error',
+            'Repository Sync Failed',
+            'Repository synchronization did not complete. Review the committed inventory and Jobs.',
+        ),
+        'canceled': (
+            'warning',
+            'Repository Sync Canceled',
+            'Synchronization was canceled. The registry shows committed evidence only.',
+        ),
+        'expired': (
+            'warning',
+            'Repository Sync Expired',
+            'Synchronization expired. Review job status before retrying.',
+        ),
+    }
+    outcome = outcomes.get(job.status)
+    if outcome is None:
+        return None
+    status, title, message = outcome
+    feedback = create_transient_feedback(status=status, title=title, message=message)
+    feedback['feedback_id'] = f'repository-sync-{job.id}-{job.status}'
+    return feedback

@@ -2,7 +2,8 @@ from __future__ import annotations
 
 from typing import Any
 
-from app.integrations.kernel.registry import registry
+from app.integrations.contracts import IntegrationNotRegistered
+from app.integrations.kernel.registry import get_integration, registry
 from app.models.alertmanager import AlertmanagerInstance
 from app.models.integration import IntegrationInstance
 from app.models.kubernetes import KubernetesConnection
@@ -217,3 +218,37 @@ def sort_runtime_rows(rows: list[dict[str, Any]]) -> None:
             row['instance_name'].lower(),
         )
     )
+
+
+def _runtime_stats(rows: list[dict[str, Any]]) -> dict[str, int]:
+    return {
+        'total': len(rows),
+        'healthy': sum(1 for row in rows if row['health_status'] == 'healthy'),
+        'degraded': sum(1 for row in rows if row['health_status'] == 'degraded'),
+        'unhealthy': sum(1 for row in rows if row['health_status'] == 'unhealthy'),
+        'not_observed': sum(1 for row in rows if row['health_status'] == 'not_observed'),
+        'capability_attention': sum(1 for row in rows if row['capability_attention'] > 0),
+    }
+
+
+def _runtime_scope_label(*, integration_type: str, health: str, readiness: str) -> str:
+    parts: list[str] = []
+    if integration_type:
+        try:
+            module = get_integration(integration_type)
+            parts.append(module.runtime_label or module.label)
+        except IntegrationNotRegistered:
+            parts.append(integration_type.replace('_', ' ').title())
+    if health:
+        parts.append(health.replace('_', ' ').title())
+    if readiness:
+        parts.append(readiness.replace('_', ' ').title())
+    return ' · '.join(parts) if parts else 'All Registered Targets'
+
+
+def _capability_attention_display(count: int) -> str:
+    if count <= 0:
+        return 'No Capability Attention'
+    if count == 1:
+        return '1 Item Needs Attention'
+    return f'{count} Items Need Attention'

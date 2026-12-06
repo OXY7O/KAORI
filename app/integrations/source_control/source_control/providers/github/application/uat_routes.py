@@ -8,7 +8,6 @@ No API calls during GET; committed KAORI state is the only read source.
 from __future__ import annotations
 
 import json
-from datetime import UTC, datetime
 from urllib.parse import urlencode
 
 from flask import Blueprint, Response, abort, make_response, redirect, render_template, request, url_for
@@ -41,6 +40,8 @@ from app.integrations.source_control.source_control.providers.github.application
     retire_github_connection,
 )
 from app.integrations.source_control.source_control.providers.github.application.runtime_presentation import (
+    _repository_sync_feedback,
+    _repository_sync_snapshot,
     _runtime_context,
     _runtime_observation_context,
     _validation_job_for,
@@ -72,8 +73,8 @@ from app.integrations.validation.web import validate_snapshot_access, validation
 from app.models.integration import IntegrationInstance
 from app.models.job import JobExecution
 from app.models.source_control import SourceInstallation
-from app.platform_operations.jobs.service import job_snapshot, subscriber_user_ids
-from app.platform_operations.notifications.service import create_transient_feedback, record_operational_activity
+from app.platform_operations.jobs.service import job_snapshot
+from app.platform_operations.notifications.service import record_operational_activity
 from app.security.credentials import CredentialEncryptionError
 
 github_uat_bp = Blueprint(
@@ -135,64 +136,6 @@ def _inventory_context(installation: SourceInstallation) -> dict:
         'inventory_visibility': inventory_visibility,
         'inventory_archived': inventory_archived,
     }
-
-
-def _repository_sync_snapshot(job: JobExecution | None) -> dict | None:
-    if job is None:
-        return None
-    started_at = job.started_at or job.created_at
-    if started_at.tzinfo is None:
-        started_at = started_at.replace(tzinfo=UTC)
-    return {
-        **job_snapshot(job),
-        'task_id': job.celery_task_id or '',
-        'title': 'Repository synchronization',
-        'state_label': job.status.replace('_', ' '),
-        'elapsed_seconds': max(0, int((datetime.now(UTC) - started_at).total_seconds())),
-    }
-
-
-def _repository_sync_feedback(job: JobExecution | None) -> dict | None:
-    """Project committed terminal job feedback only for its requesting/subscribed actor."""
-    if job is None or not job.is_terminal:
-        return None
-    user_id = int(current_user.id)
-    if user_id != job.requested_by_user_id and user_id not in subscriber_user_ids(job):
-        return None
-    outcomes = {
-        'succeeded': (
-            'success',
-            'Repository Sync Completed',
-            'Repository synchronization completed. Review the committed inventory.',
-        ),
-        'partially_succeeded': (
-            'warning',
-            'Repository Sync Partially Completed',
-            'Some revision checks failed or were deferred by the collection budget. Review coverage and Jobs.',
-        ),
-        'failed': (
-            'error',
-            'Repository Sync Failed',
-            'Repository synchronization did not complete. Review the committed inventory and Jobs.',
-        ),
-        'canceled': (
-            'warning',
-            'Repository Sync Canceled',
-            'Synchronization was canceled. The registry shows committed evidence only.',
-        ),
-        'expired': (
-            'warning',
-            'Repository Sync Expired',
-            'Synchronization expired. Review job status before retrying.',
-        ),
-    }
-    outcome = outcomes.get(job.status)
-    if outcome is None:
-        return None
-    status, title, message = outcome
-    feedback = create_transient_feedback(status=status, title=title, message=message)
-    feedback['feedback_id'] = f'repository-sync-{job.id}-{job.status}'
-    return feedback
 
 
 def _render_inventory_content(

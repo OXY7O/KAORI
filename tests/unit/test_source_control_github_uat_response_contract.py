@@ -9,7 +9,7 @@ from urllib.parse import parse_qs, urlsplit
 import pytest
 from flask import Flask, Response
 
-from app.integrations.source_control.source_control.providers.github.application import uat_routes
+from app.integrations.source_control.source_control.providers.github.application import runtime_presentation, uat_routes
 
 
 @pytest.fixture
@@ -184,9 +184,9 @@ def test_sync_poll_rejects_missing_or_foreign_job(app: Flask, monkeypatch: pytes
 def test_sync_terminal_feedback_is_scoped_and_not_queued(
     app: Flask, monkeypatch: pytest.MonkeyPatch, job_status: str, tone: str
 ) -> None:
-    monkeypatch.setattr(uat_routes, 'current_user', SimpleNamespace(id=1))
+    monkeypatch.setattr(runtime_presentation, 'current_user', SimpleNamespace(id=1))
     job = SimpleNamespace(id=81, status=job_status, is_terminal=True, requested_by_user_id=2)
-    monkeypatch.setattr(uat_routes, 'subscriber_user_ids', lambda _job: [])
+    monkeypatch.setattr(runtime_presentation, 'subscriber_user_ids', lambda _job: [])
     with app.test_request_context('/'):
         assert uat_routes._repository_sync_feedback(job) is None
         job.requested_by_user_id = 1
@@ -195,7 +195,7 @@ def test_sync_terminal_feedback_is_scoped_and_not_queued(
         assert feedback['feedback_id'] == f'repository-sync-81-{job_status}'
         assert feedback['activity_audit_expected'] is False
         job.requested_by_user_id = 2
-        monkeypatch.setattr(uat_routes, 'subscriber_user_ids', lambda _job: [1])
+        monkeypatch.setattr(runtime_presentation, 'subscriber_user_ids', lambda _job: [1])
         assert uat_routes._repository_sync_feedback(job)['status'] == tone
         job.is_terminal = False
         assert uat_routes._repository_sync_feedback(job) is None
