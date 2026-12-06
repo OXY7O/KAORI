@@ -52,7 +52,7 @@ def durable_job(monkeypatch, sync_module):
     [
         RedisError('fixture Redis failure'),
         sync_state.ClusterSyncMetadataUnavailable('fixture unavailable configuration'),
-        UnicodeDecodeError('utf-8', b'\\xff', 0, 1, 'fixture decode failure'),
+        UnicodeDecodeError('utf-8', bytes([255]), 0, 1, 'fixture decode failure'),
     ],
 )
 def test_snapshot_expected_supplemental_read_fault_keeps_durable_progress(
