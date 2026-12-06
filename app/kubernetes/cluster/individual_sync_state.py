@@ -28,7 +28,7 @@ def _redis_client() -> Redis:
     try:
         return Redis.from_url(redis_url, decode_responses=True)
     except ValueError as exc:
-        raise ClusterSyncMetadataUnavailable('Individual cluster synchronization Redis configuration is invalid.') from exc
+        raise ClusterSyncMetadataUnavailable('Individual sync Redis configuration is invalid.') from exc
 
 
 def _result_ttl_seconds() -> int:
