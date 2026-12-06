@@ -32,6 +32,7 @@ from app.integrations.observability.metrics_source.application.workspace_web imp
 from app.integrations.observability.metrics_source.exceptions import (
     MetricsQueryError,
     MetricsSourceAuthenticationError,
+    MetricsSourceBindingsRemainError,
     MetricsSourceConnectionError,
     MetricsSourceError,
 )
@@ -239,7 +240,7 @@ def delete_instance(instance_id: int) -> ResponseReturnValue:
                 operation_feedback=feedback,
             )
         return redirect(url_for('metrics.instance_detail', instance_id=instance_id) + '#scope')
-    except ValueError as exc:
+    except MetricsSourceBindingsRemainError as exc:
         feedback = record_operational_activity(
             user_id=current_user.id,
             event_type='metrics_source_delete_rejected',
@@ -260,8 +261,8 @@ def delete_instance(instance_id: int) -> ResponseReturnValue:
                 operation_feedback=feedback,
             )
         return redirect(url_for('metrics.instance_detail', instance_id=instance_id) + '#scope')
-    except Exception as exc:
-        logger.exception('Metrics Source instance deletion failed for %s.', instance_id)
+    except SQLAlchemyError as exc:
+        logger.warning('Metrics Source instance deletion failed for %s (%s).', instance_id, type(exc).__name__)
         feedback = record_operational_activity(
             user_id=current_user.id,
             event_type='metrics_source_delete_failed',

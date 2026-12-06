@@ -23,7 +23,10 @@ from app.integrations.observability.metrics_source.application.repository import
 from app.integrations.observability.metrics_source.backend_registry import metrics_backend_request_path
 from app.integrations.observability.metrics_source.binding_profiles import get_binding_validation_profile
 from app.integrations.observability.metrics_source.capabilities import BINDING_CAPABILITY_KEYS
-from app.integrations.observability.metrics_source.exceptions import MetricsSourceError
+from app.integrations.observability.metrics_source.exceptions import (
+    MetricsSourceBindingsRemainError,
+    MetricsSourceError,
+)
 from app.integrations.observability.metrics_source.providers import provider_definition
 from app.integrations.observability.metrics_source.query_profiles import resolve_query_reference
 from app.models import Cluster, MetricsSource
@@ -366,6 +369,18 @@ def remove_metrics_source(instance: MetricsSource) -> None:
     records are intentionally retained. Shared-source bindings and active provider
     jobs must be resolved before the connection identity can be deleted.
     """
+    committed = False
+    try:
+        _stage_metrics_source_deletion(instance)
+        db.session.commit()
+        committed = True
+    finally:
+        if not committed:
+            # Release admission locks and discard partial deletes before feedback can write.
+            db.session.rollback()
+
+
+def _stage_metrics_source_deletion(instance: MetricsSource) -> None:
     acquire_resource_admission_locks(f'integration:metrics_source:{instance.id}')
     canonical_binding_count = 0
     if instance.integration_instance_id is not None:
@@ -373,7 +388,7 @@ def remove_metrics_source(instance: MetricsSource) -> None:
             integration_instance_id=instance.integration_instance_id,
         ).count()
     if canonical_binding_count:
-        raise ValueError(
+        raise MetricsSourceBindingsRemainError(
             'Remove all scope bindings before deleting this metrics source. '
             f'Canonical bindings: {canonical_binding_count}.'
         )
@@ -393,11 +408,6 @@ def remove_metrics_source(instance: MetricsSource) -> None:
     db.session.delete(instance)
     if canonical is not None:
         db.session.delete(canonical)
-    try:
-        db.session.commit()
-    except SQLAlchemyError:
-        db.session.rollback()
-        raise
 
 
 def create_metrics_binding(
