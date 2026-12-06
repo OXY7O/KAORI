@@ -281,6 +281,14 @@ No live forecast fallback is added.
 
 ### Required and optional export payload failures
 
+Alerts & Anomalies uses the exact selected cluster and committed alert snapshot.
+Missing evidence retains unknown counts; database and scope failures retain
+bounded source-unavailable payloads. Tagged snapshot decoding failures are
+translated to a publication-safe `ReportSnapshotReadError`. Unexpected
+collector or presenter defects reach the generation owner rather than
+publishing a misleading evidence-limited artifact. No live provider fallback
+or publication lifecycle change is introduced.
+
 Expected selected-scope contract, Metrics Source, database and shared snapshot
 read failures are reported through the existing explicit payload error contract.
 Database exception text is not published. Optional Reporting Summary, Inventory

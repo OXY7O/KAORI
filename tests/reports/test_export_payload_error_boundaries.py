@@ -1,5 +1,6 @@
 """Report payload faults must preserve scope and distinguish source failures."""
 
+from decimal import InvalidOperation
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -7,9 +8,11 @@ import pytest
 from sqlalchemy.exc import OperationalError
 
 from app.integrations.observability.metrics_source.exceptions import MetricsSourceError
+from app.kubernetes.analytics.materialization import service as snapshot_service
 from app.kubernetes.inventory import overview
 from app.reports.catalog import ReportContractError
 from app.reports.export.payloads import (
+    alerts,
     analytics,
     capacity,
     forecast,
@@ -22,6 +25,7 @@ from app.reports.export.payloads import (
 from app.reports.storage.errors import ReportStorageUnavailable
 
 _COLLECTORS = (
+    (alerts, 'get_report_alerts_anomalies_payload'),
     (analytics, 'get_report_analytics_overview_payload'),
     (capacity, 'get_report_capacity_analysis_payload'),
     (forecast, 'get_report_resource_forecast_payload'),
@@ -129,3 +133,42 @@ def test_optional_reporting_summary_defect_reaches_generation_owner(monkeypatch)
     monkeypatch.setattr(analytics, 'db', SimpleNamespace(session=session))
     with pytest.raises(RuntimeError, match='fixture defect'):
         analytics._collect_reporting_summary(SimpleNamespace(cluster_id='fixture-cluster'))
+
+
+@pytest.mark.parametrize('error', [ValueError('private-date'), KeyError('private-key'), InvalidOperation('private-value')])
+def test_alert_snapshot_decode_failure_is_publication_safe(monkeypatch, error):
+    cluster = SimpleNamespace(id='fixture-cluster', name='Fixture', environment='development', status='ready')
+    monkeypatch.setattr(alerts, 'get_report_selected_cluster', Mock(return_value=cluster))
+    monkeypatch.setattr(snapshot_service, 'read_snapshot', Mock(side_effect=error))
+    payload = alerts.get_report_alerts_anomalies_payload(SimpleNamespace(namespace='fixture-namespace'))
+    assert payload['_error'] == 'Committed alert evidence could not be decoded.'
+    assert payload['cluster']['id'] == 'fixture-cluster'
+    assert 'private-' not in repr(payload)
+
+
+def test_alert_snapshot_missing_preserves_unknown_evidence(monkeypatch):
+    cluster = SimpleNamespace(id='fixture-cluster', name='Fixture', environment='development', status='ready')
+    monkeypatch.setattr(alerts, 'get_report_selected_cluster', Mock(return_value=cluster))
+    read = Mock(return_value=SimpleNamespace(context=None, snapshot=None))
+    monkeypatch.setattr(snapshot_service, 'read_snapshot', read)
+    payload = alerts.get_report_alerts_anomalies_payload(SimpleNamespace(namespace='fixture-namespace'))
+    read.assert_called_once_with(
+        cluster_id='fixture-cluster',
+        dataset_key='analytics.alerts',
+        parameters={'cluster_id': 'fixture-cluster', 'source': 'auto'},
+    )
+    assert payload['selected_namespace'] == 'fixture-namespace'
+    assert payload['committed_evidence_available'] is False
+    assert payload['summary']['active_alerts'] is None
+    assert payload['summary']['detected_anomalies'] is None
+    assert '_error' not in payload
+
+
+def test_unexpected_alert_presenter_failure_reaches_generation_owner(monkeypatch):
+    cluster = SimpleNamespace(id='fixture-cluster', name='Fixture', environment='development', status='ready')
+    monkeypatch.setattr(alerts, 'get_report_selected_cluster', Mock(return_value=cluster))
+    monkeypatch.setattr(alerts, '_read_committed_context', Mock(return_value=({'source_status': {}}, None)))
+    failure = Mock(side_effect=RuntimeError('fixture defect'))
+    monkeypatch.setattr(alerts, 'present_alerts_materialized_context', failure)
+    with pytest.raises(RuntimeError, match='fixture defect'):
+        alerts.get_report_alerts_anomalies_payload(SimpleNamespace(namespace='fixture-namespace'))
