@@ -13,13 +13,13 @@ from sqlalchemy.orm import Session
 from app.extensions.db import db
 from app.infrastructure_automation.credential_grants import _latest_revision
 from app.infrastructure_automation.remote_credential_admission import (
+    TransitionAdmissionReceipt,
     _capture_transition_measurement,
     _stage_transition_consumption,
     _transition_measurement_current,
     _transition_unconsumed,
     _TransitionMeasurementSnapshot,
     read_transition_admission,
-    TransitionAdmissionReceipt,
 )
 from app.infrastructure_automation.remote_credential_readback import _review_replacement_readback
 from app.infrastructure_automation.remote_credential_transition import (
@@ -89,17 +89,13 @@ def _stage_replacement_revisions_and_audit(
     checker_id: int,
     now: datetime,
 ) -> None:
-    policy_ids = {
-        identity for member in review.members for identity in (member.local_policy_id, member.remote_policy_id)
-    }
+    policy_ids = {identity for member in review.members for identity in (member.local_policy_id, member.remote_policy_id)}
     if len(policy_ids) != 6:
         raise _deny()
     staged: list[tuple[ScopeAccessPolicy, ScopeAccessPolicyRevision]] = []
     for member in sorted(review.members, key=lambda item: item.assignment_id):
         local = session.get(ScopeAccessPolicy, member.local_policy_id, populate_existing=True, with_for_update=True)
-        remote = session.get(
-            ScopeAccessPolicy, member.remote_policy_id, populate_existing=True, with_for_update=True
-        )
+        remote = session.get(ScopeAccessPolicy, member.remote_policy_id, populate_existing=True, with_for_update=True)
         if local is None or remote is None:
             raise _deny()
         prior_local, prior_remote = _latest_revision(local.id), _latest_revision(remote.id)

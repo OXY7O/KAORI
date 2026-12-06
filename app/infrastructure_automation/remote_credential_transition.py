@@ -188,7 +188,14 @@ def _review_member(
         AutomationCredentialScopeTarget, remote.policy_id, populate_existing=True, with_for_update=True
     )
     if not _transition_targets_match(
-        local_policy, remote_policy, local_target, remote_target, member.asset_id, assignment_id, connection_id, actor_id
+        local_policy,
+        remote_policy,
+        local_target,
+        remote_target,
+        member.asset_id,
+        assignment_id,
+        connection_id,
+        actor_id,
     ):
         return None
 

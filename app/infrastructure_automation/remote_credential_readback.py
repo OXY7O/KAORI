@@ -24,8 +24,8 @@ from app.infrastructure_automation.remote_credential_transition import (
     RemoteCredentialTransitionReview,
     _identity,
     _overlapping_active_revision,
-    _ReplacementMember,
     _replacement_revisions_current,
+    _ReplacementMember,
 )
 from app.infrastructure_automation.remote_preflight_source import REMOTE_CANDIDATE_SHA, REMOTE_PLAYBOOK
 from app.infrastructure_automation.ssh_trust_lifecycle import review_current_console_trust
