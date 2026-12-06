@@ -2,6 +2,7 @@ import logging
 
 from flask import Blueprint, render_template, request, url_for
 from flask.typing import ResponseReturnValue
+from sqlalchemy.exc import SQLAlchemyError
 from werkzeug.exceptions import HTTPException
 
 from app.access.rbac.decorators import permission_required
@@ -85,9 +86,7 @@ def overview() -> ResponseReturnValue:
         active_tab = 'coverage'
     try:
         payload = normalize_reports_overview_payload(get_reports_overview_payload())
-    except HTTPException:
-        raise
-    except Exception:
+    except (OSError, SQLAlchemyError):
         logger.exception('Reports Overview could not be loaded.')
         return render_reports_unavailable(
             page_title='Reports Overview',

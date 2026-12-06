@@ -315,6 +315,8 @@ public import for existing consumers.
 
 ### Report registry metadata failure boundaries
 
+Reports Overview retains its bounded unavailable response for database and local filesystem failures. HTTP exceptions and unexpected implementation defects continue to the Reports workspace request handler, which preserves HTTP responses and sanitizes unexpected failures.
+
 Report Templates catalog reads retain the bounded unavailable response for
 SQLAlchemy dependency failures. Generated Reports exact bound-reference
 qualification retains an unavailable, unverified projection for invalid
