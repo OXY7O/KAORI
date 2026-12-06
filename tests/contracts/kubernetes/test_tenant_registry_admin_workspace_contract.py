@@ -1153,6 +1153,7 @@ def test_tenant_discovery_reads_provider_live_and_adopts_only_after_human_prefli
     routes = tenant_routes_source()
     admin = read('app/templates/kubernetes/tenant/partials/_tenant_admin_workspace.html')
     service = tenant_discovery_source()
+    provider_reads = read('app/kubernetes/tenant/discovery_reads.py')
     cutover = read('app/kubernetes/tenant/allocation_cutover.py')
     template = read('app/templates/kubernetes/tenant/partials/_tenant_discovery.html')
     preflight = read('app/templates/kubernetes/tenant/partials/_tenant_adoption_preflight.html')
@@ -1165,10 +1166,12 @@ def test_tenant_discovery_reads_provider_live_and_adopts_only_after_human_prefli
     assert "('discovery', 'Discovery', 'radar'" in admin
     assert '_tenant_discovery.html' in admin
 
-    assert 'list_namespace(_request_timeout=5)' in service
-    assert 'list_cluster_custom_object(' in service
+    assert 'read_namespace_evidence(cluster)' in service
+    assert 'read_capsule_evidence(client)' in service
+    assert 'list_namespace(_request_timeout=5)' in provider_reads
+    assert 'list_cluster_custom_object(' in provider_reads
     assert 'get_cluster_custom_object(' in service
-    assert "'capsule.clastix.io'" in service
+    assert "'capsule.clastix.io'" in provider_reads
     assert "'native_kubernetes'" in service
     assert "'Discovered'" in service
     assert "'Managed'" in service
@@ -1186,6 +1189,7 @@ def test_tenant_discovery_reads_provider_live_and_adopts_only_after_human_prefli
         'delete_cluster_custom_object(',
     ):
         assert provider_mutation not in discovery_only
+        assert provider_mutation not in provider_reads
 
     assert 'reconcile_adopted_native_allocation(' in service
     assert "'allocation_control_state': 'provider_mirrored_policy'" in service
