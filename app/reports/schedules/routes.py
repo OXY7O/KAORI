@@ -10,7 +10,7 @@ from flask import (
 )
 from flask.typing import ResponseReturnValue
 from flask_login import current_user
-from werkzeug.exceptions import HTTPException
+from sqlalchemy.exc import SQLAlchemyError
 
 from app.access.authentication.session import safe_next_url
 from app.access.rbac.decorators import permission_required
@@ -103,9 +103,7 @@ def _record_schedule_feedback(
 def schedules() -> ResponseReturnValue:
     try:
         payload = get_report_schedules_payload(request.args)
-    except HTTPException:
-        raise
-    except Exception:
+    except (OSError, SQLAlchemyError):
         logger.exception('Report Schedules could not be loaded.')
         return render_reports_unavailable(
             page_title='Report Schedules',
