@@ -318,9 +318,7 @@ def _qualify_directory_successors(
         old_values[consumer] = old
         successors[consumer] = successor
         container_ids[consumer] = container
-    if len(set(old_values.values()) | {item.secret_id for item in successors.values()}) != 2 * len(
-        consumers
-    ) or len(
+    if len(set(old_values.values()) | {item.secret_id for item in successors.values()}) != 2 * len(consumers) or len(
         {item.accessor for item in current.values()} | {item.accessor for item in successors.values()}
     ) != 2 * len(consumers):
         raise _deny()

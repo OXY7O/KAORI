@@ -11,7 +11,7 @@ import hmac
 import os
 import secrets
 from collections.abc import Callable, Mapping
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -98,6 +98,232 @@ def _publish(fd: int, scope: str, receipt: dict[str, Any]) -> None:
     os.fsync(fd)
 
 
+def _read_completed_cutover(
+    pending_fd: int, scope: str, cluster_id: str, consumers: tuple[str, ...]
+) -> tuple[dict[str, Any], str, dict[str, Any]]:
+    intent = _read(pending_fd, 'intent.json')
+    staged = _read(pending_fd, 'staged.json')
+    generation = intent['generation_ref']
+    if (
+        not _REF.fullmatch(generation)
+        or intent['scope'] != scope
+        or intent['cluster_id'] != cluster_id
+        or staged['scope'] != scope
+        or staged['cluster_id'] != cluster_id
+        or staged['generation_ref'] != generation
+        or intent['consumers'] != list(consumers)
+        or _read(pending_fd, 'cutover-complete.json') != {'generation_ref': generation}
+        or set(intent['prior_refs']) != set(consumers)
+        or set(intent['successor_refs']) != set(consumers)
+        or len(staged['consumers']) != len(consumers)
+    ):
+        raise _deny()
+    staged_entries = {item['consumer']: item for item in staged['consumers']}
+    if set(staged_entries) != set(consumers):
+        raise _deny()
+    return intent, generation, staged_entries
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class _RetirementScope:
+    root: Path
+    project: str
+    scope: str
+    cluster_id: str
+    consumers: tuple[str, ...]
+    current: Mapping[str, DirectoryDelivery]
+    observe: Callable[[str, CurrentDelivery], RuntimeExpiryObservation]
+    verify_consumer: Callable[[str, str], bool]
+
+
+def _qualify_live_successors(
+    context: _RetirementScope,
+    pending_fd: int,
+    intent: dict[str, Any],
+    staged_entries: dict[str, Any],
+    fds: dict[str, int],
+) -> tuple[dict[str, dict[str, str]], dict[str, dict[str, str]], dict[str, str]]:
+    root, project, scope, cluster_id = context.root, context.project, context.scope, context.cluster_id
+    consumers, current = context.consumers, context.current
+    observe, verify_consumer = context.observe, context.verify_consumer
+    previous: dict[str, dict[str, str]] = {}
+    successors: dict[str, dict[str, str]] = {}
+    live: dict[str, str] = {}
+    directories = set()
+    for consumer in consumers:
+        requested = _read(pending_fd, consumer + '.cutover-requested.json')
+        ref = intent['successor_refs'][consumer]
+        prior_ref = intent['prior_refs'][consumer]
+        receipt = staged_entries[consumer]
+        if (
+            requested['prior_ref'] != prior_ref
+            or requested['successor_ref'] != ref
+            or ref == prior_ref
+            or receipt['delivery_ref'] != ref
+            or _read(pending_fd, consumer + '.verified.json') != receipt
+            or _read(pending_fd, consumer + '.cutover-verified.json') != {'delivery_ref': ref}
+        ):
+            raise _deny()
+        previous[consumer] = _entry(prior_ref, requested['prior_accessor'])
+        successors[consumer] = _entry(ref, receipt['accessor'])
+        item = current[consumer]
+        if (
+            item.consumer != consumer
+            or not item.directory.is_absolute()
+            or item.directory.resolve(strict=True) != item.directory
+            or item.directory == root
+            or root in item.directory.parents
+            or item.directory in root.parents
+            or _entry(item.delivery_ref, item.accessor) not in (previous[consumer], successors[consumer])
+        ):
+            raise _deny()
+        fd = os.open(item.directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        fds[consumer] = fd
+        info = os.fstat(fd)
+        inode = (info.st_dev, info.st_ino)
+        if inode in directories:
+            raise _deny()
+        directories.add(inode)
+        _, value = _read_live(project, item, fd)
+        observation = observe(consumer, CurrentDelivery(ref, value, receipt['accessor']))
+        if (
+            expiry_state(
+                observation,
+                scope=scope,
+                cluster_id=cluster_id,
+                delivery_ref=ref,
+                now=datetime.now(UTC),
+            )
+            != 'healthy'
+            or verify_consumer(consumer, ref) is not True
+        ):
+            raise _deny()
+        live[consumer] = value
+    return previous, successors, live
+
+
+def _verify_successor_accessors(
+    transport: KV2HTTPTransport, token: str, role: str, successors: dict[str, dict[str, str]]
+) -> None:
+    for consumer, entry in successors.items():
+        code, response = transport._request(
+            role + '/secret-id-accessor/lookup',
+            method='POST',
+            token=token,
+            payload={'secret_id_accessor': entry['accessor']},
+        )
+        data = response.get('data')
+        if (
+            code != 200
+            or not isinstance(data, dict)
+            or data.get('secret_id_accessor') != entry['accessor']
+            or data.get('metadata') != {'kaori_consumer': consumer, 'kaori_delivery_ref': entry['delivery_ref']}
+        ):
+            raise _deny()
+
+
+def _retire_previous_accessors(
+    context: _RetirementScope,
+    pending_fd: int,
+    generation: str,
+    transport: KV2HTTPTransport,
+    token: str,
+    role: str,
+    previous: dict[str, dict[str, str]],
+    new_accessors: set[str],
+) -> None:
+    scope, cluster_id, consumers, observe = context.scope, context.cluster_id, context.consumers, context.observe
+    for consumer in consumers:
+        prior = previous[consumer]
+        marker = {'generation_ref': generation, 'prior_ref': prior['delivery_ref']}
+        name = consumer + '.retirement-requested.json'
+        requested = _optional(pending_fd, name)
+        if requested is not None and requested != marker:
+            raise _deny()
+        _native_role(transport, cluster_id=cluster_id, token=token, scope=scope)
+        accessors = _accessors(transport, token, scope=scope)
+        if not new_accessors <= accessors:
+            raise _deny()
+        if prior['accessor'] in accessors:
+            if requested is not None:
+                raise _deny()
+            # Bind the exact predecessor accessor to the protected old bytes.
+            # No guessed accessor or role-wide cleanup.
+            value = _secret(pending_fd, consumer + '.previous-secret-id')
+            proof = observe(consumer, CurrentDelivery(prior['delivery_ref'], value, prior['accessor']))
+            if expiry_state(
+                proof,
+                scope=scope,
+                cluster_id=cluster_id,
+                delivery_ref=prior['delivery_ref'],
+                now=datetime.now(UTC),
+            ) not in ('healthy', 'rotation_due'):
+                raise _deny()
+            _json(pending_fd, name, marker)
+            code, _ = transport._request(
+                role + '/secret-id-accessor/destroy',
+                method='POST',
+                token=token,
+                payload={'secret_id_accessor': prior['accessor']},
+            )
+            if code not in (200, 204):
+                raise _deny()
+        elif requested is None:
+            _json(pending_fd, name, marker)
+
+
+def _retirement_residual_elapsed(pending_fd: int, generation: str) -> bool:
+    confirmed = _optional(pending_fd, 'retirement-confirmed.json')
+    if confirmed is None:
+        confirmed = {'generation_ref': generation, 'confirmed_at': datetime.now(UTC).isoformat()}
+        _json(pending_fd, 'retirement-confirmed.json', confirmed)
+    confirmed_at = datetime.fromisoformat(confirmed['confirmed_at'])
+    now = datetime.now(UTC)
+    if confirmed['generation_ref'] != generation or confirmed_at.utcoffset() != timedelta(0) or confirmed_at > now:
+        raise _deny()
+    return now - confirmed_at >= _RESIDUAL
+
+
+def _archive_retired_generation(
+    root_fd: int, pending_fd: int, scope: str, generation: str, consumers: tuple[str, ...], live: dict[str, str]
+) -> None:
+    # Persist a cleanup boundary before removing only exact known staging
+    # copies. Re-entry after interruption may find some already absent.
+    cleanup = {'generation_ref': generation}
+    existing = _optional(pending_fd, 'cleanup-intent.json')
+    if existing is not None and existing != cleanup:
+        raise _deny()
+    if existing is None:
+        for consumer in consumers:
+            if not hmac.compare_digest(_secret(pending_fd, consumer + '.secret-id'), live[consumer]):
+                raise _deny()
+            _secret(pending_fd, consumer + '.previous-secret-id')
+        _json(pending_fd, 'cleanup-intent.json', cleanup)
+    for consumer in consumers:
+        for suffix in ('.secret-id', '.previous-secret-id'):
+            name = consumer + suffix
+            try:
+                value = _secret(pending_fd, name)
+            except FileNotFoundError:
+                continue
+            if suffix == '.secret-id' and not hmac.compare_digest(value, live[consumer]):
+                raise _deny()
+            os.unlink(name, dir_fd=pending_fd)
+            os.fsync(pending_fd)
+    # Do not archive unclassified temporary credential files.
+    if any(name.startswith('.') or name.endswith('secret-id') for name in os.listdir(pending_fd)):
+        raise _deny()
+    archive = scope + '.completed-' + generation
+    try:
+        os.stat(archive, dir_fd=root_fd, follow_symlinks=False)
+    except FileNotFoundError:
+        pass
+    else:
+        raise _deny()
+    os.rename(scope + '.pending', archive, src_dir_fd=root_fd, dst_dir_fd=root_fd)
+    os.fsync(root_fd)
+
+
 def finalize_file_rotation(
     *,
     root: Path,
@@ -141,79 +367,9 @@ def finalize_file_rotation(
         _private_directory(root_fd)
         pending_fd = os.open(scope + '.pending', os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=root_fd)
         _private_directory(pending_fd)
-        intent = _read(pending_fd, 'intent.json')
-        staged = _read(pending_fd, 'staged.json')
-        generation = intent['generation_ref']
-        if (
-            not _REF.fullmatch(generation)
-            or intent['scope'] != scope
-            or intent['cluster_id'] != cluster_id
-            or staged['scope'] != scope
-            or staged['cluster_id'] != cluster_id
-            or staged['generation_ref'] != generation
-            or intent['consumers'] != list(consumers)
-            or _read(pending_fd, 'cutover-complete.json') != {'generation_ref': generation}
-            or set(intent['prior_refs']) != set(consumers)
-            or set(intent['successor_refs']) != set(consumers)
-            or len(staged['consumers']) != len(consumers)
-        ):
-            raise _deny()
-        staged_entries = {item['consumer']: item for item in staged['consumers']}
-        if set(staged_entries) != set(consumers):
-            raise _deny()
-        previous: dict[str, dict[str, str]] = {}
-        successors: dict[str, dict[str, str]] = {}
-        live: dict[str, str] = {}
-        directories = set()
-        for consumer in consumers:
-            requested = _read(pending_fd, consumer + '.cutover-requested.json')
-            ref = intent['successor_refs'][consumer]
-            prior_ref = intent['prior_refs'][consumer]
-            receipt = staged_entries[consumer]
-            if (
-                requested['prior_ref'] != prior_ref
-                or requested['successor_ref'] != ref
-                or ref == prior_ref
-                or receipt['delivery_ref'] != ref
-                or _read(pending_fd, consumer + '.verified.json') != receipt
-                or _read(pending_fd, consumer + '.cutover-verified.json') != {'delivery_ref': ref}
-            ):
-                raise _deny()
-            previous[consumer] = _entry(prior_ref, requested['prior_accessor'])
-            successors[consumer] = _entry(ref, receipt['accessor'])
-            item = current[consumer]
-            if (
-                item.consumer != consumer
-                or not item.directory.is_absolute()
-                or item.directory.resolve(strict=True) != item.directory
-                or item.directory == root
-                or root in item.directory.parents
-                or item.directory in root.parents
-                or _entry(item.delivery_ref, item.accessor) not in (previous[consumer], successors[consumer])
-            ):
-                raise _deny()
-            fd = os.open(item.directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-            fds[consumer] = fd
-            info = os.fstat(fd)
-            inode = (info.st_dev, info.st_ino)
-            if inode in directories:
-                raise _deny()
-            directories.add(inode)
-            _, value = _read_live(project, item, fd)
-            observation = observe(consumer, CurrentDelivery(ref, value, receipt['accessor']))
-            if (
-                expiry_state(
-                    observation,
-                    scope=scope,
-                    cluster_id=cluster_id,
-                    delivery_ref=ref,
-                    now=datetime.now(UTC),
-                )
-                != 'healthy'
-                or verify_consumer(consumer, ref) is not True
-            ):
-                raise _deny()
-            live[consumer] = value
+        intent, generation, staged_entries = _read_completed_cutover(pending_fd, scope, cluster_id, consumers)
+        context = _RetirementScope(root, project, scope, cluster_id, consumers, current, observe, verify_consumer)
+        previous, successors, live = _qualify_live_successors(context, pending_fd, intent, staged_entries, fds)
         old = _receipt(scope, cluster_id, previous)
         new = _receipt(scope, cluster_id, successors)
         old_accessors = {entry['accessor'] for entry in previous.values()}
@@ -232,21 +388,7 @@ def finalize_file_rotation(
         )
         _native_role(transport, cluster_id=cluster_id, token=token, scope=scope)
         role = '/v1/auth/' + _ROLE_PATHS[scope]
-        for consumer, entry in successors.items():
-            code, response = transport._request(
-                role + '/secret-id-accessor/lookup',
-                method='POST',
-                token=token,
-                payload={'secret_id_accessor': entry['accessor']},
-            )
-            data = response.get('data')
-            if (
-                code != 200
-                or not isinstance(data, dict)
-                or data.get('secret_id_accessor') != entry['accessor']
-                or data.get('metadata') != {'kaori_consumer': consumer, 'kaori_delivery_ref': entry['delivery_ref']}
-            ):
-                raise _deny()
+        _verify_successor_accessors(transport, token, role, successors)
         if active == old:
             _publish(root_fd, scope, new)
         verify_directory_topology(project, current)
@@ -255,93 +397,15 @@ def finalize_file_rotation(
             _, value = _read_live(project, current[consumer], fds[consumer])
             if not hmac.compare_digest(value, live[consumer]):
                 raise _deny()
-        for consumer in consumers:
-            prior = previous[consumer]
-            marker = {'generation_ref': generation, 'prior_ref': prior['delivery_ref']}
-            name = consumer + '.retirement-requested.json'
-            requested = _optional(pending_fd, name)
-            if requested is not None and requested != marker:
-                raise _deny()
-            _native_role(transport, cluster_id=cluster_id, token=token, scope=scope)
-            accessors = _accessors(transport, token, scope=scope)
-            if not new_accessors <= accessors:
-                raise _deny()
-            if prior['accessor'] in accessors:
-                if requested is not None:
-                    raise _deny()
-                # Bind the exact predecessor accessor to the protected old bytes.
-                # No guessed accessor or role-wide cleanup.
-                value = _secret(pending_fd, consumer + '.previous-secret-id')
-                proof = observe(consumer, CurrentDelivery(prior['delivery_ref'], value, prior['accessor']))
-                if expiry_state(
-                    proof,
-                    scope=scope,
-                    cluster_id=cluster_id,
-                    delivery_ref=prior['delivery_ref'],
-                    now=datetime.now(UTC),
-                ) not in ('healthy', 'rotation_due'):
-                    raise _deny()
-                _json(pending_fd, name, marker)
-                code, _ = transport._request(
-                    role + '/secret-id-accessor/destroy',
-                    method='POST',
-                    token=token,
-                    payload={'secret_id_accessor': prior['accessor']},
-                )
-                if code not in (200, 204):
-                    raise _deny()
-            elif requested is None:
-                _json(pending_fd, name, marker)
+        _retire_previous_accessors(context, pending_fd, generation, transport, token, role, previous, new_accessors)
         _native_role(transport, cluster_id=cluster_id, token=token, scope=scope)
         accessors = _accessors(transport, token, scope=scope)
         if old_accessors & accessors or not new_accessors <= accessors:
             raise _deny()
-        confirmed = _optional(pending_fd, 'retirement-confirmed.json')
-        if confirmed is None:
-            confirmed = {'generation_ref': generation, 'confirmed_at': datetime.now(UTC).isoformat()}
-            _json(pending_fd, 'retirement-confirmed.json', confirmed)
-        confirmed_at = datetime.fromisoformat(confirmed['confirmed_at'])
-        now = datetime.now(UTC)
-        if confirmed['generation_ref'] != generation or confirmed_at.utcoffset() != timedelta(0) or confirmed_at > now:
-            raise _deny()
-        if now - confirmed_at < _RESIDUAL:
+        if not _retirement_residual_elapsed(pending_fd, generation):
             return 'residual_wait'
 
-        # Persist a cleanup boundary before removing only exact known staging
-        # copies. Re-entry after interruption may find some already absent.
-        cleanup = {'generation_ref': generation}
-        existing = _optional(pending_fd, 'cleanup-intent.json')
-        if existing is not None and existing != cleanup:
-            raise _deny()
-        if existing is None:
-            for consumer in consumers:
-                if not hmac.compare_digest(_secret(pending_fd, consumer + '.secret-id'), live[consumer]):
-                    raise _deny()
-                _secret(pending_fd, consumer + '.previous-secret-id')
-            _json(pending_fd, 'cleanup-intent.json', cleanup)
-        for consumer in consumers:
-            for suffix in ('.secret-id', '.previous-secret-id'):
-                name = consumer + suffix
-                try:
-                    value = _secret(pending_fd, name)
-                except FileNotFoundError:
-                    continue
-                if suffix == '.secret-id' and not hmac.compare_digest(value, live[consumer]):
-                    raise _deny()
-                os.unlink(name, dir_fd=pending_fd)
-                os.fsync(pending_fd)
-        # Do not archive unclassified temporary credential files.
-        if any(name.startswith('.') or name.endswith('secret-id') for name in os.listdir(pending_fd)):
-            raise _deny()
-        archive = scope + '.completed-' + generation
-        try:
-            os.stat(archive, dir_fd=root_fd, follow_symlinks=False)
-        except FileNotFoundError:
-            pass
-        else:
-            raise _deny()
-        os.rename(scope + '.pending', archive, src_dir_fd=root_fd, dst_dir_fd=root_fd)
-        os.fsync(root_fd)
+        _archive_retired_generation(root_fd, pending_fd, scope, generation, consumers, live)
         return 'completed'
     except Exception:
         raise _deny() from None
