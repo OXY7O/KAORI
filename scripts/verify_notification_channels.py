@@ -57,8 +57,8 @@ def main() -> int:
     intelligence_nav = read('app/templates/components/navigation/intelligence_menu.html')
     report_notifications = read('app/reports/notifications.py')
     report_model = read('app/models/report.py')
-    delivery_scope = service.partition('def _filter_delivery_query(')[2].partition('def _delivery_statistics(')[0]
-    delivery_registry = service.partition('def _delivery_registry_page(')[2]
+    delivery_scope = service_helpers.partition('def _filter_delivery_query(')[2].partition('def _delivery_statistics(')[0]
+    delivery_registry = service_helpers.partition('def _delivery_registry_page(')[2]
     delivery_registry = delivery_registry.partition('\ndef _report_id_for_delivery(')[0]
     delivery_template = read('app/templates/integrations/delivery/notification_channels/index.html')
     journal_order = 'query = query.order_by(NotificationDelivery.created_at.desc(), NotificationDelivery.id.desc())'
@@ -126,10 +126,10 @@ def main() -> int:
         and 'name="delivery_domain"' in delivery_template
         and 'name="delivery_severity"' in delivery_template
         and 'name="delivery_status"' in delivery_template
-        and 'NotificationDelivery.channel.has(NotificationChannel.provider_key == provider)' in service
-        and 'NotificationDelivery.domain == domain' in service
-        and 'NotificationDelivery.severity == severity' in service
-        and 'NotificationDelivery.status == status' in service
+        and 'NotificationDelivery.channel.has(NotificationChannel.provider_key == provider)' in service_helpers
+        and 'NotificationDelivery.domain == domain' in service_helpers
+        and 'NotificationDelivery.severity == severity' in service_helpers
+        and 'NotificationDelivery.status == status' in service_helpers
         and 'result_count=payload.delivery_pagination.total_items' in delivery_template
         and "section_intro.render('Delivery Contract & Ownership'" in delivery_template
         and 'section_intro.render(' in channels_template
@@ -186,9 +186,9 @@ def main() -> int:
         and 'payload.delivery_pagination' in delivery_template
         and 'No Notification Deliveries Recorded' in delivery_template,
         'filtered delivery statistics': "include_delivery_statistics=active_tab == 'delivery'" in routes
-        and service.count('_filter_delivery_query(') == 3
-        and 'NotificationDelivery.attempt_count > 1' in service
-        and 'round(sent * 100 / resolved, 1) if resolved else None' in service
+        and (service + service_helpers).count('_filter_delivery_query(') == 3
+        and 'NotificationDelivery.attempt_count > 1' in service_helpers
+        and 'round(sent * 100 / resolved, 1) if resolved else None' in service_helpers
         and delivery_template.count('id="notification-delivery-registry"') == 1
         and delivery_template.index('id="notification-delivery-registry"')
         < delivery_template.index('operational_section_card.render(')
@@ -262,7 +262,7 @@ def main() -> int:
         and all(token in retirement_reason_field for token in ('required', 'minlength="8"', 'maxlength="500"'))
         and 'channel.report_schedule_count' in channel_retire
         and 'notification_channels.retire' in channel_retire
-        and 'NotificationChannel.query.filter_by(lifecycle_state=lifecycle)' in service
+        and 'NotificationChannel.query.filter_by(lifecycle_state=lifecycle)' in service_helpers
         and "'channel_lifecycle': normalized_lifecycle" in service
         and "channel.lifecycle_state == 'retired'" in channel_details_drawer
         and 'channel.retirement_reason' in channel_details_drawer,
@@ -335,8 +335,8 @@ def main() -> int:
         and 'payload.overview.outcomes[key]' in template
         and 'payload.overview.recent' in template
         and 'No Delivery Records Yet' in template
-        and "NotificationChannel.query.filter_by(lifecycle_state='retired').count()" in service
-        and 'db.session.query(NotificationDelivery.status, func.count(NotificationDelivery.id))' in service
+        and "NotificationChannel.query.filter_by(lifecycle_state='retired').count()" in service_helpers
+        and 'db.session.query(NotificationDelivery.status, func.count(NotificationDelivery.id))' in service_helpers
         and "'overview': notification_overview_metrics() if include_overview else None" in service
         and "include_overview=active_tab == 'overview'" in routes,
         'unified notification snapshot outside-card section intro': "section_intro.render('Operational Snapshot',"

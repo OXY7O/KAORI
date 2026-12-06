@@ -13,6 +13,7 @@ def read(relative: str) -> str:
 def test_notification_overview_summarizes_committed_workspaces_not_provider_catalog() -> None:
     page = read('app/templates/integrations/delivery/notification_channels/index.html')
     service = read('app/integrations/delivery/notification_channels/service.py')
+    helpers = read('app/integrations/delivery/notification_channels/service_helpers.py')
 
     overview = page.split("{% if active_tab == 'overview' %}", 1)[1].split(
         "{% elif active_tab == 'channels' %}",
@@ -37,10 +38,10 @@ def test_notification_overview_summarizes_committed_workspaces_not_provider_cata
     assert "tab='channels'" in overview and "tab='delivery'" in overview
     assert 'hx-target="#notification-channels-workspace"' in overview
     assert 'hx-select="#notification-channels-workspace"' in overview
-    assert 'def notification_overview_metrics() -> dict[str, Any]:' in service
-    assert "NotificationChannel.query.filter_by(lifecycle_state='retired').count()" in service
-    assert 'db.session.query(NotificationDelivery.status, func.count(NotificationDelivery.id))' in service
-    assert '.limit(5)' in service
+    assert 'def notification_overview_metrics() -> dict[str, Any]:' in helpers
+    assert "NotificationChannel.query.filter_by(lifecycle_state='retired').count()" in helpers
+    assert 'db.session.query(NotificationDelivery.status, func.count(NotificationDelivery.id))' in helpers
+    assert '.limit(5)' in helpers
     assert "'overview': notification_overview_metrics() if include_overview else None" in service
     routes = read('app/integrations/delivery/notification_channels/routes.py')
     assert "include_overview=active_tab == 'overview'" in routes
@@ -231,7 +232,7 @@ def test_notification_tab_macro_namespace_cannot_be_shadowed_by_local_assignment
 
 def test_notification_channel_registries_follow_kaori_rows_contract() -> None:
     routes = read('app/integrations/delivery/notification_channels/routes.py')
-    service = read('app/integrations/delivery/notification_channels/service.py')
+    helpers = read('app/integrations/delivery/notification_channels/service_helpers.py')
     page = read('app/templates/integrations/delivery/notification_channels/index.html')
     channels_workspace = read(
         'app/templates/integrations/delivery/notification_channels/partials/_channels_workspace.html'
@@ -239,7 +240,7 @@ def test_notification_channel_registries_follow_kaori_rows_contract() -> None:
 
     assert "request.args.get('channel_per_page', default=5, type=int)" in routes
     assert "request.args.get('delivery_per_page', default=5, type=int)" in routes
-    assert 'paginate_query(query, page=page, per_page=per_page)' in service
+    assert 'paginate_query(query, page=page, per_page=per_page)' in helpers
     assert "page_param='channel_page'" in channels_workspace
     assert "per_page_param='channel_per_page'" in channels_workspace
     assert "page_param='delivery_page'" in page
@@ -249,15 +250,15 @@ def test_notification_channel_registries_follow_kaori_rows_contract() -> None:
 
 
 def test_delivery_activity_exposes_persisted_retry_and_dedup_evidence() -> None:
-    service = read('app/integrations/delivery/notification_channels/service.py')
+    helpers = read('app/integrations/delivery/notification_channels/service_helpers.py')
     projection = read('app/integrations/delivery/notification_channels/service_helpers.py')
     page = read('app/templates/integrations/delivery/notification_channels/index.html')
 
-    assert 'query = NotificationDelivery.query' in service
-    assert 'query = query.order_by(NotificationDelivery.created_at.desc(), NotificationDelivery.id.desc())' in service
-    assert 'paginate_query(query, page=page, per_page=per_page)' in service
-    assert '_delivery_view,' in service
-    assert '**_delivery_view(row)' in service
+    assert 'query = NotificationDelivery.query' in helpers
+    assert 'query = query.order_by(NotificationDelivery.created_at.desc(), NotificationDelivery.id.desc())' in helpers
+    assert 'paginate_query(query, page=page, per_page=per_page)' in helpers
+    assert 'def _delivery_view(' in helpers
+    assert '**_delivery_view(row)' in helpers
     assert "'attempt_count': delivery.attempt_count" in projection
     assert "'provider_message_id': delivery.provider_message_id or ''" in projection
     assert "'error_message': delivery.error_message or ''" in projection
@@ -388,10 +389,11 @@ def test_notification_channel_activity_audit_uses_integrations_category_and_read
 def test_delivery_registry_supports_exact_source_linked_event_filter() -> None:
     routes = read('app/integrations/delivery/notification_channels/routes.py')
     service = read('app/integrations/delivery/notification_channels/service.py')
+    helpers = read('app/integrations/delivery/notification_channels/service_helpers.py')
     page = read('app/templates/integrations/delivery/notification_channels/index.html')
 
     assert "request.args.get('delivery_event_key', '')" in routes
-    assert 'query.filter(NotificationDelivery.event_key == event_key)' in service
+    assert 'query.filter(NotificationDelivery.event_key == event_key)' in helpers
     assert "normalized_delivery_key = str(delivery_filters.event_key or '').strip()[:255]" in service
     assert "'delivery_filter': normalized_delivery_key" in service
     assert "table_ui.search_field('delivery_event_key'" in page
@@ -408,6 +410,7 @@ def test_delivery_registry_supports_exact_source_linked_event_filter() -> None:
 def test_notification_delivery_journal_filters_use_committed_sql_and_canonical_table() -> None:
     routes = read('app/integrations/delivery/notification_channels/routes.py')
     service = read('app/integrations/delivery/notification_channels/service.py')
+    helpers = read('app/integrations/delivery/notification_channels/service_helpers.py')
     page = read('app/templates/integrations/delivery/notification_channels/index.html')
     channels = read('app/templates/integrations/delivery/notification_channels/partials/_channels_workspace.html')
     shared_table = read('app/templates/components/table_registry.html')
@@ -422,13 +425,13 @@ def test_notification_delivery_journal_filters_use_committed_sql_and_canonical_t
         'NotificationDelivery.severity == severity',
         'NotificationDelivery.status == status',
     ):
-        assert predicate in service
+        assert predicate in helpers
     assert 'normalized_delivery_provider in _PROVIDER_LABELS' in service
     assert "normalized_delivery_domain in {item['value'] for item in domain_options()}" in service
     assert 'normalized_delivery_severity in _SEVERITY_RANK' in service
     assert "normalized_delivery_status in {'queued', 'sent', 'failed', 'skipped'}" in service
-    scope = service.split('def _filter_delivery_query(', 1)[1].split('def _delivery_statistics(', 1)[0]
-    registry = service.split('def _delivery_registry_page(', 1)[1].split('def _report_id_for_delivery(', 1)[0]
+    scope = helpers.split('def _filter_delivery_query(', 1)[1].split('def _delivery_statistics(', 1)[0]
+    registry = helpers.split('def _delivery_registry_page(', 1)[1].split('def _report_id_for_delivery(', 1)[0]
     assert 'if status:' in scope
     assert registry.index('_filter_delivery_query(') < registry.index('rows, pagination = paginate_query(')
     assert "'delivery_filters_active': any(" in service
@@ -550,22 +553,23 @@ def test_notification_registry_headers_follow_kubernetes_inventory_clear_filter_
 def test_report_delivery_source_link_is_exact_committed_and_permissioned() -> None:
     routes = read('app/integrations/delivery/notification_channels/routes.py')
     service = read('app/integrations/delivery/notification_channels/service.py')
+    helpers = read('app/integrations/delivery/notification_channels/service_helpers.py')
     page = read('app/templates/integrations/delivery/notification_channels/index.html')
     producer = read('app/reports/notifications.py')
     source_routes = read('app/reports/generated/routes.py')
 
     assert "current_user.has_permission('reports.view')" in routes
     assert 'can_view_reports: bool = False' in service
-    assert "'report_source_url': _report_source_url(row, report_lookup) if can_view_reports else None" in service
-    assert 'if can_view_reports' in service
-    assert 'report_id not in report_lookup' in service
-    assert "delivery.event_type != 'report.generated'" in service
-    assert "delivery.asset_type != 'report'" in service
-    assert "delivery.event_key != f'report.generated:{report_id}'" in service
-    assert 'Report.query.filter(Report.id.in_(report_ids)).all()' in service
-    assert 'report_id = _report_id_for_delivery(delivery)' in service
-    assert "delivery.event_key != f'report.generated:{report_id}'" in service
-    assert "return url_for('reports.generated_report_detail', report_id=report_id)" in service
+    assert "'report_source_url': _report_source_url(row, report_lookup) if can_view_reports else None" in helpers
+    assert 'if can_view_reports' in helpers
+    assert 'report_id not in report_lookup' in helpers
+    assert "delivery.event_type != 'report.generated'" in helpers
+    assert "delivery.asset_type != 'report'" in helpers
+    assert "delivery.event_key != f'report.generated:{report_id}'" in helpers
+    assert 'Report.query.filter(Report.id.in_(report_ids)).all()' in helpers
+    assert 'report_id = _report_id_for_delivery(delivery)' in helpers
+    assert "delivery.event_key != f'report.generated:{report_id}'" in helpers
+    assert "return url_for('reports.generated_report_detail', report_id=report_id)" in helpers
     assert "event_key=f'report.generated:{report.id}'" in producer
     assert "@permission_required('reports.view')" in source_routes
     assert 'delivery.report_source_url' in page
@@ -575,7 +579,7 @@ def test_report_delivery_source_link_is_exact_committed_and_permissioned() -> No
 def test_review5_channels_registry_uses_canonical_filter_and_safe_server_pagination() -> None:
     template = read('app/templates/integrations/delivery/notification_channels/partials/_channels_workspace.html')
     routes = read('app/integrations/delivery/notification_channels/routes.py')
-    service = read('app/integrations/delivery/notification_channels/service.py')
+    helpers = read('app/integrations/delivery/notification_channels/service_helpers.py')
 
     assert "table_registry.filter_form('notification_channels.index'," in template
     assert "table_registry.clear_filters_link('notification_channels.index'," in template
@@ -588,12 +592,12 @@ def test_review5_channels_registry_uses_canonical_filter_and_safe_server_paginat
     assert 'result_count=payload.channel_pagination.total_items' in template
     for name in ('channel_search', 'channel_provider', 'channel_state'):
         assert f"request.args.get('{name}', '')" in routes
-    assert 'func.lower(NotificationChannel.name).contains(search.lower(), autoescape=True)' in service
-    assert 'NotificationChannel.provider_key == provider' in service
-    assert 'NotificationChannel.enabled.is_(True)' in service
-    assert 'NotificationChannel.enabled.is_(False)' in service
-    assert 'query = query.order_by(NotificationChannel.name.asc(), NotificationChannel.id.asc())' in service
-    assert 'paginate_query(query, page=page, per_page=per_page)' in service
+    assert 'func.lower(NotificationChannel.name).contains(search.lower(), autoescape=True)' in helpers
+    assert 'NotificationChannel.provider_key == provider' in helpers
+    assert 'NotificationChannel.enabled.is_(True)' in helpers
+    assert 'NotificationChannel.enabled.is_(False)' in helpers
+    assert 'query = query.order_by(NotificationChannel.name.asc(), NotificationChannel.id.asc())' in helpers
+    assert 'paginate_query(query, page=page, per_page=per_page)' in helpers
     assert "request.args.get('channel_per_page', default=5, type=int)" in routes
 
 
@@ -706,9 +710,10 @@ def test_channel_retirement_registry_filters_and_read_only_drawer() -> None:
     retire = read('app/templates/integrations/delivery/notification_channels/partials/_channel_retire_dialog.html')
     drawer = read('app/templates/integrations/delivery/notification_channels/partials/_channel_details_drawer.html')
     service = read('app/integrations/delivery/notification_channels/service.py')
+    helpers = read('app/integrations/delivery/notification_channels/service_helpers.py')
     routes = read('app/integrations/delivery/notification_channels/routes.py')
 
-    assert 'NotificationChannel.query.filter_by(lifecycle_state=lifecycle)' in service
+    assert 'NotificationChannel.query.filter_by(lifecycle_state=lifecycle)' in helpers
     assert "'channel_lifecycle': normalized_lifecycle" in service
     assert "lifecycle=request.args.get('channel_lifecycle', 'active')" in routes
     assert "query['channel_lifecycle'] = 'retired'" in routes
@@ -743,7 +748,7 @@ def test_channel_inventory_uses_compact_summary_and_shared_details_drawer() -> N
     drawer = read('app/templates/integrations/delivery/notification_channels/partials/_channel_details_drawer.html')
     table = read('app/templates/components/table.html')
     shared_drawer = read('app/templates/components/side_drawer.html')
-    service = read('app/integrations/delivery/notification_channels/service.py')
+    helpers = read('app/integrations/delivery/notification_channels/service_helpers.py')
 
     assert 'table_block.inventory_block_header(' in inventory
     assert "table_registry.filter_form('notification_channels.index'" in inventory
@@ -788,7 +793,7 @@ def test_channel_inventory_uses_compact_summary_and_shared_details_drawer() -> N
     assert 'channel.last_delivery_at|user_datetime' in drawer
     helper = read('app/integrations/delivery/notification_channels/service_helpers.py')
     assert "'event_type_groups': _channel_event_type_groups(event_type_labels)" in helper
-    assert '_channel_view(channel, usage=usage_map.get(channel.id))' in service
+    assert '_channel_view(channel, usage=usage_map.get(channel.id))' in helpers
     assert 'credential_payload' not in drawer
     assert "channel.lifecycle_state == 'active' and can_manage" in drawer
     assert "url_for('notification_channels.test', channel_id=channel.id)" in drawer
@@ -913,7 +918,7 @@ def test_channel_summary_fits_responsive_layout_and_keeps_blocked_delete_visible
     blockers = read(
         'app/templates/integrations/delivery/notification_channels/partials/_channel_deletion_blockers_dialog.html'
     )
-    service = read('app/integrations/delivery/notification_channels/service.py')
+    helpers = read('app/integrations/delivery/notification_channels/service_helpers.py')
     lifecycle = read('app/integrations/delivery/notification_channels/lifecycle.py')
     assert "table_ui.table_classes('w-full min-w-[860px] table-fixed lg:min-w-0')" in inventory
     assert inventory.count('scope="col"') == 5
@@ -935,7 +940,7 @@ def test_channel_summary_fits_responsive_layout_and_keeps_blocked_delete_visible
     assert 'credential_payload' not in blockers
     helper = read('app/integrations/delivery/notification_channels/service_helpers.py')
     assert "'report_schedule_names': list(usage.report_schedule_names)" in helper
-    assert '_channel_view(channel, usage=usage_map.get(channel.id))' in service
+    assert '_channel_view(channel, usage=usage_map.get(channel.id))' in helpers
     assert 'if usage.blocked:' in lifecycle
     assert 'raise NotificationChannelDeletionBlocked(usage)' in lifecycle
     assert 'data-destructive-modal-open' in drawer
@@ -1112,7 +1117,7 @@ def test_review6_provider_guide_summaries_keep_security_coverage_and_copy_densit
 
 def test_recent_delivery_preview_uses_canonical_icon_and_subtle_info_footer() -> None:
     page = read('app/templates/integrations/delivery/notification_channels/index.html')
-    service = read('app/integrations/delivery/notification_channels/service.py')
+    helpers = read('app/integrations/delivery/notification_channels/service_helpers.py')
     overview = page.split("{% if active_tab == 'overview' %}", 1)[1].split("{% elif active_tab == 'channels' %}", 1)[0]
     preview = overview.split('aria-label="Recent committed delivery attempts"', 1)[1].split('{% else %}', 1)[0]
     footer = overview.split('Showing up to 5 committed records.', 1)[0].rsplit(
@@ -1127,7 +1132,7 @@ def test_recent_delivery_preview_uses_canonical_icon_and_subtle_info_footer() ->
     assert 'border-outline-subtle bg-surface-hover' in footer
     assert 'aria-hidden="true"' in footer
     assert 'Showing up to 5 committed records.' in overview
-    assert '.limit(5)' in service
+    assert '.limit(5)' in helpers
     assert "tab='delivery'" in overview
     assert 'hx-target="#notification-channels-workspace"' in overview
     assert 'Provider acceptance does not prove human receipt.' in overview
@@ -1352,14 +1357,15 @@ def test_notification_workspaces_use_posture_metadata_and_results_before_guides(
 
 def test_delivery_statistics_share_filtered_read_scope_and_htmx_registry() -> None:
     service = read('app/integrations/delivery/notification_channels/service.py')
+    helpers = read('app/integrations/delivery/notification_channels/service_helpers.py')
     routes = read('app/integrations/delivery/notification_channels/routes.py')
     page = read('app/templates/integrations/delivery/notification_channels/index.html')
     delivery = page.split("{% elif active_tab == 'delivery' %}", 1)[1]
-    aggregate = service.split('def _delivery_statistics(', 1)[1].split('def _delivery_registry_page(', 1)[0]
+    aggregate = helpers.split('def _delivery_statistics(', 1)[1].split('def _delivery_registry_page(', 1)[0]
 
     assert "include_delivery_statistics=active_tab == 'delivery'" in routes
     assert "'delivery_statistics': delivery_statistics" in service
-    assert service.count('_filter_delivery_query(') == 3
+    assert (service + helpers).count('_filter_delivery_query(') == 3
     assert 'if include_delivery_statistics' in service
     assert 'NotificationDelivery.attempt_count > 1' in aggregate
     assert "NotificationChannel.lifecycle_state == 'active'" in aggregate
