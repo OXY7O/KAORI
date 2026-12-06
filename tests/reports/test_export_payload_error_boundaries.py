@@ -135,7 +135,7 @@ def test_optional_reporting_summary_defect_reaches_generation_owner(monkeypatch)
         analytics._collect_reporting_summary(SimpleNamespace(cluster_id='fixture-cluster'))
 
 
-@pytest.mark.parametrize('error', [ValueError('private-date'), KeyError('private-key'), InvalidOperation('private-value')])
+@pytest.mark.parametrize('error', [ValueError('private-d'), KeyError('private-k'), InvalidOperation('private-v')])
 def test_alert_snapshot_decode_failure_is_publication_safe(monkeypatch, error):
     cluster = SimpleNamespace(id='fixture-cluster', name='Fixture', environment='development', status='ready')
     monkeypatch.setattr(alerts, 'get_report_selected_cluster', Mock(return_value=cluster))
