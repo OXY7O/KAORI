@@ -23,7 +23,9 @@ from app.infrastructure_automation.kubernetes.source_policy import PROFILE_KEY, 
 from app.infrastructure_automation.remote_credential_transition import (
     RemoteCredentialTransitionReview,
     _identity,
+    _overlapping_active_revision,
     _ReplacementMember,
+    _replacement_revisions_current,
 )
 from app.infrastructure_automation.remote_preflight_source import REMOTE_CANDIDATE_SHA, REMOTE_PLAYBOOK
 from app.infrastructure_automation.ssh_trust_lifecycle import review_current_console_trust
@@ -52,6 +54,71 @@ def _revision(policy_id: str, revision_number: int) -> ScopeAccessPolicyRevision
 
 def _window(row: ScopeAccessPolicyRevision) -> tuple[datetime, datetime]:
     return row.effective_from, row.effective_until
+
+
+def _readback_targets_match(
+    local: ScopeAccessPolicy,
+    remote: ScopeAccessPolicy,
+    local_target: AutomationCredentialScopeTarget,
+    remote_target: AutomationCredentialScopeTarget,
+    member: _ReplacementMember,
+    actor_id: int,
+    connection_id: int,
+) -> bool:
+    return not (
+        local_target.policy_id != local.id
+        or remote_target.policy_id != remote.id
+        or _identity(local, local_target) != _identity(remote, remote_target)
+        or local.principal_user_id != actor_id
+        or local.permission_key != CREDENTIAL_USE_PERMISSION
+        or local.scope_level != 'automation_credential'
+        or local_target.ansible_connection_id != connection_id
+        or local_target.assignment_id != member.assignment_id
+        or local_target.host_id != member.asset_id
+        or local_target.profile_key != PROFILE_KEY
+        or (local_target.source_revision, local_target.operation_key)
+        != (SOURCE_CANDIDATE_SHA, READ_ONLY_FACTS_OPERATION)
+        or (remote_target.source_revision, remote_target.operation_key) != (REMOTE_CANDIDATE_SHA, REMOTE_PLAYBOOK)
+    )
+
+
+def _readback_revisions_match(
+    old_local: ScopeAccessPolicyRevision,
+    old_remote: ScopeAccessPolicyRevision,
+    revoked: ScopeAccessPolicyRevision,
+    active: ScopeAccessPolicyRevision,
+    member: _ReplacementMember,
+    actor_id: int,
+    checker_id: int,
+    now: datetime,
+) -> bool:
+    return not (
+        old_local.lifecycle_status != 'active'
+        or old_remote.lifecycle_status != 'draft'
+        or revoked.lifecycle_status != 'revoked'
+        or active.lifecycle_status != 'active'
+        or revoked.revision_number != member.local_revision + 1
+        or active.revision_number != member.remote_revision + 1
+        or _window(revoked) != _window(old_local)
+        or _window(active) != _window(old_remote)
+        or revoked.requested_by_user_id != checker_id
+        or revoked.change_reason != 'revocation'
+        or revoked.approved_by_user_id != old_local.approved_by_user_id
+        or revoked.approved_at != old_local.approved_at
+        or revoked.credential_evidence_ref is not None
+        or old_remote.approved_by_user_id is not None
+        or old_remote.approved_at is not None
+        or old_remote.credential_evidence_ref is not None
+        or active.requested_by_user_id != old_remote.requested_by_user_id
+        or active.change_reason != old_remote.change_reason
+        or active.approved_by_user_id != checker_id
+        or checker_id in (actor_id, active.requested_by_user_id)
+        or active.approved_at is None
+        or active.approved_at.utcoffset() is None
+        or not active.effective_from <= active.approved_at <= now < active.effective_until
+        or not old_local.effective_from <= active.approved_at < old_local.effective_until
+        or not lock_explicit_permissions(active.requested_by_user_id, {'roles.manage', 'users.manage'})
+    )
 
 
 def _review_replaced_member(
@@ -96,80 +163,26 @@ def _review_replaced_member(
     remote_target = db.session.get(
         AutomationCredentialScopeTarget, remote.id, populate_existing=True, with_for_update=True
     )
-    if (
-        local_target is None
-        or remote_target is None
-        or local_target.policy_id != local.id
-        or remote_target.policy_id != remote.id
-        or _identity(local, local_target) != _identity(remote, remote_target)
-        or local.principal_user_id != actor_id
-        or local.permission_key != CREDENTIAL_USE_PERMISSION
-        or local.scope_level != 'automation_credential'
-        or local_target.ansible_connection_id != connection_id
-        or local_target.assignment_id != member.assignment_id
-        or local_target.host_id != member.asset_id
-        or local_target.profile_key != PROFILE_KEY
-        or (local_target.source_revision, local_target.operation_key)
-        != (SOURCE_CANDIDATE_SHA, READ_ONLY_FACTS_OPERATION)
-        or (remote_target.source_revision, remote_target.operation_key) != (REMOTE_CANDIDATE_SHA, REMOTE_PLAYBOOK)
-    ):
+    if local_target is None or remote_target is None:
+        return None
+    if not _readback_targets_match(local, remote, local_target, remote_target, member, actor_id, connection_id):
         return None
 
     old_local = _revision(local.id, member.local_revision)
     old_remote = _revision(remote.id, member.remote_revision)
     latest = {policy.id: _latest_revision(policy.id) for policy in policies}
-    if any(
-        row is None
-        or row.revision_number != by_id[policy_id].current_revision
-        or row.effective_from.utcoffset() is None
-        or row.effective_until.utcoffset() is None
-        or row.effective_from >= row.effective_until
-        for policy_id, row in latest.items()
-    ):
+    if not _replacement_revisions_current(latest, by_id):
         return None
     revoked, active = latest[local.id], latest[remote.id]
-    if (
-        old_local is None
-        or old_remote is None
-        or revoked is None
-        or active is None
-        or old_local.lifecycle_status != 'active'
-        or old_remote.lifecycle_status != 'draft'
-        or revoked.lifecycle_status != 'revoked'
-        or active.lifecycle_status != 'active'
-        or revoked.revision_number != member.local_revision + 1
-        or active.revision_number != member.remote_revision + 1
-        or _window(revoked) != _window(old_local)
-        or _window(active) != _window(old_remote)
-        or revoked.requested_by_user_id != checker_id
-        or revoked.change_reason != 'revocation'
-        or revoked.approved_by_user_id != old_local.approved_by_user_id
-        or revoked.approved_at != old_local.approved_at
-        or revoked.credential_evidence_ref is not None
-        or old_remote.approved_by_user_id is not None
-        or old_remote.approved_at is not None
-        or old_remote.credential_evidence_ref is not None
-        or active.requested_by_user_id != old_remote.requested_by_user_id
-        or active.change_reason != old_remote.change_reason
-        or active.approved_by_user_id != checker_id
-        or checker_id in (actor_id, active.requested_by_user_id)
-        or active.approved_at is None
-        or active.approved_at.utcoffset() is None
-        or not active.effective_from <= active.approved_at <= now < active.effective_until
-        or not old_local.effective_from <= active.approved_at < old_local.effective_until
-        or not lock_explicit_permissions(active.requested_by_user_id, {'roles.manage', 'users.manage'})
-    ):
+    if old_local is None or old_remote is None or revoked is None or active is None:
+        return None
+    if not _readback_revisions_match(old_local, old_remote, revoked, active, member, actor_id, checker_id, now):
+        return None
+    if active.approved_at is None:
         return None
 
-    for policy_id, row in latest.items():
-        if (
-            policy_id != remote.id
-            and row is not None
-            and row.lifecycle_status == 'active'
-            and row.effective_from < active.effective_until
-            and active.effective_from < row.effective_until
-        ):
-            return None
+    if _overlapping_active_revision(latest, remote.id, active):
+        return None
     # The draft proof reader qualifies only the fixed remote selector and
     # independent typed provider evidence, not the policy's lifecycle state.
     proof = resolve_remote_draft_credential_evidence(remote, remote_target, now=now)

@@ -30,7 +30,7 @@ from app.infrastructure_automation.remote_access_evidence import review_remote_a
 from app.infrastructure_automation.remote_preflight_facts import RemoteFactsTarget, _qualified_targets
 from app.infrastructure_automation.remote_preflight_source import REMOTE_CANDIDATE_SHA, REMOTE_PLAYBOOK
 from app.infrastructure_automation.remote_runtime_preparation import resolve_current_runtime_preparation
-from app.models.scope_access import AutomationCredentialScopeTarget, ScopeAccessPolicy
+from app.models.scope_access import AutomationCredentialScopeTarget, ScopeAccessPolicy, ScopeAccessPolicyRevision
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -73,6 +73,63 @@ def _identity(policy: ScopeAccessPolicy, target: AutomationCredentialScopeTarget
         target.secret_version,
         target.profile_key,
     )
+
+
+def _transition_targets_match(
+    local_policy: ScopeAccessPolicy,
+    remote_policy: ScopeAccessPolicy,
+    local_target: AutomationCredentialScopeTarget | None,
+    remote_target: AutomationCredentialScopeTarget | None,
+    asset_id: str,
+    assignment_id: int,
+    connection_id: int,
+    actor_id: int,
+) -> bool:
+    return not (
+        local_target is None
+        or remote_target is None
+        or local_target.policy_id != local_policy.id
+        or remote_target.policy_id != remote_policy.id
+        or _identity(local_policy, local_target) != _identity(remote_policy, remote_target)
+        or local_target.host_id != asset_id
+        or local_target.assignment_id != assignment_id
+        or local_target.ansible_connection_id != connection_id
+        or local_policy.principal_user_id != actor_id
+        or local_target.profile_key != PROFILE_KEY
+        or (local_target.source_revision, local_target.operation_key)
+        != (SOURCE_CANDIDATE_SHA, READ_ONLY_FACTS_OPERATION)
+        or (remote_target.source_revision, remote_target.operation_key) != (REMOTE_CANDIDATE_SHA, REMOTE_PLAYBOOK)
+    )
+
+
+def _replacement_revisions_current(
+    revisions: dict[str, ScopeAccessPolicyRevision | None], by_id: dict[str, ScopeAccessPolicy]
+) -> bool:
+    return not any(
+        revision is None
+        or revision.revision_number != by_id[policy_id].current_revision
+        or revision.effective_from.utcoffset() is None
+        or revision.effective_until.utcoffset() is None
+        or revision.effective_from >= revision.effective_until
+        for policy_id, revision in revisions.items()
+    )
+
+
+def _overlapping_active_revision(
+    revisions: dict[str, ScopeAccessPolicyRevision | None],
+    excluded_policy_id: str,
+    replacement: ScopeAccessPolicyRevision,
+) -> bool:
+    for policy_id, revision in revisions.items():
+        if (
+            policy_id != excluded_policy_id
+            and revision is not None
+            and revision.lifecycle_status == 'active'
+            and revision.effective_from < replacement.effective_until
+            and replacement.effective_from < revision.effective_until
+        ):
+            return True
+    return False
 
 
 def _review_member(
@@ -130,32 +187,13 @@ def _review_member(
     remote_target = db.session.get(
         AutomationCredentialScopeTarget, remote.policy_id, populate_existing=True, with_for_update=True
     )
-    if (
-        local_target is None
-        or remote_target is None
-        or local_target.policy_id != local.policy_id
-        or remote_target.policy_id != remote.policy_id
-        or _identity(local_policy, local_target) != _identity(remote_policy, remote_target)
-        or local_target.host_id != member.asset_id
-        or local_target.assignment_id != assignment_id
-        or local_target.ansible_connection_id != connection_id
-        or local_policy.principal_user_id != actor_id
-        or local_target.profile_key != PROFILE_KEY
-        or (local_target.source_revision, local_target.operation_key)
-        != (SOURCE_CANDIDATE_SHA, READ_ONLY_FACTS_OPERATION)
-        or (remote_target.source_revision, remote_target.operation_key) != (REMOTE_CANDIDATE_SHA, REMOTE_PLAYBOOK)
+    if not _transition_targets_match(
+        local_policy, remote_policy, local_target, remote_target, member.asset_id, assignment_id, connection_id, actor_id
     ):
         return None
 
     revisions = {policy.id: _latest_revision(policy.id) for policy in policies}
-    if any(
-        revision is None
-        or revision.revision_number != by_id[policy_id].current_revision
-        or revision.effective_from.utcoffset() is None
-        or revision.effective_until.utcoffset() is None
-        or revision.effective_from >= revision.effective_until
-        for policy_id, revision in revisions.items()
-    ):
+    if not _replacement_revisions_current(revisions, by_id):
         return None
     local_revision, remote_revision = revisions[local.policy_id], revisions[remote.policy_id]
     if (
@@ -172,15 +210,8 @@ def _review_member(
         or not remote_revision.effective_from <= now < remote_revision.effective_until
     ):
         return None
-    for policy_id, revision in revisions.items():
-        if (
-            policy_id != local.policy_id
-            and revision is not None
-            and revision.lifecycle_status == 'active'
-            and revision.effective_from < remote_revision.effective_until
-            and remote_revision.effective_from < revision.effective_until
-        ):
-            return None
+    if _overlapping_active_revision(revisions, local.policy_id, remote_revision):
+        return None
     expires = min(access.expires_at, local.expires_at, remote.expires_at, local.evidence.expires_at)
     if expires <= now:
         return None

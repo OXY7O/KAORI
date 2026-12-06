@@ -5,7 +5,10 @@ No commit path, task, route, CLI, provider access or execution authority.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import UTC, datetime
+
+from sqlalchemy.orm import Session
 
 from app.extensions.db import db
 from app.infrastructure_automation.credential_grants import _latest_revision
@@ -14,10 +17,15 @@ from app.infrastructure_automation.remote_credential_admission import (
     _stage_transition_consumption,
     _transition_measurement_current,
     _transition_unconsumed,
+    _TransitionMeasurementSnapshot,
     read_transition_admission,
+    TransitionAdmissionReceipt,
 )
 from app.infrastructure_automation.remote_credential_readback import _review_replacement_readback
-from app.infrastructure_automation.remote_credential_transition import review_remote_credential_transition
+from app.infrastructure_automation.remote_credential_transition import (
+    RemoteCredentialTransitionReview,
+    review_remote_credential_transition,
+)
 from app.infrastructure_automation.security_review import begin_security_review_transaction
 from app.infrastructure_automation.source import AutomationPilotDenied
 from app.models.scope_access import ScopeAccessPolicy, ScopeAccessPolicyRevision
@@ -72,6 +80,106 @@ def rehearse_independent_remote_credential_replacement(
         runtime_identity=runtime_identity,
         independent_admission=True,
     )
+
+
+def _stage_replacement_revisions_and_audit(
+    session: Session,
+    review: RemoteCredentialTransitionReview,
+    maker_id: int,
+    checker_id: int,
+    now: datetime,
+) -> None:
+    policy_ids = {
+        identity for member in review.members for identity in (member.local_policy_id, member.remote_policy_id)
+    }
+    if len(policy_ids) != 6:
+        raise _deny()
+    staged: list[tuple[ScopeAccessPolicy, ScopeAccessPolicyRevision]] = []
+    for member in sorted(review.members, key=lambda item: item.assignment_id):
+        local = session.get(ScopeAccessPolicy, member.local_policy_id, populate_existing=True, with_for_update=True)
+        remote = session.get(
+            ScopeAccessPolicy, member.remote_policy_id, populate_existing=True, with_for_update=True
+        )
+        if local is None or remote is None:
+            raise _deny()
+        prior_local, prior_remote = _latest_revision(local.id), _latest_revision(remote.id)
+        if (
+            prior_local is None
+            or prior_remote is None
+            or local.current_revision != member.local_revision
+            or remote.current_revision != member.remote_revision
+            or prior_local.revision_number != member.local_revision
+            or prior_remote.revision_number != member.remote_revision
+            or prior_local.lifecycle_status != 'active'
+            or prior_remote.lifecycle_status != 'draft'
+            or prior_local.credential_evidence_ref is None
+            or checker_id in (maker_id, prior_remote.requested_by_user_id)
+            or not prior_local.effective_from <= now < prior_local.effective_until
+            or not prior_remote.effective_from <= now < prior_remote.effective_until
+            or now >= member.expires_at
+        ):
+            raise _deny()
+        revoked = ScopeAccessPolicyRevision()
+        revoked.policy_id = local.id
+        revoked.revision_number = member.local_revision + 1
+        revoked.lifecycle_status = 'revoked'
+        revoked.effective_from = prior_local.effective_from
+        revoked.effective_until = prior_local.effective_until
+        revoked.requested_by_user_id = checker_id
+        revoked.approved_by_user_id = prior_local.approved_by_user_id
+        revoked.approved_at = prior_local.approved_at
+        revoked.change_reason = 'revocation'
+        active = ScopeAccessPolicyRevision()
+        active.policy_id = remote.id
+        active.revision_number = member.remote_revision + 1
+        active.lifecycle_status = 'active'
+        active.effective_from = prior_remote.effective_from
+        active.effective_until = prior_remote.effective_until
+        active.requested_by_user_id = prior_remote.requested_by_user_id
+        active.approved_by_user_id = checker_id
+        active.approved_at = now
+        active.change_reason = prior_remote.change_reason
+        active.credential_evidence_ref = prior_local.credential_evidence_ref
+        staged.extend(((local, revoked), (remote, active)))
+    for policy, revision in staged:
+        session.add(revision)
+        policy.current_revision = revision.revision_number
+    session.flush()
+    for policy, revision in staged:
+        revoked = revision.lifecycle_status == 'revoked'
+        stage_operational_activity(
+            user_id=checker_id,
+            event_type='access_scope_grant_revoked' if revoked else 'access_scope_grant_approved',
+            status='success',
+            title='Scoped Grant Revoked' if revoked else 'Scoped Grant Approved',
+            message='Rollback-only credential replacement rehearsal; no execution permission.',
+            metadata={
+                'actor_user_id': checker_id,
+                'policy_ref': policy.id,
+                'policy_revision': revision.revision_number,
+                'permission_key': policy.permission_key,
+                'scope_level': policy.scope_level,
+                'integration_instance_id': policy.integration_instance_id,
+                'execution_authorized': False,
+            },
+            delivery_policy='audit_only',
+        )
+    session.flush()
+
+
+def _require_current_admission(
+    admission: TransitionAdmissionReceipt | None,
+    measurement: _TransitionMeasurementSnapshot | None,
+    read_admission: Callable[[], TransitionAdmissionReceipt | None],
+) -> None:
+    if (
+        admission is None
+        or measurement is None
+        or not _transition_measurement_current(measurement)
+        or read_admission() != admission
+        or datetime.now(UTC) >= min(admission.expires_at, measurement.deadline, measurement.measurement.expires_at)
+    ):
+        raise _deny()
 
 
 def _rehearse(
@@ -131,96 +239,14 @@ def _rehearse(
         now = datetime.now(UTC)
         if now >= review.expires_at:
             raise _deny()
-        policy_ids = {
-            identity for member in review.members for identity in (member.local_policy_id, member.remote_policy_id)
-        }
-        if len(policy_ids) != 6:
-            raise _deny()
-        staged: list[tuple[ScopeAccessPolicy, ScopeAccessPolicyRevision]] = []
-        for member in sorted(review.members, key=lambda item: item.assignment_id):
-            local = session.get(ScopeAccessPolicy, member.local_policy_id, populate_existing=True, with_for_update=True)
-            remote = session.get(
-                ScopeAccessPolicy, member.remote_policy_id, populate_existing=True, with_for_update=True
-            )
-            if local is None or remote is None:
-                raise _deny()
-            prior_local, prior_remote = _latest_revision(local.id), _latest_revision(remote.id)
-            if (
-                prior_local is None
-                or prior_remote is None
-                or local.current_revision != member.local_revision
-                or remote.current_revision != member.remote_revision
-                or prior_local.revision_number != member.local_revision
-                or prior_remote.revision_number != member.remote_revision
-                or prior_local.lifecycle_status != 'active'
-                or prior_remote.lifecycle_status != 'draft'
-                or prior_local.credential_evidence_ref is None
-                or checker_id in (maker_id, prior_remote.requested_by_user_id)
-                or not prior_local.effective_from <= now < prior_local.effective_until
-                or not prior_remote.effective_from <= now < prior_remote.effective_until
-                or now >= member.expires_at
-            ):
-                raise _deny()
-            revoked = ScopeAccessPolicyRevision()
-            revoked.policy_id = local.id
-            revoked.revision_number = member.local_revision + 1
-            revoked.lifecycle_status = 'revoked'
-            revoked.effective_from = prior_local.effective_from
-            revoked.effective_until = prior_local.effective_until
-            revoked.requested_by_user_id = checker_id
-            revoked.approved_by_user_id = prior_local.approved_by_user_id
-            revoked.approved_at = prior_local.approved_at
-            revoked.change_reason = 'revocation'
-            active = ScopeAccessPolicyRevision()
-            active.policy_id = remote.id
-            active.revision_number = member.remote_revision + 1
-            active.lifecycle_status = 'active'
-            active.effective_from = prior_remote.effective_from
-            active.effective_until = prior_remote.effective_until
-            active.requested_by_user_id = prior_remote.requested_by_user_id
-            active.approved_by_user_id = checker_id
-            active.approved_at = now
-            active.change_reason = prior_remote.change_reason
-            active.credential_evidence_ref = prior_local.credential_evidence_ref
-            staged.extend(((local, revoked), (remote, active)))
-        for policy, revision in staged:
-            session.add(revision)
-            policy.current_revision = revision.revision_number
-        session.flush()
-        for policy, revision in staged:
-            revoked = revision.lifecycle_status == 'revoked'
-            stage_operational_activity(
-                user_id=checker_id,
-                event_type='access_scope_grant_revoked' if revoked else 'access_scope_grant_approved',
-                status='success',
-                title='Scoped Grant Revoked' if revoked else 'Scoped Grant Approved',
-                message='Rollback-only credential replacement rehearsal; no execution permission.',
-                metadata={
-                    'actor_user_id': checker_id,
-                    'policy_ref': policy.id,
-                    'policy_revision': revision.revision_number,
-                    'permission_key': policy.permission_key,
-                    'scope_level': policy.scope_level,
-                    'integration_instance_id': policy.integration_instance_id,
-                    'execution_authorized': False,
-                },
-                delivery_policy='audit_only',
-            )
-        session.flush()
+        _stage_replacement_revisions_and_audit(session, review, maker_id, checker_id, now)
         result = _review_replacement_readback(
             review=review, actor_id=maker_id, checker_id=checker_id, connection_id=connection_id
         )
         if result is None or result.execution_authorized or result.mutation_authorized:
             raise _deny()
-        if independent_admission and (
-            admission is None
-            or measurement is None
-            or not _transition_measurement_current(measurement)
-            or read_admission() != admission
-            or datetime.now(UTC) >= min(admission.expires_at, measurement.deadline, measurement.measurement.expires_at)
-        ):
-            raise _deny()
         if independent_admission:
+            _require_current_admission(admission, measurement, read_admission)
             if admission is None or measurement is None:
                 raise _deny()
             consumption = _stage_transition_consumption(
@@ -230,14 +256,9 @@ def _rehearse(
                 request_fingerprint=request_fingerprint,
                 replacement_fingerprint=result.fingerprint,
             )
-            if (
-                consumption is None
-                or not _transition_measurement_current(measurement)
-                or read_admission() != admission
-                or datetime.now(UTC)
-                >= min(admission.expires_at, measurement.deadline, measurement.measurement.expires_at)
-            ):
+            if consumption is None:
                 raise _deny()
+            _require_current_admission(admission, measurement, read_admission)
         return result.fingerprint
     except Exception:
         raise _deny() from None
