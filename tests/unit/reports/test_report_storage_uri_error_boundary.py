@@ -6,6 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from app.reports.storage import integrity
 from app.reports.storage import service as report_storage
 
 
@@ -65,7 +66,7 @@ def _mock_report_query(monkeypatch: pytest.MonkeyPatch, uri: str) -> None:
     ]
 
     monkeypatch.setattr(
-        report_storage,
+        integrity,
         'db',
         SimpleNamespace(session=_Session(reports)),
     )
