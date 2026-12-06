@@ -81,6 +81,25 @@ limit/worker isolation fields remain visible. Cleanup remains
 Delivery #2868–#2870 and AuditEvent #2891/#2892). Presentation changes
 do not alter provider, worker, archive integrity or security behavior.
 
+## Archive Storage submission boundary
+
+Local apply, S3 candidate save, saved-candidate dispatch, and explicit
+verification consume the application-owned `ArchiveStorageSubmissionError`.
+The submission services retain rollback and stage-specific error translation;
+HTTP feedback remains bounded, and a failed dispatch after save does not undo
+or activate the committed candidate. Unexpected defects outside the submission
+contract reach normal request failure handling. Authorization, CSRF, audit,
+HTMX, no-store responses, and canonical job and storage authority are unchanged.
+
+## Archive Storage metadata boundary
+
+Candidate presentation is a metadata-only read, not admission to storage I/O.
+SQLAlchemy dependency failures and typed runtime busy or fenced conditions
+retain rollback and the unavailable projection. Unexpected implementation
+faults reach the normal request failure owner instead of appearing as missing
+candidate metadata. Credential qualification, verified-generation checks,
+storage selection, transition cleanup and provider authority remain unchanged.
+
 ## Workspace contract
 
 The page contains three controlled, server-owned workspaces. Only the active workspace is built on a request, so Archive History queries and Archive Storage probes do not run while an operator is editing Retention Policies:
@@ -329,3 +348,24 @@ rows. Archive-object purge is prohibited pending legal hold/retention
 review. The fallback 365/3650-day proposal is **not** a legally approved
 retention obligation and cannot activate an unattended job. Verified hot
 cleanup and per-record archive lookup are separate #2892 workstreams.
+
+## Archive S3 database candidate (#5609)
+
+Archive owns its own encrypted S3 pair and pending configuration, separate from
+Report. The maintenance worker verifies synthetic data and manifest checksums
+using the existing S3 adapter and archive checksum helper; no hot records,
+historical objects, active selector, retention execution or cleanup are changed.
+Only explicit deployment-owned Archive endpoint/bucket (never Report defaults)
+are eligible for candidate verification. Success does not prove historical
+restore. Before activation, independently qualify each retained locator, separate
+service identity, rollback and an independently recoverable restore credential
+or envelope for recovery before PostgreSQL is available. Keep existing runtime
+and legacy custody until explicit acceptance. No OpenBao publication is required
+for the static candidate. Executable tests and UAT pending.
+
+Database-mode historical access requires the canonical locator's `archive`
+profile and `s3` backend identity together with the exact bucket, region,
+endpoint, prefix and JSON boolean addressing style. Missing, malformed or
+changed fields fail closed before credential resolution or SDK construction.
+Do not rewrite historical locators or infer missing metadata from the current
+profile; use independently admitted historical recovery or migration evidence.

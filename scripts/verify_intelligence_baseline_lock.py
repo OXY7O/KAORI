@@ -232,8 +232,13 @@ def main() -> int:
             f'Alert Operations web request path must not perform live provider reads: {forbidden}',
             errors,
         )
+    require(
+        "('overview', 'Overview', 'layout-dashboard', none, url_for('alert_intelligence.index', tab='overview'))"
+        in alert_page_content,
+        'Alert Operations Overview must link to the selector-free global view',
+        errors,
+    )
     for key, label in (
-        ('overview', 'Overview'),
         ('active', 'Active Alerts'),
         ('routing', 'Routing & Channels'),
         ('templates', 'Templates'),
@@ -257,7 +262,25 @@ def main() -> int:
         'Alert Operations must use one scope-preserving shared navigation above Hero',
         errors,
     )
-    for required in ('Clear Filters', 'Workflow', 'alert-operations-filter-form'):
+    registry = read('app/templates/components/table_registry.html')
+    require(
+        'components/table_registry.html' in alert_active
+        and "registry_ui.clear_filters_link('alert_intelligence.index'," in alert_active
+        and "'alert-operations-active-registry'," in alert_active
+        and "'alert-operations-active-loading'," in alert_active
+        and "clear_query = {'tab': 'active', 'domain': payload.domain, 'asset': payload.selected_asset_key}"
+        in alert_active
+        and "clear_query.update({'provider': payload.selected_provider, 'source': 'provider_alert'})" in alert_active
+        and 'query_params=clear_query' in alert_active
+        and 'payload.active_pagination.per_page' in alert_active
+        and "sync='#alert-operations-active-registry:replace'" in alert_active
+        and "label='Clear Filters'" in registry
+        and 'clear_query = query_params.copy() if query_params else {}' in registry
+        and 'clear_url = url_for(endpoint, **clear_query)' in registry,
+        'Alert Operations active-alert contract missing: scope-preserving shared Clear Filters',
+        errors,
+    )
+    for required in ('Workflow', 'alert-operations-filter-form'):
         require(required in alert_active, f'Alert Operations active-alert contract missing: {required}', errors)
     require('Resolved Alerts' in alert_history, 'Alert Operations history contract missing: Resolved Alerts', errors)
     for required in ('Resolution Evidence', 'Closure Evidence', 'Postmortem & Learning', 'Verification Pending'):

@@ -13,10 +13,12 @@ from datetime import UTC, datetime
 from app.common.job_execution_presentation import present_job_execution
 from app.extensions.db import db
 from app.integrations.observability.alert_source.providers.alertmanager.client_factory import build_client
+from app.intelligence.alert_signals.vault_recovery import collect_vault_recovery
 from app.intelligence.alert_signals.vault_source import (
     _validated_binding,
     commit_vault_alert_observations,
     fail_vault_alert_observations,
+    source_revision,
 )
 from app.models.alertmanager import AlertmanagerInstance
 from app.models.integration import IntegrationBinding, IntegrationInstance
@@ -172,28 +174,39 @@ def observe_vault_alert_binding(binding_id: int, *, key: bytes) -> str:
     eligible = _validated_binding(binding_id, now=now)
     if eligible is None:
         return 'blocked'
-    binding, _source = eligible
+    binding, source = eligible
+    revision = source_revision(binding, source)
+    if revision is None:
+        return 'blocked'
     provider = _provider_for(binding)
     if provider is None:
         return 'blocked'
     try:
         client = build_client(provider)
         response = client.get_alerts(filters=[f'vault_instance="{binding.asset_key}"'])
-        observed = datetime.now(UTC)
+        completed = datetime.now(UTC)
         result = commit_vault_alert_observations(
             binding_id=binding.id,
             alerts=response,
             hmac_key=key,
-            observed_at=observed,
-            now=observed,
+            observed_at=now,
+            now=completed,
+            expected_revision=revision,
         )
+        if result['state'] in {'qualified', 'unobserved'}:
+            # Independent positive evidence is optional. It never changes the
+            # outcome of the existing firing observation.
+            try:
+                collect_vault_recovery(binding_id, key=key, observed=now, now=datetime.now(UTC))
+            except Exception:
+                db.session.rollback()
         return result['state']
     except Exception:
         # Alertmanager/transport errors may include credentials, paths and URLs.
         # Never include the exception in JobExecution, logs or committed evidence.
         db.session.rollback()
         try:
-            fail_vault_alert_observations(binding_id=binding_id, observed_at=datetime.now(UTC))
+            fail_vault_alert_observations(binding_id=binding_id, observed_at=now, expected_revision=revision)
         except Exception:
             db.session.rollback()
         return 'unavailable'

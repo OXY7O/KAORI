@@ -11,6 +11,7 @@ from typing import Any
 from app.integrations.secrets_management.secrets_pki.providers.kv2_http import (
     KV2HTTPClient,
     KV2HTTPTransport,
+    KV2TransportPolicy,
     SecretProviderError,
 )
 
@@ -25,9 +26,11 @@ class OpenBaoClient(KV2HTTPClient):
         """Require the selected release's strict active health without an authentication token."""
         KV2HTTPTransport(
             endpoint=endpoint,
-            provider_label=cls.provider_label,
-            allowed_origins_env=cls.allowed_origins_env,
-            ca_bundle_env=cls.ca_bundle_env,
+            policy=KV2TransportPolicy(
+                provider_label=cls.provider_label,
+                allowed_origins_env=cls.allowed_origins_env,
+                ca_bundle_env=cls.ca_bundle_env,
+            ),
         ).verify_active_version(expected_version='2.7.3')
 
     @classmethod
@@ -39,9 +42,11 @@ class OpenBaoClient(KV2HTTPClient):
             raise SecretProviderError('A valid transient inspection token is required.')
         transport = KV2HTTPTransport(
             endpoint=endpoint,
-            provider_label=cls.provider_label,
-            allowed_origins_env=cls.allowed_origins_env,
-            ca_bundle_env=cls.ca_bundle_env,
+            policy=KV2TransportPolicy(
+                provider_label=cls.provider_label,
+                allowed_origins_env=cls.allowed_origins_env,
+                ca_bundle_env=cls.ca_bundle_env,
+            ),
         )
         transport.verify_active_version(expected_version='2.7.3')
         _verify_inspection_authority(transport, token)
@@ -59,7 +64,16 @@ class OpenBaoClient(KV2HTTPClient):
         return kv2_count, approle_count
 
 
-def _verify_inspection_authority(transport: KV2HTTPTransport, token: str) -> None:
+class ExternalOpenBaoClient(KV2HTTPClient):
+    """External registration transport never inherits bundled CA custody."""
+
+    provider_label = 'OpenBao'
+    allowed_origins_env = OpenBaoClient.allowed_origins_env
+    instance_ca_owned = True
+    committed_provider = 'openbao'
+
+
+def _verify_inspection_authority(transport: KV2HTTPTransport, token: str, *, max_ttl: int | None = None) -> None:
     status, response = transport._request('/v1/auth/token/lookup-self', token=token)
     data = response.get('data')
     if status != 200 or not isinstance(data, dict):
@@ -73,6 +87,7 @@ def _verify_inspection_authority(transport: KV2HTTPTransport, token: str) -> Non
         or 'root' in policies
         or type(ttl) is not int
         or ttl <= 0
+        or (max_ttl is not None and ttl > max_ttl)
     ):
         raise SecretProviderError('Inspection requires a non-root expiring token.')
 

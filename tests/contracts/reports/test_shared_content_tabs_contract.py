@@ -38,9 +38,10 @@ def test_shared_content_tabs_preserve_analytics_geometry_and_offer_server_owned_
     assert 'components/content_tabs.html' in analytics_overview
     assert not (ROOT / 'app/templates/analytics/components/_content_tabs.html').exists()
 
-    # Storage consumes the same global component with server-owned URL state.
-    assert 'components/content_tabs.html' in storage
-    assert 'content_tabs.render_links' in storage
-    assert "data_namespace='storage'" in storage
+    # Report Storage is a route peer, not a subordinate Analytics content tab.
+    assert 'components/workspace_tabs.html' in storage
+    assert 'workspace_tabs.render_navigation' in storage
+    assert 'header=true' in storage
+    assert 'content_tabs.render_links' not in storage
     assert 'components/framed_workspace_tabs.html' not in storage
     assert 'framed_tabs.render_navigation' not in storage

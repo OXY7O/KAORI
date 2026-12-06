@@ -472,18 +472,24 @@ def test_access_grants_included_provider_evidence_templates_compile_and_render()
     assert 'External Capsule Access Inventory' in rendered_capsule
     assert 'Capsule remains authoritative.' in rendered_capsule
     assert 'No committed external-access inspection yet.' in rendered_capsule
-    assert 'data-kaori-canonical-registry-footer="tenant-capsule-evidence-registry"' in rendered_capsule
+    assert 'id="tenant-capsule-evidence-registry"' in rendered_capsule
+    assert 'name="access_inventory_view" value="capsule"' in rendered_capsule
 
     native = environment.get_template('kubernetes/tenant/partials/_native_namespace_rbac_inventory.html')
     rendered_native = native.render(**baseline)
     assert 'Native Namespace RBAC Inventory' in rendered_native
     assert 'No committed Native RBAC observation yet.' in rendered_native
     assert 'Inspection does not mutate membership, identity or RBAC.' in rendered_native
-    assert 'data-kaori-canonical-registry-footer="tenant-native-evidence-registry"' in rendered_native
+    assert 'id="tenant-native-evidence-registry"' in rendered_native
+    assert 'name="access_inventory_view" value="native"' in rendered_native
+    assert 'id="tenant-access-inventory-workspace"' in inventory
 
     for rendered in (rendered_capsule, rendered_native):
         assert 'data-tenant-provider-evidence-loading' in rendered
-        assert 'data-kaori-canonical-registry-filter' in rendered
+        assert 'data-kaori-canonical-registry-filter="tenant-access-inventory-workspace"' in rendered
+        assert 'data-kaori-canonical-registry-footer="tenant-access-inventory-workspace"' in rendered
+        assert 'hx-target="#tenant-access-inventory-workspace"' in rendered
+        assert 'hx-select="#tenant-access-inventory-workspace"' in rendered
         assert 'name="csrf_token"' not in rendered
 
     evidence_rows = read('app/templates/kubernetes/tenant/partials/_provider_access_evidence_rows.html')

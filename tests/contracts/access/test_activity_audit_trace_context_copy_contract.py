@@ -16,16 +16,17 @@ def test_audit_context_uses_trace_reference_definition_list_pattern() -> None:
     assert 'grid gap-px bg-outline-subtle sm:grid-cols-2' in trace
     assert 'grid min-w-0 gap-px bg-outline-subtle sm:grid-cols-2' in context
     assert context.count('<dl class="divide-y divide-outline-subtle">') == 2
-    assert context.count('<dt class="text-xs font-medium text-content-muted">') == 5
-    assert context.count('text-content-primary [overflow-wrap:anywhere]') == 5
+    assert context.count('<dt class="text-xs font-medium text-content-muted">') == 6
+    assert context.count('text-content-primary [overflow-wrap:anywhere]') == 6
     assert 'aria-labelledby="activity-actor-context-heading"' in context
     assert 'aria-labelledby="activity-target-context-heading"' in context
-    for field in ('Email', 'Role', 'Authentication', 'Target Type', 'Module'):
+    for field in ('Email', 'Role', 'Authentication', 'Target Name', 'Target Type', 'Module'):
         assert f'>{field}</dt>' in context
     for value in (
         "{{ item.user_email or 'Not recorded' }}",
         '{{ item.user_role }}',
         '{{ item.user_auth_source }}',
+        '{{ item.target_name }}',
         '{{ item.target_type }}',
         '{{ item.module_label }}',
     ):
@@ -50,9 +51,9 @@ def test_eight_overview_descriptions_use_approved_short_copy() -> None:
     for wording in (
         'Notification-backed activity · 24h.',
         'Successful outcomes in the last 24 hours.',
-        'Warnings and failures requiring review.',
-        'Unique immutable actors in recent evidence.',
-        'Audit metadata excludes credentials.',
+        'Recorded warnings and failures.',
+        'Distinct recorded actor keys, including system and unauthenticated actors.',
+        'Sensitive metadata is subject to redaction.',
         'Authorized Notification-backed activity.',
         'Hot PostgreSQL; verified Data Lifecycle archive.',
         'Actor, role and source recorded at commit.',
@@ -64,7 +65,7 @@ def test_read_only_committed_source_and_disclosure_remain() -> None:
     detail = read('app/templates/access/activity_audit/partials/_activity_detail.html')
     assert 'data-activity-related-sources="committed-only"' in detail
     assert 'item.trace_references' in detail
-    assert "layout='unified', pinned=false" in detail
+    assert "layout='balanced', pinned=false, preview_index=1" in detail
     assert 'data-activity-metadata-layout="responsive-pairs"' in detail
     for forbidden in ('hx-post=', '<form', 'onclick=', 'style='):
         assert forbidden not in detail

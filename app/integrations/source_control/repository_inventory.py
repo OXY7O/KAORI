@@ -38,6 +38,8 @@ class InventoryRow:
     observed_at: datetime | None
     exact_default_branch_sha: str | None
     revision_observed_at: datetime | None
+    grant_valid_from: datetime | None = None
+    grant_observed_at: datetime | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -53,6 +55,45 @@ class InventoryPage:
     page: int
     per_page: int
     matching_total: int | None = None
+    current_granted_count: int | None = None
+    revision_eligible_count: int | None = None
+    revision_observed_count: int | None = None
+    revision_missing_count: int | None = None
+
+
+def _installation_inventory_query(authorized_installation_id: int):
+    return (
+        select(
+            SourceRepository,
+            SourceRepositoryGrant.access_status,
+            SourceRepositoryGrant.valid_from,
+            SourceRepositoryGrant.last_observed_at,
+            SourceRevision.commit_sha,
+            SourceReference.last_observed_at,
+        )
+        .join(
+            SourceRepositoryGrant,
+            SourceRepositoryGrant.repository_id == SourceRepository.id,
+        )
+        .outerjoin(
+            SourceReference,
+            and_(
+                SourceReference.repository_id == SourceRepository.id,
+                SourceReference.full_ref == (literal('refs/heads/') + SourceRepository.default_branch),
+            ),
+        )
+        .outerjoin(
+            SourceRevision,
+            and_(
+                SourceRevision.id == SourceReference.current_revision_id,
+                SourceRevision.repository_id == SourceRepository.id,
+            ),
+        )
+        .where(
+            SourceRepositoryGrant.installation_id == authorized_installation_id,
+            SourceRepositoryGrant.valid_until.is_(None),
+        )
+    )
 
 
 def read_installation_inventory(
@@ -101,36 +142,28 @@ def read_installation_inventory(
             per_page=per_page,
         )
 
-    scoped = (
-        select(
-            SourceRepository,
-            SourceRepositoryGrant.access_status,
-            SourceRevision.commit_sha,
-            SourceReference.last_observed_at,
-        )
-        .join(
-            SourceRepositoryGrant,
-            SourceRepositoryGrant.repository_id == SourceRepository.id,
-        )
-        .outerjoin(
-            SourceReference,
-            and_(
-                SourceReference.repository_id == SourceRepository.id,
-                SourceReference.full_ref == (literal('refs/heads/') + SourceRepository.default_branch),
-            ),
-        )
-        .outerjoin(
-            SourceRevision,
-            and_(
-                SourceRevision.id == SourceReference.current_revision_id,
-                SourceRevision.repository_id == SourceRepository.id,
-            ),
-        )
-        .where(
-            SourceRepositoryGrant.installation_id == authorized_installation_id,
-            SourceRepositoryGrant.valid_until.is_(None),
-        )
+    scoped = _installation_inventory_query(authorized_installation_id)
+    # Coverage is unfiltered, and only current granted relationships count.
+    # Retained canonical ref evidence is not a live freshness or permission claim.
+    has_branch = and_(SourceRepository.default_branch.is_not(None), SourceRepository.default_branch != '')
+    has_revision = and_(
+        has_branch,
+        SourceReference.state == 'observed',
+        SourceReference.last_observed_at.is_not(None),
+        SourceRevision.commit_sha.is_not(None),
     )
+    granted_count, eligible_count, observed_revisions = session.execute(
+        scoped.with_only_columns(
+            func.count(SourceRepositoryGrant.id),
+            func.count(SourceRepositoryGrant.id).filter(has_branch),
+            func.count(SourceRepositoryGrant.id).filter(has_revision),
+            maintain_column_froms=True,
+        ).where(SourceRepositoryGrant.access_status == 'granted')
+    ).one()
+    granted_count = int(granted_count)
+    eligible_count = int(eligible_count)
+    observed_revisions = int(observed_revisions)
+
     filters = []
     if search:
         filters.append(
@@ -197,12 +230,18 @@ def read_installation_inventory(
                 observed_at=repository.last_observed_at,
                 exact_default_branch_sha=sha,
                 revision_observed_at=tip_observed_at,
+                grant_valid_from=grant_valid_from,
+                grant_observed_at=grant_observed_at,
             )
-            for repository, status, sha, tip_observed_at in data
+            for repository, status, grant_valid_from, grant_observed_at, sha, tip_observed_at in data
         ),
         page=effective_page,
         per_page=per_page,
         matching_total=matching_total,
+        current_granted_count=granted_count,
+        revision_eligible_count=eligible_count,
+        revision_observed_count=observed_revisions,
+        revision_missing_count=max(0, eligible_count - observed_revisions),
     )
 
 

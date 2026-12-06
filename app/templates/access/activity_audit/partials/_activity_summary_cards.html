@@ -1,5 +1,4 @@
 {% import "components/table_label.html" as table_label %}
-{% import "components/info_tip.html" as info_tip %}
 <section class="overflow-hidden rounded-2xl border border-outline-default bg-surface-card shadow-sm">
     <header class="border-b border-outline-subtle px-5 py-4 lg:px-6">
         <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
@@ -11,18 +10,7 @@
                 <div class="min-w-0">
                     <div class="flex flex-wrap items-center gap-2">
                         <h2 class="text-base font-semibold text-content-primary">Audit Evidence Overview</h2>
-                        {{ info_tip.render('activity-audit-overview-guide',
-                                                'Audit Evidence Overview',
-                                                'Read committed activity evidence with separate source, actor, and retention boundaries.',
-                                                items=[
-                                                'Activity Register shows hot Notification-backed activity with actor identity snapshotted at commit.',
-                                                'Administrative Source Evidence shows authorized hot AuditEvent records; actor references are foreign keys, not immutable snapshots.',
-                                                'Automatic Jobs and Tenant Inventory Sync remain source-owned; they do not merge with Activity Register counts.',
-                                                'Register filters and totals do not cover administrative sources or archived records.',
-                                                'Older verified evidence belongs to Data Lifecycle; browsing archive bundles does not prove a specific job match.'
-                                                ],
-                                                placement='right',
-                                                variant='guide') }}
+                        {{ table_label.metadata_label(table_label.count_text(summary.events_24h, 'Event') ~ ' · 24H', icon='activity') }}
                     </div>
                     <p class="mt-0.5 text-xs leading-5 text-content-muted">Recent evidence volume, immutable actor scope, and hot-versus-archive lifecycle boundaries.</p>
                 </div>
@@ -34,8 +22,8 @@
         {% set metrics = [
                     ('activity', 'Events · 24H', summary.events_24h, 'Notification-backed activity · 24h.', 'bg-kaori-soft text-kaori-primary'),
                     ('circle-check', 'Successful · 24H', summary.success_24h, 'Successful outcomes in the last 24 hours.', 'bg-status-normal-soft text-status-normal-text'),
-                    ('triangle-alert', 'Attention · 24H', summary.attention_24h, 'Warnings and failures requiring review.', 'bg-status-warning-soft text-status-warning-text' if summary.attention_24h else 'bg-status-normal-soft text-status-normal-text'),
-                    ('users-round', 'Actors · 24H', summary.actors_24h, 'Unique immutable actors in recent evidence.', 'bg-status-info-soft text-status-info-text')
+                    ('triangle-alert', 'Attention · 24H', summary.attention_24h, 'Recorded warnings and failures.', 'bg-status-warning-soft text-status-warning-text' if summary.attention_24h else 'bg-status-normal-soft text-status-normal-text'),
+                    ('users-round', 'Actor Keys · 24H', summary.actors_24h, 'Distinct recorded actor keys, including system and unauthenticated actors.', 'bg-status-info-soft text-status-info-text')
                 ] %}
         {% for icon, label, value, description, tone in metrics %}
             <article class="flex min-h-[11rem] flex-col bg-surface-card p-5">
@@ -55,7 +43,7 @@
     </div>
     <div class="border-t border-outline-subtle bg-surface-hover px-5 py-4 lg:px-6">
         <div class="grid gap-3 md:grid-cols-2 xl:grid-cols-4">
-            {% set boundaries = [('globe-2', 'Hot Evidence Scope', 'Notification-backed', 'Authorized Notification-backed activity.'), ('fingerprint', 'Actor Evidence', 'Immutable', 'Actor, role and source recorded at commit.'), ('archive-restore', 'Lifecycle Boundary', 'Hot + Archive', 'Hot PostgreSQL; verified Data Lifecycle archive.'), ('shield-check', 'Sensitive Data Boundary', 'Protected', 'Audit metadata excludes credentials.')] %}
+            {% set boundaries = [('globe-2', 'Hot Evidence Scope', 'Notification-backed', 'Authorized Notification-backed activity.'), ('fingerprint', 'Actor Evidence', 'Immutable', 'Actor, role and source recorded at commit.'), ('archive-restore', 'Lifecycle Boundary', 'Hot + Archive', 'Hot PostgreSQL; verified Data Lifecycle archive.'), ('shield-check', 'Sensitive Data Boundary', 'Redacted Evidence', 'Sensitive metadata is subject to redaction.')] %}
             {% for icon, title, value, description in boundaries %}
                 <article class="flex items-start gap-3 rounded-xl border border-outline-subtle bg-surface-card p-3.5">
                     <span class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-kaori-soft text-kaori-primary"

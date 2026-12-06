@@ -290,10 +290,22 @@ def main() -> int:
 
     data_lifecycle_index = read('app/templates/platform_operations/data_lifecycle/index.html')
     if (
-        'components/framed_workspace_tabs.html' not in data_lifecycle_index
-        or 'framed_workspace_tabs.render_navigation(' not in data_lifecycle_index
+        'components/workspace_tabs.html' not in data_lifecycle_index
+        or 'workspace_tabs.header_band_classes()' not in data_lifecycle_index
+        or data_lifecycle_index.count('workspace_tabs.render_navigation(') != 1
+        or not (
+            0
+            <= data_lifecycle_index.find('workspace_tabs.render_navigation(')
+            < data_lifecycle_index.find('page_hero.shell_classes()')
+        )
+        or 'data-kaori-page-navigation-header' not in data_lifecycle_index
+        or 'lifecycle.active_tab' not in data_lifecycle_index
+        or "hx_target='#data-lifecycle-page'" not in data_lifecycle_index
+        or "hx_select='#data-lifecycle-page'" not in data_lifecycle_index
+        or 'header=true' not in data_lifecycle_index
+        or 'framed_workspace_tabs' in data_lifecycle_index
     ):
-        errors.append('Data Lifecycle must use shared Framed Workspace Tabs')
+        errors.append('Data Lifecycle must use shared above-Hero Minimal Focus navigation (#5818)')
     if 'Planned Domains' in data_lifecycle_index:
         errors.append('Data Lifecycle must expose only registered archive adapters, not Planned Domains placeholders')
     if "url_for('jobs.executions')" not in data_lifecycle_index:
@@ -544,6 +556,28 @@ def main() -> int:
         errors.append('Namespace Policies unavailable live source must use the canonical table blocker')
 
     secret_workspace = read('app/templates/platform_operations/kubernetes/_secret_reveal_workspace.html')
+    admin_overview_guides = read('app/templates/platform_operations/kubernetes/_overview_workspace.html')
+    admin_summary_oob = read('app/templates/platform_operations/kubernetes/_summary_oob.html')
+    admin_readiness_guides = read('app/templates/platform_operations/kubernetes/secret_reveal/_cluster_workspace.html')
+    admin_namespace_guides = read(
+        'app/templates/platform_operations/kubernetes/secret_reveal/_namespace_policy_section.html'
+    )
+    if (
+        "info_tip.render('kubernetes-administration-controls-guide'" not in admin_overview_guides
+        or "info_tip.render('kubernetes-secret-reveal-readiness-guide'" not in admin_readiness_guides
+        or "info_tip.render('kubernetes-secret-reveal-namespace-policies-guide'" not in admin_namespace_guides
+        or "table_label.metadata_label('Committed State'" in admin_overview_guides
+        or "table_label.metadata_label('Committed State'" in secret_workspace
+        or 'info_tip.render(' in secret_workspace
+        or "table_label.metadata_label('Kubernetes API', icon='server')" not in admin_namespace_guides
+        or "table_label.metadata_label(namespace_summary.enabled ~ ' Enabled'" in admin_namespace_guides
+        or "table_label.metadata_label(table_label.count_text(namespace_summary.total, 'Namespace')"
+        not in admin_namespace_guides
+        or 'kubernetes-admin-control-count' in admin_overview_guides + admin_summary_oob
+        or 'id="kubernetes-admin-overview-metric-1"' not in admin_summary_oob
+        or 'id="kubernetes-admin-controls-list" hx-swap-oob="innerHTML"' not in admin_summary_oob
+    ):
+        errors.append('Kubernetes Administration must preserve nonredundant labels and scoped operational Guides')
     if (
         'Global Reveal Remains Disabled' not in secret_workspace
         or 'KUBERNETES_SECRET_REVEAL_ENABLED=true' not in secret_workspace

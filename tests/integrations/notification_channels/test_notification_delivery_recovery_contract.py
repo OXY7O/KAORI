@@ -3,6 +3,7 @@ from __future__ import annotations
 from types import SimpleNamespace
 
 import pytest
+from sqlalchemy import create_engine, select
 
 from app.integrations.delivery.notification_channels import config, service
 from app.integrations.delivery.notification_channels.contracts import NotificationMessage
@@ -89,14 +90,32 @@ def test_retry_stale_threshold_exceeds_transport_timeout(monkeypatch: pytest.Mon
     assert config.notification_delivery_timeout_seconds() == 60
 
 
-def test_due_recovery_claims_a_row_before_replaying(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize(
+    ('domain', 'event_type', 'blocked'),
+    [
+        ('kubernetes', 'report.generated', False),
+        ('secrets_pki', 'alert_ops.firing', True),
+        ('kubernetes', 'alert_ops.firing', True),
+    ],
+)
+def test_due_recovery_claims_a_row_before_replaying(
+    monkeypatch: pytest.MonkeyPatch,
+    domain: str,
+    event_type: str,
+    blocked: bool,
+) -> None:
     calls: list[str] = []
     item = SimpleNamespace(
         attempt_count=1,
         status='failed',
         channel=channel(),
-        domain='kubernetes',
-        event_type='report.generated',
+        domain=domain,
+        event_type=event_type,
+        asset_type='cluster',
+        asset_key='cluster-1',
+        event_key='alert-case:CASE-1:firing:route-default:1',
+        channel_id=1,
+        payload_json={},
         severity='info',
         updated_at=None,
     )
@@ -144,6 +163,7 @@ def test_due_recovery_claims_a_row_before_replaying(monkeypatch: pytest.MonkeyPa
         id=Column(),
     )
     monkeypatch.setattr(service, 'NotificationDelivery', columns)
+    monkeypatch.setattr(service, '_generic_recovery_eligible', lambda: True)
     monkeypatch.setattr(service, 'or_', lambda *_: True)
     monkeypatch.setattr(service, '_replay_message', lambda *_: message())
     monkeypatch.setattr(service, '_channel_matches_event', lambda *_, **__: True)
@@ -160,6 +180,54 @@ def test_due_recovery_claims_a_row_before_replaying(monkeypatch: pytest.MonkeyPa
     monkeypatch.setattr(service, '_begin_delivery_attempt', claim)
     monkeypatch.setattr(service, '_deliver', send)
     monkeypatch.setattr(service, '_record_delivery_outcome', lambda *_: calls.append('result-commit'))
+    if blocked:
+        monkeypatch.setattr(
+            service, 'db', SimpleNamespace(session=SimpleNamespace(commit=lambda: calls.append('blocked')))
+        )
+        if domain == 'kubernetes':
+            monkeypatch.setattr(service, 'recommendation_event_allowed', lambda **_kwargs: False)
     result = service.recover_notification_deliveries(limit=1)
-    assert result == {'claimed': 1, 'sent': 1, 'failed': 0, 'skipped': 0}
-    assert calls == ['locked', 'committed-claim', 'provider', 'result-commit']
+    if blocked:
+        assert result == {'claimed': 0, 'sent': 0, 'failed': 0, 'skipped': 1}
+        assert item.status == 'skipped'
+        assert calls == ['locked', 'blocked']
+        if domain == 'kubernetes':
+            assert item.error_message == 'Replay blocked by current alert routing mode.'
+    else:
+        assert result == {'claimed': 1, 'sent': 1, 'failed': 0, 'skipped': 0}
+        assert calls == ['locked', 'committed-claim', 'provider', 'result-commit']
+
+
+def test_generic_recovery_excludes_only_manual_scoped_vault_journal() -> None:
+    table = service.NotificationDelivery.__table__
+    engine = create_engine('sqlite://')
+    try:
+        with engine.begin() as connection:
+            table.create(connection)
+            common = {
+                'channel_id': 1,
+                'event_type': 'alert_ops.firing',
+                'asset_type': 'vault_instance',
+                'asset_key': '42',
+                'domain': 'secrets_pki',
+                'severity': 'warning',
+                'status': 'failed',
+                'payload_json': {},
+                'attempt_count': 1,
+            }
+            connection.execute(
+                table.insert(),
+                [
+                    {**common, 'event_key': 'alert-case:CA-1:firing:scoped-v1'},
+                    {**common, 'event_key': 'alert-case:CA-2:firing'},
+                    {**common, 'event_key': 'alert-case:CA-3:firing:scoped-v1', 'domain': 'kubernetes'},
+                ],
+            )
+            eligible = (
+                connection.execute(select(table.c.event_key).where(service._generic_recovery_eligible()))
+                .scalars()
+                .all()
+            )
+            assert set(eligible) == {'alert-case:CA-2:firing', 'alert-case:CA-3:firing:scoped-v1'}
+    finally:
+        engine.dispose()

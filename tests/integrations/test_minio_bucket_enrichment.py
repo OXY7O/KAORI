@@ -259,3 +259,43 @@ def test_minio_admin_data_usage_falls_forward_to_v4_when_v3_is_absent(monkeypatc
 
     assert evidence.source == 'minio_admin_data_usage_v4'
     assert evidence.buckets['documents'] == (1024, 1)
+
+
+def test_minio_inventory_keeps_raw_tls_policy_inside_qualified_context(monkeypatch) -> None:
+    from contextlib import contextmanager
+    from unittest.mock import Mock
+
+    from app.integrations.storage.object_storage.providers.minio import client
+    from app.integrations.storage.object_storage.providers.minio.contracts import MinioInventoryTLSPolicy
+
+    events = []
+    endpoint = 'https://minio.example.test'
+
+    @contextmanager
+    def qualify(origin, verify_ssl, tls_ca_pem):
+        assert (origin, verify_ssl, tls_ca_pem) == (endpoint, True, 'synthetic-ca')
+        events.append('qualified')
+        try:
+            yield '/synthetic/qualified-ca.pem'
+        finally:
+            events.append('closed')
+
+    def collect(**kwargs):
+        assert events == ['qualified']
+        assert kwargs['verify_ssl'] == '/synthetic/qualified-ca.pem'
+        assert kwargs['collect_quota'] is False
+        assert kwargs['addressing_style'] == 'path'
+        return result
+
+    result = Mock()
+    monkeypatch.setattr(client, 'minio_tls_verify', qualify)
+    monkeypatch.setattr(client, '_collect_bucket_inventory_values_qualified', collect)
+    actual = client.collect_bucket_inventory_values(
+        endpoint=endpoint,
+        access_key='synthetic-access',
+        secret_key='synthetic-secret',
+        tls_policy=MinioInventoryTLSPolicy(tls_ca_pem='synthetic-ca'),
+        collect_quota=False,
+    )
+    assert actual is result
+    assert events == ['qualified', 'closed']

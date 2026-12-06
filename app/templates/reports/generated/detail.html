@@ -2,8 +2,10 @@
 {% import "components/page_hero.html" as page_hero %}
 {% import "components/table.html" as table_ui %}
 {% import "components/table_label.html" as table_label %}
+{% import "components/form_field.html" as form_field %}
 {% import "components/operational_callout.html" as operational_callout %}
 {% import "components/progress_bar.html" as progress_bar %}
+{% import "components/pagination.html" as pagination_ui %}
 {% import "integrations/components/_record_detail_modal.html" as record_detail_modal %}
 {% block title %}Generated Report Detail{% endblock title %}
 {% block dashboard_content %}
@@ -23,7 +25,7 @@
     <div class="space-y-5"
          data-generated-report-detail="operational-dossier-v5"
          data-generated-detail-polish="professional-v1"
-         {% if payload.poll_interval_seconds %} hx-get="{{ url_for('reports.generated_report_detail', report_id=payload.report.id, next=payload.registry_return_url) }}" hx-trigger="every {{ payload.poll_interval_seconds }}s" hx-select="[data-generated-report-detail]" hx-target="this" hx-swap="outerHTML" hx-on::before-request="if (event.detail.elt === this && this.querySelector('dialog[open]')) event.preventDefault()" {% endif %}>
+         {% if payload.poll_interval_seconds %} hx-get="{{ url_for('reports.generated_report_detail', report_id=payload.report.id, next=payload.registry_return_url, historical_job=payload.historical_reconnect_job.id if payload.historical_reconnect_job else none, revision_page=payload.revision_history.pagination.page if payload.revision_history else none) }}" hx-trigger="every {{ payload.poll_interval_seconds }}s" hx-select="[data-generated-report-detail]" hx-target="this" hx-swap="outerHTML" hx-on::before-request="if (event.detail.elt === this && this.querySelector('dialog[open]')) event.preventDefault()" {% endif %}>
         <section class="{{ page_hero.shell_classes() }}">
             <div class="{{ page_hero.layout_classes() }}">
                 <div class="{{ page_hero.content_classes() }}">
@@ -65,8 +67,8 @@
                             <i data-lucide="refresh-cw" class="h-4 w-4"></i>
                         </span>
                         <div class="min-w-0">
-                            <h2 class="text-sm font-semibold leading-5 text-content-primary">Regeneration In Progress</h2>
-                            <p class="mt-1 text-xs leading-5 text-content-secondary">The verified artifact remains available while the latest regeneration attempt is running.</p>
+                            <h2 class="text-sm font-semibold leading-5 text-content-primary">Generation In Progress</h2>
+                            <p class="mt-1 text-xs leading-5 text-content-secondary">The verified artifact remains available while the latest generation attempt is running.</p>
                         </div>
                     </div>
                     <div class="flex flex-wrap items-center gap-2">
@@ -86,12 +88,75 @@
                             <i data-lucide="shield-check" class="h-4 w-4"></i>
                         </span>
                         <div class="min-w-0">
-                            <h2 class="text-sm font-semibold leading-5 text-content-primary">Latest Regeneration Failed</h2>
+                            <h2 class="text-sm font-semibold leading-5 text-content-primary">Latest Generation Failed</h2>
                             <p class="mt-1 text-xs leading-5 text-content-secondary">The latest attempt failed, but the previously verified artifact is still available for download.</p>
                         </div>
                     </div>
                     {{ table_label.status_indicator_label('Verified Artifact Available', 'normal') }}
                 </div>
+            </section>
+        {% endif %}
+        {% if payload.historical_reconnect_job %}
+            {% set recovery_job = payload.historical_reconnect_job %}
+            {% if recovery_job.pending %}
+                {{ operational_callout.render('Historical Recovery In Progress', 'The worker is verifying the original object. Active storage remains unchanged.', icon='loader-circle', tone='info', compact_message=true) }}
+            {% elif recovery_job.restored %}
+                {{ operational_callout.render('Historical Access Restored', 'The original object was verified and reconnected. Active storage remains unchanged.', icon='check-circle-2', tone='normal', compact_message=true) }}
+            {% else %}
+                {{ operational_callout.render('Historical Recovery Incomplete', 'Review the original credentials, object availability and storage trust before retrying.', icon='triangle-alert', tone='warning', compact_message=true) }}
+            {% endif %}
+        {% endif %}
+        {% if payload.report.artifact_access.state == 'disconnected' %}
+            <section class="rounded-xl border border-outline-subtle bg-surface-card p-4"
+                     role="status"
+                     data-generated-detail-disconnected>
+                {{ operational_callout.render('Storage Disconnected', 'Historical download access was disconnected by operator choice. The original record and file are preserved. A new report may contain different data.', icon='archive', tone='info', compact_message=true) }}
+                {% if can_manage_storage and payload.historical_reconnect and not (payload.historical_reconnect_job and payload.historical_reconnect_job.pending) %}
+                    {% set reconnect = payload.historical_reconnect %}
+                    <details class="mt-3 rounded-lg border border-outline-subtle p-3">
+                        <summary class="cursor-pointer text-sm font-semibold text-content-primary">Restore Historical Access</summary>
+                        <p class="mt-2 text-xs text-content-secondary">Verify the original object in {{ reconnect.bucket }} / {{ reconnect.prefix }}. The active storage configuration will not change.</p>
+                        <p class="break-all text-xs text-content-muted">{{ reconnect.endpoint_url }}</p>
+                        <form method="post"
+                              action="{{ url_for('reports.reconnect_historical_report', report_id=payload.report.id) }}"
+                              class="mt-3 space-y-3"
+                              autocomplete="off">
+                            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                            <input type="hidden" name="reconnect_scope" value="{{ reconnect.scope }}">
+                            {% if reconnect.needs_credentials %}
+                                <p class="text-xs text-content-muted">Use a dedicated read-only credential pair for the original destination.</p>
+                                <div class="grid gap-3 sm:grid-cols-2">
+                                    <label class="block text-xs font-semibold text-content-primary">
+                                        Reader Access Key
+                                        <input type="password"
+                                               name="reader_access_key"
+                                               autocomplete="new-password"
+                                               required
+                                               class="{{ form_field.input_classes() }}">
+                                    </label>
+                                    <label class="block text-xs font-semibold text-content-primary">
+                                        Reader Secret Key
+                                        <input type="password"
+                                               name="reader_secret_key"
+                                               autocomplete="new-password"
+                                               required
+                                               class="{{ form_field.input_classes() }}">
+                                    </label>
+                                </div>
+                            {% else %}
+                                <p class="text-xs text-content-muted">The exact previously bound reader will be reused. No credential is displayed.</p>
+                            {% endif %}
+                            <button type="submit"
+                                    class="{{ primary_action_classes }}"
+                                    data-operation-submit
+                                    data-loading-label="Queueing Recovery...">Verify &amp; Restore Access</button>
+                        </form>
+                    </details>
+                {% endif %}
+                {% if can_generate_reports %}
+                    <a href="{{ url_for('reports.generate_report') }}"
+                       class="mt-3 {{ table_ui.action_classes() }}">Generate New Report</a>
+                {% endif %}
             </section>
         {% endif %}
         {% if payload.artifact_access_notice %}
@@ -132,7 +197,7 @@
                     </span>
                     <div>
                         <h2 class="text-sm font-semibold leading-5 text-status-critical-text">Generated Artifact Missing</h2>
-                        <p class="mt-1 text-xs leading-5 text-content-secondary">The report is Ready, but its referenced artifact could not be found. Regenerate the artifact or review report storage.</p>
+                        <p class="mt-1 text-xs leading-5 text-content-secondary">The report is Ready, but its referenced artifact could not be found. Review original storage access. Generating a new revision does not recover the missing artifact.</p>
                     </div>
                 </div>
             </section>
@@ -240,7 +305,7 @@
                             </span>
                             <div class="min-w-0">
                                 <p class="text-xs font-semibold text-content-primary">Governed Evidence Scope</p>
-                                <p class="mt-1 text-xs leading-5 text-content-muted">Regeneration reuses this persisted infrastructure asset, secondary scope, period, and section coverage without silently broadening the evidence boundary.</p>
+                                <p class="mt-1 text-xs leading-5 text-content-muted">Generate New Revision uses the same scope and period selection with a new evidence request. It does not reproduce the original data. Earlier artifacts remain separate.</p>
                             </div>
                         </div>
                     </div>
@@ -451,16 +516,14 @@
                                         class="{{ primary_action_classes if not payload.report.can_download_artifact and not payload.report.can_restore_report else table_ui.action_classes() }}"
                                         {% if not payload.report.can_download_artifact and not payload.report.can_restore_report %}data-generated-detail-primary-action="regenerate"{% endif %}>
                                     <i data-lucide="refresh-cw" class="h-4 w-4" aria-hidden="true"></i>
-                                    <span data-operation-submit-label>{{ 'Regenerate' if payload.report.can_download_artifact else payload.report.generate_artifact_label }}</span>
+                                    <span data-operation-submit-label>{{ payload.report.generate_artifact_label }}</span>
                                 </button>
                             </form>
                         {% endif %}
                         {% if can_manage_storage and payload.report.can_archive_report %}
                             <form method="POST"
                                   action="{{ url_for('reports.archive_generated_report', report_id=payload.report.id) }}">
-                                {% if csrf_token is defined %}
-                                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-                                {% endif %}
+                                {% if csrf_token is defined %}<input type="hidden" name="csrf_token" value="{{ csrf_token() }}">{% endif %}
                                 <input type="hidden" name="next" value="{{ payload.registry_return_url }}">
                                 <button type="submit"
                                         data-operation-submit
@@ -568,7 +631,7 @@
                                           aria-hidden="true"><i data-lucide="split" class="h-4 w-4"></i></span>
                                     <div>
                                         <p class="text-xs font-semibold text-content-primary">Artifact and Attempt Are Independent</p>
-                                        <p class="mt-1 text-xs leading-5 text-content-muted">Artifact availability is evaluated independently from the latest generation attempt. A failed regeneration does not invalidate a previously verified retained artifact.</p>
+                                        <p class="mt-1 text-xs leading-5 text-content-muted">Artifact availability is evaluated independently from the latest generation attempt. A failed new revision does not invalidate a previously verified retained artifact.</p>
                                     </div>
                                 </div>
                             {% endif %}
@@ -593,7 +656,7 @@
                             <div>
                                 <h3 id="generated-detail-definition-title"
                                     class="text-sm font-semibold leading-5 text-content-primary">Persisted Report Definition</h3>
-                                <p class="mt-1 text-xs leading-5 text-content-muted">Content selection and governed evidence scope reused by regeneration.</p>
+                                <p class="mt-1 text-xs leading-5 text-content-muted">Content selection and governed evidence scope reused by new revisions.</p>
                             </div>
                             {{ table_label.metadata_label(payload.report.sections_count ~ ' Sections', 'list-checks') }}
                         </div>
@@ -630,7 +693,7 @@
                                      data-generated-definition-scope-section="true">
                                 <div class="px-4 pt-4 sm:px-5">
                                     <p class="text-xs font-semibold text-content-primary">Evidence Scope</p>
-                                    <p class="mt-1 text-xs leading-5 text-content-muted">Persisted runtime boundary reused for regeneration.</p>
+                                    <p class="mt-1 text-xs leading-5 text-content-muted">Persisted scope reused for new revisions.</p>
                                 </div>
                                 <dl class="mt-3 grid gap-px bg-outline-subtle sm:grid-cols-2 xl:grid-cols-4"
                                     data-generated-definition-scope="true">
@@ -669,7 +732,7 @@
                                     </span>
                                     <div class="min-w-0">
                                         <p class="text-xs font-semibold text-content-primary">Governed Evidence Scope</p>
-                                        <p class="mt-1 text-xs leading-5 text-content-muted">Regeneration reuses the persisted scope and does not silently broaden the infrastructure asset, secondary scope, period, or selected sections.</p>
+                                        <p class="mt-1 text-xs leading-5 text-content-muted">A new revision reuses the persisted scope, period selection and sections, but requests a new evidence window. Download or Restore Historical Access retrieves the original artifact instead.</p>
                                     </div>
                                 </div>
                             </section>
@@ -678,5 +741,100 @@
                 </div>
             </div>
         </section>
+        {% if payload.revision_history %}
+            {% set history = payload.revision_history %}
+            <section class="overflow-hidden rounded-2xl border border-outline-default bg-surface-card shadow-sm"
+                     data-report-publication-revisions>
+                <header class="flex flex-wrap items-center justify-between gap-3 border-b border-outline-subtle px-5 py-4 sm:px-6">
+                    <div class="flex min-w-0 items-start gap-3">
+                        <span class="{{ table_ui.block_icon_classes() }}" aria-hidden="true"><i data-lucide="history" class="h-5 w-5"></i></span>
+                        <div class="min-w-0">
+                            <h2 class="{{ table_ui.block_title_classes() }}">Report Revision History</h2>
+                            <p class="{{ table_ui.block_description_classes() }}">Each publication retains its own artifact reference and lifecycle. Open a revision to check access.</p>
+                        </div>
+                    </div>
+                    {{ table_label.metadata_label(history.pagination.total_items ~ ' Revisions', 'files') }}
+                </header>
+                <div class="overflow-x-auto">
+                    <table class="{{ table_ui.table_classes() }}">
+                        <thead class="border-b border-outline-subtle bg-surface-subtle text-xs text-content-muted">
+                            <tr>
+                                <th scope="col" class="{{ table_ui.header_cell_classes() }}">Revision</th>
+                                <th scope="col" class="{{ table_ui.header_cell_classes() }}">Requested At</th>
+                                <th scope="col" class="{{ table_ui.header_cell_classes() }}">Lifecycle</th>
+                                <th scope="col" class="{{ table_ui.header_cell_classes() }}">Artifact Reference</th>
+                                <th scope="col" class="{{ table_ui.header_cell_classes(action=true) }}">Action</th>
+                            </tr>
+                        </thead>
+                        <tbody class="divide-y divide-outline-subtle">
+                            {% for item in history['items'] %}
+                                <tr>
+                                    <td class="{{ table_ui.cell_classes() }}">
+                                        <span class="font-semibold text-content-primary">Revision {{ item.number }}</span>
+                                        {% if item.is_latest %}<span class="block text-xs text-content-muted">Latest Request</span>{% endif %}
+                                        {% if item.is_viewing %}<span class="block text-xs text-content-muted">Viewing</span>{% endif %}
+                                    </td>
+                                    <td class="{{ table_ui.cell_classes() }} text-content-secondary">{{ item.created_at.strftime("%d %b %Y %H:%M") if item.created_at else '-' }}</td>
+                                    <td class="px-5 py-3">{{ item.status }}</td>
+                                    <td class="{{ table_ui.cell_classes() }} text-content-secondary">{{ 'Recorded' if item.has_reference else 'No Active Reference' }}</td>
+                                    <td class="{{ table_ui.cell_classes(action=true) }}">
+                                        {% if not item.is_viewing %}
+                                            <a href="{{ url_for('reports.generated_report_detail', report_id=item.id, next=payload.registry_return_url) }}"
+                                               class="{{ table_ui.action_classes() }}">Open Revision</a>
+                                        {% else %}
+                                            <span class="text-xs text-content-muted">Current View</span>
+                                        {% endif %}
+                                    </td>
+                                </tr>
+                            {% endfor %}
+                        </tbody>
+                    </table>
+                </div>
+                <footer class="{{ pagination_ui.footer_classes() }}">
+                    <div class="{{ pagination_ui.summary_group_classes() }}">
+                        <span>
+                            Showing {{ history.pagination.start_item }}–{{ history.pagination.end_item }} of {{ history.pagination.total_items }}
+                            {{ pagination_ui.resource_name('revisions', history.pagination.total_items) }}
+                        </span>
+                        <span>Rows {{ history.pagination.per_page }}</span>
+                    </div>
+                    <nav class="{{ pagination_ui.navigation_group_classes() }}"
+                         aria-label="Report Revision Pagination">
+                        {% if history.pagination.has_prev %}
+                            <a class="{{ pagination_ui.navigation_classes(false) }}"
+                               href="{{ url_for('reports.generated_report_detail', report_id=payload.report.id, next=payload.registry_return_url, revision_page=history.pagination.prev_page) }}">
+                                <i data-lucide="chevron-left" class="h-4 w-4" aria-hidden="true"></i>
+                                Previous
+                            </a>
+                        {% else %}
+                            <span class="{{ pagination_ui.navigation_classes(true) }}"
+                                  aria-disabled="true">
+                                <i data-lucide="chevron-left" class="h-4 w-4" aria-hidden="true"></i>
+                                Previous
+                            </span>
+                        {% endif %}
+                        {{ pagination_ui.numeric_pages(history.pagination.page,
+                                                history.pagination.total_pages,
+                                                page_param='revision_page',
+                                                endpoint='reports.generated_report_detail',
+                                                query_params={'next': payload.registry_return_url},
+                                                path_params={'report_id': payload.report.id}) }}
+                        {% if history.pagination.has_next %}
+                            <a class="{{ pagination_ui.navigation_classes(false) }}"
+                               href="{{ url_for('reports.generated_report_detail', report_id=payload.report.id, next=payload.registry_return_url, revision_page=history.pagination.next_page) }}">
+                                Next
+                                <i data-lucide="chevron-right" class="h-4 w-4" aria-hidden="true"></i>
+                            </a>
+                        {% else %}
+                            <span class="{{ pagination_ui.navigation_classes(true) }}"
+                                  aria-disabled="true">
+                                Next
+                                <i data-lucide="chevron-right" class="h-4 w-4" aria-hidden="true"></i>
+                            </span>
+                        {% endif %}
+                    </nav>
+                </footer>
+            </section>
+        {% endif %}
     </div>
 {% endblock dashboard_content %}

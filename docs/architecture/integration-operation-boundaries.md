@@ -11,6 +11,28 @@ adapter modules. The operation is assigned to the `integration-validation`
 queue and uses the same registry authority as runtime validation and health
 refresh.
 
+### Validation progress and terminal ownership
+
+Canonical progress persistence handles SQLAlchemy failures with rollback;
+Celery result publication handles explicit backend, serialization and transport
+failures as advisory progress unavailability. Unexpected implementation errors
+enter the existing worker failure boundary. Initial progress for instance and
+binding validation and runtime refresh is inside that boundary, including lock
+release. Terminal completion, post-terminal metadata, failure observation and
+lock release retain intentional containment so secondary faults cannot replace
+a committed outcome. Progress publication does not grant provider readiness.
+
+### Non-mutating Observability connection probes
+
+Metrics Source and Alertmanager draft probes consume their existing typed
+provider errors and publish bounded diagnostic feedback without persisting draft
+state. Unexpected implementation errors reach normal request error handling.
+Prometheus HTTP success responses must be JSON objects; malformed build-info
+data or version identity is a typed query failure. Absent build-info fields
+retain the existing unknown-version compatibility behavior. Full Validation,
+worker terminal containment, and Vault telemetry exception sanitization remain
+unchanged; this does not relax provider readiness or TLS/authentication rules.
+
 ## Route Contract
 
 `app/integrations/routes.py` owns HTTP concerns only:

@@ -48,6 +48,14 @@ def test_shared_kaori_filter_surfaces_expose_clear_filters() -> None:
     for template in sorted(candidates - excluded):
         assert 'clear_filters' in read(template), template
 
+    active = read(TEMPLATES / 'intelligence/partials/_alert_ops_active.html')
+    assert 'registry_ui.clear_filters_link(' in active
+    assert "'tab': 'active', 'domain': payload.domain, 'asset': payload.selected_asset_key" in active
+    assert "'provider': payload.selected_provider, 'source': 'provider_alert'" in active
+    assert 'payload.active_pagination.per_page' in active
+    assert 'query_params=clear_query' in active
+    assert "sync='#alert-operations-active-registry:replace'" in active
+
 
 def test_specialized_filtered_tables_follow_the_same_clear_contract() -> None:
     specialized = (

@@ -225,7 +225,7 @@ def test_ansible_registration_uses_existing_actions_with_source_specific_copy() 
     assert 'registration_actions.render(' in ansible
     assert 'required_title="Source Validation Required"' in ansible
     assert 'verified_title="Source Validated"' in ansible
-    assert 'register_label="Save Connection"' in ansible
+    assert 'register_label="Save Changes" if configure_mode else "Save Connection"' in ansible
     assert 'submit_name="action"' in ansible
     assert 'submit_value="save"' in ansible
     assert 'connectionVerified:' in ansible

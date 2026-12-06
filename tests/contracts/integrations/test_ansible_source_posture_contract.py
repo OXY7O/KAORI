@@ -10,10 +10,9 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from app import create_app
 from app.infrastructure_automation.kubernetes import committed_preflight
+from app.infrastructure_automation.kubernetes.committed_preflight import build_kubespray_preflight
+from app.integrations.orchestration.configuration_automation.providers.ansible import preflight as automation_port
 from app.integrations.orchestration.configuration_automation.providers.ansible import service as ansible_service
-from app.integrations.orchestration.configuration_automation.providers.ansible.preflight import (
-    build_kubespray_preflight,
-)
 from app.integrations.orchestration.configuration_automation.providers.ansible.service import (
     source_validation_posture,
 )
@@ -53,8 +52,11 @@ def _connection(*, state: str = 'source_checked', **changes):
     return SimpleNamespace(id=12, environment='laboratory', metadata_json=meta)
 
 
-@pytest.mark.parametrize(('state', 'expected'), [('source_checked', 'checked'), ('blocked', 'blocked')])
-def test_provider_service_commits_revalidation_without_enabling_execution(monkeypatch, state, expected):
+@pytest.mark.parametrize(
+    ('state', 'expected', 'reserved'),
+    [('source_checked', 'checked', False), ('blocked', 'blocked', False), ('blocked', 'blocked', True)],
+)
+def test_provider_service_commits_revalidation_without_enabling_execution(monkeypatch, state, expected, reserved):
     connection = _connection()
     connection.integration_type = 'configuration_automation'
     connection.provider_key = 'ansible'
@@ -72,15 +74,17 @@ def test_provider_service_commits_revalidation_without_enabling_execution(monkey
         'db',
         SimpleNamespace(
             session=SimpleNamespace(
+                get=lambda *args, **kwargs: events.append('lock') or connection,
                 commit=lambda: events.append('commit'),
                 rollback=lambda: events.append('rollback'),
             )
         ),
     )
 
+    monkeypatch.setattr(ansible_service, 'has_active_target_claim', lambda key: events.append(key) or reserved)
     ansible_service.commit_source_revalidation(connection, evidence=proof)
 
-    assert events == ['commit']
+    assert events == ['lock', 'kubespray:connection:12', 'commit']
     assert connection.metadata_json['source_validation'] == proof
     assert connection.metadata_json['independent_evidence'] == 'retained'
     assert connection.metadata_json['execution_enabled'] is False
@@ -105,12 +109,14 @@ def test_provider_service_rolls_back_failed_revalidation_commit(monkeypatch):
         'db',
         SimpleNamespace(
             session=SimpleNamespace(
+                get=lambda *args, **kwargs: connection,
                 commit=failed_commit,
                 rollback=lambda: events.append('rollback'),
             )
         ),
     )
 
+    monkeypatch.setattr(ansible_service, 'has_active_target_claim', lambda key: False)
     with pytest.raises(SQLAlchemyError, match='synthetic revalidation commit failure'):
         ansible_service.commit_source_revalidation(
             connection, evidence={'status': 'blocked', 'operation_authorized': False, 'checked_files': 0}
@@ -118,10 +124,42 @@ def test_provider_service_rolls_back_failed_revalidation_commit(monkeypatch):
     assert events == ['commit', 'rollback']
 
 
+@pytest.mark.parametrize('reason', ['reserved', 'source_changed', 'evidence_changed', 'invalid_proof'])
+def test_positive_revalidation_denies_conflicts_without_persistence(monkeypatch, reason):
+    connection = _connection()
+    locked = _connection()
+    locked.integration_type = 'configuration_automation'
+    locked.provider_key = 'ansible'
+    proof = dict(connection.metadata_json['source_validation'])
+    if reason == 'source_changed':
+        locked.metadata_json['source_sha'] = '0' * 40
+    elif reason == 'evidence_changed':
+        locked.metadata_json['source_validation'] = {'status': 'blocked'}
+    elif reason == 'invalid_proof':
+        proof['revision'] = '0' * 40
+    original = dict(locked.metadata_json)
+    events = []
+    monkeypatch.setattr(
+        ansible_service,
+        'db',
+        SimpleNamespace(
+            session=SimpleNamespace(
+                get=lambda *args, **kwargs: events.append('lock') or locked,
+                commit=lambda: events.append('commit'),
+                rollback=lambda: events.append('rollback'),
+            )
+        ),
+    )
+    monkeypatch.setattr(ansible_service, 'has_active_target_claim', lambda key: reason == 'reserved')
+    with pytest.raises(ansible_service.SourceRevalidationDenied):
+        ansible_service.commit_source_revalidation(connection, evidence=proof)
+    assert events == ['lock', 'rollback']
+    assert locked.metadata_json == original
+
+
 def test_valid_source_only_is_checked_but_all_operations_blocked():
     result = source_validation_posture(_connection())
     assert result['source_state'] == 'checked'
-    assert build_kubespray_preflight is committed_preflight.build_kubespray_preflight
     assert committed_preflight.build_kubespray_preflight(_connection()).gates[0].state == 'ready'
     assert result['source_label'] == 'Source Checked'
     assert result['source_tone'] == 'normal'
@@ -216,8 +254,52 @@ def test_superseded_source_and_toolchain_evidence_are_blocked_together():
     posture = source_validation_posture(connection)
     assert posture['source_state'] == 'blocked'
     assert posture['checked_files'] == 0
-    assert 'replacement connection' in posture['source_description']
+    assert 'fresh source validation' in posture['source_description']
     assert not posture['runtime_authorized']
     assert not posture['mutation_authorized']
     assert committed_preflight.build_kubespray_preflight(connection).gates[0].state == 'blocked'
     assert connection.metadata_json['source_sha'] == '831ab7c114b1c1ba777c08ab79c91415ad8d465d'
+
+
+def test_automation_review_port_is_composed_and_fails_closed():
+    from unittest.mock import Mock
+
+    from flask import Flask
+
+    from app.common.kubespray_contracts import KubesprayPlanNotQualified
+    from app.infrastructure_automation.kubernetes.integration_review import build_ansible_review_context
+    from app.infrastructure_automation.kubernetes.plan_dispatch import dispatch_kubespray_plan_review
+    from app.infrastructure_automation.target_claims import has_active_target_claim
+
+    app = create_app('testing')
+    with app.app_context():
+        port = automation_port.require_automation_port()
+        assert port.review_context is build_ansible_review_context
+        assert port.dispatch_plan_review is dispatch_kubespray_plan_review
+        assert port.has_active_target_claim is has_active_target_claim
+
+    with Flask(__name__).app_context():
+        connection = _connection()
+        with pytest.raises(automation_port.AutomationReviewUnavailable):
+            automation_port.committed_automation_review_context(connection)
+        with pytest.raises(KubesprayPlanNotQualified):
+            automation_port.dispatch_kubespray_plan_review(connection, user_id=7)
+        with pytest.raises(ansible_service.SourceRevalidationDenied):
+            ansible_service.has_active_target_claim('kubespray:connection:12')
+
+        from flask import current_app
+
+        review = Mock(return_value={'kubespray_preflight': {'state': 'blocked'}})
+        dispatch = Mock(return_value=(object(), False))
+        claim = Mock(return_value=True)
+        current_app.extensions[automation_port.AUTOMATION_REVIEW_EXTENSION] = automation_port.AnsibleAutomationPort(
+            review_context=review,
+            dispatch_plan_review=dispatch,
+            has_active_target_claim=claim,
+        )
+        assert automation_port.committed_automation_review_context(connection) == review.return_value
+        assert automation_port.dispatch_kubespray_plan_review(connection, user_id=7) == dispatch.return_value
+        assert ansible_service.has_active_target_claim('kubespray:connection:12') is True
+        review.assert_called_once_with(connection)
+        dispatch.assert_called_once_with(connection, user_id=7)
+        claim.assert_called_once_with('kubespray:connection:12')

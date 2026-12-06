@@ -24,6 +24,7 @@ def render_reports_unavailable(
     retry_url: str,
     action_label: str = 'Retry',
     status_code: int = 503,
+    recovery_context: dict[str, Any] | None = None,
 ) -> ResponseReturnValue:
     payload: dict[str, Any] = {
         'page_title': page_title,
@@ -35,4 +36,4 @@ def render_reports_unavailable(
         'storage_url': url_for('reports.storage'),
         'storage_verify_url': url_for('reports.verify_storage'),
     }
-    return render_template('reports/_unavailable.html', payload=payload), status_code
+    return render_template('reports/_unavailable.html', payload=payload, recovery_context=recovery_context), status_code

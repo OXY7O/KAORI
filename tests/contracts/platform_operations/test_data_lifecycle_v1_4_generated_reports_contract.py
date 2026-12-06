@@ -49,7 +49,8 @@ def test_generated_report_archive_copies_and_verifies_binary_evidence_before_cle
     assert "'supplemental_artifacts': supplemental_artifacts" in service
     assert "object_key = f'{object_prefix}/{artifact.id}/artifacts/{relative_path}'" in service
     assert '_verify_supplemental_artifacts(backend=backend, artifact=artifact)' in service
-    assert "'supplemental_artifacts': _supplemental_artifacts(artifact)" in service
+    support = read('app/platform_operations/data_lifecycle/retention/archive_support.py')
+    assert "'supplemental_artifacts': _supplemental_artifacts(artifact)" in support
     assert 'for supplemental in _supplemental_artifacts(artifact):' in service
 
 
@@ -122,7 +123,7 @@ def test_generated_registry_does_not_advertise_page_size_options_in_posture_bann
     generated = read('app/templates/reports/generated/index.html')
 
     assert 'Rows 5 / 10 / 25 / 50' not in generated
-    assert 'Storage-Aware Downloads' in generated
+    assert 'Downloads are storage-aware and evaluated per artifact.' in generated
     assert "domain='generated_report'" in generated
     assert 'Data Lifecycle' in generated
 

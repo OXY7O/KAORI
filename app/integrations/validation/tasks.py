@@ -5,6 +5,10 @@ from datetime import UTC, datetime
 from typing import Any
 
 from celery import shared_task
+from celery.exceptions import CeleryError
+from kombu.exceptions import EncodeError
+from kombu.exceptions import OperationalError as KombuOperationalError
+from redis.exceptions import RedisError
 from sqlalchemy.exc import SQLAlchemyError
 from werkzeug.routing import BuildError
 
@@ -77,12 +81,12 @@ def _store_progress(task, metadata: dict[str, Any]) -> None:
             total=int(metadata.get('progress_total') or 0),
             message=str(metadata.get('detail') or metadata.get('message') or 'Worker started'),
         )
-    except Exception:
+    except SQLAlchemyError:
         db.session.rollback()
         logger.exception('Could not update canonical job progress for task %s.', task_id)
     try:
         task.update_state(state='PROGRESS', meta=metadata)
-    except Exception:
+    except (CeleryError, EncodeError, KombuOperationalError, RedisError, SQLAlchemyError, OSError):
         logger.exception('Could not publish validation progress for task %s.', task_id)
     _store_metadata_safely(task_id=task_id, metadata=metadata)
 
@@ -107,7 +111,7 @@ def _update_worker_phase(
     try:
         update_job_progress(task_id, current=current, total=total, message=message)
         task.update_state(state='PROGRESS', meta=metadata)
-    except Exception:
+    except (CeleryError, EncodeError, KombuOperationalError, RedisError, SQLAlchemyError, OSError):
         db.session.rollback()
         logger.exception('Could not update worker phase for task %s.', task_id)
     _store_metadata_safely(task_id=task_id, metadata=metadata)
@@ -145,6 +149,8 @@ def _persist_failure_observation(
     integration_instance_id: int,
     trigger_type: str,
     error: Exception,
+    operation: str,
+    job_execution_id: int | None = None,
 ) -> None:
     """Best-effort persistence for failed runtime or validation attempts."""
     try:
@@ -156,6 +162,8 @@ def _persist_failure_observation(
             state,
             trigger_type=trigger_type,
             integration_instance_id=integration_instance_id,
+            operation=operation,
+            job_execution_id=job_execution_id,
         )
     except Exception:
         db.session.rollback()
@@ -213,6 +221,33 @@ def _record_completion(
     return selected_feedback
 
 
+def _instance_validation_base(
+    task_id: str,
+    integration_type: str,
+    integration_instance_id: int,
+    requested_by_user_id: int | None,
+    job_execution_id: int | None,
+    started_at: str,
+) -> dict[str, Any]:
+    return {
+        'task_id': task_id,
+        'integration_type': integration_type,
+        'operation': 'full_validation',
+        'integration_instance_id': integration_instance_id,
+        'binding_id': None,
+        'requested_by_user_id': requested_by_user_id,
+        'job_execution_id': job_execution_id,
+        'created_at': started_at,
+        'started_at': started_at,
+        'status': 'info',
+        'title': 'Integration validation running',
+        'message': 'The validation worker is rebuilding operational evidence.',
+        'detail': 'KAORI will update this workspace when the worker completes.',
+        'progress_current': 1,
+        'progress_total': 3,
+    }
+
+
 @shared_task(
     bind=True,
     name=INSTANCE_VALIDATION_TASK_NAME,
@@ -230,23 +265,9 @@ def validate_integration_instance(
 ) -> dict[str, Any]:
     task_id = str(self.request.id)
     started_at = _now_iso()
-    base = {
-        'task_id': task_id,
-        'integration_type': integration_type,
-        'operation': 'full_validation',
-        'integration_instance_id': integration_instance_id,
-        'binding_id': None,
-        'requested_by_user_id': requested_by_user_id,
-        'job_execution_id': job_execution_id,
-        'created_at': started_at,
-        'started_at': started_at,
-        'status': 'info',
-        'title': 'Integration validation running',
-        'message': 'The validation worker is rebuilding operational evidence.',
-        'detail': 'KAORI will update this workspace when the worker completes.',
-        'progress_current': 1,
-        'progress_total': 3,
-    }
+    base = _instance_validation_base(
+        task_id, integration_type, integration_instance_id, requested_by_user_id, job_execution_id, started_at
+    )
     if _canceled_before_worker_start(task_id):
         _release_job_safely(
             task_id=task_id,
@@ -262,9 +283,9 @@ def validate_integration_instance(
             'detail': 'No provider request was started.',
             'finished_at': _now_iso(),
         }
-    _store_progress(self, base)
     operation = str(base['operation'])
     try:
+        _store_progress(self, base)
         _update_worker_phase(
             self, current=1, total=3, message='Connecting to the provider and loading the core validation contract.'
         )
@@ -275,6 +296,8 @@ def validate_integration_instance(
             module.implementation_for_record(instance).adapter,
             instance,
             trigger_type=trigger_type,
+            operation=operation,
+            job_execution_id=job_execution_id,
         )
         result_payload = _as_result_payload(validation_result)
 
@@ -338,6 +361,8 @@ def validate_integration_instance(
             integration_instance_id=integration_instance_id,
             trigger_type=trigger_type,
             error=exc,
+            operation=operation,
+            job_execution_id=job_execution_id,
         )
         logger.exception('%s validation task failed for instance %s.', integration_type, integration_instance_id)
         detail = str(exc) or 'Review runtime-worker logs, provider reachability, credentials, and Redis connectivity.'
@@ -449,8 +474,8 @@ def validate_integration_binding(
             'detail': 'No provider request was started.',
             'finished_at': _now_iso(),
         }
-    _store_progress(self, base)
     try:
+        _store_progress(self, base)
         _update_worker_phase(self, current=1, total=3, message='Loading the binding and its scope identity contract.')
         binding = db.session.get(IntegrationBinding, binding_id)
         if binding is None:
@@ -601,8 +626,8 @@ def refresh_integration_runtime_instance(
             'detail': 'No provider request was started.',
             'finished_at': _now_iso(),
         }
-    _store_progress(self, base)
     try:
+        _store_progress(self, base)
         _update_worker_phase(
             self, current=1, total=3, message='Connecting to the provider for a lightweight runtime health check.'
         )
@@ -616,6 +641,8 @@ def refresh_integration_runtime_instance(
             state,
             trigger_type=trigger_type,
             integration_instance_id=instance.integration_instance_id,
+            operation='runtime_refresh',
+            job_execution_id=job_execution_id,
         )
         recovery_result = None
         if is_runtime_recovery(previous_health, state.health.status):
@@ -673,6 +700,8 @@ def refresh_integration_runtime_instance(
             integration_instance_id=integration_instance_id,
             trigger_type=trigger_type,
             error=exc,
+            operation='runtime_refresh',
+            job_execution_id=job_execution_id,
         )
         logger.exception('Runtime refresh failed for %s instance %s.', integration_type, integration_instance_id)
         detail = str(exc) or 'Review runtime-worker logs, provider reachability, credentials, and Redis connectivity.'

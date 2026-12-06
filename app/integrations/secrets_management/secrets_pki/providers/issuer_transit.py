@@ -17,6 +17,7 @@ from hashlib import sha256
 
 from app.integrations.secrets_management.secrets_pki.providers.kv2_http import (
     KV2HTTPTransport,
+    KV2TransportPolicy,
     SecretProviderError,
 )
 from app.integrations.secrets_management.secrets_pki.providers.openbao.client import OpenBaoClient
@@ -101,9 +102,11 @@ def _transport(binding: TransitIssuerBinding, *, root: bool = False) -> KV2HTTPT
         raise SecretProviderError('Explicit provider CA is required for issuer enrollment.')
     transport = KV2HTTPTransport(
         endpoint=binding.endpoint,
-        provider_label=provider.provider_label,
-        allowed_origins_env=provider.allowed_origins_env,
-        ca_bundle_env=provider.ca_bundle_env,
+        policy=KV2TransportPolicy(
+            provider_label=provider.provider_label,
+            allowed_origins_env=provider.allowed_origins_env,
+            ca_bundle_env=provider.ca_bundle_env,
+        ),
         namespace='' if root else binding.namespace,
     )
     if transport.endpoint != binding.endpoint or transport.namespace != ('' if root else binding.namespace):

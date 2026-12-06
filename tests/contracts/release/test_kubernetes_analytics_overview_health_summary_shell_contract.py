@@ -38,7 +38,7 @@ def test_overview_health_summary_uses_shared_snapshot_shell_authority() -> None:
     assert 'hx-sync="#analytics-overview-filter:replace"' in source
     assert 'Analytics Controls & Data Readiness' in source
     assert 'Operational Health Summary' in source
-    assert '6 Health Signals' in source
+    assert "health_signals|length ~ ' Health Signals'" in source
     assert 'Recommended Review Path' in source
     assert 'sm:grid-cols-2 lg:grid-cols-3' in source
 

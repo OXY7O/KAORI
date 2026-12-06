@@ -1,0 +1,81 @@
+# External runtime qualification. Load with compose.production.yml and the
+# existing External infrastructure overlays; never mount DBA/operator secrets.
+x-external-runtime-mount: &mount
+  type: bind
+  read_only: true
+  bind:
+    create_host_path: false
+
+x-external-runtime: &runtime
+  env_file: !override
+    - ${KAORI_APP_ENV_FILE:?Supply target configuration}
+    - ${KAORI_NATIVE_STARTUP_ENV_FILE:?Supply protected selectors}
+    - ${KAORI_RELEASE_ENV_FILE:?Supply exact candidate release}
+  environment:
+    APP_ENV: production
+    WAIT_FOR_DB: "true"
+    WAIT_FOR_SCHEMA: "true"
+    KAORI_POSTGRES_DEPLOYMENT_PROFILE: external
+    KAORI_SERVER_NATIVE_TARGET: ${KAORI_COMPOSE_PROJECT:?Supply isolated target}
+    KAORI_EXTERNAL_RUNTIME_CLUSTER_ID: ${KAORI_EXTERNAL_RUNTIME_CLUSTER_ID:?Supply exact initialized cluster}
+  volumes:
+    - <<: *mount
+      source: ${KAORI_NATIVE_STARTUP_DIR:?Supply protected startup directory}/flask-signing.json
+      target: /run/kaori/startup/flask-signing.json
+    - <<: *mount
+      source: ${KAORI_NATIVE_STARTUP_DIR:?Supply protected startup directory}/integration-keyring.json
+      target: /run/kaori/startup/integration-keyring.json
+    - <<: *mount
+      source: ${KAORI_NATIVE_STARTUP_DIR:?Supply protected startup directory}/resolver-signing.json
+      target: /run/kaori/startup/resolver-signing.json
+    - <<: *mount
+      source: ${KAORI_NATIVE_STARTUP_DIR:?Supply protected startup directory}/postgresql-runtime.json
+      target: /run/kaori/startup/postgresql-runtime.json
+    - <<: *mount
+      source: ${KAORI_NATIVE_STARTUP_DIR:?Supply protected startup directory}/redis-clients.json
+      target: /run/kaori/startup/redis-clients.json
+    - <<: *mount
+      source: ${KAORI_SECRET_STORE_CONFIG_DIR:?Supply target configuration}/../external-postgres-authority
+      target: /run/kaori/external-postgres-authority
+    - <<: *mount
+      source: ${KAORI_TRUST_DIR:?Supply public trust}
+      target: /openbao/config/tls
+    - <<: *mount
+      source: ${KAORI_TRUST_DIR:?Supply public trust}
+      target: /run/kaori/trust
+
+services:
+  # These bundled base jobs must never be selected. External migration and
+  # first admin are already qualified by the dedicated operator model.
+  validate:
+    profiles: [bundled-only]
+    env_file: !reset []
+  migrate:
+    profiles: [bundled-only]
+    env_file: !reset []
+  web:
+    <<: *runtime
+    ports: !reset []
+    expose: ["5000"]
+  worker:
+    <<: *runtime
+  registry-security-worker:
+    <<: *runtime
+  maintenance-worker:
+    <<: *runtime
+  runtime-worker:
+    <<: *runtime
+  validation-worker:
+    <<: *runtime
+  analytics-worker:
+    <<: *runtime
+  reports-worker:
+    <<: *runtime
+  forecasting-worker:
+    <<: *runtime
+  resolver-execution-worker:
+    <<: *runtime
+  resolver-maintenance-worker:
+    <<: *runtime
+  beat:
+    <<: *runtime

@@ -1,4 +1,6 @@
 ;(() => {
+    let syncPending = false
+
     const synchronizeBrowserTimezone = () => {
         const syncNode = document.getElementById('kaori-user-timezone-sync')
         if (!syncNode || syncNode.dataset.mode !== 'automatic') return
@@ -10,9 +12,8 @@
 
         if (!browserTimezone || !syncUrl || browserTimezone === storedTimezone) return
 
-        const attemptKey = `kaori.timezone-sync:${browserTimezone}`
-        if (sessionStorage.getItem(attemptKey) === 'pending') return
-        sessionStorage.setItem(attemptKey, 'pending')
+        if (syncPending) return
+        syncPending = true
 
         fetch(syncUrl, {
             method: 'POST',
@@ -30,11 +31,11 @@
                 return response.json()
             })
             .then((payload) => {
-                sessionStorage.removeItem(attemptKey)
+                syncPending = false
                 if (payload.status === 'updated') window.location.reload()
             })
             .catch((error) => {
-                sessionStorage.removeItem(attemptKey)
+                syncPending = false
                 console.warn('KAORI browser timezone synchronization failed.', error)
             })
     }

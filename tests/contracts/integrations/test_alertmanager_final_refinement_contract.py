@@ -54,8 +54,9 @@ def test_alertmanager_validation_modal_matches_kubernetes_capability_evidence_co
         'Capability Contract',
         'Validation Evidence',
         'Success Criteria',
-        'Operational Impact',
-        'Recommended Action',
+        'Operational Decision',
+        "field('Impact'",
+        "field('Next Action'",
         'Technical Verification',
         'Evidence Boundary',
     ):

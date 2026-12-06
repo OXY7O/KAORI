@@ -105,11 +105,37 @@ A user can still attach to an existing identical job even after reaching a quota
 
 Future analytics jobs must use `app.platform_operations.jobs.dispatcher.enqueue_canonical_job()` rather than calling `apply_async()` directly. Admission is serialized by PostgreSQL advisory locks across all KAORI web replicas.
 
+The canonical persistence service now exposes `JobCreationSpec` and
+`stage_job_execution()` as the caller-owned transaction boundary used by
+`create_or_attach_job()`. A new job and its initial subscriber are flushed
+in the same transaction, with the existing deduplication and quota locks.
+The staging primitive never commits, rolls back, attaches to an existing
+job or calls the broker. The normal create-or-attach wrapper still commits
+new jobs and retains existing subscriber-attachment behavior on duplicates.
+
+A separately admitted infrastructure mutation domain must hold its own
+parent and resource locks, reject an existing-job result, and persist
+mandatory audit and durable target adoption with the new canonical child
+before committing. The domain owns rollback and post-commit dispatch
+reconciliation; the staging primitive is not an execution permit or a
+generic mutation dispatcher. It does not enable Kubespray Run.
+
 ## Cancellation
 
 Queued jobs are revoked and immediately marked canceled, releasing their active deduplication slot. Running validation/runtime jobs are not force-terminated because an interrupted provider request may leave incomplete evidence. Long-running analytics and forecasting tasks use `JobExecutionContext.checkpoint()` between chunks or model phases. A checkpoint refreshes the heartbeat and raises `JobCancellationRequested` when an operator requests cancellation.
 
 Provider validation may not always be interruptible during one remote API call. The Job Execution UI therefore exposes cancellation only for queued work and active cooperative heavy workloads.
+
+The fixed `automation_kubespray_apply` candidate is excluded from generic
+start, success, failure, retry, canceled, operator cancellation and
+automatic stale-job recovery. This operation-level fence cannot be
+relaxed by a payload or workload class. An overdue heartbeat or broker
+revoke cannot prove an infrastructure mutation stopped. Generic recovery
+leaves the job state and active deduplication slot untouched; the owning
+domain must independently reconcile the outcome and retain persistent
+target claims until an authorized disposition. Normal validation and
+analytics job behavior is unchanged. No admitted mutation lifecycle
+writer is introduced by this fence.
 
 ## Large query planning
 
@@ -170,3 +196,21 @@ Provider and feature domains own their collectors, report builders, analytics pr
 ## Celery priority contract
 
 KAORI uses Redis-compatible Celery priorities from 0 through 9. Lower values are processed first: runtime `2`, validation `3`, standard `5`, analytics `6`, and forecasting `7`. Queue isolation remains the primary protection; priority only orders work inside one queue.
+
+
+The protected Apply operation also rejects generic progress writes: generic
+progress metadata mutates the fingerprinted payload. Its internal local
+review recovery hold records a distinct recovery owner and an unresolved
+outcome in the canonical result summary plus Activity Audit without
+changing lifecycle status, heartbeat or active slot. This does not
+establish worker cessation or release authority; independently admitted
+domain start and terminal writers are still required.
+
+
+The fixed Apply operation is also excluded from generic create-or-attach
+and enqueue entry points before worker inspection, persistence or broker
+dispatch. The caller-owned transactional staging primitive remains
+available for a future separately admitted domain writer, not an
+execution permit or task registration. The transaction regression uses an
+isolated SQLite schema and cannot drop the configured application database;
+PostgreSQL concurrency remains separately required.

@@ -37,7 +37,7 @@ def build_s3_client(
     region: str,
     addressing_style: str,
     timeout: int,
-    verify_ssl: bool,
+    verify_ssl: bool | str,
 ):
     """Build the shared S3 transport used by S3-compatible providers."""
 
@@ -66,7 +66,7 @@ def list_buckets(
     region: str,
     addressing_style: str,
     timeout: int,
-    verify_ssl: bool,
+    verify_ssl: bool | str,
 ) -> tuple[dict[str, Any], int]:
     """Validate S3 transport and return the raw ListBuckets payload plus latency."""
 

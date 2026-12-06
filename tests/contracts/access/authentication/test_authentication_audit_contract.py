@@ -73,7 +73,8 @@ def test_activity_presentation_uses_snapshot_instead_of_live_target_user_identit
     presentation = read('app/platform_operations/notifications/presentation.py')
     queries = read('app/platform_operations/notifications/queries.py')
 
-    assert 'actor_snapshot = notification.actor_snapshot_json or {}' in presentation
+    assert 'raw_snapshot = notification.actor_snapshot_json' in presentation
+    assert 'actor_snapshot = raw_snapshot if isinstance(raw_snapshot, dict) else {}' in presentation
     assert 'notification.actor_label' in presentation
     assert 'user.role_display_name' not in presentation.split('def _serialize_notification(', 1)[1]
     assert 'Notification.actor_key == normalized_actor_key' in queries

@@ -80,7 +80,7 @@ def _signed_admin_get(
     secret_key: str,
     region: str,
     timeout: int,
-    verify_ssl: bool,
+    verify_ssl: bool | str,
 ) -> tuple[Response | None, str | None]:
     prepared = requests.Request('GET', url, params=params).prepare()
     if not prepared.url:
@@ -153,7 +153,7 @@ def collect_bucket_quota(
     region: str,
     bucket_name: str,
     timeout: int,
-    verify_ssl: bool,
+    verify_ssl: bool | str,
 ) -> MinioQuotaEvidence:
     checked_at = datetime.now(UTC)
     parsed = urlsplit(endpoint)
@@ -229,7 +229,7 @@ def signed_admin_get(
     secret_key: str,
     region: str,
     timeout: int,
-    verify_ssl: bool,
+    verify_ssl: bool | str,
 ) -> tuple[Response | None, str | None]:
     return _signed_admin_get(
         request_get=request_get,
@@ -270,3 +270,57 @@ def usage_response_error(response: Response, *, source: str, checked_at: datetim
         status_code=status_code,
         provider_code=provider_code,
     )
+
+
+def _usage_error_evidence(
+    *,
+    code: str,
+    source: str,
+    checked_at: datetime,
+    status_code: int | None = None,
+    provider_code: str | None = None,
+    state: str = 'not_collected',
+) -> MinioUsageEvidence:
+    return MinioUsageEvidence(
+        buckets={},
+        state=state,
+        code=code,
+        source=source,
+        checked_at=checked_at,
+        status_code=status_code,
+        provider_code=provider_code,
+    )
+
+
+def _parse_minio_timestamp(value: object) -> datetime | None:
+    raw = str(value or '').strip()
+    if not raw:
+        return None
+    try:
+        parsed = datetime.fromisoformat(raw.replace('Z', '+00:00'))
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=UTC)
+
+
+def _coerce_non_negative_usage_counter(value: object) -> int | None:
+    """Normalize provider usage counters without relying on untyped JSON values."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value if value >= 0 else None
+    if isinstance(value, float):
+        if not value.is_integer():
+            return None
+        parsed = int(value)
+        return parsed if parsed >= 0 else None
+    if isinstance(value, str):
+        raw = value.strip()
+        if not raw:
+            return None
+        try:
+            parsed = int(raw)
+        except ValueError:
+            return None
+        return parsed if parsed >= 0 else None
+    return None

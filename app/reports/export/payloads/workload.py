@@ -2,12 +2,16 @@ from __future__ import annotations
 
 from typing import Any
 
+from sqlalchemy.exc import SQLAlchemyError
+
 from app.integrations.observability.metrics_source.application.service import MetricsService
+from app.integrations.observability.metrics_source.exceptions import MetricsSourceError
 from app.intelligence.recommendation_engine import build_workload_actionable_recommendations
 from app.kubernetes.analytics.utilization.service import UtilizationService
 from app.kubernetes.analytics.workload.service import WorkloadAnalysisService
 from app.kubernetes.cluster.constants import get_environment_label
 from app.models.report import Report
+from app.reports.catalog import ReportContractError
 from app.reports.export.payloads.common import get_report_selected_cluster, report_payload_error
 
 
@@ -157,7 +161,7 @@ def get_report_workload_analysis_payload(
             },
             'source_evidence': source_evidence,
         }
-    except Exception as exc:
+    except (MetricsSourceError, ReportContractError, SQLAlchemyError) as exc:
         return report_payload_error(exc, cluster=cluster)
 
 

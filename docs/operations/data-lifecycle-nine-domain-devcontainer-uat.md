@@ -601,3 +601,68 @@ export, restore, cold purge, scheduler, or official release gates.
 The operator must preserve raw test outputs/screenshots privately under
 approved KAORI evidence storage; issue comments should contain
 nonsecret summaries, exact SHA and links to governed evidence only.
+
+## Storage S3 outbound policy prerequisite (#5820, #5931)
+
+The application owns independent Report and Archive destinations, credentials, TLS selection,
+and committed backend state. It does not own the independent network-egress authorization.
+Both normal S3 forms require either a previously verified identical domain target or an
+approved HTTPS origin from `/run/kaori/storage-egress/origins.json`. This policy is common
+infrastructure, not Report/Archive ENV configuration and not an APP_ENV-specific exception.
+
+For a newly admitted origin, the deployment administrator supplies a root-owned directory
+and regular files (not group/world writable), mounted actually read-only at
+`/run/kaori/storage-egress`. Use the existing untracked
+`secrets/devcontainer/compose.host-overrides.yml` to mount the independently managed
+directory into the workspace and maintenance-worker services. For example, merge the
+following volume entries into the existing override (replace the source with the actual
+operator-approved host directory, do not overwrite unrelated services):
+
+```yaml
+services:
+  workspace:
+    volumes:
+      - type: bind
+        source: /path/to/approved/storage-egress
+        target: /run/kaori/storage-egress
+        read_only: true
+        bind:
+          create_host_path: false
+  maintenance-worker:
+    volumes:
+      - type: bind
+        source: /path/to/approved/storage-egress
+        target: /run/kaori/storage-egress
+        read_only: true
+        bind:
+          create_host_path: false
+```
+
+The policy contains only approved origin and public trust, not credentials or bucket names.
+An illustrative System CA Trust manifest (replace the example with the approved exact origin):
+
+```json
+{"schema_version":1,"origins":[{"origin":"https://objects.example.invalid:9000","trust":"system"}]}
+````
+
+For Custom CA Trust, use `"trust":{"file":"objects.pem","sha256":"<actual SHA-256>"}`
+with the separately approved public PEM bundle in that directory. Upload the matching public
+bundle in the application. Do not disable TLS or admit arbitrary origins. Recreate affected
+containers after changing mounts; validate actual read-only ownership and policy availability.
+On precommit HTMX rejection, retain the draft destination, addressing style and TLS controls
+in the modal; clear credential inputs using the existing Report credential-form behavior.
+Verify & Save still commits only after the canonical worker successfully verifies the target.
+
+### Reuse of verified storage origin (#5820)
+
+For normal UI configuration, an existing verified path-style HTTPS storage origin can
+be reused for another independent bucket when no independent policy mount exists.
+KAORI reads the previously qualified exact origin and public CA from committed candidate
+evidence, not from ENV or a peer credential. The new Report/Archive target must use its
+own independent bucket, credentials and worker verification. The same CA upload must
+match the stored trust; a new origin, virtual-host expansion, conflicting trust, or
+an existing policy that rejects the origin cannot use this fallback.
+
+No storage operator should create authority files for reuse of an already qualified
+origin. First-time network origin approval remains a deployment/security responsibility;
+a file-free administrative approval workflow requires a separate security authority design.

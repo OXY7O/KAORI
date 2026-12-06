@@ -22,8 +22,8 @@ def test_template_parses_and_reuses_existing_kaori_shared_components() -> None:
     Environment().parse(source)
     assert 'components/page_hero.html' in source
     assert 'components/table_label.html' in source
-    assert 'components/workspace_tabs.html' in source
-    assert 'workspace_tabs.render_navigation(' in source
+    assert 'components/framed_workspace_tabs.html' in source
+    assert 'framed_tabs.render_navigation(' in source
     assert 'authentication-security-page' in source
 
 
@@ -61,17 +61,25 @@ def test_overview_reuses_existing_access_tab_routes_and_never_mutates_policy() -
     overview = _overview()
     for tab in ('mfa', 'bot', 'sessions'):
         assert f"url_for('access.authentication_security.index', tab='{tab}')" in overview
+    assert '_login_protection_summary.html' in overview
+    assert '_login_protection_controls.html' not in overview
     assert '<form' not in overview
     assert 'hx-post=' not in overview
     assert 'secret_key' not in overview
     assert 'csrf_token()' not in overview
 
 
-def test_kaori_canonical_posture_guide_replaces_inline_header_help() -> None:
+def test_kaori_canonical_control_header_guide_replaces_posture_help() -> None:
     source = _template()
     overview = _overview()
     assert '{% import "components/info_tip.html" as info_tip %}' in source
     assert "'authentication-assurance-posture-guide'" in overview
+    guide_definition = overview.index('{% set auth_control_guide = info_tip.render(')
+    header = overview.index('assurance.control_header(')
+    guide_binding = overview.index('guide=auth_control_guide', header)
+    assert overview.index('data-auth-security-overview-hub="true"') < guide_definition < header < guide_binding
+    assert overview.count('info_tip.render(') == 1
+    assert "metadata=table_label.metadata_label('Policy Controls', icon='shield-check')" in overview
     assert "'Authentication assurance posture'" in overview
     assert "variant='guide'" in overview
     assert "placement='right'" in overview

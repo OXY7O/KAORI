@@ -14,7 +14,13 @@ from app.infrastructure_automation.source import (
     verify_localhost_source,
     verify_read_only_runner_stats,
 )
-from scripts.verify_celery_topology import parse_celery_config, parse_worker_queues, validate, validate_automation_pilot
+from scripts.verify_celery_topology import (
+    parse_celery_config,
+    parse_worker_queues,
+    validate,
+    validate_automation_pilot,
+    validate_development_activation,
+)
 
 ROOT = Path(__file__).resolve().parents[3]
 
@@ -189,3 +195,42 @@ def test_ordinary_celery_queues_still_require_both_default_consumers(monkeypatch
     errors = validate(ROOT)
     assert 'Celery routed queue has no production worker: reports' in errors
     assert 'Celery routed queue has no Dev Container worker: reports' in errors
+
+
+def test_archive_apply_route_matches_candidate_verification():
+    _, routes = parse_celery_config(ROOT / 'app/config/default.py')
+    prefix = 'app.platform_operations.data_lifecycle.retention.tasks.'
+    assert routes[prefix + 'apply_archive_storage'] == routes[prefix + 'verify_archive_storage_candidate']
+
+
+@pytest.mark.parametrize('drift', ['editor-workers', 'missing-worker', 'automation-worker', 'early-beat'])
+def test_portable_development_activation_rejects_topology_drift(drift):
+    lifecycle = (ROOT / 'scripts/devcontainer/lifecycle.sh').read_text(encoding='utf-8')
+    services = {
+        'inventory-worker',
+        'registry-security-worker',
+        'maintenance-worker',
+        'runtime-worker',
+        'validation-worker',
+        'analytics-worker',
+        'reports-worker',
+        'forecasting-worker',
+        'resolver-execution-worker',
+        'resolver-maintenance-worker',
+        'beat',
+    }
+    run_services = ['workspace']
+    assert validate_development_activation(run_services, lifecycle, services) == []
+    if drift == 'editor-workers':
+        run_services.append('reports-worker')
+    elif drift == 'missing-worker':
+        lifecycle = lifecycle.replace('workers=(inventory-worker ', 'workers=(', 1)
+    elif drift == 'automation-worker':
+        lifecycle = lifecycle.replace('workers=(inventory-worker ', 'workers=(automation-worker inventory-worker ', 1)
+    else:
+        lifecycle = lifecycle.replace(
+            '      verify_worker_replies\n      "${compose[@]}" up -d --no-deps --no-recreate beat',
+            '      "${compose[@]}" up -d --no-deps --no-recreate beat\n      verify_worker_replies',
+            1,
+        )
+    assert validate_development_activation(run_services, lifecycle, services)

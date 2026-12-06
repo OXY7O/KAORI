@@ -6,6 +6,9 @@
   },
   "python.defaultInterpreterPath": "/usr/local/bin/python",
   "python.terminal.activateEnvironment": false,
+  "python.envFile": "${workspaceFolder}/.vscode/compose-debug.env",
+  "python.terminal.useEnvFile": false,
+  "terminal.integrated.inheritEnv": true,
   "python.analysis.typeCheckingMode": "basic",
   "python.analysis.autoImportCompletions": true,
   "[python]": {

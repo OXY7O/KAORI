@@ -131,7 +131,53 @@ def redact_operational_metadata(metadata: dict[str, Any] | None) -> dict[str, An
     """One non-mutating, nested-safe projection for persistence, display and archival."""
     if metadata is None:
         return None
+    if not isinstance(metadata, dict):
+        return {}
     return _redact_operational_value(metadata)
+
+
+# Read-time limits are deliberately separate from the persistence contract.
+_MAX_READ_METADATA_NODES = 2000
+_MAX_READ_METADATA_CHARS = 262144
+_MAX_READ_METADATA_STRING = 32768
+_MAX_READ_METADATA_KEY = 256
+
+
+def project_operational_metadata(metadata: object) -> tuple[dict[str, Any], bool]:
+    """Bound the entire read projection; withhold rather than partially correlate."""
+    if metadata is None:
+        return {}, False
+    if not isinstance(metadata, dict):
+        return {}, True
+
+    remaining_nodes = _MAX_READ_METADATA_NODES
+    remaining_chars = _MAX_READ_METADATA_CHARS
+
+    def admit(value: object, depth: int) -> bool:
+        nonlocal remaining_nodes, remaining_chars
+        remaining_nodes -= 1
+        if remaining_nodes < 0 or depth >= _MAX_METADATA_DEPTH:
+            return False
+        if isinstance(value, str):
+            remaining_chars -= len(value)
+            return len(value) <= _MAX_READ_METADATA_STRING and remaining_chars >= 0
+        if isinstance(value, dict):
+            if len(value) > _MAX_METADATA_ENTRIES:
+                return False
+            for key, child in value.items():
+                if not isinstance(key, str) or len(key) > _MAX_READ_METADATA_KEY:
+                    return False
+                remaining_chars -= len(key)
+                if remaining_chars < 0 or not admit(child, depth + 1):
+                    return False
+            return True
+        if isinstance(value, (list, tuple)):
+            return len(value) <= _MAX_METADATA_ENTRIES and all(admit(child, depth + 1) for child in value)
+        return value is None or isinstance(value, (int, float, bool))
+
+    if not admit(metadata, 0):
+        return {}, True
+    return redact_operational_metadata(metadata) or {}, False
 
 
 def changed_fields(metadata: dict[str, Any]) -> list[dict[str, str]]:

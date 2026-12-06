@@ -185,6 +185,12 @@ Overview section endpoints hydrate only the requested snapshot-backed section.
   Domain Readiness. It is not silently discarded or misrepresented as a source
   outage.
 
+Provider-lock identity resolution retains the existing cluster fallback (or
+already-resolved provider locks) for SQLAlchemy dependency errors. Unexpected
+resolver implementation defects propagate to the materialization worker's
+existing failure boundary instead of silently selecting a less-specific lock.
+Lock ordering, acquisition, cleanup and committed snapshot ownership are unchanged.
+
 ## Shared Analytics presentation ownership (#1122)
 
 Kubernetes Analytics Overview now uses the common `controls_readiness`

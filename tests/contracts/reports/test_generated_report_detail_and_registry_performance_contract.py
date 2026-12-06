@@ -54,10 +54,10 @@ def test_generated_detail_regeneration_state_keeps_artifact_and_attempt_separate
 
     assert 'data-generated-detail-regeneration-state="active-retained"' in template
     assert 'data-generated-detail-regeneration-state="failed-retained"' in template
-    assert 'Regeneration In Progress' in template
-    assert 'Latest Regeneration Failed' in template
+    assert 'Generation In Progress' in template
+    assert 'Latest Generation Failed' in template
     assert 'Verified Artifact Available' in template
-    assert 'The verified artifact remains available while the latest regeneration attempt is running.' in template
+    assert 'The verified artifact remains available while the latest generation attempt is running.' in template
     assert (
         'The latest attempt failed, but the previously verified artifact is still available for download.' in template
     )
@@ -115,7 +115,10 @@ def test_generated_detail_generation_evidence_actions_use_single_desktop_row() -
     assert 'data-generated-detail-status-placement="identity"' in template
     assert 'Manage report execution, evidence, lifecycle, and operator actions.' in template
     assert '>Registry<' in template.replace('\n', '').replace('    ', '')
-    assert "'Regenerate' if payload.report.can_download_artifact" in template
+    assert '{{ payload.report.generate_artifact_label }}' in template
+    assert 'Generate New Revision' in read(SERVICE)
+    assert 'Retry with Latest Data' in read(SERVICE)
+    assert 'It does not reproduce the original data.' in template
     assert '<span data-operation-submit-label>Archive</span>' in template
     assert '<span data-operation-submit-label>Restore</span>' in template
     assert 'xl:flex-nowrap' in template
@@ -202,9 +205,12 @@ def test_registry_report_identity_has_domain_icon_and_service_mapping() -> None:
     assert 'data-generated-report-icon="{{ report.report_icon }}"' in template
     assert 'data-lucide="{{ report.report_icon }}"' in template
     assert "'report_icon': _get_report_visual_icon(report.report_type)" in service
-    assert 'def _get_report_visual_icon(value: str) -> str:' in service
-    assert "return 'boxes'" in service
-    assert "return 'siren'" in service
-    assert "return 'trending-up'" in service
-    assert "return 'hard-drive'" in service
-    assert "return 'file-text'" in service
+    formatters = read(ROOT / 'app/reports/generated/presentation_formatters.py')
+    assert 'from app.reports.generated.presentation_formatters import (' in service
+    assert '    _get_report_visual_icon,' in service
+    assert 'def _get_report_visual_icon(value: str) -> str:' in formatters
+    assert "return 'boxes'" in formatters
+    assert "return 'siren'" in formatters
+    assert "return 'trending-up'" in formatters
+    assert "return 'hard-drive'" in formatters
+    assert "return 'file-text'" in formatters

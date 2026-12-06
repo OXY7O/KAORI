@@ -35,7 +35,7 @@ def test_registered_jobs_catalog_scrolls_independently_like_data_lifecycle() -> 
     assert '<span class="sr-only">Jobs shown:</span>' in template.split('<footer ', 1)[0]
     assert 'x-text="visibleJobCount"' not in footer
     assert 'title="Execution Boundary"' in footer
-    assert "placement='top'" in footer
+    assert 'aria-describedby="jobs-configuration-execution-boundary-description"' in footer
     assert 'Jobs &amp; Executions' in footer
     assert 'aria-label="Open Jobs & Executions"' in footer
     assert 'visibleJobCount' in template
@@ -49,7 +49,7 @@ def test_registered_jobs_catalog_scrolls_independently_like_data_lifecycle() -> 
     assert 'line-clamp-1 text-xs leading-5' not in template
     assert '{{ item.catalog_summary }}' not in template
     assert '<p class="mt-0.5 text-xs font-semibold text-content-muted">{{ item.domain }}</p>' not in template
-    assert "variant='guide'" in template
+    assert 'info_tip.render(' not in footer
     assert 'aria-label="Registered Jobs"' in template
     assert 'x-ref="jobList"' in template
     assert 'overflow-y-auto overscroll-contain' in template

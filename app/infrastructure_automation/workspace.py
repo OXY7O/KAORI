@@ -16,8 +16,10 @@ from app.common.pagination import paginate_query, paginate_sequence
 from app.extensions.db import db
 from app.infrastructure_automation.host_registry import preview_inventory_intent
 from app.infrastructure_automation.kubernetes.committed_preflight import committed_kubespray_preflight
+from app.infrastructure_automation.kubernetes.inventory_receipt import committed_inventory_receipt_review
 from app.infrastructure_automation.kubernetes.plan_currentness import committed_kubespray_plan_currentness
 from app.infrastructure_automation.kubernetes.source_policy import committed_source_state
+from app.infrastructure_automation.remote_review_posture import committed_remote_review_posture
 from app.models.automation import AutomationInventoryAssignment
 from app.models.cluster import Cluster
 from app.models.integration import IntegrationBinding, IntegrationInstance
@@ -85,6 +87,7 @@ def project_host_assets(
     if len(assignments) > _ASSET_LIMIT:
         return {
             'state': 'blocked',
+            'is_empty': False,
             'reason': 'Inventory exceeds the approved review limit.',
             'fingerprint': None,
             'rows': empty_rows,
@@ -94,6 +97,7 @@ def project_host_assets(
     review = preview_inventory_intent(connection, assignments)
     if review.state != 'requires_trust_admission':
         return {
+            'is_empty': not assignments,
             'state': 'blocked',
             'reason': review.reason,
             'fingerprint': None,
@@ -116,6 +120,7 @@ def project_host_assets(
     ]
     rows, pagination = paginate_sequence(records, page=page, per_page=per_page)
     return {
+        'is_empty': False,
         'state': review.state,
         'reason': review.reason,
         'fingerprint': review.inventory_fingerprint,
@@ -200,10 +205,12 @@ def build_automation_workspace(
             'plan': current_plan.presentation(),
             'jobs': jobs,
             'job_total': scoped_jobs.count() if can_jobs else None,
+            'remote_review': committed_remote_review_posture(selected).presentation() if can_jobs else None,
             'cluster_bindings': _cluster_bindings(selected) if can_inventory else [],
             'assets': _committed_host_assets(selected, page=asset_page, per_page=asset_per_page)
             if can_inventory
             else None,
+            'inventory_store': committed_inventory_receipt_review(selected).presentation() if can_inventory else None,
             'can_jobs': can_jobs,
             'can_inventory': can_inventory,
             'execution_authorized': False,
@@ -227,3 +234,75 @@ def automation_connection_count() -> int:
         integration_type=INTEGRATION_TYPE,
         provider_key=PROVIDER_KEY,
     ).count()
+
+
+def build_automation_overview(*, can_jobs: bool, can_inventory: bool) -> dict[str, Any]:
+    """Global committed counts and bounded review previews; never choose a connection."""
+    connection_ids = select(IntegrationInstance.id).where(
+        IntegrationInstance.integration_type == INTEGRATION_TYPE,
+        IntegrationInstance.provider_key == PROVIDER_KEY,
+    )
+    host_assignments = (
+        AutomationInventoryAssignment.query.filter(
+            AutomationInventoryAssignment.integration_instance_id.in_(connection_ids),
+            AutomationInventoryAssignment.enabled.is_(True),
+        ).count()
+        if can_inventory
+        else None
+    )
+    cluster_bindings = (
+        IntegrationBinding.query.filter(
+            IntegrationBinding.integration_instance_id.in_(connection_ids),
+            IntegrationBinding.asset_type == 'kubernetes_cluster',
+        ).count()
+        if can_inventory
+        else None
+    )
+    executions = (
+        JobExecution.query.filter(
+            JobExecution.integration_instance_id.in_(connection_ids),
+            JobExecution.integration_type == INTEGRATION_TYPE,
+        ).count()
+        if can_jobs
+        else None
+    )
+    # A bounded preview of the latest registered connections, not an estate-wide
+    # readiness count. Reuse the exact committed source evaluator.
+    recent_connections = (
+        IntegrationInstance.query.filter_by(integration_type=INTEGRATION_TYPE, provider_key=PROVIDER_KEY)
+        .with_entities(IntegrationInstance.id, IntegrationInstance.name, IntegrationInstance.metadata_json)
+        .order_by(IntegrationInstance.id.desc())
+        .limit(5)
+        .all()
+    )
+    attention = [
+        {'id': row.id, 'name': row.name, 'state': committed_source_state(row.metadata_json)}
+        for row in recent_connections
+        if committed_source_state(row.metadata_json) != 'checked'
+    ]
+    recent_jobs = (
+        JobExecution.query.filter(
+            JobExecution.integration_instance_id.in_(connection_ids),
+            JobExecution.integration_type == INTEGRATION_TYPE,
+        )
+        .with_entities(JobExecution.operation, JobExecution.status, JobExecution.created_at)
+        .order_by(JobExecution.created_at.desc(), JobExecution.id.desc())
+        .limit(_HISTORY_LIMIT)
+        .all()
+        if can_jobs
+        else []
+    )
+    return {
+        'total_connections': automation_connection_count(),
+        'selected_connection_id': None,
+        'details': None,
+        'overview': {
+            'host_assignments': host_assignments,
+            'cluster_bindings': cluster_bindings,
+            'executions': executions,
+            'attention': attention,
+            'connections_reviewed': len(recent_connections),
+            'recent_jobs': recent_jobs,
+        },
+        'execution_authorized': False,
+    }

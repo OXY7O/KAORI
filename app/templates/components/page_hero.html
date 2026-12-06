@@ -18,6 +18,7 @@
     {% set status_icon = 'circle-check' if tone == 'normal' else ('triangle-alert' if tone == 'warning' else ('circle-x' if tone == 'critical' else ('circle-help' if tone == 'unknown' else 'circle-dot'))) %}
     {% set tone_classes = 'kaori-hero-status-normal' if tone == 'normal' else ('kaori-hero-status-warning' if tone == 'warning' else ('kaori-hero-status-critical' if tone == 'critical' else ('kaori-hero-status-unknown' if tone == 'unknown' else 'kaori-hero-status-info'))) %}
     <span class="kaori-hero-status-badge inline-flex min-h-7 max-w-full shrink-0 items-center gap-1.5 rounded-md border bg-white/95 px-2.5 py-1 text-xs font-semibold leading-5 shadow-sm {{ table_label.tone_border_classes(tone) }} {{ tone_classes }}"
+          data-kaori-hero-header-accessory="status"
           title="{{ label }}">
         <i data-lucide="{{ status_icon }}"
            class="h-3.5 w-3.5 shrink-0"
@@ -25,7 +26,7 @@
         <span class="break-words [overflow-wrap:anywhere]">{{ label }}</span>
     </span>
 {%- endmacro %}
-{% macro context_card_body(eyebrow_label, title, status_label, status_tone, metrics, action_label, action_href, action_icon='server-cog') -%}
+{% macro context_card_body(eyebrow_label, title, status_label, status_tone, metrics, action_label, action_href, action_icon='server-cog', integration_endpoint=None, integration_permitted=false) -%}
     <div class="{{ context_panel_classes() }}">
         <div class="flex items-start justify-between gap-3">
             <div class="min-w-0">
@@ -43,14 +44,18 @@
                 {{ context_metric(metric_icon, metric_label, metric_value, metric_description) }}
             {% endfor %}
         </div>
-        <a href="{{ action_href }}"
-           class="{{ context_single_action_classes() }}">
-            <i data-lucide="{{ action_icon }}" class="h-4 w-4" aria-hidden="true"></i>
-            {{ action_label }}
-        </a>
+        {% if integration_endpoint %}
+            {{ integration_navigation(integration_endpoint, integration_permitted) }}
+        {% elif action_label and action_href %}
+            <a href="{{ action_href }}"
+               class="{{ context_single_action_classes() }}">
+                <i data-lucide="{{ action_icon }}" class="h-4 w-4" aria-hidden="true"></i>
+                {{ action_label }}
+            </a>
+        {% endif %}
     </div>
 {%- endmacro %}
-{% macro context_card(aria_label, eyebrow_label, title, status_label, status_tone, metrics, action_label, action_href, action_icon='server-cog', blocked=false, blocked_info='Complete provider setup to access this workspace.', blocked_label='Setup Required') -%}
+{% macro context_card(aria_label, eyebrow_label, title, status_label, status_tone, metrics, action_label, action_href, action_icon='server-cog', blocked=false, blocked_info='Complete provider setup to access this workspace.', blocked_label='Setup Required', integration_endpoint=None, integration_permitted=false) -%}
     <aside class="{{ aside_classes() }}" aria-label="{{ aria_label }}">
         {% if blocked %}
             {{ blocked_context_body(eyebrow_label,
@@ -67,7 +72,9 @@
                         metrics,
                         action_label,
                         action_href,
-                        action_icon) }}
+                        action_icon,
+                        integration_endpoint,
+                        integration_permitted) }}
         {% endif %}
     </aside>
 {%- endmacro %}
@@ -99,7 +106,7 @@
         {% endif %}
     </div>
 {%- endmacro %}
-{% macro operational_dashboard(eyebrow_label, leading_icon, title, description, metadata, active_scope, action_label, action_href, action_icon='settings-2', data_authority='Committed Snapshots', state='normal', blocked_title='Setup Required', blocked_info='Complete setup to activate operational signals.') -%}
+{% macro operational_dashboard(eyebrow_label, leading_icon, title, description, metadata, active_scope, action_label, action_href, action_icon='settings-2', data_authority='Committed Snapshots', state='normal', blocked_title='Setup Required', blocked_info='Complete setup to activate operational signals.', integration_endpoint=None, integration_permitted=false) -%}
     <section class="{{ shell_classes() }}"
              data-kaori-hero-profile="operational-dashboard"
              data-kaori-hero-state="{{ state }}">
@@ -125,13 +132,16 @@
                     'lock-keyhole',
                     'info') }}
                 {% else %}
-                    <div class="{{ context_panel_classes() }} {{ 'justify-center' if not (action_label and action_href) else '' }}">
+                    {% set has_action = (integration_permitted and integration_navigation_label(integration_endpoint)|trim) if integration_endpoint else (action_label and action_href) %}
+                    <div class="{{ context_panel_classes() }} {{ 'justify-center' if not has_action else '' }}">
                         {{ context_header('Dashboard Context', 'Operational Signal Scope', 'scan-search') }}
                         <div class="{{ context_panel_metrics_classes() }}">
                             {{ context_metric('scan-search', 'Active Scope', active_scope, 'Applied across dashboard signals', 'text-sm font-semibold leading-5') }}
                             {{ context_metric('database-zap', 'Data Authority', data_authority, 'No live provider query on page load', 'text-sm font-semibold leading-5') }}
                         </div>
-                        {% if action_label and action_href %}
+                        {% if integration_endpoint %}
+                            {{ integration_navigation(integration_endpoint, integration_permitted) }}
+                        {% elif action_label and action_href %}
                             <a href="{{ action_href }}"
                                class="{{ context_single_action_classes() }}">
                                 <i data-lucide="{{ action_icon }}" class="h-4 w-4" aria-hidden="true"></i>
@@ -154,13 +164,16 @@
     kaori-hero-tile flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border text-brand-foreground
 {%- endmacro %}
 {% macro context_icon_box(icon) -%}
-    <span class="{{ context_icon_classes() }}" aria-hidden="true">
+    <span class="{{ context_icon_classes() }}"
+          data-kaori-hero-header-accessory="context"
+          aria-hidden="true">
         <i data-lucide="{{ icon }}" class="h-5 w-5"></i>
     </span>
 {%- endmacro %}
 {% macro context_action_icon_box(icon, href, aria_label, title=None) -%}
     <a href="{{ href }}"
        class="{{ context_icon_classes() }} transition hover:border-white/50 hover:bg-white/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/80 focus-visible:ring-offset-2 focus-visible:ring-offset-kaori-primary"
+       data-kaori-hero-header-accessory="action"
        aria-label="{{ aria_label }}"
        title="{{ title or aria_label }}">
         <i data-lucide="{{ icon }}" class="h-5 w-5" aria-hidden="true"></i>
@@ -184,119 +197,151 @@
 {% macro context_single_action_classes() -%}
     mt-auto {{ context_action_classes() }}
 {%- endmacro %}
-{% macro context_header(eyebrow_label, title, icon) -%}
-    <div class="flex items-start justify-between gap-4">
-        <div class="min-w-0">
-            <p class="{{ context_panel_eyebrow_classes() }}">{{ eyebrow_label }}</p>
-            <h2 class="{{ context_panel_title_classes() }}">{{ title }}</h2>
-        </div>
-        {{ context_icon_box(icon) }}
-    </div>
+{# Canonical navigation intent: exact destination, not provider mutation. #}
+{% macro integration_navigation_label(endpoint) -%}
+    {{ {
+    'integrations.kubernetes': 'Open Cluster Integrations',
+    'integrations.storage': 'Open Storage Integrations',
+    'integrations.registry': 'Open Registry Integrations',
+    'integrations.source_control': 'Open Source Control Integrations',
+    'integrations.secrets_management': 'Open Secrets & PKI Integrations',
+    'vault.index': 'Open Vault Integrations',
+    'integrations.ansible': 'Open Ansible Integrations',
+    'integrations.observability': 'Open Observability Integrations',
+    'integrations.metrics_sources': 'Open Metrics Source Integrations',
+    'integrations.alertmanager': 'Open Alertmanager Integrations',
+    'notification_channels.index': 'Open Notification Channels'
+    }.get(endpoint, '') }}
 {%- endmacro %}
-{% macro context_header_action(eyebrow_label, title, icon, href, aria_label) -%}
-    <div class="flex items-start justify-between gap-4">
-        <div class="min-w-0">
-            <p class="{{ context_panel_eyebrow_classes() }}">{{ eyebrow_label }}</p>
-            <h2 class="{{ context_panel_title_classes() }}">{{ title }}</h2>
-        </div>
-        {{ context_action_icon_box(icon, href, aria_label) }}
-    </div>
-{%- endmacro %}
-{% macro context_header_status(eyebrow_label, title, status_label, status_tone='info') -%}
-    <div class="flex items-start justify-between gap-4">
-        <div class="min-w-0">
-            <p class="{{ context_panel_eyebrow_classes() }}">{{ eyebrow_label }}</p>
-            <h2 class="{{ context_panel_title_classes() }}">{{ title }}</h2>
-        </div>
-        {{ context_status_badge(status_label, status_tone) }}
-    </div>
-{%- endmacro %}
-{% macro context_actions_classes(columns=2) -%}
-    mt-auto grid min-h-10 gap-2 {{ 'grid-cols-2' if columns == 2 else 'grid-cols-1' }}
-{%- endmacro %}
-{% macro context_info_classes() -%}
-    kaori-hero-tile mt-auto flex min-h-10 items-center gap-2 rounded-lg border px-3 py-2 text-xs font-medium leading-5 text-brand-foreground-muted
-{%- endmacro %}
-{% macro context_info(icon, text) -%}
-    <div class="{{ context_info_classes() }}">
-        <i data-lucide="{{ icon }}"
-           class="h-3.5 w-3.5 shrink-0 text-brand-foreground"
-           aria-hidden="true"></i>
-        <p>{{ text }}</p>
-    </div>
-{%- endmacro %}
-{% macro context_panel_metrics_classes() -%}
-    grid grid-cols-1 gap-2 [&>*:nth-child(n+2)]:hidden sm:grid-cols-2 sm:auto-rows-fr sm:[&>*:nth-child(n+2)]:block
-{%- endmacro %}
-{% macro context_metric(icon, label, value, description=None, value_classes=None, value_id=None) -%}
-    <div class="{{ context_metric_card_classes() }}"
-         data-kaori-hero-context-metric>
-        <div class="flex items-center gap-2 text-brand-foreground">
-            <i data-lucide="{{ icon }}" class="h-3.5 w-3.5" aria-hidden="true"></i>
-            <p class="{{ context_metric_label_classes() }}">{{ label }}</p>
-        </div>
-        <p {% if value_id %}id="{{ value_id }}"{% endif %}
-           class="mt-1.5 {{ value_classes or context_metric_value_classes() }} text-brand-foreground">{{ value }}</p>
-        {% if description %}
-            <p class="{{ context_metric_helper_classes() }}"
-               title="{{ description }}">{{ description }}</p>
-        {% endif %}
-    </div>
-{%- endmacro %}
-{% macro title_classes() -%}
-    text-2xl font-bold leading-8 tracking-tight text-brand-foreground sm:text-4xl sm:leading-10
-{%- endmacro %}
-{% macro description_classes() -%}
-    kaori-hero-description max-w-[44rem] text-sm font-normal leading-6 text-brand-foreground-muted sm:text-base sm:leading-7
-{%- endmacro %}
-{% macro metadata_row_classes() -%}
-    mt-3 flex flex-wrap items-center gap-2 [&>*:nth-child(n+2)]:hidden sm:mt-4 sm:[&>*:nth-child(n+2)]:inline-flex
-{%- endmacro %}
-{% macro persistent_metadata(metadata) -%}
-    <div class="{{ metadata_row_classes() }}"
-         data-kaori-hero-metadata
-         data-kaori-hero-metadata-policy="persistent">
-        {% for item in metadata[:3] %}{{ meta_label(item[0], item[1]) }}{% endfor %}
-    </div>
-{%- endmacro %}
-{% macro analytics_metadata(primary_icon, primary_label, secondary_icon, secondary_label, tertiary_icon, tertiary_label) -%}
-    {% set analytics_items = [
-            (primary_icon, primary_label),
-            (secondary_icon, secondary_label),
-            (tertiary_icon, tertiary_label)
-        ] %}
-    <div data-kaori-analytics-metadata>{{ persistent_metadata(analytics_items) }}</div>
-{%- endmacro %}
-{% macro primary_action_classes() -%}
-    kaori-primary-action inline-flex h-10 cursor-pointer items-center justify-center gap-2 rounded-lg border border-white/80 bg-white px-4 text-sm font-semibold text-kaori-primary-dark shadow-sm transition-colors hover:border-white hover:bg-white/90 hover:text-kaori-primary-dark hover:shadow-md active:bg-white/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/80 focus-visible:ring-offset-2 focus-visible:ring-offset-kaori-primary
-{%- endmacro %}
-{% macro eyebrow(icon, label) -%}
-    <div class="kaori-context-label kaori-hero-chip inline-flex min-h-8 w-fit items-center gap-2 rounded-lg px-3 py-1.5 text-xs font-semibold uppercase tracking-wider text-brand-foreground backdrop-blur">
-        <i data-lucide="{{ icon }}" class="h-4 w-4 shrink-0" aria-hidden="true"></i>
-        <span>{{ label }}</span>
-    </div>
-{%- endmacro %}
-{% macro intro(eyebrow_icon, eyebrow_label, leading_icon) -%}
-    <div class="grid min-w-0 grid-cols-1 gap-y-3 sm:grid-cols-[56px_minmax(0,1fr)] sm:gap-x-4 sm:gap-y-4">
-        <div class="col-start-1 row-start-1 sm:col-start-2">{{ eyebrow(eyebrow_icon, eyebrow_label) }}</div>
-        <span class="hidden h-12 w-12 shrink-0 items-center justify-center kaori-hero-tile rounded-xl border text-brand-foreground shadow-lg shadow-black/10 backdrop-blur sm:col-start-1 sm:row-start-2 sm:flex sm:h-14 sm:w-14"
-              data-kaori-hero-leading-icon
-              aria-hidden="true">
-            <i data-lucide="{{ leading_icon }}" class="h-6 w-6 sm:h-7 sm:w-7"></i>
-        </span>
-        <div class="col-start-1 row-start-2 min-w-0 sm:col-start-2">{{ caller() }}</div>
-    </div>
-{%- endmacro %}
-{% macro meta_label(icon, label, value_id=None, suffix='') -%}
-    <span class="kaori-context-label kaori-hero-chip inline-flex min-h-8 items-center gap-2 rounded-md px-3 py-1.5 text-xs font-semibold text-brand-foreground backdrop-blur"
-          data-kaori-hero-metadata-item>
-        <i data-lucide="{{ icon }}" class="h-4 w-4 shrink-0" aria-hidden="true"></i>
-        <span>
-            {% if value_id %}
-                <span id="{{ value_id }}">{{ label }}</span>{{ suffix }}
-            {% else %}
+{% macro integration_navigation_icon() -%}
+    plug-zap{%- endmacro %}
+    {% macro integration_navigation(endpoint, permitted) -%}
+        {% set label = integration_navigation_label(endpoint)|trim %}
+        {% if permitted and label %}
+            <a href="{{ url_for(endpoint) }}"
+               class="{{ context_single_action_classes() }}"
+               data-kaori-hero-cta="integration-navigation"
+               data-kaori-hero-cta-endpoint="{{ endpoint }}">
+                <i data-lucide="{{ integration_navigation_icon() }}"
+                   class="h-4 w-4"
+                   aria-hidden="true"></i>
                 {{ label }}
+            </a>
+        {% endif %}
+    {%- endmacro %}
+    {% macro context_header(eyebrow_label, title, icon) -%}
+        <div class="flex items-start justify-between gap-4">
+            <div class="min-w-0">
+                <p class="{{ context_panel_eyebrow_classes() }}">{{ eyebrow_label }}</p>
+                <h2 class="{{ context_panel_title_classes() }}">{{ title }}</h2>
+            </div>
+            {{ context_icon_box(icon) }}
+        </div>
+    {%- endmacro %}
+    {% macro context_header_action(eyebrow_label, title, icon, href, aria_label) -%}
+        <div class="flex items-start justify-between gap-4">
+            <div class="min-w-0">
+                <p class="{{ context_panel_eyebrow_classes() }}">{{ eyebrow_label }}</p>
+                <h2 class="{{ context_panel_title_classes() }}">{{ title }}</h2>
+            </div>
+            {{ context_action_icon_box(icon, href, aria_label) }}
+        </div>
+    {%- endmacro %}
+    {% macro context_header_status(eyebrow_label, title, status_label, status_tone='info') -%}
+        <div class="flex items-start justify-between gap-4">
+            <div class="min-w-0">
+                <p class="{{ context_panel_eyebrow_classes() }}">{{ eyebrow_label }}</p>
+                <h2 class="{{ context_panel_title_classes() }}">{{ title }}</h2>
+            </div>
+            {{ context_status_badge(status_label, status_tone) }}
+        </div>
+    {%- endmacro %}
+    {% macro context_actions_classes(columns=2) -%}
+        mt-auto grid min-h-10 gap-2 {{ 'grid-cols-2' if columns == 2 else 'grid-cols-1' }}
+    {%- endmacro %}
+    {% macro context_info_classes() -%}
+        kaori-hero-tile mt-auto flex min-h-10 items-center gap-2 rounded-lg border px-3 py-2 text-xs font-medium leading-5 text-brand-foreground-muted
+    {%- endmacro %}
+    {% macro context_info(icon, text) -%}
+        <div class="{{ context_info_classes() }}">
+            <i data-lucide="{{ icon }}"
+               class="h-3.5 w-3.5 shrink-0 text-brand-foreground"
+               aria-hidden="true"></i>
+            <p>{{ text }}</p>
+        </div>
+    {%- endmacro %}
+    {% macro context_panel_metrics_classes() -%}
+        grid grid-cols-1 gap-2 [&>*:nth-child(n+2)]:hidden sm:grid-cols-2 sm:auto-rows-fr sm:[&>*:nth-child(n+2)]:block
+    {%- endmacro %}
+    {% macro context_metric(icon, label, value, description=None, value_classes=None, value_id=None) -%}
+        <div class="{{ context_metric_card_classes() }}"
+             data-kaori-hero-context-metric>
+            <div class="flex items-center gap-2 text-brand-foreground">
+                <i data-lucide="{{ icon }}" class="h-3.5 w-3.5" aria-hidden="true"></i>
+                <p class="{{ context_metric_label_classes() }}">{{ label }}</p>
+            </div>
+            <p {% if value_id %}id="{{ value_id }}"{% endif %}
+               class="mt-1.5 {{ value_classes or context_metric_value_classes() }} text-brand-foreground">{{ value }}</p>
+            {% if description %}
+                <p class="{{ context_metric_helper_classes() }}"
+                   title="{{ description }}">{{ description }}</p>
             {% endif %}
+        </div>
+    {%- endmacro %}
+    {% macro title_classes() -%}
+        text-2xl font-bold leading-8 tracking-tight text-brand-foreground sm:text-4xl sm:leading-10
+    {%- endmacro %}
+    {% macro description_classes() -%}
+        kaori-hero-description max-w-[44rem] text-sm font-normal leading-6 text-brand-foreground-muted sm:text-base sm:leading-7
+    {%- endmacro %}
+    {% macro metadata_row_classes() -%}
+        mt-3 flex flex-wrap items-center gap-2 [&>*:nth-child(n+2)]:hidden sm:mt-4 sm:[&>*:nth-child(n+2)]:inline-flex
+    {%- endmacro %}
+    {% macro persistent_metadata(metadata) -%}
+        <div class="{{ metadata_row_classes() }}"
+             data-kaori-hero-metadata
+             data-kaori-hero-metadata-policy="persistent">
+            {% for item in metadata[:3] %}{{ meta_label(item[0], item[1]) }}{% endfor %}
+        </div>
+    {%- endmacro %}
+    {% macro analytics_metadata(primary_icon, primary_label, secondary_icon, secondary_label, tertiary_icon, tertiary_label) -%}
+        {% set analytics_items = [
+                    (primary_icon, primary_label),
+                    (secondary_icon, secondary_label),
+                    (tertiary_icon, tertiary_label)
+                ] %}
+        <div data-kaori-analytics-metadata>{{ persistent_metadata(analytics_items) }}</div>
+    {%- endmacro %}
+    {% macro primary_action_classes() -%}
+        kaori-primary-action inline-flex h-10 cursor-pointer items-center justify-center gap-2 rounded-lg border border-white/80 bg-white px-4 text-sm font-semibold text-kaori-primary-dark shadow-sm transition-colors hover:border-white hover:bg-white/90 hover:text-kaori-primary-dark hover:shadow-md active:bg-white/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/80 focus-visible:ring-offset-2 focus-visible:ring-offset-kaori-primary
+    {%- endmacro %}
+    {% macro eyebrow(icon, label) -%}
+        <div class="kaori-context-label kaori-hero-chip inline-flex min-h-8 w-fit items-center gap-2 rounded-lg px-3 py-1.5 text-xs font-semibold uppercase tracking-wider text-brand-foreground backdrop-blur">
+            <i data-lucide="{{ icon }}" class="h-4 w-4 shrink-0" aria-hidden="true"></i>
+            <span>{{ label }}</span>
+        </div>
+    {%- endmacro %}
+    {% macro intro(eyebrow_icon, eyebrow_label, leading_icon) -%}
+        <div class="grid min-w-0 grid-cols-1 gap-y-3 sm:grid-cols-[56px_minmax(0,1fr)] sm:gap-x-4 sm:gap-y-4">
+            <div class="col-start-1 row-start-1 sm:col-start-2">{{ eyebrow(eyebrow_icon, eyebrow_label) }}</div>
+            <span class="hidden h-12 w-12 shrink-0 items-center justify-center kaori-hero-tile rounded-xl border text-brand-foreground shadow-lg shadow-black/10 backdrop-blur sm:col-start-1 sm:row-start-2 sm:flex sm:h-14 sm:w-14"
+                  data-kaori-hero-leading-icon
+                  aria-hidden="true">
+                <i data-lucide="{{ leading_icon }}" class="h-6 w-6 sm:h-7 sm:w-7"></i>
+            </span>
+            <div class="col-start-1 row-start-2 min-w-0 sm:col-start-2">{{ caller() }}</div>
+        </div>
+    {%- endmacro %}
+    {% macro meta_label(icon, label, value_id=None, suffix='') -%}
+        <span class="kaori-context-label kaori-hero-chip inline-flex min-h-8 items-center gap-2 rounded-md px-3 py-1.5 text-xs font-semibold text-brand-foreground backdrop-blur"
+              data-kaori-hero-metadata-item>
+            <i data-lucide="{{ icon }}" class="h-4 w-4 shrink-0" aria-hidden="true"></i>
+            <span>
+                {% if value_id %}
+                    <span id="{{ value_id }}">{{ label }}</span>{{ suffix }}
+                {% else %}
+                    {{ label }}
+                {% endif %}
+            </span>
         </span>
-    </span>
-{%- endmacro %}
+    {%- endmacro %}

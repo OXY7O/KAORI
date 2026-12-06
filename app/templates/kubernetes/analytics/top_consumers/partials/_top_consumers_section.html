@@ -1,7 +1,7 @@
+{% import "components/info_tip.html" as info_tip %}
 {% import "analytics/components/_analysis_surfaces.html" as analysis_surface %}
 {% import "components/resource_lens_tabs.html" as resource_lens_tabs %}
 {% import "kubernetes/analytics/components/_analysis_workspace.html" as analytics_workspace %}
-{% import "components/info_tip.html" as info_tip %}
 {% import "kubernetes/analytics/components/_ranked_evidence_panel.html" as ranked_evidence %}
 {% import "components/recommendation_pager.html" as recommendation_pager %}
 {% import "components/table.html" as table_ui %}
@@ -27,10 +27,7 @@
             'users',
             active_tab,
             ['rankings', 'records', 'recommendations'],
-            title_accessory=info_tip.render('kubernetes-analytics-top-consumers-workspace-guide',
-            'Top Consumers Workspace Guide',
-            'Consumer rankings, committed records, and recommendations are separate views with source-specific denominators.',
-            placement='right', variant='guide')
+            title_accessory=table_label.metadata_label(consumer_tabs|length ~ ' Views', size='compact')
             ) %}
             <div id="top-consumers-content-panel-rankings"
                  role="tabpanel"
@@ -43,6 +40,7 @@
                         <p class="text-xs font-semibold uppercase tracking-wide text-kaori-primary">Resource Footprint</p>
                         <div class="flex flex-wrap items-center gap-2">
                             <h3 class="mt-1 text-base font-semibold text-content-primary">Find the consumers that matter</h3>
+                            {{ table_label.metadata_label('Consumer Rankings', size='compact') }}
                             {{ info_tip.render('kubernetes-analytics-top_consumers-rankings-guide',
                                                         'Find the consumers that matter Guide',
                                                         'Resource lenses are independent; compare ranked CPU, memory, pod, and PVC demand with the correct units.',
@@ -184,6 +182,7 @@
                         <div class="min-w-0">
                             <div class="flex flex-wrap items-center gap-2">
                                 <h2 class="text-base font-semibold text-content-primary">Consumer Recommendations</h2>
+                                {{ table_label.metadata_label('Evidence-Based', size='compact') }}
                                 {{ info_tip.render('kubernetes-analytics-top_consumers-recommendations-guide',
                                                                 'Consumer Recommendations Guide',
                                                                 'Validate sustained demand, workload ownership, and resource configuration before resizing consumers.',

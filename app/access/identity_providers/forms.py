@@ -1,12 +1,25 @@
 from __future__ import annotations
 
-from flask import current_app
+from flask import current_app, request
 from flask_wtf import FlaskForm
-from wtforms import BooleanField, HiddenField, SelectField, StringField, SubmitField, TextAreaField
+from flask_wtf.file import FileField
+from werkzeug.datastructures import FileStorage
+from wtforms import (
+    BooleanField,
+    HiddenField,
+    PasswordField,
+    RadioField,
+    SelectField,
+    StringField,
+    SubmitField,
+    TextAreaField,
+)
 from wtforms.validators import DataRequired, Length, Optional, ValidationError
 
 from app.access.authentication.identity_provider.adapters.ldap.client import (
+    LDAP_CA_MAX_BYTES,
     ExternalProviderError,
+    qualified_ldap_ca,
     resolve_ldap_transport,
 )
 from app.access.authentication.identity_provider.catalog import configurable_provider_choices, provider_definition
@@ -17,6 +30,9 @@ from app.access.authentication.identity_provider.configuration import (
 
 
 class IdentityProviderForm(FlaskForm):
+    # Server-set structural state, not accepted from form data.
+    existing_credential = False
+
     key = StringField('Provider Key', validators=[DataRequired(), Length(max=80)])
     display_name = StringField('Display Name', validators=[DataRequired(), Length(max=150)])
     provider_key = SelectField(
@@ -29,6 +45,7 @@ class IdentityProviderForm(FlaskForm):
     server_uri = StringField('LDAP Server URI', validators=[Optional(), Length(max=500)])
     base_dn = StringField('Base DN', validators=[Optional(), Length(max=500)])
     bind_dn = StringField('Bind DN', validators=[Optional(), Length(max=500)])
+    bind_password = PasswordField('Bind Password', validators=[Length(max=4096)])
     bind_password_env = StringField('Bind Password Environment Variable', validators=[Optional(), Length(max=150)])
     user_filter = StringField('User Search Filter', validators=[Optional(), Length(max=500)])
     tls_mode = SelectField(
@@ -36,13 +53,24 @@ class IdentityProviderForm(FlaskForm):
         choices=[('ldaps', 'LDAPS'), ('starttls', 'StartTLS')],
         validate_choice=False,
     )
+    ca_trust_mode = RadioField(
+        'TLS Trust', choices=[('system', 'System CA Trust'), ('custom', 'Custom CA Trust')], default='system'
+    )
+    ca_file = FileField('Custom CA Certificate File')
+    # Only validated public certificate bytes are carried across Test Connection.
+    ca_pem = TextAreaField('Public CA material')
     username_attribute = StringField('Username Attribute', validators=[Length(max=100)])
     email_attribute = StringField('Email Attribute', validators=[Length(max=100)])
     display_name_attribute = StringField('Display Name Attribute', validators=[Length(max=100)])
     stable_id_attribute = StringField('Stable ID Attribute', validators=[Length(max=100)])
     client_id = StringField('OAuth / OIDC Client ID', validators=[Optional(), Length(max=255)])
+    client_secret = PasswordField('Client Secret', validators=[Length(max=4096)])
     client_secret_env = StringField('Client Secret Environment Variable', validators=[Optional(), Length(max=150)])
     submit = SubmitField('Save Provider')
+
+    def submitted_service_credential(self) -> str | None:
+        field = self.bind_password if self.definition().configuration_profile == 'ldap' else self.client_secret
+        return field.data or None
 
     def definition(self):
         return provider_definition(str(self.provider_key.data or ''))
@@ -74,6 +102,29 @@ class IdentityProviderForm(FlaskForm):
         except ExternalProviderError as exc:
             raise ValidationError(str(exc)) from exc
 
+    def validate_ca_trust_mode(self, field) -> None:
+        if self.definition().adapter_key != 'ldap':
+            self.ca_pem.data = None
+            return
+        material = self.ca_pem.data
+        self.ca_pem.data = None
+        upload = self.ca_file.data
+        try:
+            if len(request.files.getlist('ca_file')) > 1:
+                raise ValueError('Only one CA file is accepted.')
+            if upload:
+                if not isinstance(upload, FileStorage) or not upload.filename or field.data != 'custom':
+                    raise ValueError('Invalid CA file submission.')
+                raw = upload.stream.read(LDAP_CA_MAX_BYTES + 1)
+                if len(raw) > LDAP_CA_MAX_BYTES:
+                    raise ValueError('CA bundle exceeds the form limit.')
+                material = raw.decode('ascii')
+            self.ca_pem.data = qualified_ldap_ca(field.data, material)
+        except (OSError, UnicodeError, ValueError, ExternalProviderError):
+            raise ValidationError(
+                'Select a valid trust mode and upload public PEM CA certificates (up to 128 KiB).'
+            ) from None
+
     def validate_username_attribute(self, field) -> None:
         self._require_ldap_attribute(field, 'Username attribute')
 
@@ -91,12 +142,18 @@ class IdentityProviderForm(FlaskForm):
             return
         definition = self.definition()
         if definition.configuration_profile == 'ldap':
-            required = [self.server_uri.data, self.base_dn.data, self.bind_dn.data, self.bind_password_env.data]
-            if not all(value and str(value).strip() for value in required):
-                raise ValidationError('Enabled LDAP providers require server, base DN, bind DN, and secret reference.')
+            required = [self.server_uri.data, self.base_dn.data, self.bind_dn.data]
+            if not all(value and str(value).strip() for value in required) or not (
+                self.bind_password.data or self.bind_password_env.data or self.existing_credential
+            ):
+                raise ValidationError(
+                    'Enabled LDAP providers require server, base DN, bind DN, and a service credential.'
+                )
         elif definition.configuration_profile == 'browser_client':
-            if not (self.client_id.data and self.client_secret_env.data):
-                raise ValidationError('Enabled browser SSO providers require a client ID and client-secret reference.')
+            if not self.client_id.data or not (
+                self.client_secret.data or self.client_secret_env.data or self.existing_credential
+            ):
+                raise ValidationError('Enabled browser SSO providers require a client ID and client secret.')
 
     def validate_jit_enabled(self, field) -> None:
         if not field.data:
@@ -136,6 +193,8 @@ def configuration_from_form(form: IdentityProviderForm) -> IdentityProviderConfi
             'bind_password_env': _optional_text(form.bind_password_env.data),
             'user_filter': _optional_text(form.user_filter.data),
             'tls_mode': str(form.tls_mode.data or 'ldaps'),
+            'tls_trust_mode': str(form.ca_trust_mode.data or 'system'),
+            'tls_ca_pem': form.ca_pem.data or None,
             'connect_timeout_seconds': 5,
             'username_attribute': str(form.username_attribute.data or 'sAMAccountName'),
             'email_attribute': str(form.email_attribute.data or 'mail'),
@@ -179,6 +238,11 @@ def populate_form(form: IdentityProviderForm, provider) -> None:
     form.bind_password_env.data = config.get('bind_password_env')
     form.user_filter.data = config.get('user_filter')
     form.tls_mode.data = config.get('tls_mode') or 'ldaps'
+    form.ca_trust_mode.data = config.get('tls_trust_mode', 'system')
+    try:
+        form.ca_pem.data = qualified_ldap_ca(form.ca_trust_mode.data, config.get('tls_ca_pem'))
+    except ExternalProviderError:
+        form.ca_pem.data = None
     form.username_attribute.data = config.get('username_attribute') or 'sAMAccountName'
     form.email_attribute.data = config.get('email_attribute') or 'mail'
     form.display_name_attribute.data = config.get('display_name_attribute') or 'displayName'

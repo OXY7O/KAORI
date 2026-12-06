@@ -17,6 +17,7 @@ from flask_wtf import FlaskForm
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.access.rbac.decorators import permission_required
+from app.common.presentation import present_user_datetime
 from app.integrations.capability_registry import CapabilityStatusFlags, build_capability_registry_view
 from app.integrations.deletion import provider_deletion_guard
 from app.integrations.source_control.repository_inventory import read_installation_inventory_for_current_session
@@ -39,7 +40,10 @@ from app.integrations.source_control.source_control.providers.github.application
     retire_github_connection,
 )
 from app.integrations.source_control.source_control.providers.github.application.runtime_presentation import (
+    _repository_sync_feedback,
+    _repository_sync_snapshot,
     _runtime_context,
+    _runtime_observation_context,
     _validation_job_for,
 )
 from app.integrations.source_control.source_control.providers.github.application.runtime_presentation import (
@@ -60,11 +64,16 @@ from app.integrations.source_control.sync_jobs import (
     NoEligibleSourceControlTargets,
     enqueue_source_repository_sync,
 )
+from app.integrations.source_control.sync_jobs import (
+    repository_sync_job as _repository_sync_job,
+)
 from app.integrations.source_control.uat_access import require_uat_access
 from app.integrations.validation.state import build_validation_snapshot
 from app.integrations.validation.web import validate_snapshot_access, validation_poll_response
 from app.models.integration import IntegrationInstance
+from app.models.job import JobExecution
 from app.models.source_control import SourceInstallation
+from app.platform_operations.jobs.service import job_snapshot
 from app.platform_operations.notifications.service import record_operational_activity
 from app.security.credentials import CredentialEncryptionError
 
@@ -100,15 +109,15 @@ def _installation_or_404(installation_id: int) -> SourceInstallation:
 
 
 def _inventory_context(installation: SourceInstallation) -> dict:
-    page = max(request.args.get('page', 1, type=int) or 1, 1)
-    per_page = request.args.get('per_page', 5, type=int) or 5
+    page = max(request.values.get('page', 1, type=int) or 1, 1)
+    per_page = request.values.get('per_page', 5, type=int) or 5
     if per_page not in (5, 10, 25, 50):
         per_page = 5
-    inventory_search = request.args.get('inventory_search', '').strip()[:80]
-    inventory_visibility = request.args.get('inventory_visibility', '').strip().lower()
+    inventory_search = request.values.get('inventory_search', '').strip()[:80]
+    inventory_visibility = request.values.get('inventory_visibility', '').strip().lower()
     if inventory_visibility not in {'public', 'private', 'internal', 'unknown'}:
         inventory_visibility = ''
-    inventory_archived = request.args.get('inventory_archived', '').strip().lower()
+    inventory_archived = request.values.get('inventory_archived', '').strip().lower()
     if inventory_archived not in {'active', 'archived', 'unknown'}:
         inventory_archived = ''
     inventory = read_installation_inventory_for_current_session(
@@ -121,11 +130,35 @@ def _inventory_context(installation: SourceInstallation) -> dict:
     )
     return {
         'inventory': inventory,
+        'inventory_datetime': present_user_datetime,
         'installation': installation,
         'inventory_search': inventory_search,
         'inventory_visibility': inventory_visibility,
         'inventory_archived': inventory_archived,
     }
+
+
+def _render_inventory_content(
+    installation: SourceInstallation,
+    *,
+    sync_job: JobExecution | None = None,
+    refresh_registry: bool = False,
+    operation_feedback: dict | None = None,
+) -> Response:
+    canonical = installation.integration_instance
+    if canonical is None:
+        abort(409)
+    return _response(
+        'integrations/source_control/github/partials/_detail_inventory.html',
+        canonical=canonical,
+        readiness=canonical.readiness_status or 'validation_required',
+        action_form=FlaskForm(),
+        inventory_sync_job=_repository_sync_snapshot(sync_job),
+        inventory_sync_partial=True,
+        inventory_registry_oob=refresh_registry,
+        operation_feedback=operation_feedback,
+        **_inventory_context(installation),
+    )
 
 
 def _render_validation_content(installation: SourceInstallation, *, validation_job=None) -> Response:
@@ -166,16 +199,18 @@ def _render_runtime_content(
     canonical = installation.integration_instance
     if canonical is None:
         abort(409)
-    context = _runtime_context(installation)
-    if runtime_refresh_job is not None:
-        context['runtime_refresh_job'] = runtime_refresh_job
+    if runtime_refresh_job is None:
+        runtime_refresh_job = _validation_job_for(canonical, operation='runtime_refresh')
     return _response(
         'integrations/source_control/github/partials/_detail_runtime.html',
         installation=installation,
         canonical=canonical,
         action_form=FlaskForm(),
         runtime_feedback=runtime_feedback,
-        **context,
+        runtime_history_oob=True,
+        runtime_refresh_partial=True,
+        runtime_refresh_job=runtime_refresh_job,
+        **_runtime_observation_context(installation),
     )
 
 
@@ -200,10 +235,12 @@ def detail(installation_id: int) -> ResponseReturnValue:
     return _response(
         'integrations/source_control/github/uat_detail.html',
         **_inventory_context(installation),
+        inventory_sync_job=_repository_sync_snapshot(_repository_sync_job(installation)),
         canonical=canonical,
         **_capability_context(canonical),
         validation_job=_validation_job_for(canonical),
         **_runtime_context(installation),
+        **_runtime_observation_context(installation),
         action_form=FlaskForm(),
         feedback=request.args.get('feedback', ''),
     )
@@ -503,17 +540,28 @@ def inventory_table(installation_id: int) -> ResponseReturnValue:
     return _response('integrations/source_control/github/_inventory_table.html', **context)
 
 
-@github_uat_bp.get('/installations/<int:installation_id>/runtime/jobs')
+@github_uat_bp.get('/installations/<int:installation_id>/runtime/history')
 @permission_required('integrations.manage')
-def runtime_jobs(installation_id: int) -> ResponseReturnValue:
+def runtime_history(installation_id: int) -> ResponseReturnValue:
     installation = _installation_or_404(installation_id)
+    if installation.integration_instance is None:
+        abort(409)
     if request.headers.get('HX-Request') != 'true':
-        return redirect(_detail_url(installation_id, tab='runtime', runtime_view='jobs'))
+        return redirect(_detail_url(installation_id, tab='runtime'))
     return _response(
-        'integrations/source_control/github/partials/_runtime_jobs.html',
-        installation=installation,
-        runtime_table_embedded=True,
-        **_runtime_context(installation),
+        'integrations/partials/_runtime_history.html',
+        runtime_history_id='github-runtime-history',
+        runtime_history_loading_id='github-history-loading',
+        runtime_history_url=url_for('github_source_uat.runtime_history', installation_id=installation.id),
+        runtime_history_endpoint='github_source_uat.runtime_history',
+        runtime_history_route_args={'installation_id': installation.id},
+        runtime_history_detail_url=url_for('github_source_uat.detail', installation_id=installation.id),
+        runtime_history_detail_endpoint='github_source_uat.detail',
+        runtime_history_tab='runtime',
+        runtime_history_filters_enabled=True,
+        runtime_history_embedded=True,
+        provider_label='GitHub',
+        **_runtime_observation_context(installation),
     )
 
 
@@ -526,7 +574,6 @@ def runtime_deliveries(installation_id: int) -> ResponseReturnValue:
     return _response(
         'integrations/source_control/github/partials/_runtime_deliveries.html',
         installation=installation,
-        runtime_table_embedded=True,
         **_runtime_context(installation),
     )
 
@@ -616,13 +663,15 @@ def synchronize(installation_id: int) -> ResponseReturnValue:
     if not FlaskForm().validate_on_submit():
         abort(400)
     detail_url = url_for('github_source_uat.detail', installation_id=installation_id, tab='inventory')
+    is_htmx = request.headers.get('HX-Request') == 'true'
     feedback_status = 'info'
     feedback_title = 'Repository Sync Queued'
     feedback_message = (
         'Repository synchronization was requested. Review committed inventory after the worker completes.'
     )
+    sync_job = None
     try:
-        enqueue_source_repository_sync(
+        sync_job, _created = enqueue_source_repository_sync(
             requested_by_user_id=int(current_user.id),
             trigger_type='uat',
             installation_record_id=installation_id,
@@ -631,7 +680,7 @@ def synchronize(installation_id: int) -> ResponseReturnValue:
         feedback_status = 'warning'
         feedback_title = 'Repository Sync Blocked'
         feedback_message = 'Repository synchronization could not start. Review Full Validation and worker readiness.'
-    record_operational_activity(
+    feedback = record_operational_activity(
         user_id=int(current_user.id),
         event_type='source_control_repository_sync_' + ('queued' if feedback_status == 'info' else 'blocked'),
         status=feedback_status,
@@ -641,11 +690,39 @@ def synchronize(installation_id: int) -> ResponseReturnValue:
         metadata={
             'source_installation_id': installation.id,
             'integration_instance_id': installation.integration_instance_id,
-            'feedback_delivery': 'toast',
+            'feedback_delivery': 'toast' if feedback_status == 'warning' else 'activity_center',
         },
-        queue_feedback=True,
+        delivery_policy='deck_on_failure',
+        queue_feedback=feedback_status == 'warning' and not is_htmx,
     )
+    if is_htmx:
+        response = _render_inventory_content(
+            installation,
+            sync_job=sync_job,
+            refresh_registry=bool(sync_job and sync_job.is_terminal),
+            operation_feedback=feedback if feedback_status == 'warning' else _repository_sync_feedback(sync_job),
+        )
+        response.headers['HX-Trigger'] = '{"kaori:notifications-changed":{}}'
+        return response
     return redirect(detail_url)
+
+
+@github_uat_bp.get('/installations/<int:installation_id>/sync/status/<int:job_id>')
+@permission_required('integrations.manage')
+def synchronize_status(installation_id: int, job_id: int) -> ResponseReturnValue:
+    installation = _installation_or_404(installation_id)
+    job = _repository_sync_job(installation, job_id=job_id)
+    if job is None:
+        abort(404)
+    if request.headers.get('HX-Request') != 'true':
+        return redirect(_detail_url(installation_id, tab='inventory'))
+    response = _render_inventory_content(
+        installation,
+        sync_job=job,
+        refresh_registry=job.is_terminal,
+        operation_feedback=_repository_sync_feedback(job),
+    )
+    return validation_poll_response(response.get_data(as_text=True), snapshot=job_snapshot(job))
 
 
 @github_uat_bp.post('/installations/<int:installation_id>/delete')

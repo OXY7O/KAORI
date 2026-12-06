@@ -90,32 +90,24 @@ def test_execution_tabs_use_titles_without_duplicate_count_badges() -> None:
     assert 'job_stats.active),' not in workspace.split('{% set execution_tabs = [', 1)[1].split('] %}', 1)[0]
 
 
-def test_execution_overview_owns_one_shared_guide_for_all_three_tabs() -> None:
+def test_execution_headers_own_contextual_guides_and_overview_keeps_status_only() -> None:
     workspace = _read('_workspace.html')
     status_oob = _read('partials/_status_oob.html')
-
-    assert '{% import "components/info_tip.html" as info_tip %}' in workspace
-    assert workspace.count("info_tip.render('jobs-execution-overview-guide'") == 1
-    assert workspace.count("variant='guide'") == 1
-    assert "'Execution Overview'" in workspace
-    assert 'queued, running or retrying execution records' in workspace
-    assert 'committed execution ownership, progress and terminal outcomes' in workspace
-    assert 'demand-loaded Celery worker readiness' in workspace
-    assert 'worker readiness does not guarantee domain execution' in workspace
-
-    # The posture is independently swapped by HTMX. Guide must be its sibling,
-    # so auto-refresh cannot destroy the popover trigger.
-    posture_end = workspace.index('</span>', workspace.index('id="execution-overview-posture"'))
-    guide_start = workspace.index("info_tip.render('jobs-execution-overview-guide'")
-    assert posture_end < guide_start < workspace.index('</div>', guide_start)
+    assert 'info_tip.render(' not in workspace
     assert 'id="execution-overview-posture" hx-swap-oob="outerHTML"' in status_oob
-
-    for name in ('_active_jobs.html', '_registry.html', '_queue_activity.html'):
-        source = _read('partials/' + name)
-        assert 'components/info_tip.html' not in source
-        assert 'info_tip.render(' not in source
-        assert "variant='guide'" not in source
-
+    assert 'info_tip.render(' not in status_oob
+    active = _read('partials/_active_jobs.html')
     registry = _read('partials/_registry.html')
+    queues = _read('partials/_queue_activity.html')
+    for source, key in ((active, 'active'), (registry, 'registry'), (queues, 'queues')):
+        assert 'components/info_tip.html' in source
+        assert source.count(f"info_tip.render('jobs-execution-{key}-guide'") == 1
+        assert source.count("variant='guide'") == 1
+    assert "table_label.metadata_label(job_stats.active ~ ' Active', icon='activity')" in active
+    assert 'cancellation requires eligible state and operator permission' in active
+    assert 'table_label.result_count(job_pagination.total_items)' in registry
+    assert 'committed execution ownership' in registry
+    assert "table_label.count_text(job_queue_rows|length, 'Queue')" in queues
+    assert 'worker readiness does not guarantee domain execution' in queues
     assert 'data-lucide="list-checks" class="h-5 w-5"' in registry
     assert 'aria-hidden="true"' in registry

@@ -10,6 +10,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from app.access.rbac.decorators import permission_required
 from app.integrations.deletion import DeletionBlocked
+from app.integrations.origin_approval import require_origin_revision
 from app.integrations.registry.providers.harbor.application.forms import HarborInstanceForm
 from app.integrations.registry.providers.harbor.application.presentation import (
     HarborIndexQuery,
@@ -18,12 +19,11 @@ from app.integrations.registry.providers.harbor.application.presentation import 
 )
 from app.integrations.registry.providers.harbor.application.registration import (
     issue_registration_proof,
-    verify_registration_proof,
 )
 from app.integrations.registry.providers.harbor.application.service import (
-    create_harbor_instance,
     delete_harbor_instance,
     get_harbor_instance,
+    register_tested_harbor_instance,
     test_harbor_connection,
     update_harbor_instance,
 )
@@ -121,26 +121,29 @@ def new_instance() -> ResponseReturnValue:
         action = str(request.form.get('action') or 'save').strip().lower()
         if action == 'test':
             try:
+                origin_revision = require_origin_revision('harbor', values.endpoint)
                 test_harbor_connection(values)
-                registration_proof = issue_registration_proof(values=values, user_id=int(current_user.id))
+                registration_proof = issue_registration_proof(
+                    values=values,
+                    user_id=int(current_user.id),
+                    origin_revision=origin_revision,
+                )
             except (HarborError, ValueError) as exc:
                 connection_error = str(exc)
                 registration_proof = ''
         elif action == 'save':
-            verified, verification_message = verify_registration_proof(
-                token=registration_proof,
-                values=values,
-                user_id=int(current_user.id),
-            )
-            if not verified:
-                connection_error = verification_message
+            instance = None
+            try:
+                instance, connection_error = register_tested_harbor_instance(
+                    values=values,
+                    registration_proof=registration_proof,
+                    user_id=int(current_user.id),
+                )
+            except (CredentialEncryptionError, SQLAlchemyError, ValueError) as exc:
+                logger.exception('Could not register Harbor connection.')
+                connection_error = str(exc)
             else:
-                try:
-                    instance = create_harbor_instance(values)
-                except (CredentialEncryptionError, SQLAlchemyError, ValueError) as exc:
-                    logger.exception('Could not register Harbor connection.')
-                    connection_error = str(exc)
-                else:
+                if instance is not None:
                     _queue_feedback(
                         event_type='harbor_provider_registered',
                         status='success',
@@ -184,7 +187,13 @@ def test_new_instance_connection() -> ResponseReturnValue:
     else:
         values = form.to_input()
         try:
+            origin_revision = require_origin_revision('harbor', values.endpoint)
             result = test_harbor_connection(values)
+            registration_proof = issue_registration_proof(
+                values=values,
+                user_id=int(current_user.id),
+                origin_revision=origin_revision,
+            )
         except (HarborError, ValueError) as exc:
             feedback = record_operational_activity(
                 user_id=int(current_user.id),
@@ -201,7 +210,6 @@ def test_new_instance_connection() -> ResponseReturnValue:
             )
         else:
             connected = True
-            registration_proof = issue_registration_proof(values=values, user_id=int(current_user.id))
             feedback = record_operational_activity(
                 user_id=int(current_user.id),
                 event_type='harbor_connection_test',
@@ -279,7 +287,7 @@ def edit_instance(instance_id: int) -> ResponseReturnValue:
     if form.validate_on_submit():
         try:
             updated = update_harbor_instance(instance, form.to_input(existing_instance=instance))
-        except (CredentialEncryptionError, SQLAlchemyError, ValueError) as exc:
+        except (HarborError, CredentialEncryptionError, SQLAlchemyError, ValueError) as exc:
             logger.exception('Could not update Harbor connection %s.', instance_id)
             _queue_feedback(
                 event_type='harbor_provider_update_failed',

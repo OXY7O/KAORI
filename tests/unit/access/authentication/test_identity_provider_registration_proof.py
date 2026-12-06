@@ -57,6 +57,8 @@ def test_successful_proof_allows_only_original_actor_and_payload(app) -> None:
         ('key', 'another-provider'),
         ('display_name', 'Changed Name'),
         ('tls_mode', 'starttls'),
+        ('ca_trust_mode', 'custom'),
+        ('ca_pem', 'changed-public-ca'),
         ('user_filter', '(sAMAccountName=other)'),
         ('default_role_id', 1),
         ('jit_enabled', True),
@@ -95,3 +97,13 @@ def test_expired_proof_requires_retest(app, monkeypatch: pytest.MonkeyPatch) -> 
         valid, message = verify_registration_proof(token=proof, form=form, user_id=11)
         assert not valid
         assert 'expired' in message
+
+
+def test_password_reentry_does_not_embed_secret_in_registration_proof(app) -> None:
+    with app.test_request_context():
+        form = _form()
+        form.bind_password.data = 'synthetic-before'
+        proof = issue_registration_proof(form=form, user_id=11)
+        form.bind_password.data = 'synthetic-after'
+        assert verify_registration_proof(token=proof, form=form, user_id=11) == (True, '')
+        # The persistence service must independently revalidate the supplied value.

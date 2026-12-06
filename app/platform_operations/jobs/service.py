@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, cast
 from uuid import uuid4
@@ -13,7 +14,11 @@ from kombu.exceptions import OperationalError as KombuOperationalError
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 
-from app.common.job_execution_contract import job_operation_label
+from app.common.job_execution_contract import (
+    KUBESPRAY_APPLY_OPERATION,
+    REMOTE_PREFLIGHT_FACTS_OPERATION,
+    job_operation_label,
+)
 from app.extensions.db import db
 from app.models.audit import AuditEvent
 from app.models.job import JobExecution, JobExecutionSubscriber
@@ -29,6 +34,29 @@ class JobQuotaExceeded(RuntimeError):
 
 class JobCancellationNotAllowed(RuntimeError):
     pass
+
+
+class JobDomainReconciliationRequired(RuntimeError):
+    """A protected operation must use its owning domain's lifecycle writer."""
+
+
+def require_generic_job_creation(operation: str) -> None:
+    """Reject direct generic creation of a domain-owned execution operation."""
+    if operation in (KUBESPRAY_APPLY_OPERATION, REMOTE_PREFLIGHT_FACTS_OPERATION):
+        raise JobDomainReconciliationRequired('Infrastructure execution requires domain-owned admission.')
+
+
+def _requires_domain_reconciliation(job: JobExecution) -> bool:
+    # Operation identity, not a caller flag or mutable payload, controls the
+    # boundary. The protected pilot has no admitted lifecycle writer yet.
+    return getattr(job, 'operation', None) in (KUBESPRAY_APPLY_OPERATION, REMOTE_PREFLIGHT_FACTS_OPERATION)
+
+
+def _require_generic_lifecycle(job: JobExecution) -> None:
+    if _requires_domain_reconciliation(job):
+        raise JobDomainReconciliationRequired(
+            'Infrastructure execution requires domain-owned lifecycle reconciliation.'
+        )
 
 
 def _now() -> datetime:
@@ -161,6 +189,97 @@ def _enforce_quotas(
             raise JobQuotaExceeded('The target resource has reached its active job limit.')
 
 
+@dataclass(frozen=True, slots=True)
+class JobCreationSpec:
+    """Canonical persistence input; never domain execution authorization."""
+
+    job_type: str
+    operation: str
+    queue_name: str
+    workload_class: str
+    requested_by_user_id: int | None
+    integration_type: str | None = None
+    integration_instance_id: int | None = None
+    scope_type: str | None = None
+    scope_key: str | None = None
+    resource_group: str | None = None
+    parameters: dict[str, Any] | None = None
+    payload: dict[str, Any] | None = None
+    deduplication_key: str | None = None
+    priority: int | None = None
+    max_attempts: int = 3
+    celery_task_id: str | None = None
+    parent_job_id: int | None = None
+
+    def resolved_key(self) -> str:
+        return self.deduplication_key or build_deduplication_key(
+            self.job_type,
+            self.operation,
+            self.integration_type,
+            self.integration_instance_id,
+            self.scope_type,
+            self.scope_key,
+            fingerprint=payload_fingerprint(self.parameters),
+        )
+
+
+def stage_job_execution(spec: JobCreationSpec) -> tuple[JobExecution, bool]:
+    """Stage canonical job and initial subscriber without commit or dispatch.
+
+    The transaction owner must provide domain authorization and lock any
+    parent/resource invariants before calling. An existing active record
+    is returned unchanged; callers requiring exclusive creation must deny
+    that outcome. On any failure the caller must roll back, never dispatch.
+    """
+    key = spec.resolved_key()
+    _acquire_admission_locks(
+        f'job-dedup:{key}',
+        f'job-user:{spec.requested_by_user_id}' if spec.requested_by_user_id is not None else None,
+    )
+    acquire_resource_admission_locks(spec.resource_group)
+    existing = find_active_job(deduplication_key=key)
+    if existing is not None:
+        return existing, False
+
+    _enforce_quotas(
+        requested_by_user_id=spec.requested_by_user_id,
+        workload_class=spec.workload_class,
+        resource_group=spec.resource_group,
+    )
+    job = JobExecution()
+    job.job_type = spec.job_type
+    job.operation = spec.operation
+    job.workload_class = spec.workload_class
+    job.queue_name = spec.queue_name
+    job.priority = spec.priority if spec.priority is not None else DEFAULT_PRIORITIES.get(spec.workload_class, 5)
+    job.status = 'queued'
+    job.requested_by_user_id = spec.requested_by_user_id
+    job.integration_type = spec.integration_type
+    job.integration_instance_id = spec.integration_instance_id
+    job.scope_type = spec.scope_type
+    job.scope_key = spec.scope_key
+    job.resource_group = spec.resource_group
+    job.deduplication_key = key
+    job.active_deduplication_key = key
+    job.parameter_fingerprint = payload_fingerprint(spec.parameters)
+    job.payload_json = to_json_compatible(spec.payload or spec.parameters or {})
+    job.celery_task_id = spec.celery_task_id or str(uuid4())
+    job.parent_job_id = spec.parent_job_id
+    job.max_attempts = max(spec.max_attempts, 1)
+    job.queued_at = _now()
+    db.session.add(job)
+    db.session.flush()
+    if spec.requested_by_user_id is not None:
+        subscriber = JobExecutionSubscriber()
+        subscriber.job_execution_id = job.id
+        subscriber.user_id = spec.requested_by_user_id
+        subscriber.notify_on_completion = True
+        subscriber.last_seen_at = _now()
+        db.session.add(subscriber)
+        db.session.flush()
+    return job, True
+
+
 def create_or_attach_job(
     *,
     job_type: str,
@@ -181,64 +300,38 @@ def create_or_attach_job(
     celery_task_id: str | None = None,
     parent_job_id: int | None = None,
 ) -> tuple[JobExecution, bool]:
-    fingerprint = payload_fingerprint(parameters)
-    key = deduplication_key or build_deduplication_key(
-        job_type,
-        operation,
-        integration_type,
-        integration_instance_id,
-        scope_type,
-        scope_key,
-        fingerprint=fingerprint,
-    )
-    _acquire_admission_locks(
-        f'job-dedup:{key}',
-        f'job-user:{requested_by_user_id}' if requested_by_user_id is not None else None,
-    )
-    acquire_resource_admission_locks(resource_group)
-    existing = find_active_job(deduplication_key=key)
-    if existing is not None:
-        attach_job_subscriber(existing, requested_by_user_id)
-        return existing, False
-
-    _enforce_quotas(
-        requested_by_user_id=requested_by_user_id,
+    require_generic_job_creation(operation)
+    spec = JobCreationSpec(
+        job_type=job_type,
+        operation=operation,
+        queue_name=queue_name,
         workload_class=workload_class,
+        requested_by_user_id=requested_by_user_id,
+        integration_type=integration_type,
+        integration_instance_id=integration_instance_id,
+        scope_type=scope_type,
+        scope_key=scope_key,
         resource_group=resource_group,
+        parameters=parameters,
+        payload=payload,
+        deduplication_key=deduplication_key,
+        priority=priority,
+        max_attempts=max_attempts,
+        celery_task_id=celery_task_id,
+        parent_job_id=parent_job_id,
     )
-    job = JobExecution()
-    job.job_type = job_type
-    job.operation = operation
-    job.workload_class = workload_class
-    job.queue_name = queue_name
-    job.priority = priority if priority is not None else DEFAULT_PRIORITIES.get(workload_class, 5)
-    job.status = 'queued'
-    job.requested_by_user_id = requested_by_user_id
-    job.integration_type = integration_type
-    job.integration_instance_id = integration_instance_id
-    job.scope_type = scope_type
-    job.scope_key = scope_key
-    job.resource_group = resource_group
-    job.deduplication_key = key
-    job.active_deduplication_key = key
-    job.parameter_fingerprint = fingerprint
-    job.payload_json = to_json_compatible(payload or parameters or {})
-    job.celery_task_id = celery_task_id or str(uuid4())
-    job.parent_job_id = parent_job_id
-    job.max_attempts = max(max_attempts, 1)
-    job.queued_at = _now()
-    db.session.add(job)
     try:
-        db.session.commit()
+        job, created = stage_job_execution(spec)
+        if created:
+            db.session.commit()
+            return job, True
     except IntegrityError:
         db.session.rollback()
-        existing = find_active_job(deduplication_key=key)
-        if existing is None:
+        job = find_active_job(deduplication_key=spec.resolved_key())
+        if job is None:
             raise
-        attach_job_subscriber(existing, requested_by_user_id)
-        return existing, False
     attach_job_subscriber(job, requested_by_user_id)
-    return job, True
+    return job, False
 
 
 def get_job_by_public_id(public_id: str) -> JobExecution | None:
@@ -317,6 +410,7 @@ def mark_job_running(
     job = _lock_job_by_task_id(task_id)
     if job is None:
         return None
+    _require_generic_lifecycle(job)
     if job.is_terminal or job.status == 'cancel_requested':
         return job
     now = _now()
@@ -349,7 +443,10 @@ def update_job_progress(
     target: str | None = None,
 ) -> JobExecution | None:
     job = _lock_job_by_task_id(task_id)
-    if job is None or job.is_terminal or job.status == 'cancel_requested':
+    if job is None:
+        return None
+    _require_generic_lifecycle(job)
+    if job.is_terminal or job.status == 'cancel_requested':
         return job
     if current is not None:
         job.progress_current = max(current, 0)
@@ -405,6 +502,7 @@ def mark_job_succeeded(
     job = _lock_job_by_task_id(task_id)
     if job is None:
         return None
+    _require_generic_lifecycle(job)
     if job.is_terminal:
         return job
     if job.status == 'cancel_requested':
@@ -430,6 +528,7 @@ def mark_job_failed(task_id: str, *, error: Exception | str, error_code: str | N
     job = _lock_job_by_task_id(task_id)
     if job is None:
         return None
+    _require_generic_lifecycle(job)
     if job.is_terminal:
         return job
     if job.status == 'cancel_requested':
@@ -463,6 +562,10 @@ def mark_job_failed(task_id: str, *, error: Exception | str, error_code: str | N
 
 
 def request_job_cancel(job: JobExecution) -> JobExecution:
+    if _requires_domain_reconciliation(job):
+        raise JobCancellationNotAllowed(
+            'Infrastructure execution requires domain-owned cancellation and reconciliation.'
+        )
     if not job.is_active:
         return job
     job.status = 'cancel_requested'
@@ -478,6 +581,7 @@ def mark_job_retrying(task_id: str, *, message: str, error: Exception | str | No
     job = _lock_job_by_task_id(task_id)
     if job is None:
         return None
+    _require_generic_lifecycle(job)
     if job.is_terminal or job.status == 'cancel_requested':
         return job
     job.status = 'retrying'
@@ -495,6 +599,7 @@ def mark_job_canceled(task_id: str, *, message: str = 'Canceled') -> JobExecutio
     job = _lock_job_by_task_id(task_id)
     if job is None:
         return None
+    _require_generic_lifecycle(job)
     if job.is_terminal:
         return job
     _terminalize(job, 'canceled')
@@ -506,6 +611,8 @@ def mark_job_canceled(task_id: str, *, message: str = 'Canceled') -> JobExecutio
 
 
 def job_can_cancel(job: JobExecution) -> bool:
+    if _requires_domain_reconciliation(job):
+        return False
     return bool(
         job.status == 'queued'
         or (job.status in {'running', 'retrying'} and job.workload_class in HEAVY_WORKLOAD_CLASSES)
@@ -513,6 +620,10 @@ def job_can_cancel(job: JobExecution) -> bool:
 
 
 def cancel_job_execution(job: JobExecution, *, terminate: bool = False) -> JobExecution:
+    if _requires_domain_reconciliation(job):
+        raise JobCancellationNotAllowed(
+            'Infrastructure execution requires domain-owned cancellation and reconciliation.'
+        )
     if not job_can_cancel(job):
         raise JobCancellationNotAllowed(
             'Only queued jobs or cooperative analytics and forecasting jobs can be canceled.'
@@ -601,6 +712,10 @@ def recover_stale_jobs() -> dict[str, int]:
     expired = 0
     canceled = 0
     for job in candidates:
+        # Heartbeat loss or broker revoke is not proof that external mutation
+        # stopped. Keep the record and active slot until domain reconciliation.
+        if _requires_domain_reconciliation(job):
+            continue
         if (
             job.status == 'cancel_requested'
             and job.cancel_requested_at is not None

@@ -1,20 +1,38 @@
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
+from datetime import UTC, datetime
 from typing import Any
 
 from flask import current_app, url_for
+from flask_wtf.csrf import validate_csrf
+from werkzeug.datastructures import MultiDict
 
+from app.access.authentication.mfa.service import require_personal_factor_assurance
+from app.access.authentication.session import parse_authenticated_user_identifier
+from app.artifact_storage.database_cutover import stage_candidate_target
+from app.artifact_storage.legacy_adoption import legacy_adoption_values
+from app.artifact_storage.local_profile import validate_managed_local_directory
+from app.artifact_storage.runtime_lock import runtime_status_selection, storage_configuration_available
 from app.extensions.db import db
 from app.models.archive import ArchiveArtifact
+from app.models.job import JobExecution
 from app.models.user import User
 from app.platform_operations.data_lifecycle.retention.domains import get_archive_domain
 from app.platform_operations.data_lifecycle.retention.policy_service import get_policy, update_policy
 from app.platform_operations.data_lifecycle.retention.service import get_archive_download_path, verify_archive_artifact
-from app.platform_operations.data_lifecycle.retention.tasks import run_domain_retention_task
-from app.platform_operations.jobs.dispatcher import enqueue_canonical_job
+from app.platform_operations.data_lifecycle.retention.tasks import (
+    apply_archive_storage_task,
+    run_domain_retention_task,
+    verify_archive_storage_candidate_task,
+)
+from app.platform_operations.data_lifecycle.storage_candidate import (
+    require_candidate_target,
+    save_candidate,
+)
+from app.platform_operations.jobs.dispatcher import JobDispatchOptions, enqueue_canonical_job
 from app.platform_operations.notifications.feedback import OperationalDeliveryPolicy
-from app.platform_operations.notifications.service import record_operational_activity
+from app.platform_operations.notifications.service import record_operational_activity, stage_operational_activity
 
 
 def _int_value(values: Mapping[str, Any], name: str, default: int) -> int:
@@ -285,3 +303,298 @@ def verify_lifecycle_archive(*, archive_id: str, user_id: int) -> dict[str, Any]
 
 def lifecycle_archive_download(archive_id: str, *, kind: str):
     return get_archive_download_path(archive_id, kind=kind)
+
+
+class ArchiveStorageSubmissionError(Exception):
+    """Preserve the failed application stage for bounded HTTP feedback."""
+
+    def __init__(self, stage: str, error: Exception) -> None:
+        super().__init__(stage)
+        self.stage = stage
+        self.error = error
+
+
+def _storage_candidate_actor(
+    *,
+    actor_id: int,
+    session_identifier: str | None,
+    fresh: bool,
+    values: MultiDict[str, str],
+    simple_storage_configuration: bool = False,
+) -> User:
+    """Use the admitted local session for normal storage configuration."""
+    validate_csrf(values.get('csrf_token'))
+    presented_id, generation = parse_authenticated_user_identifier(session_identifier)
+    actor = db.session.get(User, actor_id, with_for_update={'of': User}, populate_existing=True)
+    if (
+        not fresh
+        and (not storage_configuration_available())
+        or actor is None
+        or (not actor.is_active)
+        or actor.is_external
+        or (actor.id != presented_id)
+        or (actor.auth_session_version != generation)
+        or (not actor.has_permission('platform_operations.manage_data_lifecycle'))
+    ):
+        raise ValueError('Unqualified actor.')
+    if not (simple_storage_configuration and storage_configuration_available()):
+        require_personal_factor_assurance(actor, values['current_password'], now=datetime.now(UTC), strict_primary=True)
+    return actor
+
+
+def _archive_configuration_epoch(values: MultiDict[str, str]) -> int:
+    selection = runtime_status_selection('archive')
+    epoch = int(values['epoch'])
+    if selection is None or selection.source == 'fenced' or selection.epoch != epoch:
+        raise ValueError('Archive storage authority changed. Refresh and retry.')
+    return epoch
+
+
+def _enqueue_storage_candidate_verification(revision: str, actor_id: int) -> tuple[JobExecution, bool]:
+    """Dispatch the canonical verification for save-and-verify and explicit retry."""
+    return enqueue_canonical_job(
+        task=verify_archive_storage_candidate_task,
+        task_kwargs={'revision': revision},
+        job_type='data_lifecycle',
+        operation='verify_storage_candidate',
+        queue_name=str(current_app.config.get('RETENTION_CELERY_QUEUE', 'maintenance')),
+        workload_class='maintenance',
+        requested_by_user_id=actor_id,
+        resource_group='archive-storage:s3-candidate',
+        scope_type='archive_storage_candidate',
+        scope_key='s3',
+        parameters={'revision': revision},
+        payload={'revision': revision},
+        max_attempts=1,
+        dispatch_options=JobDispatchOptions(
+            soft_time_limit_seconds=90, hard_time_limit_seconds=120, require_registered_worker=True
+        ),
+    )
+
+
+def _enqueue_archive_configuration(
+    *,
+    actor_id: int,
+    auth_generation: int,
+    epoch: int,
+    backend: str,
+    revision: str | None,
+    local_path: str | None = None,
+) -> tuple[JobExecution, bool]:
+    payload = {
+        'backend': backend,
+        'revision': revision,
+        'epoch': epoch,
+        'auth_generation': auth_generation,
+        'configuration_only': True,
+        'local_path': local_path,
+    }
+    return enqueue_canonical_job(
+        task=apply_archive_storage_task,
+        task_kwargs={},
+        job_type='data_lifecycle',
+        operation='apply_archive_storage',
+        queue_name=str(current_app.config.get('RETENTION_CELERY_QUEUE', 'maintenance')),
+        workload_class='maintenance',
+        requested_by_user_id=actor_id,
+        resource_group='archive-storage:s3-candidate',
+        scope_type='archive_storage_candidate',
+        scope_key='apply',
+        parameters=payload,
+        payload=payload,
+        max_attempts=1,
+        dispatch_options=JobDispatchOptions(
+            soft_time_limit_seconds=240, hard_time_limit_seconds=300, require_registered_worker=True
+        ),
+    )
+
+
+def submit_archive_local_configuration(
+    *, actor_id: int, session_identifier: str | None, fresh: bool, values: MultiDict[str, str], has_files: bool
+) -> tuple[int, int]:
+    stage = 'authorization'
+    try:
+        if not storage_configuration_available():
+            raise ValueError('PostgreSQL storage configuration is required.')
+        actor = _storage_candidate_actor(
+            actor_id=actor_id,
+            session_identifier=session_identifier,
+            fresh=fresh,
+            values=values,
+            simple_storage_configuration=True,
+        )
+        stage = 'input'
+        fields = {'csrf_token', 'epoch', 'local_path'}
+        if set(values) != fields or has_files or any(len(values.getlist(key)) != 1 for key in fields):
+            raise ValueError('Invalid storage configuration.')
+        stage = 'selection'
+        epoch = _archive_configuration_epoch(values)
+        stage = 'local_destination'
+        local_path = str(validate_managed_local_directory(values['local_path'].strip(), domain='archive'))
+        actor_id, generation = (actor.id, actor.auth_session_version)
+        stage = 'audit'
+        db.session.commit()
+        stage = 'dispatch'
+        job, _created = _enqueue_archive_configuration(
+            actor_id=actor_id,
+            auth_generation=generation,
+            epoch=epoch,
+            backend='local',
+            revision=None,
+            local_path=local_path,
+        )
+        job_id = job.id
+        return actor_id, job_id
+    except Exception as exc:
+        db.session.rollback()
+        raise ArchiveStorageSubmissionError(stage, exc) from exc
+
+
+def save_archive_storage_configuration(
+    *,
+    actor_id: int,
+    session_identifier: str | None,
+    fresh: bool,
+    values: MultiDict[str, str],
+    has_files: bool,
+    load_uploaded_ca: Callable[[], bytes | None],
+) -> tuple[int, int, str, bool, bool, int | None]:
+    stage = 'authorization'
+    try:
+        explicit_tls = storage_configuration_available()
+        combined = explicit_tls and values.get('configure_and_verify') == 'true'
+        actor = _storage_candidate_actor(
+            actor_id=actor_id,
+            session_identifier=session_identifier,
+            fresh=fresh,
+            values=values,
+            simple_storage_configuration=combined,
+        )
+        fields = {
+            'csrf_token',
+            'revision',
+            'endpoint_url',
+            'bucket',
+            'region',
+            'prefix',
+            'force_path_style',
+            'access_key_id',
+            'secret_access_key',
+        }
+        stage = 'input'
+        if explicit_tls:
+            fields.add('trust_mode')
+        activate = combined and values.get('activate_storage') == 'true'
+        if combined:
+            fields.add('configure_and_verify')
+            if activate:
+                fields.update({'activate_storage', 'epoch'})
+        else:
+            fields.add('current_password')
+        adoption_fields = {'csrf_token', 'current_password', 'revision', 'adopt_existing'}
+        submitted = set(values)
+        if submitted not in (fields, adoption_fields) or any(len(values.getlist(key)) != 1 for key in submitted):
+            raise ValueError('Invalid candidate input.')
+        adopting = submitted == adoption_fields
+        if storage_configuration_available() and adopting:
+            raise ValueError('Invalid candidate input.')
+        if activate:
+            epoch = _archive_configuration_epoch(values)
+        else:
+            epoch = None
+        if has_files and (adopting or not explicit_tls):
+            raise ValueError('Unexpected storage CA file.')
+        if adopting:
+            if values['adopt_existing'] != 'true' or values['revision'] != '':
+                raise ValueError('Legacy adoption requires an empty candidate.')
+            revision = save_candidate(legacy_adoption_values('archive'))
+        else:
+            uploaded_ca = load_uploaded_ca() if explicit_tls else None
+            revision = save_candidate(values)
+            if explicit_tls:
+                stage = 'candidate_target'
+                db.session.flush()
+                stage_candidate_target(
+                    'archive',
+                    revision,
+                    trust_mode=values['trust_mode'],
+                    uploaded_ca=uploaded_ca,
+                    require_custom_ca_file=True,
+                )
+        actor_id, generation = (actor.id, actor.auth_session_version)
+        stage = 'audit'
+        stage_operational_activity(
+            user_id=actor.id,
+            event_type='archive_storage_database_candidate',
+            status='info',
+            title='Archive S3 Configuration Adopted' if adopting else 'Archive S3 candidate saved',
+            message='Independent encrypted candidate saved; active Archive storage is unchanged.',
+            metadata={
+                'revision': revision,
+                'outcome': 'legacy_adopted' if adopting else 'saved',
+                'feedback_delivery': 'activity_center',
+            },
+        )
+        db.session.commit()
+        return actor_id, generation, revision, combined, activate, epoch
+    except Exception as exc:
+        db.session.rollback()
+        raise ArchiveStorageSubmissionError(stage, exc) from exc
+
+
+def dispatch_archive_candidate_configuration(
+    *, actor_id: int, generation: int, revision: str, activate: bool, epoch: int | None
+) -> tuple[JobExecution, bool]:
+    stage = 'dispatch'
+    try:
+        if activate and epoch is not None:
+            job, created = _enqueue_archive_configuration(
+                actor_id=actor_id, auth_generation=generation, epoch=epoch, backend='s3', revision=revision
+            )
+        else:
+            job, created = _enqueue_storage_candidate_verification(revision, actor_id)
+        return job, created
+    except Exception as exc:
+        db.session.rollback()
+        raise ArchiveStorageSubmissionError(stage, exc) from exc
+
+
+def submit_archive_candidate_verification(
+    *, actor_id: int, session_identifier: str | None, fresh: bool, values: MultiDict[str, str]
+) -> tuple[int, str, JobExecution, bool]:
+    stage = 'authorization'
+    try:
+        simple_retry = storage_configuration_available() and values.get('simple_configuration') == 'true'
+        actor = _storage_candidate_actor(
+            actor_id=actor_id,
+            session_identifier=session_identifier,
+            fresh=fresh,
+            values=values,
+            simple_storage_configuration=simple_retry,
+        )
+        fields = {'csrf_token', 'revision'}
+        fields.add('simple_configuration' if simple_retry else 'current_password')
+        if set(values) != fields or any(len(values.getlist(key)) != 1 for key in fields):
+            raise ValueError('Invalid verification input.')
+        revision = values['revision']
+        target_bound = stage_candidate_target('archive', revision)
+        require_candidate_target(revision)
+        actor_id = actor.id
+        stage_operational_activity(
+            user_id=actor_id,
+            event_type='archive_storage_database_candidate',
+            status='info',
+            title='Archive S3 candidate verification requested',
+            message='Synthetic checksum verification requested; retention and historical artifacts are unchanged.',
+            metadata={
+                'revision': revision,
+                'outcome': 'verification_requested',
+                'target_authority_committed': target_bound,
+            },
+        )
+        db.session.commit()
+        job, created = _enqueue_storage_candidate_verification(revision, actor_id)
+        return actor_id, revision, job, created
+    except Exception as exc:
+        db.session.rollback()
+        raise ArchiveStorageSubmissionError(stage, exc) from exc

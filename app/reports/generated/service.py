@@ -12,7 +12,11 @@ from sqlalchemy import (
     or_,
     select,
 )
+from sqlalchemy.exc import SQLAlchemyError
 
+from app.artifact_storage.artifact_binding import require_exact_binding
+from app.artifact_storage.runtime_lock import StorageRuntimeBusy, runtime_selection, storage_runtime_lock
+from app.artifact_storage.runtime_state import StorageRuntimeFenced
 from app.common.job_execution_presentation import present_job_execution
 from app.common.pagination import (
     PER_PAGE_OPTIONS,
@@ -26,17 +30,31 @@ from app.models.job import JobExecution
 from app.models.object_storage import ObjectStorageSystem
 from app.models.report import Report
 from app.models.user import User
-from app.reports.catalog import REPORT_TYPE_SPECS
 from app.reports.export.artifacts import get_report_artifact_format
 from app.reports.generate.service import REPORT_TYPE_OPTIONS
 from app.reports.generated.presentation_formatters import (
+    REPORT_TYPE_LABELS as REPORT_TYPE_LABELS,
+)
+from app.reports.generated.presentation_formatters import (
     _format_datetime,
+    _format_file_size,
     _format_period,
     _format_report_domain,
+    _format_sections,
     _format_source_badge,
     _format_source_kind,
+    _format_storage_backend_label,
+    _get_report_visual_icon,
+    _parse_storage_location,
     _safe_int,
 )
+from app.reports.generated.presentation_formatters import (
+    _get_known_section_options as _get_known_section_options,
+)
+from app.reports.generated.presentation_formatters import (
+    format_report_type as format_report_type,
+)
+from app.reports.revisions import revision_history
 from app.reports.scope import (
     ARTIFACT_REGISTRY_INSTANCE_ASSET_TYPE,
     KUBERNETES_CLUSTER_ASSET_TYPE,
@@ -48,10 +66,8 @@ from app.reports.storage.service import (
     get_configured_storage_backend_name,
     get_report_storage_backend_status,
     probe_report_artifact,
+    probe_report_record,
 )
-
-REPORT_TYPE_LABELS = {spec.value: spec.label for spec in REPORT_TYPE_SPECS}
-
 
 STATUS_LABELS = {
     'requested': 'Requested',
@@ -132,7 +148,7 @@ def get_generated_reports_payload(
     summary_cards = get_summary_cards()
     has_pending_reports = _has_pending_reports_for_filters(selected_filters)
     unavailable_artifacts = sum(
-        1 for item in reports if item.get('file_path') and not bool(item.get('storage_reachable', True))
+        1 for item in reports if item.get('file_path') and item.get('storage_reachable') is False
     )
     if not bool(backend_status.get('available', False)):
         storage_notice = str(backend_status.get('description') or '').strip() or (
@@ -142,8 +158,8 @@ def get_generated_reports_payload(
     elif unavailable_artifacts:
         storage_notice = (
             f'{unavailable_artifacts} artifact(s) on this page could not be verified because '
-            'their storage backend is unreachable. Report records remain available; download '
-            'actions stay paused until connectivity returns.'
+            'their storage access is unavailable or unqualified. Report records remain available; download '
+            'actions for affected references are paused until storage is restored.'
         )
     else:
         storage_notice = None
@@ -193,6 +209,8 @@ def _get_active_report_generation_ids(reports: Sequence[Report]) -> set[int]:
 
 def get_report_detail_payload(
     report_id: int,
+    *,
+    revision_page: Any = 1,
 ) -> dict[str, Any]:
     report = db.session.get(
         Report,
@@ -221,7 +239,13 @@ def get_report_detail_payload(
         user_map,
         active_generation_report_ids=_get_active_report_generation_ids([report]),
     )
+    history = revision_history(report, page=revision_page)
+    if history and history['latest_id'] != report.id:
+        report_detail['can_generate_artifact'] = False
     artifact_access = report_detail['artifact_access']
+    from app.reports.storage.historical_recovery import presentation as historical_recovery_presentation
+
+    reconnect = historical_recovery_presentation(report) if getattr(report, 'storage_disconnect', None) else {}
     job = db.session.get(JobExecution, report.job_execution_id) if report.job_execution_id else None
     job_execution = present_job_execution(job) if job else None
     should_poll = report.status in PENDING_STATUSES or bool(job_execution and job_execution['is_active'])
@@ -231,6 +255,8 @@ def get_report_detail_payload(
         'page_subtitle': 'Review report request metadata, selected sections, lifecycle status, retained artifact evidence, and export readiness from one record.',
         'report': report_detail,
         'job_execution': job_execution,
+        'historical_reconnect': reconnect,
+        'revision_history': history,
         'artifact_access_notice': get_report_artifact_access_notice(
             report,
             artifact_access,
@@ -697,6 +723,28 @@ def get_generated_scope_labels(asset_type: str, namespace: str | None) -> tuple[
     return 'Kubernetes Cluster', namespace or 'All Namespaces'
 
 
+def _can_download_artifact(
+    report: Report, artifact_access: Mapping[str, Any], file_exists: bool, verify_artifact: bool
+) -> bool:
+    # Registry metadata is not an existence probe. A reachable reference may be opened,
+    # but only the detail/download path can claim that the artifact was verified.
+    return (
+        report.status in ['ready', 'archived']
+        and bool(report.file_path)
+        and (
+            (
+                bool(artifact_access.get('reachable', False))
+                and (
+                    file_exists
+                    if bool(artifact_access.get('verified', verify_artifact))
+                    else artifact_access.get('state') == 'referenced'
+                )
+            )
+            or (not verify_artifact and artifact_access.get('state') == 'retained_reference')
+        )
+    )
+
+
 def _serialize_report(
     report: Report,
     cluster_map: dict[str, str],
@@ -710,14 +758,26 @@ def _serialize_report(
         report.status,
     )
 
-    artifact_access = (
-        _probe_report_file(report.file_path)
-        if verify_artifact
-        else _summarize_report_file_reference(
-            report.file_path,
-            active_backend_status=active_backend_status,
+    disconnected = getattr(report, 'storage_disconnect', None)
+    if disconnected is not None:
+        artifact_access = {
+            'exists': False,
+            'reachable': None,
+            'backend': 's3',
+            'backend_label': 'S3-compatible Storage',
+            'state': 'disconnected',
+            'verified': False,
+        }
+    else:
+        artifact_access = (
+            (_probe_report_file(report.file_path) if report.storage_binding is None else probe_report_record(report))
+            if verify_artifact
+            else _summarize_report_file_reference(
+                report.file_path,
+                storage_binding=report.storage_binding,
+                active_backend_status=active_backend_status,
+            )
         )
-    )
     file_exists = bool(artifact_access['exists'])
 
     file_state = _get_file_state(
@@ -725,25 +785,16 @@ def _serialize_report(
         artifact_access,
     )
     storage_location = _parse_storage_location(
-        report.file_path,
+        disconnected.get('original_uri') if isinstance(disconnected, dict) else report.file_path,
     )
     artifact_format = get_report_artifact_format(report.output_format)
     active_backend_status = dict(active_backend_status or get_report_storage_backend_status())
-    can_generate_artifact = report.status in ['requested', 'failed', 'ready'] and bool(
-        active_backend_status.get('write_available', False)
+    can_generate_artifact = (
+        disconnected is None
+        and report.status in ['requested', 'failed', 'ready']
+        and bool(active_backend_status.get('write_available', False))
     )
-    # Registry metadata is not an existence probe. A reachable reference may be opened,
-    # but only the detail/download path can claim that the artifact was verified.
-    can_download_artifact = (
-        report.status in ['ready', 'archived']
-        and bool(report.file_path)
-        and bool(artifact_access.get('reachable', False))
-        and (
-            file_exists
-            if bool(artifact_access.get('verified', verify_artifact))
-            else artifact_access.get('state') == 'referenced'
-        )
-    )
+    can_download_artifact = _can_download_artifact(report, artifact_access, file_exists, verify_artifact)
     scope_asset_type = str(getattr(report, 'scope_asset_type', '') or '')
     # Registry reports carry a committed label snapshot: avoid a per-row IntegrationInstance lookup.
     scope = resolve_report_scope(report) if scope_asset_type != ARTIFACT_REGISTRY_INSTANCE_ASSET_TYPE else None
@@ -760,6 +811,8 @@ def _serialize_report(
 
     return {
         'id': report.id,
+        'revision_number': getattr(report, 'revision_number', 1),
+        'has_revision_series': bool(getattr(report, 'revision_series', None)),
         'name': report.name,
         'report_type': format_report_type(
             report.report_type,
@@ -821,7 +874,7 @@ def _serialize_report(
         ),
         'file_path': report.file_path or '',
         'file_exists': file_exists,
-        'storage_reachable': bool(artifact_access['reachable']),
+        'storage_reachable': artifact_access['reachable'],
         'artifact_access': artifact_access,
         'file_state': file_state,
         'storage_backend': storage_location['backend'],
@@ -830,7 +883,9 @@ def _serialize_report(
         'storage_uri_display': storage_location['display'],
         'can_generate_artifact': can_generate_artifact,
         'generate_artifact_label': (
-            f'Regenerate {artifact_format.label}' if report.status == 'ready' else f'Generate {artifact_format.label}'
+            'Generate New Revision'
+            if report.file_path or report.status == 'ready'
+            else ('Retry with Latest Data' if report.status == 'failed' else f'Generate {artifact_format.label}')
         ),
         'can_archive_report': report.status in ARCHIVABLE_STATUSES
         and report.id not in (active_generation_report_ids or set()),
@@ -842,6 +897,7 @@ def _serialize_report(
 def _summarize_report_file_reference(
     file_path: str | None,
     *,
+    storage_binding: object = None,
     active_backend_status: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Return list-safe artifact state without per-row object-storage HEAD checks.
@@ -874,6 +930,25 @@ def _summarize_report_file_reference(
             'verified': False,
         }
 
+    if storage_binding is not None:
+        # Qualify committed metadata without opening a provider or loading credentials.
+        # Active readiness cannot describe another backend or historical revision.
+        state, reachable = _summarize_bound_reference(
+            file_path,
+            backend_name,
+            storage_location['object_key'],
+            storage_binding,
+        )
+        if state != 'active_reference':
+            return {
+                'exists': False,
+                'reachable': reachable,
+                'backend': backend_name,
+                'backend_label': storage_location['backend_label'],
+                'state': state,
+                'verified': False,
+            }
+
     if active_backend_status is not None and backend_name == _get_active_storage_backend_name():
         backend_status = dict(active_backend_status)
     else:
@@ -890,6 +965,33 @@ def _summarize_report_file_reference(
         'state': 'referenced' if reachable else 'unavailable',
         'verified': False,
     }
+
+
+def _summarize_bound_reference(
+    file_path: str,
+    backend: str,
+    key: str,
+    binding: object,
+) -> tuple[str, bool | None]:
+    try:
+        if file_path != f'{backend}:{key}':
+            raise ValueError('Bound report URI is not canonical.')
+        with storage_runtime_lock('report'):
+            selection = runtime_selection('report')
+            if selection.source != 'committed':
+                raise ValueError('Committed report authority is unavailable.')
+            identity = require_exact_binding('report', backend, binding, object_keys=[key])
+            if (
+                selection.backend == backend
+                and selection.target_digest == identity['target_digest']
+                and (backend != 's3' or selection.revision == identity['revision'])
+            ):
+                return 'active_reference', None
+            # Historical metadata is qualified, but current reachability is unknown.
+            # The guarded detail/download route checks the exact bound object.
+            return 'retained_reference', None
+    except (ValueError, OSError, SQLAlchemyError, StorageRuntimeBusy, StorageRuntimeFenced):
+        return 'unavailable', False
 
 
 def _get_status_meta(
@@ -943,7 +1045,9 @@ def _serialize_report_detail(
         'sections_count': len(
             report.sections_as_list(),
         ),
-        'file_path': report.file_path or 'Not generated yet',
+        'file_path': report_item['storage_uri_display']
+        if getattr(report, 'storage_disconnect', None) is not None
+        else report.file_path or 'Not generated yet',
         'file_size': _format_file_size(
             report.file_size_bytes,
         ),
@@ -1005,7 +1109,9 @@ def restore_archived_report_record(
             'Archived report has no storage metadata. Recover the retained storage reference before restoring this historical record.',
         )
 
-    artifact_access = _probe_report_file(report.file_path)
+    artifact_access = (
+        _probe_report_file(report.file_path) if report.storage_binding is None else probe_report_record(report)
+    )
     if not bool(artifact_access.get('reachable', True)):
         return False, 'Archived report storage is temporarily unavailable. Restore connectivity and retry.'
 
@@ -1021,235 +1127,6 @@ def restore_archived_report_record(
     return True, 'Archived report restored successfully.'
 
 
-def _format_sections(
-    sections: list[str],
-) -> list[dict[str, str]]:
-    section_label_map = {option['value']: option['label'] for option in _get_known_section_options()}
-
-    return [
-        {
-            'value': section,
-            'label': section_label_map.get(
-                section,
-                section.replace(
-                    '_',
-                    ' ',
-                ).title(),
-            ),
-        }
-        for section in sections
-    ]
-
-
-def _get_known_section_options() -> list[dict[str, str]]:
-    return [
-        {
-            'value': 'executive_summary',
-            'label': 'Executive Summary',
-        },
-        {
-            'value': 'analytics_summary',
-            'label': 'Analytics Summary',
-        },
-        {
-            'value': 'resource_snapshot',
-            'label': 'Resource Snapshot',
-        },
-        {
-            'value': 'cpu_utilization',
-            'label': 'CPU Utilization',
-        },
-        {
-            'value': 'memory_utilization',
-            'label': 'Memory Utilization',
-        },
-        {
-            'value': 'storage_utilization',
-            'label': 'Storage Utilization',
-        },
-        {
-            'value': 'pod_utilization',
-            'label': 'Pod Utilization',
-        },
-        {
-            'value': 'node_resource_detail',
-            'label': 'Node Resource Detail',
-        },
-        {
-            'value': 'worker_capacity_summary',
-            'label': 'Worker Capacity Summary',
-        },
-        {
-            'value': 'resource_allocation_headroom',
-            'label': 'Resource Allocation & Headroom',
-        },
-        {
-            'value': 'capacity_pressure_risk',
-            'label': 'Capacity & Pressure Risk',
-        },
-        {
-            'value': 'storage_capacity',
-            'label': 'Storage Capacity',
-        },
-        {
-            'value': 'filesystem_summary',
-            'label': 'Filesystem Summary',
-        },
-        {
-            'value': 'persistent_volume_summary',
-            'label': 'Persistent Volume Summary',
-        },
-        {
-            'value': 'persistent_volume_claims',
-            'label': 'Persistent Volume Claims',
-        },
-        {
-            'value': 'tenant_quota',
-            'label': 'Tenant Quota',
-        },
-        {
-            'value': 'tenant_quota_summary',
-            'label': 'Tenant Quota Summary',
-        },
-        {
-            'value': 'workload_resource_mapping',
-            'label': 'Workload Resource Mapping',
-        },
-        {
-            'value': 'request_limit_coverage',
-            'label': 'Request & Limit Coverage',
-        },
-        {
-            'value': 'namespace_breakdown',
-            'label': 'Namespace Breakdown',
-        },
-        {
-            'value': 'forecast_summary',
-            'label': 'Forecast Summary',
-        },
-        {
-            'value': 'cpu_forecast',
-            'label': 'CPU Forecast',
-        },
-        {
-            'value': 'memory_forecast',
-            'label': 'Memory Forecast',
-        },
-        {
-            'value': 'storage_forecast',
-            'label': 'Storage Forecast',
-        },
-        {
-            'value': 'pod_forecast',
-            'label': 'Pod Forecast',
-        },
-        {
-            'value': 'capacity_projection',
-            'label': 'Capacity Projection',
-        },
-        {
-            'value': 'top_namespace_consumers',
-            'label': 'Top Namespace Consumers',
-        },
-        {
-            'value': 'top_workload_consumers',
-            'label': 'Top Workload Consumers',
-        },
-        {
-            'value': 'top_pod_consumers',
-            'label': 'Top Pod Consumers',
-        },
-        {
-            'value': 'resource_hotspots',
-            'label': 'Resource Hotspots',
-        },
-        {
-            'value': 'active_alerts',
-            'label': 'Active Alerts',
-        },
-        {
-            'value': 'alert_severity_summary',
-            'label': 'Alert Severity Summary',
-        },
-        {
-            'value': 'anomaly_context',
-            'label': 'Anomaly Context',
-        },
-        {
-            'value': 'affected_resources',
-            'label': 'Affected Resources',
-        },
-        {
-            'value': 'storage_risk',
-            'label': 'Storage Risk',
-        },
-        {
-            'value': 'risk_overview',
-            'label': 'Risk Overview',
-        },
-        {
-            'value': 'operational_recommendations',
-            'label': 'Operational Recommendations',
-        },
-    ]
-
-
-def _get_report_visual_icon(value: str) -> str:
-    """Return a stable Lucide icon for Generated Reports presentation."""
-
-    normalized = (value or '').strip().lower()
-
-    if 'inventory' in normalized:
-        return 'boxes'
-    if 'alert' in normalized or 'anomal' in normalized:
-        return 'siren'
-    if 'forecast' in normalized:
-        return 'trending-up'
-    if 'capacity' in normalized:
-        return 'gauge'
-    if 'storage' in normalized:
-        return 'hard-drive'
-    if 'workload' in normalized:
-        return 'layers-3'
-    if 'consumer' in normalized:
-        return 'bar-chart-3'
-    if 'utilization' in normalized:
-        return 'activity'
-    if 'tls' in normalized or 'certificate' in normalized or 'governance' in normalized:
-        return 'shield-check'
-    if 'analytics' in normalized or 'overview' in normalized:
-        return 'chart-no-axes-combined'
-
-    return 'file-text'
-
-
-def format_report_type(
-    value: str,
-) -> str:
-    return REPORT_TYPE_LABELS.get(
-        value,
-        value.replace(
-            '_',
-            ' ',
-        ).title(),
-    )
-
-
-def _format_file_size(
-    value: int | None,
-) -> str:
-    if value is None:
-        return 'Not Available'
-
-    if value < 1024:
-        return f'{value} B'
-
-    if value < 1024 * 1024:
-        return f'{value / 1024:.2f} KB'
-
-    return f'{value / (1024 * 1024):.2f} MB'
-
-
 def _get_active_storage_backend_name() -> str:
     try:
         return get_configured_storage_backend_name()
@@ -1257,75 +1134,10 @@ def _get_active_storage_backend_name() -> str:
         return 'local'
 
 
-def _parse_storage_location(
-    file_path: str | None,
-) -> dict[str, str]:
-    if not file_path:
-        return {
-            'backend': 'none',
-            'backend_label': 'Not generated',
-            'object_key': '',
-            'display': 'Not generated yet',
-        }
-
-    value = str(
-        file_path,
-    ).strip()
-
-    if ':' not in value:
-        return {
-            'backend': 'invalid',
-            'backend_label': 'Invalid Storage URI',
-            'object_key': value,
-            'display': value,
-        }
-
-    backend, object_key = value.split(
-        ':',
-        1,
-    )
-    backend = backend.lower().strip()
-    object_key = object_key.strip().lstrip('/')
-
-    backend_labels = {
-        'local': 'Local Filesystem',
-        's3': 'S3-compatible Storage',
-    }
-
-    return {
-        'backend': backend or 'invalid',
-        'backend_label': backend_labels.get(
-            backend,
-            backend.replace(
-                '-',
-                ' ',
-            ).title()
-            if backend
-            else 'Invalid Storage URI',
-        ),
-        'object_key': object_key or value,
-        'display': value,
-    }
-
-
 def _probe_report_file(
     file_path: str | None,
 ) -> dict[str, Any]:
     return probe_report_artifact(file_path)
-
-
-def _format_storage_backend_label(
-    backend_name: str,
-) -> str:
-    normalized_backend = str(backend_name or '').lower().strip()
-
-    if normalized_backend == 's3':
-        return 'S3-Compatible Storage'
-
-    if normalized_backend == 'local':
-        return 'Local Storage'
-
-    return 'Report Storage'
 
 
 def get_report_artifact_access_notice(
@@ -1355,6 +1167,22 @@ def _get_file_state(
 ) -> dict[str, str]:
     file_exists = bool(artifact_access.get('exists'))
     storage_reachable = bool(artifact_access.get('reachable', True))
+
+    if artifact_access.get('state') == 'disconnected':
+        return {
+            'label': 'Storage Disconnected',
+            'description': 'Previous artifact access was disconnected by operator choice. Create a new report if needed.',
+            'tone': 'gray',
+            'icon': 'archive',
+        }
+
+    if artifact_access.get('state') == 'retained_reference':
+        return {
+            'label': 'Retained Reference',
+            'description': 'Historical binding is qualified; exact availability is checked on detail or download.',
+            'tone': 'gray',
+            'icon': 'archive',
+        }
 
     if report.file_path and not storage_reachable:
         return {
@@ -1653,3 +1481,31 @@ def _get_report_status_counts() -> dict[str, int]:
         ).group_by(Report.status)
     ).all()
     return {str(status): int(count or 0) for status, count in rows}
+
+
+def get_historical_reconnect_job(
+    *,
+    job_id: int,
+    report_id: int,
+    actor_user_id: int,
+) -> dict[str, int | bool] | None:
+    """Read reconnect evidence bound to the requesting actor and report."""
+    from app.platform_operations.jobs.constants import ACTIVE_JOB_STATUSES
+
+    job = db.session.get(JobExecution, job_id)
+
+    if (
+        job is None
+        or job.requested_by_user_id != actor_user_id
+        or job.job_type != 'report_storage'
+        or job.operation != 'recover_same_target'
+        or job.scope_key != 's3-recovery'
+        or (job.payload_json or {}).get('reconnect_report_id') != report_id
+    ):
+        return None
+
+    return {
+        'id': job.id,
+        'pending': job.status in ACTIVE_JOB_STATUSES,
+        'restored': (job.status == 'succeeded' and (job.result_summary_json or {}).get('outcome') == 'reconnected'),
+    }

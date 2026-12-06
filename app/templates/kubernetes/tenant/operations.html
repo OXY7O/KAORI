@@ -109,8 +109,8 @@
                                                         variant='neutral') }}
                         </div>
                         {% set allocation_registry_tabs = [
-                                                    ('tenant-quota', 'Tenant Quota', 'shield-alert', url_for('tenant.operations', tab='allocation-drift', ops_view='tenant-quota')),
-                                                    ('shared-allocation', 'Shared Allocation', 'layers-3', url_for('tenant.operations', tab='allocation-drift', ops_view='shared-allocation'))
+                                                    ('tenant-quota', 'Tenant Quota', 'shield-alert', url_for('tenant.operations', tab='allocation-drift', ops_view='tenant-quota'), table_label.count_text(capsule_tenant_quota_drift_pagination.total_items, 'Drift') if capsule_tenant_quota_drift_pagination is defined and capsule_tenant_quota_drift_pagination is not none else none),
+                                                    ('shared-allocation', 'Shared Allocation', 'layers-3', url_for('tenant.operations', tab='allocation-drift', ops_view='shared-allocation'), table_label.count_text(capsule_shared_drift_pagination.total_items, 'Drift') if capsule_shared_drift_pagination is defined and capsule_shared_drift_pagination is not none else none)
                                                 ] %}
                         <section id="tenant-drift-allocation-registry"
                                  class="min-w-0 overflow-hidden rounded-2xl border border-outline-default bg-surface-card shadow-sm"
@@ -165,9 +165,9 @@
                                                         variant='neutral') }}
                         </div>
                         {% set operational_registry_tabs = [
-                                                    ('namespace-drift', 'Namespace Drift', 'refresh-cw', url_for('tenant.operations', tab='operational-reconcile', ops_view='namespace-drift')),
-                                                    ('access-reconciliation', 'Access Reconciliation', 'key-round', url_for('tenant.operations', tab='operational-reconcile', ops_view='access-reconciliation')),
-                                                    ('provider-authority', 'Provider Authority', 'shield-check', url_for('tenant.operations', tab='operational-reconcile', ops_view='provider-authority'))
+                                                    ('namespace-drift', 'Namespace Drift', 'refresh-cw', url_for('tenant.operations', tab='operational-reconcile', ops_view='namespace-drift'), table_label.count_text(operations_drift_pagination.total_items, 'Drift') if operations_drift_pagination is defined and operations_drift_pagination is not none else none),
+                                                    ('access-reconciliation', 'Access Reconciliation', 'key-round', url_for('tenant.operations', tab='operational-reconcile', ops_view='access-reconciliation'), table_label.count_text(operations_access_pagination.total_items, 'Grant') if operations_access_pagination is defined and operations_access_pagination is not none else none),
+                                                    ('provider-authority', 'Provider Authority', 'shield-check', url_for('tenant.operations', tab='operational-reconcile', ops_view='provider-authority'), table_label.count_text(operations_provider_pagination.total_items, 'Tenant') if operations_provider_pagination is defined and operations_provider_pagination is not none else none)
                                                 ] %}
                         <section id="tenant-drift-operations-registry"
                                  class="min-w-0 overflow-hidden rounded-2xl border border-outline-default bg-surface-card shadow-sm"

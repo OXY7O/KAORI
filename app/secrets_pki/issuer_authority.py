@@ -9,9 +9,7 @@ No private key, credential material, generic signing or provider write.
 from __future__ import annotations
 
 import json
-import os
 import re
-import stat
 from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta
 from hashlib import sha256
@@ -20,8 +18,11 @@ from pathlib import Path
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
 from app.access.scope_policy import CredentialIssuerScope
-from app.integrations.secrets_management.secrets_pki.providers.credential_version_proof import (
+from app.common.credential_version_proof import (
+    ProviderCredentialVersionSelector,
     canonical_statement,
+    provider_credential_version_statement,
+    verify_provider_credential_version_statement,
     verify_statement,
 )
 from app.integrations.secrets_management.secrets_pki.providers.issuer_transit import (
@@ -30,6 +31,7 @@ from app.integrations.secrets_management.secrets_pki.providers.issuer_transit im
     valid_transit_binding,
 )
 from app.secrets_pki.credential_issuer_resolution import IssuerPossessionChallenge
+from app.security.authority_files import read_authority_file
 
 _AUTHORITY_DIR = Path('/run/kaori/issuer-authority')
 _DIGEST = re.compile(r'[a-f0-9]{64}')
@@ -70,38 +72,11 @@ def _actor(value: object) -> bool:
     return type(value) is int and value > 0
 
 
-def _safe_file(info: os.stat_result, *, directory: bool = False) -> bool:
-    expected_type = stat.S_ISDIR if directory else stat.S_ISREG
-    return expected_type(info.st_mode) and info.st_uid == 0 and not info.st_mode & 0o022
-
-
 def _read_authority_file(name: str) -> bytes | None:
-    """Fixed names only, refuse writable mount, symlinks, non-root owner and oversized files."""
-    if name != 'root.pub' and re.fullmatch(r'(deployment|custody)-[a-f0-9]{64}\.json', name) is None:
+    """Fixed issuer artifact names only; shared hardened read-only file reader."""
+    if name != 'root.pub' and re.fullmatch(r'(deployment|custody|credential)-[a-f0-9]{64}\.json', name) is None:
         return None
-    directory_fd = None
-    file_fd = None
-    try:
-        directory_fd = os.open(_AUTHORITY_DIR, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-        if not _safe_file(os.fstat(directory_fd), directory=True):
-            return None
-        if not os.fstatvfs(directory_fd).f_flag & os.ST_RDONLY:
-            return None
-        file_fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory_fd)
-        info = os.fstat(file_fd)
-        if not _safe_file(info) or not 0 < info.st_size <= _MAX_BYTES:
-            return None
-        with os.fdopen(file_fd, 'rb') as stream:
-            file_fd = None
-            content = stream.read(_MAX_BYTES + 1)
-        return content if 0 < len(content) <= _MAX_BYTES else None
-    except (OSError, AttributeError, ValueError):
-        return None
-    finally:
-        if file_fd is not None:
-            os.close(file_fd)
-        if directory_fd is not None:
-            os.close(directory_fd)
+    return read_authority_file(_AUTHORITY_DIR, name, max_bytes=_MAX_BYTES)
 
 
 def _utc_time(value: object) -> datetime | None:
@@ -323,3 +298,103 @@ def resolve_custody_authority(
     return CustodyAuthority(
         deployment, target.revision_number, expected.challenge_sha256, issued, expires, evidence_ref
     )
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class TypedCredentialEvidence:
+    """Redacted proof correlation, not a material-use permit."""
+
+    evidence_ref: str
+    issued_at: datetime
+    expires_at: datetime
+
+
+def credential_evidence_name(selector: ProviderCredentialVersionSelector) -> str:
+    """Fixed artifact name derived from canonical persisted selector only."""
+    digest = sha256(canonical_statement({'selector': asdict(selector)})).hexdigest()
+    return f'credential-{digest}.json'
+
+
+def resolve_typed_credential_evidence(
+    selector: ProviderCredentialVersionSelector,
+    *,
+    deployment: DeploymentAuthority,
+    issuer_evidence_ref: str,
+    verification_key: Ed25519PublicKey,
+    now: datetime,
+) -> TypedCredentialEvidence | None:
+    """Independently attested exact-version schema plus provider issuer signature.
+
+    The operator-managed root attests the provider-owner schema inspection and
+    current custody. The issuer signs the existing exact-version statement.
+    This cannot by itself establish live provider health or credential use.
+    """
+    if (
+        not isinstance(selector, ProviderCredentialVersionSelector)
+        or not isinstance(verification_key, Ed25519PublicKey)
+        or not _digest(issuer_evidence_ref)
+        or not isinstance(deployment, DeploymentAuthority)
+        or not isinstance(now, datetime)
+        or now.utcoffset() is None
+    ):
+        return None
+    scope = deployment.scope
+    credential = selector.credential
+    if (
+        not deployment.issued_at <= now < deployment.expires_at
+        or (
+            selector.provider_key,
+            selector.deployment_ref,
+            credential.integration_instance_id,
+            credential.provider_namespace,
+            credential.mount,
+        )
+        != (scope.provider_key, scope.deployment_ref, scope.instance_id, scope.provider_namespace, scope.mount)
+        or sha256(verification_key.public_bytes_raw()).hexdigest() != deployment.transit.key_sha256
+        or resolve_deployment_authority(scope, now=now) != deployment
+    ):
+        return None
+    result = _signed_payload(credential_evidence_name(selector), 'kaori.secrets.typed_credential_evidence.v1', now)
+    if result is None:
+        return None
+    payload, issued, expires, evidence_ref = result
+    statement = provider_credential_version_statement(selector, issued_at=issued, expires_at=expires)
+    signature = payload.get('issuer_signature')
+    if (
+        statement is None
+        or set(payload)
+        != {
+            'schema',
+            'state',
+            'deployment_evidence_ref',
+            'issuer_evidence_ref',
+            'key_sha256',
+            'statement_sha256',
+            'issuer_signature',
+            'source_owner_id',
+            'checker_id',
+            'issued_at',
+            'expires_at',
+        }
+        or payload['deployment_evidence_ref'] != deployment.evidence_ref
+        or payload['issuer_evidence_ref'] != issuer_evidence_ref
+        or payload['key_sha256'] != deployment.transit.key_sha256
+        or payload['statement_sha256'] != sha256(statement).hexdigest()
+        or not isinstance(signature, str)
+        or _SIGNATURE.fullmatch(signature) is None
+        or type(payload['source_owner_id']) is not int
+        or payload['source_owner_id'] != deployment.source_owner_id
+        or type(payload['checker_id']) is not int
+        or payload['checker_id'] != deployment.checker_id
+        or not deployment.issued_at <= issued <= now < expires <= deployment.expires_at
+        or not verify_provider_credential_version_statement(
+            selector,
+            issued_at=issued,
+            expires_at=expires,
+            signature=bytes.fromhex(signature),
+            verification_key=verification_key,
+            now=now,
+        )
+    ):
+        return None
+    return TypedCredentialEvidence(evidence_ref, issued, expires)

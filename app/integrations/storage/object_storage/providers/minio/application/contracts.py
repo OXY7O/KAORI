@@ -17,3 +17,4 @@ class MinioRegistrationInput:
     verify_ssl: bool
     declared_release: str
     enabled: bool
+    tls_ca_pem: str | None = None

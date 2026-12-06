@@ -6,7 +6,7 @@ Authority: #556 → #4796 → #4799 → #4800. Downstream mutation: #4801; worke
 
 The first implementation is a **read-only preflight readiness projection** inside Ansible Connection → Validation & Capabilities. It reads only committed IntegrationInstance and canonical JobExecution state. It does not run Ansible, probe hosts, generate an approved executable Plan, or authorize Kubernetes mutation.
 
-**Dependency ownership (#4978):** `app/infrastructure_automation/kubernetes/committed_preflight.py` owns the single committed preflight projection used by Plan review, currentness, dispatch and the worker. The Ansible provider exposes the same implementation through its existing preflight interface. `source_policy.py` owns the reviewed immutable Git/version pins and the committed-source qualification decision; GitHub remains authoritative for Git objects and transport, while the Ansible service owns provider-facing source posture. Domain code does not import Integration provider modules. The existing architecture-debt envelopes are unchanged, and the source, freshness, query-cap and final two blocked gates are preserved.
+**Dependency ownership (#4978):** `app/infrastructure_automation/kubernetes/committed_preflight.py` owns the single committed preflight projection used by Plan review, currentness, dispatch and the worker. The Ansible provider exposes the same implementation through its existing preflight interface. `source_policy.py` owns the reviewed immutable Git/version pins and the committed-source qualification decision; GitHub remains authoritative for Git objects and transport, while the Ansible service owns provider-facing source posture. Domain code must not import Integration provider modules. The application-scoped Ansible consumer port and the Automation-owned review projection use the same `KubesprayReviewContext` TypedDict from `app/common/kubespray_contracts.py`; the shared type does not perform provider calls, admit execution, or alter the committed review payload. The existing architecture-debt envelopes are unchanged, and the source, freshness, query-cap and final two blocked gates are preserved.
 
 Source repository OXY7O/kaori-operations PR #6 is still an unmerged, non-executable candidate stacked on read-only source PR #2. A source-checked Git SHA is not evidence of qualified remote execution. The current worker is only the opt-in localhost read-only pilot (#4799).
 
@@ -78,3 +78,250 @@ Plan summary and fingerprint include the registry and host-access digests. Dispa
 The #5180 SQLite fixture is reused to record the actual three governed metadata bindings and audit events. Repeated readback must produce the same order-independent digest; changes to host revision, pinned version, destroyed version, missing binding or disabled source block, and a new collection generation changes the digest. ORM reads refresh previously loaded records, and the worker refreshes its request and source records after the canonical progress checkpoint. This is readback freshness, not a transaction-wide execution lock or proof of remote SSH; the independent execution boundary still must take a bounded target lock and revalidate. PostgreSQL concurrency/UAT remain separate.
 
 The currentness projection retains the existing eight-plus-two gate presentation and identifies inventory/access drift or source/EE drift as a sanitized blocker, rather than misrepresenting it as a successful preflight or exposing Secret metadata. Plan target projection and the repeated dispatch qualification use named, shared validation boundaries within the existing Code Health limits; no debt allowance is changed.
+
+
+### Governed Plan acknowledgement candidate (#4800/#4801)
+
+The local review-lane acknowledgement service follows the existing canonical
+AuditEvent approval pattern used by Kubernetes Tenant release handoff. It
+does not duplicate the immutable Plan JobExecution or create a separate
+permission system. It requires an explicitly enabled local security review
+transaction, exact current latest Plan, actual canonical connection and
+three registered hosts, and distinct Plan requester/checker with current
+explicit integrations.manage, inventory.view and jobs.execute permissions.
+This permission combination is a proposal for review, not mutation authority.
+
+The acknowledgement pins the Plan job ID, Plan fingerprint, source/EE,
+inventory/registry/access digests, maker/checker, bounded UTC maintenance
+window (candidate maximum two hours), opaque change reference and expiry
+(the earlier of Plan expiry and window end). The window must begin before
+the Plan expires; execution admission remains blocked. The writer takes the
+existing canonical transaction-scoped job resource locks for the exact
+connection and all three host identities and refreshes the locked records
+before appending mandatory AuditEvent. It rejects duplicate acknowledgement,
+a live overlapping acknowledgement for the connection and same-Plan
+reactivation after revocation. Latest acknowledgement readback requalifies
+the Plan, actors, active window and exact record. Revocation appends an audit
+event without requiring stale source/preflight to become healthy again.
+
+No public writer, mutation job, long-lived Run lease or Kubernetes execution
+is introduced. A separate independently admitted runtime must establish
+cross-connection conflicting Run prevention for the entire worker lifetime,
+fresh signed source/EE, operation-specific credentials, native preflight and
+actual target mutation authorization. The last two preflight governance gates
+remain blocked; do not mark either ready from this candidate acknowledgement.
+Native PostgreSQL concurrency, independent Access review and UAT remain open.
+
+
+### Independent pilot Kubernetes API readback candidate (#4801)
+
+The independent native readback adapter accepts an internally selected
+canonical KubernetesConnection with strict TLS, exact registered HTTPS
+server, a separately established kube-system namespace UID and expected
+three node identities derived from immutable Plan/inventory. Runner success
+or a Runner-supplied kubeconfig/identity is not sufficient. It reuses the
+existing container-orchestrator Integration Kernel client, makes bounded
+GET-only observations of version, API /readyz and /readyz/etcd, the exact
+unpaginated three-node set (names, internal IPv4, role, unique native UID,
+Ready/no pressure/no cordon), fixed control-plane mirror pods and fully
+available CoreDNS deployment. It rechecks namespace identity, nodes and
+API/etcd endpoint health before returning only sanitized correlation
+fingerprints and observation time. No raw endpoint, node addresses or
+provider credentials are returned in the committed summary.
+
+The expected namespace UID must come from independent target/cluster
+authority, not from the same observation or Runner result. The fixed
+component names and CoreDNS deployment are candidate postconditions to
+qualify against the actual admitted Kubespray source. API etcd readiness
+is not direct etcd quorum/backup/restore evidence; CNI/CRI and full
+provisioning remain unverified. The adapter does not register a Cluster,
+persist NodeInventory, create IntegrationBinding, dispatch a verification
+job, mutate infrastructure or mark a Run successful. These downstream
+steps require admitted Run provenance, separately authorized readback,
+canonical cluster registration/inventory synchronization and binding,
+and controlled native UAT. Synthetic SDK regressions are not native UAT.
+
+
+### Durable pilot target exclusion (#4801)
+
+The local review reservation service extends the existing Plan acknowledgement
+with a database-enforced persistent exclusion. One immutable Plan JobExecution
+owns seven unique active resource claims: one connection, three canonical
+host IDs, and three SHA-256 endpoint-address references. Endpoint exclusions
+are deliberately global and conservative across environments; overlapping
+RFC1918 address spaces require a future independently qualified network
+identity model, not silent bypass. All claims and the reservation AuditEvent
+commit in a single PostgreSQL transaction under canonical resource locks.
+A conflicting active claim or prior reservation of the same Plan denies
+the entire request. The reservation persists across transaction exit,
+worker restart and Plan expiry.
+
+The internal review-only maker release requires exact reservation identity,
+all seven active claims, current explicit permissions, original maker and no
+child JobExecution of the Plan. It retains released records and appends
+mandatory audit. No timer, retry, cancellation or generic stale-job
+recovery removes claims. The migration starts empty and refuses downgrade
+when reservation history exists. The canonical JobExecution retention domain
+excludes Plans referenced by any target claim, including released history,
+and their direct child JobExecutions from archive selection and cleanup.
+Otherwise deleting the child could make an attempted Run appear to be a
+never-dispatched Plan to the review release service. Cleanup locks both
+candidate rows and their parent rows in ID order, then rechecks claims in
+a separate statement under READ COMMITTED. Lock-only parents are not
+added to the verified archive deletion set. If a claim appears after
+archive selection, cleanup preserves the Plan and its child history; the
+existing partial-cleanup reporting remains authoritative. The restrictive
+Plan FK stays as a final database safeguard; no claim is removed by retention.
+Future Run admission must retain immutable parent correlation and lock the
+Plan before creating the child; terminal status alone never permits release.
+The review-lane regression uses synthetic SQLite data; native PostgreSQL
+concurrency and migration validation remain pending.
+
+This service does not establish Run admission, freeze every provider or connection change,
+start a worker or approve a mutation. Future admitted worker integration
+must revalidate inventory/source/access, atomically associate the exact
+claims with a one-attempt canonical Run, guard every competing infrastructure
+operation, and replace the review-release path with independently verified
+terminal/recovery reconciliation. Normal host registry/enrollment/assignment/edit/retirement writers now
+use the same resource keys and reject active claims before persistence.
+The existing Ansible source revalidation writer now refreshes and locks
+the canonical connection, then acquires its shared reservation resource
+lock before writing. Positive source refresh is denied during an active
+reservation and if the committed source identity or evidence changed.
+A failed Git source revalidation for the same pinned identity may still
+invalidate committed evidence, even during a reservation; it never clears
+the claims or grants execution authority. Security credential/issuer and
+SSH trust revocation remain independently available. The existing source
+route reports a sanitized warning on conflict; no successful refresh is
+reported for a denied write. New immutable source-only connections remain
+separate identities. Future connection edit/enable/delete writers and Run
+admission must use the same resource guard; none is introduced here.
+The new reservation is not an execution lease or a third approval channel.
+No default opt-in or route is added. Synthetic schema/uniqueness tests
+are not PostgreSQL concurrency or native host acceptance.
+
+
+### Canonical transaction-owned job creation (#4801)
+
+The existing Jobs & Executions service now stages a canonical JobExecution
+and initial subscriber using the same deduplication, quota and resource
+admission implementation as the normal create-or-attach path. The new
+transaction-owned primitive flushes without committing or dispatching,
+so a future separately admitted Run writer can persist a child Plan
+correlation, exact claim adoption and mandatory Activity Audit atomically.
+It returns existing active jobs without attaching or committing; an
+exclusive Run writer must reject that outcome. The owning domain must lock
+the exact parent, revalidate operation-specific mutation authorization,
+source/EE, current Plan and seven claims, then commit before dispatch.
+No Run writer, broker dispatch, mutation authorization, or automatic
+reservation release is enabled by this generic persistence change.
+
+
+### Durable reservation adoption correlation (#4801)
+
+A single canonical association records one reservation, one Plan and one
+child Run; unique constraints independently prohibit reuse of each identity,
+and restrictive foreign keys preserve both JobExecution records. Adoption
+does not release or replace any of the seven claims. The internal locking
+helper resolves the exact current acknowledgement and seven active claims
+under the existing canonical Plan/resource locks. The staging helper
+accepts a qualified JobCreationSpec, not an existing child identity.
+It locks the reservation, rejects competing children before staging,
+requires a newly created one-attempt canonical child and fingerprinted
+reservation/Plan payload, and flushes the child, subscriber, association
+and mandatory AuditEvent without a commit. Caller-supplied task IDs and
+mismatched payloads are denied. The fixed candidate Run operation is
+`automation_kubespray_apply`. The future domain writer must independently
+authorize the actual operation, call this combined staging boundary, and
+commit or roll back all records atomically before any broker dispatch.
+The isolated SQLite persistence regression exercises commit and rollback
+with synthetic Plan qualification; PostgreSQL lock behavior remains
+unverified.
+Review acknowledgement remains non-authorizing; no caller, task, broker
+or operation permission is enabled by this change.
+
+Review release locks the Plan before the claims and refuses any adoption
+or child, even if terminal. Generic retention excludes adopted Runs even
+if the parent reference is missing, and the restrictive FK is a final
+safeguard. No automatic terminal release or recovery retry is introduced.
+Recovery still requires independent provider reconciliation, an explicitly
+authorized disposition and durable audit; retain claims when outcome is
+unknown. Migration begins empty and downgrade refuses populated history.
+
+
+### Domain-owned mutation lifecycle fence (#4801)
+
+The canonical operation identity `automation_kubespray_apply` is shared
+with Jobs & Executions. Generic job start, terminal success/failure,
+retry and cancellation services reject it; generic cancellation capability
+is false even while queued. The stale-job reconciler excludes it before
+any broker revoke, status change, or active deduplication slot release.
+A lost heartbeat, cancellation timeout, runner rc or generic job error
+cannot prove a remote mutation stopped or that the cluster is safe.
+Existing non-mutation jobs retain their canonical lifecycle behavior.
+The future admitted automation worker must supply a domain-owned
+transactional start/terminal writer and an independently authorized
+recovery disposition; unresolved jobs and seven target claims remain
+held. No mutation execution, automatic retry, recovery release, or
+independent native verification is enabled by this change.
+
+
+### Committed recovery hold (#4801)
+
+The internal local-security-review recovery service records an unresolved
+adopted Run with a distinct currently permissioned recovery owner, using
+historical Plan and immutable payload correlation plus all seven retained
+claims. Plan expiry or source drift does not prevent recording recovery
+evidence for an already adopted Run. Staleness derives from the canonical
+configured queue, heartbeat or cancellation deadlines, not user input.
+A hold updates the canonical result summary and progress message and
+commits the mandatory sanitized Activity Audit in the same transaction.
+It never changes job status, attempt, heartbeat, active deduplication,
+immutable payload or target claims. Duplicate holds fail closed; no
+worker cessation, provisioning success, cancellation or release is inferred.
+Generic progress writes are also fenced for the fixed Apply operation
+because they modify the fingerprinted payload. The local review helper is
+not a worker start permit, terminal writer, public route, release service
+or substitute for independent provider reconciliation. No broker or
+provider is invoked.
+
+
+### Independent runtime and DNS endpoint API evidence (#4801)
+
+The existing canonical Kubernetes client now exposes DiscoveryV1 for the
+read-only pilot observer. The observer requires Linux kubelet-reported
+versions matching the pinned Kubernetes minor, a bounded nonempty
+container-runtime version and the exact observed node set. It correlates
+the candidate CoreDNS deployment with the `kube-dns` ClusterIP Service,
+TCP/UDP DNS ports, bounded unpaginated IPv4 EndpointSlices owned by that
+Service, unique Ready nonterminating CoreDNS Pod targets and exact expected
+node placement. Endpoint count must match the fully available deployment.
+Node runtime, DNS endpoint identity and core component health are reread
+before returning v2 redacted fingerprints. No node addresses, runtime
+strings or endpoint addresses are persisted in the summary. These are API
+reported observations, not native CRI/CNI functionality, DNS query
+success, direct etcd quorum, admitted source compatibility or provisioning
+acceptance. The fixed DNS service/deployment assumptions remain subject to
+the admitted source and native UAT; no cluster registration, Run terminal
+transition or reservation release follows from this adapter.
+
+
+Generic canonical job creation/dispatch must not accept the protected
+Apply operation, even if a caller supplies a task or valid queue. Only
+the future admitted domain-specific writer may stage the child with
+reservation adoption and independent authority in one transaction.
+No generic attach, worker inspection or broker side effect is permitted
+for this operation. Transaction persistence tests use a disposable
+in-memory SQLite schema, not the configured testing database.
+
+## Provider operation composition (#6035)
+
+Infrastructure Automation owns the canonical inventory document, source/host intent,
+parser checks, historical receipt and independent readback policy. Exact local provider
+selection, HTTPS/CA, cluster and inspection-token checks, and immutable KV v2 CAS/readback
+remain in the Secrets & PKI provider adapter. The application composes only the bounded
+inventory operation, metadata-only deployment resolver and Kubernetes client builder
+before worker initialization. Missing composition fails closed. A Plan resolves an
+exact provider without native I/O; the observed document is requalified before committing
+its receipt. No raw transport, execution authority, or provider fallback is exposed by the
+inventory operation handle.

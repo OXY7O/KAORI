@@ -187,3 +187,7 @@ The route has separate `internal_certificates.view` plus `governance.view` and `
 For one **non-production pilot** cluster: approved distribution/version confirmation, control-plane/etcd topology, owning team, source tool/version, permitted read-only execution identity, redacted field inventory and permission outcome, actual collection window and full/partial coverage assessment. Then update this matrix and #4442 before #4443 collector work begins.
 
 **References / implementation:** #4441 parent, #4442 discovery, #4443 collector, #4444 UI, #4445 native renewal ownership; #556 Ansible collection authority; #757 Governance domain-first; `app/models/cluster.py`; `app/kubernetes/governance/tls_certificates/collector.py`.
+
+### Evidence workspace labels and contextual guidance (#5834)
+
+Both query-backed Internal PKI evidence tabs display their existing filtered registry totals (clusters and source-reported certificates), including known zero. The certificate badge is omitted if schema readiness or inventory is unavailable; the schema blocker remains explicit. Each registry header retains its metadata labels and adds one canonical interactive Guide. No additional database query or provider request is introduced for badges. HTMX navigation, filters, pagination and committed evidence authority remain unchanged. These counts do not establish installed certificate validity or renewal readiness.

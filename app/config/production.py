@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import re
 
 from app.config.default import Config
 
@@ -45,6 +46,13 @@ class ProductionConfig(Config):
     REMEMBER_COOKIE_SECURE = True
     REMEMBER_COOKIE_HTTPONLY = True
     REMEMBER_COOKIE_SAMESITE = 'Lax'
+
+    # Cookies are scoped to hosts, not ports. Separate local instances must
+    # not overwrite one another's session/remember cookies.
+    _local_origin = re.fullmatch(r'https://localhost:([1-9][0-9]{3,4})', Config.KAORI_PUBLIC_BASE_URL)
+    if _local_origin is not None:
+        SESSION_COOKIE_NAME = f'kaori_session_{_local_origin.group(1)}'
+        REMEMBER_COOKIE_NAME = f'kaori_remember_{_local_origin.group(1)}'
 
     PREFERRED_URL_SCHEME = 'https'
     TRUSTED_HOSTS = _env_csv('TRUSTED_HOSTS')

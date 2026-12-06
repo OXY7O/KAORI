@@ -75,7 +75,13 @@ def test_alert_case_and_accepted_risk_delegation_create_persistent_work_items() 
     exceptions = read('app/intelligence/rule_exceptions.py')
     task = read('app/platform_operations/notifications/alert_delivery/tasks.py')
 
-    assert "event_type='alert_case_assigned'" in routes
+    case_routes = read('app/intelligence/alert_intelligence/case_route_support.py')
+    assignment = case_routes.split('def _notify_alert_case_assignment(', 1)[1]
+    assert 'after_commit=lambda case: _notify_alert_case_assignment(case, owner_id)' in routes
+    assert "event_type='alert_case_assigned'" in assignment
+    assert "delivery_policy='persistent'" in assignment
+    assert "'work_inbox': True" in assignment
+    assert 'queue_feedback=False' in assignment
     assert "event_type='rule_exception_assigned'" in routes
     assert "event_type='rule_exception_revoked'" in routes
     assert "delivery_policy='persistent'" in routes
@@ -92,7 +98,16 @@ def test_intelligence_mutations_use_activity_audit_toast_and_deck_policy() -> No
     assert 'record_operational_activity(' in alert_routes
     assert "delivery_policy='audit_only'" in alert_routes
     assert "delivery_policy='deck_on_failure'" in alert_routes
-    assert 'queue_feedback=True' in alert_routes
+    case_routes = read('app/intelligence/alert_intelligence/case_route_support.py')
+    feedback = case_routes.split('def _queue_intelligence_activity(', 1)[1].split(
+        'def _notify_alert_case_assignment(', 1
+    )[0]
+    assert '_queue_intelligence_activity(' in alert_routes
+    assert 'record_operational_activity(' in feedback
+    assert "delivery_policy: str = 'audit_only'" in feedback
+    assert 'queue_feedback=True' in feedback
+    assert 'delivery_policy=delivery_policy' in feedback
+    assert "delivery_policy='deck_on_failure'" in case_routes
     assert 'record_operational_activity(' in automation_routes
     assert "delivery_policy='audit_only'" in automation_routes
     assert "delivery_policy='deck_on_failure'" in automation_routes

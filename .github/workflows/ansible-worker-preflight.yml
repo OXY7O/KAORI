@@ -6,6 +6,22 @@ on:
   push:
     branches:
       - kaori/issue-4799-ansible-localhost-worker-pilot
+      - kaori/issue-5515-native-runner-callback-qa
+      - kaori/issue-5530-native-runner-settings
+      - kaori/issue-5545-native-runner-lifecycle
+      - kaori/issue-5550-isolated-execution-watchdog
+      - kaori/issue-5552-supervised-native-facts
+      - kaori/issue-5532-report-credential-ownership-review
+      - kaori/issue-5555-signed-facts-handoff
+      - kaori/issue-5557-runtime-result-key
+      - kaori/issue-5559-remote-result-consumption
+      - kaori/issue-5559-atomic-result-stage
+      - kaori/issue-5559-concurrent-result-consumption
+      - kaori/issue-5562-runtime-preparation-scope
+      - kaori/issue-5562-credential-transition
+      - kaori/issue-5562-replacement-readback
+      - kaori/issue-5562-replacement-rehearsal
+      - kaori/issue-5569-internal-openbao-devcontainer
   pull_request:
     branches:
       - kaori/staging
@@ -17,6 +33,42 @@ on:
       - app/infrastructure_automation/tasks.py
       - app/infrastructure_automation/cli.py
       - tests/contracts/platform_operations/test_ansible_localhost_worker_contract.py
+      - app/infrastructure_automation/remote_preflight_facts.py
+      - app/infrastructure_automation/remote_runner_inputs.py
+      - app/infrastructure_automation/remote_runner_settings.py
+      - app/infrastructure_automation/remote_runner_execution.py
+      - app/infrastructure_automation/remote_execution_watchdog.py
+      - tests/integrations/test_remote_execution_watchdog_5550.py
+      - tests/integrations/test_remote_runner_execution_5545.py
+      - tests/integrations/test_remote_runner_inputs_5509.py
+      - tests/integrations/test_automation_inventory_store_5257.py
+      - tests/integrations/test_automation_inventory_receipt_5257.py
+      - tests/integrations/test_native_runner_callback_5515.py
+      - app/integrations/secrets_management/secrets_pki/providers/report_s3_credential_material.py
+      - tests/integrations/test_report_s3_credential_material_5532.py
+      - app/infrastructure_automation/remote_result_handoff.py
+      - tests/integrations/test_remote_result_handoff_5555.py
+      - app/infrastructure_automation/remote_result_key.py
+      - tests/integrations/test_remote_result_key_5557.py
+      - app/infrastructure_automation/remote_result_attempt.py
+      - tests/integrations/test_remote_result_attempt_5559.py
+      - app/infrastructure_automation/remote_result_stage.py
+      - tests/integrations/test_remote_result_stage_5559.py
+      - app/common/job_execution_contract.py
+      - app/platform_operations/jobs/service.py
+      - tests/platform_operations/jobs/test_mutation_run_lifecycle_fence.py
+      - app/infrastructure_automation/remote_preflight_target.py
+      - app/infrastructure_automation/remote_runtime_preparation.py
+      - tests/integrations/test_remote_runtime_preparation_5562.py
+      - app/infrastructure_automation/remote_credential_transition.py
+      - tests/integrations/test_remote_credential_transition_5562.py
+      - app/infrastructure_automation/remote_credential_readback.py
+      - tests/integrations/test_remote_credential_readback_5562.py
+      - app/infrastructure_automation/remote_credential_rehearsal.py
+      - tests/integrations/test_remote_credential_rehearsal_5562.py
+      - .devcontainer/compose.secret-store.yml
+      - tests/contracts/release/test_secret_store_image_contract.py
+      - app/commands/automation_inventory.py
 
 permissions:
   contents: read
@@ -43,20 +95,80 @@ jobs:
             app/infrastructure_automation \
             app/commands/__init__.py \
             app/config/default.py \
-            tests/contracts/platform_operations/test_ansible_localhost_worker_contract.py
+            tests/contracts/platform_operations/test_ansible_localhost_worker_contract.py \
+            tests/integrations/test_native_runner_callback_5515.py \
+            tests/integrations/test_remote_runner_execution_5545.py \
+            tests/integrations/test_remote_execution_watchdog_5550.py \
+            tests/integrations/test_remote_result_handoff_5555.py \
+            tests/integrations/test_remote_result_key_5557.py \
+            tests/integrations/test_remote_result_attempt_5559.py \
+            tests/integrations/test_remote_result_stage_5559.py \
+            tests/integrations/test_remote_runtime_preparation_5562.py \
+            tests/integrations/test_remote_credential_transition_5562.py \
+            tests/integrations/test_remote_credential_readback_5562.py \
+            tests/integrations/test_remote_credential_rehearsal_5562.py
       - name: Ruff format
         run: |
-          python -m ruff format --check \
+          # --diff is read-only and fails when formatting differs, with exact repair evidence.
+          python -m ruff format --diff \
             app/infrastructure_automation \
             app/commands/__init__.py \
             app/config/default.py \
-            tests/contracts/platform_operations/test_ansible_localhost_worker_contract.py
+            tests/contracts/platform_operations/test_ansible_localhost_worker_contract.py \
+            tests/integrations/test_native_runner_callback_5515.py \
+            tests/integrations/test_remote_runner_execution_5545.py \
+            tests/integrations/test_remote_execution_watchdog_5550.py \
+            tests/integrations/test_remote_result_handoff_5555.py \
+            tests/integrations/test_remote_result_key_5557.py \
+            tests/integrations/test_remote_result_attempt_5559.py \
+            tests/integrations/test_remote_result_stage_5559.py \
+            tests/integrations/test_remote_runtime_preparation_5562.py \
+            tests/integrations/test_remote_credential_transition_5562.py \
+            tests/integrations/test_remote_credential_readback_5562.py \
+            tests/integrations/test_remote_credential_rehearsal_5562.py
       - name: Pyright focused typing
         run: python -m pyright app/infrastructure_automation
       - name: Focused contract tests
         run: |
           python -m pytest -q -p no:cacheprovider \
-            tests/contracts/platform_operations/test_ansible_localhost_worker_contract.py
+            tests/contracts/platform_operations/test_ansible_localhost_worker_contract.py \
+            tests/integrations/test_remote_runner_inputs_5509.py \
+            tests/integrations/test_automation_inventory_store_5257.py \
+            tests/integrations/test_automation_inventory_receipt_5257.py \
+            tests/integrations/test_remote_runner_execution_5545.py \
+            tests/integrations/test_remote_execution_watchdog_5550.py \
+            tests/integrations/test_remote_result_handoff_5555.py \
+            tests/integrations/test_remote_result_key_5557.py \
+            tests/integrations/test_remote_result_attempt_5559.py \
+            tests/integrations/test_remote_result_stage_5559.py \
+            tests/integrations/test_remote_runtime_preparation_5562.py \
+            tests/integrations/test_remote_credential_transition_5562.py \
+            tests/integrations/test_remote_credential_readback_5562.py \
+            tests/integrations/test_remote_credential_rehearsal_5562.py
+      - name: Qualify candidate atomic Report credential schema
+        run: |
+          python -m ruff check app/integrations/secrets_management/secrets_pki/providers/report_s3_credential_material.py tests/integrations/test_report_s3_credential_material_5532.py
+          python -m ruff format --diff app/integrations/secrets_management/secrets_pki/providers/report_s3_credential_material.py tests/integrations/test_report_s3_credential_material_5532.py
+          python -m pyright app/integrations/secrets_management/secrets_pki/providers/report_s3_credential_material.py
+          python -m pytest -q -p no:cacheprovider tests/integrations/test_report_s3_credential_material_5532.py
+      - name: Qualify unchanged activation and source-only boundaries
+        run: python -m pytest -q -p no:cacheprovider tests/integrations/test_remote_review_diagnostics_5186.py tests/integrations/test_remote_activation_request_5466.py tests/integrations/test_remote_runtime_measurement_5471.py
+      - name: Qualify existing remote credential draft and access evidence
+        run: python -m pytest -q -p no:cacheprovider tests/integrations/test_remote_credential_draft_5184.py tests/integrations/test_native_credential_reader_5204.py
+      - name: Qualify domain-owned job lifecycle fence
+        run: python -m pytest -q -p no:cacheprovider tests/platform_operations/jobs/test_mutation_run_lifecycle_fence.py
+      - name: Qualify internal OpenBao Compose adapter
+        run: |
+          python -m pytest -q -p no:cacheprovider tests/contracts/release/test_secret_store_image_contract.py
+          export DATABASE_URL=postgresql://fixture:fixture@db:5432/kaori
+          export KAORI_SECRET_STORE_IMAGE=docker.io/openbao/openbao@sha256:ba4b133eb9586630024e71a617e66f37f29cc3534cdd46a6233e098ceded8dc9
+          export KAORI_SECRET_STORE_ENV_FILE="$RUNNER_TEMP/secret-store-fixture.env"
+          export KAORI_SECRET_STORE_CONFIG_DIR="$RUNNER_TEMP/secret-store-config"
+          export KAORI_SECRET_STORE_AUDIT_DIR="$RUNNER_TEMP/secret-store-audit"
+          touch "$KAORI_SECRET_STORE_ENV_FILE" .env
+          mkdir -p "$KAORI_SECRET_STORE_CONFIG_DIR" "$KAORI_SECRET_STORE_AUDIT_DIR"
+          docker compose -p kaori-dev -f compose.yml -f .devcontainer/compose.devcontainer.yml -f .devcontainer/compose.secret-store.yml --profile operator-bootstrap config --quiet
+          echo 'DevContainer OpenBao Compose configuration PASS (no containers started)'
       - name: Validate Celery and Flask CLI registration
         run: |
           python - <<'PY'
@@ -168,6 +280,10 @@ jobs:
               db.create_all()
               print('Ephemeral PostgreSQL canonical JobExecution schema ready')
           PY
+      - name: Qualify result attempt PostgreSQL lock and committed state
+        env:
+          KAORI_QA_POSTGRES_RESULT_ATTEMPT: "1"
+        run: python -m pytest -q -p no:cacheprovider tests/integrations/test_remote_result_attempt_5559.py tests/integrations/test_remote_result_stage_5559.py tests/integrations/test_remote_credential_rehearsal_5562.py -k postgres
       - name: Start dedicated automation queue worker and verify registration
         run: |
           set -eu
@@ -307,3 +423,95 @@ jobs:
           assert version('ansible-runner') == '2.4.3'
           print('Pinned image dependencies and non-root identity PASS')
           "
+      - name: Qualify native local-only Runner callbacks in isolated image
+        run: |
+          docker run --rm --network none --read-only --shm-size=128m \
+            --cap-drop ALL --security-opt no-new-privileges \
+            --tmpfs /tmp:rw,nosuid,nodev,size=64m \
+            --mount "type=bind,src=$GITHUB_WORKSPACE/tests/integrations/test_native_runner_callback_5515.py,dst=/qa/test_native_runner_callback_5515.py,readonly" \
+            --entrypoint python kaori-automation-worker:preflight \
+            -c "import sys, unittest; suite = unittest.defaultTestLoader.discover('/qa', pattern='test_native_runner_callback_5515.py'); result = unittest.TextTestRunner(verbosity=2).run(suite); sys.exit(0 if result.wasSuccessful() and result.testsRun == 4 and not result.skipped else 1)"
+
+      - name: Qualify disposable PID namespace watchdog
+        run: |
+          set -eu
+          cid=''
+          trap 'if [ -n "$cid" ]; then docker rm -f "$cid" >/dev/null 2>&1 || true; fi' EXIT
+          for mode in success residual hang; do
+            case "$mode" in
+              success) expected=0 ;;
+              residual) expected=125 ;;
+              hang) expected=124 ;;
+            esac
+            cid=$(docker create --network none --read-only --shm-size=128m \
+              --cap-drop ALL --security-opt no-new-privileges --pids-limit=32 \
+              --tmpfs /tmp:rw,nosuid,nodev,size=64m \
+              --mount "type=bind,src=$GITHUB_WORKSPACE/tests/integrations/test_remote_execution_watchdog_5550.py,dst=/qa/watchdog.py,readonly" \
+              --entrypoint python kaori-automation-worker:preflight \
+              -c "import runpy, sys; runpy.run_path('/qa/watchdog.py')['_native_probe'](sys.argv[1])" "$mode")
+            output=$(timeout --kill-after=2s 15s docker start -a "$cid") || true
+            test "$output" = 'fixture-started'
+            test "$(docker inspect --format '{{.State.Status}} {{.State.Pid}} {{.State.ExitCode}}' "$cid")" = "exited 0 $expected"
+            docker rm "$cid" >/dev/null
+            cid=''
+            echo "Disposable namespace watchdog $mode PASS"
+          done
+
+      - name: Qualify actual missing-root denial under watchdog in worker image
+        run: |
+          set -eu
+          cid=$(docker create --network none --read-only --shm-size=128m \
+            --cap-drop ALL --security-opt no-new-privileges --pids-limit=64 \
+            --tmpfs /tmp:rw,nosuid,nodev,size=64m \
+            --mount "type=bind,src=$GITHUB_WORKSPACE/tests/integrations/test_native_runner_callback_5515.py,dst=/qa/native.py,readonly" \
+            --entrypoint python kaori-automation-worker:preflight \
+            -c "import runpy; runpy.run_path('/qa/native.py')['_watchdog_facts_probe'](expect_missing_root=True)")
+          trap 'docker rm -f "$cid" >/dev/null 2>&1 || true' EXIT
+          output=$(timeout --kill-after=2s 85s docker start -a "$cid") || true
+          printf '%s\n' "$output"
+          test "$output" = 'supervised-native-missing-root-denied'
+          test "$(docker inspect --format '{{.State.Status}} {{.State.Pid}} {{.State.ExitCode}}' "$cid")" = 'exited 0 0'
+
+  native-linux-facts:
+    name: Actual supervised facts on disposable Linux VM
+    needs: focused-checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Checkout exact candidate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Python
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+      - name: Install pinned local qualification toolchain
+        run: |
+          python -m pip install --disable-pip-version-check -r requirements/dev.txt
+          python -m pip install --disable-pip-version-check -r requirements/automation-worker.txt
+      - name: Require actual complete Linux facts in disposable networkless namespace
+        run: |
+          set -eu
+          # Hosted ephemeral VM only. Root prepares namespaces and private tmpfs,
+          # then drops identity, capabilities and privilege elevation BEFORE
+          # loading repository Python. No provider/SSH or production credentials.
+          python_bin="$(command -v python)"
+          uid_num="$(id -u)"
+          gid_num="$(id -g)"
+          test "$uid_num" != 0
+          # Keep positional arguments for expansion only inside the isolated shell.
+          namespace_script=$(cat <<'NAMESPACE_SCRIPT'
+          umount /dev/shm
+          mount -t tmpfs -o rw,nosuid,nodev,mode=1777,size=128m tmpfs /dev/shm
+          exec setpriv --reuid="$1" --regid="$2" --clear-groups \
+            --bounding-set=-all --inh-caps=-all --ambient-caps=-all --no-new-privs \
+            env -i PATH=/usr/bin:/bin LANG=C.UTF-8 HOME=/tmp \
+            "$3" -I -c "import runpy, sys; from pathlib import Path; sys.path.insert(0, str(Path.cwd())); runpy.run_path(str(Path.cwd() / \"tests/integrations/test_native_runner_callback_5515.py\"))[\"_watchdog_facts_probe\"]()"
+          NAMESPACE_SCRIPT
+          )
+          output=$(timeout --kill-after=5s 90s sudo -n unshare \
+            --mount --pid --net --fork --kill-child=SIGKILL --mount-proc \
+            /bin/sh -eu -c "$namespace_script" sh "$uid_num" "$gid_num" "$python_bin")
+          printf '%s\n' "$output"
+          test "$output" = 'supervised-native-facts-qualified'

@@ -6,6 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from app.reports.storage import integrity
 from app.reports.storage import service as report_storage
 
 
@@ -31,9 +32,44 @@ class _Session:
         return _Rows(self.reports)
 
 
+@pytest.fixture(autouse=True)
+def _storage_runtime_context():
+    from flask import Flask
+
+    from app.extensions.db import db
+
+    app = Flask(__name__)
+    app.config.update(
+        TESTING=True,
+        SQLALCHEMY_DATABASE_URI='sqlite+pysqlite:///:memory:',
+        SQLALCHEMY_TRACK_MODIFICATIONS=False,
+    )
+
+    db.init_app(app)
+
+    with app.app_context():
+        try:
+            yield
+        finally:
+            db.session.remove()
+            db.engine.dispose()
+
+
 def _mock_report_query(monkeypatch: pytest.MonkeyPatch, uri: str) -> None:
-    reports = [SimpleNamespace(id=9, name='Report fixture', file_path=uri)]
-    monkeypatch.setattr(report_storage, 'db', SimpleNamespace(session=_Session(reports)))
+    reports = [
+        SimpleNamespace(
+            id=9,
+            name='Report fixture',
+            file_path=uri,
+            storage_binding=None,
+        )
+    ]
+
+    monkeypatch.setattr(
+        integrity,
+        'db',
+        SimpleNamespace(session=_Session(reports)),
+    )
 
 
 def test_invalid_storage_uri_is_unknown_and_cannot_be_healthy(monkeypatch: pytest.MonkeyPatch) -> None:

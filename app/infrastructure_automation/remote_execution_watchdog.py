@@ -1,0 +1,76 @@
+"""Outer disposable PID namespace watchdog candidate (#5550).
+
+Only an independently isolated per-execution runtime may invoke this private
+primitive. PID 1 checks are necessary, not runtime attestation. Never use in
+shared Flask/Celery or claim remote SSH cessation from namespace exit.
+"""
+
+from __future__ import annotations
+
+import os
+import signal
+import time
+from collections.abc import Callable
+from typing import Never
+
+from app.infrastructure_automation.remote_runner_execution import _owned_children
+from app.infrastructure_automation.source import AutomationPilotDenied
+
+_MAX_SECONDS = 75
+_TIMEOUT = 124
+_DENIED = 125
+
+
+def _completion_code(status: int, deadline: float) -> int:
+    if not os.WIFEXITED(status) or os.WEXITSTATUS(status) != 0:
+        return _DENIED
+    while time.monotonic() < deadline:
+        try:
+            pid, _ = os.waitpid(-1, os.WNOHANG)
+        except ChildProcessError:
+            return 0
+        if pid == 0:
+            # PID 1 has adopted at least one surviving child. Never report
+            # success; exiting the dedicated namespace terminates it.
+            return _DENIED
+    return _TIMEOUT
+
+
+def _run_isolated_watchdog(run: Callable[[], int], *, timeout_seconds: int = _MAX_SECONDS) -> Never:
+    """Exit the disposable namespace, never return to a long-lived caller.
+
+    The outer runtime must independently enforce private PID namespace,
+    per-execution mounts, a deadline and teardown even if this init hangs.
+    The callback is internal, not an arbitrary user-supplied operation.
+    """
+    if (
+        os.getpid() != 1
+        or os.geteuid() == 0
+        or signal.getsignal(signal.SIGCHLD) != signal.SIG_DFL
+        or type(timeout_seconds) is not int
+        or not 0 < timeout_seconds <= _MAX_SECONDS
+        or _owned_children()
+    ):
+        raise AutomationPilotDenied('Isolated watchdog boundary unqualified')
+
+    deadline = time.monotonic() + timeout_seconds
+    try:
+        child = os.fork()
+        if child == 0:
+            try:
+                result = run()
+                os._exit(0 if type(result) is int and result == 0 else _DENIED)
+            except BaseException:
+                os._exit(_DENIED)
+
+        while time.monotonic() < deadline:
+            pid, status = os.waitpid(child, os.WNOHANG)
+            if pid == child:
+                os._exit(_completion_code(status, deadline))
+            time.sleep(0.05)
+        # Linux kills all remaining processes in this private PID namespace
+        # when its init exits, including separate process groups/sessions.
+        os._exit(_TIMEOUT)
+    except BaseException:
+        # No exception details or raw child output cross this boundary.
+        os._exit(_DENIED)

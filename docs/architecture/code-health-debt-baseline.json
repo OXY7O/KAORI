@@ -74,7 +74,6 @@
     "app/integrations/registry/providers/harbor/application/presentation.py::build_index_context": 55,
     "app/integrations/service.py::build_kubernetes_detail": 37,
     "app/integrations/storage/object_storage/providers/minio/application/presentation.py::build_minio_capability_registry": 33,
-    "app/intelligence/alert_intelligence/recommendation_source.py::_source_evidence_posture": 34,
     "app/intelligence/recommendation_engine.py::build_alerts_actionable_recommendations": 38,
     "app/intelligence/recommendation_engine.py::build_workload_actionable_recommendations": 49,
     "app/intelligence/tenant_governance_recommendations.py::_access_declaration_findings": 35,
@@ -150,7 +149,7 @@
     "app/kubernetes/tenant/release_preflight.py::release_verified_native_tenant_committed": 74,
     "app/kubernetes/tenant/release_preflight.py::review_tenant_release_preflight_committed": 62,
     "app/kubernetes/tenant/routes.py::adopt_discovered_tenant_route": 34,
-    "app/platform_operations/notifications/event_catalog.py::build_event_context": 43,
+    "app/platform_operations/notifications/event_catalog.py::build_event_context": 33,
     "app/reports/export/payloads/tls_inventory.py::_present_record": 54,
     "app/reports/export/payloads/tls_inventory.py::_summary": 31,
     "app/settings/routes.py::general": 36,
@@ -159,7 +158,6 @@
     "app/storage/object_storage/inventory/system_presentation.py::_system_row": 31
   },
   "function_line_limits": {
-    "app/access/overview/presentation.py::build_access_overview": 192,
     "app/artifact_registry/correlation.py::refresh_registry_workload_bindings": 179,
     "app/artifact_registry/governance_tasks.py::sync_all_registry_governance_task": 161,
     "app/artifact_registry/presentation_topology.py::build_dependency_topology": 252,
@@ -168,7 +166,6 @@
     "app/integrations/observability/alert_source/providers/alertmanager/application/presentation.py::build_instance_context": 164,
     "app/integrations/observability/metrics_source/query_profiles/audit.py::PromQLProfileAuditor._capability_assessments": 268,
     "app/integrations/registry/providers/harbor/application/presentation.py::build_index_context": 214,
-    "app/intelligence/alert_intelligence/service.py::get_alert_intelligence_payload": 197,
     "app/intelligence/recommendation_engine.py::build_alerts_actionable_recommendations": 206,
     "app/intelligence/recommendation_engine.py::build_forecast_actionable_recommendations": 172,
     "app/intelligence/recommendation_engine.py::build_workload_actionable_recommendations": 324,
@@ -210,11 +207,8 @@
     "app/kubernetes/tenant/release_handoff_approval.py::restart_expired_native_release_handoff_plan_committed": 182,
     "app/kubernetes/tenant/release_preflight.py::release_verified_native_tenant_committed": 199,
     "app/kubernetes/tenant/release_preflight.py::review_tenant_release_preflight_committed": 261,
-    "app/platform_operations/data_lifecycle/retention/service.py::_execute_archive": 165,
     "app/platform_operations/jobs/routes.py::run_now": 168,
-    "app/platform_operations/notifications/event_catalog.py::build_event_context": 186,
     "app/platform_operations/notifications/metadata.py::metadata_items": 180,
-    "app/reports/storage/service.py::get_report_storage_backend_status": 193,
     "app/storage/object_storage/inventory/tasks.py::sync_all_object_storage_task": 179
   },
   "module_line_limits": {
@@ -225,8 +219,8 @@
     "app/integrations/delivery/notification_channels/service.py": 991,
     "app/integrations/observability/metrics_source/query_profiles/kubernetes_v1.py": 1309,
     "app/integrations/service.py": 876,
-    "app/intelligence/alert_intelligence/recommendation_source.py": 944,
-    "app/intelligence/alert_intelligence/service.py": 996,
+    "app/intelligence/alert_intelligence/recommendation_source.py": 929,
+    "app/intelligence/alert_intelligence/service.py": 968,
     "app/intelligence/recommendation_engine.py": 2460,
     "app/kubernetes/analytics/job_adapter.py": 825,
     "app/kubernetes/analytics/overview/service.py": 1714,
@@ -244,11 +238,11 @@
     "app/kubernetes/tenant/service.py": 947,
     "app/platform_operations/data_lifecycle/retention/service.py": 821,
     "app/reports/generate/service.py": 820,
-    "app/reports/generated/service.py": 1655,
+    "app/reports/generated/service.py": 1572,
     "app/reports/overview/service.py": 1067,
     "app/reports/report_templates/service.py": 942,
-    "app/reports/schedules/service.py": 900,
-    "app/reports/storage/service.py": 988,
+    "app/reports/schedules/service.py": 880,
+    "app/reports/storage/service.py": 948,
     "app/storage/object_storage/inventory/presentation.py": 1100
   }
 }

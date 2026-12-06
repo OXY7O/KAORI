@@ -44,6 +44,11 @@ domains depend only on the Metrics Source integration contract.
 | `binding.selector.update` | `inline` | Update the binding selector and invalidate prior binding evidence. |
 | `binding.validate` | `integration-validation` | Validate the `(adapter_key, asset_type)` consumer profile selected by the binding. |
 
+Prometheus HTTP runtime health records a bounded disconnected observation only
+for typed Metrics Source provider failures. Database failures roll back instead
+of reporting a provider outage, and unexpected defects reach the operation
+owner. Runtime health does not replace Full Validation or binding evidence.
+
 ## Persistence and binding
 
 `MetricsSource` in `app/models/metrics_source.py` stores one reusable source.

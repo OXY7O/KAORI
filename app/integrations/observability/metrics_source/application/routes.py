@@ -31,7 +31,7 @@ from app.integrations.observability.metrics_source.application.workspace_web imp
 from app.integrations.observability.metrics_source.exceptions import MetricsSourceError
 from app.integrations.observability.metrics_source.providers import provider_definition
 from app.integrations.runtime.presentation import runtime_history_view
-from app.integrations.runtime.repository import paginate_runtime_history
+from app.integrations.runtime.repository import RuntimeHistoryFilters, paginate_runtime_history
 from app.integrations.validation.state import build_validation_snapshot
 from app.integrations.validation.web import (
     enqueue_instance_validation,
@@ -556,9 +556,11 @@ def instance_runtime_history(instance_id: int) -> ResponseReturnValue:
         str(instance.id),
         page=page,
         per_page=per_page,
-        trigger_type=history_trigger,
-        health_status=history_health,
-        readiness=history_readiness,
+        filters=RuntimeHistoryFilters(
+            trigger_type=history_trigger,
+            health_status=history_health,
+            readiness=history_readiness,
+        ),
     )
     runtime_history = runtime_history_view(rows, pagination=pagination)
     return render_template(

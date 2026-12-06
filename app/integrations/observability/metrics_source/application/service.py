@@ -137,7 +137,7 @@ def test_metrics_source_connection(
     request_path = metrics_backend_request_path(draft, 'connection.test')
     try:
         result = integration.execute('connection.test', draft, persist=False)
-    except Exception as exc:
+    except MetricsSourceError as exc:
         failure = describe_integration_failure(
             exc,
             service_name='Metrics Source',

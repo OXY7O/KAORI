@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import argparse
 import ast
 import html
+import json
 import re
 from pathlib import Path
 
@@ -228,6 +230,9 @@ REQUIRED_MACROS = (
     'context_header',
     'context_header_action',
     'context_header_status',
+    'integration_navigation_label',
+    'integration_navigation_icon',
+    'integration_navigation',
     'context_actions_classes',
     'context_info',
     'context_panel_metrics_classes',
@@ -1318,7 +1323,7 @@ def _verify_secrets_pki_lifecycle_compact_hero() -> None:
         if re.search(r'<nav\s+class="flex flex-wrap gap-', source):
             raise AssertionError(f'{owner}: page-local raw peer navigation is forbidden')
 
-    if "context_header('KV v2 Evidence', kv2_hero_label" not in lifecycle:
+    if "context_header_status('KV v2 Evidence', 'Lifecycle Qualification', kv2_hero_label" not in lifecycle:
         raise AssertionError(f'{owner}: KV v2 Hero must not expose unbounded source labels')
     if "pki_hero_label, 'Opted-in public certificates'" not in lifecycle:
         raise AssertionError(f'{owner}: PKI Hero must not expose unbounded source labels')
@@ -1346,6 +1351,282 @@ def _verify_secrets_pki_lifecycle_compact_hero() -> None:
         raise AssertionError(f'{owner}: evidence note must be a concise one-line candidate')
     if 'Missing evidence is not zero' not in info.group(1) or 'TLS delivery' not in info.group(1):
         raise AssertionError(f'{owner}: compact note must preserve evidence and delivery limitations')
+
+
+def _verify_hero_context_semantics() -> None:
+    """Lock shared accessory and known destination semantics during scoped migration."""
+    hero = _read(HERO)
+    standard = _read(STANDARD)
+    for accessory in ('status', 'context', 'action'):
+        _require_tokens(
+            hero,
+            (f'data-kaori-hero-header-accessory="{accessory}"',),
+            'Hero accessory registry',
+        )
+    expected = {
+        'integrations.kubernetes': 'Open Cluster Integrations',
+        'integrations.storage': 'Open Storage Integrations',
+        'integrations.registry': 'Open Registry Integrations',
+        'integrations.source_control': 'Open Source Control Integrations',
+        'integrations.secrets_management': 'Open Secrets & PKI Integrations',
+        'vault.index': 'Open Vault Integrations',
+        'integrations.ansible': 'Open Ansible Integrations',
+        'integrations.observability': 'Open Observability Integrations',
+        'integrations.metrics_sources': 'Open Metrics Source Integrations',
+        'integrations.alertmanager': 'Open Alertmanager Integrations',
+        'notification_channels.index': 'Open Notification Channels',
+    }
+    start = hero.index('{% macro integration_navigation_label(endpoint)')
+    end = hero.index('{% macro context_header(', start)
+    registry = hero[start:end]
+    actual = dict(re.findall(r"'([a-z_.]+)':\s*'([^']+)'", registry))
+    if actual != expected:
+        raise AssertionError('Hero Integration CTA registry does not match approved exact destinations')
+    for endpoint, label in expected.items():
+        _require_tokens(standard, (f'| {endpoint} | {label} |',), 'Hero CTA documentation')
+    _require_tokens(
+        registry,
+        (
+            '{% if permitted and label %}',
+            'url_for(endpoint)',
+            'data-kaori-hero-cta="integration-navigation"',
+            'data-kaori-hero-cta-endpoint="{{ endpoint }}"',
+            'plug-zap',
+            'context_single_action_classes()',
+        ),
+        'Hero Integration CTA renderer',
+    )
+    automation = _read(TEMPLATES / 'infrastructure_automation' / '_hero.html')
+    _require_tokens(
+        automation,
+        (
+            "context_header_status('Automation Control Plane', 'Execution Boundary', 'Not Admitted', 'warning')",
+            "context_metric('shield-check', 'Approval', 'Required'",
+            "integration_navigation('integrations.ansible', permitted=true)",
+            '{% if total_connections == 0 %}',
+            "context_info('info', 'Register a source connection to begin.')",
+        ),
+        'Infrastructure Automation Hero semantic pilot',
+    )
+    for retired in ('Manage Integrations', 'ansible_new_connection'):
+        if retired in automation:
+            raise AssertionError(f'Infrastructure Automation Hero repeats or mislabels setup CTA: {retired}')
+
+
+def _verify_migrated_integration_navigation() -> None:
+    """Keep the first domain batch on the shared exact-destination contract."""
+    permission_guard = (
+        "integration_permitted=current_user.is_authenticated and current_user.has_permission('integrations.manage')"
+    )
+    consumers = {
+        'storage/object_storage/dashboard/partials/_hero.html': 'integrations.storage',
+        'storage/object_storage/inventory/overview/partials/_hero.html': 'integrations.storage',
+        'storage/object_storage/inventory/systems/partials/_hero.html': 'integrations.storage',
+        'source_control/overview.html': 'integrations.source_control',
+        'source_control/repositories.html': 'integrations.source_control',
+        'source_control/analytics.html': 'integrations.source_control',
+    }
+    for relative, endpoint in consumers.items():
+        source = _read(TEMPLATES / relative)
+        _require_tokens(
+            source,
+            (
+                f"integration_endpoint='{endpoint}'",
+                permission_guard,
+            ),
+            relative,
+        )
+        for retired in (
+            'Manage Storage',
+            'Open Object Storage Integrations',
+            'Manage GitHub Integrations',
+            'Manage Source Control Integrations',
+        ):
+            if retired in source:
+                raise AssertionError(f'{relative}: retired Integration CTA {retired}')
+    storage_analytics = _read(TEMPLATES / 'storage/object_storage/analytics/partials/_hero_posture.html')
+    _require_tokens(
+        storage_analytics,
+        (
+            "'Open Storage Inventory'",
+            "url_for('object_storage_inventory.overview')",
+            'integration_endpoint=alert_action_endpoint',
+            (
+                "'integrations.alertmanager' if alert_source.resolved_source == 'alertmanager' "
+                "else 'integrations.metrics_sources'"
+            ),
+            permission_guard,
+        ),
+        'Storage Analytics Hero destination ownership',
+    )
+    if 'Manage Object Storage' in storage_analytics or 'Review Alert Source' in storage_analytics:
+        raise AssertionError('Storage Analytics Hero must distinguish Inventory and Integration navigation')
+
+
+def _verify_kubernetes_hero_navigation() -> None:
+    """Protect the migrated Kubernetes Hero families from local CTA drift."""
+    consumers = (
+        'dashboard/partials/_hero.html',
+        'inventory/overview/partials/_hero.html',
+        'inventory/nodes/partials/_hero.html',
+        'inventory/pods/partials/_hero.html',
+        'inventory/workloads/partials/_hero.html',
+        'inventory/namespaces/partials/_hero.html',
+        'inventory/services/partials/_hero.html',
+        'inventory/ingresses/partials/_hero.html',
+        'inventory/configuration/partials/_hero.html',
+        'inventory/storage/partials/_hero.html',
+        'operations/configmaps/index.html',
+        'operations/secrets/index.html',
+        'operations/overview.html',
+        'governance/overview/index.html',
+        'governance/tls_certificates/partials/_hero.html',
+        'tenant/base.html',
+        'analytics/overview/partials/_hero_posture.html',
+        'analytics/alerts/partials/_hero.html',
+        'analytics/capacity/partials/_hero.html',
+        'analytics/forecast/partials/_hero.html',
+        'analytics/storage/partials/_hero.html',
+        'analytics/top_consumers/partials/_hero.html',
+        'analytics/utilization/partials/_hero.html',
+        'analytics/workload/partials/_hero.html',
+        'governance/internal_certificates/index.html',
+    )
+    for relative in consumers:
+        source = _read(TEMPLATES / 'kubernetes' / relative)
+        _require_tokens(
+            source,
+            (
+                "integration_endpoint='integrations.kubernetes'",
+                "current_user.has_permission('integrations.manage')",
+            ),
+            relative,
+        )
+    topology = _read(TEMPLATES / 'kubernetes/inventory/topology/partials/_hero.html')
+    _require_tokens(topology, ("page_hero.integration_navigation('integrations.kubernetes'",), 'Topology Hero')
+    tenant = _read(TEMPLATES / 'kubernetes/tenant/base.html')
+    if 'Review Cluster Integrations' in tenant:
+        raise AssertionError('Tenant Hero must use the canonical cluster Integration navigation label')
+
+
+def _verify_registry_and_secrets_hero_semantics() -> None:
+    consumers = (
+        'artifact_registry/partials/_overview_hero.html',
+        'artifact_registry/partials/_inventory_overview.html',
+        'artifact_registry/partials/_inventory_workspace.html',
+        'artifact_registry/partials/_security_workspace.html',
+        'artifact_registry/partials/_governance_workspace.html',
+        'artifact_registry/analytics.html',
+    )
+    for relative in consumers:
+        _require_tokens(
+            _read(TEMPLATES / relative),
+            ("integration_endpoint='integrations.registry'", "current_user.has_permission('integrations.manage')"),
+            relative,
+        )
+    for relative, token in (
+        ('secrets_pki/overview.html', "integration_endpoint='vault.index' if can_manage_integrations else none"),
+        ('secrets_pki/inventory.html', "context_header_status('Inventory Readiness', 'Committed Evidence'"),
+        ('secrets_pki/lifecycle.html', "context_header_status('KV v2 Evidence', 'Lifecycle Qualification'"),
+        ('secrets_pki/analytics/certificates.html', "context_header_status('Evidence Readiness', 'PKI Qualification'"),
+        ('intelligence/partials/_alert_intelligence_page.html', "integration_endpoint='notification_channels.index'"),
+    ):
+        _require_tokens(_read(TEMPLATES / relative), (token,), relative)
+
+
+def _verify_integration_hero_accessories() -> None:
+    consumers = {
+        'integrations/components/_provider_frontpage.html': 'page_hero.context_status_badge(posture_status',
+        'integrations/components/_provider_registration_hero.html': "page_hero.context_status_badge('Draft', 'unknown')",
+        'integrations/components/_provider_edit_hero.html': 'integration_hero_status(readiness',
+        'integrations/domain.html': 'page_hero.context_status_badge(posture_label',
+        'integrations/partials/_hero.html': 'page_hero.context_status_badge(portfolio_status',
+    }
+    for relative, token in consumers.items():
+        _require_tokens(_read(TEMPLATES / relative), (token,), relative)
+    detail = _read(TEMPLATES / 'integrations/components/_provider_detail_posture.html')
+    if detail.count('page_hero.context_status_badge(source_posture,') != 2:
+        raise AssertionError('Integration detail initial and OOB Hero posture must share the same badge')
+    adapter = _read(TEMPLATES / 'integrations/components/_semantic_status.html')
+    _require_tokens(
+        adapter,
+        ('macro integration_hero_status(', 'table_label.semantic_tone(value)', 'page_hero.context_status_badge(label,'),
+        'Integration Hero status adapter',
+    )
+
+
+def _verify_remaining_context_exceptions() -> None:
+    admin = _read(TEMPLATES / 'platform_operations/kubernetes/index.html')
+    oob = _read(TEMPLATES / 'platform_operations/kubernetes/_summary_oob.html')
+    for source in (admin, oob):
+        _require_tokens(
+            source,
+            (
+                'id="kubernetes-admin-context-status"',
+                'page_hero.context_status_badge(administration_status_label, administration_status_tone)',
+            ),
+            'Kubernetes Administration Hero status',
+        )
+    _require_tokens(
+        _read(TEMPLATES / 'settings/account/partials/_hero.html'),
+        ("context_header_status('Account Posture'", 'current_user.account_is_active', "'Personal Account'"),
+        'Account Hero lifecycle status',
+    )
+    _require_tokens(
+        _read(TEMPLATES / 'integrations/secrets_management/openbao/detail.html'),
+        (
+            'page_hero.context_card(',
+            'row.integration_instance.readiness_status',
+            "'Credential Authority', 'Pending'",
+            "url_for('openbao.index')",
+        ),
+        'OpenBao committed connection context',
+    )
+
+
+def _hero_context_census() -> list[dict[str, object]]:
+    """Discover source candidates, not active routes or evaluated permissions."""
+    records: list[dict[str, object]] = []
+    context_pattern = re.compile(
+        r'page_hero\.(shell_classes|operational_dashboard|context_card_body|context_card|'
+        r'blocked_context_body|context_header_status|context_header_action|context_header|'
+        r'context_status_badge|context_icon_box|context_icon_classes|context_action_icon_box|'
+        r'integration_navigation)\s*\('
+    )
+    wrapper_pattern = re.compile(
+        r'integrations/components/_provider_(?:frontpage|detail_posture|edit_hero|registration_hero)\.html'
+    )
+    destination_pattern = re.compile(
+        r"""url_for\(\s*['"]((?:integrations|vault|openbao|notification_channels)\.[a-z_]+)['"]"""
+    )
+    explicit_pattern = re.compile(r"""integration_endpoint\s*=\s*['"]([a-z_.]+)['"]""")
+    for path in sorted(TEMPLATES.rglob('*.html')):
+        if path == HERO:
+            continue
+        source = _read(path)
+        calls = [
+            {'macro': match.group(1), 'line': source.count('\n', 0, match.start()) + 1}
+            for match in context_pattern.finditer(source)
+        ]
+        wrappers = sorted(set(wrapper_pattern.findall(source)))
+        if not calls and not wrappers:
+            continue
+        explicit = sorted(set(explicit_pattern.findall(source)))
+        destinations = sorted(set(destination_pattern.findall(source)))
+        direct = [call for call in calls if call['macro'] == 'integration_navigation']
+        records.append(
+            {
+                'template': path.relative_to(ROOT).as_posix(),
+                'calls': calls,
+                'shared_wrappers': wrappers,
+                'integration_url_candidates': destinations,
+                'explicit_integration_endpoints': explicit,
+                'explicit_endpoint_expression': 'integration_endpoint=' in source,
+                'declared_permission_expression': 'integration_permitted=' in source or 'permitted=' in source,
+                'review_raw_or_indirect_destination': bool(destinations and not explicit and not direct),
+            }
+        )
+    return records
 
 
 def verify() -> None:
@@ -1500,6 +1781,12 @@ def verify() -> None:
     identity_pairs = _verify_non_redundant_hero_identity()
     _verify_dynamic_hero_identity_authorities()
     _verify_dashboard_profile()
+    _verify_hero_context_semantics()
+    _verify_migrated_integration_navigation()
+    _verify_kubernetes_hero_navigation()
+    _verify_registry_and_secrets_hero_semantics()
+    _verify_integration_hero_accessories()
+    _verify_remaining_context_exceptions()
     _verify_blocked_context_ownership()
     _verify_registry_blocked_hero_actions()
     _verify_analytics_metadata_ownership()
@@ -1539,4 +1826,10 @@ def verify() -> None:
 
 
 if __name__ == '__main__':
-    verify()
+    parser = argparse.ArgumentParser(description='Verify the canonical KAORI Hero standard.')
+    parser.add_argument('--context-census', action='store_true', help='Emit source candidates for context review.')
+    args = parser.parse_args()
+    if args.context_census:
+        print(json.dumps(_hero_context_census(), indent=2, ensure_ascii=False))
+    else:
+        verify()

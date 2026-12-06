@@ -9,3 +9,22 @@ services:
   workspace:
     extra_hosts:
       - "adds.kaori.cloud=192.0.2.10"
+
+    # Optional storage HTTPS origin/CA authority. Provision the root-owned
+    # public manifest/CA directory on the Docker host first. Merge these
+    # entries into the existing local overlay; never overwrite host aliases.
+    # volumes:
+    #   - type: bind
+    #     source: /etc/kaori/storage-egress
+    #     target: /run/kaori/storage-egress
+    #     read_only: true
+    #     bind:
+    #       create_host_path: false
+  # maintenance-worker:
+  #   volumes:
+  #     - type: bind
+  #       source: /etc/kaori/storage-egress
+  #       target: /run/kaori/storage-egress
+  #       read_only: true
+  #       bind:
+  #         create_host_path: false

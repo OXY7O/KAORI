@@ -4,6 +4,10 @@
 
 The deployment workflow supplies an immutable RC image digest and exact admitted source SHA. The adapter preserves pinned SSH trust, pre-migration backup, database migration, application/worker verification, and retained release-state evidence. Public Nginx/Certbot, certificates, DNS, and host 80/443 are outside the KAORI deployment boundary.
 
+## Native secret ownership transition (#5632)
+
+The maintainer has selected native-first OpenBao for the governed server as well as local installation. Routine post-install S3 and identity credentials must be entered once through KAORI domain workflows (#5631), not duplicated in ENV or manually entered in the provider by ordinary users. Native CLI remains an independent technical trust/recovery/diagnostic surface. The existing server adapter still uses its admitted ENV contract until the replacement is independently qualified; planned downtime does not authorize data reset, bypassed admission or direct production mutation. The review-only `deploy/env/native-startup.env.example` is a deployment output, not an active server mode. #5633 wires the five-scope protected contract into the production validator, Flask startup and database wait when explicitly selected; the default ENV mode remains unchanged. Do not activate a native server yet: the dedicated migrator, Redis server authority, provider registration, server Compose/deploy integration and paired recovery remain pending. Authenticated Redis server credentials, PostgreSQL bootstrap/migrator, OpenBao storage/TLS and recovery roots remain independently scoped. Server native lifecycle, optional UI activation, paired recovery, migration and cutover remain gated under #5632.
+
 ## Canonical files
 
 - `compose.server.yml` — KAORI server infrastructure overlay.
@@ -127,3 +131,291 @@ with regression and production-like UAT before enabling on the server.
 ## Internal Secret Store candidate (not yet deployment-admitted)
 
 See [Internal Secret Store PostgreSQL profile](secret-store/README.md) under #5202/#5200. This candidate does not modify the canonical deploy.sh path, does not start an OpenBao service automatically, and does not migrate current ENV configuration. PostgreSQL database/role/TLS, immutable image, initialization and recovery admission must pass before integration into the canonical bundle.
+
+### Native server database delivery candidate (#5638)
+
+The role boundary reads only the protected PostgreSQL runtime envelope for native one-shot role jobs, retaining independent administrator/migrator authority. The dedicated native migration command verifies the exact target and restricted migrator role, removes the migrator value from its process environment before constructing the qualified application, and uses the verified role only inside its foreground migration factory. Normal runtime processes cannot select that override via ENV. The server first-admin command supports a private interactive native prompt. These changes are source candidates, not permission to run against the active server. The native Compose/provider lifecycle, authenticated Redis server delivery, paired recovery and actual immutable image UAT must still be admitted.
+
+The review-only `compose.native-startup.yml` overlays the existing server model: exact five read-only file binds for application processes, only the PostgreSQL envelope for the dedicated role jobs, separate migrator ENV only for migration, and independent Redis service ENV/ACL file. The runtime image includes the one-shot migration module. It replaces shared runtime secret ENV in the candidate services, not the canonical deploy invocation yet. Use target-private `KAORI_NATIVE_STARTUP_ENV_FILE`, `KAORI_NATIVE_STARTUP_DIR`, `KAORI_REDIS_ENV_FILE` and `KAORI_REDIS_ACL_FILE`. The Redis ACL and protected client payload must agree; the actual image UID, ownership, ACL and TLS/provider provenance must be independently verified. Fresh targets use Local storage until governed optional provider activation; existing S3 state must not silently fall back to Local. Do not load this overlay through the existing deploy script or switch active targets before full lifecycle integration (#5632).
+
+## Explicit native server candidate selection (#5653)
+
+The existing governed lifecycle remains ENV-compatible. An explicit
+`KAORI_SERVER_SECRET_MODE=native-candidate` on a distinct `kaori-app-*`
+qualification target fences the legacy deploy, verify, backup, restore and
+rollback paths through their common target validator. A native database-only
+restore or implicit fallback is not permitted. This mode is not an environment
+name or production activation switch.
+
+The canonical deployment entrypoint accepts a read-only preflight:
+
+    bash deploy/server/deploy.sh --native-preflight IMAGE@sha256:DIGEST SOURCE_SHA RELEASE_VERSION
+
+Select the distinct target's existing `KAORI_DEPLOY_ENV_FILE` and independently
+prepare its configuration, reviewed private `candidate-release.env` in the
+selected state directory (not the active release receipt), and exact local image before invoking the command. The preflight binds target-owned startup,
+Redis, provider config/audit and trust paths, rejects the legacy shared secret
+file and raw credential assignments, and uses Compose config --quiet across the
+existing overlays. It never pulls an image, starts a container, initializes a
+provider, modifies a release receipt or restores data. Host ownership and
+actual runtime UID, TLS, authenticated Redis and exact material are verified
+in subsequent operational admission; a render alone is not runtime evidence.
+The candidate still requires dedicated storage/TLS, paired recovery and the
+native host lifecycle before enabling any deployment mutation.
+
+## Isolated native server lifecycle candidate (#5657)
+
+On a genuinely virgin, independently prepared distinct native qualification
+host, use the existing deployment entrypoint with `--native-install` and the
+same immutable IMAGE SOURCE_SHA RELEASE_VERSION tuple as native preflight.
+It retains a private pending receipt before mutation, starts PostgreSQL/Redis,
+provisions restricted roles and dedicated TLS storage, and prompts for native
+Shamir 3/5 initialization/unseal, exact material delivery and private first
+administrator. It then registers the internal provider, starts application
+services and reuses existing server verification. Keep the terminal private;
+initialization material must never enter logs or chat. No automatic replay,
+reset, cutover, or active release receipt is permitted.
+
+The same tuple supports `--native-doctor`, `--native-stop`, and
+`--native-start` for the exact qualified candidate. Stop fences web/Beat and
+requires ten drained workers and empty ready broker before stopping services.
+Start uses existing containers without recreation, original unseal shares and
+verified provider identity. External writers must be independently excluded.
+This is a bounded source candidate: host material preparation, independent
+paired recovery, upgrade and actual human/runtime qualification are still
+required before native server activation. Preserve pending state on failure.
+
+## Native server paired recovery candidate (#5659)
+
+The same immutable identity tuple supports `--native-backup`, and
+`--native-restore` / `--native-resume` with an additional absolute checkpoint
+directory. Backup proves all five native values match local delivery, drains
+writers, stops the provider, captures application and encrypted provider data
+plus persistent instance files, and stops the source. The owner-only manifest
+pins exact images, source, cluster, five version references and a digest of
+the application configuration. Raw ENV and startup envelopes, recovery shares,
+and Redis broker data are not archived. Keep the exact application config
+independently; restore refuses a mismatched fingerprint instead of defaulting.
+Independent Redis and original runtime DB roots remain operator custody inputs.
+
+Restore requires an unused target on the same host, original shares, matching
+immutable identity/configuration and a stopped source under its own lifecycle
+lock. It fences source activation before writes, prepares roles/storage, restores
+both databases and the instance archive, then unseals and recovers exact native
+values. A private data-ready receipt permits resume only before material
+delivery has been attempted. Never repeat pg_restore after an interrupted
+attempt or initialize the restored provider. Restore does not automatically
+rotate a role or registration credential. Expired AppRole credentials need
+a separately qualified repair. Independent rollback uses the old exact
+source/image and its paired checkpoint, not an image-only in-place downgrade.
+Source fencing is retained until a separately reviewed recovery disposition.
+Forward upgrade and cross-host recovery, external object-store backup, actual
+runtime admission and formal checks remain separate gates.
+
+## Bounded native server upgrade and independent rollback (#5661)
+
+Use `deploy.sh --native-upgrade OLD_IMAGE OLD_SHA OLD_VERSION NEW_IMAGE NEW_SHA NEW_VERSION` on a clean detached qualification checkout. Both exact images must already exist locally; the new source must descend from the old. Deployment/provider/startup changes or rewritten migration history require separate admission. The candidate graph is checked offline, then the paired checkpoint is captured and the source stopped. A private pending transition and previous receipt/checkpoint are retained before switching source and candidate identity. Only restricted migration and app recreation follow, with original provider identity, infrastructure container identity and worker/web verification before Beat. No active release receipt is written.
+
+If the upgrade is incomplete, ordinary actions are fenced. Use `--native-stop-failed-upgrade IMAGE SHA VERSION` with the exact currently selected candidate identity after inspecting the pending transition. Partial worker availability requires independent drain rather than forced shutdown. Use `--native-rollback OLD_IMAGE OLD_SHA OLD_VERSION CHECKPOINT` on an independently prepared virgin target at the old source. It reuses paired recovery and the prior upgrade receipt, fences the stopped source and never downgrades in place. Resume uses the old identity and same checkpoint before material writes only. Ordinary restart invalidates the latest recovery eligibility pointer, not the checkpoint payload. One bounded upgrade per target until rollback disposition; no cross-host, production activation, or independent UAT claim.
+
+## Canonical environment selector (#5663)
+
+`./kaori setup` guides Development, Staging and Production selection. Existing
+local commands and normal VS Code DevContainer remain unchanged. Governed
+server selection requires explicit qualification and a distinct target. For
+automation or read-only inspection, use the first-option environment selector:
+
+    ./kaori preflight --environment staging --qualification --target kaori-app-example --image IMAGE@sha256:DIGEST --source SHA --release VERSION
+
+The same identity options dispatch install, start, stop, restart, doctor,
+backup, restore, resume, upgrade, rollback and stop-failed-upgrade to the existing
+server adapter. Restore/resume/rollback additionally require --checkpoint;
+upgrade requires --next-image, --to and --next-release. Mutations require a
+private terminal. The selector never installs packages, writes credentials,
+creates host roots, exposes ingress or activates a live environment.
+
+Host preparation remains independently controlled: use the approved host
+bootstrap only for its intended legacy/default host setup, not to prepare
+native qualification paths on an existing runtime. Native qualification needs
+separate target roots, exact local candidate images, approved CA/TLS, private
+independent roots and a reviewed candidate receipt; dedicated native host
+material preparation is still required. Selection of Production is not a
+production cutover approval. Optional provider credentials belong to their
+respective domain workflows, not the environment selector.
+
+## Native qualification host preparation (#5665)
+
+On an already prepared, dedicated Linux Docker host, an authorized host
+administrator can use `./kaori prepare --environment staging --qualification`
+with the target, image/source/release, three immutable infrastructure image
+references, approved hostname/administrator email and absolute --tls-dir.
+See `./kaori setup --help` for flags. Existing target parents under /etc/kaori,
+ /var/lib/kaori and /opt/kaori must be administrator-created, root-owned and not
+group/world writable. No existing target roots may be present. Use the exact
+clean candidate checkout and locally available reviewed images. No pull,
+package/SSH/firewall change or live release activation is performed.
+
+The approved TLS input directory has `postgres/` and `openbao/` children,
+each containing server.crt, server.key and ca.crt. Certificates must have
+exact DNS SAN postgres and secret-store respectively, valid chain, matching
+leaf key and at least 24 hours of remaining validity. No CA private key is
+copied or generated. TLS issuance stays with the independent CA authority.
+The preparer measures the real non-root application, postgres, redis and
+openbao image identities; the qualification provider is explicitly run under
+the measured UID/GID. Runtime-owned files are 0600, and protected directories
+0700. The dedicated qualification host administrator retains filesystem
+custody and uses the local rootful Docker daemon; no user-namespace remapping
+or remote daemon. This is a bounded candidate decision, not a change to the
+existing non-root governed deployment account. Do not use this path on an
+active production host.
+
+Fresh-only preparation generates five distinct independent roots, hashed Redis
+ACL, Local report storage, exact virgin selectors and private candidate release
+identity. It does not create shared secrets.env, root tokens, recovery shares or
+an active release receipt. A partial target is retained; never rerun to
+overwrite or regenerate. Before installation, independently preserve original
+runtime-role and Redis roots and the exact application configuration through
+approved protected custody. The fresh generator is not a recovery preparer:
+a recovery target requires the original runtime/Redis credentials and matching
+non-secret application config rather than newly generated replacements.
+Preflight and actual runtime admission remain mandatory.
+
+## Independent recovery host preparation (#5668)
+
+Use the canonical `./kaori prepare-recovery --environment staging --qualification`
+with the same exact image/source/release, infrastructure images, TLS inputs,
+hostname and administrator metadata as prepare, plus --checkpoint and
+--custody-dir. Both paths must be absolute, root-owned private directories.
+The independent custody directory contains exactly app.env, postgres-runtime.input
+and redis.env, owner-only 0600. Obtain these from approved protected custody;
+never put them into the paired checkpoint, Git, CLI argument values or chat.
+Preparation verifies every checkpoint checksum, the exact original app config
+fingerprint and image/source contract, and imports the two original runtime
+roots. It generates new independent DBA/migrator/storage roots. The exact
+original public URL is retained; do not publish both targets at that URL.
+This v1 profile supports original version-1 selectors on a same-host isolated
+target only. The recovery intent binds the checkpoint manifest and refuses fresh
+provider initialization; restore/rollback/resume require matching intent and
+still independently enforce source lock, fence, virgin DB and native identity.
+No restore or service startup occurs during preparation. Actual recovery and
+configuration continuity remain subject to consolidated runtime qualification.
+
+## Consolidated setup qualification (#5683)
+
+The integration candidate is one stacked review against kaori/review/staging-uat.
+Do not merge individual draft feature PRs into staging independently. Keep
+the accepted Development target and existing production untouched. The
+candidate includes the server native lifecycle and optional Report staging;
+Report/Archive S3 active profiles remain fenced. The portable runtime
+contract is documented in docs/DEPLOYMENT.md; Helm implementation is not
+part of this source candidate.
+
+Source-audit corrections: package independent publication operator modules in
+the exact production image (no default writer mounts); compare actual image
+IDs and persistent mount identities in addition to configured labels;
+require empty broker ready and unacknowledged state before AND after worker
+shutdown; use read-only, capability-dropped isolated instance archive
+helpers; reject hardlinked receipt files; explicitly pin independent Local
+Archive config on fresh preparation; use subsecond delivery metadata and
+avoid redundant candidate AppRole login.
+
+Qualification order (private terminal, dedicated disposable host, exact clean
+checkout and independently reviewed local OCI digest for that checkout):
+1. Confirm Docker/Compose version and target-specific root/CA custody. Use
+   ./kaori setup --help, prepare, and preflight. Inspect rendered service
+   topology without displaying resolved secret values.
+2. Install isolated Local target, verify exact five-scope delivery, restricted
+   DBA/migrator/runtime separation, provider TLS, login and ten worker queues;
+   prove scheduled executions independently. Record only sanitized evidence.
+3. Stop/start/restart and doctor; verify persistence and immutable identities.
+4. Quiesce and backup; verify manifest. Prepare independent recovery target
+   with original protected custody, restore/unseal, verify login and actual
+   scheduling. Prove source fencing and rejection of replay.
+5. Qualify bounded forward application/schema upgrade and independent
+   old-image rollback on dedicated targets, including failed-upgrade state.
+6. Separately qualify optional Report writer/UI handoff, scoped reader
+   issuance/retirement and candidate probes. Do not activate optional storage
+   until restart and paired recovery continuity and actual worker delivery
+   are admitted. Archive/identity onboarding remains separate.
+7. Human review, explicit disposable cleanup, existing Developer Check and
+   Full Admission after CI HOLD is lifted. Official staging/UAT and main
+   promotion remain governed. Kubernetes adapter qualification follows
+   shared foundation acceptance.
+
+No executable tests or live host operations are inferred from this source
+audit. Record actual failures against #5683 rather than opening another
+sequence of speculative implementation branches.
+
+### Second consolidation audit increment (#5683)
+
+Host preflight additionally requires root-owned independent app/release files,
+trusted state parents and already present infrastructure digests. Lifecycle
+revalidates target configuration under the exclusive non-truncating lock.
+Native restore/compare checks the exact protected independent runtime DB root
+against native material before writing any envelopes, alongside Redis root
+validation. Upgrade verifies registration after schema migration; failed-upgrade
+stop checks available broker state. Native worker admission compares each
+actual reported queue to its explicit per-consumer configuration, including
+distinctness. Legacy verifier queue behavior remains unchanged.
+
+Use a dedicated administrator-owned checkout on the Linux qualification host,
+not an elevated shell in a writable Windows-mounted worktree. Build/publish the
+exact source into an explicitly authorized qualification registry and pull its
+immutable OCI digest (or use an independently provided digest). A local tag or
+image ID is not a registry manifest digest. Do not push to production registry
+namespaces or substitute an older image. No automatic registry publication or
+runtime UAT is included in this review candidate.
+
+### Late pre-Beat installation continuation (#5683)
+
+For a pending installation that reached all 14 original containers but failed
+only in the runtime role verifier invocation, use `resume-install` with the
+original image/source/release flags and explicit `--next-image`, `--to`,
+`--next-release` for the exact clean repaired checkout and image. This bounded
+path admits only the verifier and continuation plumbing delta, rejects any
+existing Beat or prior repair attempt, checks original pending and host receipts,
+revalidates native storage, registration, startup material and every original
+consumer, drains workers, then recreates application services with the repaired
+immutable image. No initialization, migration, grants, or admin bootstrap is
+replayed. The attempt receipt preserves both identities; normal qualification is
+committed only after full admission. An interrupted attempt is not retryable
+without independent inspection. Do not hand-edit receipts or use this path for
+an earlier failed provisioning boundary.
+
+### Report candidate private S3 trust (#5675)
+
+The isolated Report candidate defaults to SDK system trust. For an approved
+private HTTPS S3 endpoint, set `REPORT_S3_CA_MODE=private-ca` in the target's
+`report-candidate/settings.env` and independently deliver only the public PEM CA
+bundle as `report-candidate/s3-ca.crt` (root-owned, regular, single link, 0644;
+parent directory remains 0700). Never include a private key. The operator-only
+CA overlay mounts that file read-only and sets `AWS_CA_BUNDLE` for the candidate
+job only. It does not change the OpenBao CA, active Local profile, normal
+consumers, or shared readiness. System mode rejects a stray CA file; private
+mode requires an explicit HTTPS endpoint and a validated CA bundle. Receipt
+identity binds the trust mode and SHA-256 of the public bundle; changing trust
+invalidates staged evidence. TLS hostname and certificate verification remain
+required. A TLS proxy terminating into HTTP is a bounded lab topology, not
+end-to-end TLS or production admission. Exact source/image admission still
+applies; do not retrofit a qualified runtime or edit its receipts.
+
+### Refined fresh setup boundary (#5683 / #5727)
+
+Fresh server installation initializes only the required platform trust and
+registration boundary; it no longer plans LDAP IDs or enrolls optional static
+Report/Archive/LDAP readers. Keep Local storage on fresh installation. Ordinary
+static credential onboarding belongs to the KAORI UI, after its functional
+qualification. Existing admitted native profiles and independent recovery remain
+unchanged. Ordinary production validation continues to reject database S3 revision selectors.
+The explicit isolated Report candidate trial below is the only bounded successor
+path; it is not governed deployment admission. No live deployment is authorized.
+
+### Coordinated Report database candidate transition (#5813)
+
+Follow the [consolidated isolated server qualification sequence](../../docs/architecture/internal-secret-configuration-bootstrap.md#coordinated-report-database-candidate-transition-5813).
+It requires an exact clean immutable candidate image, a separate paired native
+recovery target, approved disposable HTTPS Report bucket, fenced predecessor
+and external writers, and an actual forward/retained-reader UI artifact test.
+The production validator remains fenced by default. Do not attempt ordinary
+restart/restore/upgrade after selecting the database candidate; do not replay
+failed transitions or remove pending state. No live deployment is authorized.

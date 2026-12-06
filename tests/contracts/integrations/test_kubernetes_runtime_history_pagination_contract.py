@@ -62,8 +62,10 @@ def test_runtime_history_full_page_fallback_opens_runtime_tab() -> None:
     assert 'name="tab" value="{{ runtime_history_tab_name }}"' in runtime
     assert "runtime_history_tab|default('runtime', true)" in runtime
     assert "integrationWorkspaceTabs(['configuration', 'validation', 'runtime', 'inventory']" in detail
-    assert "url.searchParams.get('tab')" in workspace_tabs
-    assert "nextUrl.searchParams.set('tab', tab)" in workspace_tabs
+    assert "queryKey = 'tab'" in workspace_tabs
+    assert 'url.searchParams.get(queryKey)' in workspace_tabs
+    assert 'if (allowedTabs.includes(queryTab)) return queryTab' in workspace_tabs
+    assert 'nextUrl.searchParams.set(queryKey, tab)' in workspace_tabs
 
 
 def test_runtime_history_footer_uses_kaori_inventory_wording() -> None:

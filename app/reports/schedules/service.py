@@ -1,11 +1,10 @@
 from __future__ import annotations
 
-from calendar import monthrange
 from collections.abc import Callable, Mapping
+from contextlib import ExitStack
 from datetime import (
     UTC,
     datetime,
-    time,
     timedelta,
 )
 from typing import Any
@@ -14,6 +13,7 @@ from flask import current_app
 from sqlalchemy import func, or_, select
 from werkzeug.datastructures import ImmutableMultiDict, MultiDict
 
+from app.artifact_storage.runtime_lock import StorageJobDispatchDeferred, storage_job_dispatch_guard
 from app.common.celery_queue_health import get_queue_readiness
 from app.common.pagination import PER_PAGE_OPTIONS, paginate_select
 from app.extensions.db import db
@@ -56,6 +56,7 @@ from app.reports.schedules.registry import get_selected_filters as _get_selected
 from app.reports.schedules.support import build_run_filter_options as _build_run_filter_options
 from app.reports.schedules.support import build_schedule_asset_filter_options as _build_schedule_asset_filter_options
 from app.reports.schedules.support import build_schedule_evidence_snapshot as _build_schedule_evidence_snapshot
+from app.reports.schedules.support import calculate_next_run_at as calculate_next_run_at
 from app.reports.schedules.support import ensure_utc as _ensure_utc
 from app.reports.schedules.support import get_cluster_options as _get_cluster_options
 from app.reports.schedules.support import get_default_sections as _get_default_sections
@@ -68,11 +69,9 @@ from app.reports.schedules.support import get_schedule_context_map as _get_sched
 from app.reports.schedules.support import (
     get_section_options_by_report_type as _get_section_options_by_report_type_impl,
 )
-from app.reports.schedules.support import get_timezone as _get_timezone
 from app.reports.schedules.support import is_valid_run_time as _is_valid_run_time
 from app.reports.schedules.support import is_valid_timezone as _is_valid_timezone
 from app.reports.schedules.support import parse_optional_int as _parse_optional_int
-from app.reports.schedules.support import parse_run_time as _parse_run_time
 from app.reports.scope import (
     ARTIFACT_REGISTRY_INSTANCE_ASSET_TYPE,
     KUBERNETES_CLUSTER_ASSET_TYPE,
@@ -264,28 +263,28 @@ def get_summary_cards(
         {
             'label': 'Total Schedules',
             'value': str(total_schedules),
-            'caption': 'Persisted recurring definitions',
+            'caption': 'Saved definitions',
             'icon': 'calendar-clock',
             'tone': 'blue',
         },
         {
             'label': 'Active Schedules',
             'value': str(active_count),
-            'caption': 'Enabled schedules with next run tracking',
+            'caption': 'Enabled · Next run',
             'icon': 'play-circle',
             'tone': 'green',
         },
         {
             'label': 'Paused Schedules',
             'value': str(paused_count),
-            'caption': 'Disabled schedules kept for later',
+            'caption': 'Disabled definitions',
             'icon': 'pause-circle',
             'tone': 'purple',
         },
         {
-            'label': 'Recent Successful Runs',
+            'label': 'Successful Runs',
             'value': str(successful_runs),
-            'caption': 'Latest recorded scheduler executions',
+            'caption': 'Recent run sample',
             'icon': 'check-circle-2',
             'tone': 'green',
         },
@@ -482,6 +481,27 @@ def execute_schedule(
     *,
     trigger_source: str,
 ) -> tuple[bool, str, int | None]:
+    # Acquire before creating a run, changing its due time or publishing a job.
+    # Only admission denial is a deferral; an uncertain unlock after publication
+    # must not be misrepresented as an unqueued schedule.
+    with ExitStack() as stack:
+        try:
+            stack.enter_context(storage_job_dispatch_guard('report_schedule', None))
+        except StorageJobDispatchDeferred:
+            db.session.rollback()
+            return (
+                trigger_source == 'scheduler',
+                'Storage transition in progress. Schedule occurrence remains due.',
+                None,
+            )
+        return _execute_schedule_locked(schedule, trigger_source=trigger_source)
+
+
+def _execute_schedule_locked(
+    schedule: ReportSchedule,
+    *,
+    trigger_source: str,
+) -> tuple[bool, str, int | None]:
     # Refresh under a database row lock: the due-query is advisory only.
     # Other scheduler batches and manual runs must recheck persisted state here.
     locked_schedule = db.session.scalar(
@@ -637,46 +657,6 @@ def validate_schedule_form_state(form_state: dict[str, Any]) -> list[str]:
                 )
 
     return errors
-
-
-def calculate_next_run_at(
-    schedule: ReportSchedule,
-    *,
-    base: datetime | None = None,
-) -> datetime:
-    base_utc = _ensure_utc(base or datetime.now(UTC))
-    tz = _get_timezone(schedule.timezone)
-    local_base = base_utc.astimezone(tz)
-    run_hour, run_minute = _parse_run_time(schedule.run_time)
-    target_time = time(hour=run_hour, minute=run_minute)
-
-    if schedule.cadence == 'daily':
-        candidate = datetime.combine(local_base.date(), target_time, tzinfo=tz)
-        if candidate <= local_base:
-            candidate += timedelta(days=1)
-        return candidate.astimezone(UTC)
-
-    if schedule.cadence == 'weekly':
-        target_weekday = schedule.day_of_week if schedule.day_of_week is not None else 0
-        days_ahead = (target_weekday - local_base.weekday()) % 7
-        candidate = datetime.combine(local_base.date(), target_time, tzinfo=tz) + timedelta(days=days_ahead)
-        if candidate <= local_base:
-            candidate += timedelta(days=7)
-        return candidate.astimezone(UTC)
-
-    target_day = schedule.day_of_month or 1
-    year = local_base.year
-    month = local_base.month
-    day = min(target_day, monthrange(year, month)[1])
-    candidate = datetime.combine(local_base.replace(day=day).date(), target_time, tzinfo=tz)
-    if candidate <= local_base:
-        month += 1
-        if month > 12:
-            month = 1
-            year += 1
-        day = min(target_day, monthrange(year, month)[1])
-        candidate = datetime(year, month, day, run_hour, run_minute, tzinfo=tz)
-    return candidate.astimezone(UTC)
 
 
 def _apply_form_state_to_schedule(schedule: ReportSchedule, form_state: dict[str, Any]) -> None:
@@ -892,7 +872,7 @@ def _get_storage_context() -> dict[str, Any]:
             'backend': 'unknown',
             'status': 'Needs Review',
             'tone': 'warning',
-            'description': 'Storage readiness could not be evaluated. Review Reports Storage and server logs.',
+            'description': 'Readiness unknown. Review storage and logs.',
             'ready': False,
             'state': 'unknown',
             'checked_at': None,

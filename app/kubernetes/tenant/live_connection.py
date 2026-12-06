@@ -1,10 +1,19 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from json import JSONDecodeError
 from typing import Any
 
+from kubernetes.client.rest import ApiException
+from kubernetes.config.config_exception import ConfigException
+from urllib3.exceptions import HTTPError
+from yaml import YAMLError
+
 from app.common.presentation import present_user_datetime
-from app.integrations.orchestration.container_orchestrator.adapters.kubernetes_api.adapter import runtime_adapter
+from app.integrations.orchestration.container_orchestrator.adapters.kubernetes_api.adapter import (
+    KubernetesCredentialUnavailable,
+    runtime_adapter,
+)
 from app.models import Cluster
 from app.models.kubernetes import KubernetesConnection
 
@@ -23,7 +32,15 @@ def get_live_tenant_connection_context() -> dict[str, Any]:
         connection = cluster.kubernetes_connection
         try:
             version = runtime_adapter.build_client(cluster).version_api().get_code(_request_timeout=3)
-        except Exception:
+        except (
+            ApiException,
+            ConfigException,
+            HTTPError,
+            JSONDecodeError,
+            KubernetesCredentialUnavailable,
+            OSError,
+            YAMLError,
+        ):
             rows.append(
                 {
                     'cluster_id': str(cluster.id),

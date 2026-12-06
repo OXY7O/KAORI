@@ -7,6 +7,7 @@ consumer adoption or endpoint TLS serving. No Vault/HTTP read on page render.
 from __future__ import annotations
 
 from collections import Counter
+from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any, cast
 
@@ -86,8 +87,9 @@ def _collection_state_incomplete(row: Any, *, instant: datetime) -> bool:
         or not 0 <= row[4] <= _MAX_CERTS_PER_MOUNT
         or observed is None
         or committed is None
-        or not timedelta(0) <= instant - observed <= _FRESHNESS
-        or not timedelta(0) <= instant - committed <= _FRESHNESS
+        or not observed <= committed <= instant
+        or instant - observed > _FRESHNESS
+        or instant - committed > _FRESHNESS
     )
 
 
@@ -109,6 +111,15 @@ def _record_validity_window(row: Any, *, instant: datetime, counts: Counter[str]
             expiry['expires_8_to_30d'] += 1
         else:
             expiry['expires_after_30d'] += 1
+
+
+def _approved_stored_scopes(sources: Sequence[Any]) -> set[tuple[int, str, str]]:
+    return {
+        (source.id, source.namespace or '', mount)
+        for source in sources
+        if source.pki_stored_certs_enabled
+        for mount in parse_approved_pki_mounts(','.join(source.pki_mounts or ()))
+    }
 
 
 def build_stored_pki_validity_posture(*, now: datetime | None = None) -> dict[str, Any]:
@@ -139,12 +150,7 @@ def build_stored_pki_validity_posture(*, now: datetime | None = None) -> dict[st
         ).all()
         if len(sources) > _MAX_SOURCES:
             return _result('blocked', 'PKI Source Limit Exceeded')
-        scopes = {
-            (source.id, source.namespace or '', mount)
-            for source in sources
-            if source.pki_stored_certs_enabled
-            for mount in parse_approved_pki_mounts(','.join(source.pki_mounts or ()))
-        }
+        scopes = _approved_stored_scopes(sources)
         if not scopes:
             return _result('not_configured', 'PKI Stored Certificates Not Enabled')
         if len(scopes) > _MAX_SCOPES:
@@ -166,8 +172,9 @@ def build_stored_pki_validity_posture(*, now: datetime | None = None) -> dict[st
         ).all()
         if len(states) > _MAX_SCOPES:
             return _result('blocked', 'PKI Collection State Limit Exceeded')
-        state_by_scope = {(row[0], row[1], row[2]): row for row in states if (row[0], row[1], row[2]) in scopes}
-        if set(state_by_scope) != scopes:
+        selected_states = [row for row in states if (row[0], row[1], row[2]) in scopes]
+        state_by_scope = {(row[0], row[1], row[2]): row for row in selected_states}
+        if len(state_by_scope) != len(selected_states) or set(state_by_scope) != scopes:
             return _result('incomplete', 'PKI Collection Coverage Incomplete')
         for row in state_by_scope.values():
             if _collection_state_incomplete(row, instant=instant):

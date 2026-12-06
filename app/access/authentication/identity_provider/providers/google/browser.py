@@ -13,10 +13,12 @@ from app.access.authentication.identity_provider.browser import (
     load_client_secret,
     request_timeout_seconds,
 )
+from app.access.authentication.identity_provider.provider_endpoints import (
+    GOOGLE_TOKEN_URL as GOOGLE_TOKEN_URL,
+)
 from app.models import IdentityProvider
 
 GOOGLE_AUTHORIZE_URL = 'https://accounts.google.com/o/oauth2/v2/auth'
-GOOGLE_TOKEN_URL = 'https://oauth2.googleapis.com/token'
 GOOGLE_DISCOVERY_URL = 'https://accounts.google.com/.well-known/openid-configuration'
 
 
@@ -70,7 +72,10 @@ class GoogleOidcAdapter:
                     'grant_type': 'authorization_code',
                 },
                 timeout=request_timeout_seconds(provider),
+                allow_redirects=False,
             )
+            if 300 <= response.status_code < 400:
+                raise SsoProviderError('Identity provider token endpoint returned an unexpected redirect.')
             response.raise_for_status()
             raw_id_token = response.json().get('id_token')
             if not raw_id_token:
