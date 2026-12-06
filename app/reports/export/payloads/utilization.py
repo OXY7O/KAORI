@@ -2,11 +2,16 @@ from __future__ import annotations
 
 from typing import Any
 
+from sqlalchemy.exc import SQLAlchemyError
+
 from app.integrations.observability.metrics_source.application.service import MetricsService
+from app.integrations.observability.metrics_source.exceptions import MetricsSourceError
 from app.kubernetes.analytics.utilization.service import UtilizationService
 from app.kubernetes.cluster.constants import get_environment_label
 from app.models.report import Report
+from app.reports.catalog import ReportContractError
 from app.reports.export.payloads.common import (
+    ReportSnapshotReadError,
     get_report_selected_cluster,
     read_snapshot_for_report,
     report_payload_error,
@@ -103,7 +108,7 @@ def get_report_resource_utilization_payload(
                 forecast_payload=forecast_payload,
             ),
         }
-    except Exception as exc:
+    except (MetricsSourceError, ReportContractError, ReportSnapshotReadError, SQLAlchemyError) as exc:
         return report_payload_error(exc, cluster=cluster)
 
 
@@ -142,7 +147,7 @@ def _collect_trends(
             hours=hours,
             step=step,
         )
-    except Exception:
+    except (MetricsSourceError, SQLAlchemyError):
         # Current utilization remains valid when optional historical evidence is unavailable.
         return {}
 

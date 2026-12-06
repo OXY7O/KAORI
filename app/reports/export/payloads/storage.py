@@ -2,14 +2,19 @@ from __future__ import annotations
 
 from typing import Any
 
+from sqlalchemy.exc import SQLAlchemyError
+
 from app.integrations.observability.metrics_source.application.consumer import MetricsConsumer
 from app.integrations.observability.metrics_source.application.service import MetricsService
+from app.integrations.observability.metrics_source.exceptions import MetricsSourceError
 from app.kubernetes.analytics.storage.presentation import present_storage_materialized_context
 from app.kubernetes.analytics.storage.service import StorageAnalysisService
 from app.kubernetes.analytics.utilization.service import UtilizationService
 from app.kubernetes.cluster.constants import get_environment_label
 from app.models.report import Report
+from app.reports.catalog import ReportContractError
 from app.reports.export.payloads.common import (
+    ReportSnapshotReadError,
     get_report_selected_cluster,
     read_snapshot_for_report,
     report_payload_error,
@@ -110,7 +115,7 @@ def get_report_storage_analysis_payload(
             ),
             **recommendation_context,
         }
-    except Exception as exc:
+    except (MetricsSourceError, ReportContractError, ReportSnapshotReadError, SQLAlchemyError) as exc:
         return report_payload_error(exc, cluster=cluster)
 
 

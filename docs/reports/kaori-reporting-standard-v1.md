@@ -279,6 +279,18 @@ Unexpected implementation faults therefore reach the existing required report
 payload failure boundary instead of silently becoming optional-evidence gaps.
 No live forecast fallback is added.
 
+### Required and optional export payload failures
+
+Expected selected-scope contract, Metrics Source, database and shared snapshot
+read failures are reported through the existing explicit payload error contract.
+Database exception text is not published. Optional Reporting Summary, Inventory
+Snapshot and Utilization Trends degrade only for their documented source
+failures; unexpected implementation faults propagate to the generation owner,
+which retains existing rollback, failed-attempt and prior-artifact semantics.
+Do not reinterpret programming defects as missing evidence or publish synthetic
+healthy data. Alert payload containment, download containment and XLSX cleanup
+remain unchanged by this slice.
+
 ## Analytics PDF publication contract
 
 All Analytics PDF artifacts must follow `docs/reports/kaori-analytics-pdf-publication-standard-v3.md`. The v3 contract owns typography, vertical rhythm, concise table plus reference-register behavior, chart label collision handling, source-unavailable publication, and the public report reference convention.

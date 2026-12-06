@@ -2,10 +2,14 @@ from __future__ import annotations
 
 from typing import Any
 
+from sqlalchemy.exc import SQLAlchemyError
+
 from app.kubernetes.analytics.forecast.presentation import present_forecast_materialized_context
 from app.kubernetes.cluster.constants import get_environment_label
 from app.models.report import Report
+from app.reports.catalog import ReportContractError
 from app.reports.export.payloads.common import (
+    ReportSnapshotReadError,
     get_report_selected_cluster,
     read_snapshot_for_report,
     report_payload_error,
@@ -77,7 +81,7 @@ def get_report_resource_forecast_payload(report: Report) -> dict[str, Any]:
                 available=bool(context),
             ),
         }
-    except Exception as exc:
+    except (ReportContractError, ReportSnapshotReadError, SQLAlchemyError) as exc:
         return report_payload_error(exc, cluster=cluster)
 
 

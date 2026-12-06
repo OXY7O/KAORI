@@ -1,0 +1,103 @@
+"""Report payload faults must preserve scope and distinguish source failures."""
+
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import pytest
+from sqlalchemy.exc import OperationalError
+
+from app.integrations.observability.metrics_source.exceptions import MetricsSourceError
+from app.kubernetes.inventory import overview
+from app.reports.catalog import ReportContractError
+from app.reports.export.payloads import (
+    analytics,
+    capacity,
+    forecast,
+    inventory,
+    storage,
+    top_consumers,
+    utilization,
+    workload,
+)
+
+_COLLECTORS = (
+    (analytics, 'get_report_analytics_overview_payload'),
+    (capacity, 'get_report_capacity_analysis_payload'),
+    (forecast, 'get_report_resource_forecast_payload'),
+    (storage, 'get_report_storage_analysis_payload'),
+    (top_consumers, 'get_report_top_consumers_payload'),
+    (utilization, 'get_report_resource_utilization_payload'),
+    (workload, 'get_report_workload_analysis_payload'),
+)
+
+
+@pytest.mark.parametrize(('module', 'name'), _COLLECTORS)
+def test_required_scope_contract_remains_explicit(monkeypatch, module, name):
+    monkeypatch.setattr(module, 'get_report_selected_cluster', Mock(side_effect=ReportContractError('fixture scope')))
+    assert getattr(module, name)(SimpleNamespace())['_error'] == 'fixture scope'
+
+
+@pytest.mark.parametrize(('module', 'name'), _COLLECTORS)
+def test_required_database_error_is_publication_safe(monkeypatch, module, name):
+    error = OperationalError('fixture-private-query', {}, RuntimeError('fixture-private-error'))
+    monkeypatch.setattr(module, 'get_report_selected_cluster', Mock(side_effect=error))
+    payload = getattr(module, name)(SimpleNamespace())
+    assert payload['_error'] == 'Committed report evidence could not be read from the database.'
+    assert 'fixture-private' not in repr(payload)
+
+
+@pytest.mark.parametrize(('module', 'name'), _COLLECTORS)
+def test_required_implementation_defect_reaches_generation_owner(monkeypatch, module, name):
+    monkeypatch.setattr(module, 'get_report_selected_cluster', Mock(side_effect=RuntimeError('fixture defect')))
+    with pytest.raises(RuntimeError, match='fixture defect'):
+        getattr(module, name)(SimpleNamespace())
+
+
+@pytest.mark.parametrize('module', [capacity, storage, top_consumers, utilization, workload])
+def test_metrics_source_failure_preserves_selected_cluster(monkeypatch, module):
+    cluster = SimpleNamespace(id='fixture-cluster', name='Fixture', environment='development', status='connected')
+    monkeypatch.setattr(module, 'get_report_selected_cluster', Mock(return_value=cluster))
+    monkeypatch.setattr(module, 'MetricsService', Mock(side_effect=MetricsSourceError('fixture source unavailable')))
+    name = next(name for owner, name in _COLLECTORS if owner is module)
+    payload = getattr(module, name)(SimpleNamespace())
+    assert payload['_error'] == 'fixture source unavailable'
+    assert payload['cluster']['id'] == 'fixture-cluster'
+
+
+def test_optional_inventory_database_failure_keeps_unknown_posture(monkeypatch):
+    error = OperationalError('fixture-query', {}, RuntimeError('fixture-db'))
+    monkeypatch.setattr(overview, 'get_inventory_overview', Mock(side_effect=error))
+    payload = analytics._collect_inventory_snapshot(SimpleNamespace(cluster_id='fixture-cluster'))
+    assert payload == {'clusters': [], 'health': {}, 'posture': {'status': 'Unknown', 'tone': 'unknown'}}
+
+
+def test_optional_inventory_defect_is_not_unknown_posture(monkeypatch):
+    monkeypatch.setattr(overview, 'get_inventory_overview', Mock(side_effect=RuntimeError('fixture defect')))
+    with pytest.raises(RuntimeError, match='fixture defect'):
+        analytics._collect_inventory_snapshot(SimpleNamespace(cluster_id='fixture-cluster'))
+
+
+def test_optional_trends_source_failure_keeps_unavailable_state():
+    service = Mock()
+    service.get_trends.side_effect = MetricsSourceError('fixture unavailable')
+    assert utilization._collect_trends(service, hours=24, step='15m') == {}
+
+
+def test_optional_trends_defect_is_not_unavailable_state():
+    service = Mock()
+    service.get_trends.side_effect = RuntimeError('fixture defect')
+    with pytest.raises(RuntimeError, match='fixture defect'):
+        utilization._collect_trends(service, hours=24, step='15m')
+
+
+def test_inventory_overview_expected_and_unexpected_failures(monkeypatch):
+    report = SimpleNamespace(report_type='inventory_overview')
+    monkeypatch.setattr(inventory, 'get_report_selected_cluster', Mock())
+    collect = Mock(side_effect=OperationalError('fixture-private-query', {}, RuntimeError('fixture-db')))
+    monkeypatch.setattr(inventory, '_collect_overview_payload', collect)
+    assert inventory.get_report_kubernetes_inventory_payload(report) == {
+        '_error': 'Committed report evidence could not be read from the database.'
+    }
+    collect.side_effect = RuntimeError('fixture defect')
+    with pytest.raises(RuntimeError, match='fixture defect'):
+        inventory.get_report_kubernetes_inventory_payload(report)

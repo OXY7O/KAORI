@@ -2,12 +2,16 @@ from __future__ import annotations
 
 from typing import Any
 
+from sqlalchemy.exc import SQLAlchemyError
+
 from app.integrations.observability.metrics_source.application.service import MetricsService
+from app.integrations.observability.metrics_source.exceptions import MetricsSourceError
 from app.kubernetes.analytics.top_consumers.contracts import TopConsumersSelection
 from app.kubernetes.analytics.top_consumers.service import TopConsumersService
 from app.kubernetes.analytics.utilization.service import UtilizationService
 from app.kubernetes.cluster.constants import get_environment_label
 from app.models.report import Report
+from app.reports.catalog import ReportContractError
 from app.reports.export.payloads.common import get_report_selected_cluster, report_payload_error
 
 
@@ -79,5 +83,5 @@ def get_report_top_consumers_payload(
             'namespace_options': namespace_options,
             'consumer_payload': consumer_payload,
         }
-    except Exception as exc:
+    except (MetricsSourceError, ReportContractError, SQLAlchemyError) as exc:
         return report_payload_error(exc, cluster=cluster)
