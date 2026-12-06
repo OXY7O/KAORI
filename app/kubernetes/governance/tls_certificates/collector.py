@@ -3,21 +3,30 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from json import JSONDecodeError
 from typing import Any
 from uuid import UUID
 
 from kubernetes.client import V1Ingress, V1Secret
+from kubernetes.client.rest import ApiException
+from kubernetes.config.config_exception import ConfigException
+from urllib3.exceptions import HTTPError
+from yaml import YAMLError
 
 from app.common.kubernetes_secrets import scrub_secret_payload
 from app.integrations.kernel.registry import get_integration
+from app.integrations.orchestration.container_orchestrator.adapters.kubernetes_api.adapter import (
+    KubernetesCredentialUnavailable,
+)
 from app.integrations.orchestration.container_orchestrator.adapters.kubernetes_api.resolver import (
+    KubernetesBindingUnavailable,
     connection_for_cluster,
 )
 from app.kubernetes.governance.tls_certificates.certificate import (
+    ObservedCertificateFormatError,
     TLSValidityPolicy,
-    decode_secret_data,
     matching_certificate_pattern,
-    parse_certificate,
+    parse_observed_certificate,
 )
 from app.kubernetes.governance.tls_certificates.constants import (
     TLS_COLLECTION_API_UNAVAILABLE,
@@ -64,13 +73,17 @@ def _report_progress(callback: TLSProgressCallback | None, percent: int, message
     callback(max(0, min(int(percent), 100)), message)
 
 
+class TLSCollectionPageError(ValueError):
+    """The provider response cannot establish a complete collection."""
+
+
 def _response_items(response: Any) -> list[Any]:
     if isinstance(response, Mapping):
         raw_items = response.get('items')
     else:
         raw_items = getattr(response, 'items', None)
     if not isinstance(raw_items, list):
-        raise ValueError('Kubernetes returned a malformed collection page without an items list.')
+        raise TLSCollectionPageError('Kubernetes returned a malformed collection page without an items list.')
     return raw_items
 
 
@@ -96,7 +109,7 @@ def _collect_pages(
         items = _response_items(response)
         try:
             if len(items) > _TLS_PAGE_SIZE:
-                raise ValueError(f'Kubernetes returned an oversized {kind} collection page.')
+                raise TLSCollectionPageError(f'Kubernetes returned an oversized {kind} collection page.')
             consume_page(items)
             next_token = _next_token(response)
         finally:
@@ -106,10 +119,10 @@ def _collect_pages(
         if not next_token:
             return
         if next_token in seen:
-            raise ValueError(f'Kubernetes repeated a {kind} continuation token.')
+            raise TLSCollectionPageError(f'Kubernetes repeated a {kind} continuation token.')
         seen.add(next_token)
         continuation = next_token
-    raise ValueError(f'Kubernetes {kind} collection exceeded the safe page limit.')
+    raise TLSCollectionPageError(f'Kubernetes {kind} collection exceeded the safe page limit.')
 
 
 def _collection_failure(exc: Exception) -> tuple[str, str]:
@@ -178,11 +191,13 @@ def collect_ingress_tls_usage(cluster: Cluster) -> dict[tuple[str, str], dict[st
         for ingress in ingresses:
             metadata = getattr(ingress, 'metadata', None)
             if not metadata or not getattr(metadata, 'namespace', None) or not getattr(metadata, 'name', None):
-                raise ValueError('Kubernetes Ingress collection returned a resource without identity.')
+                raise TLSCollectionPageError('Kubernetes Ingress collection returned a resource without identity.')
             for usage in _ingress_tls_usage(ingress):
                 key = _secret_key(usage.get('namespace'), usage.get('secret_name'))
                 if key is None:
-                    raise ValueError('Kubernetes Ingress TLS reference is missing its namespace or Secret identity.')
+                    raise TLSCollectionPageError(
+                        'Kubernetes Ingress TLS reference is missing its namespace or Secret identity.'
+                    )
                 current = usage_map.setdefault(key, {'used_by': [], 'ingress_hosts': []})
                 current['used_by'].append(
                     {
@@ -322,8 +337,8 @@ def parse_tls_secret(
         return payload
 
     try:
-        parsed = parse_certificate(decode_secret_data(cert_data), policy=validity_policy)
-    except Exception as exc:
+        parsed = parse_observed_certificate(cert_data, policy=validity_policy)
+    except ObservedCertificateFormatError as exc:
         payload['parse_error'] = str(exc)
         return payload
 
@@ -369,7 +384,17 @@ def collect_tls_certificate_batch(
         usage_map = collect_ingress_tls_usage(cluster)
         ingress_status = TLS_COLLECTION_COLLECTED
         ingress_detail = None
-    except Exception as exc:
+    except (
+        ApiException,
+        ConfigException,
+        HTTPError,
+        JSONDecodeError,
+        KubernetesBindingUnavailable,
+        KubernetesCredentialUnavailable,
+        OSError,
+        TLSCollectionPageError,
+        YAMLError,
+    ) as exc:
         usage_map = {}
         ingress_status, ingress_detail = _collection_failure(exc)
 

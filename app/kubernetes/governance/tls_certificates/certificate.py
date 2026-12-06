@@ -103,12 +103,6 @@ def _ensure_aware(value: datetime) -> datetime:
     return value.astimezone(UTC)
 
 
-def decode_secret_data(value: str | None) -> bytes:
-    if not value:
-        return b''
-    return base64.b64decode(value)
-
-
 def classify_certificate_validity(
     not_after: datetime,
     *,
@@ -176,6 +170,25 @@ def parse_certificate(
         status=status,
         risk_level=risk_level,
     )
+
+
+class ObservedCertificateFormatError(ValueError):
+    """A public certificate value from provider evidence cannot be parsed."""
+
+
+def parse_observed_certificate(value: str, *, policy: TLSValidityPolicy | None = None) -> ParsedCertificate:
+    if not isinstance(value, str):
+        raise ObservedCertificateFormatError('Secret tls.crt is not base64-encoded certificate text.')
+    try:
+        cert_bytes = base64.b64decode(value, validate=True)
+    except ValueError as exc:
+        raise ObservedCertificateFormatError('Secret tls.crt is not valid base64.') from exc
+
+    crypto = _load_crypto()
+    try:
+        return parse_certificate(cert_bytes, policy=policy)
+    except (ValueError, crypto.x509.DuplicateExtension, crypto.x509.UnsupportedGeneralNameType) as exc:
+        raise ObservedCertificateFormatError('Secret tls.crt is not a valid PEM X.509 certificate.') from exc
 
 
 def _public_key_matches_certificate(cert_bytes: bytes, key_bytes: bytes) -> bool:

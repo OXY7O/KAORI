@@ -34,10 +34,14 @@ def resolve_kubernetes_for_cluster(cluster: Cluster | str) -> KubernetesAssetRun
     return KubernetesAssetRuntime(cluster_obj, connection)
 
 
+class KubernetesBindingUnavailable(RuntimeError):
+    """The cluster has no committed canonical Kubernetes binding."""
+
+
 def connection_for_cluster(cluster: Cluster) -> KubernetesConnection:
     runtime = resolve_kubernetes_for_cluster(cluster)
     if runtime is None:
-        raise RuntimeError(f'No canonical Kubernetes connection is bound to cluster {cluster.id}.')
+        raise KubernetesBindingUnavailable(f'No canonical Kubernetes connection is bound to cluster {cluster.id}.')
     return runtime.connection
 
 
