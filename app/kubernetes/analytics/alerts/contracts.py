@@ -57,6 +57,7 @@ class AlertSourceStatus(TypedDict):
     error: str | None
     response_time_ms: int | None
     last_checked_at: datetime | None
+    failure_kind: NotRequired[Literal['invalid_evidence', 'internal_error']]
 
 
 class AlertIntegrationStatus(TypedDict):
