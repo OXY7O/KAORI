@@ -1,3 +1,4 @@
+import re
 from pathlib import Path
 
 from jinja2 import Environment, FileSystemLoader
@@ -94,7 +95,7 @@ def test_shared_capability_modal_renders_decision_fields_and_remediation():
             }
             html = str(render(row, provider, 'Provider owner', 'Assessment', 'Provider boundary'))
             for marker in ('evidence', 'impact', 'action', 'operational-decision', 'evidence-boundary'):
-                assert html.count(f'data-kaori-provider-capability-{marker}>') == 1
+                assert len(re.findall(rf'\bdata-kaori-provider-capability-{marker}(?=\s|>)', html)) == 1
             for field in ('evidence', 'success_criteria', 'impact', 'next_action'):
                 assert html.count(row[field]) == 1
             assert status_label in html

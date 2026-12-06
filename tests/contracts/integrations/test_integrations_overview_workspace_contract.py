@@ -160,7 +160,8 @@ def test_integration_overview_uses_violet_identity_icons_and_semantic_status_bad
     assert "palette_icon(item.icon, 'brand', size='lg')" in overview
     assert "palette_icon(item.icon, 'brand')" in overview
     assert "palette_icon('layout-grid', 'brand', size='lg')" in overview
-    assert "palette_icon('shield-check', 'brand', size='sm')" in overview
+    assert "palette_icon('blocks', 'brand', size='lg')" in overview
+    assert "palette_icon('package-search', 'brand', size='lg')" in overview
     assert "palette_icon(row.provider_icon, 'brand', size='lg', rounded='md')" in runtime
     assert 'provider_icon_tone' not in overview
     assert 'provider_icon_tone' not in runtime

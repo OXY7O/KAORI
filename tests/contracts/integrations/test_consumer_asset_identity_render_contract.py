@@ -40,7 +40,8 @@ def test_consumer_identity_preserves_distinct_type_and_full_correlation_key() ->
     key = 'asset-tenant-000000000000000000000000000001'
     html = _identity('Payments Cluster', 'kubernetes_cluster', key, 'Kubernetes Cluster')
     assert '>Payments Cluster</p>' in html
-    assert '>Kubernetes Cluster</span>' in html
+    assert 'title="Payments Cluster · Kubernetes Cluster"' in html
+    assert '<span class="sr-only">Asset type: Kubernetes Cluster</span>' in html
     assert key in html
     assert 'overflow-wrap:anywhere' in html
 

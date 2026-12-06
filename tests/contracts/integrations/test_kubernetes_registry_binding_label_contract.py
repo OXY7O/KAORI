@@ -16,16 +16,12 @@ def test_kubernetes_registry_uses_shared_single_line_binding_label():
     template = REGISTRY.read_text(encoding='utf-8')
 
     assert '{% import "components/table_label.html" as table_label %}' in template
-    assert "table_label.metadata_label(table_label.count_text(row.source_binding_count, 'Source'))" in template
+    label = "table_label.metadata_label(table_label.count_text(row.source_binding_count, 'Source') )"
+    assert label in template
     assert 'title="{{ table_label.count_text(row.source_binding_count, \'Consumer association\') }}"' in template
 
     # The old stacked caption must not return: the accessible title carries
     # the fuller meaning without adding another visible row.
     assert '<p>Consumer associations</p>' not in template
     assert 'row.source_binding_count }}</p>' not in template
-    assert (
-        'whitespace-nowrap'
-        not in template.split("table_label.metadata_label(table_label.count_text(row.source_binding_count, 'Source'))")[
-            0
-        ].split('<td')[-1]
-    )
+    assert 'whitespace-nowrap' not in template.split(label, 1)[0].split('<td')[-1]

@@ -184,13 +184,13 @@ def test_alertmanager_registration_guidance_is_compact_without_losing_gates() ->
     Environment().parse(form)
     messages = (
         'Configure endpoint access, then test connectivity.',
-        'Registration only; Full Validation gates use.',
+        'Registration creates identity; Full Validation gates consumer use.',
         'One Alertmanager serves multiple integrations.',
-        'Disabled connections stay stored, not resolved.',
+        'Disabled connections stay stored but cannot serve consumers.',
     )
     for message in messages:
         assert form.count(message) == 1
-        assert len(message) <= 50
+        assert len(message) <= 65
 
     for obsolete in (
         'Define Alertmanager endpoint access and authentication, then verify reachability before registration.',

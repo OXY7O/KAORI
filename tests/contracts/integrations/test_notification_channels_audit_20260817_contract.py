@@ -1159,7 +1159,7 @@ def test_notification_delivery_overview_guide_and_compact_ownership_preserve_aut
     assert "info_tip.render('notification-delivery-overview-guide'" not in overview
     assert overview.count("info_tip.render('notification-recent-delivery-guide'") == 1
     assert "table_label.count_text(payload.overview.recent|length, 'Record')" in overview
-    assert overview.index("table_label.count_text(payload.overview.recent|length") < overview.index(
+    assert overview.index('table_label.count_text(payload.overview.recent|length') < overview.index(
         '{{ recent_delivery_guide }}'
     )
     assert 'title_extra=recent_delivery_labels' in overview
