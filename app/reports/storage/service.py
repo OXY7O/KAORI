@@ -9,17 +9,20 @@ from typing import Any
 from uuid import uuid4
 
 from flask import current_app, g
+from sqlalchemy.exc import SQLAlchemyError
 from werkzeug.exceptions import HTTPException
 
 from app.artifact_storage.artifact_binding import open_bound_reader
 from app.artifact_storage.base import ArtifactStorageBackend, StoredArtifact
 from app.artifact_storage.runtime_lock import (
+    StorageRuntimeBusy,
     development_report_storage,
     runtime_selection,
     runtime_status_selection,
     storage_operation,
     storage_runtime_lock,
 )
+from app.artifact_storage.runtime_state import StorageRuntimeFenced
 from app.extensions.db import db
 from app.models.job import JobExecution
 from app.models.report import Report
@@ -898,7 +901,7 @@ def load_report_candidate_metadata(
                 payload.get('active_backend'),
                 payload.get('artifact_summary'),
             )
-    except Exception:
+    except (SQLAlchemyError, StorageRuntimeBusy, StorageRuntimeFenced):
         db.session.rollback()
         if recovery:
             logger.exception('Report S3 recovery candidate metadata could not be loaded.')
@@ -914,7 +917,7 @@ def load_report_local_apply_metadata() -> dict[str, Any]:
 
     try:
         return configuration_presentation('report')
-    except Exception:
+    except (SQLAlchemyError, StorageRuntimeBusy, StorageRuntimeFenced):
         db.session.rollback()
         logging.getLogger(__name__).warning('Report Local apply metadata is unavailable.')
         return {}
@@ -939,7 +942,7 @@ def load_report_recovery_metadata() -> tuple[str, dict[str, Any], dict[str, obje
 
         return active_backend, local_apply, candidate
 
-    except Exception:
+    except (SQLAlchemyError, StorageRuntimeBusy, StorageRuntimeFenced):
         db.session.rollback()
         logging.getLogger(__name__).exception('Report storage recovery controls could not be loaded.')
         return None

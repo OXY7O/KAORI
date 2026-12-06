@@ -291,6 +291,18 @@ Do not reinterpret programming defects as missing evidence or publish synthetic
 healthy data. Alert payload containment, download containment and XLSX cleanup
 remain unchanged by this slice.
 
+### Report Storage metadata and submission failure boundaries
+
+Metadata-only candidate, Local apply and recovery projections retain unavailable
+states for database failures and explicitly busy or fenced runtime authority.
+Unexpected implementation failures reach the existing outer request boundary.
+The S3 configuration and domain policy routes consume the application-owned
+`ReportStorageSubmissionError`; Local configuration additionally handles the
+pre-submission database availability check. Existing bounded feedback, audit,
+authorization and transaction rollback remain owned by their current services.
+Worker terminal state, credential publication uncertainty and dispatch cleanup
+containment are not narrowed by this change.
+
 ## Analytics PDF publication contract
 
 All Analytics PDF artifacts must follow `docs/reports/kaori-analytics-pdf-publication-standard-v3.md`. The v3 contract owns typography, vertical rhythm, concise table plus reference-register behavior, chart label collision handling, source-unavailable publication, and the public report reference convention.

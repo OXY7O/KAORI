@@ -5,6 +5,7 @@ from typing import Any
 from flask import current_app, make_response, redirect, render_template, request, session, url_for
 from flask.typing import ResponseReturnValue
 from flask_login import current_user, login_fresh
+from sqlalchemy.exc import SQLAlchemyError
 from werkzeug.exceptions import HTTPException
 
 from app.access.rbac.decorators import permission_required
@@ -493,7 +494,6 @@ def _configure_development_s3() -> ResponseReturnValue:
     """Save an encrypted candidate and queue its verification and activation in one action."""
     session.pop('report_storage_configuration_failure', None)
     job_id = None
-    stage = 'authorization'
     partial_feedback = (
         request.headers.get('HX-Request') == 'true'
         and request.headers.get('HX-Target') == 'report-database-candidate-title-feedback'
@@ -506,9 +506,8 @@ def _configure_development_s3() -> ResponseReturnValue:
             values=request.form,
             load_uploaded_ca=_submitted_storage_ca,
         )
-    except Exception as exc:
-        if isinstance(exc, ReportStorageSubmissionError):
-            stage, exc = exc.stage, exc.error
+    except ReportStorageSubmissionError as submission_error:
+        stage, exc = submission_error.stage, submission_error.error
         message = _configuration_submit_failure(stage, exc)
         record_operational_activity(
             user_id=int(current_user.id),
@@ -637,7 +636,6 @@ def verify_database_storage_candidate() -> ResponseReturnValue:
 @limiter.limit('5 per minute', methods=['POST'])
 def save_report_domain_policy() -> ResponseReturnValue:
     """Save defaults independently of any storage backend transition."""
-    stage = 'authorization'
     try:
         feedback = save_report_policy_configuration(
             actor_id=int(current_user.id),
@@ -645,9 +643,8 @@ def save_report_domain_policy() -> ResponseReturnValue:
             fresh=login_fresh(),
             values=request.form,
         )
-    except Exception as exc:
-        if isinstance(exc, ReportStorageSubmissionError):
-            stage, exc = exc.stage, exc.error
+    except ReportStorageSubmissionError as submission_error:
+        stage, exc = submission_error.stage, submission_error.error
         logger.warning('REPORT_DOMAIN_POLICY_SAVE=FAIL stage=%s error=%s', stage, type(exc).__name__)
         messages = {
             'Your current password was not accepted.': 'Your current password was not accepted. Re-enter your KAORI password.',
@@ -694,7 +691,7 @@ def apply_database_storage_recovery() -> ResponseReturnValue:
             values=request.form,
             has_files=bool(request.files),
         )
-    except Exception as exc:
+    except (ReportStorageSubmissionError, SQLAlchemyError) as exc:
         if isinstance(exc, ReportStorageSubmissionError):
             stage, exc = exc.stage, exc.error
         message = _configuration_submit_failure(stage, exc)
