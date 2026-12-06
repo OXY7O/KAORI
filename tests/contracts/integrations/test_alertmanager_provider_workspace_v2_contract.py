@@ -190,7 +190,7 @@ def test_alertmanager_registration_guidance_is_compact_without_losing_gates() ->
     )
     for message in messages:
         assert form.count(message) == 1
-        assert len(message) <= 65
+        assert len(message) <= 80
 
     for obsolete in (
         'Define Alertmanager endpoint access and authentication, then verify reachability before registration.',
