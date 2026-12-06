@@ -5,6 +5,7 @@ import logging
 from flask import Blueprint, abort, current_app, make_response, redirect, render_template, request, url_for
 from flask.typing import ResponseReturnValue
 from flask_login import current_user
+from sqlalchemy.exc import SQLAlchemyError
 
 from app.access.rbac.decorators import permission_required
 from app.common.http import is_htmx_request
@@ -28,7 +29,12 @@ from app.integrations.observability.metrics_source.application.workspace_web imp
 from app.integrations.observability.metrics_source.application.workspace_web import (
     render_instance_partial as _render_instance_partial,
 )
-from app.integrations.observability.metrics_source.exceptions import MetricsSourceError
+from app.integrations.observability.metrics_source.exceptions import (
+    MetricsQueryError,
+    MetricsSourceAuthenticationError,
+    MetricsSourceConnectionError,
+    MetricsSourceError,
+)
 from app.integrations.observability.metrics_source.providers import provider_definition
 from app.integrations.runtime.presentation import runtime_history_view
 from app.integrations.runtime.repository import RuntimeHistoryFilters, paginate_runtime_history
@@ -302,6 +308,50 @@ def instance_test(instance_id: int) -> ResponseReturnValue:
     is_htmx = is_htmx_request()
     try:
         result = test_and_persist_metrics_source(instance)
+    except MetricsSourceError as exc:
+        if isinstance(exc, MetricsSourceAuthenticationError):
+            detail = 'The endpoint rejected authentication. Review the configured credentials.'
+        elif isinstance(exc, MetricsSourceConnectionError):
+            detail = 'Review endpoint reachability, network access, and TLS trust.'
+        elif isinstance(exc, MetricsQueryError):
+            detail = 'The endpoint did not return usable Metrics Source query results.'
+        else:
+            detail = 'Review the configured endpoint and Metrics Source API compatibility.'
+        feedback = record_operational_activity(
+            user_id=current_user.id,
+            event_type='metrics_source_connection_test_failed',
+            status='error',
+            title=f'{source_label} connection failed',
+            message=f'KAORI could not connect to {instance.name}.',
+            detail=detail,
+            action_url=url_for('metrics.instance_detail', instance_id=instance.id) + '#validation',
+            action_label=f'Review {source_label} validation',
+            action_icon='activity',
+            metadata={'instance_id': instance.id, 'instance_name': instance.name},
+            queue_feedback=not is_htmx,
+        )
+    except SQLAlchemyError as exc:
+        rollback_metrics_source_transaction()
+        logger.error('Metrics Source could not save probe evidence for %s (%s).', instance_id, type(exc).__name__)
+        feedback = record_operational_activity(
+            user_id=current_user.id,
+            event_type='metrics_source_connection_test_failed',
+            status='error',
+            title=f'{source_label} test result could not be saved',
+            message=f'KAORI could not finish saving the connection test result for {instance.name}.',
+            detail='Review KAORI database connectivity and refresh the instance before retrying.',
+            action_url=url_for('metrics.instance_detail', instance_id=instance.id) + '#validation',
+            action_label=f'Review {source_label} validation',
+            action_icon='activity',
+            metadata={
+                'instance_id': instance.id,
+                'instance_name': instance.name,
+                'reason': type(exc).__name__,
+                'failure_stage': 'persistence',
+            },
+            queue_feedback=not is_htmx,
+        )
+    else:
         feedback = record_operational_activity(
             user_id=current_user.id,
             event_type='metrics_source_connection_test',
@@ -313,36 +363,6 @@ def instance_test(instance_id: int) -> ResponseReturnValue:
             action_label=f'Review {source_label} validation',
             action_icon='activity',
             metadata={'instance_id': instance.id, 'instance_name': instance.name, 'endpoint': instance.endpoint},
-            queue_feedback=not is_htmx,
-        )
-    except MetricsSourceError as exc:
-        feedback = record_operational_activity(
-            user_id=current_user.id,
-            event_type='metrics_source_connection_test_failed',
-            status='error',
-            title=f'{source_label} connection failed',
-            message=f'KAORI could not connect to {instance.name}.',
-            detail=str(exc),
-            action_url=url_for('metrics.instance_detail', instance_id=instance.id) + '#validation',
-            action_label=f'Review {source_label} validation',
-            action_icon='activity',
-            metadata={'instance_id': instance.id, 'instance_name': instance.name},
-            queue_feedback=not is_htmx,
-        )
-    except Exception as exc:
-        rollback_metrics_source_transaction()
-        logger.exception('Metrics Source connection test failed unexpectedly for %s.', instance_id)
-        feedback = record_operational_activity(
-            user_id=current_user.id,
-            event_type='metrics_source_connection_test_failed',
-            status='error',
-            title=f'{source_label} connection test failed',
-            message=f'KAORI could not complete the connection test for {instance.name}.',
-            detail='Review endpoint access, credentials, TLS settings, and KAORI logs before retrying.',
-            action_url=url_for('metrics.instance_detail', instance_id=instance.id) + '#validation',
-            action_label=f'Review {source_label} validation',
-            action_icon='activity',
-            metadata={'instance_id': instance.id, 'instance_name': instance.name, 'reason': type(exc).__name__},
             queue_feedback=not is_htmx,
         )
     if is_htmx:
