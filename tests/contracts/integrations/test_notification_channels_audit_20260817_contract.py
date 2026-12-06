@@ -613,7 +613,8 @@ def test_review5_delivery_activity_auto_htmx_filter_has_no_search_button() -> No
     assert "table_registry.clear_filters_link('notification_channels.index'," in page
     assert 'hx-trigger="change, input changed delay:450ms"' in canonical
     assert 'hx-indicator="#{{ loading_id }}"' in canonical
-    assert 'hx-sync="closest section:replace"' in canonical
+    assert "sync='closest section:replace'" in canonical
+    assert 'hx-sync="{{ sync }}"' in canonical
     assert 'table_block.inventory_block_header(' in page
     assert 'No Matching Deliveries' in page
     assert "request.args.get('delivery_per_page', default=5, type=int)" in read(
@@ -1151,8 +1152,17 @@ def test_notification_delivery_overview_guide_and_compact_ownership_preserve_aut
     assert '{% import "components/info_tip.html" as info_tip %}' in page
     assert 'title_extra=none' in section
     assert 'title_extra=title_extra' in section
-    assert 'title_extra=delivery_overview_guide' in overview
-    assert overview.count("info_tip.render('notification-delivery-overview-guide'") == 1
+    assert (
+        "title_extra=table_label.metadata_label(table_label.count_text(payload.summary.total, 'Active Channel')"
+        in overview
+    )
+    assert "info_tip.render('notification-delivery-overview-guide'" not in overview
+    assert overview.count("info_tip.render('notification-recent-delivery-guide'") == 1
+    assert "table_label.count_text(payload.overview.recent|length, 'Record')" in overview
+    assert overview.index("table_label.count_text(payload.overview.recent|length") < overview.index(
+        '{{ recent_delivery_guide }}'
+    )
+    assert 'title_extra=recent_delivery_labels' in overview
     assert "variant='guide'" in overview
     assert "placement='right'" in overview
     assert 'title_extra' in shared
@@ -1176,14 +1186,15 @@ def test_channel_registry_guide_and_primary_action_follow_shared_kaori_contract(
     header = source.split('<header', 1)[1].split('</header>', 1)[0]
 
     assert '{% import "components/action_button.html" as action_button %}' in source
-    assert header.count("info_tip.render('notification-channel-registry-guide'") == 1
-    assert header.index('>Channel Registry</h2>') < header.index(
-        "info_tip.render('notification-channel-registry-guide'"
-    )
-    assert "variant='guide'" in header
-    assert "placement='right'" in header
-    assert 'configured totals count saved channel instances' in header
-    assert 'Test Delivery' in header
+    assert "info_tip.render('notification-channel-registry-guide'" not in header
+    assert "table_label.count_text(payload.providers|length, 'Provider')" in header
+    assert '>Channel Registry</h2>' in header
+    inventory_guide = source.split("'notification-channel-inventory-guide'", 1)[1].split("variant='guide'", 1)[0]
+    assert 'guide=info_tip.render(' in source
+    assert 'result_count=payload.channel_pagination.total_items' in source
+    assert "placement='right'" in inventory_guide
+    assert 'configured totals count saved channel instances' in inventory_guide
+    assert 'Test Delivery' in inventory_guide
     assert 'table_label.status_label(payload.posture.label, payload.posture.tone' in header
     assert "action_button.classes('primary')" in header
     assert 'data-dialog-target="notification-channel-config-dialog"' in header

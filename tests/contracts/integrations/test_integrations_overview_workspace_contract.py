@@ -138,11 +138,11 @@ def test_portfolio_and_domain_coverage_use_neutral_card_semantics() -> None:
 
 
 def test_zero_capability_attention_has_human_readable_copy() -> None:
-    service = read('app/integrations/service.py')
+    from app.integrations.overview_extensions import _capability_attention_display
 
-    assert "return 'No Capability Attention'" in service
-    assert "f'{count} Items Need Attention'" in service
-    assert "f'{attention} items need attention'" not in service
+    assert _capability_attention_display(0) == 'No Capability Attention'
+    assert _capability_attention_display(1) == '1 Item Needs Attention'
+    assert _capability_attention_display(3) == '3 Items Need Attention'
 
 
 def test_integration_overview_uses_violet_identity_icons_and_semantic_status_badges() -> None:
@@ -282,7 +282,7 @@ def test_integration_portfolio_snapshot_owns_metadata_and_workspace_guides() -> 
     )[0]
     assert '{% import "components/info_tip.html" as info_tip %}' in overview
     assert 'info_tip.render(' not in header
-    assert "table_label.metadata_label(table_label.count_text(stats.total, 'Target'), icon='plug-zap')" in header
+    assert "table_label.metadata_label(table_label.count_text(stats.total, 'Target') , icon='plug-zap')" in header
     catalog = overview.split('aria-labelledby="provider-catalog-title"', 1)[1].split('</header>', 1)[0]
     runtime = read('app/templates/integrations/partials/_runtime_overview.html')
     runtime_header = runtime.split('</header>', 1)[0]

@@ -70,7 +70,9 @@ def test_integrations_overview_owns_authority_guidance_without_duplicate_panels(
     overview = read('app/templates/integrations/overview.html')
 
     assert 'components/info_tip.html' in overview
-    assert "info_tip.render('integration-portfolio-snapshot-guide'," in overview
+    assert "info_tip.render('integration-portfolio-snapshot-guide'," not in overview
+    assert "info_tip.render('integration-provider-catalog-guide'," in overview
+    assert "table_label.metadata_label(table_label.count_text(stats.total, 'Target')" in overview
     assert "info_tip.render('integration-domain-guidance'" not in overview
     assert 'Integration Portfolio Snapshot' in overview
     assert 'Connection and Authority Boundary' not in overview

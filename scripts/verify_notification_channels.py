@@ -57,9 +57,9 @@ def main() -> int:
     intelligence_nav = read('app/templates/components/navigation/intelligence_menu.html')
     report_notifications = read('app/reports/notifications.py')
     report_model = read('app/models/report.py')
-    delivery_scope = service_helpers.partition('def _filter_delivery_query(')[2].partition(
-        'def _delivery_statistics('
-    )[0]
+    delivery_scope = service_helpers.partition('def _filter_delivery_query(')[2].partition('def _delivery_statistics(')[
+        0
+    ]
     delivery_registry = service_helpers.partition('def _delivery_registry_page(')[2]
     delivery_registry = delivery_registry.partition('\ndef _report_id_for_delivery(')[0]
     delivery_template = read('app/templates/integrations/delivery/notification_channels/index.html')
