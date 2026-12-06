@@ -13,6 +13,8 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from app.access.authentication.session import safe_next_url
 from app.access.rbac.decorators import permission_required
+from app.artifact_storage.runtime_lock import StorageRuntimeBusy
+from app.artifact_storage.runtime_state import StorageRuntimeFenced
 from app.platform_operations.notifications.service import record_operational_activity
 from app.reports.generated.service import (
     archive_report_record,
@@ -69,7 +71,7 @@ def _record_archive_feedback(
 def generated_reports() -> ResponseReturnValue:
     try:
         payload = get_generated_reports_payload(request.args)
-    except (OSError, SQLAlchemyError):
+    except (OSError, SQLAlchemyError, StorageRuntimeBusy, StorageRuntimeFenced):
         logger.exception('Generated Reports could not be loaded.')
         return render_reports_unavailable(
             page_title='Generated Reports',
@@ -97,7 +99,7 @@ def generated_report_detail(report_id: int) -> ResponseReturnValue:
             payload['historical_reconnect_job'] = reconnect_job
             if reconnect_job is not None and reconnect_job['pending']:
                 payload['poll_interval_seconds'] = 8
-    except (OSError, SQLAlchemyError):
+    except (OSError, SQLAlchemyError, StorageRuntimeBusy, StorageRuntimeFenced):
         logger.exception('Generated report detail could not be loaded for report_id=%s.', report_id)
         return render_reports_unavailable(
             page_title='Report Detail',

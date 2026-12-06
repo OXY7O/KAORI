@@ -317,7 +317,8 @@ public import for existing consumers.
 
 Reports Overview, the Generated Reports list and detail, and the Report
 Schedules list retain their page-specific unavailable responses for database
-and filesystem failures. HTTP exceptions and unexpected implementation
+and filesystem failures. Generated Reports also retains that response for
+typed busy or fenced storage authority. HTTP exceptions and unexpected implementation
 defects continue to the Reports workspace request handler, which preserves
 HTTP responses and sanitizes unexpected failures. Service-owned artifact and
 storage readiness projections, report mutations and schedule dispatch are
