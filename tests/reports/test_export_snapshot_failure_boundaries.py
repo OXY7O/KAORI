@@ -51,9 +51,10 @@ def test_expected_snapshot_read_failure_is_explicitly_unavailable(monkeypatch, c
     )
 
 
-def test_missing_snapshot_remains_unavailable(monkeypatch, collector):
+@pytest.mark.parametrize('state', ['missing', 'expired', 'blocked', 'invalid', 'pending', 'failed'])
+def test_unavailable_snapshot_state_remains_explicit(monkeypatch, collector, state):
     collect, unavailable = collector
-    result = service.SnapshotResult(None, None, 'missing', False)
+    result = service.SnapshotResult(None, None, state, state == 'expired')
     monkeypatch.setattr(service, 'read_snapshot', Mock(return_value=result))
     assert collect() == unavailable
 
@@ -65,3 +66,23 @@ def test_unexpected_snapshot_fault_is_not_optional_evidence(monkeypatch, collect
         collect()
     assert 'fixture-unexpected-fault' not in str(exc.value)
     assert exc.value.__suppress_context__
+
+
+@pytest.mark.parametrize('state', ['fresh', 'stale'])
+def test_available_snapshot_keeps_committed_forecast(monkeypatch, collector, state):
+    collect, unavailable = collector
+    payload = {'forecast_payload': {'fixture': 1}}
+    result = service.SnapshotResult(payload, None, state, state == 'stale')
+    monkeypatch.setattr(service, 'read_snapshot', Mock(return_value=result))
+    expected = (payload, None) if isinstance(unavailable, tuple) else payload['forecast_payload']
+    assert collect() == expected
+
+
+def test_forecast_required_payload_error_does_not_expose_unexpected_detail(monkeypatch):
+    cluster = SimpleNamespace(id='fixture-cluster', name='Fixture', environment='development', status='ready')
+    monkeypatch.setattr(forecast, 'get_report_selected_cluster', Mock(return_value=cluster))
+    monkeypatch.setattr(service, 'read_snapshot', Mock(side_effect=RuntimeError('fixture-private-detail')))
+    payload = forecast.get_report_resource_forecast_payload(SimpleNamespace(period='7d', namespace=''))
+    assert payload['_error'] == 'Committed forecast evidence could not be evaluated.'
+    assert payload['cluster']['id'] == 'fixture-cluster'
+    assert 'fixture-private-detail' not in repr(payload)
