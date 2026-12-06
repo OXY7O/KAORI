@@ -26,13 +26,6 @@ ACTIVE_CELERY_STATES = {
     'RETRY',
 }
 
-_COMPARE_DELETE_SCRIPT = """
-if redis.call('get', KEYS[1]) == ARGV[1] then
-    return redis.call('del', KEYS[1])
-end
-return 0
-"""
-
 _COMPARE_EXPIRE_SCRIPT = """
 if redis.call('get', KEYS[1]) == ARGV[1] then
     return redis.call('expire', KEYS[1], ARGV[2])
@@ -76,13 +69,6 @@ def _result_ttl_seconds() -> int:
     )
 
 
-def _lock_ttl_seconds() -> int:
-    return max(
-        int(current_app.config.get('CLUSTER_SYNC_LOCK_TTL_SECONDS', 10800)),
-        300,
-    )
-
-
 def _completed_ttl_seconds() -> int:
     return max(
         int(current_app.config.get('CLUSTER_SYNC_COMPLETED_TTL_SECONDS', 300)),
@@ -90,39 +76,8 @@ def _completed_ttl_seconds() -> int:
     )
 
 
-def acquire_cluster_sync_lock(
-    *,
-    task_id: str,
-    metadata: dict[str, Any],
-) -> bool:
-    redis_client = _redis_client()
-    acquired = bool(
-        redis_client.set(
-            CLUSTER_SYNC_LOCK_KEY,
-            task_id,
-            nx=True,
-            ex=_lock_ttl_seconds(),
-        )
-    )
-
-    if not acquired:
-        return False
-
-    try:
-        store_cluster_sync_metadata(
-            task_id=task_id,
-            metadata=metadata,
-        )
-    except Exception:
-        release_cluster_sync_lock(
-            task_id,
-        )
-        raise
-
-    return True
-
-
 def get_active_cluster_sync_task_id() -> str | None:
+    """Prefer durable jobs; read the legacy Redis marker only as a compatibility fallback."""
     job = (
         JobExecution.query.filter(
             JobExecution.operation == KUBERNETES_INVENTORY_SYNC_OPERATION,
@@ -140,43 +95,8 @@ def get_active_cluster_sync_task_id() -> str | None:
     return cast(str | None, task_id) or None
 
 
-def claim_cluster_sync_lock(task_id: str) -> bool:
-    redis_client = _redis_client()
-    current_task_id = redis_client.get(
-        CLUSTER_SYNC_LOCK_KEY,
-    )
-
-    if current_task_id == task_id:
-        return refresh_cluster_sync_lock(
-            task_id,
-        )
-
-    if current_task_id:
-        return False
-
-    return bool(
-        redis_client.set(
-            CLUSTER_SYNC_LOCK_KEY,
-            task_id,
-            nx=True,
-            ex=_lock_ttl_seconds(),
-        )
-    )
-
-
-def refresh_cluster_sync_lock(task_id: str) -> bool:
-    return bool(
-        _redis_client().eval(
-            _COMPARE_EXPIRE_SCRIPT,
-            1,
-            CLUSTER_SYNC_LOCK_KEY,
-            task_id,
-            str(_lock_ttl_seconds()),
-        )
-    )
-
-
 def mark_cluster_sync_completed(task_id: str) -> bool:
+    """Shorten an existing marker owned by this task; never acquire a Redis lock."""
     return bool(
         _redis_client().eval(
             _COMPARE_EXPIRE_SCRIPT,
@@ -184,17 +104,6 @@ def mark_cluster_sync_completed(task_id: str) -> bool:
             CLUSTER_SYNC_LOCK_KEY,
             task_id,
             str(_completed_ttl_seconds()),
-        )
-    )
-
-
-def release_cluster_sync_lock(task_id: str) -> bool:
-    return bool(
-        _redis_client().eval(
-            _COMPARE_DELETE_SCRIPT,
-            1,
-            CLUSTER_SYNC_LOCK_KEY,
-            task_id,
         )
     )
 
