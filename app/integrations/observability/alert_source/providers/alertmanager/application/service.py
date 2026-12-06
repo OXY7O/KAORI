@@ -310,24 +310,6 @@ def test_alertmanager_form_connection(
             'endpoint_port': failure['endpoint_port'],
             'request_path': failure['request_path'],
         }
-    except Exception as exc:  # pragma: no cover - defensive network boundary
-        failure = describe_integration_failure(
-            exc,
-            service_name='Alertmanager',
-            endpoint=form.endpoint,
-            request_path='/api/v2/status',
-            timeout_seconds=form.timeout,
-        )
-        return {
-            'connected': False,
-            'label': 'Connection test failed',
-            'error': failure['detail'],
-            'reason': failure['reason'],
-            'failure_code': failure['code'],
-            'endpoint_host': failure['endpoint_host'],
-            'endpoint_port': failure['endpoint_port'],
-            'request_path': failure['request_path'],
-        }
 
     parsed_endpoint = urlsplit(form.endpoint)
     return {

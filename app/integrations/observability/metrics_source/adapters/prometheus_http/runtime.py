@@ -18,7 +18,7 @@ from app.integrations.observability.metrics_source.adapters.prometheus_http.vali
     PROFILE_KEY as CORE_PROFILE_KEY,
 )
 from app.integrations.observability.metrics_source.adapters.prometheus_http.validation import validate_metrics_core
-from app.integrations.observability.metrics_source.exceptions import MetricsSourceError
+from app.integrations.observability.metrics_source.exceptions import MetricsQueryError, MetricsSourceError
 from app.integrations.observability.metrics_source.providers import provider_definition
 from app.integrations.observability.metrics_source.query_profiles.audit import PromQLProfileAuditor
 from app.models.metrics_source import MetricsSource
@@ -213,7 +213,12 @@ class PrometheusHttpRuntimeService:
             )
 
         build_info = self.client.get_build_info()
-        endpoint_version = build_info.get('data', {}).get('version', 'unknown')
+        build_data = build_info.get('data', {})
+        if not isinstance(build_data, dict):
+            raise MetricsQueryError('Metrics Source returned malformed build information.')
+        endpoint_version = build_data.get('version', 'unknown')
+        if not isinstance(endpoint_version, str):
+            raise MetricsQueryError('Metrics Source returned a malformed version identity.')
         endpoint_product = definition.key
         endpoint_compatibility = evaluate_compatibility(
             endpoint_product,
