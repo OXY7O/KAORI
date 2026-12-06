@@ -8,6 +8,7 @@ from kubernetes.client.rest import ApiException
 from kubernetes.config.config_exception import ConfigException
 from urllib3.exceptions import HTTPError
 
+from app.kubernetes.tenant import discovery_reads
 from app.kubernetes.tenant import discovery_service as service
 
 
@@ -105,7 +106,7 @@ def test_partial_or_malformed_namespace_list_cannot_prove_missing(provider, payl
 
 
 @pytest.mark.parametrize(
-    'error', [ConfigException('private-marker'), service.KubernetesCredentialUnavailable('private-marker')]
+    'error', [ConfigException('private-marker'), discovery_reads.KubernetesCredentialUnavailable('private-marker')]
 )
 def test_configuration_errors_use_bounded_namespace_feedback(provider, error):
     build, _, capsule = provider

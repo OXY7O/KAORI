@@ -2,21 +2,14 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from datetime import UTC, datetime
-from json import JSONDecodeError
 from typing import Any
 
 from kubernetes.client.rest import ApiException
-from kubernetes.config.config_exception import ConfigException
-from urllib3.exceptions import HTTPError
-from yaml import YAMLError
 
 from app.common.pagination import paginate_sequence
 from app.common.presentation import present_user_datetime
 from app.extensions.db import db
-from app.integrations.orchestration.container_orchestrator.adapters.kubernetes_api.adapter import (
-    KubernetesCredentialUnavailable,
-    runtime_adapter,
-)
+from app.integrations.orchestration.container_orchestrator.adapters.kubernetes_api.adapter import runtime_adapter
 from app.kubernetes.tenant.allocation_observation import (
     observe_native_namespace_allocation,
 )
@@ -37,6 +30,12 @@ from app.kubernetes.tenant.discovery_presentation import (
     _tone,
     _unclaimed_provider_ownership_reason,
 )
+from app.kubernetes.tenant.discovery_reads import (
+    CAPSULE_GROUP,
+    CAPSULE_VERSIONS,
+    read_capsule_evidence,
+    read_namespace_evidence,
+)
 from app.models import Cluster
 from app.models.kubernetes import KubernetesConnection
 from app.models.tenant import (
@@ -47,25 +46,6 @@ from app.models.tenant import (
     TenantNamespace,
     TenantNamespaceProvisioningStatus,
 )
-
-_CAPSULE_GROUP = 'capsule.clastix.io'
-_CAPSULE_VERSIONS = ('v1beta2', 'v1beta1')
-
-
-class TenantDiscoveryResponseError(ValueError):
-    """A provider list cannot establish whether committed resources are present."""
-
-
-def _namespace_items(client) -> list[Any]:
-    result = client.core_api().list_namespace(_request_timeout=5)
-    items = getattr(result, 'items', None)
-    if not isinstance(items, list) or getattr(getattr(result, 'metadata', None), '_continue', None):
-        raise TenantDiscoveryResponseError('Kubernetes returned incomplete Namespace discovery evidence.')
-    for item in items:
-        name = getattr(getattr(item, 'metadata', None), 'name', None)
-        if not isinstance(name, str) or not name.strip():
-            raise TenantDiscoveryResponseError('Kubernetes returned incomplete Namespace discovery evidence.')
-    return items
 
 
 def _managed_namespace_map(cluster_ids: list[str]) -> dict[tuple[str, str], TenantNamespace]:
@@ -81,37 +61,6 @@ def _managed_namespace_map(cluster_ids: list[str]) -> dict[tuple[str, str], Tena
         .all()
     )
     return {(str(item.cluster_id), item.namespace): item for item in rows}
-
-
-def _capsule_items(client) -> tuple[str | None, list[dict[str, Any]]]:
-    api = client.custom_objects_api()
-    for version in _CAPSULE_VERSIONS:
-        try:
-            payload = api.list_cluster_custom_object(
-                _CAPSULE_GROUP,
-                version,
-                'tenants',
-                _request_timeout=5,
-            )
-        except ApiException as exc:
-            if exc.status == 404:
-                continue
-            raise
-        items = payload.get('items') if isinstance(payload, dict) else None
-        list_metadata = payload.get('metadata') if isinstance(payload, dict) else None
-        if (
-            not isinstance(items, list)
-            or (list_metadata is not None and not isinstance(list_metadata, dict))
-            or (isinstance(list_metadata, dict) and list_metadata.get('continue'))
-        ):
-            raise TenantDiscoveryResponseError('Capsule returned incomplete Tenant discovery evidence.')
-        for item in items:
-            metadata = item.get('metadata') if isinstance(item, dict) else None
-            name = metadata.get('name') if isinstance(metadata, dict) else None
-            if not isinstance(name, str) or not name.strip():
-                raise TenantDiscoveryResponseError('Capsule returned incomplete Tenant discovery evidence.')
-        return version, items
-    return None, []
 
 
 def _apply_capsule_allocation_capability_state(
@@ -226,19 +175,8 @@ def get_tenant_discovery_context(
 
     for cluster in clusters:
         cluster_key = str(cluster.id)
-        try:
-            client = runtime_adapter.build_client(cluster)
-            namespace_items = _namespace_items(client)
-        except (
-            ApiException,
-            ConfigException,
-            HTTPError,
-            JSONDecodeError,
-            KubernetesCredentialUnavailable,
-            OSError,
-            TenantDiscoveryResponseError,
-            YAMLError,
-        ):
+        namespace_evidence = read_namespace_evidence(cluster)
+        if namespace_evidence is None:
             errors.append(
                 {
                     'cluster_id': cluster_key,
@@ -248,12 +186,11 @@ def get_tenant_discovery_context(
             )
             continue
 
+        client, namespace_items = namespace_evidence
         observed_native_names: set[str] = set()
         for item in namespace_items:
             metadata = getattr(item, 'metadata', None)
             name = str(getattr(metadata, 'name', None) or '').strip()
-            if not name:
-                continue
             observed_native_names.add(name)
             raw_labels = getattr(metadata, 'labels', None)
             labels = dict(raw_labels) if isinstance(raw_labels, Mapping) else {}
@@ -316,17 +253,8 @@ def get_tenant_discovery_context(
                 }
             )
 
-        try:
-            capsule_version, capsule_items = _capsule_items(client)
-        except (
-            ApiException,
-            ConfigException,
-            HTTPError,
-            JSONDecodeError,
-            OSError,
-            TenantDiscoveryResponseError,
-            YAMLError,
-        ):
+        capsule_evidence = read_capsule_evidence(client)
+        if capsule_evidence is None:
             errors.append(
                 {
                     'cluster_id': cluster_key,
@@ -336,6 +264,7 @@ def get_tenant_discovery_context(
             )
             continue
 
+        capsule_version, capsule_items = capsule_evidence
         # An undiscovered API version is not successful negative evidence.
         if capsule_version is None:
             continue
@@ -343,8 +272,6 @@ def get_tenant_discovery_context(
         for item in capsule_items:
             metadata = item.get('metadata') or {}
             name = str(metadata.get('name') or '').strip()
-            if not name:
-                continue
             observed_capsule_names.add(name)
             tenant = managed_capsule.get((cluster_key, name))
             status = _capsule_phase(item)
@@ -942,10 +869,10 @@ def _next_namespace_generation(*, cluster_id: str, namespace: str) -> int:
 
 def _read_capsule_tenant(client, name: str) -> tuple[str, dict[str, Any]]:
     api = client.custom_objects_api()
-    for version in _CAPSULE_VERSIONS:
+    for version in CAPSULE_VERSIONS:
         try:
             item = api.get_cluster_custom_object(
-                _CAPSULE_GROUP,
+                CAPSULE_GROUP,
                 version,
                 'tenants',
                 name,
