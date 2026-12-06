@@ -242,7 +242,7 @@
     "app/reports/overview/service.py": 1067,
     "app/reports/report_templates/service.py": 942,
     "app/reports/schedules/service.py": 880,
-    "app/reports/storage/service.py": 969,
+    "app/reports/storage/service.py": 948,
     "app/storage/object_storage/inventory/presentation.py": 1100
   }
 }

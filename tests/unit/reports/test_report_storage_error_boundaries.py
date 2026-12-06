@@ -11,7 +11,7 @@ from sqlalchemy.exc import OperationalError
 from app.artifact_storage import configuration
 from app.artifact_storage.runtime_lock import StorageRuntimeBusy
 from app.artifact_storage.runtime_state import StorageRuntimeFenced
-from app.reports.storage import database_candidate, routes, service
+from app.reports.storage import database_candidate, routes, service, verification
 from app.reports.storage.configuration_service import ReportStorageSubmissionError
 
 _METADATA_READERS = (
@@ -93,3 +93,30 @@ def test_local_presubmission_database_failure_retains_bounded_feedback(monkeypat
     submit.assert_not_called()
     assert audit.call_args.kwargs['status'] == 'error'
     assert 'fixture-private' not in repr(audit.call_args)
+
+
+@pytest.mark.parametrize(
+    ('changes', 'allowed'),
+    [
+        ({}, True),
+        ({'requested_by_user_id': 2}, False),
+        ({'job_type': 'other'}, False),
+        ({'operation': 'verify_backend'}, False),
+        ({'scope_key': 'other'}, False),
+        ({'payload_json': {'reconnect_report_id': 3}}, False),
+    ],
+)
+def test_configuration_job_read_preserves_actor_and_operation_scope(monkeypatch, changes, allowed):
+    fields = {
+        'requested_by_user_id': 1,
+        'job_type': 'report_storage',
+        'operation': 'recover_same_target',
+        'scope_key': 's3-recovery',
+        'payload_json': {},
+    }
+    job = SimpleNamespace(**(fields | changes))
+    session = Mock()
+    session.get.return_value = job
+    monkeypatch.setattr(verification, 'db', SimpleNamespace(session=session))
+    assert service.get_report_configuration_job(10, actor_id=1) is (job if allowed else None)
+    session.get.assert_called_once_with(verification.JobExecution, 10)

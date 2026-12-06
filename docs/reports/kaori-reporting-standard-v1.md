@@ -301,7 +301,9 @@ The S3 configuration and domain policy routes consume the application-owned
 pre-submission database availability check. Existing bounded feedback, audit,
 authorization and transaction rollback remain owned by their current services.
 Worker terminal state, credential publication uncertainty and dispatch cleanup
-containment are not narrowed by this change.
+containment are not narrowed by this change. The existing verification read
+model owns the actor-scoped configuration job lookup; the service retains its
+public import for existing consumers.
 
 ## Analytics PDF publication contract
 

@@ -24,7 +24,6 @@ from app.artifact_storage.runtime_lock import (
 )
 from app.artifact_storage.runtime_state import StorageRuntimeFenced
 from app.extensions.db import db
-from app.models.job import JobExecution
 from app.models.report import Report
 from app.reports.storage import verification as storage_check
 from app.reports.storage.errors import ReportStorageUnavailable as ReportStorageUnavailable
@@ -60,6 +59,7 @@ from app.reports.storage.state import (
     publish_shared_report_storage_status,
     require_published_report_storage_status,
 )
+from app.reports.storage.verification import get_report_configuration_job as get_report_configuration_job
 from app.reports.storage.workspace_presentation import (
     STORAGE_WORKSPACES as STORAGE_WORKSPACES,
 )
@@ -946,27 +946,3 @@ def load_report_recovery_metadata() -> tuple[str, dict[str, Any], dict[str, obje
         db.session.rollback()
         logging.getLogger(__name__).exception('Report storage recovery controls could not be loaded.')
         return None
-
-
-def get_report_configuration_job(
-    job_id: int | None,
-    *,
-    actor_id: int,
-) -> JobExecution | None:
-    """Read only the actor-owned non-historical configuration job."""
-    if job_id is None:
-        return None
-
-    job = db.session.get(JobExecution, job_id)
-
-    if (
-        job is None
-        or job.requested_by_user_id != actor_id
-        or job.job_type != 'report_storage'
-        or job.operation != 'recover_same_target'
-        or job.scope_key != 's3-recovery'
-        or 'reconnect_report_id' in (job.payload_json or {})
-    ):
-        return None
-
-    return job
