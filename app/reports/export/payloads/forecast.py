@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+from decimal import InvalidOperation
 from typing import Any
+
+from sqlalchemy.exc import SQLAlchemyError
 
 from app.kubernetes.analytics.forecast.presentation import present_forecast_materialized_context
 from app.kubernetes.cluster.constants import get_environment_label
@@ -83,9 +86,9 @@ def _read_committed_context(
     namespace: str,
     history_window: str,
 ) -> tuple[dict[str, Any], Any]:
-    try:
-        from app.kubernetes.analytics.materialization.service import read_snapshot
+    from app.kubernetes.analytics.materialization.service import read_snapshot
 
+    try:
         result = read_snapshot(
             cluster_id=cluster_id,
             dataset_key='analytics.forecast',
@@ -95,16 +98,17 @@ def _read_committed_context(
                 'namespace': namespace,
             },
         )
-        context = result.context or {}
-        if not isinstance(context, dict):
-            return {}, None
-        snapshot = getattr(result, 'snapshot', None)
-        collected_at = getattr(snapshot, 'generated_at', None)
-        return context, collected_at
-    except Exception:
+    except (SQLAlchemyError, ValueError, KeyError, InvalidOperation):
         # Missing or stale committed evidence is a reportable state. The PDF is
         # still generated with explicit Not Available values.
         return {}, None
+
+    context = result.context or {}
+    if not isinstance(context, dict):
+        return {}, None
+    snapshot = getattr(result, 'snapshot', None)
+    collected_at = getattr(snapshot, 'generated_at', None)
+    return context, collected_at
 
 
 def _unavailable_forecast_payload(

@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+from decimal import InvalidOperation
 from typing import Any
+
+from sqlalchemy.exc import SQLAlchemyError
 
 from app.integrations.observability.metrics_source.application.service import MetricsService
 from app.kubernetes.analytics.utilization.service import UtilizationService
@@ -149,9 +152,9 @@ def _collect_forecast(
     namespace: str,
     period: str,
 ) -> dict[str, Any]:
-    try:
-        from app.kubernetes.analytics.materialization.service import read_snapshot
+    from app.kubernetes.analytics.materialization.service import read_snapshot
 
+    try:
         result = read_snapshot(
             cluster_id=str(getattr(cluster, 'id', '')),
             dataset_key='analytics.forecast',
@@ -161,13 +164,14 @@ def _collect_forecast(
                 'namespace': namespace,
             },
         )
-        context = result.context or {}
-        forecast_payload = context.get('forecast_payload')
-        return forecast_payload if isinstance(forecast_payload, dict) else {}
-    except Exception:
+    except (SQLAlchemyError, ValueError, KeyError, InvalidOperation):
         # Forecast evidence is optional for this report. The template renders an
         # explicit unavailable state instead of blocking the committed snapshot.
         return {}
+
+    context = result.context or {}
+    forecast_payload = context.get('forecast_payload')
+    return forecast_payload if isinstance(forecast_payload, dict) else {}
 
 
 def _resolve_trend_window(period: str) -> tuple[int, str]:

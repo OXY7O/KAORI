@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+from decimal import InvalidOperation
 from typing import Any
+
+from sqlalchemy.exc import SQLAlchemyError
 
 from app.integrations.observability.metrics_source.application.consumer import MetricsConsumer
 from app.integrations.observability.metrics_source.application.service import MetricsService
@@ -91,9 +94,9 @@ def _collect_forecast(
     namespace: str,
     period: str,
 ) -> dict[str, Any]:
-    try:
-        from app.kubernetes.analytics.materialization.service import read_snapshot
+    from app.kubernetes.analytics.materialization.service import read_snapshot
 
+    try:
         result = read_snapshot(
             cluster_id=str(getattr(cluster, 'id', '')),
             dataset_key='analytics.forecast',
@@ -103,13 +106,14 @@ def _collect_forecast(
                 'namespace': namespace,
             },
         )
-        context = result.context or {}
-        forecast_payload = context.get('forecast_payload')
-        return forecast_payload if isinstance(forecast_payload, dict) else {}
-    except Exception:
+    except (SQLAlchemyError, ValueError, KeyError, InvalidOperation):
         # Capacity posture remains reportable when optional committed forecast
         # evidence is unavailable. The publication renders an explicit state.
         return {}
+
+    context = result.context or {}
+    forecast_payload = context.get('forecast_payload')
+    return forecast_payload if isinstance(forecast_payload, dict) else {}
 
 
 def _forecast_history_window(period: str) -> str:

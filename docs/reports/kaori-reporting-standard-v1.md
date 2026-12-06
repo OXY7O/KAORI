@@ -266,6 +266,16 @@ Before merge:
 - generated PDF/XLSX/CSV opens successfully and matches the selected canonical asset scope;
 - `git diff --check` is clean.
 
+## Optional committed forecast evidence failure boundary
+
+Capacity, Storage, Utilization and Resource Forecast exports use the committed
+`analytics.forecast` snapshot read. Missing, expired, blocked or invalid
+snapshot states remain explicit unavailable evidence. SQLAlchemy read errors and
+the tagged value decoder's date, missing-value and decimal failures preserve the
+existing unavailable projection. Unexpected implementation faults must not be
+silently downgraded to an optional-evidence gap; they flow to the existing
+required report payload failure boundary. No live forecast fallback is added.
+
 ## Analytics PDF publication contract
 
 All Analytics PDF artifacts must follow `docs/reports/kaori-analytics-pdf-publication-standard-v3.md`. The v3 contract owns typography, vertical rhythm, concise table plus reference-register behavior, chart label collision handling, source-unavailable publication, and the public report reference convention.
