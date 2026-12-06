@@ -143,7 +143,6 @@ def test_strict_transport_sets_virtual_addressing_and_tls(monkeypatch, tmp_path)
     assert kwargs['config'].ignore_configured_endpoint_urls is True
 
 
-
 def test_strict_transport_preserves_custom_ca_and_closes_on_guard_registration_failure(monkeypatch, tmp_path):
     import boto3
 

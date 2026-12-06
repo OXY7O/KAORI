@@ -2033,8 +2033,7 @@ def test_report_application_commit_and_dispatch_boundary(monkeypatch, failure):
             backend='s3',
             requested_by_user_id=17,
             auth_generation=8,
-            verify_candidate=True,
-            configuration_only=True,
+            options=service.ReportStorageRecoveryOptions(verify_candidate=True, configuration_only=True),
         )
     else:
         dispatch.assert_not_called()
