@@ -19,6 +19,7 @@ from app.reports.export.payloads import (
     utilization,
     workload,
 )
+from app.reports.storage.errors import ReportStorageUnavailable
 
 _COLLECTORS = (
     (analytics, 'get_report_analytics_overview_payload'),
@@ -101,3 +102,30 @@ def test_inventory_overview_expected_and_unexpected_failures(monkeypatch):
     collect.side_effect = RuntimeError('fixture defect')
     with pytest.raises(RuntimeError, match='fixture defect'):
         inventory.get_report_kubernetes_inventory_payload(report)
+
+
+@pytest.mark.parametrize(
+    'error',
+    [
+        OperationalError('fixture-query', {}, RuntimeError('fixture-db')),
+        OSError('fixture-io'),
+        ReportStorageUnavailable('fixture-storage'),
+    ],
+)
+def test_optional_reporting_summary_expected_failure(monkeypatch, error):
+    session = Mock()
+    session.scalars.side_effect = error
+    monkeypatch.setattr(analytics, 'db', SimpleNamespace(session=session))
+    payload = analytics._collect_reporting_summary(SimpleNamespace(cluster_id='fixture-cluster'))
+    assert payload['counts'] == {}
+    assert payload['notes'] == [
+        'Selected-cluster reporting operation evidence was unavailable during payload collection.'
+    ]
+
+
+def test_optional_reporting_summary_defect_reaches_generation_owner(monkeypatch):
+    session = Mock()
+    session.scalars.side_effect = RuntimeError('fixture defect')
+    monkeypatch.setattr(analytics, 'db', SimpleNamespace(session=session))
+    with pytest.raises(RuntimeError, match='fixture defect'):
+        analytics._collect_reporting_summary(SimpleNamespace(cluster_id='fixture-cluster'))

@@ -64,9 +64,9 @@ def serialize_report_cluster(cluster: Any | None) -> dict[str, str] | None:
 def report_payload_error(exc: Exception, *, cluster: Any | None = None) -> dict[str, Any]:
     """Preserve the selected-cluster boundary when a provider payload fails."""
 
-    message = (
-        'Committed report evidence could not be read from the database.' if isinstance(exc, SQLAlchemyError) else str(exc)
-    )
+    message = str(exc)
+    if isinstance(exc, SQLAlchemyError):
+        message = 'Committed report evidence could not be read from the database.'
     payload: dict[str, Any] = {'_error': message}
     cluster_payload = serialize_report_cluster(cluster)
     if cluster_payload is not None:
