@@ -7,7 +7,7 @@ material access. A conflicting existing resource blocks the whole plan.
 
 from __future__ import annotations
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from uuid import UUID
 
 from cryptography.hazmat.primitives import serialization
@@ -51,6 +51,11 @@ from app.integrations.secrets_management.secrets_pki.providers.openbao.service i
     verify_native_registration_values,
 )
 from app.models.openbao import OpenBaoInstance
+
+if TYPE_CHECKING:
+    from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_workload_identity import (
+        WorkloadEnrollment,
+    )
 
 ENDPOINT = 'https://secret-store:8200'
 REPORT_MOUNT = 'kaori-report-approle'
@@ -324,6 +329,87 @@ def apply_bootstrap(
     return row.integration_instance_id, len(pending)
 
 
+def _plan_runtime_reader_enrollment(
+    transport: KV2HTTPTransport,
+    token: str,
+    mounts: dict[str, Any],
+    policies: dict[str, str],
+    enrollments: list[WorkloadEnrollment],
+    pending: list[tuple[str, dict[str, Any]]],
+) -> None:
+    for name, policy in policies.items():
+        path = '/v1/sys/policies/acl/' + name
+        actual = _data(transport, token, path)
+        if actual is None:
+            pending.append((path, {'policy': policy}))
+        elif not _policy_matches(actual, policy):
+            raise _deny()
+    for enrollment in enrollments:
+        mount = '/v1/auth/' + enrollment.mount
+        config_path = mount + '/config'
+        role_path = mount + '/role/' + enrollment.role
+        current = mounts.get(enrollment.mount + '/')
+        if current is None:
+            pending.extend(
+                [
+                    ('/v1/sys/auth/' + enrollment.mount, {'type': 'jwt'}),
+                    (config_path, enrollment.config),
+                    (role_path, enrollment.role_config),
+                ]
+            )
+        elif current.get('type') != 'jwt':
+            raise _deny()
+        else:
+            for path, expected in ((config_path, enrollment.config), (role_path, enrollment.role_config)):
+                actual = _data(transport, token, path)
+                if actual is None or any(actual.get(k) != v for k, v in expected.items()):
+                    raise _deny()
+
+
+def _verify_runtime_reader_enrollment(
+    transport: KV2HTTPTransport,
+    token: str,
+    policies: dict[str, str],
+    enrollments: list[WorkloadEnrollment],
+) -> None:
+    for name, policy in policies.items():
+        actual = _data(transport, token, '/v1/sys/policies/acl/' + name)
+        if actual is None or not _policy_matches(actual, policy):
+            raise _deny()
+    for enrollment in enrollments:
+        mount = '/v1/auth/' + enrollment.mount
+        config = _data(transport, token, mount + '/config')
+        role = _data(transport, token, mount + '/role/' + enrollment.role)
+        if config is None or role is None:
+            raise _deny()
+        if any(config.get(k) != v for k, v in enrollment.config.items()) or any(
+            role.get(k) != v for k, v in enrollment.role_config.items()
+        ):
+            raise _deny()
+        if any(
+            config.get(k) not in (None, '', [], {})
+            for k in (
+                'oidc_discovery_url',
+                'jwks_url',
+                'jwks_pairs',
+                'default_role',
+                'provider_config',
+            )
+        ) or any(
+            role.get(k) not in (None, '', [], {})
+            for k in (
+                'groups_claim',
+                'claim_mappings',
+                'cel_program',
+                'token_bound_cidrs',
+            )
+        ):
+            raise _deny()
+        status, response = transport._request(mount + '/role', method='LIST', token=token)
+        if status != 200 or response.get('data', {}).get('keys') != [enrollment.role]:
+            raise _deny()
+
+
 def enroll_runtime_readers(cluster_id: str, token: str, declarations: object) -> int:
     """Enroll exact public reader identities with transient installer authority.
 
@@ -382,72 +468,11 @@ def enroll_runtime_readers(cluster_id: str, token: str, declarations: object) ->
             policies[policy] = _policy(_LOOKUP, (metadata_path, ('read',)), (data_path, ('read',)))
             enrollment = reader_workload_enrollment(scope=scope, cluster_id=cluster_id, public_key=key)
         enrollments.append(enrollment)
-    for name, policy in policies.items():
-        path = '/v1/sys/policies/acl/' + name
-        actual = _data(transport, token, path)
-        if actual is None:
-            pending.append((path, {'policy': policy}))
-        elif not _policy_matches(actual, policy):
-            raise _deny()
-    for enrollment in enrollments:
-        mount = '/v1/auth/' + enrollment.mount
-        config_path = mount + '/config'
-        role_path = mount + '/role/' + enrollment.role
-        current = mounts.get(enrollment.mount + '/')
-        if current is None:
-            pending.extend(
-                [
-                    ('/v1/sys/auth/' + enrollment.mount, {'type': 'jwt'}),
-                    (config_path, enrollment.config),
-                    (role_path, enrollment.role_config),
-                ]
-            )
-        elif current.get('type') != 'jwt':
-            raise _deny()
-        else:
-            for path, expected in ((config_path, enrollment.config), (role_path, enrollment.role_config)):
-                actual = _data(transport, token, path)
-                if actual is None or any(actual.get(k) != v for k, v in expected.items()):
-                    raise _deny()
+    _plan_runtime_reader_enrollment(transport, token, mounts, policies, enrollments, pending)
     for path, payload in pending:
         _require_current_cluster(transport, cluster_id=cluster_id)
         _write(transport, token, path, payload)
-    for name, policy in policies.items():
-        actual = _data(transport, token, '/v1/sys/policies/acl/' + name)
-        if actual is None or not _policy_matches(actual, policy):
-            raise _deny()
-    for enrollment in enrollments:
-        mount = '/v1/auth/' + enrollment.mount
-        config = _data(transport, token, mount + '/config')
-        role = _data(transport, token, mount + '/role/' + enrollment.role)
-        if config is None or role is None:
-            raise _deny()
-        if any(config.get(k) != v for k, v in enrollment.config.items()) or any(
-            role.get(k) != v for k, v in enrollment.role_config.items()
-        ):
-            raise _deny()
-        if any(
-            config.get(k) not in (None, '', [], {})
-            for k in (
-                'oidc_discovery_url',
-                'jwks_url',
-                'jwks_pairs',
-                'default_role',
-                'provider_config',
-            )
-        ) or any(
-            role.get(k) not in (None, '', [], {})
-            for k in (
-                'groups_claim',
-                'claim_mappings',
-                'cel_program',
-                'token_bound_cidrs',
-            )
-        ):
-            raise _deny()
-        status, response = transport._request(mount + '/role', method='LIST', token=token)
-        if status != 200 or response.get('data', {}).get('keys') != [enrollment.role]:
-            raise _deny()
+    _verify_runtime_reader_enrollment(transport, token, policies, enrollments)
     _require_current_cluster(transport, cluster_id=cluster_id)
     return len(enrollments)
 

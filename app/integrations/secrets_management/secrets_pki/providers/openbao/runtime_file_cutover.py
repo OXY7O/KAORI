@@ -18,6 +18,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path, PurePosixPath
+from typing import Any
 
 from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_expiry import (
     _REF,
@@ -120,16 +121,9 @@ def _container(project: str, delivery: DirectoryDelivery) -> str:
     return row['Id']
 
 
-def verify_directory_topology(project: str, current: Mapping[str, DirectoryDelivery]) -> None:
-    """Host-only inspection of every local container, including stopped ones.
-
-    The independently admitted local daemon and canonical source mapping remain
-    prerequisites. Compare component boundaries, not string prefixes. Do not
-    allow another bind to expose the directory, its parent or its children.
-    This is not protection against a privileged host or an unrelated daemon.
-    """
-    if not _isolated_project(project) or not current:
-        raise _deny()
+def _expected_directory_mounts(
+    project: str, current: Mapping[str, DirectoryDelivery]
+) -> dict[PurePosixPath, tuple[str, str]]:
     expected = {}
     for consumer, item in current.items():
         if consumer != item.consumer or consumer not in _TARGETS:
@@ -146,6 +140,20 @@ def verify_directory_topology(project: str, current: Mapping[str, DirectoryDeliv
         ):
             raise _deny()
         expected[source] = (_container(project, item), _TARGETS[consumer][1])
+    return expected
+
+
+def verify_directory_topology(project: str, current: Mapping[str, DirectoryDelivery]) -> None:
+    """Host-only inspection of every local container, including stopped ones.
+
+    The independently admitted local daemon and canonical source mapping remain
+    prerequisites. Compare component boundaries, not string prefixes. Do not
+    allow another bind to expose the directory, its parent or its children.
+    This is not protection against a privileged host or an unrelated daemon.
+    """
+    if not _isolated_project(project) or not current:
+        raise _deny()
+    expected = _expected_directory_mounts(project, current)
     ids = _docker('ps', '-aq', '--no-trunc').decode('ascii').splitlines()
     if not ids or len(set(ids)) != len(ids) or any(not _REF.fullmatch(cid) for cid in ids):
         raise _deny()
@@ -198,6 +206,127 @@ def _read_live(project: str, delivery: DirectoryDelivery, fd: int) -> tuple[str,
     return container, value
 
 
+def _read_staged_successor_receipts(
+    pending_fd: int, scope: str, cluster_id: str, consumers: tuple[str, ...]
+) -> tuple[dict[str, Any], str, dict[str, Any]]:
+    intent = _read(pending_fd, 'intent.json')
+    staged = _read(pending_fd, 'staged.json')
+    generation = intent['generation_ref']
+    if (
+        intent['scope'] != scope
+        or intent['cluster_id'] != cluster_id
+        or not _REF.fullmatch(generation)
+        or staged['generation_ref'] != generation
+        or staged['scope'] != scope
+        or staged['cluster_id'] != cluster_id
+        or intent['consumers'] != list(consumers)
+        or set(intent['prior_refs']) != set(consumers)
+        or set(intent['successor_refs']) != set(consumers)
+        or not isinstance(staged['consumers'], list)
+        or len(staged['consumers']) != len(consumers)
+    ):
+        raise _deny()
+    try:
+        os.stat('cutover-intent.json', dir_fd=pending_fd, follow_symlinks=False)
+    except FileNotFoundError:
+        pass
+    else:
+        raise _deny()
+    receipts = {item['consumer']: item for item in staged['consumers']}
+    if set(receipts) != set(consumers):
+        raise _deny()
+    return intent, generation, receipts
+
+
+def _require_healthy_deliveries(
+    scope: str, cluster_id: str, observations: tuple[tuple[RuntimeExpiryObservation, str], ...]
+) -> None:
+    now = datetime.now(UTC)
+    for evidence, delivery_ref in observations:
+        if expiry_state(
+            evidence,
+            scope=scope,
+            cluster_id=cluster_id,
+            delivery_ref=delivery_ref,
+            now=now,
+        ) != 'healthy' or evidence.expires_at - now < timedelta(hours=6):
+            raise _deny()
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class _CutoverScope:
+    root: Path
+    project: str
+    scope: str
+    cluster_id: str
+    consumers: tuple[str, ...]
+    current: Mapping[str, DirectoryDelivery]
+    observe: Callable[[str, CurrentDelivery], RuntimeExpiryObservation]
+
+
+def _qualify_directory_successors(
+    context: _CutoverScope,
+    pending_fd: int,
+    intent: dict[str, Any],
+    receipts: dict[str, Any],
+    directory_fds: dict[str, int],
+) -> tuple[dict[str, str], dict[str, CurrentDelivery], dict[str, str]]:
+    root, project, scope, cluster_id = context.root, context.project, context.scope, context.cluster_id
+    consumers, current, observe = context.consumers, context.current, context.observe
+    old_values: dict[str, str] = {}
+    successors: dict[str, CurrentDelivery] = {}
+    container_ids: dict[str, str] = {}
+    directory_ids = set()
+    for consumer in consumers:
+        item = current[consumer]
+        receipt = receipts[consumer]
+        ref = intent['successor_refs'][consumer]
+        if (
+            item.consumer != consumer
+            or not item.directory.is_absolute()
+            or item.directory.resolve(strict=True) != item.directory
+            or item.directory == root
+            or root in item.directory.parents
+            or item.directory in root.parents
+            or not item.docker_source
+            or not _REF.fullmatch(item.delivery_ref)
+            or item.delivery_ref != intent['prior_refs'][consumer]
+            or not _printable(item.accessor)
+            or not _REF.fullmatch(ref)
+            or ref == item.delivery_ref
+            or receipt['delivery_ref'] != ref
+            or not _printable(receipt['accessor'])
+            or receipt['accessor'] == item.accessor
+            or _read(pending_fd, consumer + '.verified.json') != receipt
+        ):
+            raise _deny()
+        fd = os.open(item.directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        directory_fds[consumer] = fd
+        info = os.fstat(fd)
+        directory_id = (info.st_dev, info.st_ino)
+        if directory_id in directory_ids:
+            raise _deny()
+        directory_ids.add(directory_id)
+        container, old = _read_live(project, item, fd)
+        new = _secret(pending_fd, consumer + '.secret-id')
+        if hmac.compare_digest(old, new):
+            raise _deny()
+        prior = observe(consumer, CurrentDelivery(item.delivery_ref, old, item.accessor))
+        successor = CurrentDelivery(ref, new, receipt['accessor'])
+        observation = observe(consumer, successor)
+        _require_healthy_deliveries(scope, cluster_id, ((prior, item.delivery_ref), (observation, ref)))
+        old_values[consumer] = old
+        successors[consumer] = successor
+        container_ids[consumer] = container
+    if len(set(old_values.values()) | {item.secret_id for item in successors.values()}) != 2 * len(
+        consumers
+    ) or len(
+        {item.accessor for item in current.values()} | {item.accessor for item in successors.values()}
+    ) != 2 * len(consumers):
+        raise _deny()
+    return old_values, successors, container_ids
+
+
 def publish_directory_successors(
     *,
     root: Path,
@@ -239,92 +368,11 @@ def publish_directory_successors(
         _private_directory(root_fd)
         pending_fd = os.open(scope + '.pending', os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=root_fd)
         _private_directory(pending_fd)
-        intent = _read(pending_fd, 'intent.json')
-        staged = _read(pending_fd, 'staged.json')
-        generation = intent['generation_ref']
-        if (
-            intent['scope'] != scope
-            or intent['cluster_id'] != cluster_id
-            or not _REF.fullmatch(generation)
-            or staged['generation_ref'] != generation
-            or staged['scope'] != scope
-            or staged['cluster_id'] != cluster_id
-            or intent['consumers'] != list(consumers)
-            or set(intent['prior_refs']) != set(consumers)
-            or set(intent['successor_refs']) != set(consumers)
-            or not isinstance(staged['consumers'], list)
-            or len(staged['consumers']) != len(consumers)
-        ):
-            raise _deny()
-        try:
-            os.stat('cutover-intent.json', dir_fd=pending_fd, follow_symlinks=False)
-        except FileNotFoundError:
-            pass
-        else:
-            raise _deny()
-        receipts = {item['consumer']: item for item in staged['consumers']}
-        if set(receipts) != set(consumers):
-            raise _deny()
-        old_values: dict[str, str] = {}
-        successors: dict[str, CurrentDelivery] = {}
-        container_ids: dict[str, str] = {}
-        directory_ids = set()
-        for consumer in consumers:
-            item = current[consumer]
-            receipt = receipts[consumer]
-            ref = intent['successor_refs'][consumer]
-            if (
-                item.consumer != consumer
-                or not item.directory.is_absolute()
-                or item.directory.resolve(strict=True) != item.directory
-                or item.directory == root
-                or root in item.directory.parents
-                or item.directory in root.parents
-                or not item.docker_source
-                or not _REF.fullmatch(item.delivery_ref)
-                or item.delivery_ref != intent['prior_refs'][consumer]
-                or not _printable(item.accessor)
-                or not _REF.fullmatch(ref)
-                or ref == item.delivery_ref
-                or receipt['delivery_ref'] != ref
-                or not _printable(receipt['accessor'])
-                or receipt['accessor'] == item.accessor
-                or _read(pending_fd, consumer + '.verified.json') != receipt
-            ):
-                raise _deny()
-            fd = os.open(item.directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-            directory_fds[consumer] = fd
-            info = os.fstat(fd)
-            directory_id = (info.st_dev, info.st_ino)
-            if directory_id in directory_ids:
-                raise _deny()
-            directory_ids.add(directory_id)
-            container, old = _read_live(project, item, fd)
-            new = _secret(pending_fd, consumer + '.secret-id')
-            if hmac.compare_digest(old, new):
-                raise _deny()
-            prior = observe(consumer, CurrentDelivery(item.delivery_ref, old, item.accessor))
-            successor = CurrentDelivery(ref, new, receipt['accessor'])
-            observation = observe(consumer, successor)
-            now = datetime.now(UTC)
-            for evidence, delivery_ref in ((prior, item.delivery_ref), (observation, ref)):
-                if expiry_state(
-                    evidence,
-                    scope=scope,
-                    cluster_id=cluster_id,
-                    delivery_ref=delivery_ref,
-                    now=now,
-                ) != 'healthy' or evidence.expires_at - now < timedelta(hours=6):
-                    raise _deny()
-            old_values[consumer] = old
-            successors[consumer] = successor
-            container_ids[consumer] = container
-        if len(set(old_values.values()) | {item.secret_id for item in successors.values()}) != 2 * len(
-            consumers
-        ) or len(
-            {item.accessor for item in current.values()} | {item.accessor for item in successors.values()}
-        ) != 2 * len(consumers):
-            raise _deny()
+        intent, generation, receipts = _read_staged_successor_receipts(pending_fd, scope, cluster_id, consumers)
+        context = _CutoverScope(root, project, scope, cluster_id, consumers, current, observe)
+        old_values, successors, container_ids = _qualify_directory_successors(
+            context, pending_fd, intent, receipts, directory_fds
+        )
         verify_directory_topology(project, current)
         # Backup stays in private operator custody, never in a consumer mount.
         _json(
@@ -346,12 +394,7 @@ def publish_directory_successors(
             prior = observe(consumer, old)
             new = successors[consumer]
             evidence = observe(consumer, new)
-            now = datetime.now(UTC)
-            for check, ref in ((prior, old.delivery_ref), (evidence, new.delivery_ref)):
-                if expiry_state(
-                    check, scope=scope, cluster_id=cluster_id, delivery_ref=ref, now=now
-                ) != 'healthy' or check.expires_at - now < timedelta(hours=6):
-                    raise _deny()
+            _require_healthy_deliveries(scope, cluster_id, ((prior, old.delivery_ref), (evidence, new.delivery_ref)))
             _create(pending_fd, consumer + '.previous-secret-id', (value + '\n').encode('ascii'))
             _json(
                 pending_fd,
