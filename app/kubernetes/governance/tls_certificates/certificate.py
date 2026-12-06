@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import base64
+import logging
 import math
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
@@ -15,6 +16,8 @@ from app.kubernetes.governance.tls_certificates.constants import (
     TLS_STATUS_HEALTHY,
     TLS_STATUS_WARNING,
 )
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -53,13 +56,12 @@ class CertificatePairValidation:
 
 class _CryptoModules(NamedTuple):
     x509: Any
-    invalid_signature: Any
+    unsupported_algorithm: type[Exception]
     hashes: Any
     serialization: Any
     ec: Any
     ed25519: Any
     ed448: Any
-    padding: Any
     rsa: Any
 
 
@@ -75,9 +77,9 @@ def _load_crypto() -> _CryptoModules:
     """Import cryptography lazily so Flask can boot and migrations can run."""
     try:
         from cryptography import x509
-        from cryptography.exceptions import InvalidSignature
+        from cryptography.exceptions import UnsupportedAlgorithm
         from cryptography.hazmat.primitives import hashes, serialization
-        from cryptography.hazmat.primitives.asymmetric import ec, ed448, ed25519, padding, rsa
+        from cryptography.hazmat.primitives.asymmetric import ec, ed448, ed25519, rsa
     except ModuleNotFoundError as exc:
         if exc.name == 'cryptography':
             raise RuntimeError(
@@ -86,13 +88,12 @@ def _load_crypto() -> _CryptoModules:
         raise
     return _CryptoModules(
         x509=x509,
-        invalid_signature=InvalidSignature,
+        unsupported_algorithm=UnsupportedAlgorithm,
         hashes=hashes,
         serialization=serialization,
         ec=ec,
         ed25519=ed25519,
         ed448=ed448,
-        padding=padding,
         rsa=rsa,
     )
 
@@ -132,6 +133,16 @@ def parse_certificate(
 ) -> ParsedCertificate:
     crypto = _load_crypto()
     certificate = crypto.x509.load_pem_x509_certificate(cert_bytes)
+    return _describe_certificate(certificate, crypto=crypto, policy=policy, now=now)
+
+
+def _describe_certificate(
+    certificate: Any,
+    *,
+    crypto: _CryptoModules,
+    policy: TLSValidityPolicy | None = None,
+    now: datetime | None = None,
+) -> ParsedCertificate:
     policy = policy or TLSValidityPolicy()
 
     common_name = None
@@ -191,79 +202,58 @@ def parse_observed_certificate(value: str, *, policy: TLSValidityPolicy | None =
         raise ObservedCertificateFormatError('Secret tls.crt is not a valid PEM X.509 certificate.') from exc
 
 
-def _public_key_matches_certificate(cert_bytes: bytes, key_bytes: bytes) -> bool:
-    crypto = _load_crypto()
-    certificate = crypto.x509.load_pem_x509_certificate(cert_bytes)
-    private_key = crypto.serialization.load_pem_private_key(key_bytes, password=None)
-    public_key = certificate.public_key()
-
-    if isinstance(private_key, crypto.rsa.RSAPrivateKey) and isinstance(public_key, crypto.rsa.RSAPublicKey):
-        return private_key.public_key().public_numbers() == public_key.public_numbers()
-
-    if isinstance(private_key, crypto.ec.EllipticCurvePrivateKey) and isinstance(
-        public_key, crypto.ec.EllipticCurvePublicKey
-    ):
-        return private_key.public_key().public_numbers() == public_key.public_numbers()
-
-    if isinstance(private_key, (crypto.ed25519.Ed25519PrivateKey, crypto.ed448.Ed448PrivateKey)):
-        message = b'kaori-tls-validation'
-        signature = private_key.sign(message)
-        try:
-            public_key.verify(signature, message)  # type: ignore[attr-defined]
-            return True
-        except crypto.invalid_signature:
-            return False
-
-    try:
-        message = b'kaori-tls-validation'
-        if isinstance(private_key, crypto.rsa.RSAPrivateKey):
-            signature = private_key.sign(message, crypto.padding.PKCS1v15(), crypto.hashes.SHA256())
-            public_key.verify(signature, message, crypto.padding.PKCS1v15(), crypto.hashes.SHA256())  # type: ignore[attr-defined]
-            return True
-    except (crypto.invalid_signature, TypeError, ValueError):
-        # Expected signature/key-shape mismatches are invalid, never evidence
-        # authorizing Secret rotation. Unexpected crypto defects are handled
-        # by the outer fail-closed validation boundary.
+def _public_key_matches_certificate(certificate: Any, private_key: Any, *, crypto: _CryptoModules) -> bool:
+    supported_keys = (
+        crypto.rsa.RSAPrivateKey,
+        crypto.ec.EllipticCurvePrivateKey,
+        crypto.ed25519.Ed25519PrivateKey,
+        crypto.ed448.Ed448PrivateKey,
+    )
+    if not isinstance(private_key, supported_keys):
         return False
+    encoding = crypto.serialization.Encoding.DER
+    public_format = crypto.serialization.PublicFormat.SubjectPublicKeyInfo
+    actual = private_key.public_key().public_bytes(encoding, public_format)
+    expected = certificate.public_key().public_bytes(encoding, public_format)
+    return actual == expected
 
-    return False
 
-
-def validate_certificate_pair(
+def _validate_certificate_pair(
     cert_bytes: bytes,
     key_bytes: bytes,
     *,
-    policy: TLSValidityPolicy | None = None,
+    policy: TLSValidityPolicy | None,
 ) -> CertificatePairValidation:
     errors: list[str] = []
     warnings: list[str] = []
     parsed: ParsedCertificate | None = None
+    cert = private_key = None
 
     if not cert_bytes:
         errors.append('Certificate file is required.')
     if not key_bytes:
         errors.append('Private key file is required.')
-
     if errors:
         return CertificatePairValidation(False, None, errors, warnings)
 
+    crypto = _load_crypto()
     try:
-        parsed = parse_certificate(cert_bytes, policy=policy)
-    except Exception as exc:
-        errors.append(f'Certificate cannot be parsed as a valid PEM X.509 certificate: {exc}')
+        cert = crypto.x509.load_pem_x509_certificate(cert_bytes)
+        parsed = _describe_certificate(cert, crypto=crypto, policy=policy)
+    except (ValueError, crypto.x509.DuplicateExtension, crypto.x509.UnsupportedGeneralNameType):
+        errors.append('Certificate cannot be parsed as a valid PEM X.509 certificate.')
 
     try:
-        crypto = _load_crypto()
-        crypto.serialization.load_pem_private_key(key_bytes, password=None)
-    except Exception as exc:
-        errors.append(f'Private key cannot be parsed as an unencrypted PEM key: {exc}')
+        private_key = crypto.serialization.load_pem_private_key(key_bytes, password=None)
+    except (ValueError, TypeError, crypto.unsupported_algorithm):
+        errors.append('Private key cannot be parsed as an unencrypted PEM key.')
 
     if not errors:
         try:
-            if not _public_key_matches_certificate(cert_bytes, key_bytes):
+            if not _public_key_matches_certificate(cert, private_key, crypto=crypto):
                 errors.append('Certificate and private key do not match.')
-        except Exception as exc:
-            errors.append(f'Certificate/key match validation failed: {exc}')
+        except (ValueError, crypto.unsupported_algorithm):
+            errors.append('Certificate and private key cannot be matched using a supported public key.')
 
     if parsed and parsed.status == TLS_STATUS_EXPIRED:
         errors.append('Certificate is already expired.')
@@ -272,6 +262,23 @@ def validate_certificate_pair(
         warnings.append('Certificate does not expose SAN DNS names or a Common Name.')
 
     return CertificatePairValidation(not errors, parsed, errors, warnings)
+
+
+def validate_certificate_pair(
+    cert_bytes: bytes,
+    key_bytes: bytes,
+    *,
+    policy: TLSValidityPolicy | None = None,
+) -> CertificatePairValidation:
+    try:
+        return _validate_certificate_pair(cert_bytes, key_bytes, policy=policy)
+    except Exception as exc:
+        # Intentional final fail-closed boundary shared by preview, create,
+        # and rotation. Never forward an exception that could embed PEM data.
+        logger.error('TLS certificate pair validation could not complete (%s).', type(exc).__name__)
+        return CertificatePairValidation(
+            False, None, ['Certificate/key match validation failed due to an internal validation error.'], []
+        )
 
 
 def hostname_matches_pattern(hostname: str, pattern: str) -> bool:
