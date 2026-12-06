@@ -41,9 +41,11 @@ from app.reports.generated.presentation_formatters import (
     _format_period,
     _format_report_domain,
     _format_sections,
+    _format_storage_backend_label,
     _format_source_badge,
     _format_source_kind,
     _get_report_visual_icon,
+    _parse_storage_location,
     _safe_int,
 )
 from app.reports.generated.presentation_formatters import (
@@ -1132,75 +1134,10 @@ def _get_active_storage_backend_name() -> str:
         return 'local'
 
 
-def _parse_storage_location(
-    file_path: str | None,
-) -> dict[str, str]:
-    if not file_path:
-        return {
-            'backend': 'none',
-            'backend_label': 'Not generated',
-            'object_key': '',
-            'display': 'Not generated yet',
-        }
-
-    value = str(
-        file_path,
-    ).strip()
-
-    if ':' not in value:
-        return {
-            'backend': 'invalid',
-            'backend_label': 'Invalid Storage URI',
-            'object_key': value,
-            'display': value,
-        }
-
-    backend, object_key = value.split(
-        ':',
-        1,
-    )
-    backend = backend.lower().strip()
-    object_key = object_key.strip().lstrip('/')
-
-    backend_labels = {
-        'local': 'Local Filesystem',
-        's3': 'S3-compatible Storage',
-    }
-
-    return {
-        'backend': backend or 'invalid',
-        'backend_label': backend_labels.get(
-            backend,
-            backend.replace(
-                '-',
-                ' ',
-            ).title()
-            if backend
-            else 'Invalid Storage URI',
-        ),
-        'object_key': object_key or value,
-        'display': value,
-    }
-
-
 def _probe_report_file(
     file_path: str | None,
 ) -> dict[str, Any]:
     return probe_report_artifact(file_path)
-
-
-def _format_storage_backend_label(
-    backend_name: str,
-) -> str:
-    normalized_backend = str(backend_name or '').lower().strip()
-
-    if normalized_backend == 's3':
-        return 'S3-Compatible Storage'
-
-    if normalized_backend == 'local':
-        return 'Local Storage'
-
-    return 'Report Storage'
 
 
 def get_report_artifact_access_notice(

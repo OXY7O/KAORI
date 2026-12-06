@@ -319,6 +319,8 @@ Report Templates catalog reads retain the bounded unavailable response for
 SQLAlchemy dependency failures. Generated Reports exact bound-reference
 qualification retains an unavailable, unverified projection for invalid
 binding, filesystem, database and typed runtime busy or fenced conditions.
+The existing presentation formatter owns storage URI display and backend
+labels; the registry service retains the imported names for current consumers.
 Unexpected faults reach existing request failure ownership. No provider
 probe, inferred artifact existence, credential resolution, publication,
 retention or job lifecycle semantics are introduced by these reads.
