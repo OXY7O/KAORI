@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+from dataclasses import dataclass
 from typing import cast
 
 from celery.app.task import Task
@@ -136,23 +137,29 @@ def runtime_history_query(
     return query
 
 
+@dataclass(frozen=True, slots=True)
+class RuntimeHistoryFilters:
+    trigger_type: str = ''
+    health_status: str = ''
+    readiness: str = ''
+
+
 def paginate_runtime_history(
     integration_type: str,
     instance_id: str,
     *,
     page: int = 1,
     per_page: int = 5,
-    trigger_type: str = '',
-    health_status: str = '',
-    readiness: str = '',
+    filters: RuntimeHistoryFilters | None = None,
     integration_instance_id: int | None = None,
     provider_key: str | None = None,
     adapter_key: str | None = None,
 ) -> tuple[list[IntegrationRuntimeObservation], dict[str, object]]:
-    trigger_filter = _normalized_filter(trigger_type, {'manual', 'scheduled', 'recovery'})
-    health_filter = _normalized_filter(health_status, {'healthy', 'degraded', 'unhealthy'})
+    filters = filters or RuntimeHistoryFilters()
+    trigger_filter = _normalized_filter(filters.trigger_type, {'manual', 'scheduled', 'recovery'})
+    health_filter = _normalized_filter(filters.health_status, {'healthy', 'degraded', 'unhealthy'})
     readiness_filter = _normalized_filter(
-        readiness,
+        filters.readiness,
         {'ready', 'degraded', 'validation_required', 'blocked'},
     )
 

@@ -69,7 +69,7 @@ class MinioRuntimeProbeResult:
     probe: str
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, repr=False)
 class MinioInventoryConnection:
     endpoint: str
     access_key: str
@@ -77,6 +77,14 @@ class MinioInventoryConnection:
     region: str
     timeout: int
     verify_ssl: bool | str
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class MinioInventoryTLSPolicy:
+    """Raw instance trust inputs; never a qualified temporary CA path."""
+
+    verify_ssl: bool = True
+    tls_ca_pem: str | None = None
 
 
 class MinioInventoryOptions(TypedDict, total=False):

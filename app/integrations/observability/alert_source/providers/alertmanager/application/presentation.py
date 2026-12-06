@@ -31,7 +31,7 @@ from app.integrations.observability.alert_source.providers.alertmanager.capabili
 from app.integrations.observability.alert_source.providers.alertmanager.requirements import evaluate_module_readiness
 from app.integrations.readiness import resolve_binding_operational_status
 from app.integrations.runtime.presentation import runtime_history_view, runtime_state_view
-from app.integrations.runtime.repository import paginate_runtime_history
+from app.integrations.runtime.repository import RuntimeHistoryFilters, paginate_runtime_history
 from app.models.alertmanager import AlertmanagerInstance
 from app.models.cluster import Cluster
 from app.models.integration import IntegrationBinding, IntegrationInstance
@@ -555,8 +555,10 @@ def build_runtime_history_context(
         str(instance.id),
         page=page,
         per_page=per_page,
-        trigger_type=trigger_type,
-        health_status=health_status,
-        readiness=readiness,
+        filters=RuntimeHistoryFilters(
+            trigger_type=trigger_type,
+            health_status=health_status,
+            readiness=readiness,
+        ),
     )
     return runtime_history_view(rows, pagination=pagination)

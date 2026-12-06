@@ -8,7 +8,7 @@ from app.integrations.origin_approval import canonical_external_origin
 from app.integrations.registry.providers.harbor.application.contracts import HarborRegistrationInput
 from app.integrations.registry.providers.harbor.application.registration import verify_registration_proof
 from app.integrations.registry.providers.harbor.client import HarborClient
-from app.integrations.registry.providers.harbor.contracts import HarborConnectionResult
+from app.integrations.registry.providers.harbor.contracts import HarborConnectionResult, HarborConnectionSpec
 from app.integrations.registry.providers.harbor.transport_policy import validate_harbor_endpoint
 from app.models.harbor import HarborInstance
 from app.models.integration import IntegrationBinding, IntegrationInstance
@@ -21,13 +21,15 @@ def get_harbor_instance(instance_id: int) -> HarborInstance | None:
 
 def test_harbor_connection(values: HarborRegistrationInput) -> HarborConnectionResult:
     client = HarborClient(
-        endpoint=values.endpoint,
-        auth_type=values.auth_type,
-        username=values.username,
-        password=values.password,
-        timeout=values.timeout,
-        verify_ssl=values.verify_ssl,
-        tls_ca_pem=values.tls_ca_pem,
+        spec=HarborConnectionSpec(
+            endpoint=values.endpoint,
+            auth_type=values.auth_type,
+            username=values.username,
+            password=values.password,
+            timeout=values.timeout,
+            verify_ssl=values.verify_ssl,
+            tls_ca_pem=values.tls_ca_pem,
+        ),
     )
     # Test Connection proves endpoint identity/reachability only.
     # Compatibility and required capability evidence remain Full Validation authority.

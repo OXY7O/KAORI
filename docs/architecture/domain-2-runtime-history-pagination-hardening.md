@@ -37,3 +37,5 @@ bash scripts/quality_gate.sh
 
 Revert the source, functional test, contract test, and this document in the same commit.
 No schema or migration rollback is required.
+
+The repository accepts `RuntimeHistoryFilters` for trigger, health, and readiness selections. Canonical integration/provider/adapter scoping and pagination remain independent explicit arguments. Filter normalization, count and ordering are unchanged.

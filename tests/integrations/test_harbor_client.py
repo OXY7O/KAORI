@@ -8,7 +8,7 @@ import pytest
 import requests
 
 from app.integrations.registry.providers.harbor.client import HarborClient, _direct_get
-from app.integrations.registry.providers.harbor.contracts import HarborRetryPolicy
+from app.integrations.registry.providers.harbor.contracts import HarborConnectionSpec, HarborRetryPolicy
 from app.integrations.registry.providers.harbor.exceptions import HarborAuthError, HarborConnectionError
 
 
@@ -85,11 +85,13 @@ def test_harbor_client_discovers_identity_and_read_capabilities(monkeypatch) -> 
     monkeypatch.setattr('app.integrations.registry.providers.harbor.client._direct_get', fake_get)
 
     client = HarborClient(
-        endpoint='https://harbor.example.test/',
-        username='robot$kaori',
-        password='super-secret-value',
-        timeout=5,
-        verify_ssl=True,
+        spec=HarborConnectionSpec(
+            endpoint='https://harbor.example.test/',
+            username='robot$kaori',
+            password='super-secret-value',
+            timeout=5,
+            verify_ssl=True,
+        ),
     )
 
     connection = client.test_connection()
@@ -122,9 +124,11 @@ def test_harbor_client_rejects_auth_without_leaking_secret(monkeypatch) -> None:
     monkeypatch.setattr('app.integrations.registry.providers.harbor.client._direct_get', fake_get)
 
     client = HarborClient(
-        endpoint='https://harbor.example.test',
-        username='robot$kaori',
-        password=secret,
+        spec=HarborConnectionSpec(
+            endpoint='https://harbor.example.test',
+            username='robot$kaori',
+            password=secret,
+        ),
         retry_policy=HarborRetryPolicy(transport_retries=2),
     )
 
@@ -147,7 +151,7 @@ def test_harbor_client_uses_get_only_for_foundation_probes(monkeypatch) -> None:
 
     monkeypatch.setattr('app.integrations.registry.providers.harbor.client._direct_get', fake_get)
 
-    client = HarborClient(endpoint='https://harbor.example.test')
+    client = HarborClient(spec=HarborConnectionSpec(endpoint='https://harbor.example.test'))
     client.test_connection()
     client.list_projects()
     client.list_repositories(project_name_or_id='library')
@@ -170,7 +174,7 @@ def test_harbor_client_retries_transient_transport_failure_with_bounded_backoff(
     monkeypatch.setattr('app.integrations.registry.providers.harbor.client.sleep', delays.append)
 
     client = HarborClient(
-        endpoint='https://harbor.example.test',
+        spec=HarborConnectionSpec(endpoint='https://harbor.example.test'),
         retry_policy=HarborRetryPolicy(transport_retries=2, backoff_seconds=0.1),
     )
 
@@ -188,9 +192,11 @@ def test_harbor_client_normalizes_transport_failure_without_exposing_raw_excepti
     monkeypatch.setattr('app.integrations.registry.providers.harbor.client._direct_get', fake_get)
 
     client = HarborClient(
-        endpoint='https://harbor.example.test',
-        username='robot$kaori',
-        password=secret,
+        spec=HarborConnectionSpec(
+            endpoint='https://harbor.example.test',
+            username='robot$kaori',
+            password=secret,
+        ),
     )
 
     with pytest.raises(HarborConnectionError) as exc_info:
@@ -221,12 +227,12 @@ def test_harbor_pagination_stops_on_identical_repeated_full_page() -> None:
 )
 def test_harbor_rejects_insecure_or_unapproved_endpoints(endpoint: str) -> None:
     with pytest.raises(ValueError):
-        HarborClient(endpoint=endpoint, username='robot', password='secret')
+        HarborClient(spec=HarborConnectionSpec(endpoint=endpoint, username='robot', password='secret'))
 
 
 def test_harbor_rejects_tls_bypass() -> None:
     with pytest.raises(ValueError, match='TLS'):
-        HarborClient(endpoint='https://harbor.example.test', verify_ssl=False)
+        HarborClient(spec=HarborConnectionSpec(endpoint='https://harbor.example.test', verify_ssl=False))
 
 
 def test_harbor_rejects_redirect_response(monkeypatch) -> None:
@@ -237,7 +243,7 @@ def test_harbor_rejects_redirect_response(monkeypatch) -> None:
     from app.integrations.registry.providers.harbor.exceptions import HarborResponseError
 
     with pytest.raises(HarborResponseError, match='redirect'):
-        HarborClient(endpoint='https://harbor.example.test').get_health()
+        HarborClient(spec=HarborConnectionSpec(endpoint='https://harbor.example.test')).get_health()
 
 
 def test_harbor_transport_does_not_inherit_proxy_or_follow_redirect(monkeypatch) -> None:
@@ -297,8 +303,8 @@ def test_harbor_client_uses_only_instance_ca(monkeypatch) -> None:
         return _Response(200, {'status': 'healthy'})
 
     monkeypatch.setattr('app.integrations.registry.providers.harbor.client._direct_get', fake_get)
-    HarborClient(endpoint='https://harbor.example.test', tls_ca_pem=pem).get_health()
-    HarborClient(endpoint='https://harbor.example.test').get_health()
+    HarborClient(spec=HarborConnectionSpec(endpoint='https://harbor.example.test', tls_ca_pem=pem)).get_health()
+    HarborClient(spec=HarborConnectionSpec(endpoint='https://harbor.example.test')).get_health()
     assert isinstance(captures[0], str)
     assert not Path(captures[0]).exists()
     assert captures[1] is True
@@ -310,7 +316,7 @@ def test_harbor_client_rejects_invalid_instance_ca_before_io(monkeypatch) -> Non
 
     monkeypatch.setattr('app.integrations.registry.providers.harbor.client._direct_get', forbidden)
     with pytest.raises(ValueError, match='PEM'):
-        HarborClient(endpoint='https://harbor.example.test', tls_ca_pem='not a certificate')
+        HarborClient(spec=HarborConnectionSpec(endpoint='https://harbor.example.test', tls_ca_pem='not a certificate'))
 
 
 def test_harbor_rejects_unapproved_https_origin(monkeypatch):
@@ -327,7 +333,7 @@ def test_harbor_rejects_unapproved_https_origin(monkeypatch):
     )
 
     with pytest.raises(ValueError, match='Independent integration origin approval'):
-        HarborClient(endpoint='https://unapproved.example.test')
+        HarborClient(spec=HarborConnectionSpec(endpoint='https://unapproved.example.test'))
 
 
 def test_harbor_rejects_revoked_committed_origin(monkeypatch):
@@ -352,4 +358,12 @@ def test_harbor_rejects_revoked_committed_origin(monkeypatch):
     )
 
     with pytest.raises(ValueError, match='Independent integration origin approval'):
-        HarborClient(endpoint='https://harbor.example.test')
+        HarborClient(spec=HarborConnectionSpec(endpoint='https://harbor.example.test'))
+
+
+def test_harbor_connection_spec_repr_omits_credentials() -> None:
+    spec = HarborConnectionSpec(
+        endpoint='https://harbor.example.test', username='synthetic-user', password='synthetic-password'
+    )
+    assert 'synthetic-user' not in repr(spec)
+    assert 'synthetic-password' not in repr(spec)

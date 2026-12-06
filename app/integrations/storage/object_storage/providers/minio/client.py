@@ -33,6 +33,7 @@ from app.integrations.storage.object_storage.providers.minio.contracts import (
     MinioInventoryConnection,
     MinioInventoryOptions,
     MinioInventoryResult,
+    MinioInventoryTLSPolicy,
     MinioQuotaEvidence,
     MinioRuntimeProbeResult,
     MinioUsageEvidence,
@@ -554,11 +555,11 @@ def collect_bucket_inventory_values(
     region: str = 'us-east-1',
     addressing_style: str = 'path',
     timeout: int = 5,
-    verify_ssl: bool = True,
-    tls_ca_pem: str | None = None,
+    tls_policy: MinioInventoryTLSPolicy | None = None,
     **options: Unpack[MinioInventoryOptions],
 ) -> MinioInventoryResult:
-    with minio_tls_verify(endpoint, verify_ssl, tls_ca_pem) as verify:
+    tls_policy = tls_policy or MinioInventoryTLSPolicy()
+    with minio_tls_verify(endpoint, tls_policy.verify_ssl, tls_policy.tls_ca_pem) as verify:
         return _collect_bucket_inventory_values_qualified(
             endpoint=endpoint,
             access_key=access_key,
@@ -673,8 +674,7 @@ def collect_instance_bucket_inventory(
         region=instance.region,
         addressing_style=instance.addressing_style,
         timeout=instance.timeout,
-        verify_ssl=instance.verify_ssl,
-        tls_ca_pem=instance.tls_ca_pem,
+        tls_policy=MinioInventoryTLSPolicy(verify_ssl=instance.verify_ssl, tls_ca_pem=instance.tls_ca_pem),
         collect_quota=provider_key == 'minio',
         collect_usage_stats=collect_usage_stats,
         usage_stats_mode=usage_stats_mode,

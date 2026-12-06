@@ -9,7 +9,11 @@ import requests
 from requests import Response
 from requests.auth import HTTPBasicAuth
 
-from app.integrations.registry.providers.harbor.contracts import HarborConnectionResult, HarborRetryPolicy
+from app.integrations.registry.providers.harbor.contracts import (
+    HarborConnectionResult,
+    HarborConnectionSpec,
+    HarborRetryPolicy,
+)
 from app.integrations.registry.providers.harbor.exceptions import (
     HarborAuthError,
     HarborConnectionError,
@@ -35,24 +39,18 @@ class HarborClient:
     def __init__(
         self,
         *,
-        endpoint: str,
-        auth_type: str = 'basic',
-        username: str | None = None,
-        password: str | None = None,
-        timeout: int = 5,
-        verify_ssl: bool = True,
-        tls_ca_pem: str | None = None,
+        spec: HarborConnectionSpec,
         retry_policy: HarborRetryPolicy | None = None,
     ) -> None:
-        self.endpoint = validate_harbor_endpoint(endpoint, verify_ssl=verify_ssl)
-        self.auth_type = auth_type
-        self.username = username
-        self.password = password
-        self.timeout = max(1, min(int(timeout or 5), 30))
-        self.verify_ssl = bool(verify_ssl)
-        if tls_ca_pem is not None:
-            validate_public_ca(tls_ca_pem.encode('ascii'))
-        self.tls_ca_pem = tls_ca_pem
+        self.endpoint = validate_harbor_endpoint(spec.endpoint, verify_ssl=spec.verify_ssl)
+        self.auth_type = spec.auth_type
+        self.username = spec.username
+        self.password = spec.password
+        self.timeout = max(1, min(int(spec.timeout or 5), 30))
+        self.verify_ssl = bool(spec.verify_ssl)
+        if spec.tls_ca_pem is not None:
+            validate_public_ca(spec.tls_ca_pem.encode('ascii'))
+        self.tls_ca_pem = spec.tls_ca_pem
         retry_policy = retry_policy or HarborRetryPolicy()
         self.transport_retries = max(0, min(int(retry_policy.transport_retries or 0), 3))
         self.retry_backoff_seconds = max(0.0, min(float(retry_policy.backoff_seconds or 0.0), 2.0))

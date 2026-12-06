@@ -12,7 +12,7 @@ class HarborConnectionResult(TypedDict):
     external_url: object | None
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, repr=False)
 class HarborConnectionSpec:
     endpoint: str
     auth_type: str = 'basic'

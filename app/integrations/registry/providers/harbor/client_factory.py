@@ -25,13 +25,7 @@ def build_client(
 ) -> HarborClient:
     spec = connection_spec(source)
     return HarborClient(
-        endpoint=spec.endpoint,
-        auth_type=spec.auth_type,
-        username=spec.username,
-        password=spec.password,
-        timeout=spec.timeout,
-        verify_ssl=spec.verify_ssl,
-        tls_ca_pem=spec.tls_ca_pem,
+        spec=spec,
         retry_policy=HarborRetryPolicy(
             transport_retries=transport_retries,
             backoff_seconds=retry_backoff_seconds,
