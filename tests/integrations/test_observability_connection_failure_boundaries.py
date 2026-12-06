@@ -5,11 +5,16 @@ from unittest.mock import Mock
 
 import pytest
 
+from app.integrations.observability.alert_source.providers.alertmanager import runtime as alert_runtime
 from app.integrations.observability.alert_source.providers.alertmanager.application import service as alert_service
 from app.integrations.observability.alert_source.providers.alertmanager.application.forms import (
     AlertmanagerInstanceForm,
 )
-from app.integrations.observability.alert_source.providers.alertmanager.exceptions import AlertmanagerConnectionError
+from app.integrations.observability.alert_source.providers.alertmanager.exceptions import (
+    AlertmanagerAuthError,
+    AlertmanagerConnectionError,
+    AlertmanagerResponseError,
+)
 from app.integrations.observability.metrics_source.adapters.prometheus_http.client import PrometheusHttpQueryClient
 from app.integrations.observability.metrics_source.adapters.prometheus_http.runtime import PrometheusHttpRuntimeService
 from app.integrations.observability.metrics_source.application import service as metrics_service
@@ -130,3 +135,55 @@ def test_metrics_http_object_payload_is_preserved(monkeypatch):
     response.json.return_value = payload
     monkeypatch.setattr(client.session, 'get', Mock(return_value=response))
     assert client.query('vector(1)') == payload
+
+
+@pytest.mark.parametrize('error_type', [AlertmanagerConnectionError, AlertmanagerAuthError, AlertmanagerResponseError])
+def test_alertmanager_runtime_persists_bounded_provider_failure(monkeypatch, error_type):
+    instance = SimpleNamespace(endpoint='https://alerts.invalid', timeout=5)
+    error = error_type('fixture-private-marker')
+    client = Mock()
+    client.test_connection.side_effect = error
+    monkeypatch.setattr(alert_runtime, 'build_client', Mock(return_value=client))
+    mark = Mock()
+    monkeypatch.setattr(alert_runtime, 'mark_status', mark)
+    with pytest.raises(error_type) as caught:
+        alert_runtime.refresh_instance_health(instance)
+    assert caught.value is error
+    mark.assert_called_once()
+    assert mark.call_args.args == (instance,)
+    assert mark.call_args.kwargs['status'] == 'disconnected'
+    assert mark.call_args.kwargs['commit'] is True
+    assert mark.call_args.kwargs['response_time_ms'] is None
+    assert 'fixture-private-marker' not in mark.call_args.kwargs['error']
+
+
+def test_alertmanager_runtime_unexpected_defect_does_not_mark_disconnected(monkeypatch):
+    instance = SimpleNamespace(endpoint='https://alerts.invalid', timeout=5)
+    client = Mock()
+    client.test_connection.side_effect = RuntimeError('fixture defect')
+    monkeypatch.setattr(alert_runtime, 'build_client', Mock(return_value=client))
+    mark = Mock()
+    monkeypatch.setattr(alert_runtime, 'mark_status', mark)
+    with pytest.raises(RuntimeError, match='fixture defect'):
+        alert_runtime.refresh_instance_health(instance)
+    mark.assert_not_called()
+
+
+@pytest.mark.parametrize('readiness', [None, 'ready'])
+def test_alertmanager_runtime_success_preserves_capability_readiness(monkeypatch, readiness):
+    instance = SimpleNamespace(detected_version='unknown', readiness_status=readiness, validation_message='existing')
+    client = Mock()
+    result = {'version': '0.28.0', 'response_time_ms': 12}
+    client.test_connection.return_value = result
+    monkeypatch.setattr(alert_runtime, 'build_client', Mock(return_value=client))
+    mark = Mock()
+    monkeypatch.setattr(alert_runtime, 'mark_status', mark)
+    session = Mock()
+    monkeypatch.setattr(alert_runtime, 'db', SimpleNamespace(session=session))
+    assert alert_runtime.refresh_instance_health(instance) == result
+    assert instance.detected_version == '0.28.0'
+    assert instance.readiness_status == (readiness or 'validation_required')
+    if readiness:
+        assert instance.validation_message == 'existing'
+    mark.assert_called_once_with(instance, status='connected', error=None, response_time_ms=12, commit=False)
+    session.commit.assert_called_once_with()
