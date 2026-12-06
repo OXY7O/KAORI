@@ -6,6 +6,7 @@ from typing import Any
 
 from sqlalchemy import and_, func, or_
 from sqlalchemy.exc import IntegrityError
+
 from app.extensions.db import db
 from app.integrations.delivery.notification_channels.catalog import (
     domain_event_allowed,
