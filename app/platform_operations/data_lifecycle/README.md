@@ -81,6 +81,16 @@ limit/worker isolation fields remain visible. Cleanup remains
 Delivery #2868–#2870 and AuditEvent #2891/#2892). Presentation changes
 do not alter provider, worker, archive integrity or security behavior.
 
+## Archive Storage submission boundary
+
+Local apply, S3 candidate save, saved-candidate dispatch, and explicit
+verification consume the application-owned `ArchiveStorageSubmissionError`.
+The submission services retain rollback and stage-specific error translation;
+HTTP feedback remains bounded, and a failed dispatch after save does not undo
+or activate the committed candidate. Unexpected defects outside the submission
+contract reach normal request failure handling. Authorization, CSRF, audit,
+HTMX, no-store responses, and canonical job and storage authority are unchanged.
+
 ## Workspace contract
 
 The page contains three controlled, server-owned workspaces. Only the active workspace is built on a request, so Archive History queries and Archive Storage probes do not run while an operator is editing Retention Policies:

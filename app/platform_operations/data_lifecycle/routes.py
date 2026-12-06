@@ -284,7 +284,6 @@ def _archive_submit_failure(stage: str, error: Exception) -> str:
 @limiter.limit('5 per minute', methods=['POST'])
 def apply_local_storage() -> ResponseReturnValue:
     job_id = None
-    stage = 'authorization'
     session.pop('archive_storage_configuration_failure', None)
     try:
         actor_id, job_id = submit_archive_local_configuration(
@@ -294,9 +293,8 @@ def apply_local_storage() -> ResponseReturnValue:
             values=request.form,
             has_files=bool(request.files),
         )
-    except Exception as exc:
-        if isinstance(exc, ArchiveStorageSubmissionError):
-            stage, exc = exc.stage, exc.error
+    except ArchiveStorageSubmissionError as submission_error:
+        stage, exc = submission_error.stage, submission_error.error
         message = _archive_submit_failure(stage, exc)
         session['archive_storage_configuration_failure'] = message
         record_operational_activity(
@@ -349,7 +347,6 @@ def save_storage_candidate() -> ResponseReturnValue:
         and request.form.get('configure_and_verify') == 'true'
         and request.form.get('activate_storage') == 'true'
     )
-    stage = 'authorization'
     try:
         (actor_id, generation, revision, combined, activate, epoch) = save_archive_storage_configuration(
             actor_id=int(current_user.id),
@@ -359,9 +356,8 @@ def save_storage_candidate() -> ResponseReturnValue:
             has_files=bool(request.files),
             load_uploaded_ca=submitted_storage_ca,
         )
-    except Exception as exc:
-        if isinstance(exc, ArchiveStorageSubmissionError):
-            stage, exc = exc.stage, exc.error
+    except ArchiveStorageSubmissionError as submission_error:
+        stage, exc = submission_error.stage, submission_error.error
         current_app.logger.warning('ARCHIVE_STORAGE_SAVE=FAIL stage=%s error=%s', stage, type(exc).__name__)
         messages = {
             'Independent storage outbound authority is unavailable.': (
@@ -412,9 +408,8 @@ def save_storage_candidate() -> ResponseReturnValue:
                     activate=activate,
                     epoch=epoch,
                 )
-            except Exception as exc:
-                if isinstance(exc, ArchiveStorageSubmissionError):
-                    exc = exc.error
+            except ArchiveStorageSubmissionError as submission_error:
+                exc = submission_error.error
                 message = (
                     _archive_submit_failure('dispatch', exc) + ' Configuration is saved; active storage is unchanged.'
                 )
@@ -481,7 +476,7 @@ def verify_storage_candidate() -> ResponseReturnValue:
             fresh=login_fresh(),
             values=request.form,
         )
-    except Exception:
+    except ArchiveStorageSubmissionError:
         record_operational_activity(
             user_id=int(current_user.id),
             event_type='archive_storage_database_candidate',
