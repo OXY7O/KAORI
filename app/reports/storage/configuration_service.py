@@ -32,6 +32,7 @@ from app.reports.domain_policy import stage_report_domain_policy
 from app.reports.storage import publication_handoff as handoff
 from app.reports.storage.database_candidate import require_candidate_target, save_candidate
 from app.reports.storage.jobs import (
+    ReportStorageRecoveryOptions,
     enqueue_report_storage_candidate_verification,
     enqueue_report_storage_recovery,
 )
@@ -210,8 +211,7 @@ def submit_report_s3_configuration(
             backend='s3',
             requested_by_user_id=actor_id,
             auth_generation=generation,
-            verify_candidate=True,
-            configuration_only=True,
+            options=ReportStorageRecoveryOptions(verify_candidate=True, configuration_only=True),
         )
         if outcome.job is None:
             raise ValueError('Storage verification was not queued.')
@@ -415,8 +415,7 @@ def submit_report_local_configuration(
             backend='local',
             requested_by_user_id=actor_id,
             auth_generation=generation,
-            local_path=local_path,
-            configuration_only=True,
+            options=ReportStorageRecoveryOptions(local_path=local_path, configuration_only=True),
         )
         if outcome.job is None:
             raise ValueError('Storage verification was not queued.')

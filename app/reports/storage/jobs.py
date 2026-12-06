@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from dataclasses import dataclass
+
 from celery.exceptions import CeleryError
 from flask import current_app
 from kombu.exceptions import OperationalError as KombuOperationalError
@@ -170,6 +172,15 @@ def enqueue_report_storage_candidate_verification(
     )
 
 
+@dataclass(frozen=True, slots=True)
+class ReportStorageRecoveryOptions:
+    verify_candidate: bool = False
+    local_path: str | None = None
+    retained_reader_revision: str | None = None
+    historical_handling: dict[str, str] | None = None
+    configuration_only: bool = False
+
+
 def enqueue_report_storage_recovery(
     *,
     revision: str,
@@ -177,31 +188,32 @@ def enqueue_report_storage_recovery(
     backend: str,
     requested_by_user_id: int,
     auth_generation: int,
-    verify_candidate: bool = False,
-    local_path: str | None = None,
-    retained_reader_revision: str | None = None,
-    historical_handling: dict[str, str] | None = None,
-    configuration_only: bool = False,
+    options: ReportStorageRecoveryOptions | None = None,
 ) -> RegisteredJobDispatchResult:
     """Canonical worker handoff contains only revision and non-secret evidence."""
+    options = options or ReportStorageRecoveryOptions()
     payload = {
         'revision': revision,
         'epoch': epoch,
         'backend': backend,
         'auth_generation': auth_generation,
-        'verify_candidate': verify_candidate,
-        'local_path': local_path,
-        'historical_handling': historical_handling or {'mode': 'retain'},
-        **({'retained_reader_revision': retained_reader_revision} if retained_reader_revision is not None else {}),
+        'verify_candidate': options.verify_candidate,
+        'local_path': options.local_path,
+        'historical_handling': options.historical_handling or {'mode': 'retain'},
+        **(
+            {'retained_reader_revision': options.retained_reader_revision}
+            if options.retained_reader_revision is not None
+            else {}
+        ),
     }
-    if configuration_only:
+    if options.configuration_only:
         payload = {
             'configuration_only': True,
             'revision': revision if backend == 's3' else None,
             'epoch': epoch,
             'backend': backend,
             'auth_generation': auth_generation,
-            'local_path': local_path,
+            'local_path': options.local_path,
         }
     job, created = enqueue_canonical_job(
         task=recover_report_storage_task,
