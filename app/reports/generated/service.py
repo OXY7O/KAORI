@@ -12,9 +12,11 @@ from sqlalchemy import (
     or_,
     select,
 )
+from sqlalchemy.exc import SQLAlchemyError
 
 from app.artifact_storage.artifact_binding import require_exact_binding
-from app.artifact_storage.runtime_lock import runtime_selection, storage_runtime_lock
+from app.artifact_storage.runtime_lock import StorageRuntimeBusy, runtime_selection, storage_runtime_lock
+from app.artifact_storage.runtime_state import StorageRuntimeFenced
 from app.common.job_execution_presentation import present_job_execution
 from app.common.pagination import (
     PER_PAGE_OPTIONS,
@@ -986,7 +988,7 @@ def _summarize_bound_reference(
             # Historical metadata is qualified, but current reachability is unknown.
             # The guarded detail/download route checks the exact bound object.
             return 'retained_reference', None
-    except Exception:
+    except (ValueError, OSError, SQLAlchemyError, StorageRuntimeBusy, StorageRuntimeFenced):
         return 'unavailable', False
 
 

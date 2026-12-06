@@ -313,6 +313,16 @@ containment are not narrowed by this change. The existing verification read
 model owns the actor-scoped configuration job lookup; the service retains its
 public import for existing consumers.
 
+### Report registry metadata failure boundaries
+
+Report Templates catalog reads retain the bounded unavailable response for
+SQLAlchemy dependency failures. Generated Reports exact bound-reference
+qualification retains an unavailable, unverified projection for invalid
+binding, filesystem, database and typed runtime busy or fenced conditions.
+Unexpected faults reach existing request failure ownership. No provider
+probe, inferred artifact existence, credential resolution, publication,
+retention or job lifecycle semantics are introduced by these reads.
+
 ## Analytics PDF publication contract
 
 All Analytics PDF artifacts must follow `docs/reports/kaori-analytics-pdf-publication-standard-v3.md`. The v3 contract owns typography, vertical rhythm, concise table plus reference-register behavior, chart label collision handling, source-unavailable publication, and the public report reference convention.

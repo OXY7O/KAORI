@@ -1,8 +1,12 @@
 from contextlib import nullcontext
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
+from sqlalchemy.exc import OperationalError
 
+from app.artifact_storage.runtime_lock import StorageRuntimeBusy
+from app.artifact_storage.runtime_state import StorageRuntimeFenced
 from app.reports.generated import service
 
 
@@ -75,3 +79,27 @@ def test_unqualified_historical_binding_stays_unavailable(monkeypatch):
     access = service._summarize_report_file_reference('s3:reports/old.pdf', storage_binding={})
     assert access['state'] == 'unavailable'
     assert access['reachable'] is False
+
+
+@pytest.mark.parametrize(
+    'error',
+    [
+        OSError('fixture filesystem'),
+        OperationalError('fixture-query', {}, RuntimeError('fixture-db')),
+        StorageRuntimeBusy('fixture busy'),
+        StorageRuntimeFenced('fixture fenced'),
+    ],
+)
+def test_bound_reference_dependency_failure_stays_unavailable(monkeypatch, error):
+    monkeypatch.setattr(service, 'storage_runtime_lock', lambda _: nullcontext())
+    monkeypatch.setattr(service, 'runtime_selection', lambda _: SimpleNamespace(source='committed'))
+    monkeypatch.setattr(service, 'require_exact_binding', Mock(side_effect=error))
+    assert service._summarize_bound_reference('s3:reports/old.pdf', 's3', 'reports/old.pdf', {}) == ('unavailable', False)
+
+
+def test_unexpected_bound_reference_defect_reaches_request_owner(monkeypatch):
+    monkeypatch.setattr(service, 'storage_runtime_lock', lambda _: nullcontext())
+    monkeypatch.setattr(service, 'runtime_selection', lambda _: SimpleNamespace(source='committed'))
+    monkeypatch.setattr(service, 'require_exact_binding', Mock(side_effect=RuntimeError('fixture defect')))
+    with pytest.raises(RuntimeError, match='fixture defect'):
+        service._summarize_bound_reference('s3:reports/old.pdf', 's3', 'reports/old.pdf', {})
