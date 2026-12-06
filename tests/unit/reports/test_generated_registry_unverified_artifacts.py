@@ -94,7 +94,8 @@ def test_bound_reference_dependency_failure_stays_unavailable(monkeypatch, error
     monkeypatch.setattr(service, 'storage_runtime_lock', lambda _: nullcontext())
     monkeypatch.setattr(service, 'runtime_selection', lambda _: SimpleNamespace(source='committed'))
     monkeypatch.setattr(service, 'require_exact_binding', Mock(side_effect=error))
-    assert service._summarize_bound_reference('s3:reports/old.pdf', 's3', 'reports/old.pdf', {}) == ('unavailable', False)
+    state = service._summarize_bound_reference('s3:reports/old.pdf', 's3', 'reports/old.pdf', {})
+    assert state == ('unavailable', False)
 
 
 def test_unexpected_bound_reference_defect_reaches_request_owner(monkeypatch):
