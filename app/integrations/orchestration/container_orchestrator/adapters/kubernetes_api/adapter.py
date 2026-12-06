@@ -35,6 +35,10 @@ def _lifecycle_presentation(
     return 'success', 'info', None
 
 
+class KubernetesCredentialUnavailable(ValueError):
+    """A canonical Kubernetes connection has no kubeconfig credential."""
+
+
 class KubernetesRuntimeAdapter:
     """Provider-neutral runtime adapter for canonical Kubernetes connections."""
 
@@ -61,7 +65,7 @@ class KubernetesRuntimeAdapter:
 
         connection = instance if isinstance(instance, KubernetesConnection) else instance.kubernetes_connection
         if connection is None or not connection.kubeconfig:
-            raise ValueError('The Kubernetes connection has no canonical kubeconfig credential.')
+            raise KubernetesCredentialUnavailable('The Kubernetes connection has no canonical kubeconfig credential.')
         return KubernetesClient(
             connection.kubeconfig,
             verify_ssl=bool(connection.verify_ssl),
