@@ -103,9 +103,9 @@ def test_s3_client_has_bounded_timeout_and_retry_configuration() -> None:
     storage = read(S3_STORAGE)
     config = read(CONFIG)
 
-    assert "'connect_timeout': max(int(connect_timeout_seconds), 1)" in storage
-    assert "'read_timeout': max(int(read_timeout_seconds), 1)" in storage
-    assert "'total_max_attempts': max(int(max_attempts), 1)" in storage
+    assert "'connect_timeout': max(int(transport.connect_timeout_seconds), 1)" in storage
+    assert "'read_timeout': max(int(transport.read_timeout_seconds), 1)" in storage
+    assert "'total_max_attempts': max(int(transport.max_attempts), 1)" in storage
     assert 'REPORT_S3_CONNECT_TIMEOUT_SECONDS' in config
     assert 'REPORT_S3_READ_TIMEOUT_SECONDS' in config
     assert 'REPORT_S3_MAX_ATTEMPTS' in config

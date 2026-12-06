@@ -7,7 +7,12 @@ from flask import current_app
 
 from app.artifact_storage.base import StoredArtifact
 from app.artifact_storage.runtime_lock import development_report_storage
-from app.artifact_storage.s3 import S3ArtifactStorage, S3TransportOptions, normalize_optional_string, normalize_s3_prefix
+from app.artifact_storage.s3 import (
+    S3ArtifactStorage,
+    S3TransportOptions,
+    normalize_optional_string,
+    normalize_s3_prefix,
+)
 from app.artifact_storage.service import parse_bool_config, resolve_app_path
 from app.reports.storage.openbao_credentials import credential_source, resolve_runtime_credentials
 
