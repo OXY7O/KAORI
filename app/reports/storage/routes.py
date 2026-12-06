@@ -691,9 +691,11 @@ def apply_database_storage_recovery() -> ResponseReturnValue:
             values=request.form,
             has_files=bool(request.files),
         )
-    except (ReportStorageSubmissionError, SQLAlchemyError) as exc:
-        if isinstance(exc, ReportStorageSubmissionError):
-            stage, exc = exc.stage, exc.error
+    except (ReportStorageSubmissionError, SQLAlchemyError) as failure:
+        if isinstance(failure, ReportStorageSubmissionError):
+            stage, exc = failure.stage, failure.error
+        else:
+            exc = failure
         message = _configuration_submit_failure(stage, exc)
         session['report_storage_configuration_failure'] = message
         record_operational_activity(

@@ -74,3 +74,23 @@ def test_wrapped_submission_failure_keeps_bounded_feedback(monkeypatch, route_na
     assert audit.call_args.kwargs['event_type'] == event_type
     assert audit.call_args.kwargs['status'] == 'error'
     assert 'fixture-private-detail' not in repr(audit.call_args)
+
+
+
+def test_local_presubmission_database_failure_retains_bounded_feedback(monkeypatch):
+    app = Flask(__name__)
+    app.config['SECRET_KEY'] = 'fixture-only'
+    monkeypatch.setattr(routes, 'current_user', SimpleNamespace(id=1))
+    monkeypatch.setattr(routes, 'url_for', lambda *_args, **_kwargs: '/reports/storage')
+    error = OperationalError('fixture-private-query', {}, RuntimeError('fixture-private-error'))
+    monkeypatch.setattr(routes, 'storage_configuration_available', Mock(side_effect=error))
+    submit = Mock()
+    monkeypatch.setattr(routes, 'submit_report_local_configuration', submit)
+    audit = Mock()
+    monkeypatch.setattr(routes, 'record_operational_activity', audit)
+    with app.test_request_context('/reports/storage', method='POST'):
+        response = unwrap(routes.apply_database_storage_recovery)()
+    assert response.status_code == 303
+    submit.assert_not_called()
+    assert audit.call_args.kwargs['status'] == 'error'
+    assert 'fixture-private' not in repr(audit.call_args)
