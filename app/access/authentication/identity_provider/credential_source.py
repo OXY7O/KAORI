@@ -8,7 +8,6 @@ from typing import TYPE_CHECKING
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.access.authentication.identity_provider.adapters.ldap.transport import ExternalProviderError
-
 from app.access.authentication.identity_provider.credential_errors import (
     IdentityCredentialUnavailable as IdentityCredentialUnavailable,
 )
