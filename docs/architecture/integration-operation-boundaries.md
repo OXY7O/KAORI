@@ -11,6 +11,17 @@ adapter modules. The operation is assigned to the `integration-validation`
 queue and uses the same registry authority as runtime validation and health
 refresh.
 
+### Validation progress and terminal ownership
+
+Canonical progress persistence handles SQLAlchemy failures with rollback;
+Celery result publication handles explicit backend, serialization and transport
+failures as advisory progress unavailability. Unexpected implementation errors
+enter the existing worker failure boundary. Initial progress for instance and
+binding validation and runtime refresh is inside that boundary, including lock
+release. Terminal completion, post-terminal metadata, failure observation and
+lock release retain intentional containment so secondary faults cannot replace
+a committed outcome. Progress publication does not grant provider readiness.
+
 ## Route Contract
 
 `app/integrations/routes.py` owns HTTP concerns only:

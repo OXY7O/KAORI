@@ -5,6 +5,10 @@ from datetime import UTC, datetime
 from typing import Any
 
 from celery import shared_task
+from celery.exceptions import CeleryError
+from kombu.exceptions import EncodeError
+from kombu.exceptions import OperationalError as KombuOperationalError
+from redis.exceptions import RedisError
 from sqlalchemy.exc import SQLAlchemyError
 from werkzeug.routing import BuildError
 
@@ -77,12 +81,12 @@ def _store_progress(task, metadata: dict[str, Any]) -> None:
             total=int(metadata.get('progress_total') or 0),
             message=str(metadata.get('detail') or metadata.get('message') or 'Worker started'),
         )
-    except Exception:
+    except SQLAlchemyError:
         db.session.rollback()
         logger.exception('Could not update canonical job progress for task %s.', task_id)
     try:
         task.update_state(state='PROGRESS', meta=metadata)
-    except Exception:
+    except (CeleryError, EncodeError, KombuOperationalError, RedisError, SQLAlchemyError, OSError):
         logger.exception('Could not publish validation progress for task %s.', task_id)
     _store_metadata_safely(task_id=task_id, metadata=metadata)
 
@@ -107,7 +111,7 @@ def _update_worker_phase(
     try:
         update_job_progress(task_id, current=current, total=total, message=message)
         task.update_state(state='PROGRESS', meta=metadata)
-    except Exception:
+    except (CeleryError, EncodeError, KombuOperationalError, RedisError, SQLAlchemyError, OSError):
         db.session.rollback()
         logger.exception('Could not update worker phase for task %s.', task_id)
     _store_metadata_safely(task_id=task_id, metadata=metadata)
@@ -279,9 +283,9 @@ def validate_integration_instance(
             'detail': 'No provider request was started.',
             'finished_at': _now_iso(),
         }
-    _store_progress(self, base)
     operation = str(base['operation'])
     try:
+        _store_progress(self, base)
         _update_worker_phase(
             self, current=1, total=3, message='Connecting to the provider and loading the core validation contract.'
         )
@@ -470,8 +474,8 @@ def validate_integration_binding(
             'detail': 'No provider request was started.',
             'finished_at': _now_iso(),
         }
-    _store_progress(self, base)
     try:
+        _store_progress(self, base)
         _update_worker_phase(self, current=1, total=3, message='Loading the binding and its scope identity contract.')
         binding = db.session.get(IntegrationBinding, binding_id)
         if binding is None:
@@ -622,8 +626,8 @@ def refresh_integration_runtime_instance(
             'detail': 'No provider request was started.',
             'finished_at': _now_iso(),
         }
-    _store_progress(self, base)
     try:
+        _store_progress(self, base)
         _update_worker_phase(
             self, current=1, total=3, message='Connecting to the provider for a lightweight runtime health check.'
         )
