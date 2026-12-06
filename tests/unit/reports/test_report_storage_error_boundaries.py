@@ -76,7 +76,6 @@ def test_wrapped_submission_failure_keeps_bounded_feedback(monkeypatch, route_na
     assert 'fixture-private-detail' not in repr(audit.call_args)
 
 
-
 def test_local_presubmission_database_failure_retains_bounded_feedback(monkeypatch):
     app = Flask(__name__)
     app.config['SECRET_KEY'] = 'fixture-only'
