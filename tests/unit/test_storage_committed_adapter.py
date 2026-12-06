@@ -143,6 +143,36 @@ def test_strict_transport_sets_virtual_addressing_and_tls(monkeypatch, tmp_path)
     assert kwargs['config'].ignore_configured_endpoint_urls is True
 
 
+
+def test_strict_transport_preserves_custom_ca_and_closes_on_guard_registration_failure(monkeypatch, tmp_path):
+    import boto3
+
+    client = Mock()
+    client.meta.events.register_first.side_effect = RuntimeError('registration failed')
+    factory = Mock(return_value=client)
+    monkeypatch.setattr(boto3, 'client', factory)
+    ca_bundle = str(tmp_path / 'storage-ca.pem')
+    with pytest.raises(RuntimeError, match='registration failed'):
+        S3ArtifactStorage(
+            bucket='report-bucket',
+            cache_dir=tmp_path,
+            endpoint_url='https://objects.example.invalid',
+            access_key_id='access',
+            secret_access_key='secret',
+            force_path_style=True,
+            transport=S3TransportOptions(
+                ca_bundle=ca_bundle,
+                explicit_tls_trust=True,
+                strict_profile=True,
+            ),
+        )
+    kwargs = factory.call_args.kwargs
+    assert kwargs['verify'] == ca_bundle
+    assert kwargs['config'].s3['addressing_style'] == 'path'
+    client.meta.events.register_first.assert_called_once()
+    client.close.assert_called_once()
+
+
 @pytest.mark.parametrize('operation', ['exists', 'stat', 'build_download_path', 'delete'])
 def test_committed_object_scope_denies_transport(monkeypatch, tmp_path, operation):
     import boto3

@@ -18,8 +18,8 @@ from app.artifact_storage.committed_adapter import CommittedS3Storage, open_comm
 from app.artifact_storage.retained_readers import _key, _read_digest, _size
 from app.artifact_storage.runtime_lock import development_report_storage, require_exclusive_runtime_lock
 from app.artifact_storage.runtime_state import RuntimeSelection
-from app.artifact_storage.target_admission import require_new_target_trust
 from app.artifact_storage.s3 import S3TransportOptions
+from app.artifact_storage.target_admission import require_new_target_trust
 from app.artifact_storage.transport_policy import https_origin
 from app.extensions.db import db
 from app.integrations.secrets_management.secrets_pki.providers.report_s3_credential_material import (
