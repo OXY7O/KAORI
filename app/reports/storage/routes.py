@@ -76,7 +76,7 @@ def storage() -> ResponseReturnValue:
         StorageRuntimeFenced,
         ReportStorageConfigurationUnavailable,
     ):
-        logger.exception('Reports Storage could not be loaded.')
+        logger.warning('Reports Storage could not be loaded.')
 
         recovery_context = _development_storage_recovery_context(configuration_job, configuration_result)
         if (
@@ -143,53 +143,49 @@ def _development_storage_recovery_context(
     """Expose both existing configuration choices without active storage health I/O."""
     if not storage_configuration_available() or current_user.is_external:
         return None
-    try:
-        metadata = load_report_recovery_metadata()
-        if metadata is None:
-            return None
-        active_backend, local_apply, candidate = metadata
-        selected_backend = request.args.get('configure_backend', active_backend)
-        if selected_backend not in {'local', 's3'}:
-            selected_backend = active_backend
-        failure = (
-            session.pop('report_storage_configuration_failure', None)
-            if request.args.get('configuration_failed') == '1'
-            else None
-        )
-        default_root = str(Path(current_app.instance_path) / 'artifact-storage' / 'report')
-        return {
-            'candidate_title_id': 'report-database-candidate-title',
-            'candidate_simple_flow': True,
-            'candidate_domain_label': 'Report Storage',
-            'candidate_embedded': True,
-            'candidate_active_backend': active_backend,
-            'candidate_selected_backend': selected_backend,
-            'candidate_local_apply': local_apply,
-            'candidate_editable': True,
-            'candidate_local_location': local_apply.get('root_dir', default_root),
-            'candidate_recovery_url': url_for('reports.apply_database_storage_recovery'),
-            'candidate_local_url': url_for(
-                'reports.storage', workspace='overview', configure_backend='local', open_configuration='1'
-            ),
-            'candidate_s3_url': url_for(
-                'reports.storage', workspace='overview', configure_backend='s3', open_configuration='1'
-            ),
-            'candidate_modal_open': bool(
-                configuration_job or configuration_result or failure or request.args.get('open_configuration') == '1'
-            ),
-            'configuration_job': configuration_job,
-            'configuration_result': configuration_result,
-            'configuration_failed': bool(failure),
-            'configuration_failure_message': failure,
-            'database_candidate': candidate,
-            'managed_local_root': default_root,
-            'candidate_save_url': url_for('reports.save_database_storage_candidate'),
-            'candidate_bucket_placeholder': 'kaori-reports',
-            'candidate_prefix_placeholder': 'reports',
-        }
-    except Exception:
-        logger.exception('Report storage recovery controls could not be loaded.')
+    metadata = load_report_recovery_metadata()
+    if metadata is None:
         return None
+    active_backend, local_apply, candidate = metadata
+    selected_backend = request.args.get('configure_backend', active_backend)
+    if selected_backend not in {'local', 's3'}:
+        selected_backend = active_backend
+    failure = (
+        session.pop('report_storage_configuration_failure', None)
+        if request.args.get('configuration_failed') == '1'
+        else None
+    )
+    default_root = str(Path(current_app.instance_path) / 'artifact-storage' / 'report')
+    return {
+        'candidate_title_id': 'report-database-candidate-title',
+        'candidate_simple_flow': True,
+        'candidate_domain_label': 'Report Storage',
+        'candidate_embedded': True,
+        'candidate_active_backend': active_backend,
+        'candidate_selected_backend': selected_backend,
+        'candidate_local_apply': local_apply,
+        'candidate_editable': True,
+        'candidate_local_location': local_apply.get('root_dir', default_root),
+        'candidate_recovery_url': url_for('reports.apply_database_storage_recovery'),
+        'candidate_local_url': url_for(
+            'reports.storage', workspace='overview', configure_backend='local', open_configuration='1'
+        ),
+        'candidate_s3_url': url_for(
+            'reports.storage', workspace='overview', configure_backend='s3', open_configuration='1'
+        ),
+        'candidate_modal_open': bool(
+            configuration_job or configuration_result or failure or request.args.get('open_configuration') == '1'
+        ),
+        'configuration_job': configuration_job,
+        'configuration_result': configuration_result,
+        'configuration_failed': bool(failure),
+        'configuration_failure_message': failure,
+        'database_candidate': candidate,
+        'managed_local_root': default_root,
+        'candidate_save_url': url_for('reports.save_database_storage_candidate'),
+        'candidate_bucket_placeholder': 'kaori-reports',
+        'candidate_prefix_placeholder': 'reports',
+    }
 
 
 @permission_required('reports.manage_storage')

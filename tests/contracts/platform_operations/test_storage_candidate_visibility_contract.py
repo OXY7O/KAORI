@@ -7,6 +7,10 @@ from unittest.mock import Mock
 
 import pytest
 from jinja2 import DictLoader, Environment
+from sqlalchemy.exc import SQLAlchemyError
+
+from app.artifact_storage.runtime_lock import StorageRuntimeBusy
+from app.artifact_storage.runtime_state import StorageRuntimeFenced
 
 ROOT = Path(__file__).resolve().parents[3]
 ROUTE = ROOT / 'app/platform_operations/data_lifecycle/routes.py'
@@ -21,7 +25,7 @@ def test_archive_storage_response_retains_permission_scoped_candidate(target, al
     index = next(node for node in source.body if isinstance(node, ast.FunctionDef) and node.name == 'index')
     index.decorator_list = []
     index.returns = None
-    candidate = Mock(side_effect=RuntimeError('unavailable')) if unavailable else Mock(return_value={'revision': ''})
+    candidate = Mock(side_effect=SQLAlchemyError('unavailable')) if unavailable else Mock(return_value={'revision': ''})
     rollback = Mock()
     render = Mock(side_effect=lambda template, **kwargs: (template, kwargs))
     context = {'active_tab': 'storage'}
@@ -30,6 +34,9 @@ def test_archive_storage_response_retains_permission_scoped_candidate(target, al
         'request': SimpleNamespace(headers={'HX-Request': 'true', 'HX-Target': target} if target else {}),
         'current_user': SimpleNamespace(has_permission=lambda _: allowed, is_external=False),
         'candidate_presentation': candidate,
+        'SQLAlchemyError': SQLAlchemyError,
+        'StorageRuntimeBusy': StorageRuntimeBusy,
+        'StorageRuntimeFenced': StorageRuntimeFenced,
         'db': SimpleNamespace(session=SimpleNamespace(rollback=rollback)),
         'current_app': SimpleNamespace(logger=Mock()),
         'login_fresh': lambda: True,
@@ -334,7 +341,11 @@ def test_modal_feedback_preserves_atomic_save_and_sanitized_rejection():
 
     assert save.index('feedback = stage_operational_activity(') < save.index('db.session.commit()')
     assert save.index('db.session.commit()') < save.index('return feedback')
-    assert 'db.session.rollback()' in save
+    assert save.index('with rollback_incomplete_storage_transaction(db.session.rollback):') < save.index(
+        'feedback = stage_operational_activity('
+    )
+    transactions = (ROOT / 'app/reports/storage/transactions.py').read_text()
+    assert 'finally:\n        if not completed:\n            rollback()' in transactions
     assert handler.index('feedback = save_report_storage_candidate(') < handler.index(
         'queue_operational_feedback(feedback)'
     )
@@ -1108,7 +1119,8 @@ def test_s3_precommit_rejection_swaps_feedback_without_echoing_form():
     assert "stage = 'candidate_save'" in service
     assert "stage = 'candidate_target'" in service
     assert 'submit_report_s3_configuration(' in helper
-    assert 'stage, exc = (exc.stage, exc.error)' in helper or 'stage, exc = exc.stage, exc.error' in helper
+    assert 'except ReportStorageSubmissionError as submission_error:' in helper
+    assert 'stage, exc = (submission_error.stage, submission_error.error)' in helper
     assert "if partial_feedback and stage not in {'audit', 'dispatch'}:" in helper
     assert "'reports/storage/_configuration_rejection.html', configuration_failure_message=message" in ' '.join(
         helper.split()
@@ -1844,7 +1856,7 @@ def test_archive_application_commit_and_dispatch_boundary(
     ],
 )
 def test_report_configuration_job_scope(monkeypatch, condition, accepted):
-    from app.reports.storage import service
+    from app.reports.storage import verification
 
     job = SimpleNamespace(
         id=42,
@@ -1875,9 +1887,9 @@ def test_report_configuration_job_scope(monkeypatch, condition, accepted):
     store = Mock()
     store.get.return_value = job
 
-    monkeypatch.setattr(service, 'db', SimpleNamespace(session=store))
+    monkeypatch.setattr(verification, 'db', SimpleNamespace(session=store))
 
-    result = service.get_report_configuration_job(
+    result = verification.get_report_configuration_job(
         job_id,
         actor_id=17,
     )
@@ -1890,7 +1902,7 @@ def test_report_configuration_job_scope(monkeypatch, condition, accepted):
     if job_id is None:
         store.get.assert_not_called()
     else:
-        store.get.assert_called_once_with(service.JobExecution, job_id)
+        store.get.assert_called_once_with(verification.JobExecution, job_id)
 
     store.commit.assert_not_called()
 

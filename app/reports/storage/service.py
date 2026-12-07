@@ -849,15 +849,19 @@ def load_report_storage_workspace(
     """Read workspace state and its committed domain policy."""
     from app.reports.domain_policy import get_report_domain_policy
 
+    rollback_required = True
     try:
         payload = get_report_storage_payload(workspace=workspace)
         policy = get_report_domain_policy() if workspace == 'overview' else None
+        rollback_required = False
         return payload, policy
     except HTTPException:
+        # Preserve the framework's existing response/teardown path.
+        rollback_required = False
         raise
-    except Exception:
-        db.session.rollback()
-        raise
+    finally:
+        if rollback_required:
+            db.session.rollback()
 
 
 def load_report_candidate_metadata(
@@ -884,7 +888,7 @@ def load_report_candidate_metadata(
     except (SQLAlchemyError, StorageRuntimeBusy, StorageRuntimeFenced):
         db.session.rollback()
         if recovery:
-            logger.exception('Report S3 recovery candidate metadata could not be loaded.')
+            logger.warning('Report S3 recovery candidate metadata could not be loaded.')
         else:
             logger.warning('Report S3 candidate metadata is unavailable.')
 
@@ -924,5 +928,5 @@ def load_report_recovery_metadata() -> tuple[str, dict[str, Any], dict[str, obje
 
     except (SQLAlchemyError, StorageRuntimeBusy, StorageRuntimeFenced):
         db.session.rollback()
-        logging.getLogger(__name__).exception('Report storage recovery controls could not be loaded.')
+        logging.getLogger(__name__).warning('Report storage recovery controls could not be loaded.')
         return None
