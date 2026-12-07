@@ -331,6 +331,7 @@ def commit_manual_unlock(
     code: str,
 ) -> None:
     """Commit the governed unlock and its audit as one transaction."""
+    committed = False
     try:
         stage_manual_unlock(
             actor_id=actor_id,
@@ -343,6 +344,7 @@ def commit_manual_unlock(
             code=code,
         )
         db.session.commit()
-    except Exception:
-        db.session.rollback()
-        raise
+        committed = True
+    finally:
+        if not committed:
+            db.session.rollback()

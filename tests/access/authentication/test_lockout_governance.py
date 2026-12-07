@@ -1,5 +1,6 @@
 """Governed lockout policy and exact-target recovery contracts (#5326)."""
 
+from asyncio import CancelledError
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -7,11 +8,15 @@ from unittest.mock import Mock
 
 import pytest
 from flask import Flask
+from sqlalchemy import select
 
 from app.access.authentication import lockout_governance as governance
 from app.access.authentication.lockout_policy import LockoutMode, LockoutState, inspect_state
 from app.access.authentication.lockout_state import LockedAccountState
+from app.extensions.db import db
 from app.models.authentication_security import AuthenticationAccountLockout
+from app.models.notification import Notification
+from app.models.rbac import Role
 from app.models.user import User
 
 EVIDENCE = governance.GovernanceEvidence('INC-123', 'Verified incident recovery request')
@@ -259,3 +264,98 @@ def test_manual_unlock_application_transaction(monkeypatch: pytest.MonkeyPatch, 
     assert stage.call_args.kwargs['actor_id'] == 1
     assert stage.call_args.kwargs['target_id'] == 2
     assert stage.call_args.kwargs['expected_revision'] == 5
+
+
+@pytest.mark.parametrize('interrupt_at', ('stage', 'commit'))
+def test_interrupted_manual_unlock_rolls_back_lock_and_audit(
+    monkeypatch: pytest.MonkeyPatch, interrupt_at: str
+) -> None:
+    app = Flask(__name__)
+    app.config.update(SECRET_KEY='fixture', SQLALCHEMY_DATABASE_URI='sqlite://')
+    db.init_app(app)
+    with app.app_context():
+        metadata = db.Model.metadata
+        metadata.create_all(
+            bind=db.engine,
+            tables=[
+                metadata.tables[name]
+                for name in (
+                    'roles',
+                    'permissions',
+                    'role_permissions',
+                    'users',
+                    'identity_providers',
+                    'external_identity_links',
+                    'authentication_account_lockouts',
+                    'notifications',
+                )
+            ],
+        )
+        role = Role()
+        role.name = 'unlock-fixture'
+        role.display_name = 'Unlock Fixture'
+        db.session.add(role)
+        db.session.flush()
+        actor, target = _user(1, super_admin=True), _user(2)
+        for user in (actor, target):
+            user.username = f'fixture-{user.id}'
+            user.email = f'fixture-{user.id}@example.test'
+            user.role_id = role.id
+        now = datetime.now(UTC)
+        failures = (now - timedelta(seconds=1),) * 10
+        deadline = failures[-1] + timedelta(minutes=15)
+        failure_times = [item.isoformat() for item in failures]
+        record = AuthenticationAccountLockout(
+            user_id=2, policy_revision=5, failure_times=failure_times, locked_until=deadline
+        )
+        db.session.add_all([actor, target, record])
+        db.session.commit()
+        session = db.session()
+        context = LockedAccountState(
+            2,
+            5,
+            record,
+            inspect_state(LockoutMode.ENFORCED, LockoutState(failures, locked_until=deadline), now=now),
+            now,
+        )
+        monkeypatch.setattr(governance, '_validate_actor', Mock(return_value=actor))
+        monkeypatch.setattr(governance, '_step_up', Mock())
+        monkeypatch.setattr(governance, 'lock_account_state', Mock(return_value=context))
+        cancellation = CancelledError('synthetic manual unlock interruption')
+        real_stage = governance.stage_manual_unlock
+
+        def interrupt() -> None:
+            session.flush()
+            assert record.locked_until is None
+            assert Notification.query.one().metadata_json['access_action'] == 'lockout_admin_unlocked'
+            raise cancellation
+
+        def interrupt_stage(**kwargs) -> None:
+            real_stage(**kwargs)
+            interrupt()
+
+        if interrupt_at == 'stage':
+            monkeypatch.setattr(governance, 'stage_manual_unlock', interrupt_stage)
+        else:
+            monkeypatch.setattr(session, 'commit', interrupt)
+
+        with pytest.raises(CancelledError) as raised:
+            governance.commit_manual_unlock(
+                actor_id=1,
+                generation=7,
+                target_id=2,
+                expected_revision=5,
+                expected_deadline=deadline.isoformat(),
+                evidence=EVIDENCE,
+                password='fixture',
+                code='123456',
+            )
+        assert raised.value is cancellation
+        assert not session.in_transaction()
+        persisted = session.scalar(
+            select(AuthenticationAccountLockout).where(AuthenticationAccountLockout.user_id == 2)
+        )
+        assert persisted is not None
+        assert persisted.locked_until == deadline.replace(tzinfo=None)
+        assert persisted.failure_times == failure_times
+        assert Notification.query.count() == 0
