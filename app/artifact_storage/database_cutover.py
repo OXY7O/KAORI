@@ -10,10 +10,11 @@ from typing import Any
 
 from flask import current_app
 from sqlalchemy import or_, select, text
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import undefer
 
 from app.artifact_storage.candidate_profile import validate_candidate_profile
-from app.artifact_storage.report_operations import require_report_operations
+from app.artifact_storage.report_operations import ReportStorageOperationsUnavailable, require_report_operations
 from app.artifact_storage.target_admission import StorageOutboundPolicyAbsent, require_new_target_trust
 from app.artifact_storage.target_identity import _profile_digest as _profile_digest
 from app.artifact_storage.target_identity import _require_legacy_destination as _require_legacy_destination
@@ -633,17 +634,19 @@ def _selected_row(domain: str, *, secrets: bool = False) -> Any:
 
 
 def generation_verified(domain: str, row: Any) -> bool:
+    """Report known candidate qualification failures without hiding code defects."""
     try:
         return row.verified_target_digest == candidate_qualification_digest(domain, row)
-    except Exception:
+    except (ValueError, OSError, SQLAlchemyError, ReportStorageOperationsUnavailable):
         return False
 
 
 def database_configuration_ready(domain: str) -> bool:
+    """Read exact active metadata only; credential resolution has its own boundary."""
     try:
         _selected_row(domain)
         return True
-    except Exception:
+    except (ValueError, OSError, SQLAlchemyError, ReportStorageOperationsUnavailable):
         return False
 
 
