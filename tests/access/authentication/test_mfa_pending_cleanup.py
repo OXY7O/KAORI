@@ -1,5 +1,6 @@
 """Maintenance removes only invalid pending material, with committed evidence (#5381)."""
 
+from asyncio import CancelledError
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
@@ -152,8 +153,9 @@ def test_bounded_page_rechecks_metadata_and_skips_contended_rows(
         store.rollback.assert_called_once()
 
 
-@pytest.mark.parametrize('failure', (False, True))
-def test_database_cleanup_is_secret_free_atomic_and_idempotent(failure: bool, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize('outcome', ('success', 'audit_failure', 'interrupted_commit'))
+def test_database_cleanup_is_secret_free_atomic_and_idempotent(outcome: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    failure = outcome != 'success'
     # SQLite verifies actual DML/rollback and projection, not PostgreSQL locking.
     engine = sa.create_engine('sqlite+pysqlite:///:memory:')
     with engine.connect() as connection:
@@ -196,12 +198,31 @@ def test_database_cleanup_is_secret_free_atomic_and_idempotent(failure: bool, mo
             preview = cleanup.cleanup_pending_mfa()
             assert preview['eligible_enrollment'] == preview['eligible_replacement'] == 1
             assert preview['removed_enrollment'] == preview['cleared_replacement'] == 0
-            if failure:
+            if outcome == 'audit_failure':
                 monkeypatch.setattr(
                     cleanup, 'stage_pending_mfa_cleanup_event', Mock(side_effect=SQLAlchemyError('audit failure'))
                 )
                 with pytest.raises(SQLAlchemyError):
                     cleanup.cleanup_pending_mfa(execute=True)
+            elif outcome == 'interrupted_commit':
+                interruption = CancelledError('synthetic MFA maintenance interruption')
+
+                def interrupt_after_flush():
+                    store.flush()
+                    assert store.execute(sa.text('SELECT count(*) FROM notifications')).scalar_one() == 2
+                    assert store.execute(
+                        sa.text('SELECT id FROM authentication_mfa_factors ORDER BY id')
+                    ).scalars().all() == [
+                        2,
+                        3,
+                    ]
+                    raise interruption
+
+                monkeypatch.setattr(store, 'commit', interrupt_after_flush)
+                with pytest.raises(CancelledError) as raised:
+                    cleanup.cleanup_pending_mfa(execute=True)
+                assert raised.value is interruption
+                assert not store.in_transaction()
             else:
                 result = cleanup.cleanup_pending_mfa(execute=True)
                 assert result['removed_enrollment'] == result['cleared_replacement'] == 1

@@ -1,12 +1,19 @@
 """Bounded server-side session lifecycle policy and SQL generation guards (#5282)."""
 
+from asyncio import CancelledError
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
+from flask import Flask
+from sqlalchemy import select
 
 from app.access.authentication import session_lifecycle as lifecycle
+from app.extensions.db import db
 from app.models import User
+from app.models.identity import ExternalIdentityLink, IdentityProvider
+from app.models.notification import Notification
+from app.models.rbac import Permission, Role, RolePermission
 
 NOW = datetime(2026, 11, 28, 0, 0, tzinfo=UTC)
 
@@ -189,3 +196,49 @@ def test_logout_transaction_preserves_exact_generation(monkeypatch):
             store.rollback.assert_called_once_with()
             if outcome != 'commit_failure':
                 store.commit.assert_not_called()
+
+
+def test_interrupted_logout_keeps_revocation_and_audit_atomic(monkeypatch):
+    app = Flask(__name__)
+    app.config.update(SECRET_KEY='fixture', SQLALCHEMY_DATABASE_URI='sqlite://')
+    db.init_app(app)
+    with app.test_request_context('/fixture'):
+        db.Model.metadata.create_all(
+            bind=db.engine,
+            tables=[
+                Role.__table__,
+                Permission.__table__,
+                RolePermission.__table__,
+                User.__table__,
+                IdentityProvider.__table__,
+                ExternalIdentityLink.__table__,
+                Notification.__table__,
+            ],
+        )
+        role = Role(name='session-fixture', display_name='Session Fixture')
+        db.session.add(role)
+        db.session.flush()
+        user = actor()
+        user.username = 'logout-fixture'
+        user.email = 'logout@example.test'
+        user.role_id = role.id
+        db.session.add(user)
+        db.session.commit()
+        session = db.session()
+        interruption = CancelledError('synthetic logout interruption')
+        real_audit = lifecycle.record_authentication_activity
+
+        def interrupt_after_audit(**kwargs):
+            real_audit(**kwargs)
+            session.flush()
+            assert session.scalar(select(User.auth_session_version).where(User.id == 42)) == 9
+            assert Notification.query.one().metadata_json['access_action'] == 'logout'
+            raise interruption
+
+        monkeypatch.setattr(lifecycle, 'record_authentication_activity', interrupt_after_audit)
+        with pytest.raises(CancelledError) as raised:
+            lifecycle.commit_logout(user=user, generation=8, source='database')
+        assert raised.value is interruption
+        assert not session.in_transaction()
+        assert session.scalar(select(User.auth_session_version).where(User.id == 42)) == 8
+        assert Notification.query.count() == 0

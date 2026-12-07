@@ -197,6 +197,7 @@ def cleanup_pending_mfa(*, execute: bool = False, limit: int = 100, after_id: in
     if type(limit) is not int or not 1 <= limit <= MAX_BATCH or type(after_id) is not int or after_id < 0:
         raise ValueError('Invalid maintenance page boundary.')
     model = AuthenticationMfaFactor
+    committed = False
     try:
         candidates = db.session.execute(
             select(model.id, model.user_id)
@@ -265,9 +266,10 @@ def cleanup_pending_mfa(*, execute: bool = False, limit: int = 100, after_id: in
         )
         if execute:
             db.session.commit()
-        else:
-            db.session.rollback()
+            committed = True
         return result
-    except Exception:
-        db.session.rollback()
-        raise
+    finally:
+        if not committed:
+            # Preview remains read-only; interrupted cleanup discards both
+            # pending-factor edits and their staged audit together.
+            db.session.rollback()

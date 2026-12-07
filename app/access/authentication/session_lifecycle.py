@@ -178,11 +178,11 @@ def commit_logout(
     source: str,
 ) -> None:
     """Commit exact-generation revocation and logout audit atomically."""
+    committed = False
     try:
         if not revoke_generation(user.id, generation):
             # Another successful login already revoked this browser.
             # Never revoke or claim to have ended the newer generation.
-            db.session.rollback()
             return
         record_authentication_activity(
             action='logout',
@@ -194,6 +194,9 @@ def commit_logout(
             commit=False,
         )
         db.session.commit()
-    except Exception:
-        db.session.rollback()
-        raise
+        committed = True
+    finally:
+        if not committed:
+            # A stale generation is a no-op; an interrupted logout must not
+            # retain an uncommitted revocation or its audit.
+            db.session.rollback()
