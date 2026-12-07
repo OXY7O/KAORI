@@ -233,7 +233,8 @@ def sync_inventory(
     *,
     progress_callback: ProgressCallback | None = None,
 ) -> None:
-    if connection.cluster_id != cluster.id:
+    cluster_id = cluster.id
+    if connection.cluster_id != cluster_id:
         raise ValueError('The canonical Kubernetes connection does not belong to the selected cluster.')
     instance = connection.integration_instance
     if not instance.enabled or instance.lifecycle_status != 'active':
@@ -241,9 +242,10 @@ def sync_inventory(
 
     collected_at = datetime.now(UTC)
     current_stage = ['cluster lock']
-    _report_progress(progress_callback, 2, 'Preparing Cluster', 'Locking the committed inventory boundary.')
+    committed = False
     try:
-        _lock_cluster_inventory_sync(cluster.id)
+        _report_progress(progress_callback, 2, 'Preparing Cluster', 'Locking the committed inventory boundary.')
+        _lock_cluster_inventory_sync(cluster_id)
         current_stage[0] = 'API discovery'
         inventory = _discover_inventory(connection, progress_callback)
         _persist_inventory_resources(cluster, collected_at, inventory, progress_callback, current_stage)
@@ -256,17 +258,19 @@ def sync_inventory(
             'Promoting the complete Kubernetes inventory generation atomically.',
         )
         db.session.commit()
-        _report_progress(
-            progress_callback,
-            100,
-            'Cluster Snapshot Committed',
-            'The committed Kubernetes inventory snapshot is current.',
-        )
-    except Exception:
-        logger.exception(
-            'Kubernetes inventory synchronization failed for cluster %s during %s.',
-            cluster.id,
-            current_stage[0],
-        )
-        db.session.rollback()
-        raise
+        committed = True
+    finally:
+        if not committed:
+            db.session.rollback()
+            logger.error(
+                'Kubernetes inventory synchronization failed for cluster %s during %s.',
+                cluster_id,
+                current_stage[0],
+            )
+
+    _report_progress(
+        progress_callback,
+        100,
+        'Cluster Snapshot Committed',
+        'The committed Kubernetes inventory snapshot is current.',
+    )
