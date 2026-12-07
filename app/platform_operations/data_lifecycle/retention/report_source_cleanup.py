@@ -388,6 +388,7 @@ def reconcile_pending_report_source(
     if domain.name != 'generated_report' or db.session.new or db.session.dirty or db.session.deleted:
         raise _deny()
     with storage_runtime_lock('report'), retention_lock('generated_report'), storage_runtime_lock('archive'):
+        committed = False
         try:
             artifact = _locked_archive(archive_id, policy, recovery=True)
             receipt = deepcopy((artifact.metadata_json or {}).get(_PENDING))
@@ -448,7 +449,10 @@ def reconcile_pending_report_source(
                     metadata=result,
                 )
                 db.session.commit()
+                committed = True
                 return result
-        except Exception:
-            db.session.rollback()
-            raise
+        finally:
+            if not committed:
+                # Preserve the durable pending receipt before releasing the
+                # fences. Rollback cannot undo or retry a source deletion.
+                db.session.rollback()
