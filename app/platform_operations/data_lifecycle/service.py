@@ -4,8 +4,10 @@ from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
 from typing import Any
 
+from botocore.exceptions import BotoCoreError, ClientError
 from flask import current_app, url_for
 from flask_wtf.csrf import validate_csrf
+from redis.exceptions import RedisError
 from sqlalchemy.exc import SQLAlchemyError
 from werkzeug.datastructures import MultiDict
 
@@ -286,37 +288,59 @@ def verify_lifecycle_archive(*, archive_id: str, user_id: int) -> dict[str, Any]
         # Verify can mutate archive integrity/status metadata. Source authorization
         # must precede verification, even when a caller knows an unlisted UUID.
         _check_audit_event_governance(artifact.domain, user_id)
+    failure: Exception | None = None
+    verified = False
+    result: dict[str, Any] = {}
     try:
         result = verify_archive_artifact(archive_id)
-        return record_operational_activity(
-            delivery_policy=OperationalDeliveryPolicy.DECK_ON_FAILURE,
-            user_id=user_id,
-            event_type='data_lifecycle_archive_verified',
-            status='success',
-            title='Archive verification completed',
-            message='KAORI verified the archive data and manifest checksums.',
-            detail='The archive remains available according to its domain archive-retention policy.',
-            action_url=url_for('platform_operations.data_lifecycle.index', tab='history'),
-            metadata={**result, 'feedback_delivery': 'toast'},
-        )
-    except Exception as exc:
-        db.session.rollback()
-        current_app.logger.exception('Could not verify lifecycle archive.')
+        verified = True
+    except (
+        LookupError,
+        ValueError,
+        RuntimeError,
+        OSError,
+        BotoCoreError,
+        ClientError,
+        RedisError,
+        SQLAlchemyError,
+    ) as exc:
+        # The legacy reader still raises RuntimeError for unavailable storage
+        # configuration; integrity failures and runtime fences also derive from it.
+        failure = exc
+    finally:
+        if not verified:
+            db.session.rollback()
+
+    if failure is not None:
+        current_app.logger.warning('Could not verify lifecycle archive (%s).', type(failure).__name__)
         return record_operational_activity(
             delivery_policy=OperationalDeliveryPolicy.DECK_ON_FAILURE,
             user_id=user_id,
             event_type='data_lifecycle_archive_verification_failed',
             status='error',
             title='Archive verification failed',
-            message=f'The archive could not be verified because of {type(exc).__name__}.',
+            message=f'The archive could not be verified because of {type(failure).__name__}.',
             detail='No hot record was modified.',
             action_url=url_for('platform_operations.data_lifecycle.index', tab='history'),
             metadata={
                 'archive_id': archive_id,
-                'error_type': type(exc).__name__,
+                'error_type': type(failure).__name__,
                 'feedback_delivery': 'toast',
             },
         )
+    # The archive result is already committed. A feedback error must not
+    # publish a conflicting verification failure or start another probe.
+    return record_operational_activity(
+        delivery_policy=OperationalDeliveryPolicy.DECK_ON_FAILURE,
+        user_id=user_id,
+        event_type='data_lifecycle_archive_verified',
+        status='success',
+        title='Archive verification completed',
+        message='KAORI verified the archive data and manifest checksums.',
+        detail='The archive remains available according to its domain archive-retention policy.',
+        action_url=url_for('platform_operations.data_lifecycle.index', tab='history'),
+        metadata={**result, 'feedback_delivery': 'toast'},
+    )
 
 
 def lifecycle_archive_download(archive_id: str, *, kind: str):
