@@ -1,6 +1,6 @@
 """Exact, non-destructive historical Report reconnect (#5907)."""
 
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -95,9 +95,13 @@ def test_removed_legacy_env_requires_independent_trust(disconnected, monkeypatch
     trust.assert_called_once_with(profile['endpoint_url'])
 
 
-@pytest.mark.parametrize('readback_ok', [True, False])
+class _Cancellation(BaseException):
+    pass
+
+
+@pytest.mark.parametrize('readback_outcome', ['ready', 'missing', 'canceled'])
 @pytest.mark.parametrize('bound', [True, False])
-def test_reconnect_commits_exact_reader_and_job_or_rolls_back(disconnected, monkeypatch, readback_ok, bound):
+def test_reconnect_commits_exact_reader_and_job_or_rolls_back(disconnected, monkeypatch, readback_outcome, bound):
     from app.artifact_storage import runtime_lock, runtime_state
     from app.platform_operations.jobs import service as jobs
     from app.reports.storage import recovery as apply_service
@@ -134,10 +138,21 @@ def test_reconnect_commits_exact_reader_and_job_or_rolls_back(disconnected, monk
         active_revision=None,
         active_receipt={},
     )
+    events = []
     session = Mock()
+    session.rollback.side_effect = lambda: events.append('rollback')
     session.get.side_effect = [actor, authority]
+
+    @contextmanager
+    def fence(_domain, *, exclusive):
+        assert exclusive
+        try:
+            yield
+        finally:
+            events.append('fence released')
+
     monkeypatch.setattr(recovery, 'db', SimpleNamespace(session=session))
-    monkeypatch.setattr(runtime_lock, 'storage_runtime_lock', lambda *a, **k: nullcontext())
+    monkeypatch.setattr(runtime_lock, 'storage_runtime_lock', fence)
     monkeypatch.setattr(recovery, 'require_exclusive_runtime_lock', Mock())
     monkeypatch.setattr(
         runtime_state, 'require_committed_selection', lambda *a: RuntimeSelection('committed', 'local', None, 5)
@@ -147,9 +162,11 @@ def test_reconnect_commits_exact_reader_and_job_or_rolls_back(disconnected, monk
     monkeypatch.setattr(recovery.cutover, 'require_custodied_generation', Mock(return_value=SimpleNamespace(**profile)))
     backend = Mock()
     monkeypatch.setattr(recovery, 'open_committed_s3', lambda *a, **k: nullcontext(backend))
-    readback = Mock(return_value='digest') if readback_ok else Mock(side_effect=ValueError('missing object'))
+    fault = _Cancellation('readback canceled') if readback_outcome == 'canceled' else ValueError('missing object')
+    readback_ok = readback_outcome == 'ready'
+    readback = Mock(return_value='digest') if readback_ok else Mock(side_effect=fault)
     monkeypatch.setattr(recovery, '_read_digest', readback)
-    qualify_new = Mock(return_value=binding) if readback_ok else Mock(side_effect=ValueError('missing object'))
+    qualify_new = Mock(return_value=binding) if readback_ok else Mock(side_effect=fault)
     monkeypatch.setattr(recovery, '_qualify_new_reader', qualify_new)
     audit = Mock()
     monkeypatch.setattr(recovery, 'stage_operational_activity', audit)
@@ -163,9 +180,12 @@ def test_reconnect_commits_exact_reader_and_job_or_rolls_back(disconnected, monk
         assert row.storage_disconnect is None
         assert audit.call_args.kwargs['metadata']['disconnect_evidence'] == evidence
         succeed.assert_called_once()
+        assert events == ['fence released']
     else:
-        with pytest.raises(ValueError, match='missing object'):
+        with pytest.raises(type(fault)) as captured:
             recovery.apply_reconnect(10, 'task')
+        assert captured.value is fault
+        assert events == ['rollback', 'fence released']
         assert row.file_path is None and row.storage_disconnect == evidence
         session.rollback.assert_called_once()
         succeed.assert_not_called()

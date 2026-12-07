@@ -37,6 +37,7 @@ from app.reports.storage.database_candidate import (
     require_candidate_revision,
     require_candidate_target,
 )
+from app.reports.storage.transactions import rollback_incomplete_storage_transaction
 
 
 class RetainedReportQualificationRequired(ValueError):
@@ -252,18 +253,15 @@ def apply_recovery(job_id: int, task_id: str) -> dict[str, Any]:
         if not storage_configuration_available():
             raise ValueError('PostgreSQL storage configuration is required.')
         with storage_runtime_pair_lock():
-            try:
+            with rollback_incomplete_storage_transaction(db.session.rollback):
                 job = require_recovery_job(job_id, task_id, lock=True)
                 receipt = stage_storage_configuration('report', job)
                 db.session.commit()
                 return receipt
-            except Exception:
-                db.session.rollback()
-                raise
     if not development_report_storage():
         raise ValueError('Legacy Report operation is unavailable.')
     with storage_runtime_lock('report', exclusive=True):
-        try:
+        with rollback_incomplete_storage_transaction(db.session.rollback):
             job = require_recovery_job(job_id, task_id, lock=True)
             payload = job.payload_json or {}
             revision, epoch = payload['revision'], payload['epoch']
@@ -356,6 +354,3 @@ def apply_recovery(job_id: int, task_id: str) -> dict[str, Any]:
             )
             db.session.commit()
             return {**receipt, 'disconnected_count': disconnected_count}
-        except Exception:
-            db.session.rollback()
-            raise

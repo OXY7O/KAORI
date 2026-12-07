@@ -35,6 +35,7 @@ from app.reports.storage.legacy_reader import (
     require_original_reader_reservation,
     retained_reader_digest,
 )
+from app.reports.storage.transactions import rollback_incomplete_storage_transaction
 
 _FIELDS = ('endpoint_url', 'bucket', 'region', 'prefix', 'force_path_style')
 
@@ -247,7 +248,7 @@ def apply_reconnect(job_id: int, task_id: str) -> dict[str, Any]:
     if not development_report_storage():
         raise ValueError('Development PostgreSQL Report recovery is required.')
     with storage_runtime_lock('report', exclusive=True):
-        try:
+        with rollback_incomplete_storage_transaction(db.session.rollback):
             require_exclusive_runtime_lock('report')
             job = require_recovery_job(job_id, task_id, lock=True)
             payload = dict(job.payload_json or {})
@@ -348,6 +349,3 @@ def apply_reconnect(job_id: int, task_id: str) -> dict[str, Any]:
                 result_summary=receipt,
             )
             return receipt
-        except Exception:
-            db.session.rollback()
-            raise

@@ -2,8 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
 
@@ -37,6 +36,7 @@ from app.reports.storage.jobs import (
     enqueue_report_storage_candidate_verification,
     enqueue_report_storage_recovery,
 )
+from app.reports.storage.transactions import rollback_incomplete_storage_transaction
 
 
 class ReportStorageSubmissionError(Exception):
@@ -46,18 +46,6 @@ class ReportStorageSubmissionError(Exception):
         super().__init__(stage)
         self.stage = stage
         self.error = error
-
-
-@contextmanager
-def _rollback_unfinished_storage_submission() -> Iterator[None]:
-    """Release pending DB work on interruption; never commit or retry dispatch."""
-    completed = False
-    try:
-        yield
-        completed = True
-    finally:
-        if not completed:
-            db.session.rollback()
 
 
 def _candidate_actor(
@@ -238,7 +226,7 @@ def submit_report_s3_configuration(
 def save_report_storage_candidate(
     *, actor_id: int, session_identifier: object, fresh: bool, values: MultiDict[str, str]
 ) -> dict[str, Any]:
-    with _rollback_unfinished_storage_submission():
+    with rollback_incomplete_storage_transaction(db.session.rollback):
         actor = _candidate_actor(
             actor_id=actor_id,
             session_identifier=session_identifier,
@@ -290,7 +278,7 @@ def save_report_storage_candidate(
 def submit_report_candidate_verification(
     *, actor_id: int, session_identifier: object, fresh: bool, values: MultiDict[str, str]
 ) -> tuple[int, str, JobExecution | None, bool]:
-    with _rollback_unfinished_storage_submission():
+    with rollback_incomplete_storage_transaction(db.session.rollback):
         actor = _candidate_actor(
             actor_id=actor_id,
             session_identifier=session_identifier,
@@ -440,7 +428,7 @@ def submit_historical_report_reconnect(
     from app.reports.storage.historical_recovery import stage_reconnect
     from app.reports.storage.jobs import enqueue_historical_report_reconnect
 
-    with _rollback_unfinished_storage_submission():
+    with rollback_incomplete_storage_transaction(db.session.rollback):
         if not development_report_storage():
             raise ValueError('Historical reconnect requires DEV PostgreSQL.')
         fields = {'csrf_token', 'reconnect_scope'}
