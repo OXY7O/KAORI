@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import cast
@@ -92,6 +94,18 @@ def test_connection(values: GitHubConnectionInput) -> InstallationReadiness:
     )
 
 
+@contextmanager
+def _connection_mutation_transaction() -> Iterator[None]:
+    """Discard pending registration or configuration changes without replay."""
+    completed = False
+    try:
+        yield
+        completed = True
+    finally:
+        if not completed:
+            db.session.rollback()
+
+
 def save_tested_connection(values: GitHubConnectionInput) -> SourceInstallation:
     """Revalidate live grant during save and commit only a non-ready identity.
 
@@ -125,7 +139,7 @@ def save_tested_connection(values: GitHubConnectionInput) -> SourceInstallation:
     if previous_installation is not None:
         raise ValueError('GitHub App installation is already registered.')
 
-    try:
+    with _connection_mutation_transaction():
         app_credential = GitHubAppCredential.query.filter_by(host_key='github.com', native_app_id=app_id).first()
         if app_credential is not None:
             if (
@@ -191,9 +205,6 @@ def save_tested_connection(values: GitHubConnectionInput) -> SourceInstallation:
         installation.last_observed_at = observed.observed_at
         db.session.add(installation)
         db.session.commit()
-    except Exception:
-        db.session.rollback()
-        raise
     return installation
 
 
@@ -333,26 +344,23 @@ def update_github_connection_configuration(
     invalidates_readiness = (
         canonical.environment != environment or bool(canonical.enabled) != bool(enabled) or credential_changed
     )
-    canonical.name = validated_name
-    canonical.environment = environment
-    canonical.description = clean_description
-    canonical.enabled = bool(enabled)
-    if invalidates_readiness:
-        _reset_github_validation(canonical)
-    if credential_changed:
-        assert credential is not None and values is not None
-        if replacement_private_key_pem:
-            credential.private_key_pem = values.private_key_pem
-        if replacement_webhook_secret:
-            credential.webhook_secret = values.webhook_secret
-        for affected in affected_connections:
-            if affected.integration_instance is not None:
-                _reset_github_validation(affected.integration_instance)
-    try:
+    with _connection_mutation_transaction():
+        canonical.name = validated_name
+        canonical.environment = environment
+        canonical.description = clean_description
+        canonical.enabled = bool(enabled)
+        if invalidates_readiness:
+            _reset_github_validation(canonical)
+        if credential_changed:
+            assert credential is not None and values is not None
+            if replacement_private_key_pem:
+                credential.private_key_pem = values.private_key_pem
+            if replacement_webhook_secret:
+                credential.webhook_secret = values.webhook_secret
+            for affected in affected_connections:
+                if affected.integration_instance is not None:
+                    _reset_github_validation(affected.integration_instance)
         db.session.commit()
-    except Exception:
-        db.session.rollback()
-        raise
     return invalidates_readiness
 
 
