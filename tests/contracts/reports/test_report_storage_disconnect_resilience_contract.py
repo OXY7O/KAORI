@@ -121,7 +121,12 @@ def test_integrity_results_do_not_expose_raw_storage_exception_text() -> None:
     assert "'error': str(" not in service
     assert 'error=str(' not in service
 
-    assert "'error': 'Storage backend was unavailable during this integrity check.'" in source
+    assert "'error': failure" in source
+    assert "return backend_name, False, 'Storage backend was unavailable during this integrity check.'" in source
+    assert "invalid_reference = 'Stored report artifact reference is invalid.'" in source
+    assert 'except ReportStorageUnavailable:' in source
+    assert 'except Exception' not in source
+    assert 'str(exc)' not in source
     assert 'cleanup preview' not in source.lower()
     assert "'error': str(" not in source
     assert 'error=str(' not in source
