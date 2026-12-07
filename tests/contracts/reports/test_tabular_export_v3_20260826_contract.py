@@ -149,7 +149,8 @@ def test_xlsx_runtime_artifact_gate_rejects_nonconforming_workbooks() -> None:
     validation = read('app/reports/export/xlsx/inventory_validation.py')
 
     assert 'from app.reports.export.xlsx.inventory_validation import validate_inventory_xlsx_artifact' in builder
-    assert 'validate_inventory_xlsx_artifact(output_path)' in builder
+    validation_pos = builder.index('validate_inventory_xlsx_artifact(staged_path)')
+    assert validation_pos < builder.index('staged_path.replace(output_path)', validation_pos)
     assert 'def validate_inventory_xlsx_artifact(' in validation
     assert 'if sheetnames != expected_sheets' in validation
     assert "overview['A5'].value != 'Executive Snapshot'" in validation

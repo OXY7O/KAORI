@@ -8,6 +8,8 @@ from time import monotonic
 from typing import Any
 from uuid import uuid4
 
+from boto3.exceptions import RetriesExceededError
+from botocore.exceptions import BotoCoreError, ClientError
 from flask import current_app, g
 from sqlalchemy.exc import SQLAlchemyError
 from werkzeug.exceptions import HTTPException
@@ -588,14 +590,12 @@ def save_report_file(
         raise
 
 
-def build_report_download_path(
-    stored_path: str,
-) -> Path:
+def build_report_download_path(stored_path: str) -> Path:
     backend_name, object_key = parse_report_storage_uri(stored_path)
     backend = build_report_storage_backend(backend_name)
     try:
         return backend.build_download_path(object_key)
-    except Exception:
+    except (BotoCoreError, ClientError, RetriesExceededError, OSError):
         mark_report_storage_backend_unavailable(
             backend_name,
             source='artifact_read_failure',

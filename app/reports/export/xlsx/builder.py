@@ -3,6 +3,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from datetime import UTC, date, datetime
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 from typing import Any, Final
 
 from openpyxl import Workbook
@@ -164,13 +165,20 @@ def build_inventory_workbook(
     workbook.properties.created = _naive_datetime(context.generated_at)
     workbook.properties.modified = _naive_datetime(context.generated_at)
 
+    _save_validated_inventory_workbook(workbook, output_path)
+
+
+def _save_validated_inventory_workbook(workbook: Workbook, output_path: Path) -> None:
+    """Publish only a validated workbook, leaving an existing output untouched on failure."""
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    workbook.save(output_path)
+    with NamedTemporaryFile(dir=output_path.parent, suffix='.xlsx', prefix='.inventory-', delete=False) as scratch:
+        staged_path = Path(scratch.name)
     try:
-        validate_inventory_xlsx_artifact(output_path)
-    except Exception:
-        output_path.unlink(missing_ok=True)
-        raise
+        workbook.save(staged_path)
+        validate_inventory_xlsx_artifact(staged_path)
+        staged_path.replace(output_path)
+    finally:
+        staged_path.unlink(missing_ok=True)
 
 
 def _build_inventory_sheet(

@@ -3,10 +3,19 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from pathlib import Path
 
+from boto3.exceptions import RetriesExceededError
+from botocore.exceptions import BotoCoreError, ClientError
 from flask import current_app
 from sqlalchemy import select
+from sqlalchemy.exc import SQLAlchemyError
 
-from app.artifact_storage.runtime_lock import runtime_selection, storage_operation, storage_runtime_lock
+from app.artifact_storage.runtime_lock import (
+    StorageRuntimeBusy,
+    runtime_selection,
+    storage_operation,
+    storage_runtime_lock,
+)
+from app.artifact_storage.runtime_state import StorageRuntimeFenced
 from app.artifact_storage.runtime_writer import open_committed_writer
 from app.extensions.db import db
 from app.models.report import Report
@@ -14,8 +23,10 @@ from app.reports.catalog import ReportContractError, validate_report_instance
 from app.reports.export.artifacts import get_report_artifact_format
 from app.reports.export.formatting import slugify
 from app.reports.reference import report_reference_filename
+from app.reports.storage.errors import ReportStorageUnavailable
 from app.reports.storage.health import get_render_staging_path
 from app.reports.storage.naming import build_report_object_key
+from app.reports.storage.openbao_credentials import ReportOpenBaoCredentialError
 from app.reports.storage.service import (
     build_report_download_path,
     build_report_record_download_path,
@@ -200,16 +211,29 @@ def get_download_file_path(
                 file_path = build_report_download_path(report.file_path)
             else:
                 file_path = build_report_record_download_path(report)
-    except Exception:
-        current_app.logger.warning('Unable to access report artifact for download.', exc_info=True)
+        if not file_path.exists():
+            return False, 'Report file is not available for download.', None
+    except (
+        ReportStorageUnavailable,
+        StorageRuntimeBusy,
+        StorageRuntimeFenced,
+        ReportOpenBaoCredentialError,
+        SQLAlchemyError,
+        BotoCoreError,
+        ClientError,
+        RetriesExceededError,
+        OSError,
+        ValueError,
+    ) as exc:
+        if isinstance(exc, SQLAlchemyError):
+            db.session.rollback()
+        current_app.logger.warning('Unable to access report artifact for download (%s).', type(exc).__name__)
         return (
             False,
             'Report storage is temporarily unavailable. Restore storage connectivity and try again.',
             None,
         )
 
-    if not file_path.exists():
-        return False, 'Report file is not available for download.', None
     return True, 'Report file is ready.', file_path
 
 
