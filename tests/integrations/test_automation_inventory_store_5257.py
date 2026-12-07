@@ -1,5 +1,6 @@
 """Exact immutable provider inventory readback regression (#5257)."""
 
+from asyncio import CancelledError
 from types import SimpleNamespace
 from unittest.mock import Mock, call
 
@@ -9,6 +10,7 @@ from flask import Flask
 from app.bootstrap.automation_operations import register_automation_provider_operations
 from app.commands import automation_inventory as cli
 from app.common.kubespray_inventory_contracts import InventoryProviderHandle
+from app.extensions.db import db
 from app.infrastructure_automation.kubernetes import inventory_store
 from app.infrastructure_automation.kubernetes.inventory_document import build_inventory_document, digest
 from app.infrastructure_automation.kubernetes.inventory_kv import InventoryStoreReference, stored_document
@@ -30,6 +32,10 @@ from app.integrations.secrets_management.secrets_pki.providers.kv2_http import S
 from app.integrations.secrets_management.secrets_pki.providers.openbao.inventory_scope import (
     local_inventory_deployment_ref as provider_deployment_ref,
 )
+from app.models.integration import IntegrationInstance
+from app.models.notification import Notification
+from app.models.rbac import Role
+from app.models.user import User
 
 
 def _fixture():
@@ -230,6 +236,74 @@ def test_inventory_plan_derives_exact_path_without_provider_io_or_receipt(monkey
     observe.assert_not_called()
     session.rollback.assert_called_once_with()
     session.commit.assert_not_called()
+
+
+@pytest.mark.parametrize('phase', ['source', 'receipt'])
+def test_interrupted_local_inventory_observation_rolls_back_without_replay(monkeypatch, phase):
+    app = Flask(__name__)
+    app.config['SQLALCHEMY_DATABASE_URI'] = 'sqlite://'
+    db.init_app(app)
+    with app.app_context():
+        tables = [IntegrationInstance.__table__, Role.__table__, User.__table__, Notification.__table__]
+        db.Model.metadata.create_all(bind=db.engine, tables=tables)
+        source = _source_only()
+        preserved = {'fingerprint': 'previously-observed', 'execution_authorized': False}
+        metadata = {**source.metadata_json, 'local_inventory_store_receipt': preserved}
+        row = IntegrationInstance(
+            **{**vars(source), 'metadata_json': metadata},
+            name='Local test inventory',
+            adapter_key='ansible_fixture',
+        )
+        db.session.add(row)
+        db.session.commit()
+        intent = inventory_store.LocalInventoryStoreIntent(
+            11, 7, 'fixture', 'fixture-kv', '10.244.0.0/16', '10.96.0.0/16'
+        )
+        cancellation = CancelledError(f'synthetic cancellation in {phase}')
+        session = db.session()
+        locks = []
+
+        def get_source(_intent, *, lock=False):
+            locks.append(lock)
+            connection = session.get(
+                IntegrationInstance, intent.connection_id, populate_existing=True, with_for_update=lock
+            )
+            assert session.in_transaction()
+            if phase == 'source':
+                raise cancellation
+            return connection, _document(connection, preparation=True)
+
+        def readback(*_args, **kwargs):
+            assert not session.in_transaction()
+            assert kwargs['publish'] is False
+
+        observe = Mock(side_effect=readback)
+        provider = InventoryProviderHandle('openbao', 'https://fixture.invalid', observe)
+        monkeypatch.setattr(inventory_store, '_require_scope', Mock())
+        monkeypatch.setattr(inventory_store, '_source', get_source)
+        monkeypatch.setattr(inventory_store, '_provider', Mock(return_value=provider))
+        real_stage = inventory_store.stage_operational_activity
+        staged = []
+
+        def interrupt_after_audit(**kwargs):
+            real_stage(**kwargs)
+            session.flush()
+            staged.append(kwargs['event_type'])
+            assert row.metadata_json['local_inventory_store_receipt']['fingerprint'] != preserved['fingerprint']
+            assert Notification.query.count() == 1
+            raise cancellation
+
+        monkeypatch.setattr(inventory_store, 'stage_operational_activity', interrupt_after_audit)
+        with pytest.raises(CancelledError) as raised:
+            inventory_store.observe_inventory_store(intent, token='synthetic-fixture')
+
+        assert raised.value is cancellation
+        assert locks == ([False, True] if phase == 'receipt' else [False])
+        assert observe.call_count == int(phase == 'receipt')
+        assert staged == (['automation_local_inventory_store_observed'] if phase == 'receipt' else [])
+        assert not session.in_transaction()
+        assert row.metadata_json['local_inventory_store_receipt'] == preserved
+        assert Notification.query.count() == 0
 
 
 def test_automation_provider_composition_fails_closed_and_is_application_scoped():

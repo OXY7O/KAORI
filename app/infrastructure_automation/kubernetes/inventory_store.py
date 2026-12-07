@@ -159,6 +159,7 @@ def observe_inventory_store(
         or any(not 33 <= ord(char) <= 126 for char in token)
     ):
         raise SecretProviderError('A transient scoped operator token is required.')
+    receipt_committed = False
     try:
         _connection, inventory = _source(intent)
         provider = _provider(intent)
@@ -173,7 +174,11 @@ def observe_inventory_store(
         )
         if check_ansible:
             verify_ansible_inventory(inventory)
-        return _commit_receipt(intent, reference, provider.endpoint, publish=publish, parser_verified=check_ansible)
-    except Exception:
-        db.session.rollback()
-        raise
+        receipt = _commit_receipt(intent, reference, provider.endpoint, publish=publish, parser_verified=check_ansible)
+        receipt_committed = True
+        return receipt
+    finally:
+        if not receipt_committed:
+            # Release pending database work only; do not replay or compensate
+            # an observation that may already have reached the provider.
+            db.session.rollback()
