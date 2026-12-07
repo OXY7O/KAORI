@@ -207,6 +207,7 @@ def register_tested_harbor_instance(
     user_id: int,
 ) -> tuple[HarborInstance | None, str]:
     """Serialize registration against the independent committed origin decision."""
+    committed = False
     try:
         origin = canonical_external_origin(values.endpoint)
         acquire_resource_admission_locks(f'integration-origin:harbor:{origin}')
@@ -216,9 +217,12 @@ def register_tested_harbor_instance(
             user_id=user_id,
         )
         if not verified:
-            db.session.rollback()
             return None, message
-        return create_harbor_instance(values), ''
-    except Exception:
-        db.session.rollback()
-        raise
+        instance = create_harbor_instance(values)
+        committed = True
+        return instance, ''
+    finally:
+        if not committed:
+            # Release the origin lock and discard any staged registration
+            # on rejection or interruption.
+            db.session.rollback()

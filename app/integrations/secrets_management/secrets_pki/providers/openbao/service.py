@@ -218,6 +218,7 @@ def register_native_proxy(values: OpenBaoConnectionInput) -> OpenBaoInstance:
 
 
 def _persist_connection(values: OpenBaoConnectionInput, *, actor_id: int | None) -> OpenBaoInstance:
+    committed = False
     try:
         identity = IntegrationInstance()
         identity.integration_type = 'secrets_pki'
@@ -260,10 +261,13 @@ def _persist_connection(values: OpenBaoConnectionInput, *, actor_id: int | None)
             delivery_policy='audit_only',
         )
         db.session.commit()
+        committed = True
         return row
-    except Exception:
-        db.session.rollback()
-        raise
+    finally:
+        if not committed:
+            # Discard the identity, connection and audit together even when
+            # cancellation interrupts the caller before commit.
+            db.session.rollback()
 
 
 def connection_values(row: OpenBaoInstance) -> OpenBaoConnectionInput:
