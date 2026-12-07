@@ -1,6 +1,7 @@
 """Consolidated preparation and committed identity regressions."""
 
-from contextlib import nullcontext
+from asyncio import CancelledError
+from contextlib import contextmanager, nullcontext
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -78,6 +79,68 @@ def test_failure_preserves_durable_fence(preparation):
     db.session.rollback.assert_called_once()
     failure.assert_called_once_with('report', transition_id='a' * 32, expected_epoch=1, actor_id=1)
     assert db.session.commit.call_count == 2
+
+
+@pytest.mark.parametrize('source', ['initial', 'committed'])
+@pytest.mark.parametrize('phase', ['intent', 'qualification', 'failure_record'])
+def test_cancelled_preparation_releases_transaction_before_unlock(preparation, monkeypatch, source, phase):
+    db, failure = preparation
+    events = []
+    cancellation = CancelledError('storage preparation interrupted')
+
+    @contextmanager
+    def scope(domain, *, exclusive):
+        assert domain == 'report' and exclusive
+        events.append('lock')
+        try:
+            yield
+        finally:
+            events.append('unlock')
+
+    def interrupt():
+        raise cancellation
+
+    def commit():
+        events.append('commit_attempt')
+        if phase == 'intent' or (phase == 'failure_record' and events.count('commit_attempt') == 2):
+            interrupt()
+
+    def stage_readiness(*args, **kwargs):
+        events.append('qualify')
+        if phase == 'qualification':
+            interrupt()
+        raise OSError('qualification failed')
+
+    monkeypatch.setattr(transition_coordinator, 'storage_runtime_lock', scope)
+    monkeypatch.setattr(
+        transition_coordinator,
+        '_locked_state',
+        Mock(return_value=SimpleNamespace(active_source='committed', active_receipt={})),
+    )
+    monkeypatch.setattr(transition_coordinator, 'bound_estate_fingerprint', Mock(return_value='estate'))
+    transition_coordinator.stage_requested_target_readiness.side_effect = stage_readiness
+    db.session.commit.side_effect = commit
+    db.session.rollback.side_effect = lambda: events.append('rollback')
+    failure.side_effect = lambda *args, **kwargs: events.append('record_failure')
+
+    with pytest.raises(CancelledError) as raised:
+        if source == 'initial':
+            _prepare()
+        else:
+            transition_coordinator.prepare_committed_transition(
+                'report', backend='s3', revision='b' * 32, expected_epoch=0, actor_id=1
+            )
+    assert raised.value is cancellation
+    expected = {
+        'intent': ['commit_attempt', 'rollback'],
+        'qualification': ['commit_attempt', 'qualify', 'rollback'],
+        'failure_record': ['commit_attempt', 'qualify', 'rollback', 'record_failure', 'commit_attempt', 'rollback'],
+    }
+    assert events == ['lock', *expected[phase], 'unlock']
+    if phase == 'failure_record':
+        failure.assert_called_once_with('report', transition_id='a' * 32, expected_epoch=1, actor_id=1)
+    else:
+        failure.assert_not_called()
 
 
 @pytest.mark.parametrize('observations', [(7,), (None, 7), (None, None, 'archive')])

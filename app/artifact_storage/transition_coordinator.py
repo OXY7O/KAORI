@@ -34,6 +34,42 @@ from app.models.storage_runtime import StorageLocalProfile
 from app.platform_operations.notifications.service import stage_operational_activity
 
 
+@contextmanager
+def _rollback_incomplete_transition_phase() -> Iterator[None]:
+    completed = False
+    try:
+        yield
+        completed = True
+    finally:
+        if not completed:
+            db.session.rollback()
+
+
+@contextmanager
+def _qualifying_prepared_transition(domain: str, token: str, epoch: int, actor_id: int) -> Iterator[None]:
+    """Record preparation failures only after the intent is acknowledged."""
+    settled = False
+    try:
+        yield
+    except Exception:
+        # If rollback fails, do not try to record failure on an uncertain session.
+        settled = True
+        db.session.rollback()
+        # An ambiguous qualification commit still preserves the drain fence
+        # and may have committed bindings. Never retry qualification here.
+        with _rollback_incomplete_transition_phase():
+            stage_transition_failure(domain, transition_id=token, expected_epoch=epoch, actor_id=actor_id)
+            db.session.commit()
+        raise
+    else:
+        settled = True
+    finally:
+        if not settled:
+            # Cancellation is not a provider/qualification failure. Retain
+            # the acknowledged drain for explicit recovery.
+            db.session.rollback()
+
+
 def prepare_initial_transition(
     domain: str,
     *,
@@ -52,7 +88,7 @@ def prepare_initial_transition(
     if db.session.new or db.session.dirty or db.session.deleted:
         raise RuntimeError('Storage transition requires an isolated transaction.')
     with storage_runtime_lock(domain, exclusive=True):
-        try:
+        with _rollback_incomplete_transition_phase():
             require_transition_quiescence()
             token, _ = stage_transition_intent(
                 domain,
@@ -62,11 +98,8 @@ def prepare_initial_transition(
                 actor_id=actor_id,
             )
             db.session.commit()
-        except Exception:
-            db.session.rollback()
-            raise
         epoch = expected_epoch + 1
-        try:
+        with _qualifying_prepared_transition(domain, token, epoch, actor_id):
             rows = _registry_rows(domain)
             if backend == 'local' or any(
                 (row.file_path or '').startswith('local:') if domain == 'report' else row.storage_backend == 'local'
@@ -86,17 +119,6 @@ def prepare_initial_transition(
             db.session.flush()
             readiness = require_requested_target_readiness(domain, transition_id=token, expected_epoch=epoch)
             db.session.commit()
-        except Exception:
-            db.session.rollback()
-            # If the preparation commit was ambiguous, marking failure still
-            # preserves the drain fence and any bindings already committed.
-            try:
-                stage_transition_failure(domain, transition_id=token, expected_epoch=epoch, actor_id=actor_id)
-                db.session.commit()
-            except Exception:
-                db.session.rollback()
-                raise
-            raise
         return {
             'domain': domain,
             'transition_id': token,
@@ -144,7 +166,7 @@ def prepare_committed_transition(
     if db.session.new or db.session.dirty or db.session.deleted:
         raise RuntimeError('Storage transition requires an isolated transaction.')
     with storage_runtime_lock(domain, exclusive=True):
-        try:
+        with _rollback_incomplete_transition_phase():
             require_transition_quiescence()
             row = _locked_state(domain, expected_epoch)
             if row.active_source != 'committed' or row.active_receipt is None:
@@ -158,11 +180,8 @@ def prepare_committed_transition(
                 expected_source='committed',
             )
             db.session.commit()
-        except Exception:
-            db.session.rollback()
-            raise
         epoch = expected_epoch + 1
-        try:
+        with _qualifying_prepared_transition(domain, token, epoch, actor_id):
             estate = bound_estate_fingerprint(domain, readback=True)
             if backend == 'local':
                 draining = _locked_authority(domain, token, epoch)
@@ -176,15 +195,6 @@ def prepare_committed_transition(
             if receipt['estate_fingerprint'] != estate:
                 raise ValueError('Retained storage estate changed during qualification.')
             db.session.commit()
-        except Exception:
-            db.session.rollback()
-            try:
-                stage_transition_failure(domain, transition_id=token, expected_epoch=epoch, actor_id=actor_id)
-                db.session.commit()
-            except Exception:
-                db.session.rollback()
-                raise
-            raise
         return {
             'domain': domain,
             'transition_id': token,
@@ -201,14 +211,8 @@ def _fenced_transition_transaction(domain: str) -> Iterator[None]:
 
     No fallback or replay: the last durable transition stays authoritative.
     """
-    with storage_runtime_lock(domain, exclusive=True):
-        completed = False
-        try:
-            yield
-            completed = True
-        finally:
-            if not completed:
-                db.session.rollback()
+    with storage_runtime_lock(domain, exclusive=True), _rollback_incomplete_transition_phase():
+        yield
 
 
 def renew_prepared_transition(
