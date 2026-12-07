@@ -227,7 +227,7 @@ def get_download_file_path(
     ) as exc:
         if isinstance(exc, SQLAlchemyError):
             db.session.rollback()
-        current_app.logger.warning('Unable to access report artifact for download (%s).', type(exc).__name__)
+        current_app.logger.warning('Unable to access report artifact for download. Error type: %s', type(exc).__name__)
         return (
             False,
             'Report storage is temporarily unavailable. Restore storage connectivity and try again.',

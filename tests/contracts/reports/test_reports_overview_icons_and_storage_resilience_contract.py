@@ -62,10 +62,15 @@ def test_report_detail_renders_friendly_storage_notice_instead_of_raw_error() ->
 
 def test_report_download_storage_failure_returns_friendly_feedback() -> None:
     service = read(EXPORT_SERVICE)
+    download = service.split('def get_download_file_path(', 1)[1].split('def build_report_output_path(', 1)[0]
 
-    assert 'Unable to access report artifact for download.' in service
-    assert 'Report storage is temporarily unavailable. Restore storage connectivity and try again.' in service
-    assert 'except Exception:' in service
+    assert 'Unable to access report artifact for download.' in download
+    assert 'Report storage is temporarily unavailable. Restore storage connectivity and try again.' in download
+    for error_type in ('ReportStorageUnavailable', 'StorageRuntimeFenced', 'SQLAlchemyError', 'ClientError', 'OSError'):
+        assert error_type in download
+    assert 'db.session.rollback()' in download
+    assert 'except Exception' not in download
+    assert 'exc_info=' not in download
 
 
 def test_recovery_hero_preserves_reports_identity_and_shared_context() -> None:
