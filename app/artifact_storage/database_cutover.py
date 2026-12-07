@@ -647,13 +647,19 @@ def database_configuration_ready(domain: str) -> bool:
         return False
 
 
+class DatabaseStorageCredentialUnavailable(RuntimeError):
+    """Sanitized failure to resolve an exact, qualified storage credential pair."""
+
+
 def resolve_database_pair(domain: str) -> tuple[str, str]:
     """Read one qualified encrypted pair; never fall back to ENV or SDK auth."""
     try:
         row = _selected_row(domain, secrets=True)
         return _qualified_pair(domain, row)
     except Exception:
-        raise RuntimeError('Database storage credential source is unavailable or unqualified.') from None
+        raise DatabaseStorageCredentialUnavailable(
+            'Database storage credential source is unavailable or unqualified.'
+        ) from None
 
 
 def _qualified_pair(domain: str, row: Any) -> tuple[str, str]:

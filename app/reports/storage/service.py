@@ -220,8 +220,9 @@ def get_report_storage_backend_status(
 ) -> dict[str, Any]:
     """Return a sanitized, request-cached readiness state for one backend.
 
-    External connection errors are logged but never exposed to templates. The
-    result is reusable by overview, generate, schedules, storage, and generated
+    Expected dependency failures use sanitized readiness states. Unexpected
+    implementation defects are not published as provider outages. The result
+    is reusable by overview, generate, schedules, storage, and generated
     report pages so they all degrade in the same way.
     """
 
@@ -278,6 +279,8 @@ def get_report_storage_backend_status(
         if get_storage_config_fingerprint(normalized_backend) != fingerprint:
             return cache_status(normalized_backend, fallback, source=source)
         return fallback
+    from app.artifact_storage.database_cutover import DatabaseStorageCredentialUnavailable
+
     try:
         backend = build_report_storage_backend('s3')
         test_connection = getattr(backend, 'test_connection', None)
@@ -285,11 +288,12 @@ def get_report_storage_backend_status(
             test_connection()
     except ReportOpenBaoCredentialError:
         return cache_status(normalized_backend, openbao_unqualified_status(), source=source)
-    except Exception:
-        current_app.logger.warning(
-            'S3-compatible report storage is configured but unreachable.',
-            exc_info=True,
-        )
+    except DatabaseStorageCredentialUnavailable:
+        return cache_status(normalized_backend, credential_source_unqualified_status(), source=source)
+    except (StorageRuntimeBusy, StorageRuntimeFenced):
+        return cache_status(normalized_backend, s3_unreachable_status(), source=source)
+    except (BotoCoreError, ClientError, OSError):
+        current_app.logger.warning('S3-compatible report storage is configured but unreachable.')
         return cache_status(normalized_backend, s3_unreachable_status(), source=source)
 
     if (
