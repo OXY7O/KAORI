@@ -16,7 +16,7 @@ from typing import Any, cast
 
 from sqlalchemy import func, tuple_
 from sqlalchemy.dialects.postgresql import insert
-from sqlalchemy.engine import CursorResult
+from sqlalchemy.engine import CursorResult, Row
 
 from app.extensions.db import db
 from app.models.notification_channel import NotificationDelivery, NotificationDeliveryIdentity
@@ -44,6 +44,32 @@ def snapshot_delivery_identity_high_watermark() -> int:
 
 def _normalized_time(value: datetime) -> datetime:
     return value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
+
+
+def _require_persisted_identity_page(
+    page_rows: list[Row[tuple[int, int, str, datetime]]],
+    keys: list[tuple[int, str]],
+) -> None:
+    # Recheck every key after concurrent duplicate reservations.
+    persisted = (
+        db.session.query(NotificationDeliveryIdentity)
+        .filter(
+            tuple_(
+                NotificationDeliveryIdentity.channel_id,
+                NotificationDeliveryIdentity.event_key,
+            ).in_(keys)
+        )
+        .all()
+    )
+    actual = {(item.channel_id, item.event_key): item for item in persisted}
+    for row in page_rows:
+        identity = actual.get((row.channel_id, row.event_key))
+        if (
+            identity is None
+            or identity.source_delivery_id != row.id
+            or (_normalized_time(identity.first_seen_at) != _normalized_time(row.created_at))
+        ):
+            raise RuntimeError('Concurrent identity conflict; rolling back backfill page.')
 
 
 def reconcile_delivery_identity_batch(
@@ -150,26 +176,7 @@ def reconcile_delivery_identity_batch(
                     ),
                 ),
             )
-            # Recheck every key after concurrent duplicate reservations.
-            persisted = (
-                db.session.query(NotificationDeliveryIdentity)
-                .filter(
-                    tuple_(
-                        NotificationDeliveryIdentity.channel_id,
-                        NotificationDeliveryIdentity.event_key,
-                    ).in_(keys)
-                )
-                .all()
-            )
-            actual = {(item.channel_id, item.event_key): item for item in persisted}
-            for row in page_rows:
-                identity = actual.get((row.channel_id, row.event_key))
-                if (
-                    identity is None
-                    or identity.source_delivery_id != row.id
-                    or (_normalized_time(identity.first_seen_at) != _normalized_time(row.created_at))
-                ):
-                    raise RuntimeError('Concurrent identity conflict; rolling back backfill page.')
+            _require_persisted_identity_page(page_rows, keys)
             # Resolve the receipt before making the page durable.
             inserted = int(result.rowcount)
             db.session.commit()
