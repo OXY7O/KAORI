@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from app.artifact_storage.base import ArtifactStat, StoredArtifact
+from app.artifact_storage.base import ArtifactStat, ArtifactStorageInvalidKey, StoredArtifact
 from app.artifact_storage.transport_policy import ExactS3Origin
 
 
@@ -184,7 +184,7 @@ class S3ArtifactStorage:
     ) -> str:
         clean_key = object_key.strip().lstrip('/').replace('\\', '/')
         if not clean_key:
-            raise ValueError('Artifact storage object key is empty.')
+            raise ArtifactStorageInvalidKey('Artifact storage object key is empty.')
         if not self.prefix or clean_key.startswith(f'{self.prefix}/'):
             return clean_key
         return f'{self.prefix}/{clean_key}'

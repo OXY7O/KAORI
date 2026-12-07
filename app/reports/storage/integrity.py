@@ -9,7 +9,7 @@ from sqlalchemy import func, select
 
 from app.extensions.db import db
 from app.models.report import Report
-from app.reports.storage.errors import ReportStorageUnavailable
+from app.reports.storage.errors import ReportStorageReferenceInvalid, ReportStorageUnavailable
 
 
 def scan_integrity(
@@ -54,50 +54,27 @@ def scan_integrity(
     for report in checked_reports:
         stored_path = report.file_path or ''
 
-        try:
-            backend_name, _object_key = parse_uri(
-                stored_path,
-            )
-        except ValueError:
-            backend_name = 'unknown'
-
-        backend_counts[backend_name] = (
-            backend_counts.get(
-                backend_name,
-                0,
-            )
-            + 1
+        backend_name, exists, failure = _check_reference(
+            report,
+            stored_path,
+            parse_uri=parse_uri,
+            file_exists=file_exists,
+            probe_record=probe_record,
         )
+        backend_counts[backend_name] = backend_counts.get(backend_name, 0) + 1
 
-        try:
-            if report.storage_binding is None:
-                exists = file_exists(stored_path)
-            else:
-                probe = probe_record(report)
-                if not probe['reachable']:
-                    raise ReportStorageUnavailable('Historical report storage is unavailable.')
-                exists = bool(probe['exists'])
-        except Exception:
+        if failure is not None:
             error_count += 1
-
-            if (
-                len(
-                    error_samples,
-                )
-                < 10
-            ):
+            if len(error_samples) < 10:
                 error_samples.append(
                     {
-                        'report_id': str(
-                            report.id,
-                        ),
+                        'report_id': str(report.id),
                         'name': report.name,
                         'file_path': stored_path,
                         'backend': backend_name,
-                        'error': 'Storage backend was unavailable during this integrity check.',
+                        'error': failure,
                     }
                 )
-
             continue
 
         if exists:
@@ -143,3 +120,30 @@ def scan_integrity(
         and missing_count == 0
         and error_count == 0,
     }
+
+
+def _check_reference(
+    report: Report,
+    stored_path: str,
+    *,
+    parse_uri: Callable[[str], tuple[str, str]],
+    file_exists: Callable[[str], bool],
+    probe_record: Callable[[Report], dict[str, Any]],
+) -> tuple[str, bool, str | None]:
+    invalid_reference = 'Stored report artifact reference is invalid.'
+    try:
+        backend_name, _ = parse_uri(stored_path)
+    except ValueError:
+        return 'unknown', False, invalid_reference
+
+    try:
+        if report.storage_binding is None:
+            return backend_name, file_exists(stored_path), None
+        probe = probe_record(report)
+        if not probe['reachable']:
+            raise ReportStorageUnavailable('Historical report storage is unavailable.')
+        return backend_name, bool(probe['exists']), None
+    except ReportStorageReferenceInvalid:
+        return backend_name, False, invalid_reference
+    except ReportStorageUnavailable:
+        return backend_name, False, 'Storage backend was unavailable during this integrity check.'

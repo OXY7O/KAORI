@@ -5,7 +5,7 @@ import shutil
 from collections.abc import Mapping
 from pathlib import Path
 
-from app.artifact_storage.base import ArtifactStat, StoredArtifact
+from app.artifact_storage.base import ArtifactStat, ArtifactStorageInvalidKey, StoredArtifact
 
 
 class LocalArtifactStorage:
@@ -79,7 +79,7 @@ class LocalArtifactStorage:
     ) -> str:
         clean_key = object_key.strip().lstrip('/').replace('\\', '/')
         if not clean_key:
-            raise ValueError('Artifact storage object key is empty.')
+            raise ArtifactStorageInvalidKey('Artifact storage object key is empty.')
         return clean_key
 
     def _resolve_object_key(
@@ -91,6 +91,6 @@ class LocalArtifactStorage:
         root_path = self.root_dir.resolve()
 
         if root_path not in resolved_path.parents and resolved_path != root_path:
-            raise ValueError('Invalid artifact storage object key.')
+            raise ArtifactStorageInvalidKey('Invalid artifact storage object key.')
 
         return resolved_path

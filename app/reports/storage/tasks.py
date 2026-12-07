@@ -360,21 +360,8 @@ def scan_report_storage_integrity_task(
             result_reference=backend_name,
             result_summary=result,
         )
-        if requested_by_user_id is not None:
-            record_operational_activity(
-                user_id=requested_by_user_id,
-                event_type='report_storage_integrity_scan_completed',
-                status='success' if result.get('is_healthy') else 'info',
-                title='Report Artifact Integrity Scan Completed',
-                message='Review the bounded sample, exceptions, and coverage in Reports Storage.',
-                action_url='/reports/storage?workspace=integrity',
-                action_label='View results',
-                action_icon='scan-search',
-                metadata={'job_execution_id': job_execution_id, 'checked_count': result.get('checked_count')},
-                queue_feedback=False,
-            )
-        return {'status': 'completed', 'checked_count': result.get('checked_count')}
     except Exception:
+        db.session.rollback()
         logger.exception('Report storage integrity worker scan failed.')
         lifecycle.fail(
             'Worker could not complete reference integrity scanning.', error_code='report_storage_integrity_failed'
@@ -393,6 +380,21 @@ def scan_report_storage_integrity_task(
                 queue_feedback=False,
             )
         raise
+
+    if requested_by_user_id is not None:
+        record_operational_activity(
+            user_id=requested_by_user_id,
+            event_type='report_storage_integrity_scan_completed',
+            status='success' if result.get('is_healthy') else 'info',
+            title='Report Artifact Integrity Scan Completed',
+            message='Review the bounded sample, exceptions, and coverage in Reports Storage.',
+            action_url='/reports/storage?workspace=integrity',
+            action_label='View results',
+            action_icon='scan-search',
+            metadata={'job_execution_id': job_execution_id, 'checked_count': result.get('checked_count')},
+            queue_feedback=False,
+        )
+    return {'status': 'completed', 'checked_count': result.get('checked_count')}
 
 
 def _verify_database_candidate(

@@ -5,6 +5,7 @@ from flask import Flask
 
 from app.extensions.db import db
 from app.reports.storage import integrity, service
+from app.reports.storage.errors import ReportStorageUnavailable
 from app.reports.storage.service import build_storage_integrity_presentation
 
 
@@ -42,7 +43,7 @@ def test_integrity_scan_sanitizes_storage_exception(monkeypatch):
     session.execute.return_value.scalars.return_value.all.return_value = [report]
     monkeypatch.setattr(integrity, 'db', SimpleNamespace(session=session))
     monkeypatch.setattr(service, 'parse_report_storage_uri', lambda _uri: ('s3', 'reports/example.pdf'))
-    failed_reader = Mock(side_effect=ConnectionError(private_detail))
+    failed_reader = Mock(side_effect=ReportStorageUnavailable(private_detail))
     monkeypatch.setattr(service, 'report_file_exists', failed_reader)
 
     with app.app_context():

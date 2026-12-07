@@ -15,7 +15,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from werkzeug.exceptions import HTTPException
 
 from app.artifact_storage.artifact_binding import open_bound_reader
-from app.artifact_storage.base import ArtifactStorageBackend, StoredArtifact
+from app.artifact_storage.base import ArtifactStorageBackend, ArtifactStorageInvalidKey, StoredArtifact
 from app.artifact_storage.runtime_lock import (
     StorageRuntimeBusy,
     development_report_storage,
@@ -28,6 +28,7 @@ from app.artifact_storage.runtime_state import StorageRuntimeFenced
 from app.extensions.db import db
 from app.models.report import Report
 from app.reports.storage import verification as storage_check
+from app.reports.storage.errors import ReportStorageReferenceInvalid
 from app.reports.storage.errors import ReportStorageUnavailable as ReportStorageUnavailable
 from app.reports.storage.health import (
     build_local_storage_health,
@@ -358,73 +359,50 @@ def mark_report_storage_backend_unavailable(
     )
 
 
+def _legacy_artifact_probe(backend: str, state: str) -> dict[str, Any]:
+    label = {
+        'none': 'Report storage',
+        'invalid': 'Invalid storage reference',
+    }.get(backend) or _format_storage_backend_label(backend)
+    return {
+        'exists': state == 'available',
+        'reachable': state != 'unavailable',
+        'backend': backend,
+        'backend_label': label,
+        'state': state,
+    }
+
+
 def probe_report_artifact(stored_path: str | None) -> dict[str, Any]:
-    """Probe one artifact without allowing storage failures to break a page."""
-
+    """Inspect a legacy reference without turning reader defects into outages."""
     if not stored_path:
-        return {
-            'exists': False,
-            'reachable': True,
-            'backend': 'none',
-            'backend_label': 'Report storage',
-            'state': 'not_generated',
-        }
-
+        return _legacy_artifact_probe('none', 'not_generated')
     try:
         backend_name, object_key = parse_report_storage_uri(stored_path)
     except (TypeError, ValueError):
-        return {
-            'exists': False,
-            'reachable': True,
-            'backend': 'invalid',
-            'backend_label': 'Invalid storage reference',
-            'state': 'invalid',
-        }
+        return _legacy_artifact_probe('invalid', 'invalid')
 
     selection = runtime_status_selection('report')
     if selection is not None and selection.source != 'legacy':
-        return {
-            'exists': False,
-            'reachable': False,
-            'backend': backend_name,
-            'backend_label': _format_storage_backend_label(backend_name),
-            'state': 'unavailable',
-        }
+        return _legacy_artifact_probe(backend_name, 'unavailable')
     backend_status = get_report_storage_backend_status(backend_name)
     if not bool(backend_status.get('reachable', False)):
-        return {
-            'exists': False,
-            'reachable': False,
-            'backend': backend_name,
-            'backend_label': _format_storage_backend_label(backend_name),
-            'state': 'unavailable',
-        }
+        return _legacy_artifact_probe(backend_name, 'unavailable')
 
     try:
         backend = build_report_storage_backend(backend_name)
         exists = backend.exists(object_key)
-    except Exception:
+    except ArtifactStorageInvalidKey:
+        return _legacy_artifact_probe(backend_name, 'invalid')
+    except (ReportStorageUnavailable, ReportOpenBaoCredentialError, BotoCoreError, ClientError, OSError) as exc:
         current_app.logger.warning(
-            'Unable to verify report artifact in %s storage.',
+            'Unable to verify report artifact in %s storage. Error type: %s',
             backend_name,
-            exc_info=True,
+            type(exc).__name__,
         )
         mark_report_storage_backend_unavailable(backend_name)
-        return {
-            'exists': False,
-            'reachable': False,
-            'backend': backend_name,
-            'backend_label': _format_storage_backend_label(backend_name),
-            'state': 'unavailable',
-        }
-
-    return {
-        'exists': bool(exists),
-        'reachable': True,
-        'backend': backend_name,
-        'backend_label': _format_storage_backend_label(backend_name),
-        'state': 'available' if exists else 'missing',
-    }
+        return _legacy_artifact_probe(backend_name, 'unavailable')
+    return _legacy_artifact_probe(backend_name, 'available' if exists else 'missing')
 
 
 def probe_report_record(report: Report) -> dict[str, Any]:
@@ -607,6 +585,8 @@ def report_file_exists(
     stored_path: str,
 ) -> bool:
     probe = probe_report_artifact(stored_path)
+    if probe.get('state') == 'invalid':
+        raise ReportStorageReferenceInvalid('The stored report artifact reference is invalid.')
     if not bool(probe.get('reachable', True)):
         raise ReportStorageUnavailable(f'{probe.get("backend_label", "Report storage")} is temporarily unavailable.')
     return bool(probe.get('exists', False))
