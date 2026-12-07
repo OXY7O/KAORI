@@ -248,6 +248,16 @@ def _instance_validation_base(
     }
 
 
+def _validation_execution_error_detail(integration_type: str, integration_instance_id: int, exc: Exception) -> str:
+    logger.error(
+        '%s validation execution failed for instance %s (%s).',
+        integration_type,
+        integration_instance_id,
+        type(exc).__name__,
+    )
+    return 'KAORI could not complete Full Validation. Review the validation worker logs before retrying.'
+
+
 @shared_task(
     bind=True,
     name=INSTANCE_VALIDATION_TASK_NAME,
@@ -284,6 +294,7 @@ def validate_integration_instance(
             'finished_at': _now_iso(),
         }
     operation = str(base['operation'])
+    implementation = None
     try:
         _store_progress(self, base)
         _update_worker_phase(
@@ -292,8 +303,9 @@ def validate_integration_instance(
         module = get_integration(integration_type)
         instance = module.require_record_for_canonical(integration_instance_id)
         ensure_provider_operational(instance, integration_type=integration_type)
+        implementation = module.implementation_for_record(instance)
         validation_result, state, _ = runtime_refresh.refresh_and_record(
-            module.implementation_for_record(instance).adapter,
+            implementation.adapter,
             instance,
             trigger_type=trigger_type,
             operation=operation,
@@ -356,16 +368,23 @@ def validate_integration_instance(
         return payload
     except Exception as exc:
         db.session.rollback()
-        _persist_failure_observation(
-            integration_type=integration_type,
-            integration_instance_id=integration_instance_id,
-            trigger_type=trigger_type,
-            error=exc,
-            operation=operation,
-            job_execution_id=job_execution_id,
-        )
-        logger.exception('%s validation task failed for instance %s.', integration_type, integration_instance_id)
-        detail = str(exc) or 'Review runtime-worker logs, provider reachability, credentials, and Redis connectivity.'
+        if implementation is not None and implementation.owns_validation_failure_evidence:
+            # The adapter did not return provider evidence. Finalize the attempt
+            # without restamping committed state or exposing its raw exception.
+            detail = _validation_execution_error_detail(integration_type, integration_instance_id, exc)
+        else:
+            _persist_failure_observation(
+                integration_type=integration_type,
+                integration_instance_id=integration_instance_id,
+                trigger_type=trigger_type,
+                error=exc,
+                operation=operation,
+                job_execution_id=job_execution_id,
+            )
+            logger.exception('%s validation task failed for instance %s.', integration_type, integration_instance_id)
+            detail = (
+                str(exc) or 'Review runtime-worker logs, provider reachability, credentials, and Redis connectivity.'
+            )
         feedback = _record_completion(
             requested_by_user_id=requested_by_user_id,
             integration_type=integration_type,

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 from datetime import UTC, datetime
+from typing import Any
 
 from app.common.integration_errors import describe_integration_failure
 from app.extensions.db import db
@@ -11,7 +12,10 @@ from app.integrations.observability.alert_source.providers.alertmanager.contract
     ValidationResult,
     ValidationStep,
 )
-from app.integrations.observability.alert_source.providers.alertmanager.exceptions import AlertmanagerError
+from app.integrations.observability.alert_source.providers.alertmanager.exceptions import (
+    AlertmanagerError,
+    AlertmanagerResponseError,
+)
 from app.integrations.observability.alert_source.providers.alertmanager.requirements import evaluate_module_readiness
 from app.integrations.observability.alert_source.providers.alertmanager.status import mark_status
 from app.models.alertmanager import AlertmanagerInstance
@@ -29,38 +33,36 @@ def validate_source(source: AlertmanagerInstance, *, source_label: str) -> Valid
             failure_code='not_configured',
         )
 
-    client = build_client(source)
-    steps: list[ValidationStep] = []
     try:
+        client = build_client(source)
         connection = client.test_connection()
-        steps.append(
-            ValidationStep(
-                'status_v2',
-                'Status API',
-                'success',
-                'Alertmanager status and build information are readable.',
-                int(connection.get('response_time_ms') or 0),
-            )
-        )
     except AlertmanagerError as exc:
-        return _failure(source, exc, source_label=source_label, unexpected=False)
-    except Exception as exc:  # pragma: no cover
-        return _failure(source, exc, source_label=source_label, unexpected=True)
+        return _connection_failure(source, exc, source_label=source_label)
 
+    steps = [
+        ValidationStep(
+            'status_v2',
+            'Status API',
+            'success',
+            'Alertmanager status and build information are readable.',
+            int(connection.get('response_time_ms') or 0),
+        )
+    ]
     capabilities = {'status_v2'}
     capability_errors: list[str] = []
-    for capability, label, operation in (
-        ('alerts_v2', 'Alerts API', client.get_alerts),
-        ('silences_v2', 'Silences API', client.get_silences),
+    for capability, label, path, operation in (
+        ('alerts_v2', 'Alerts API', '/api/v2/alerts', client.get_alerts),
+        ('silences_v2', 'Silences API', '/api/v2/silences', client.get_silences),
     ):
         try:
             operation()
             capabilities.add(capability)
             steps.append(ValidationStep(capability, label, 'success', f'{label} is readable.'))
         except AlertmanagerError as exc:
-            capability_errors.append(f'{capability}: {exc}')
-            steps.append(ValidationStep(capability, label, 'failed', str(exc)))
-            logger.warning('%s capability probe failed for %s: %s', capability, source_label, exc)
+            failure = _describe_failure(source, exc, path=path)
+            capability_errors.append(f'{capability}: {failure["reason"]}')
+            steps.append(ValidationStep(capability, label, 'failed', failure['detail']))
+            logger.warning('%s capability probe failed for %s (%s).', capability, source_label, failure['code'])
 
     version = str(connection.get('version') or 'unknown')
     compatibility = evaluate_compatibility('alertmanager', version, capabilities=capabilities)
@@ -115,29 +117,35 @@ def validate_source(source: AlertmanagerInstance, *, source_label: str) -> Valid
     )
 
 
-def _failure(source: AlertmanagerInstance, exc: Exception, *, source_label: str, unexpected: bool) -> ValidationResult:
+def _describe_failure(source: AlertmanagerInstance, exc: AlertmanagerError, *, path: str) -> dict[str, Any]:
     failure = describe_integration_failure(
         exc,
         service_name='Alertmanager',
         endpoint=source.endpoint,
-        request_path='/api/v2/status',
+        request_path=path,
         timeout_seconds=min(max(int(source.timeout or 5), 1), 30),
     )
-    if unexpected:
-        logger.exception('Unexpected Alertmanager validation failure for %s.', source_label)
-        status, label = 'error', 'Alertmanager Error'
-    else:
-        logger.warning('Alertmanager validation failed for %s: %s', source_label, exc, exc_info=True)
-        status, label = 'disconnected', 'Alertmanager Disconnected'
+    if isinstance(exc, AlertmanagerResponseError) and failure['code'] == 'connection_failed':
+        failure.update(
+            code='invalid_response',
+            reason='Alertmanager returned an invalid response',
+            detail=f'Alertmanager did not return usable API v2 evidence for {path}. Verify the endpoint and proxy.',
+        )
+    return failure
+
+
+def _connection_failure(source: AlertmanagerInstance, exc: AlertmanagerError, *, source_label: str) -> ValidationResult:
+    failure = _describe_failure(source, exc, path='/api/v2/status')
+    logger.warning('Alertmanager validation failed for %s (%s).', source_label, failure['code'])
     source.readiness_status = 'blocked'
     source.compatibility_status = 'validation_failed'
     source.validation_message = failure['detail']
     source.last_validated_at = datetime.now(UTC)
-    mark_status(source, status=status, error=failure['detail'], response_time_ms=None, commit=False)
+    mark_status(source, status='disconnected', error=failure['detail'], response_time_ms=None, commit=False)
     db.session.commit()
     return ValidationResult(
         connected=False,
-        label=label,
+        label='Alertmanager Disconnected',
         error=failure['detail'],
         reason=failure['reason'],
         failure_code=failure['code'],
