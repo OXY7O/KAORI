@@ -1,10 +1,14 @@
 """Canonical review-only job regressions; no live provider or host."""
 
+from asyncio import CancelledError
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
+from sqlalchemy import create_engine, text
+from sqlalchemy.orm import Session
 
 from app.infrastructure_automation import remote_job_review as service
 from app.infrastructure_automation import remote_review_dispatch as dispatch
@@ -188,6 +192,45 @@ def test_dispatch_only_passes_opaque_connection_and_canonical_actor(monkeypatch)
     monkeypatch.setattr(dispatch, 'enqueue_canonical_job', enqueue)
     job, created = dispatch.dispatch_remote_preflight_review(actor_id=7, connection_id=31)
     assert job.id == 51 and created
+
+
+@pytest.mark.parametrize('phase', ['qualification', 'enqueue'])
+def test_interrupted_review_dispatch_releases_transaction_without_retry(monkeypatch, phase):
+    engine = create_engine('sqlite://')
+    interruption = CancelledError(f'synthetic interruption during {phase}')
+    try:
+        with Session(engine) as store:
+            store.execute(text('CREATE TABLE fixture_reservations (id INTEGER PRIMARY KEY)'))
+            store.commit()
+            target = _target(datetime.now(UTC))
+
+            def qualify(**_kwargs):
+                store.execute(text('SELECT id FROM fixture_reservations'))
+                assert store.in_transaction()
+                if phase == 'qualification':
+                    raise interruption
+                return target
+
+            def enqueue(**kwargs):
+                assert not store.in_transaction()
+                assert kwargs['task_kwargs'] == {'connection_id': 31}
+                store.execute(text('INSERT INTO fixture_reservations (id) VALUES (51)'))
+                assert store.in_transaction()
+                raise interruption
+
+            dispatch_stub = Mock(side_effect=enqueue)
+            monkeypatch.setattr(dispatch, 'db', SimpleNamespace(session=store))
+            monkeypatch.setattr(dispatch, 'review_enabled', lambda: True)
+            monkeypatch.setattr(dispatch, 'review_remote_preflight_target', qualify)
+            monkeypatch.setattr(dispatch, 'enqueue_canonical_job', dispatch_stub)
+            with pytest.raises(CancelledError) as raised:
+                dispatch.dispatch_remote_preflight_review(actor_id=7, connection_id=31)
+            assert raised.value is interruption
+            assert dispatch_stub.call_count == int(phase == 'enqueue')
+            assert not store.in_transaction()
+            assert store.scalar(text('SELECT COUNT(*) FROM fixture_reservations')) == 0
+    finally:
+        engine.dispose()
 
 
 def test_review_worker_result_projects_historical_not_execution_readiness(reviewed, monkeypatch):

@@ -24,6 +24,7 @@ def dispatch_remote_preflight_review(*, actor_id: int, connection_id: int) -> tu
     inventory, credentials or commands; the worker requalifies canonical
     evidence immediately before committing the review.
     """
+    dispatched = False
     try:
         if (
             not review_enabled()
@@ -40,7 +41,7 @@ def dispatch_remote_preflight_review(*, actor_id: int, connection_id: int) -> tu
         # Never retain domain locks across broker transport/worker inspection.
         # The worker must rederive and compare the full canonical fingerprint.
         db.session.rollback()
-        return enqueue_canonical_job(
+        receipt = enqueue_canonical_job(
             task=materialize_remote_preflight_review,
             task_kwargs={'connection_id': connection_id},
             job_type='infrastructure_automation',
@@ -59,6 +60,10 @@ def dispatch_remote_preflight_review(*, actor_id: int, connection_id: int) -> tu
                 require_registered_worker=True, soft_time_limit_seconds=60, hard_time_limit_seconds=90
             ),
         )
-    except Exception:
-        db.session.rollback()
-        raise
+        dispatched = True
+        return receipt
+    finally:
+        if not dispatched:
+            # Release only pending database work. Do not replay a submission
+            # or change any receipt that may already be durable.
+            db.session.rollback()
