@@ -88,7 +88,7 @@ def _candidate_actor(
 def submit_report_credential_publication(
     *, actor_id: int, session_identifier: object, fresh: bool, values: MultiDict[str, str]
 ) -> tuple[handoff.PublicationIntent, bool]:
-    try:
+    with rollback_incomplete_storage_transaction(db.session.rollback):
         validate_csrf(values.get('csrf_token'))
         approved = handoff.intent()
         if (
@@ -127,9 +127,6 @@ def submit_report_credential_publication(
             metadata={'operation': approved.operation, 'cluster_id': approved.cluster, 'outcome': 'attempted'},
         )
         db.session.commit()
-    except Exception:
-        db.session.rollback()
-        raise
     try:
         published = handoff.submit(approved, dict(payload))
     except Exception:
