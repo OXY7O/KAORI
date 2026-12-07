@@ -84,7 +84,7 @@ def test_false_positive_can_close_any_recommendation_case_without_claiming_resol
 
 def test_source_delete_is_unknown_not_resolved_and_can_be_retired() -> None:
     case_state = read('app/intelligence/alert_intelligence/case_state.py')
-    cluster = read('app/kubernetes/cluster/service.py')
+    cluster = read('app/kubernetes/cluster/deletion.py')
     object_storage = read('app/integrations/storage/object_storage/providers/minio/application/service.py')
     routes = read('app/intelligence/alert_intelligence/routes.py')
 
