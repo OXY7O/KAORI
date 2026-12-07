@@ -1,6 +1,7 @@
 """Global configuration contract for both artifact storage domains."""
 
-from contextlib import nullcontext
+from asyncio import CancelledError
+from contextlib import contextmanager, nullcontext
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -113,6 +114,51 @@ def test_archive_worker_rolls_back_failed_verification(monkeypatch):
         storage_apply.apply_storage_configuration(1, 'task')
     session.rollback.assert_called_once()
     complete.assert_not_called()
+
+
+@pytest.mark.parametrize('phase', ['stage', 'completion'])
+def test_cancelled_archive_apply_rolls_back_before_releasing_both_fences(monkeypatch, phase):
+    events = []
+    cancellation = CancelledError('archive apply interrupted')
+
+    @contextmanager
+    def pair_fence():
+        events.append('lock')
+        try:
+            yield
+        finally:
+            events.append('unlock')
+
+    def stage(domain, job):
+        events.append('stage')
+        assert domain == 'archive'
+        if phase == 'stage':
+            raise cancellation
+        return {'epoch': 1}
+
+    def complete(task_id, *, result_summary):
+        events.append('complete_attempt')
+        assert task_id == 'task'
+        assert result_summary == {'epoch': 1, 'outcome': 'committed'}
+        raise cancellation
+
+    session = Mock()
+    session.rollback.side_effect = lambda: events.append('rollback')
+    monkeypatch.setattr(storage_apply, 'db', SimpleNamespace(session=session))
+    monkeypatch.setattr(storage_apply, 'storage_configuration_available', lambda: True)
+    monkeypatch.setattr(storage_apply, 'storage_runtime_pair_lock', pair_fence)
+    job = Mock(return_value=_job())
+    monkeypatch.setattr(storage_apply, 'require_apply_job', job)
+    monkeypatch.setattr(storage_apply, 'stage_storage_configuration', stage)
+    monkeypatch.setattr(storage_apply, 'mark_job_succeeded', complete)
+
+    with pytest.raises(CancelledError) as raised:
+        storage_apply.apply_storage_configuration(1, 'task')
+
+    assert raised.value is cancellation
+    job.assert_called_once_with(1, 'task', lock=True)
+    assert events == ['lock', 'stage', *(['complete_attempt'] if phase == 'completion' else []), 'rollback', 'unlock']
+    session.commit.assert_not_called()
 
 
 @pytest.mark.parametrize('environment', ['development', 'staging', 'production'])

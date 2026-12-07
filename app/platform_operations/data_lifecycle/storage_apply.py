@@ -36,6 +36,7 @@ def apply_storage_configuration(job_id: int, task_id: str) -> dict[str, Any]:
     if not storage_configuration_available():
         raise ValueError('PostgreSQL storage configuration is required.')
     with storage_runtime_pair_lock():
+        committed = False
         try:
             job = require_apply_job(job_id, task_id, lock=True)
             receipt = stage_storage_configuration('archive', job)
@@ -43,7 +44,9 @@ def apply_storage_configuration(job_id: int, task_id: str) -> dict[str, Any]:
             completed = mark_job_succeeded(task_id, result_summary=result)
             if completed is None or completed.status != 'succeeded':
                 raise RuntimeError('Archive configuration completion is unqualified.')
+            committed = True
             return result
-        except Exception:
-            db.session.rollback()
-            raise
+        finally:
+            if not committed:
+                # Release pending ORM work before either runtime fence opens.
+                db.session.rollback()
