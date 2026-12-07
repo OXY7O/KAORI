@@ -493,6 +493,7 @@ def validate_integration_binding(
             'detail': 'No provider request was started.',
             'finished_at': _now_iso(),
         }
+    probe_in_progress = False
     try:
         _store_progress(self, base)
         _update_worker_phase(self, current=1, total=3, message='Loading the binding and its scope identity contract.')
@@ -508,12 +509,14 @@ def validate_integration_binding(
             raise RuntimeError('Binding validation was canceled because the binding is disabled.')
         if binding.integration_instance_id != instance.integration_instance_id:
             raise LookupError(f'{module.label} binding does not belong to the selected source.')
+        probe_in_progress = True
         result_payload = execute_integration_operation(
             integration_type,
             'binding.validate',
             record=instance,
             binding=binding,
         )
+        probe_in_progress = False
         instance_name = instance.name
 
         _update_worker_phase(
@@ -556,8 +559,16 @@ def validate_integration_binding(
         return payload
     except Exception as exc:
         db.session.rollback()
-        logger.exception('%s binding validation task failed for binding %s.', integration_type, binding_id)
-        detail = str(exc) or 'Review validation-worker logs and the source selector before retrying.'
+        if probe_in_progress:
+            logger.error(
+                '%s binding probe failed for binding %s (%s).', integration_type, binding_id, type(exc).__name__
+            )
+            detail = (
+                'KAORI could not complete the binding probe. Review the validation worker logs and source selector.'
+            )
+        else:
+            logger.exception('%s binding validation task failed for binding %s.', integration_type, binding_id)
+            detail = str(exc) or 'Review validation-worker logs and the source selector before retrying.'
         feedback = _record_completion(
             requested_by_user_id=requested_by_user_id,
             integration_type=integration_type,

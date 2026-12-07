@@ -2,12 +2,18 @@
 
 from time import time
 from types import SimpleNamespace
+from unittest.mock import Mock
 
+import pytest
+
+from app.integrations.observability.metrics_source import binding_validation
 from app.integrations.observability.metrics_source.binding_profiles import (
     get_binding_validation_profile,
 )
 from app.integrations.observability.metrics_source.binding_validators import get_binding_validator
 from app.integrations.observability.metrics_source.binding_validators import vault as vault_validator
+from app.integrations.observability.metrics_source.exceptions import MetricsQueryError, MetricsSourceConnectionError
+from app.integrations.validation import completion, tasks
 
 
 def _binding(instance_id='42', *, selector=None):
@@ -128,13 +134,13 @@ def test_other_provider_identity_is_not_admitted_as_vault(monkeypatch):
 def test_invalid_metric_response_and_provider_errors_are_sanitized(monkeypatch):
     source = SimpleNamespace(
         query=lambda _expression: (_ for _ in ()).throw(
-            RuntimeError('https://vault.example/private/token'),
+            MetricsSourceConnectionError('https://synthetic.example.invalid/private-marker'),
         )
     )
     result = _run(monkeypatch, source)
     assert result.status == 'degraded'
-    assert 'vault.example' not in result.message
-    assert 'vault.example' not in repr(result.evidence)
+    assert 'private-marker' not in result.message
+    assert 'private-marker' not in repr(result.evidence)
 
 
 def test_vault_asset_uses_the_same_label_in_the_shared_binding_picker():
@@ -179,6 +185,8 @@ def _range_client(*, variant='ready'):
             record['values'][0][0] = window_start - 120
         if variant == 'bad_timestamp':
             record['values'][0][0] = 'NaN'
+        if variant == 'invalid_label':
+            record['metric']['__name__'] = ['malformed']
         if variant == 'wrong_metric':
             record['metric']['__name__'] = 'unrelated_metric'
         if variant == 'gap':
@@ -192,7 +200,7 @@ def _range_client(*, variant='ready'):
         if variant == 'bad_type':
             return {'status': 'success', 'data': {'resultType': 'vector', 'result': [record]}}
         if variant == 'error':
-            raise RuntimeError('https://metrics.local/secrets/unauthorized-token')
+            raise MetricsQueryError('https://synthetic.example.invalid/unauthorized-token')
         return {'status': 'success', 'data': {'resultType': 'matrix', 'result': [record]}}
 
     source.query_range = query_range
@@ -234,6 +242,7 @@ def test_history_query_negative_results_never_change_instant_or_vault_health(mon
         'outside_start': 'incomplete',
         'bad_timestamp': 'incomplete',
         'wrong_metric': 'ambiguous',
+        'invalid_label': 'ambiguous',
         'gap': 'incomplete',
         'overbudget': 'incomplete',
         'empty': 'incomplete',
@@ -267,3 +276,85 @@ def test_history_query_never_runs_for_unqualified_instant_source(monkeypatch):
     )
     assert result.status == 'blocked'
     assert source.range_queries == []
+
+
+@pytest.mark.parametrize('name', [[], {'value': 'vault_core_active'}])
+def test_malformed_instant_metric_name_is_not_confirmed(monkeypatch, name):
+    result = _run(monkeypatch, _client(name=name))
+    assert result.status == 'blocked'
+    assert result.evidence['selector_isolation'] == 'mismatch'
+
+
+@pytest.mark.parametrize('method', ['query', 'query_range'])
+def test_unexpected_telemetry_defect_finalizes_one_failed_job_and_preserves_binding(monkeypatch, caplog, method):
+    source = _range_client()
+    fault = RuntimeError('internal-diagnostic-marker')
+    setattr(source, method, Mock(side_effect=fault))
+    vault = SimpleNamespace(
+        id=42, integration_type='secrets_pki', provider_key='vault', lifecycle_status='active', enabled=True
+    )
+    monkeypatch.setattr(vault_validator, 'db', SimpleNamespace(session=SimpleNamespace(get=lambda *_: vault)))
+    binding = _binding()
+    binding.id = 7
+    binding.asset_type = 'vault_instance'
+    binding.integration_instance_id = 24
+    binding.enabled = True
+    binding.validation_profile = 'old-profile'
+    binding.validation_status = 'ready'
+    binding.validation_evidence = {'evidence': 'previously committed'}
+    binding.last_validated_at = 'previous validation'
+    before = vars(binding).copy()
+    instance = SimpleNamespace(integration_instance_id=24, adapter_key='prometheus_http', timeout=5)
+    backend = SimpleNamespace(execute=Mock(return_value=source))
+    monkeypatch.setattr(binding_validation, 'metrics_backend_for', lambda _: backend)
+    session = Mock()
+    session.get.return_value = binding
+    monkeypatch.setattr(tasks, 'db', SimpleNamespace(session=session))
+    monkeypatch.setattr(binding_validation, 'db', SimpleNamespace(session=session))
+    module = SimpleNamespace(operations={'binding.validate'}, require_record_for_canonical=lambda _: instance)
+    monkeypatch.setattr(tasks, 'get_integration', lambda _: module)
+    monkeypatch.setattr(tasks, 'ensure_provider_operational', Mock())
+    provider_operation = Mock(
+        side_effect=lambda _integration_type, _operation, *, record, binding: binding_validation.validate_binding(
+            instance=record, binding=binding
+        )
+    )
+    monkeypatch.setattr(tasks, 'execute_integration_operation', provider_operation)
+    monkeypatch.setattr(tasks, '_canceled_before_worker_start', lambda _: False)
+    monkeypatch.setattr(tasks, '_store_progress', Mock())
+    monkeypatch.setattr(tasks, '_update_worker_phase', Mock())
+    feedback = Mock(return_value=None)
+    monkeypatch.setattr(tasks, '_record_completion', feedback)
+    metadata = Mock()
+    monkeypatch.setattr(tasks, '_store_metadata_safely', metadata)
+    release = Mock()
+    monkeypatch.setattr(tasks, '_release_job_safely', release)
+    fail_job = Mock()
+    monkeypatch.setattr(completion, 'mark_job_failed', fail_job)
+
+    task = tasks.validate_integration_binding
+    task.push_request(id='fixture-task')
+    try:
+        result = task.run(
+            integration_type='metrics_source', integration_instance_id=24, binding_id=7, requested_by_user_id=1
+        )
+    finally:
+        task.pop_request()
+
+    assert result['status'] == 'error' and result['result'] == {}
+    assert 'internal-diagnostic-marker' not in repr(result) + caplog.text + repr(feedback.call_args)
+    assert vars(binding) == before
+    session.rollback.assert_called_once_with()
+    session.commit.assert_not_called()
+    provider_operation.assert_called_once()
+    getattr(source, method).assert_called_once()
+    fail_job.assert_called_once_with('fixture-task', error=result['detail'], error_code='operation_failed')
+    feedback.assert_called_once()
+    metadata.assert_called_once_with(task_id='fixture-task', metadata=result)
+    release.assert_called_once_with(
+        task_id='fixture-task',
+        integration_type='metrics_source',
+        operation='binding_validation',
+        integration_instance_id=24,
+        binding_id=7,
+    )

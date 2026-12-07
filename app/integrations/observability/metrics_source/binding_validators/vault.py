@@ -15,6 +15,7 @@ from app.extensions.db import db
 from app.integrations.binding_selectors import BindingMatcher, parse_matchers
 from app.integrations.observability.metrics_source.binding_profiles import BindingValidationProfile
 from app.integrations.observability.metrics_source.binding_validators.contracts import BindingValidationAssessment
+from app.integrations.observability.metrics_source.exceptions import MetricsSourceError
 from app.models.integration import IntegrationBinding, IntegrationInstance
 
 _IDENTITY_LABEL = 'vault_instance'
@@ -24,6 +25,15 @@ _MAX_SAMPLE_AGE_SECONDS = 300
 _HISTORY_LOOKBACK_SECONDS = 3600
 _HISTORY_STEP_SECONDS = 300
 _HISTORY_MAX_SAMPLES = 16
+
+
+def _matches_identity_metric(labels: Any, integration_id: int) -> bool:
+    # JSON may contain lists or objects where a label string should be.
+    return (
+        isinstance(labels, dict)
+        and labels.get(_IDENTITY_LABEL) == str(integration_id)
+        and labels.get('__name__') in (None, _IDENTITY_METRIC)
+    )
 
 
 def _historical_window_assessment(
@@ -61,7 +71,7 @@ def _historical_window_assessment(
             str(end),
             str(_HISTORY_STEP_SECONDS),
         )
-    except Exception:
+    except MetricsSourceError:
         # A raw Metrics Source exception may contain URL/credentials/paths.
         return unsupported('unavailable')
     if not isinstance(payload, dict) or payload.get('status') != 'success':
@@ -79,12 +89,7 @@ def _historical_window_assessment(
     record = results[0]
     if not isinstance(record, dict):
         return unsupported('incomplete')
-    labels = record.get('metric')
-    if (
-        not isinstance(labels, dict)
-        or labels.get(_IDENTITY_LABEL) != str(integration_id)
-        or labels.get('__name__') not in {None, _IDENTITY_METRIC}
-    ):
+    if not _matches_identity_metric(record.get('metric'), integration_id):
         return unsupported('ambiguous')
     values = record.get('values')
     if not isinstance(values, list) or not 1 <= len(values) <= _HISTORY_MAX_SAMPLES:
@@ -187,7 +192,7 @@ def validate_vault_metrics_binding(
     expression = f'{_IDENTITY_METRIC}{{{matcher.as_filter()}}}'
     try:
         payload = client.query(expression)
-    except Exception:
+    except MetricsSourceError:
         # Never leak raw provider URLs or response bodies into integration evidence.
         return _assessment(
             'degraded', 'Vault identity metric query failed; source remains unverified.', state='query_unavailable'
@@ -209,11 +214,7 @@ def validate_vault_metrics_binding(
     record = results[0]
     if not isinstance(record, dict) or not isinstance(record.get('metric'), dict):
         return _assessment('blocked', 'Vault metric identity cannot be verified.', state='invalid_response')
-    labels = record['metric']
-    if labels.get(_IDENTITY_LABEL) != str(identity.id) or labels.get('__name__') not in {
-        None,
-        _IDENTITY_METRIC,
-    }:
+    if not _matches_identity_metric(record['metric'], identity.id):
         return _assessment('blocked', 'Vault metric identity does not match the configured provider.', state='mismatch')
     sample = record.get('value')
     if not isinstance(sample, (list, tuple)) or len(sample) != 2:
