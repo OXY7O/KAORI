@@ -5,9 +5,11 @@ import logging
 from flask import abort, redirect, url_for
 from flask.typing import ResponseReturnValue
 from flask_login import current_user
+from sqlalchemy.exc import SQLAlchemyError
 
 from app.integrations.deletion import DeletionBlocked
-from app.kubernetes.cluster.service import delete_cluster, get_cluster_by_id, rollback_cluster_deletion
+from app.kubernetes.cluster.deletion import delete_cluster
+from app.kubernetes.cluster.service import get_cluster_by_id
 from app.platform_operations.notifications.service import record_operational_activity
 
 logger = logging.getLogger(__name__)
@@ -26,7 +28,6 @@ def delete_cluster_response(cluster_id: str) -> ResponseReturnValue:
     try:
         deletion_summary = delete_cluster(cluster)
     except DeletionBlocked as exc:
-        rollback_cluster_deletion()
         record_operational_activity(
             user_id=current_user.id,
             event_type='cluster_delete_rejected',
@@ -46,9 +47,8 @@ def delete_cluster_response(cluster_id: str) -> ResponseReturnValue:
             queue_feedback=True,
         )
         return redirect(url_for('integrations.kubernetes_detail', cluster_id=cluster_id) + '#inventory')
-    except Exception as exc:
-        rollback_cluster_deletion()
-        logger.exception('Cluster deletion failed for %s.', cluster_id)
+    except SQLAlchemyError as exc:
+        logger.warning('Cluster deletion failed for %s (%s).', cluster_id, type(exc).__name__)
         record_operational_activity(
             user_id=current_user.id,
             event_type='cluster_delete',
