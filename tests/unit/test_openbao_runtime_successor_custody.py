@@ -1,11 +1,16 @@
 """Create-only successor custody candidate with synthetic adapters."""
 
+import errno
 import json
+import os
+import stat
+from asyncio import CancelledError
 from datetime import UTC, datetime, timedelta
 from unittest.mock import Mock
 
 import pytest
 
+from app.integrations.secrets_management.secrets_pki.providers.openbao import runtime_successor_custody as custody
 from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_expiry import RuntimeExpiryObservation
 from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_expiry_collector import ConsumerExpiry
 from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_successor_custody import (
@@ -103,3 +108,41 @@ def test_registration_not_file_staged(candidate):
     with pytest.raises(ValueError, match='preserve pending custody'):
         stage_file_successors(**candidate)
     candidate['issue'].assert_not_called()
+
+
+@pytest.mark.parametrize('failure_type', [ValueError, CancelledError])
+def test_open_root_closes_unreturned_descriptor(tmp_path, monkeypatch, failure_type):
+    tmp_path.chmod(0o700)
+    interrupted = failure_type('synthetic verification failure')
+    opened = []
+
+    def fail_validation(fd):
+        assert stat.S_ISDIR(os.fstat(fd).st_mode)
+        opened.append(fd)
+        raise interrupted
+
+    monkeypatch.setattr(custody, '_private_directory', fail_validation)
+    try:
+        with pytest.raises(failure_type) as raised:
+            custody._open_root(tmp_path, CLUSTER)
+        assert raised.value is interrupted
+        assert len(opened) == 1
+        with pytest.raises(OSError) as closed:
+            os.fstat(opened[0])
+        assert closed.value.errno == errno.EBADF
+    finally:
+        for fd in opened:
+            try:
+                os.close(fd)
+            except OSError as exc:
+                if exc.errno != errno.EBADF:
+                    raise
+
+
+def test_open_root_transfers_descriptor_to_caller_only_after_validation(tmp_path):
+    tmp_path.chmod(0o700)
+    fd = custody._open_root(tmp_path, CLUSTER)
+    try:
+        assert os.fstat(fd).st_ino == tmp_path.stat().st_ino
+    finally:
+        os.close(fd)

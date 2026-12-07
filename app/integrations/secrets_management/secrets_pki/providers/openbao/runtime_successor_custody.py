@@ -228,9 +228,11 @@ def _open_root(root: Path, cluster_id: str) -> int:
     if not root.is_absolute() or root.resolve(strict=True) != root or str(UUID(cluster_id)) != cluster_id:
         raise _deny()
     fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    validated = False
     try:
         _private_directory(fd)
-    except Exception:
-        os.close(fd)
-        raise
-    return fd
+        validated = True
+        return fd
+    finally:
+        if not validated:
+            os.close(fd)
