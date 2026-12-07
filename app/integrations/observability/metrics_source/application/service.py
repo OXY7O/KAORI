@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -194,6 +196,19 @@ def _resolved_test_credentials(
     return password, bearer_token
 
 
+@contextmanager
+def _metrics_source_registry_transaction() -> Iterator[None]:
+    """Commit registry changes once or roll back before any web feedback can write."""
+    committed = False
+    try:
+        yield
+        db.session.commit()
+        committed = True
+    finally:
+        if not committed:
+            db.session.rollback()
+
+
 def save_metrics_source(
     configuration: MetricsSourceConfigurationInput,
     *,
@@ -201,6 +216,17 @@ def save_metrics_source(
     initial_cluster: Cluster | None = None,
 ) -> MetricsSource:
     """Create or update a reusable metrics source and optional initial asset binding."""
+    with _metrics_source_registry_transaction():
+        instance = _stage_metrics_source_save(configuration, instance=instance, initial_cluster=initial_cluster)
+    return instance
+
+
+def _stage_metrics_source_save(
+    configuration: MetricsSourceConfigurationInput,
+    *,
+    instance: MetricsSource | None,
+    initial_cluster: Cluster | None,
+) -> MetricsSource:
     endpoint = configuration.endpoint.strip()
     if not endpoint.startswith(('http://', 'https://')):
         raise MetricsSourceError('Endpoint must start with http:// or https://')
@@ -255,11 +281,6 @@ def save_metrics_source(
         )
     if initial_cluster is not None:
         _bind_initial_cluster(canonical, instance, initial_cluster)
-    try:
-        db.session.commit()
-    except SQLAlchemyError:
-        db.session.rollback()
-        raise
     return instance
 
 
@@ -369,23 +390,21 @@ def remove_metrics_source(instance: MetricsSource) -> None:
     records are intentionally retained. Shared-source bindings and active provider
     jobs must be resolved before the connection identity can be deleted.
     """
-    committed = False
-    try:
+    with _metrics_source_registry_transaction():
         _stage_metrics_source_deletion(instance)
-        db.session.commit()
-        committed = True
-    finally:
-        if not committed:
-            # Release admission locks and discard partial deletes before feedback can write.
-            db.session.rollback()
 
 
 def _stage_metrics_source_deletion(instance: MetricsSource) -> None:
-    acquire_resource_admission_locks(f'integration:metrics_source:{instance.id}')
+    integration_instance_id = instance.integration_instance_id
+    # Use the same canonical key as job admission, not only the provider row ID.
+    acquire_resource_admission_locks(
+        f'integration:metrics_source:{instance.id}',
+        f'integration:metrics_source:{integration_instance_id}' if integration_instance_id is not None else None,
+    )
     canonical_binding_count = 0
-    if instance.integration_instance_id is not None:
+    if integration_instance_id is not None:
         canonical_binding_count = IntegrationBinding.query.filter_by(
-            integration_instance_id=instance.integration_instance_id,
+            integration_instance_id=integration_instance_id,
         ).count()
     if canonical_binding_count:
         raise MetricsSourceBindingsRemainError(
@@ -395,16 +414,12 @@ def _stage_metrics_source_deletion(instance: MetricsSource) -> None:
 
     guard = provider_deletion_guard(
         integration_type='metrics_source',
-        integration_instance_id=instance.integration_instance_id,
+        integration_instance_id=integration_instance_id,
     )
     if guard.blocked:
         raise DeletionBlocked(guard)
 
-    canonical = (
-        db.session.get(IntegrationInstance, instance.integration_instance_id)
-        if instance.integration_instance_id
-        else None
-    )
+    canonical = db.session.get(IntegrationInstance, integration_instance_id) if integration_instance_id else None
     db.session.delete(instance)
     if canonical is not None:
         db.session.delete(canonical)

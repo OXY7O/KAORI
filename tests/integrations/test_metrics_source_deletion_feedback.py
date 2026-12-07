@@ -70,7 +70,7 @@ def test_delete_commits_both_identities_before_recording_success(workspace, htmx
         call(workspace.instance),
         call(workspace.session.get.return_value),
     ]
-    assert workspace.order.mock_calls[0] == call.locks('integration:metrics_source:7')
+    assert workspace.order.mock_calls[0] == call.locks('integration:metrics_source:7', 'integration:metrics_source:24')
     assert workspace.order.mock_calls[-2] == call.session.commit()
     workspace.session.rollback.assert_not_called()
     assert workspace.feedback.call_args.kwargs['event_type'] == 'metrics_source_deleted'
