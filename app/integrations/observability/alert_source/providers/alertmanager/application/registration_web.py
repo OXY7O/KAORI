@@ -136,7 +136,7 @@ def new_instance_response() -> ResponseReturnValue:
                         queue_feedback=not is_htmx,
                     )
                 except SQLAlchemyError as exc:
-                    logger.exception('Alertmanager instance creation failed.')
+                    logger.warning('Alertmanager instance creation failed (%s).', type(exc).__name__)
                     operation_feedback = record_instance_activity(
                         user_id=int(current_user.id),
                         instance=None,

@@ -12,3 +12,7 @@ class AlertmanagerAuthError(AlertmanagerError):
 
 class AlertmanagerResponseError(AlertmanagerError):
     """Raised when Alertmanager returns an invalid or unexpected response."""
+
+
+class AlertmanagerBindingsRemainError(ValueError):
+    """Raised when canonical scope bindings prevent instance deletion."""

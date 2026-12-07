@@ -45,6 +45,9 @@ from app.integrations.observability.alert_source.providers.alertmanager.applicat
 from app.integrations.observability.alert_source.providers.alertmanager.application.workspace_web import (
     render_instance_partial as _render_instance_partial,
 )
+from app.integrations.observability.alert_source.providers.alertmanager.exceptions import (
+    AlertmanagerBindingsRemainError,
+)
 from app.integrations.validation.state import build_validation_snapshot
 from app.integrations.validation.web import (
     enqueue_binding_validation,
@@ -702,7 +705,7 @@ def delete_instance(instance_id: int) -> ResponseReturnValue:
                 operation_feedback=feedback,
             )
         return redirect(url_for('alertmanager.instance_detail', instance_id=instance_id) + '#scope')
-    except ValueError as exc:
+    except AlertmanagerBindingsRemainError as exc:
         feedback = record_instance_activity(
             user_id=int(current_user.id),
             instance=instance,
@@ -721,7 +724,7 @@ def delete_instance(instance_id: int) -> ResponseReturnValue:
             )
         return redirect(url_for('alertmanager.instance_detail', instance_id=instance_id) + '#scope')
     except SQLAlchemyError as exc:
-        logger.exception('Alertmanager instance deletion failed for %s.', instance_id)
+        logger.warning('Alertmanager instance deletion failed for %s (%s).', instance_id, type(exc).__name__)
         feedback = record_instance_activity(
             user_id=int(current_user.id),
             instance=instance,

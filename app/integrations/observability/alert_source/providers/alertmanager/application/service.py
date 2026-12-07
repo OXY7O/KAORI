@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import urlsplit
@@ -38,7 +40,10 @@ from app.integrations.observability.alert_source.providers.alertmanager.applicat
     AlertmanagerSourceResolution,
     resolve_alertmanager_sources,
 )
-from app.integrations.observability.alert_source.providers.alertmanager.exceptions import AlertmanagerError
+from app.integrations.observability.alert_source.providers.alertmanager.exceptions import (
+    AlertmanagerBindingsRemainError,
+    AlertmanagerError,
+)
 from app.models.alertmanager import AlertmanagerInstance
 from app.models.cluster import Cluster
 from app.models.integration import IntegrationBinding, IntegrationInstance
@@ -173,12 +178,25 @@ def save_alertmanager_instance(
     return instance
 
 
+@contextmanager
+def _instance_lifecycle_transaction() -> Iterator[None]:
+    """Finish registry mutations and release admission locks before web feedback."""
+    committed = False
+    try:
+        yield
+        db.session.commit()
+        committed = True
+    finally:
+        if not committed:
+            db.session.rollback()
+
+
 def create_alertmanager_instance(
     *,
     form: AlertmanagerInstanceForm,
     initial_binding: AlertmanagerBindingForm | None = None,
 ) -> AlertmanagerInstance:
-    try:
+    with _instance_lifecycle_transaction():
         instance = save_alertmanager_instance(form=form, commit=False)
         if initial_binding is not None:
             create_or_update_binding(
@@ -186,10 +204,6 @@ def create_alertmanager_instance(
                 form=initial_binding,
                 commit=False,
             )
-        db.session.commit()
-    except Exception:
-        db.session.rollback()
-        raise
     return instance
 
 
@@ -209,34 +223,35 @@ def validate_alertmanager_binding(
 
 
 def remove_alertmanager_instance(instance: AlertmanagerInstance) -> None:
-    acquire_resource_admission_locks(f'integration:alertmanager:{instance.id}')
+    with _instance_lifecycle_transaction():
+        _stage_alertmanager_deletion(instance)
+
+
+def _stage_alertmanager_deletion(instance: AlertmanagerInstance) -> None:
+    integration_instance_id = instance.integration_instance_id
+    # Share the canonical admission key used by validation and runtime jobs.
+    acquire_resource_admission_locks(
+        f'integration:alertmanager:{instance.id}',
+        f'integration:alert_source:{integration_instance_id}' if integration_instance_id is not None else None,
+    )
     canonical_bindings = get_alertmanager_bindings(instance.id)
     if canonical_bindings:
-        raise ValueError(
+        raise AlertmanagerBindingsRemainError(
             'Remove all scope bindings before deleting this Alertmanager instance. '
             f'Canonical bindings: {len(canonical_bindings)}.'
         )
 
     guard = provider_deletion_guard(
         integration_type='alert_source',
-        integration_instance_id=instance.integration_instance_id,
+        integration_instance_id=integration_instance_id,
     )
     if guard.blocked:
         raise DeletionBlocked(guard)
 
-    canonical = (
-        db.session.get(IntegrationInstance, instance.integration_instance_id)
-        if instance.integration_instance_id
-        else None
-    )
+    canonical = db.session.get(IntegrationInstance, integration_instance_id) if integration_instance_id else None
     db.session.delete(instance)
     if canonical is not None:
         db.session.delete(canonical)
-    try:
-        db.session.commit()
-    except SQLAlchemyError:
-        db.session.rollback()
-        raise
 
 
 def refresh_alertmanager_runtime_health(instance: AlertmanagerInstance) -> dict[str, Any]:
