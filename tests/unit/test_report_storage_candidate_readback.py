@@ -1,11 +1,15 @@
 """Report candidate readback must qualify bytes and clean up synthetic artifacts."""
 
+from asyncio import CancelledError
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
+from flask import Flask
 
+from app.reports.storage import service
 from app.reports.storage.service import verify_report_storage_backend
 
 
@@ -84,3 +88,33 @@ def test_local_candidate_readback_and_cleanup(tmp_path: Path) -> None:
     assert result['readiness'] is None
     assert not backend.exists(result['object_key'])
     assert not any(path.is_file() for path in tmp_path.rglob('*'))
+
+
+@pytest.mark.parametrize('retry_error', [OSError, CancelledError, AttributeError])
+def test_source_file_removed_even_when_remote_cleanup_retry_fails(
+    retry_error: type[BaseException],
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    backend = Mock()
+    monkeypatch.setattr(service, 'NamedTemporaryFile', lambda **kw: NamedTemporaryFile(dir=tmp_path, **kw))
+    sources: list[Path] = []
+    initial = OSError('synthetic first delete failure')
+    retry = retry_error('synthetic private retry detail')
+    backend.delete.side_effect = [initial, retry]
+    backend.exists.return_value = True
+
+    def save_file(*, source_path: Path, object_key: str):
+        assert source_path.is_file()
+        sources.append(source_path)
+        return SimpleNamespace(uri='s3:fixture', object_key=object_key, size_bytes=source_path.stat().st_size)
+
+    backend.save_file.side_effect = save_file
+    expected = initial if retry_error is OSError else retry
+    with Flask(__name__).app_context(), pytest.raises(type(expected)) as raised:
+        verify_report_storage_backend(backend, 's3')
+    assert raised.value is expected
+    assert backend.delete.call_count == 2
+    assert len(sources) == 1 and not sources[0].exists()
+    assert 'synthetic private retry detail' not in caplog.text

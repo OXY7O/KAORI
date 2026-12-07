@@ -824,14 +824,19 @@ def verify_report_storage_backend(
             mark_report_storage_backend_unavailable(backend_name, source='manual_verification_failure')
         raise
     finally:
-        if stored_file is not None and not cleanup_confirmed:
-            try:
-                backend.delete(stored_file.object_key)
-            except Exception:
-                current_app.logger.warning(
-                    'Report verification temporary object cleanup retry failed.', exc_info=publish_readiness
-                )
-        temp_path.unlink(missing_ok=True)
+        try:
+            if stored_file is not None and not cleanup_confirmed:
+                _retry_verification_delete(backend, stored_file.object_key)
+        finally:
+            temp_path.unlink(missing_ok=True)
+
+
+def _retry_verification_delete(backend: ArtifactStorageBackend, object_key: str) -> None:
+    """Keep the primary failure on expected cleanup errors; never log provider details."""
+    try:
+        backend.delete(object_key)
+    except (BotoCoreError, ClientError, OSError):
+        logging.getLogger(__name__).warning('Report verification temporary object cleanup retry failed.')
 
 
 @storage_operation('report')
