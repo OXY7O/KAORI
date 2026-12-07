@@ -139,6 +139,7 @@ def reconcile_delivery_identity_batch(
             }
             for row in missing_rows
         ]
+        committed = False
         try:
             statement = insert(NotificationDeliveryIdentity).values(values)
             result = cast(
@@ -169,11 +170,13 @@ def reconcile_delivery_identity_batch(
                     or (_normalized_time(identity.first_seen_at) != _normalized_time(row.created_at))
                 ):
                     raise RuntimeError('Concurrent identity conflict; rolling back backfill page.')
-            db.session.commit()
+            # Resolve the receipt before making the page durable.
             inserted = int(result.rowcount)
-        except Exception:
-            db.session.rollback()
-            raise
+            db.session.commit()
+            committed = True
+        finally:
+            if not committed:
+                db.session.rollback()
 
     return DeliveryIdentityBackfillPage(
         high_watermark=high_watermark,
