@@ -19,6 +19,10 @@ if TYPE_CHECKING:
 REPORT_OPERATIONS_EXTENSION = 'kaori_report_storage_operations'
 
 
+class ReportStorageOperationsUnavailable(RuntimeError):
+    """The current application has no qualified Report storage adapter."""
+
+
 class ReadSharedStatus(Protocol):
     def __call__(self, backend_name: str, *, allow_stale: bool = False) -> dict[str, Any] | None: ...
 
@@ -85,5 +89,5 @@ def require_report_operations() -> ReportStorageOperations:
             operations.local_root,
         )
     ):
-        raise RuntimeError('Report storage operations are not initialized.')
+        raise ReportStorageOperationsUnavailable('Report storage operations are not initialized.')
     return operations

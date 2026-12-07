@@ -14,13 +14,16 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
 
+from redis.exceptions import RedisError
+from sqlalchemy.exc import SQLAlchemyError
+
 from app.artifact_storage.base import ArtifactStorageBackend
 from app.artifact_storage.committed_adapter import open_committed_s3
 from app.artifact_storage.database_cutover import require_custodied_generation
 from app.artifact_storage.local_profile import CommittedLocalStorage, require_local_profile
-from app.artifact_storage.report_operations import require_report_operations
-from app.artifact_storage.runtime_lock import runtime_selection
-from app.artifact_storage.runtime_state import RuntimeSelection
+from app.artifact_storage.report_operations import ReportStorageOperationsUnavailable, require_report_operations
+from app.artifact_storage.runtime_lock import StorageRuntimeBusy, runtime_selection
+from app.artifact_storage.runtime_state import RuntimeSelection, StorageRuntimeFenced
 
 
 def _profile(domain: str, selection: RuntimeSelection) -> tuple[str, str, str]:
@@ -93,21 +96,29 @@ def committed_report_status(
         raise RuntimeError('Committed storage readiness identity changed.')
     try:
         status = require_report_operations().get_shared_status(backend_name)
-        if (
-            status is not None
-            and status.get('config_fingerprint') == fingerprint
-            and status.get('source') in {'manual_verification', 'periodic'}
-            and status.get('readback_verified') is True
-            and status.get('cleanup_confirmed') is True
-            and status.get('write_available') is True
-            and status.get('read_available') is True
-            and status.get('available') is True
-            and status.get('state') == 'ready'
-        ):
-            return status
-        return {**_status(backend_name, False), 'config_fingerprint': fingerprint}
-    except Exception:
+    except (
+        RedisError,
+        SQLAlchemyError,
+        OSError,
+        ValueError,
+        StorageRuntimeBusy,
+        StorageRuntimeFenced,
+        ReportStorageOperationsUnavailable,
+    ):
         return _status(backend_name, False)
+    if (
+        status is not None
+        and status.get('config_fingerprint') == fingerprint
+        and status.get('source') in {'manual_verification', 'periodic'}
+        and status.get('readback_verified') is True
+        and status.get('cleanup_confirmed') is True
+        and status.get('write_available') is True
+        and status.get('read_available') is True
+        and status.get('available') is True
+        and status.get('state') == 'ready'
+    ):
+        return status
+    return {**_status(backend_name, False), 'config_fingerprint': fingerprint}
 
 
 @contextmanager
