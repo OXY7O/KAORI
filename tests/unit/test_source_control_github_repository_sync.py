@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from asyncio import CancelledError
 from types import SimpleNamespace
 
 import pytest
@@ -139,6 +140,56 @@ def test_unexpected_publish_db_error_rolls_back_and_preserves_prior_snapshot(mon
         repository_sync.synchronize_installation(session, _installation())
     assert session.rollbacks == 1
     assert calls == ['mark-degraded']
+
+
+@pytest.mark.parametrize('phase', ['reserve', 'collect', 'publish', 'record_failure'])
+def test_interrupted_generation_rolls_back_without_replaying_or_reclassifying(monkeypatch, phase):
+    session = FakeSession()
+    installation = _installation()
+    lease = RepositoryGeneration(installation_id=9, generation=6)
+    cancellation = CancelledError('repository synchronization interrupted')
+    evidence = object()
+    events = []
+    session.rollback = lambda: events.append('rollback')
+
+    def reserve(*_args):
+        events.append('reserve')
+        if phase == 'reserve':
+            raise cancellation
+        return lease
+
+    def collect(*_args):
+        events.append('collect')
+        if phase == 'collect':
+            raise cancellation
+        if phase == 'record_failure':
+            raise GitHubProviderError('bounded fixture failure')
+        return evidence
+
+    def publish(*_args):
+        events.append('publish')
+        raise cancellation
+
+    def record_failure(*args):
+        events.append('record_failure')
+        assert args == (session, installation, lease)
+        raise cancellation
+
+    monkeypatch.setattr(repository_sync, 'reserve_generation', reserve)
+    monkeypatch.setattr(repository_sync, 'collect_installation_repositories', collect)
+    monkeypatch.setattr(repository_sync, 'publish_generation', publish)
+    monkeypatch.setattr(repository_sync, 'record_generation_failure', record_failure)
+
+    with pytest.raises(CancelledError) as raised:
+        repository_sync.synchronize_installation(session, installation)
+    assert raised.value is cancellation
+    expected = {
+        'reserve': ['reserve', 'rollback'],
+        'collect': ['reserve', 'collect', 'rollback'],
+        'publish': ['reserve', 'collect', 'publish', 'rollback'],
+        'record_failure': ['reserve', 'collect', 'rollback', 'record_failure', 'rollback'],
+    }
+    assert events == expected[phase]
 
 
 def test_revision_gap_counts_all_unchecked_repositories(monkeypatch):

@@ -7,6 +7,8 @@ must be separately admitted before calling this in production.
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 
 from sqlalchemy import func, select
@@ -75,6 +77,17 @@ def _revision_targets(session: Session, *, installation_id: int, generation: int
     return eligible_count, target_ids
 
 
+@contextmanager
+def _rollback_unfinished_transaction(session: Session) -> Iterator[None]:
+    completed = False
+    try:
+        yield
+        completed = True
+    finally:
+        if not completed:
+            session.rollback()
+
+
 def synchronize_installation(session: Session, installation: SourceInstallation) -> CollectionOutcome:
     """Reserve -> authorized exhaustive collection -> fenced committed publish.
 
@@ -82,21 +95,27 @@ def synchronize_installation(session: Session, installation: SourceInstallation)
     task dispatch, new queue, webhook-derived repository mutation or
     unauthorized provider fallback is introduced here.
     """
-    generation = reserve_generation(session, installation)
+    with _rollback_unfinished_transaction(session):
+        generation = reserve_generation(session, installation)
+    settled = False
     try:
         evidence = collect_installation_repositories(installation)
-    except Exception:
-        session.rollback()
-        record_generation_failure(session, installation, generation)
-        raise
-    try:
         count = publish_generation(session, installation, generation, evidence)
     except Exception:
+        # Preserve ordinary failure recording, but never attempt it after a
+        # failed rollback. Only the still-owned pending generation is eligible.
+        settled = True
         session.rollback()
-        # A newer reservation or collection always wins. Only the still-owned
-        # pending generation can be marked degraded; committed rows stay intact.
-        record_generation_failure(session, installation, generation)
+        with _rollback_unfinished_transaction(session):
+            record_generation_failure(session, installation, generation)
         raise
+    else:
+        settled = True
+    finally:
+        if not settled:
+            # Cancellation alone does not establish that provider evidence is
+            # degraded. Discard pending ORM work without replaying the scan.
+            session.rollback()
     # Each branch observation is independently authoritative and best-effort.
     # Exact SHA collection never backdates or revokes an exhaustive repository
     # grant scan. Bound calls to avoid external API storms on large tenants.
