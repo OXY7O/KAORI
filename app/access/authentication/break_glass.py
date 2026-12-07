@@ -6,6 +6,8 @@ authorization. This is not a browser login or a replacement identity authority.
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from re import fullmatch
@@ -133,6 +135,19 @@ def _authorize_recovery(
     return actor, operator, evidence
 
 
+@contextmanager
+def _recovery_transaction() -> Iterator[None]:
+    """Keep policy, authenticator state and evidence in one transaction."""
+    committed = False
+    try:
+        yield
+        db.session.commit()
+        committed = True
+    finally:
+        if not committed:
+            db.session.rollback()
+
+
 def recover_bot_protection(
     *,
     username: str,
@@ -149,7 +164,7 @@ def recover_bot_protection(
     independent management access/dual-control logs. No network dependency
     on CAPTCHA, external IdP or Redis is introduced into this transaction.
     """
-    try:
+    with _recovery_transaction():
         actor, operator, evidence = _authorize_recovery(
             username=username,
             operator=operator,
@@ -176,11 +191,7 @@ def recover_bot_protection(
                 .values(bot_mode=BotPolicyMode.DISABLED.value, bot_tested_at=None, updated_at=datetime.now(UTC))
             )
         _stage_event(actor, operator=operator, evidence=evidence, result=result)
-        db.session.commit()
-        return result
-    except Exception:
-        db.session.rollback()
-        raise
+    return result
 
 
 def recover_login_protection(
@@ -200,7 +211,7 @@ def recover_login_protection(
     failed Redis service or issue a login session. Old account observations
     remain stored and are fenced by the incremented policy revision.
     """
-    try:
+    with _recovery_transaction():
         actor, operator, evidence = _authorize_recovery(
             username=username,
             operator=operator,
@@ -238,8 +249,4 @@ def recover_login_protection(
                 )
             )
         _stage_event(actor, operator=operator, evidence=evidence, result=result)
-        db.session.commit()
-        return result
-    except Exception:
-        db.session.rollback()
-        raise
+    return result
