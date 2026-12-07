@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
 from dataclasses import replace
 from typing import Any
 
@@ -335,18 +336,27 @@ def legacy_credential_candidate(
     return candidate
 
 
+@contextmanager
+def _identity_provider_mutation_transaction() -> Iterator[None]:
+    """Discard unfinished provider, session and audit changes together."""
+    completed = False
+    try:
+        yield
+        completed = True
+    finally:
+        if not completed:
+            db.session.rollback()
+
+
 def create_identity_provider(
     configuration: IdentityProviderConfiguration, *, actor: User, service_secret: str | None = None
 ) -> tuple[IdentityProvider, dict[str, Any]]:
-    try:
+    with _identity_provider_mutation_transaction():
         provider = database_credential_candidate(configuration, service_secret)
         db.session.add(provider)
         db.session.flush()
         feedback = stage_identity_provider_mutation(actor=actor, provider=provider, created=True, previous_enabled=None)
         db.session.commit()
-    except Exception:
-        db.session.rollback()
-        raise
     return provider, feedback
 
 
@@ -399,7 +409,7 @@ def update_identity_provider(
     service_secret: str | None = None,
 ) -> tuple[IdentityProvider, int, dict[str, Any]]:
     revoked_identity_count = 0
-    try:
+    with _identity_provider_mutation_transaction():
         # Serialize enabled-state transitions on the provider row. A plain
         # in-memory value loaded before a concurrent update is not authoritative.
         was_enabled = bool(
@@ -437,9 +447,6 @@ def update_identity_provider(
             revoked_identity_count=revoked_identity_count,
         )
         db.session.commit()
-    except Exception:
-        db.session.rollback()
-        raise
     return provider, revoked_identity_count, feedback
 
 

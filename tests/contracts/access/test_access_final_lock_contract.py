@@ -376,8 +376,9 @@ def test_identity_provider_registry_mutations_stage_success_before_commit() -> N
     update = service.split('def update_identity_provider(', 1)[1].split('def commit_identity_projection(', 1)[0]
     for mutation in (create, update):
         assert mutation.index('stage_identity_provider_mutation(') < mutation.index('db.session.commit()')
-        assert 'except Exception:' in mutation
-        assert 'db.session.rollback()' in mutation
+        assert mutation.index('with _identity_provider_mutation_transaction():') < mutation.index(
+            'stage_identity_provider_mutation('
+        )
     assert create.index('db.session.flush()') < create.index('stage_identity_provider_mutation(')
     assert update.index('revoke_disabled_provider_session_generations(provider)') < update.index(
         'stage_identity_provider_mutation('

@@ -1,7 +1,9 @@
 """Identity Provider disablement revokes previously issued sessions (#2982)."""
 
+from asyncio import CancelledError
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import Mock
 
 import pytest
 from sqlalchemy.exc import SQLAlchemyError
@@ -176,6 +178,51 @@ def test_provider_disable_and_session_revocation_rollback_together_on_sql_failur
     assert session.rollbacks == 1
     assert session.query_stub.calls == 1
     assert session.commits == (1 if phase == 'commit' else 0)
+
+
+def test_cancelled_provider_creation_rolls_back_staged_provider_and_audit(monkeypatch):
+    events = []
+    cancellation = CancelledError('provider commit interrupted')
+    provider = SimpleNamespace(id=7)
+
+    def interrupt():
+        events.append('commit_attempt')
+        raise cancellation
+
+    session = SimpleNamespace(
+        add=Mock(side_effect=lambda row: events.append('add')),
+        flush=lambda: events.append('flush'),
+        commit=interrupt,
+        rollback=lambda: events.append('rollback'),
+    )
+    monkeypatch.setattr(service.db, 'session', session)
+    monkeypatch.setattr(service, 'database_credential_candidate', Mock(return_value=provider))
+    monkeypatch.setattr(service, 'stage_identity_provider_mutation', lambda **kwargs: events.append('audit'))
+
+    with pytest.raises(CancelledError) as raised:
+        service.create_identity_provider(SimpleNamespace(), actor=User(id=1))
+
+    assert raised.value is cancellation
+    session.add.assert_called_once_with(provider)
+    assert events == ['add', 'flush', 'audit', 'commit_attempt', 'rollback']
+
+
+def test_cancelled_provider_disablement_rolls_back_staged_revocation_and_audit(monkeypatch):
+    provider, session, config = _install(monkeypatch, was_enabled=True, requested_enabled=False)
+    cancellation = CancelledError('provider commit interrupted')
+
+    def interrupt():
+        session.events.append('commit_attempt')
+        raise cancellation
+
+    monkeypatch.setattr(session, 'commit', interrupt)
+    with pytest.raises(CancelledError) as raised:
+        service.update_identity_provider(provider, config, actor=User(id=1))
+
+    assert raised.value is cancellation
+    assert session.query_stub.calls == 1
+    assert session.rollbacks == 1
+    assert session.events == ['lock', 'refresh', 'query', 'stage', 'commit_attempt', 'rollback']
 
 
 def test_generation_change_revokes_all_old_cookies_even_after_reenable() -> None:
