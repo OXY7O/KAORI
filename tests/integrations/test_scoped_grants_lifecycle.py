@@ -1,5 +1,6 @@
 """#2724: scope grant transitions require independent approver and atomic audit."""
 
+from asyncio import CancelledError
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -192,6 +193,53 @@ def test_audit_write_failure_rolls_back_approval(scope_store, monkeypatch):
     db.session.expire_all()
     assert db.session.get(ScopeAccessPolicy, policy.id).current_revision == 1
     assert ScopeAccessPolicyRevision.query.filter_by(policy_id=policy.id).count() == 1
+
+
+@pytest.mark.parametrize('transition', ['request', 'approve', 'revoke'])
+def test_interrupted_scope_grant_rolls_back_revision_and_staged_audit(scope_store, monkeypatch, transition):
+    ids = scope_store
+    policy_id = None
+    expected_revision = 0
+    if transition != 'request':
+        policy_id = _request(ids).id
+        expected_revision = 1
+    if transition == 'revoke':
+        scoped_grants.approve_scope_grant(policy_id=policy_id, approver_user_id=ids['approver'], expected_revision=1)
+        expected_revision = 2
+
+    audit_count = Notification.query.count()
+    original_audit = scoped_grants.stage_operational_activity
+    cancellation = CancelledError('scope grant interrupted')
+    events = []
+
+    def interrupt_after_audit(**kwargs):
+        original_audit(**kwargs)
+        db.session.flush()
+        events.append(kwargs['event_type'])
+        raise cancellation
+
+    monkeypatch.setattr(scoped_grants, 'stage_operational_activity', interrupt_after_audit)
+    with pytest.raises(CancelledError) as raised:
+        if transition == 'request':
+            _request(ids)
+        elif transition == 'approve':
+            scoped_grants.approve_scope_grant(
+                policy_id=policy_id, approver_user_id=ids['approver'], expected_revision=expected_revision
+            )
+        else:
+            scoped_grants.revoke_scope_grant(
+                policy_id=policy_id, actor_user_id=ids['requester'], expected_revision=expected_revision
+            )
+
+    assert raised.value is cancellation
+    assert len(events) == 1
+    assert not db.session().in_transaction()
+    assert Notification.query.count() == audit_count
+    assert ScopeAccessPolicyRevision.query.count() == expected_revision
+    if policy_id is None:
+        assert ScopeAccessPolicy.query.count() == 0
+    else:
+        assert db.session.get(ScopeAccessPolicy, policy_id).current_revision == expected_revision
 
 
 def test_foreign_mount_and_unauthorized_actor_fail_closed(scope_store):

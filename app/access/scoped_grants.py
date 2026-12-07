@@ -6,6 +6,8 @@ The policy evaluator and Vault Secret Registry are intentionally NOT enabled.
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
@@ -117,6 +119,18 @@ def _persisted_window(value: datetime) -> datetime:
     if not isinstance(value, datetime):
         raise ScopedGrantRejected('Persisted grant validity is unavailable.')
     return value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
+
+
+@contextmanager
+def _rollback_incomplete_grant_transition() -> Iterator[None]:
+    """Release pending revisions and audit on failure or cancellation."""
+    completed = False
+    try:
+        yield
+        completed = True
+    finally:
+        if not completed:
+            db.session.rollback()
 
 
 def commit_scope_grant_transition(
@@ -254,7 +268,7 @@ def _request_grant(
     revision.effective_until = ends
     revision.requested_by_user_id = actor_user_id
     revision.change_reason = reason_code
-    try:
+    with _rollback_incomplete_grant_transition():
         db.session.add(policy)
         db.session.add(revision)
         db.session.flush()
@@ -265,9 +279,6 @@ def _request_grant(
             event_type='access_scope_grant_requested',
             label='Scoped Grant Requested',
         )
-    except Exception:
-        db.session.rollback()
-        raise
     return policy
 
 
@@ -297,7 +308,7 @@ def approve_scope_grant(
 ) -> ScopeAccessPolicy:
     """Independently approve an exact draft and commit mandatory audit atomically."""
     require_scope_grant_administrator(approver_user_id)
-    try:
+    with _rollback_incomplete_grant_transition():
         policy, current = _lock_current(policy_id)
         if (
             expected_revision != policy.current_revision
@@ -335,9 +346,6 @@ def approve_scope_grant(
             event_type='access_scope_grant_approved',
             label='Scoped Grant Approved',
         )
-    except Exception:
-        db.session.rollback()
-        raise
     return policy
 
 
@@ -349,7 +357,7 @@ def revoke_scope_grant(
 ) -> ScopeAccessPolicy:
     """Immediately revoke a current active grant, retaining immutable history."""
     require_scope_grant_administrator(actor_user_id)
-    try:
+    with _rollback_incomplete_grant_transition():
         policy, current = _lock_current(policy_id)
         if (
             policy.scope_level == 'credential_issuer'
@@ -377,7 +385,4 @@ def revoke_scope_grant(
             event_type='access_scope_grant_revoked',
             label='Scoped Grant Revoked',
         )
-    except Exception:
-        db.session.rollback()
-        raise
     return policy
