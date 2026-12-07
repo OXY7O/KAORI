@@ -14,6 +14,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import selectinload
 
 from app.extensions.db import db
+from app.integrations.secrets_management.secrets_pki.commit_transaction import rollback_incomplete_evidence_commit
 from app.integrations.secrets_management.secrets_pki.providers.kv2_metadata import (
     KV2CollectionEvidence,
     KV2SecretEvidence,
@@ -131,7 +132,7 @@ def _commit_inventory(
     # integration identity is locked before provider row, then mount state.
     # An approved mount revoked while the worker was reading cannot be
     # committed under a stale pre-collection authorization decision.
-    try:
+    with rollback_incomplete_evidence_commit():
         identity = db.session.execute(
             select(IntegrationInstance)
             .where(IntegrationInstance.id == integration_instance_id)
@@ -251,9 +252,6 @@ def _commit_inventory(
                 delivery_policy='audit_only',
             )
         db.session.commit()
-    except Exception:
-        db.session.rollback()
-        raise
 
     return KV2CommitSummary(
         integration_instance_id=integration_instance_id,
