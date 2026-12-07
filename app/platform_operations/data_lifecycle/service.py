@@ -6,6 +6,7 @@ from typing import Any
 
 from flask import current_app, url_for
 from flask_wtf.csrf import validate_csrf
+from sqlalchemy.exc import SQLAlchemyError
 from werkzeug.datastructures import MultiDict
 
 from app.access.authentication.mfa.service import require_personal_factor_assurance
@@ -50,14 +51,20 @@ def _check_audit_event_governance(domain_name: str, user_id: int) -> None:
         raise PermissionError('AuditEvent lifecycle requires authorized local Super Admin.')
 
 
+class _LifecyclePolicyRejected(ValueError):
+    """A submitted lifecycle policy is outside the domain's allowed operations."""
+
+
 def update_lifecycle_policy(*, domain_name: str, values: Mapping[str, Any], user_id: int) -> dict[str, Any]:
     _check_audit_event_governance(domain_name, user_id)
     domain = get_archive_domain(domain_name)
     fallback = domain.build_policy()
+    committed = False
+    failure: _LifecyclePolicyRejected | SQLAlchemyError | None = None
     try:
         settings = dict(fallback.settings or {})
         if not getattr(domain, 'cleanup_supported', True) and str(values.get('operation_mode') or '') != 'archive_only':
-            raise ValueError('This domain supports Archive Only; hot cleanup is not admitted.')
+            raise _LifecyclePolicyRejected('This domain supports Archive Only; hot cleanup is not admitted.')
         batch_size = _int_value(values, 'batch_size', fallback.batch_size)
         if domain_name == 'job_execution':
             settings['workload_retention_days'] = {
@@ -101,33 +108,44 @@ def update_lifecycle_policy(*, domain_name: str, values: Mapping[str, Any], user
             ),
             settings=settings,
         )
-        return record_operational_activity(
-            delivery_policy=OperationalDeliveryPolicy.DECK_ON_FAILURE,
-            user_id=user_id,
-            event_type='data_lifecycle_policy_updated',
-            status='success',
-            title='Data lifecycle policy updated',
-            message=f'{domain_name.replace("_", " ").title()} now uses the updated retention and archive policy.',
-            detail='The new boundary is applied by future previews and lifecycle jobs.',
-            action_url=url_for('platform_operations.data_lifecycle.index', domain=domain_name),
-            action_label='Open Data Lifecycle',
-            action_icon='archive-restore',
-            metadata={'domain': domain_name},
-        )
-    except Exception as exc:
-        db.session.rollback()
-        current_app.logger.exception('Could not update data lifecycle policy.')
+        committed = True
+    except (_LifecyclePolicyRejected, SQLAlchemyError) as exc:
+        failure = exc
+    finally:
+        if not committed:
+            db.session.rollback()
+
+    if failure is not None:
+        current_app.logger.warning('Could not update data lifecycle policy (%s).', type(failure).__name__)
         return record_operational_activity(
             delivery_policy=OperationalDeliveryPolicy.DECK_ON_FAILURE,
             user_id=user_id,
             event_type='data_lifecycle_policy_update_failed',
             status='error',
             title='Data lifecycle policy update failed',
-            message=f'The policy was not changed because of {type(exc).__name__}.',
-            detail='Review the submitted retention values and application logs before retrying.',
+            message=(
+                'This domain supports Archive Only; hot cleanup is not admitted.'
+                if isinstance(failure, _LifecyclePolicyRejected)
+                else 'KAORI could not confirm that the policy update was saved.'
+            ),
+            detail='Review the current policy and submitted values before retrying.',
             action_url=url_for('platform_operations.data_lifecycle.index', domain=domain_name),
-            metadata={'domain': domain_name, 'error_type': type(exc).__name__},
+            metadata={'domain': domain_name, 'error_type': type(failure).__name__},
         )
+
+    return record_operational_activity(
+        delivery_policy=OperationalDeliveryPolicy.DECK_ON_FAILURE,
+        user_id=user_id,
+        event_type='data_lifecycle_policy_updated',
+        status='success',
+        title='Data lifecycle policy updated',
+        message=f'{domain_name.replace("_", " ").title()} now uses the updated retention and archive policy.',
+        detail='The new boundary is applied by future previews and lifecycle jobs.',
+        action_url=url_for('platform_operations.data_lifecycle.index', domain=domain_name),
+        action_label='Open Data Lifecycle',
+        action_icon='archive-restore',
+        metadata={'domain': domain_name},
+    )
 
 
 def queue_lifecycle_execution(*, domain_name: str, mode: str, user_id: int) -> dict[str, Any]:
