@@ -104,6 +104,7 @@ def decide_origin(provider: str, endpoint: str, *, approved: bool, evidence_refe
     evidence = evidence_reference.strip()
     if not 1 <= len(evidence) <= 500 or any(ord(ch) < 32 or ord(ch) == 127 for ch in evidence):
         raise ValueError('A bounded network admission evidence reference is required.')
+    committed = False
     try:
         acquire_resource_admission_locks(f'integration-origin:{provider}:{origin}')
         row = IntegrationOriginApproval.query.filter_by(provider_key=provider, origin=origin).one_or_none()
@@ -128,9 +129,12 @@ def decide_origin(provider: str, endpoint: str, *, approved: bool, evidence_refe
             delivery_policy='audit_only',
         )
         db.session.commit()
-    except Exception:
-        db.session.rollback()
-        raise
+        committed = True
+    finally:
+        if not committed:
+            # Release the transaction-scoped lock and discard the staged
+            # decision and audit even if the operation was interrupted.
+            db.session.rollback()
 
 
 def list_origin_approvals(*, page: int = 1, per_page: int = 5):
