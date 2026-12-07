@@ -1,5 +1,6 @@
 """AL-05 observe-only committed evidence, bounds and freshness contracts."""
 
+from asyncio import CancelledError
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -7,8 +8,14 @@ from unittest.mock import Mock
 import pytest
 from flask import Flask
 from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.orm.attributes import set_committed_value
 
+from app.extensions.db import db
 from app.intelligence.alert_signals import authentication as signal
+from app.models.alert_signal import AlertSignalSnapshot
+from app.models.notification import Notification
+from app.models.rbac import Role
+from app.models.user import User
 
 
 def _login(reason: str = 'invalid_credentials', ip: str = '192.0.2.1') -> dict[str, str]:
@@ -110,9 +117,85 @@ def test_atomic_worker_boundary(monkeypatch: pytest.MonkeyPatch, case: str) -> N
         assert len(recipients) == signal.MAX_RECIPIENTS and payload['recipient_limit_reached']
         assert snap.payload_json == payload
         store.commit.assert_called_once()
+    if case == 'same_window':
+        store.rollback.assert_called_once()
+    elif case in ('disabled', 'success'):
+        store.rollback.assert_not_called()
     if case == 'disabled':
         lock.assert_not_called()
         store.execute.assert_not_called()
+
+
+def test_interrupted_worker_restores_aggregate_and_discards_staged_notification(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    app = Flask(__name__)
+    app.config.update(AUTH_ABUSE_SIGNAL_ENABLED=True, SQLALCHEMY_DATABASE_URI='sqlite://')
+    db.init_app(app)
+    now = datetime(2026, 11, 28, 12, 20, tzinfo=UTC)
+    start, end = signal.closed_window(now)
+    baseline = {'schema_version': 1, 'coverage': 'bounded_window', 'indicators': []}
+    with app.app_context():
+        tables = [Role.__table__, User.__table__, AlertSignalSnapshot.__table__, Notification.__table__]
+        db.Model.metadata.create_all(bind=db.engine, tables=tables)
+        session = db.session()
+        snapshot = AlertSignalSnapshot(
+            domain=signal.DOMAIN,
+            asset_key=signal.ASSET_KEY,
+            signal_key=signal.SIGNAL_KEY,
+            status='ready',
+            generated_at=start,
+            expires_at=end,
+            payload_json=baseline,
+        )
+        event = Notification(
+            event_type='authentication',
+            actor_key='unauthenticated',
+            title='Synthetic control observation',
+            message='Local transaction test',
+            metadata_json=_security('lockout_threshold_reached'),
+            created_at=start + timedelta(minutes=1),
+        )
+        session.add_all([snapshot, event])
+        session.flush()
+        snapshot_id = snapshot.id
+        session.commit()
+
+        # Substitute only the PostgreSQL clock and lock in this SQLite transaction test.
+        repository = Mock(wraps=session)
+        repository.get_bind.return_value = SimpleNamespace(dialect=SimpleNamespace(name='postgresql'))
+        repository.execute.side_effect = lambda statement: (
+            Mock(**{'scalar_one.return_value': now})
+            if 'clock_timestamp' in str(statement)
+            else session.execute(statement)
+        )
+        monkeypatch.setattr(signal, 'db', SimpleNamespace(session=repository))
+
+        def load_snapshot():
+            row = session.get(AlertSignalSnapshot, snapshot_id)
+            assert row is not None and row.generated_at is not None
+            set_committed_value(row, 'generated_at', row.generated_at.replace(tzinfo=UTC))
+            return row
+
+        monkeypatch.setattr(signal, '_snapshot_locked', load_snapshot)
+        interruption = CancelledError('synthetic interruption before commit')
+
+        def flush_then_interrupt():
+            session.flush()
+            assert snapshot.generated_at == end
+            assert snapshot.payload_json != baseline
+            assert Notification.query.count() == 2
+            raise interruption
+
+        repository.commit.side_effect = flush_then_interrupt
+        with pytest.raises(CancelledError) as raised:
+            signal.refresh_authentication_abuse_signal()
+
+        assert raised.value is interruption
+        assert not session.in_transaction()
+        assert snapshot.payload_json == baseline
+        assert snapshot.generated_at == start.replace(tzinfo=None)
+        assert Notification.query.count() == 1
 
 
 @pytest.mark.parametrize('state', ('missing', 'unavailable', 'stale', 'partial', 'fresh'))

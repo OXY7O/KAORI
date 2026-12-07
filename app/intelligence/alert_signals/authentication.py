@@ -173,6 +173,7 @@ def refresh_authentication_abuse_signal() -> dict[str, Any]:
     """Commit one bounded aggregate and optional notifications, or roll back all."""
     if not current_app.config.get('AUTH_ABUSE_SIGNAL_ENABLED'):
         return {'state': 'disabled'}
+    committed = False
     try:
         if db.session.get_bind().dialect.name != 'postgresql':
             raise RuntimeError('Authentication abuse observation requires PostgreSQL.')
@@ -181,7 +182,6 @@ def refresh_authentication_abuse_signal() -> dict[str, Any]:
         snapshot = _snapshot_locked()
         previous = snapshot.generated_at
         if previous is not None and previous >= end:
-            db.session.rollback()
             return {'state': 'already_evaluated'}
         # Only materialize a bounded page from the existing time/event indexes.
         # Current recovery-principal classification is not historical proof.
@@ -238,10 +238,13 @@ def refresh_authentication_abuse_signal() -> dict[str, Any]:
         snapshot.last_attempt_at = now
         snapshot.last_error = None
         db.session.commit()
+        committed = True
         return {'state': 'observed', 'coverage': payload['coverage'], 'indicators': len(payload['indicators'])}
-    except Exception:
-        db.session.rollback()
-        raise
+    finally:
+        if not committed:
+            # Release the snapshot lock on no-op and discard staged snapshot
+            # and notification writes on failure or cancellation.
+            db.session.rollback()
 
 
 def read_authentication_abuse_signal() -> dict[str, Any]:
