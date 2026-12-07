@@ -1,6 +1,7 @@
 """Atomic selection receipts and retained-state recheck."""
 
-from contextlib import nullcontext
+from asyncio import CancelledError
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, Mock
@@ -122,6 +123,86 @@ def test_changed_retained_estate_does_not_select(monkeypatch):
             actor_id=1,
         )
     assert row.active_source == 'legacy' and row.phase == 'draining'
+
+
+@pytest.fixture
+def interrupted_fenced_commit(monkeypatch):
+    events = []
+    cancellation = CancelledError('storage commit interrupted')
+
+    @contextmanager
+    def scope(domain, *, exclusive):
+        assert domain == 'report' and exclusive
+        events.append('lock')
+        try:
+            yield
+        finally:
+            events.append('unlock')
+
+    def interrupt():
+        events.append('commit_attempt')
+        raise cancellation
+
+    db = Mock()
+    db.session.new = db.session.dirty = db.session.deleted = []
+    db.session.commit.side_effect = interrupt
+    db.session.rollback.side_effect = lambda: events.append('rollback')
+    monkeypatch.setattr(transition_coordinator, 'db', db)
+    monkeypatch.setattr(transition_coordinator, 'storage_runtime_lock', scope)
+    return events, cancellation
+
+
+@pytest.mark.parametrize('operation', ['renew', 'select'])
+def test_prepared_selection_interruption_rolls_back_before_unlock(monkeypatch, interrupted_fenced_commit, operation):
+    events, cancellation = interrupted_fenced_commit
+    receipt = _receipt()
+    row = SimpleNamespace(target_readiness=receipt)
+    monkeypatch.setattr(transition_coordinator, '_locked_authority', Mock(return_value=row))
+    monkeypatch.setattr(
+        transition_coordinator, 'bound_estate_fingerprint', Mock(return_value=receipt['estate_fingerprint'])
+    )
+    monkeypatch.setattr(transition_coordinator, 'stage_requested_target_readiness', Mock(return_value=(receipt, None)))
+    monkeypatch.setattr(transition_coordinator, '_stage_prepared_selection', Mock(return_value=receipt))
+    monkeypatch.setattr(transition_coordinator, 'require_transition_quiescence', Mock())
+    target = (
+        transition_coordinator.renew_prepared_transition
+        if operation == 'renew'
+        else transition_coordinator.commit_prepared_selection
+    )
+    with pytest.raises(CancelledError) as raised:
+        target('report', transition_id='c' * 32, expected_epoch=1, actor_id=1)
+    assert raised.value is cancellation
+    assert events == ['lock', 'commit_attempt', 'rollback', 'unlock']
+
+
+@pytest.mark.parametrize(
+    ('phase', 'epoch', 'recover'),
+    [
+        ('failed', 4, transition_coordinator.recover_failed_committed_transition),
+        ('draining', 3, transition_coordinator.recover_interrupted_committed_transition),
+    ],
+)
+def test_committed_recovery_interruption_rolls_back_before_unlock(
+    monkeypatch, interrupted_fenced_commit, phase, epoch, recover
+):
+    events, cancellation = interrupted_fenced_commit
+    row = SimpleNamespace(
+        active_source='committed',
+        active_backend='s3',
+        active_revision='a' * 32,
+        active_receipt=_receipt(),
+        phase=phase,
+        transition_id='f' * 32,
+    )
+    monkeypatch.setattr(transition_coordinator, '_locked_state', Mock(return_value=row))
+    monkeypatch.setattr(transition_coordinator, 'bound_estate_fingerprint', Mock(return_value='d' * 64))
+    monkeypatch.setattr(active_readiness, '_profile', Mock(return_value=('s3', 'a' * 32, 'b' * 64)))
+    monkeypatch.setattr(transition_coordinator, '_probe', Mock())
+    monkeypatch.setattr(transition_coordinator, 'stage_operational_activity', Mock())
+    with pytest.raises(CancelledError) as raised:
+        recover('report', transition_id='f' * 32, expected_epoch=epoch, actor_id=1)
+    assert raised.value is cancellation
+    assert events == ['lock', 'commit_attempt', 'rollback', 'unlock']
 
 
 @pytest.mark.parametrize(
