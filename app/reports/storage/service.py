@@ -8,7 +8,7 @@ from time import monotonic
 from typing import Any
 from uuid import uuid4
 
-from boto3.exceptions import RetriesExceededError
+from boto3.exceptions import RetriesExceededError, S3UploadFailedError
 from botocore.exceptions import BotoCoreError, ClientError
 from flask import current_app, g
 from sqlalchemy.exc import SQLAlchemyError
@@ -560,7 +560,7 @@ def save_report_file(
             object_key=object_key,
             content_type=content_type,
         )
-    except Exception:
+    except (OSError, ClientError, BotoCoreError, S3UploadFailedError):
         mark_report_storage_backend_unavailable(
             backend_name,
             source='artifact_write_failure',

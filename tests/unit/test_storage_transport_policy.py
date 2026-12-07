@@ -1,6 +1,8 @@
 """Transport scope tests, including actual Botocore before-send event routing."""
 
+from asyncio import CancelledError
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import boto3
 import pytest
@@ -80,3 +82,27 @@ def test_real_sdk_event_blocks_before_http_send(monkeypatch):
             client.head_bucket(Bucket='report-bucket')
     finally:
         client.close()
+
+
+@pytest.mark.parametrize('failure', [RuntimeError('hook could not be installed'), CancelledError('interrupted')])
+def test_failed_strict_s3_guard_registration_closes_unusable_client(monkeypatch, tmp_path, failure):
+    from app.artifact_storage.s3 import S3ArtifactStorage, S3TransportOptions
+
+    client = Mock()
+    client.meta.events.register_first.side_effect = failure
+    create_client = Mock(return_value=client)
+    monkeypatch.setattr('boto3.client', create_client)
+
+    with pytest.raises(type(failure)) as raised:
+        S3ArtifactStorage(
+            bucket='report-fixture',
+            cache_dir=tmp_path,
+            endpoint_url='https://storage.example.invalid',
+            access_key_id='test-only',
+            secret_access_key='test-only',
+            transport=S3TransportOptions(strict_profile=True, explicit_tls_trust=True),
+        )
+
+    assert raised.value is failure
+    create_client.assert_called_once()
+    assert [call[0] for call in client.method_calls] == ['meta.events.register_first', 'close']

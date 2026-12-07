@@ -97,11 +97,13 @@ class S3ArtifactStorage:
         self.client = boto3.client('s3', **client_kwargs)
         self._client_error = ClientError
         if origin_guard is not None:
+            guarded = False
             try:
                 self.client.meta.events.register_first('before-send.s3.*', origin_guard.before_send)
-            except Exception:
-                self.client.close()
-                raise
+                guarded = True
+            finally:
+                if not guarded:
+                    self.client.close()
 
     def save_file(
         self,
