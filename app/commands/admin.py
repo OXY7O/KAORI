@@ -144,6 +144,7 @@ def bootstrap_admin(prompt_password: bool = False) -> None:
         from app.artifact_storage.runtime_lock import storage_runtime_pair_lock
 
         with storage_runtime_pair_lock():
+            committed = False
             try:
                 if User.query.first() is not None:
                     raise click.ClickException('First administrator bootstrap is no longer virgin.')
@@ -151,9 +152,11 @@ def bootstrap_admin(prompt_password: bool = False) -> None:
                 db.session.flush()
                 stage_fresh_local_storage(actor_id=user.id)
                 db.session.commit()
-            except Exception:
-                db.session.rollback()
-                raise
+                committed = True
+            finally:
+                if not committed:
+                    # Discard the staged admin and selectors before releasing either fence.
+                    db.session.rollback()
     else:
         db.session.add(user)
         db.session.commit()
