@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import hashlib
 import os
+from collections.abc import Iterator
+from contextlib import contextmanager
 from copy import deepcopy
 from datetime import UTC, datetime
 from pathlib import Path
@@ -252,6 +254,19 @@ def _require_pair_arguments(epochs: dict[str, int], retained_revisions: dict[str
         raise RuntimeError('Paired Local reconciliation requires an isolated transaction.')
 
 
+@contextmanager
+def _reconciliation_transaction() -> Iterator[None]:
+    """Roll back unfinished work before releasing either runtime fence."""
+    with storage_runtime_pair_lock():
+        completed = False
+        try:
+            yield
+            completed = True
+        finally:
+            if not completed:
+                db.session.rollback()
+
+
 def prepare_reconciled_local_pair(
     *,
     expected_epochs: dict[str, int],
@@ -260,29 +275,24 @@ def prepare_reconciled_local_pair(
 ) -> dict[str, Any]:
     """Explicitly request Local for both domains; no implicit S3 fallback."""
     _require_pair_arguments(expected_epochs, retained_revisions)
-    with storage_runtime_pair_lock():
-        try:
-            require_transition_quiescence()
-            tokens = {
-                domain: stage_transition_intent(
-                    domain,
-                    backend='local',
-                    revision=None,
-                    expected_epoch=expected_epochs[domain],
-                    actor_id=actor_id,
-                )[0]
-                for domain in _DOMAINS
-            }
-            db.session.commit()
-            epochs = {domain: expected_epochs[domain] + 1 for domain in _DOMAINS}
-            result = _stage_pair(tokens, epochs, retained_revisions, actor_id=actor_id)
-            db.session.commit()
-            return result
-        except Exception:
-            # Both acknowledged drains survive. Sources remain intact and a
-            # matching copy may be reused during explicit resume.
-            db.session.rollback()
-            raise
+    with _reconciliation_transaction():
+        require_transition_quiescence()
+        tokens = {
+            domain: stage_transition_intent(
+                domain,
+                backend='local',
+                revision=None,
+                expected_epoch=expected_epochs[domain],
+                actor_id=actor_id,
+            )[0]
+            for domain in _DOMAINS
+        }
+        # Acknowledged drains survive an interrupted copy; explicit resume reuses matching copies.
+        db.session.commit()
+        epochs = {domain: expected_epochs[domain] + 1 for domain in _DOMAINS}
+        result = _stage_pair(tokens, epochs, retained_revisions, actor_id=actor_id)
+        db.session.commit()
+        return result
 
 
 def resume_reconciled_local_pair(
@@ -296,15 +306,11 @@ def resume_reconciled_local_pair(
     _require_pair_arguments(epochs, retained_revisions)
     if set(tokens) != set(_DOMAINS):
         raise ValueError('Exact paired transition tokens are required.')
-    with storage_runtime_pair_lock():
-        try:
-            require_transition_quiescence()
-            result = _stage_pair(tokens, epochs, retained_revisions, actor_id=actor_id)
-            db.session.commit()
-            return result
-        except Exception:
-            db.session.rollback()
-            raise
+    with _reconciliation_transaction():
+        require_transition_quiescence()
+        result = _stage_pair(tokens, epochs, retained_revisions, actor_id=actor_id)
+        db.session.commit()
+        return result
 
 
 def commit_reconciled_local_pair(
@@ -320,29 +326,25 @@ def commit_reconciled_local_pair(
     _require_pair_arguments(epochs, {domain: None for domain in _DOMAINS})
     if set(tokens) != set(_DOMAINS):
         raise ValueError('Exact paired transition tokens are required.')
-    with storage_runtime_pair_lock():
-        try:
-            require_transition_quiescence()
-            roots = {}
-            for domain in _DOMAINS:
-                state = _locked_authority(domain, tokens[domain], epochs[domain])
-                if state.active_source != 'legacy' or state.requested_backend != 'local':
-                    raise ValueError('Paired Local selection requires prepared legacy drains.')
-                roots[domain] = Path(require_local_profile(domain).root_dir)
-            if _roots_overlap(roots['report'], roots['archive']):
-                raise ValueError('Paired Local targets overlap.')
-            receipts = {
-                domain: _stage_prepared_selection(
-                    domain,
-                    transition_id=tokens[domain],
-                    expected_epoch=epochs[domain],
-                    actor_id=actor_id,
-                )
-                for domain in _DOMAINS
-            }
-            require_transition_quiescence()
-            db.session.commit()
-            return receipts
-        except Exception:
-            db.session.rollback()
-            raise
+    with _reconciliation_transaction():
+        require_transition_quiescence()
+        roots = {}
+        for domain in _DOMAINS:
+            state = _locked_authority(domain, tokens[domain], epochs[domain])
+            if state.active_source != 'legacy' or state.requested_backend != 'local':
+                raise ValueError('Paired Local selection requires prepared legacy drains.')
+            roots[domain] = Path(require_local_profile(domain).root_dir)
+        if _roots_overlap(roots['report'], roots['archive']):
+            raise ValueError('Paired Local targets overlap.')
+        receipts = {
+            domain: _stage_prepared_selection(
+                domain,
+                transition_id=tokens[domain],
+                expected_epoch=epochs[domain],
+                actor_id=actor_id,
+            )
+            for domain in _DOMAINS
+        }
+        require_transition_quiescence()
+        db.session.commit()
+        return receipts

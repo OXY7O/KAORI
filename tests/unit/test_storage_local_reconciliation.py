@@ -1,7 +1,8 @@
 """Non-destructive paired Local reconciliation and atomic selection contracts."""
 
 import hashlib
-from contextlib import nullcontext
+from asyncio import CancelledError
+from contextlib import contextmanager, nullcontext
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -112,6 +113,61 @@ def test_pair_selection_rolls_back_both_on_second_failure(monkeypatch, tmp_path)
     assert staged.call_count == 2
     session.commit.assert_not_called()
     session.rollback.assert_called_once()
+
+
+@pytest.mark.parametrize('operation', ['prepare', 'resume', 'commit'])
+def test_interrupted_pair_rolls_back_before_releasing_both_fences(monkeypatch, tmp_path, operation):
+    events = []
+    cancellation = CancelledError('paired storage work interrupted')
+
+    @contextmanager
+    def pair_lock():
+        events.append('lock')
+        try:
+            yield
+        finally:
+            events.append('unlock')
+
+    def interrupt(*args, **kwargs):
+        events.append('interrupt')
+        raise cancellation
+
+    session = Mock(new=[], dirty=[], deleted=[])
+    session.commit.side_effect = lambda: events.append('commit')
+    session.rollback.side_effect = lambda: events.append('rollback')
+    monkeypatch.setattr(reconciliation, 'db', SimpleNamespace(session=session))
+    monkeypatch.setattr(reconciliation, 'storage_runtime_pair_lock', pair_lock)
+    monkeypatch.setattr(reconciliation, 'require_transition_quiescence', Mock())
+    monkeypatch.setattr(reconciliation, 'stage_transition_intent', Mock(side_effect=[('a', {}), ('r', {})]))
+    monkeypatch.setattr(reconciliation, '_stage_pair', interrupt)
+    monkeypatch.setattr(
+        reconciliation,
+        '_locked_authority',
+        Mock(return_value=SimpleNamespace(active_source='legacy', requested_backend='local')),
+    )
+    monkeypatch.setattr(
+        local_profile, 'require_local_profile', lambda domain: SimpleNamespace(root_dir=str(tmp_path / domain))
+    )
+    monkeypatch.setattr(transition_coordinator, '_stage_prepared_selection', Mock(side_effect=[{}, cancellation]))
+
+    tokens = {'archive': 'a', 'report': 'r'}
+    epochs = {'archive': 1, 'report': 1}
+    retained_revisions = {'archive': None, 'report': None}
+    with pytest.raises(CancelledError) as raised:
+        if operation == 'prepare':
+            reconciliation.prepare_reconciled_local_pair(
+                expected_epochs={'archive': 0, 'report': 0}, retained_revisions=retained_revisions, actor_id=1
+            )
+        elif operation == 'resume':
+            reconciliation.resume_reconciled_local_pair(
+                tokens=tokens, epochs=epochs, retained_revisions=retained_revisions, actor_id=1
+            )
+        else:
+            reconciliation.commit_reconciled_local_pair(tokens=tokens, epochs=epochs, actor_id=1)
+
+    assert raised.value is cancellation
+    expected_work = {'prepare': ['commit', 'interrupt'], 'resume': ['interrupt'], 'commit': []}[operation]
+    assert events == ['lock', *expected_work, 'rollback', 'unlock']
 
 
 @pytest.mark.parametrize(
