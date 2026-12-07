@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from typing import Any
 
@@ -45,6 +46,18 @@ class ReportStorageSubmissionError(Exception):
         super().__init__(stage)
         self.stage = stage
         self.error = error
+
+
+@contextmanager
+def _rollback_unfinished_storage_submission() -> Iterator[None]:
+    """Release pending DB work on interruption; never commit or retry dispatch."""
+    completed = False
+    try:
+        yield
+        completed = True
+    finally:
+        if not completed:
+            db.session.rollback()
 
 
 def _candidate_actor(
@@ -225,7 +238,7 @@ def submit_report_s3_configuration(
 def save_report_storage_candidate(
     *, actor_id: int, session_identifier: object, fresh: bool, values: MultiDict[str, str]
 ) -> dict[str, Any]:
-    try:
+    with _rollback_unfinished_storage_submission():
         actor = _candidate_actor(
             actor_id=actor_id,
             session_identifier=session_identifier,
@@ -272,15 +285,12 @@ def save_report_storage_candidate(
         )
         db.session.commit()
         return feedback
-    except Exception:
-        db.session.rollback()
-        raise
 
 
 def submit_report_candidate_verification(
     *, actor_id: int, session_identifier: object, fresh: bool, values: MultiDict[str, str]
 ) -> tuple[int, str, JobExecution | None, bool]:
-    try:
+    with _rollback_unfinished_storage_submission():
         actor = _candidate_actor(
             actor_id=actor_id,
             session_identifier=session_identifier,
@@ -312,9 +322,6 @@ def submit_report_candidate_verification(
         outcome = enqueue_report_storage_candidate_verification(revision=revision, requested_by_user_id=actor_id)
         job, created = outcome.job, outcome.created
         return actor_id, revision, job, created
-    except Exception:
-        db.session.rollback()
-        raise
 
 
 def save_report_policy_configuration(
@@ -433,7 +440,7 @@ def submit_historical_report_reconnect(
     from app.reports.storage.historical_recovery import stage_reconnect
     from app.reports.storage.jobs import enqueue_historical_report_reconnect
 
-    try:
+    with _rollback_unfinished_storage_submission():
         if not development_report_storage():
             raise ValueError('Historical reconnect requires DEV PostgreSQL.')
         fields = {'csrf_token', 'reconnect_scope'}
@@ -485,6 +492,3 @@ def submit_historical_report_reconnect(
             ):
                 raise ValueError('Historical recovery was not queued.')
         return actor_id, outcome.job.id
-    except Exception:
-        db.session.rollback()
-        raise
