@@ -25,6 +25,10 @@ from app.integrations.observability.alert_source.providers.alertmanager.applicat
 from app.integrations.observability.alert_source.providers.alertmanager.application.presentation import (
     build_runtime_history_context,
 )
+from app.integrations.observability.alert_source.providers.alertmanager.application.queue_submission import (
+    AlertmanagerQueueUnconfirmed,
+    submit_alertmanager_job,
+)
 from app.integrations.observability.alert_source.providers.alertmanager.application.registration_web import (
     new_instance_response,
     test_new_instance_connection_response,
@@ -178,11 +182,26 @@ def refresh_runtime(instance_id: int) -> ResponseReturnValue:
         abort(404)
     is_htmx = is_htmx_request()
     try:
-        runtime_refresh_job, created = enqueue_runtime_health_refresh(
+        runtime_refresh_job, created = submit_alertmanager_job(
+            enqueue_runtime_health_refresh,
             integration_type='alert_source',
             integration_instance_id=instance.integration_instance_id,
             requested_by_user_id=int(current_user.id),
         )
+    except AlertmanagerQueueUnconfirmed as exc:
+        runtime_refresh_job = None
+        feedback = record_instance_activity(
+            user_id=int(current_user.id),
+            instance=instance,
+            event_type='alertmanager_runtime_refresh_enqueue_failed',
+            status='error',
+            title='Alertmanager runtime refresh queue status not confirmed',
+            message=f'KAORI could not confirm whether runtime health refresh was queued for {instance.name}.',
+            detail='Check Jobs & Executions before submitting again.',
+            metadata={'reason': exc.reason},
+            queue_feedback=not is_htmx,
+        )
+    else:
         feedback = record_instance_activity(
             user_id=int(current_user.id),
             instance=instance,
@@ -205,20 +224,6 @@ def refresh_runtime(instance_id: int) -> ResponseReturnValue:
                 'task_id': runtime_refresh_job.get('task_id'),
                 'queue': current_app.config.get('INTEGRATION_RUNTIME_CELERY_QUEUE', 'integration-runtime'),
             },
-            queue_feedback=not is_htmx,
-        )
-    except Exception as exc:
-        logger.exception('Could not enqueue Alertmanager runtime refresh for %s.', instance_id)
-        runtime_refresh_job = None
-        feedback = record_instance_activity(
-            user_id=int(current_user.id),
-            instance=instance,
-            event_type='alertmanager_runtime_refresh_enqueue_failed',
-            status='error',
-            title='Alertmanager runtime refresh not queued',
-            message=f'KAORI could not queue runtime health refresh for {instance.name}.',
-            detail='Verify Redis, the Celery broker, and the integration-runtime worker before retrying.',
-            metadata={'reason': type(exc).__name__},
             queue_feedback=not is_htmx,
         )
     if is_htmx:
@@ -286,11 +291,26 @@ def validate_instance(instance_id: int) -> ResponseReturnValue:
         abort(404)
     is_htmx = is_htmx_request()
     try:
-        validation_job, created = enqueue_instance_validation(
+        validation_job, created = submit_alertmanager_job(
+            enqueue_instance_validation,
             integration_type='alert_source',
             integration_instance_id=instance.integration_instance_id,
             requested_by_user_id=int(current_user.id),
         )
+    except AlertmanagerQueueUnconfirmed as exc:
+        validation_job = None
+        feedback = record_instance_activity(
+            user_id=int(current_user.id),
+            instance=instance,
+            event_type='alertmanager_full_validation_enqueue_failed',
+            status='error',
+            title='Alertmanager validation queue status not confirmed',
+            message=f'KAORI could not confirm whether Full Validation was queued for {instance.name}.',
+            detail='Check Jobs & Executions before submitting again.',
+            metadata={'reason': exc.reason},
+            queue_feedback=not is_htmx,
+        )
+    else:
         feedback = record_instance_activity(
             user_id=int(current_user.id),
             instance=instance,
@@ -313,20 +333,6 @@ def validate_instance(instance_id: int) -> ResponseReturnValue:
                 'task_id': validation_job.get('task_id'),
                 'queue': current_app.config.get('INTEGRATION_VALIDATION_CELERY_QUEUE', 'integration-validation'),
             },
-            queue_feedback=not is_htmx,
-        )
-    except Exception as exc:
-        logger.exception('Could not enqueue Alertmanager Full Validation for %s.', instance_id)
-        validation_job = None
-        feedback = record_instance_activity(
-            user_id=int(current_user.id),
-            instance=instance,
-            event_type='alertmanager_full_validation_enqueue_failed',
-            status='error',
-            title='Alertmanager validation not queued',
-            message=f'KAORI could not queue Full Validation for {instance.name}.',
-            detail='Verify Redis, the Celery broker, and the integration-validation worker before retrying.',
-            metadata={'reason': type(exc).__name__},
             queue_feedback=not is_htmx,
         )
     if is_htmx:
@@ -542,12 +548,27 @@ def validate_binding(instance_id: int, binding_id: int) -> ResponseReturnValue:
         abort(404)
     is_htmx = is_htmx_request()
     try:
-        validation_job, created = enqueue_binding_validation(
+        validation_job, created = submit_alertmanager_job(
+            enqueue_binding_validation,
             integration_type='alert_source',
             integration_instance_id=instance.integration_instance_id,
             binding_id=binding.id,
             requested_by_user_id=int(current_user.id),
         )
+    except AlertmanagerQueueUnconfirmed as exc:
+        validation_job = None
+        feedback = record_instance_activity(
+            user_id=int(current_user.id),
+            instance=instance,
+            event_type='alertmanager_binding_validation_enqueue_failed',
+            status='error',
+            title='Alertmanager binding validation queue status not confirmed',
+            message='KAORI could not confirm whether the alert identity validation was queued.',
+            detail='Check Jobs & Executions before submitting again.',
+            metadata={'binding_id': binding.id, 'reason': exc.reason},
+            queue_feedback=not is_htmx,
+        )
+    else:
         feedback = record_instance_activity(
             user_id=int(current_user.id),
             instance=instance,
@@ -573,20 +594,6 @@ def validate_binding(instance_id: int, binding_id: int) -> ResponseReturnValue:
                 'binding_id': binding.id,
                 'queue': current_app.config.get('INTEGRATION_VALIDATION_CELERY_QUEUE', 'integration-validation'),
             },
-            queue_feedback=not is_htmx,
-        )
-    except Exception as exc:
-        logger.exception('Could not enqueue Alertmanager binding validation for %s.', binding_id)
-        validation_job = None
-        feedback = record_instance_activity(
-            user_id=int(current_user.id),
-            instance=instance,
-            event_type='alertmanager_binding_validation_enqueue_failed',
-            status='error',
-            title='Alertmanager binding validation not queued',
-            message='KAORI could not queue the alert identity validation.',
-            detail='Verify Redis, the Celery broker, and the integration-validation worker before retrying.',
-            metadata={'binding_id': binding.id, 'reason': type(exc).__name__},
             queue_feedback=not is_htmx,
         )
     if is_htmx:
