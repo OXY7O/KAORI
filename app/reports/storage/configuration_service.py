@@ -6,9 +6,15 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
 
+from celery.exceptions import CeleryError
 from flask import current_app
 from flask_wtf.csrf import validate_csrf
+from kombu.exceptions import OperationalError as KombuOperationalError
+from redis.exceptions import RedisError
+from sqlalchemy.exc import SQLAlchemyError
 from werkzeug.datastructures import MultiDict
+from werkzeug.exceptions import BadRequest
+from wtforms.validators import ValidationError
 
 from app.access.authentication.mfa.service import require_personal_factor_assurance
 from app.access.authentication.session import parse_authenticated_user_identifier
@@ -143,6 +149,7 @@ def submit_report_s3_configuration(
     load_uploaded_ca: Callable[[], bytes | None],
 ) -> tuple[int, int]:
     stage = 'authorization'
+    completed = False
     try:
         actor = _candidate_actor(
             actor_id=actor_id,
@@ -214,10 +221,23 @@ def submit_report_s3_configuration(
         if outcome.job is None:
             raise ValueError('Storage verification was not queued.')
         job_id = outcome.job.id
+        completed = True
         return actor_id, job_id
-    except Exception as exc:
-        db.session.rollback()
-        raise ReportStorageSubmissionError(stage, exc) from exc
+    except (
+        BadRequest,
+        ValidationError,
+        ValueError,
+        RuntimeError,
+        OSError,
+        SQLAlchemyError,
+        RedisError,
+        CeleryError,
+        KombuOperationalError,
+    ) as exc:
+        raise ReportStorageSubmissionError(stage, exc) from None
+    finally:
+        if not completed:
+            db.session.rollback()
 
 
 def save_report_storage_candidate(
@@ -313,6 +333,7 @@ def save_report_policy_configuration(
     *, actor_id: int, session_identifier: object, fresh: bool, values: MultiDict[str, str]
 ) -> dict[str, Any]:
     stage = 'authorization'
+    completed = False
     try:
         actor = _candidate_actor(
             actor_id=actor_id,
@@ -348,16 +369,20 @@ def save_report_policy_configuration(
             },
         )
         db.session.commit()
+        completed = True
         return feedback
-    except Exception as exc:
-        db.session.rollback()
-        raise ReportStorageSubmissionError(stage, exc) from exc
+    except (BadRequest, ValidationError, ValueError, OSError, SQLAlchemyError) as exc:
+        raise ReportStorageSubmissionError(stage, exc) from None
+    finally:
+        if not completed:
+            db.session.rollback()
 
 
 def submit_report_local_configuration(
     *, actor_id: int, session_identifier: object, fresh: bool, values: MultiDict[str, str], has_files: bool
 ) -> tuple[int, int]:
     stage = 'authorization'
+    completed = False
     try:
         if not storage_configuration_available():
             raise ValueError('PostgreSQL storage configuration is required.')
@@ -412,10 +437,23 @@ def submit_report_local_configuration(
         if outcome.job is None:
             raise ValueError('Storage verification was not queued.')
         job_id = outcome.job.id
+        completed = True
         return actor_id, job_id
-    except Exception as exc:
-        db.session.rollback()
-        raise ReportStorageSubmissionError(stage, exc) from exc
+    except (
+        BadRequest,
+        ValidationError,
+        ValueError,
+        RuntimeError,
+        OSError,
+        SQLAlchemyError,
+        RedisError,
+        CeleryError,
+        KombuOperationalError,
+    ) as exc:
+        raise ReportStorageSubmissionError(stage, exc) from None
+    finally:
+        if not completed:
+            db.session.rollback()
 
 
 def submit_historical_report_reconnect(
