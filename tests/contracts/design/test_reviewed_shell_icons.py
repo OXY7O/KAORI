@@ -28,7 +28,7 @@ def test_quick_actions_triggers_preserve_reviewed_zap_geometry() -> None:
 
 def test_only_intelligence_workspace_preserves_reviewed_brain_circuit() -> None:
     sidebar = (NAVIGATION / 'sidebar.html').read_text(encoding='utf-8')
-    assert sidebar.count('reviewed_icons.workspace(item)') == 2
+    assert sidebar.count("reviewed_icons.workspace(item['key'], item['icon'])") == 2
     assert 'data-lucide="{{ child[\'icon\'] }}"' in sidebar
 
     icons = (
@@ -36,11 +36,11 @@ def test_only_intelligence_workspace_preserves_reviewed_brain_circuit() -> None:
         .get_template('components/navigation/_reviewed_shell_icons.html')
         .module
     )
-    icon = ElementTree.fromstring(icons.workspace({'key': 'intelligence', 'icon': 'brain-circuit'}))
+    icon = ElementTree.fromstring(icons.workspace('intelligence', 'brain-circuit'))
     assert icon.get('data-lucide') is None
     assert icon.get('aria-hidden') == 'true'
     assert icon[0].attrib['d'].startswith('M12 5a3 3 0 1 0-5.997.125')
 
-    other = ElementTree.fromstring(icons.workspace({'key': 'other', 'icon': 'brain-circuit'}))
+    other = ElementTree.fromstring(icons.workspace('other', 'brain-circuit'))
     assert other.tag == 'i'
     assert other.get('data-lucide') == 'brain-circuit'
