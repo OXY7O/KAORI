@@ -1,6 +1,8 @@
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
@@ -12,6 +14,8 @@ from kombu.exceptions import OperationalError as KombuOperationalError
 from redis.exceptions import RedisError
 from sqlalchemy.exc import SQLAlchemyError
 from werkzeug.datastructures import MultiDict
+from werkzeug.exceptions import BadRequest
+from wtforms.validators import ValidationError
 
 from app.access.authentication.mfa.service import require_personal_factor_assurance
 from app.access.authentication.session import parse_authenticated_user_identifier
@@ -387,6 +391,37 @@ class ArchiveStorageSubmissionError(Exception):
         self.error = error
 
 
+@dataclass(slots=True)
+class _ArchiveSubmission:
+    stage: str
+
+
+@contextmanager
+def _archive_submission(stage: str = 'authorization') -> Iterator[_ArchiveSubmission]:
+    submission = _ArchiveSubmission(stage)
+    completed = False
+    try:
+        yield submission
+        completed = True
+    except (
+        BadRequest,
+        ValidationError,
+        ValueError,
+        RuntimeError,
+        OSError,
+        SQLAlchemyError,
+        RedisError,
+        CeleryError,
+        KombuOperationalError,
+    ) as exc:
+        # The route exposes only approved stage/type messages. Keep the
+        # underlying exception available to that mapper without chaining it.
+        raise ArchiveStorageSubmissionError(submission.stage, exc) from None
+    finally:
+        if not completed:
+            db.session.rollback()
+
+
 def _storage_candidate_actor(
     *,
     actor_id: int,
@@ -485,8 +520,7 @@ def _enqueue_archive_configuration(
 def submit_archive_local_configuration(
     *, actor_id: int, session_identifier: str | None, fresh: bool, values: MultiDict[str, str], has_files: bool
 ) -> tuple[int, int]:
-    stage = 'authorization'
-    try:
+    with _archive_submission() as submission:
         if not storage_configuration_available():
             raise ValueError('PostgreSQL storage configuration is required.')
         actor = _storage_candidate_actor(
@@ -496,18 +530,18 @@ def submit_archive_local_configuration(
             values=values,
             simple_storage_configuration=True,
         )
-        stage = 'input'
+        submission.stage = 'input'
         fields = {'csrf_token', 'epoch', 'local_path'}
         if set(values) != fields or has_files or any(len(values.getlist(key)) != 1 for key in fields):
             raise ValueError('Invalid storage configuration.')
-        stage = 'selection'
+        submission.stage = 'selection'
         epoch = _archive_configuration_epoch(values)
-        stage = 'local_destination'
+        submission.stage = 'local_destination'
         local_path = str(validate_managed_local_directory(values['local_path'].strip(), domain='archive'))
         actor_id, generation = (actor.id, actor.auth_session_version)
-        stage = 'audit'
+        submission.stage = 'audit'
         db.session.commit()
-        stage = 'dispatch'
+        submission.stage = 'dispatch'
         job, _created = _enqueue_archive_configuration(
             actor_id=actor_id,
             auth_generation=generation,
@@ -518,9 +552,6 @@ def submit_archive_local_configuration(
         )
         job_id = job.id
         return actor_id, job_id
-    except Exception as exc:
-        db.session.rollback()
-        raise ArchiveStorageSubmissionError(stage, exc) from exc
 
 
 def save_archive_storage_configuration(
@@ -532,8 +563,7 @@ def save_archive_storage_configuration(
     has_files: bool,
     load_uploaded_ca: Callable[[], bytes | None],
 ) -> tuple[int, int, str, bool, bool, int | None]:
-    stage = 'authorization'
-    try:
+    with _archive_submission() as submission:
         explicit_tls = storage_configuration_available()
         combined = explicit_tls and values.get('configure_and_verify') == 'true'
         actor = _storage_candidate_actor(
@@ -554,7 +584,7 @@ def save_archive_storage_configuration(
             'access_key_id',
             'secret_access_key',
         }
-        stage = 'input'
+        submission.stage = 'input'
         if explicit_tls:
             fields.add('trust_mode')
         activate = combined and values.get('activate_storage') == 'true'
@@ -585,7 +615,7 @@ def save_archive_storage_configuration(
             uploaded_ca = load_uploaded_ca() if explicit_tls else None
             revision = save_candidate(values)
             if explicit_tls:
-                stage = 'candidate_target'
+                submission.stage = 'candidate_target'
                 db.session.flush()
                 stage_candidate_target(
                     'archive',
@@ -595,7 +625,7 @@ def save_archive_storage_configuration(
                     require_custom_ca_file=True,
                 )
         actor_id, generation = (actor.id, actor.auth_session_version)
-        stage = 'audit'
+        submission.stage = 'audit'
         stage_operational_activity(
             user_id=actor.id,
             event_type='archive_storage_database_candidate',
@@ -610,16 +640,12 @@ def save_archive_storage_configuration(
         )
         db.session.commit()
         return actor_id, generation, revision, combined, activate, epoch
-    except Exception as exc:
-        db.session.rollback()
-        raise ArchiveStorageSubmissionError(stage, exc) from exc
 
 
 def dispatch_archive_candidate_configuration(
     *, actor_id: int, generation: int, revision: str, activate: bool, epoch: int | None
 ) -> tuple[JobExecution, bool]:
-    stage = 'dispatch'
-    try:
+    with _archive_submission('dispatch'):
         if activate and epoch is not None:
             job, created = _enqueue_archive_configuration(
                 actor_id=actor_id, auth_generation=generation, epoch=epoch, backend='s3', revision=revision
@@ -627,16 +653,12 @@ def dispatch_archive_candidate_configuration(
         else:
             job, created = _enqueue_storage_candidate_verification(revision, actor_id)
         return job, created
-    except Exception as exc:
-        db.session.rollback()
-        raise ArchiveStorageSubmissionError(stage, exc) from exc
 
 
 def submit_archive_candidate_verification(
     *, actor_id: int, session_identifier: str | None, fresh: bool, values: MultiDict[str, str]
 ) -> tuple[int, str, JobExecution, bool]:
-    stage = 'authorization'
-    try:
+    with _archive_submission() as submission:
         simple_retry = storage_configuration_available() and values.get('simple_configuration') == 'true'
         actor = _storage_candidate_actor(
             actor_id=actor_id,
@@ -653,6 +675,7 @@ def submit_archive_candidate_verification(
         target_bound = stage_candidate_target('archive', revision)
         require_candidate_target(revision)
         actor_id = actor.id
+        submission.stage = 'audit'
         stage_operational_activity(
             user_id=actor_id,
             event_type='archive_storage_database_candidate',
@@ -666,8 +689,6 @@ def submit_archive_candidate_verification(
             },
         )
         db.session.commit()
+        submission.stage = 'dispatch'
         job, created = _enqueue_storage_candidate_verification(revision, actor_id)
         return actor_id, revision, job, created
-    except Exception as exc:
-        db.session.rollback()
-        raise ArchiveStorageSubmissionError(stage, exc) from exc
