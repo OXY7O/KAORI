@@ -7,11 +7,13 @@ import hashlib
 import json
 import re
 from collections.abc import Mapping
+from contextlib import ExitStack
 from datetime import UTC, datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from uuid import uuid4
 
+from botocore.exceptions import BotoCoreError, ClientError
 from flask import current_app
 from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
@@ -228,14 +230,22 @@ def verify_archive_synthetic_backend(backend: S3ArtifactStorage, root: Path) -> 
             )
     finally:
         cleanup_failed = False
-        for key in keys:
+
+        def delete_and_confirm(key: str) -> None:
+            nonlocal cleanup_failed
             try:
                 backend.delete(key)
                 cleanup_failed = backend.exists(key) or cleanup_failed
-            except Exception:
+            except (BotoCoreError, ClientError, OSError):
                 cleanup_failed = True
+
+        # Run all tracked cleanups once, even when a callback raises. Register
+        # in reverse so actual deletion still follows the attempted upload order.
+        with ExitStack() as cleanup:
+            for key in reversed(keys):
+                cleanup.callback(delete_and_confirm, key)
         if cleanup_failed:
-            raise RuntimeError('Synthetic object cleanup could not be confirmed.')
+            raise RuntimeError('Synthetic object cleanup could not be confirmed.') from None
 
 
 def load_archive_candidate_presentation() -> dict[str, object] | None:
