@@ -5,8 +5,10 @@ from datetime import UTC, datetime
 from typing import Any
 
 from botocore.exceptions import BotoCoreError, ClientError
+from celery.exceptions import CeleryError
 from flask import current_app, url_for
 from flask_wtf.csrf import validate_csrf
+from kombu.exceptions import OperationalError as KombuOperationalError
 from redis.exceptions import RedisError
 from sqlalchemy.exc import SQLAlchemyError
 from werkzeug.datastructures import MultiDict
@@ -29,6 +31,7 @@ from app.platform_operations.data_lifecycle.retention.tasks import (
     run_domain_retention_task,
     verify_archive_storage_candidate_task,
 )
+from app.platform_operations.data_lifecycle.retention.types import RetentionPolicy
 from app.platform_operations.data_lifecycle.storage_candidate import (
     require_candidate_target,
     save_candidate,
@@ -150,6 +153,40 @@ def update_lifecycle_policy(*, domain_name: str, values: Mapping[str, Any], user
     )
 
 
+def _lifecycle_execution_policy(domain_name: str, *, cleanup: bool) -> tuple[RetentionPolicy | None, dict[str, Any]]:
+    domain = get_archive_domain(domain_name)
+    if cleanup and not getattr(domain, 'cleanup_supported', True):
+        return None, {
+            'title': 'Archive-only safety boundary',
+            'message': 'Hot cleanup is not admitted for this evidence domain.',
+            'detail': 'Use Archive Only. Verified archives do not authorize deletion of the committed hot records.',
+            'reason': 'cleanup_not_admitted',
+        }
+    stored_policy = get_policy(domain_name)
+    policy = domain.build_policy()
+    if stored_policy is None or not policy.enabled:
+        return None, {
+            'title': (
+                'Data lifecycle policy is not persisted' if stored_policy is None else 'Data lifecycle policy is paused'
+            ),
+            'message': (
+                f'{domain_name.replace("_", " ").title()} must have an enabled persisted policy '
+                'before an archive job can be queued.'
+            ),
+            'detail': (
+                'Save the policy before execution so KAORI has an authoritative persisted lifecycle contract.'
+                if stored_policy is None
+                else (
+                    'Preview remains available while the policy is paused. Enable and save the policy before execution.'
+                )
+            ),
+            'action_label': 'Review Data Lifecycle',
+            'action_icon': 'archive-restore',
+            'reason': 'policy_missing' if stored_policy is None else 'policy_disabled',
+        }
+    return policy, {}
+
+
 def queue_lifecycle_execution(*, domain_name: str, mode: str, user_id: int) -> dict[str, Any]:
     _check_audit_event_governance(domain_name, user_id)
     normalized_mode = str(mode or '').strip().lower()
@@ -167,119 +204,105 @@ def queue_lifecycle_execution(*, domain_name: str, mode: str, user_id: int) -> d
         )
 
     cleanup = normalized_mode == 'archive_and_cleanup'
+    queued: tuple[JobExecution, bool] | None = None
+    rejection: dict[str, Any] = {}
+    failure: Exception | None = None
+    completed = False
     try:
-        domain = get_archive_domain(domain_name)
-        if cleanup and not getattr(domain, 'cleanup_supported', True):
-            return record_operational_activity(
-                delivery_policy=OperationalDeliveryPolicy.DECK_ON_FAILURE,
-                user_id=user_id,
-                event_type='data_lifecycle_execution_rejected',
-                status='warning',
-                title='Archive-only safety boundary',
-                message='Hot cleanup is not admitted for this evidence domain.',
-                detail='Use Archive Only. Verified archives do not authorize deletion of the committed hot records.',
-                action_url=url_for('platform_operations.data_lifecycle.index', domain=domain_name),
-                metadata={'domain': domain_name, 'mode': normalized_mode, 'reason': 'cleanup_not_admitted'},
+        policy, rejection = _lifecycle_execution_policy(domain_name, cleanup=cleanup)
+        if policy is not None:
+            queued = enqueue_canonical_job(
+                task=run_domain_retention_task,
+                task_kwargs={
+                    'domain_name': domain_name,
+                    'cleanup': cleanup,
+                    'trigger_type': 'manual',
+                    'requested_by_user_id': user_id,
+                },
+                job_type='data_lifecycle',
+                operation=normalized_mode,
+                queue_name=str(current_app.config.get('RETENTION_CELERY_QUEUE', 'maintenance')),
+                workload_class='maintenance',
+                requested_by_user_id=user_id,
+                resource_group=f'data-lifecycle:{domain_name}',
+                scope_type='data_domain',
+                scope_key=domain_name,
+                parameters={
+                    'domain': domain_name,
+                    'mode': normalized_mode,
+                    'retention_days': policy.retention_days,
+                    'archive_retention_days': policy.archive_retention_days,
+                },
+                payload={'trigger_type': 'manual'},
+                max_attempts=2,
             )
-        stored_policy = get_policy(domain_name)
-        policy = domain.build_policy()
-        if stored_policy is None or not policy.enabled:
-            reason = 'policy_missing' if stored_policy is None else 'policy_disabled'
-            title = (
-                'Data lifecycle policy is not persisted' if stored_policy is None else 'Data lifecycle policy is paused'
-            )
-            detail = (
-                'Save the policy before execution so KAORI has an authoritative persisted lifecycle contract.'
-                if stored_policy is None
-                else (
-                    'Preview remains available while the policy is paused. Enable and save the policy before execution.'
-                )
-            )
-            return record_operational_activity(
-                delivery_policy=OperationalDeliveryPolicy.DECK_ON_FAILURE,
-                user_id=user_id,
-                event_type='data_lifecycle_execution_rejected',
-                status='warning',
-                title=title,
-                message=(
-                    f'{domain_name.replace("_", " ").title()} must have an enabled persisted policy '
-                    'before an archive job can be queued.'
-                ),
-                detail=detail,
-                action_url=url_for('platform_operations.data_lifecycle.index', domain=domain_name),
-                action_label='Review Data Lifecycle',
-                action_icon='archive-restore',
-                metadata={'domain': domain_name, 'mode': normalized_mode, 'reason': reason},
-            )
+        completed = True
+    except (ValueError, RuntimeError, CeleryError, KombuOperationalError, OSError, RedisError, SQLAlchemyError) as exc:
+        # Dispatch uses RuntimeError for an unavailable storage guard/task ID,
+        # job quotas, and other domain admission failures.
+        failure = exc
+    finally:
+        if not completed:
+            db.session.rollback()
 
-        job, created = enqueue_canonical_job(
-            task=run_domain_retention_task,
-            task_kwargs={
-                'domain_name': domain_name,
-                'cleanup': cleanup,
-                'trigger_type': 'manual',
-                'requested_by_user_id': user_id,
-            },
-            job_type='data_lifecycle',
-            operation=normalized_mode,
-            queue_name=str(current_app.config.get('RETENTION_CELERY_QUEUE', 'maintenance')),
-            workload_class='maintenance',
-            requested_by_user_id=user_id,
-            resource_group=f'data-lifecycle:{domain_name}',
-            scope_type='data_domain',
-            scope_key=domain_name,
-            parameters={
-                'domain': domain_name,
-                'mode': normalized_mode,
-                'retention_days': policy.retention_days,
-                'archive_retention_days': policy.archive_retention_days,
-            },
-            payload={'trigger_type': 'manual'},
-            max_attempts=2,
-        )
-        return record_operational_activity(
-            delivery_policy=OperationalDeliveryPolicy.DECK_ON_FAILURE,
-            user_id=user_id,
-            event_type='data_lifecycle_execution_requested',
-            status='info',
-            title='Data lifecycle execution queued' if created else 'Data lifecycle execution already active',
-            message=(
-                f'{domain_name.replace("_", " ").title()} archive processing was queued.'
-                if created
-                else (
-                    f'{domain_name.replace("_", " ").title()} already has an active lifecycle job; '
-                    'this request was attached to it.'
-                )
-            ),
-            detail='KAORI writes and verifies the archive before cleanup can begin.',
-            action_url=url_for('jobs.executions'),
-            action_label='Open Jobs & Executions',
-            action_icon='list-checks',
-            metadata={
-                'domain': domain_name,
-                'mode': normalized_mode,
-                'job_execution_id': job.id,
-                'celery_task_id': job.celery_task_id,
-                'created': created,
-                # Foreground acknowledgment is a toast; the canonical job
-                # already appears in Notification Deck → Active Work.
-                'feedback_delivery': 'toast',
-            },
-        )
-    except Exception as exc:
-        db.session.rollback()
-        current_app.logger.exception('Could not queue data lifecycle execution.')
+    if failure is not None:
+        error_type = type(failure).__name__
+        current_app.logger.warning('Could not confirm data lifecycle queue submission (%s).', error_type)
         return record_operational_activity(
             delivery_policy=OperationalDeliveryPolicy.DECK_ON_FAILURE,
             user_id=user_id,
             event_type='data_lifecycle_execution_queue_failed',
             status='error',
-            title='Data lifecycle execution was not queued',
-            message=f'The request failed because of {type(exc).__name__}.',
-            detail='No archive was created and no hot record was removed.',
-            action_url=url_for('platform_operations.data_lifecycle.index', domain=domain_name),
-            metadata={'domain': domain_name, 'error_type': type(exc).__name__},
+            title='Data lifecycle queue submission not confirmed',
+            message='KAORI could not confirm whether the request was queued.',
+            detail='Check Jobs & Executions before submitting again.',
+            action_url=url_for('jobs.executions'),
+            metadata={'domain': domain_name, 'error_type': error_type},
         )
+
+    # Feedback is not part of policy admission or the canonical dispatcher.
+    if queued is None:
+        reason = rejection.pop('reason')
+        return record_operational_activity(
+            delivery_policy=OperationalDeliveryPolicy.DECK_ON_FAILURE,
+            user_id=user_id,
+            event_type='data_lifecycle_execution_rejected',
+            status='warning',
+            action_url=url_for('platform_operations.data_lifecycle.index', domain=domain_name),
+            metadata={'domain': domain_name, 'mode': normalized_mode, 'reason': reason},
+            **rejection,
+        )
+
+    job, created = queued
+    return record_operational_activity(
+        delivery_policy=OperationalDeliveryPolicy.DECK_ON_FAILURE,
+        user_id=user_id,
+        event_type='data_lifecycle_execution_requested',
+        status='info',
+        title='Data lifecycle execution queued' if created else 'Data lifecycle execution already active',
+        message=(
+            f'{domain_name.replace("_", " ").title()} archive processing was queued.'
+            if created
+            else (
+                f'{domain_name.replace("_", " ").title()} already has an active lifecycle job; '
+                'this request was attached to it.'
+            )
+        ),
+        detail='KAORI writes and verifies the archive before cleanup can begin.',
+        action_url=url_for('jobs.executions'),
+        action_label='Open Jobs & Executions',
+        action_icon='list-checks',
+        metadata={
+            'domain': domain_name,
+            'mode': normalized_mode,
+            'job_execution_id': job.id,
+            'celery_task_id': job.celery_task_id,
+            'created': created,
+            # Foreground acknowledgment is a toast; the canonical job
+            # already appears in Notification Deck → Active Work.
+            'feedback_delivery': 'toast',
+        },
+    )
 
 
 def verify_lifecycle_archive(*, archive_id: str, user_id: int) -> dict[str, Any]:
