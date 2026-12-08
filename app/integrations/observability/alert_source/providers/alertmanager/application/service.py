@@ -343,13 +343,25 @@ def test_alertmanager_form_connection(
     }
 
 
+@contextmanager
+def _rollback_failed_binding_write(*, commit: bool) -> Iterator[None]:
+    """Roll back owned binding operations before the caller records error feedback."""
+    try:
+        yield
+    except SQLAlchemyError:
+        if commit:
+            db.session.rollback()
+        raise
+
+
 def add_alertmanager_binding(
     *,
     instance: AlertmanagerInstance,
     form: AlertmanagerBindingForm,
     commit: bool = True,
 ) -> IntegrationBinding:
-    return create_or_update_binding(instance=instance, form=form, commit=commit)
+    with _rollback_failed_binding_write(commit=commit):
+        return create_or_update_binding(instance=instance, form=form, commit=commit)
 
 
 def update_alertmanager_binding_selector(
@@ -361,15 +373,16 @@ def update_alertmanager_binding_selector(
     selector_operator: str = '=',
     commit: bool = True,
 ) -> IntegrationBinding:
-    return get_integration('alert_source').execute(
-        'binding.selector.update',
-        instance,
-        binding=binding,
-        selector_label=selector_label,
-        selector_value=selector_value,
-        selector_operator=selector_operator,
-        commit=commit,
-    )
+    with _rollback_failed_binding_write(commit=commit):
+        return get_integration('alert_source').execute(
+            'binding.selector.update',
+            instance,
+            binding=binding,
+            selector_label=selector_label,
+            selector_value=selector_value,
+            selector_operator=selector_operator,
+            commit=commit,
+        )
 
 
 def remove_alertmanager_binding(binding_id: int) -> IntegrationBinding | None:

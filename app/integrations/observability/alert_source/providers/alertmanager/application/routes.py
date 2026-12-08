@@ -9,7 +9,6 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from app.access.rbac.decorators import permission_required
 from app.common.http import is_htmx_request
-from app.extensions.db import db
 from app.integrations.capability_registry import CapabilityStatusFlags, build_capability_registry_view
 from app.integrations.deletion import DeletionBlocked
 from app.integrations.observability.alert_source.providers.alertmanager.application.edit_web import (
@@ -418,7 +417,6 @@ def create_binding(instance_id: int) -> ResponseReturnValue:
             queue_feedback=not is_htmx,
         )
     except SQLAlchemyError as exc:
-        db.session.rollback()
         logger.error('Alertmanager binding creation failed for instance %s (%s).', instance_id, type(exc).__name__)
         feedback = record_instance_activity(
             user_id=int(current_user.id),
@@ -497,7 +495,6 @@ def update_binding_selector(instance_id: int, binding_id: int) -> ResponseReturn
             queue_feedback=not is_htmx,
         )
     except SQLAlchemyError as exc:
-        db.session.rollback()
         logger.error('Alertmanager binding selector update failed for binding %s (%s).', binding_id, type(exc).__name__)
         feedback = record_instance_activity(
             user_id=int(current_user.id),

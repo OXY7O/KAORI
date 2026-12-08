@@ -8,7 +8,7 @@ from flask import Flask
 from flask_login import LoginManager, UserMixin
 from sqlalchemy.exc import OperationalError
 
-from app.integrations.observability.alert_source.providers.alertmanager.application import routes
+from app.integrations.observability.alert_source.providers.alertmanager.application import bindings, routes, service
 
 _CREATE = '/integrations/alertmanager/instances/7/bindings'
 _SELECTOR = f'{_CREATE}/11/selector'
@@ -47,12 +47,12 @@ def workspace(monkeypatch):
         return {key: value for key, value in kwargs.items() if key != 'instance'}
 
     activity = Mock(side_effect=record_activity)
-    monkeypatch.setattr(routes, 'db', SimpleNamespace(session=session))
+    monkeypatch.setattr(service, 'db', SimpleNamespace(session=session))
     monkeypatch.setattr(routes, 'get_alertmanager_instance', lambda _id: instance)
     monkeypatch.setattr(routes, 'get_alertmanager_binding', lambda _id: binding)
     monkeypatch.setattr(routes, 'binding_scope_validation_error', lambda *_args: None)
-    monkeypatch.setattr(routes, 'add_alertmanager_binding', create)
-    monkeypatch.setattr(routes, 'update_alertmanager_binding_selector', update)
+    monkeypatch.setattr(bindings, 'get_integration', lambda _name: SimpleNamespace(execute=create))
+    monkeypatch.setattr(service, 'get_integration', lambda _name: SimpleNamespace(execute=update))
     monkeypatch.setattr(routes, 'record_instance_activity', activity)
     monkeypatch.setattr(routes, '_render_instance_partial', lambda *_args, **kw: kw['operation_feedback'])
     return app.test_client(), create, update, activity, session
@@ -112,3 +112,34 @@ def test_permission_is_checked_before_mutation(workspace, url, index):
     workspace[index].assert_not_called()
     activity.assert_not_called()
     session.rollback.assert_not_called()
+
+
+@pytest.mark.parametrize('operation', ['create', 'selector'])
+@pytest.mark.parametrize('commit', [True, False])
+def test_binding_service_rolls_back_only_owned_transaction(monkeypatch, operation, commit):
+    session = Mock()
+    failure = OperationalError('mock sql', {}, OSError('offline'))
+    execute = Mock(side_effect=failure)
+    monkeypatch.setattr(service, 'db', SimpleNamespace(session=session))
+    monkeypatch.setattr(bindings, 'get_integration', lambda _name: SimpleNamespace(execute=execute))
+    monkeypatch.setattr(service, 'get_integration', lambda _name: SimpleNamespace(execute=execute))
+    instance = SimpleNamespace()
+    with pytest.raises(OperationalError) as caught:
+        if operation == 'create':
+            service.add_alertmanager_binding(
+                instance=instance, form=routes.parse_alertmanager_binding_form({}), commit=commit
+            )
+        else:
+            service.update_alertmanager_binding_selector(
+                instance=instance,
+                binding=SimpleNamespace(),
+                selector_label='service',
+                selector_value='reports',
+                commit=commit,
+            )
+    assert caught.value is failure
+    assert execute.call_args.kwargs['commit'] is commit
+    if commit:
+        session.rollback.assert_called_once_with()
+    else:
+        session.rollback.assert_not_called()
