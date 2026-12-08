@@ -452,19 +452,15 @@ def probe_report_record(report: Report) -> dict[str, Any]:
         OSError,
     ):
         # A historical revision failure must not invalidate active readiness.
-        return {
-            'exists': False,
-            'reachable': False,
-            'backend': backend_name,
-            'backend_label': _format_storage_backend_label(backend_name),
-            'state': 'unavailable',
-        }
+        state = 'unavailable'
+    else:
+        state = 'available' if exists else 'missing'
     return {
-        'exists': exists,
-        'reachable': True,
+        'exists': state == 'available',
+        'reachable': state != 'unavailable',
         'backend': backend_name,
         'backend_label': _format_storage_backend_label(backend_name),
-        'state': 'available' if exists else 'missing',
+        'state': state,
     }
 
 
