@@ -153,38 +153,16 @@ def update_lifecycle_policy(*, domain_name: str, values: Mapping[str, Any], user
     )
 
 
-def _lifecycle_execution_policy(domain_name: str, *, cleanup: bool) -> tuple[RetentionPolicy | None, dict[str, Any]]:
+def _lifecycle_execution_policy(domain_name: str, *, cleanup: bool) -> tuple[RetentionPolicy | None, str | None]:
     domain = get_archive_domain(domain_name)
     if cleanup and not getattr(domain, 'cleanup_supported', True):
-        return None, {
-            'title': 'Archive-only safety boundary',
-            'message': 'Hot cleanup is not admitted for this evidence domain.',
-            'detail': 'Use Archive Only. Verified archives do not authorize deletion of the committed hot records.',
-            'reason': 'cleanup_not_admitted',
-        }
+        return None, 'cleanup_not_admitted'
     stored_policy = get_policy(domain_name)
     policy = domain.build_policy()
     if stored_policy is None or not policy.enabled:
-        return None, {
-            'title': (
-                'Data lifecycle policy is not persisted' if stored_policy is None else 'Data lifecycle policy is paused'
-            ),
-            'message': (
-                f'{domain_name.replace("_", " ").title()} must have an enabled persisted policy '
-                'before an archive job can be queued.'
-            ),
-            'detail': (
-                'Save the policy before execution so KAORI has an authoritative persisted lifecycle contract.'
-                if stored_policy is None
-                else (
-                    'Preview remains available while the policy is paused. Enable and save the policy before execution.'
-                )
-            ),
-            'action_label': 'Review Data Lifecycle',
-            'action_icon': 'archive-restore',
-            'reason': 'policy_missing' if stored_policy is None else 'policy_disabled',
-        }
-    return policy, {}
+        reason = 'policy_missing' if stored_policy is None else 'policy_disabled'
+        return None, reason
+    return policy, None
 
 
 def queue_lifecycle_execution(*, domain_name: str, mode: str, user_id: int) -> dict[str, Any]:
@@ -205,11 +183,11 @@ def queue_lifecycle_execution(*, domain_name: str, mode: str, user_id: int) -> d
 
     cleanup = normalized_mode == 'archive_and_cleanup'
     queued: tuple[JobExecution, bool] | None = None
-    rejection: dict[str, Any] = {}
+    reason: str | None = None
     failure: Exception | None = None
     completed = False
     try:
-        policy, rejection = _lifecycle_execution_policy(domain_name, cleanup=cleanup)
+        policy, reason = _lifecycle_execution_policy(domain_name, cleanup=cleanup)
         if policy is not None:
             queued = enqueue_canonical_job(
                 task=run_domain_retention_task,
@@ -261,17 +239,47 @@ def queue_lifecycle_execution(*, domain_name: str, mode: str, user_id: int) -> d
         )
 
     # Feedback is not part of policy admission or the canonical dispatcher.
-    if queued is None:
-        reason = rejection.pop('reason')
+    if reason == 'cleanup_not_admitted':
         return record_operational_activity(
             delivery_policy=OperationalDeliveryPolicy.DECK_ON_FAILURE,
             user_id=user_id,
             event_type='data_lifecycle_execution_rejected',
             status='warning',
+            title='Archive-only safety boundary',
+            message='Hot cleanup is not admitted for this evidence domain.',
+            detail='Use Archive Only. Verified archives do not authorize deletion of the committed hot records.',
             action_url=url_for('platform_operations.data_lifecycle.index', domain=domain_name),
-            metadata={'domain': domain_name, 'mode': normalized_mode, 'reason': reason},
-            **rejection,
+            metadata={'domain': domain_name, 'mode': normalized_mode, 'reason': 'cleanup_not_admitted'},
         )
+    if reason is not None:
+        title = (
+            'Data lifecycle policy is not persisted'
+            if reason == 'policy_missing'
+            else 'Data lifecycle policy is paused'
+        )
+        detail = (
+            'Save the policy before execution so KAORI has an authoritative persisted lifecycle contract.'
+            if reason == 'policy_missing'
+            else ('Preview remains available while the policy is paused. Enable and save the policy before execution.')
+        )
+        return record_operational_activity(
+            delivery_policy=OperationalDeliveryPolicy.DECK_ON_FAILURE,
+            user_id=user_id,
+            event_type='data_lifecycle_execution_rejected',
+            status='warning',
+            title=title,
+            message=(
+                f'{domain_name.replace("_", " ").title()} must have an enabled persisted policy '
+                'before an archive job can be queued.'
+            ),
+            detail=detail,
+            action_url=url_for('platform_operations.data_lifecycle.index', domain=domain_name),
+            action_label='Review Data Lifecycle',
+            action_icon='archive-restore',
+            metadata={'domain': domain_name, 'mode': normalized_mode, 'reason': reason},
+        )
+    if queued is None:
+        raise RuntimeError('Lifecycle dispatch did not return a job or a rejection reason.')
 
     job, created = queued
     return record_operational_activity(
