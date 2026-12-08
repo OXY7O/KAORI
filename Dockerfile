@@ -5,6 +5,9 @@ FROM python:3.12-slim-bookworm AS base
 ARG PIP_VERSION=26.2.1
 # Minimum vendor security floor invalidates stale Bookworm APT build layers.
 ARG LIBPQ5_MIN_VERSION=15.20-0+deb12u1
+ARG PAM_MIN_VERSION=1.5.2-6+deb12u3
+ARG LIBZSTD1_MIN_VERSION=1.5.4+dfsg2-5+deb12u1
+ARG ZLIB1G_MIN_VERSION=1:1.2.13.dfsg-1+deb12u1
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
@@ -17,6 +20,7 @@ WORKDIR /app
 # hadolint ignore=DL3008
 RUN apt-get update \
     && apt-get install -y --no-install-recommends --only-upgrade libpcre2-8-0 \
+        libpam-modules libpam-modules-bin libpam-runtime libpam0g libzstd1 zlib1g \
     && apt-get install -y --no-install-recommends \
         ca-certificates \
         libpq5 \
@@ -27,6 +31,11 @@ RUN apt-get update \
         libpangoft2-1.0-0 \
         shared-mime-info \
     && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' libpq5)" ge "$LIBPQ5_MIN_VERSION" \
+    && for pam_package in libpam-modules libpam-modules-bin libpam-runtime libpam0g; do \
+        dpkg --compare-versions "$(dpkg-query -W -f='${Version}' "$pam_package")" ge "$PAM_MIN_VERSION" || exit 1; \
+    done \
+    && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' libzstd1)" ge "$LIBZSTD1_MIN_VERSION" \
+    && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' zlib1g)" ge "$ZLIB1G_MIN_VERSION" \
     && rm -rf /var/lib/apt/lists/*
 
 COPY requirements/base.txt /tmp/requirements/base.txt
