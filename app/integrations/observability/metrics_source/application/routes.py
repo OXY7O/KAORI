@@ -40,6 +40,7 @@ from app.integrations.observability.metrics_source.providers import provider_def
 from app.integrations.runtime.presentation import runtime_history_view
 from app.integrations.runtime.repository import RuntimeHistoryFilters, paginate_runtime_history
 from app.integrations.validation.state import build_validation_snapshot
+from app.integrations.validation.submission import IntegrationQueueUnconfirmed, submit_validation_job
 from app.integrations.validation.web import (
     enqueue_instance_validation,
     enqueue_runtime_health_refresh,
@@ -398,11 +399,28 @@ def instance_validate(instance_id: int) -> ResponseReturnValue:
     instance = _instance_or_404(instance_id)
     is_htmx = is_htmx_request()
     try:
-        validation_job, created = enqueue_instance_validation(
+        validation_job, created = submit_validation_job(
+            enqueue_instance_validation,
             integration_type='metrics_source',
             integration_instance_id=instance.integration_instance_id,
             requested_by_user_id=int(current_user.id),
         )
+    except IntegrationQueueUnconfirmed as exc:
+        validation_job = None
+        feedback = record_operational_activity(
+            user_id=int(current_user.id),
+            event_type='metrics_source_full_validation_enqueue_failed',
+            status='error',
+            title='Metrics Source validation queue status not confirmed',
+            message=f'KAORI could not confirm whether Full Validation was queued for {instance.name}.',
+            detail='Check Jobs & Executions before submitting again.',
+            action_url=url_for('metrics.instance_detail', instance_id=instance.id) + '#validation',
+            action_label='Review Metrics Source validation',
+            action_icon='scan-search',
+            metadata={'instance_id': instance.id, 'instance_name': instance.name, 'reason': exc.reason},
+            queue_feedback=not is_htmx,
+        )
+    else:
         feedback = record_operational_activity(
             user_id=int(current_user.id),
             event_type='metrics_source_full_validation_queued'
@@ -429,22 +447,6 @@ def instance_validate(instance_id: int) -> ResponseReturnValue:
                 'instance_name': instance.name,
                 'queue': current_app.config.get('INTEGRATION_VALIDATION_CELERY_QUEUE', 'integration-validation'),
             },
-            queue_feedback=not is_htmx,
-        )
-    except Exception as exc:
-        logger.exception('Could not enqueue Metrics Source Full Validation for %s.', instance_id)
-        validation_job = None
-        feedback = record_operational_activity(
-            user_id=int(current_user.id),
-            event_type='metrics_source_full_validation_enqueue_failed',
-            status='error',
-            title='Metrics Source validation not queued',
-            message=f'KAORI could not queue Full Validation for {instance.name}.',
-            detail='Verify Redis, the Celery broker, and the integration-validation worker before retrying.',
-            action_url=url_for('metrics.instance_detail', instance_id=instance.id) + '#validation',
-            action_label='Review Metrics Source validation',
-            action_icon='scan-search',
-            metadata={'instance_id': instance.id, 'instance_name': instance.name, 'reason': type(exc).__name__},
             queue_feedback=not is_htmx,
         )
     if is_htmx:
@@ -483,11 +485,28 @@ def refresh_runtime(instance_id: int) -> ResponseReturnValue:
     instance = _instance_or_404(instance_id)
     is_htmx = is_htmx_request()
     try:
-        runtime_refresh_job, created = enqueue_runtime_health_refresh(
+        runtime_refresh_job, created = submit_validation_job(
+            enqueue_runtime_health_refresh,
             integration_type='metrics_source',
             integration_instance_id=instance.integration_instance_id,
             requested_by_user_id=int(current_user.id),
         )
+    except IntegrationQueueUnconfirmed as exc:
+        runtime_refresh_job = None
+        feedback = record_operational_activity(
+            user_id=int(current_user.id),
+            event_type='metrics_source_runtime_refresh_enqueue_failed',
+            status='error',
+            title='Metrics Source runtime refresh queue status not confirmed',
+            message=f'KAORI could not confirm whether runtime health refresh was queued for {instance.name}.',
+            detail='Check Jobs & Executions before submitting again.',
+            action_url=url_for('metrics.instance_detail', instance_id=instance.id) + '#runtime',
+            action_label='Review Metrics Source runtime',
+            action_icon='activity',
+            metadata={'instance_id': instance.id, 'reason': exc.reason},
+            queue_feedback=not is_htmx,
+        )
+    else:
         feedback = record_operational_activity(
             user_id=int(current_user.id),
             event_type='metrics_source_runtime_refresh_queued'
@@ -515,22 +534,6 @@ def refresh_runtime(instance_id: int) -> ResponseReturnValue:
                 'instance_id': instance.id,
                 'queue': current_app.config.get('INTEGRATION_RUNTIME_CELERY_QUEUE', 'integration-runtime'),
             },
-            queue_feedback=not is_htmx,
-        )
-    except Exception as exc:
-        logger.exception('Could not enqueue Metrics Source runtime refresh for %s.', instance_id)
-        runtime_refresh_job = None
-        feedback = record_operational_activity(
-            user_id=int(current_user.id),
-            event_type='metrics_source_runtime_refresh_enqueue_failed',
-            status='error',
-            title='Metrics Source runtime refresh not queued',
-            message=f'KAORI could not queue runtime health refresh for {instance.name}.',
-            detail='Verify Redis, the Celery broker, and the integration-runtime worker before retrying.',
-            action_url=url_for('metrics.instance_detail', instance_id=instance.id) + '#runtime',
-            action_label='Review Metrics Source runtime',
-            action_icon='activity',
-            metadata={'instance_id': instance.id, 'reason': type(exc).__name__},
             queue_feedback=not is_htmx,
         )
     if is_htmx:

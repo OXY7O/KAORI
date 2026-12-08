@@ -1,4 +1,4 @@
-"""Alertmanager queue outcomes are independent of request feedback."""
+"""Provider queue outcomes are independent of request feedback."""
 
 from asyncio import CancelledError
 from inspect import unwrap
@@ -9,18 +9,30 @@ import pytest
 from flask import Flask
 from redis.exceptions import RedisError
 
-from app.integrations.observability.alert_source.providers.alertmanager.application import routes
+from app.extensions.db import db
+from app.integrations.observability.alert_source.providers.alertmanager.application import routes as alertmanager_routes
+from app.integrations.observability.metrics_source.application import binding_web as metrics_bindings
+from app.integrations.observability.metrics_source.application import routes as metrics_routes
 
 
 @pytest.fixture(
     params=[
-        ('refresh_runtime', 'enqueue_runtime_health_refresh', (17,), 'runtime_refresh_job'),
-        ('validate_instance', 'enqueue_instance_validation', (17,), 'validation_job'),
-        ('validate_binding', 'enqueue_binding_validation', (17, 29), 'binding_validation_job'),
+        (alertmanager_routes, 'refresh_runtime', 'enqueue_runtime_health_refresh', (17,), 'runtime_refresh_job'),
+        (alertmanager_routes, 'validate_instance', 'enqueue_instance_validation', (17,), 'validation_job'),
+        (alertmanager_routes, 'validate_binding', 'enqueue_binding_validation', (17, 29), 'binding_validation_job'),
+        (metrics_routes, 'refresh_runtime', 'enqueue_runtime_health_refresh', (17,), 'runtime_refresh_job'),
+        (metrics_routes, 'instance_validate', 'enqueue_instance_validation', (17,), 'validation_job'),
+        (
+            metrics_bindings,
+            'validate_instance_binding',
+            'enqueue_binding_validation',
+            (17, 29),
+            'binding_validation_job',
+        ),
     ],
 )
 def queue_route(request, monkeypatch):
-    route, submit, ids, context_key = request.param
+    routes, route, submit, ids, context_key = request.param
     handler = unwrap(getattr(routes, route))
     instance = SimpleNamespace(id=17, name='Example', integration_instance_id=31)
     binding = SimpleNamespace(id=29, integration_instance_id=31)
@@ -29,13 +41,20 @@ def queue_route(request, monkeypatch):
     render = Mock(side_effect=lambda *args, **kwargs: kwargs)
     rollback = Mock()
     monkeypatch.setattr(routes, 'current_user', SimpleNamespace(id=7))
-    monkeypatch.setattr(routes, 'get_alertmanager_instance', Mock(return_value=instance))
-    monkeypatch.setattr(routes, 'get_alertmanager_binding', Mock(return_value=binding))
+    if routes is alertmanager_routes:
+        monkeypatch.setattr(routes, 'get_alertmanager_instance', Mock(return_value=instance))
+        monkeypatch.setattr(routes, 'get_alertmanager_binding', Mock(return_value=binding))
+        monkeypatch.setattr(routes, 'record_instance_activity', feedback)
+    else:
+        monkeypatch.setattr(routes, '_instance_or_404', Mock(return_value=instance))
+        if routes is metrics_bindings:
+            monkeypatch.setattr(routes, 'get_metrics_binding', Mock(return_value=binding))
+        monkeypatch.setattr(routes, 'record_operational_activity', feedback)
+        monkeypatch.setattr(routes, 'url_for', lambda *args, **kwargs: '/integration/example')
     monkeypatch.setattr(routes, submit, submit_job)
-    monkeypatch.setattr(routes, 'record_instance_activity', feedback)
     monkeypatch.setattr(routes, 'is_htmx_request', lambda: True)
     monkeypatch.setattr(routes, '_render_instance_partial', render)
-    monkeypatch.setattr(routes.db.session, 'rollback', rollback)
+    monkeypatch.setattr(db.session, 'rollback', rollback)
     with Flask(__name__).test_request_context():
         yield lambda: handler(*ids), submit_job, feedback, render, rollback, context_key
 

@@ -1,4 +1,4 @@
-"""Translate expected Alertmanager queue submission failures, not feedback errors."""
+"""Translate expected Integration queue submission failures, not feedback errors."""
 
 import logging
 from collections.abc import Callable
@@ -14,15 +14,15 @@ from app.extensions.db import db
 logger = logging.getLogger(__name__)
 
 
-class AlertmanagerQueueUnconfirmed(RuntimeError):
+class IntegrationQueueUnconfirmed(RuntimeError):
     """The canonical queue call did not yield a reliable job snapshot."""
 
     def __init__(self, reason: str) -> None:
         self.reason = reason
-        super().__init__('Alertmanager queue submission could not be confirmed.')
+        super().__init__('Integration queue submission could not be confirmed.')
 
 
-def submit_alertmanager_job(
+def submit_validation_job(
     enqueue: Callable[..., tuple[dict[str, Any], bool]], **kwargs: Any
 ) -> tuple[dict[str, Any], bool]:
     completed = False
@@ -34,8 +34,8 @@ def submit_alertmanager_job(
         # RuntimeError includes the canonical admission/lock rejection paths.
         # Snapshot resolution can also fail after dispatch accepted the job.
         reason = type(exc).__name__
-        logger.warning('Alertmanager queue submission not confirmed (%s).', reason)
-        raise AlertmanagerQueueUnconfirmed(reason) from None
+        logger.warning('Integration queue submission not confirmed (%s).', reason)
+        raise IntegrationQueueUnconfirmed(reason) from None
     finally:
         if not completed:
             db.session.rollback()

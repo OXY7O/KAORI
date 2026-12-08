@@ -25,10 +25,6 @@ from app.integrations.observability.alert_source.providers.alertmanager.applicat
 from app.integrations.observability.alert_source.providers.alertmanager.application.presentation import (
     build_runtime_history_context,
 )
-from app.integrations.observability.alert_source.providers.alertmanager.application.queue_submission import (
-    AlertmanagerQueueUnconfirmed,
-    submit_alertmanager_job,
-)
 from app.integrations.observability.alert_source.providers.alertmanager.application.registration_web import (
     new_instance_response,
     test_new_instance_connection_response,
@@ -53,6 +49,7 @@ from app.integrations.observability.alert_source.providers.alertmanager.exceptio
     AlertmanagerBindingsRemainError,
 )
 from app.integrations.validation.state import build_validation_snapshot
+from app.integrations.validation.submission import IntegrationQueueUnconfirmed, submit_validation_job
 from app.integrations.validation.web import (
     enqueue_binding_validation,
     enqueue_instance_validation,
@@ -182,13 +179,13 @@ def refresh_runtime(instance_id: int) -> ResponseReturnValue:
         abort(404)
     is_htmx = is_htmx_request()
     try:
-        runtime_refresh_job, created = submit_alertmanager_job(
+        runtime_refresh_job, created = submit_validation_job(
             enqueue_runtime_health_refresh,
             integration_type='alert_source',
             integration_instance_id=instance.integration_instance_id,
             requested_by_user_id=int(current_user.id),
         )
-    except AlertmanagerQueueUnconfirmed as exc:
+    except IntegrationQueueUnconfirmed as exc:
         runtime_refresh_job = None
         feedback = record_instance_activity(
             user_id=int(current_user.id),
@@ -291,13 +288,13 @@ def validate_instance(instance_id: int) -> ResponseReturnValue:
         abort(404)
     is_htmx = is_htmx_request()
     try:
-        validation_job, created = submit_alertmanager_job(
+        validation_job, created = submit_validation_job(
             enqueue_instance_validation,
             integration_type='alert_source',
             integration_instance_id=instance.integration_instance_id,
             requested_by_user_id=int(current_user.id),
         )
-    except AlertmanagerQueueUnconfirmed as exc:
+    except IntegrationQueueUnconfirmed as exc:
         validation_job = None
         feedback = record_instance_activity(
             user_id=int(current_user.id),
@@ -548,14 +545,14 @@ def validate_binding(instance_id: int, binding_id: int) -> ResponseReturnValue:
         abort(404)
     is_htmx = is_htmx_request()
     try:
-        validation_job, created = submit_alertmanager_job(
+        validation_job, created = submit_validation_job(
             enqueue_binding_validation,
             integration_type='alert_source',
             integration_instance_id=instance.integration_instance_id,
             binding_id=binding.id,
             requested_by_user_id=int(current_user.id),
         )
-    except AlertmanagerQueueUnconfirmed as exc:
+    except IntegrationQueueUnconfirmed as exc:
         validation_job = None
         feedback = record_instance_activity(
             user_id=int(current_user.id),
