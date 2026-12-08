@@ -425,9 +425,7 @@ def probe_report_record(report: Report) -> dict[str, Any]:
     backend_name = 'invalid'
     try:
         stored_path = report.file_path
-        if not isinstance(stored_path, str):
-            raise ValueError('Bound report URI is missing or invalid.')
-        backend_name, key = parse_report_storage_uri(stored_path)
+        backend_name, key = parse_report_storage_uri(stored_path if isinstance(stored_path, str) else '')
         if stored_path != f'{backend_name}:{key}':
             raise ValueError('Bound report URI is not canonical.')
         with (
