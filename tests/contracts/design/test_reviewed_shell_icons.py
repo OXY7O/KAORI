@@ -14,9 +14,11 @@ def test_quick_actions_triggers_preserve_reviewed_zap_geometry() -> None:
     assert targets.count('reviewed_icons.quick_actions(') == 2
     assert 'data-lucide="zap"' not in targets
 
-    icons = Environment(
-        loader=FileSystemLoader(TEMPLATES), autoescape=select_autoescape()
-    ).get_template('components/navigation/_reviewed_shell_icons.html').module
+    icons = (
+        Environment(loader=FileSystemLoader(TEMPLATES), autoescape=select_autoescape())
+        .get_template('components/navigation/_reviewed_shell_icons.html')
+        .module
+    )
     icon = ElementTree.fromstring(icons.quick_actions('h-5 w-5'))
     assert icon.get('viewBox') == '0 0 24 24'
     assert icon.get('aria-hidden') == 'true'
@@ -29,9 +31,11 @@ def test_only_intelligence_workspace_preserves_reviewed_brain_circuit() -> None:
     assert sidebar.count('reviewed_icons.workspace(item)') == 2
     assert 'data-lucide="{{ child[\'icon\'] }}"' in sidebar
 
-    icons = Environment(
-        loader=FileSystemLoader(TEMPLATES), autoescape=select_autoescape()
-    ).get_template('components/navigation/_reviewed_shell_icons.html').module
+    icons = (
+        Environment(loader=FileSystemLoader(TEMPLATES), autoescape=select_autoescape())
+        .get_template('components/navigation/_reviewed_shell_icons.html')
+        .module
+    )
     icon = ElementTree.fromstring(icons.workspace({'key': 'intelligence', 'icon': 'brain-circuit'}))
     assert icon.get('data-lucide') is None
     assert icon.get('aria-hidden') == 'true'
