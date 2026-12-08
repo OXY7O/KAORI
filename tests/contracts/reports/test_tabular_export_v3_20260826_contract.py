@@ -162,3 +162,9 @@ def test_xlsx_runtime_artifact_gate_rejects_nonconforming_workbooks() -> None:
     assert "getattr(chart, 'varyColors', None) is not False" in validation
     assert "metadata_values.get('Workbook Standard') != INVENTORY_WORKBOOK_STANDARD" in validation
     assert "metadata_values.get('XLSX Standard') != XLSX_REPORTING_STANDARD" in validation
+
+
+def test_admission_verifier_accepts_staged_inventory_workbook_publication() -> None:
+    from scripts import verify_tabular_export_standard
+
+    assert verify_tabular_export_standard.main() == 0
