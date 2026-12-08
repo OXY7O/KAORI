@@ -424,8 +424,11 @@ def probe_report_record(report: Report) -> dict[str, Any]:
         return probe_report_artifact(report.file_path)
     backend_name = 'invalid'
     try:
-        backend_name, key = parse_report_storage_uri(report.file_path or '')
-        if report.file_path != f'{backend_name}:{key}':
+        stored_path = report.file_path
+        if not isinstance(stored_path, str):
+            raise ValueError('Bound report URI is missing or invalid.')
+        backend_name, key = parse_report_storage_uri(stored_path)
+        if stored_path != f'{backend_name}:{key}':
             raise ValueError('Bound report URI is not canonical.')
         with (
             storage_runtime_lock('report'),
@@ -438,14 +441,16 @@ def probe_report_record(report: Report) -> dict[str, Any]:
             ) as reader,
         ):
             exists = reader.exists(key)
-        return {
-            'exists': exists,
-            'reachable': True,
-            'backend': backend_name,
-            'backend_label': _format_storage_backend_label(backend_name),
-            'state': 'available' if exists else 'missing',
-        }
-    except Exception:
+    except (
+        ValueError,
+        ReportStorageUnavailable,
+        StorageRuntimeBusy,
+        StorageRuntimeFenced,
+        SQLAlchemyError,
+        BotoCoreError,
+        ClientError,
+        OSError,
+    ):
         # A historical revision failure must not invalidate active readiness.
         return {
             'exists': False,
@@ -454,6 +459,13 @@ def probe_report_record(report: Report) -> dict[str, Any]:
             'backend_label': _format_storage_backend_label(backend_name),
             'state': 'unavailable',
         }
+    return {
+        'exists': exists,
+        'reachable': True,
+        'backend': backend_name,
+        'backend_label': _format_storage_backend_label(backend_name),
+        'state': 'available' if exists else 'missing',
+    }
 
 
 def build_report_record_download_path(report: Report) -> Path:
