@@ -3,6 +3,8 @@ from __future__ import annotations
 import ast
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[3]
 STORAGE_SERVICE = ROOT / 'app/reports/storage/service.py'
 STORAGE_INTEGRITY = ROOT / 'app/reports/storage/integrity.py'
@@ -130,3 +132,24 @@ def test_integrity_results_do_not_expose_raw_storage_exception_text() -> None:
     assert 'cleanup preview' not in source.lower()
     assert "'error': str(" not in source
     assert 'error=str(' not in source
+
+
+def test_admission_verifier_accepts_canonical_storage_resilience() -> None:
+    from scripts import verify_report_storage_resilience
+
+    verify_report_storage_resilience.main()
+
+
+def test_admission_verifier_rejects_raw_integrity_failure() -> None:
+    from scripts import verify_report_storage_resilience
+
+    unsafe = (
+        read(STORAGE_INTEGRITY)
+        .replace('except ReportStorageUnavailable:', 'except ReportStorageUnavailable as exc:')
+        .replace(
+            "return backend_name, False, 'Storage backend was unavailable during this integrity check.'",
+            'return backend_name, False, str(exc)',
+        )
+    )
+    with pytest.raises(SystemExit, match='must not expose raw S3 exceptions'):
+        verify_report_storage_resilience.require_sanitized_integrity_failure(unsafe)
