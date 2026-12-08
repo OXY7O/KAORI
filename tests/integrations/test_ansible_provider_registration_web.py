@@ -337,9 +337,13 @@ def test_update_superseded_source_preserves_identity_and_rejects_replay(app):
     client = app.test_client()
     url = f'/integrations/ansible/connections/{identity}/configure'
     page = client.get(url)
-    scope = re.search(rb'name="configuration_scope" value="([^"]+)"', page.data)
-    assert scope
-    data = {**_input(name='Updated'), 'configuration_scope': scope.group(1).decode()}
+    assert page.status_code == 200
+    scopes = re.findall(
+        rb'<input\b(?=[^>]*\sname="configuration_scope")(?=[^>]*\stype="hidden")[^>]*\svalue="([^"]+)"[^>]*>',
+        page.data,
+    )
+    assert len(scopes) == 1, 'configure must render exactly one nonempty hidden scope'
+    data = {**_input(name='Updated'), 'configuration_scope': scopes[0].decode()}
     assert client.post(url, data={**data, 'action': 'save'}).status_code == 200
     checked = client.post(url, data={**data, 'action': 'test'})
     proof = re.search(rb'id="ansible-proof-field"[^>]*value="([^"]+)"', checked.data)

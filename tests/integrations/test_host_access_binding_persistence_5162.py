@@ -991,10 +991,18 @@ def test_signed_console_activation_and_revocation(activation_store, monkeypatch)
         )
         == 2
     )
-    combined = review_remote_access_evidence(**access_args, now=datetime.now(UTC))
-    assert combined is not None
-    assert combined.execution_authorized is False
-    assert len(combined.fingerprint) == 64
+    review_at = datetime.now(UTC)
+    grant = credential_grants.review_current_credential_grant(**access_args, now=review_at)
+    assert grant is not None
+    assert grant.policy_id == policy_id
+    assert grant.revision == 2
+    policy = db.session.get(ScopeAccessPolicy, policy_id)
+    target = db.session.get(AutomationCredentialScopeTarget, policy_id)
+    assert ssh_trust_lifecycle.review_current_console_trust(policy, target, now=review_at) is not None
+    # Local credential admission and console trust must not substitute for the
+    # separately qualified remote draft. This fixture deliberately has none.
+    assert credential_grants.review_remote_credential_draft(**access_args, now=review_at) is None
+    assert review_remote_access_evidence(**access_args, now=review_at) is None
     db.session.rollback()
     with pytest.raises(ssh_trust_lifecycle.SSHTrustTransitionDenied):
         ssh_trust_lifecycle.activate_host_console_trust(
