@@ -1,3 +1,4 @@
+{% import "components/navigation/_reviewed_shell_icons.html" as reviewed_icons %}
 <div class="contents"
      x-data="{ mobileNavOpen: false, mobileNavTrigger: null, openMobileNavigation(event) { this.mobileNavTrigger = event.detail?.trigger || null; this.mobileNavOpen = true; this.$nextTick(() => this.$refs.mobileNavClose?.focus()); }, closeMobileNavigation() { this.mobileNavOpen = false; this.$nextTick(() => this.mobileNavTrigger?.focus()); } }"
      @kaori:mobile-nav-open.window="openMobileNavigation($event)"
@@ -59,7 +60,7 @@
                                              @click="if (window.innerWidth >= 1024 && !sidebarExpanded) { $event.preventDefault(); toggleSidebar(); $el.parentElement.open = true }">
                                         <div class="flex min-w-0 items-center gap-2.5">
                                             <span class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg {{ 'sidebar-parent-active-icon' if item['active'] else 'sidebar-item-idle-icon' }} transition">
-                                                <i data-lucide="{{ item['icon'] }}" class="h-4 w-4" aria-hidden="true"></i>
+                                                {{ reviewed_icons.workspace(item) }}
                                             </span>
                                             <span class="sidebar-expanded-only truncate whitespace-nowrap">{{ item['label'] }}</span>
                                         </div>
@@ -93,7 +94,7 @@
                                    {% if item['active'] %}aria-current="page"{% endif %}
                                    class="{{ 'sidebar-parent-active' if item['active'] else 'sidebar-item-idle' }} sidebar-parent-link group flex min-h-11 items-center gap-2.5 rounded-lg px-2.5 py-2 text-base font-semibold leading-6 transition lg:[.sidebar-collapsed_&]:justify-center lg:[.sidebar-collapsed_&]:px-2">
                                     <span class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg {{ 'sidebar-parent-active-icon' if item['active'] else 'sidebar-item-idle-icon' }} transition">
-                                        <i data-lucide="{{ item['icon'] }}" class="h-4 w-4" aria-hidden="true"></i>
+                                        {{ reviewed_icons.workspace(item) }}
                                     </span>
                                     <span class="sidebar-expanded-only truncate whitespace-nowrap">{{ item['label'] }}</span>
                                 </a>
