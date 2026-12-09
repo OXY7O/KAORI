@@ -1,0 +1,46 @@
+# KAORI Cloud deployment operations
+
+This directory is the first-party operational orchestration boundary for the shared KAORI Cloud host (issue #6278, under #619). It is not a customer deployment profile, a second installer, or a replacement for the canonical server adapter in `deploy/server/`. Do not include host-specific tooling in the general installation bundle.
+
+## Ownership and scope
+
+The first-party host runs the Application alongside independently owned Website, Docs, analytics, shared public edge, and CI runners. Only the disposable legacy Application deployment is in scope for the one-time clean replacement. The general Setup Wizard, CLI, portable ENV contract, database profiles, and native secret-store lifecycle remain authoritative. Host-specific needs must not change those product contracts unless a separately reviewed general defect requires correction.
+
+The maintainer's 2026-12-09 decision authorizes discarding legacy Application data for this replacement: no new legacy backup, legacy migration, or legacy rollback. This exception is limited to the existing pre-release Application instance. It does not waive normal product backup, recovery, upgrade, credential custody, or release controls for the new instance or other deployments. Use forward correction on failure; do not replay partial bootstrap writes or manually edit lifecycle receipts.
+
+| Resource boundary | Disposition |
+| --- | --- |
+| Compose project `kaori-production` and dedicated application network | Remove only after live ownership checks |
+| Named volumes `kaori-production-instance`, `kaori-vps-postgres-data`, `kaori-vps-redis-data`, `kaori-vps-acme-webroot`, `kaori-vps-letsencrypt` | Remove only with matching project labels and no foreign consumers |
+| Legacy release/configuration/state under `/opt/kaori/releases`, `/etc/kaori`, `/var/lib/kaori/deploy-state` | Remove individually verified legacy paths; never remove target parents indiscriminately |
+| Legacy Application database dumps and obsolete secret configuration copies | Discard only positively identified Application-owned files |
+| Unlabelled volumes, rehearsal artifacts and mixed backup directories | Preserve until independent ownership is established |
+| Website, Docs, analytics, runners, shared deployment identity and caches | Preserve |
+| `edge-public`, shared Nginx/Certbot, DNS, TLS and edge-owned historical backups | Preserve; independently reconcile the Application route |
+
+Inventory evidence belongs in the authorized operator environment, not in this public repository. Never commit actual ENV files, tokens, recovery shares, host identifiers, private keys, SSH credentials, or raw host logs.
+
+## Execution sequence and gates
+
+1. Admit the exact native release source through the protected staging flow and publish an immutable signed RC. Keep #6026 independent of this operational workstream. Verify the candidate bundle, image digests, source SHA and release identity.
+2. Establish explicit hosted installation authority. The current isolated native qualification path is not permission to activate the live public runtime. Verify the supported native lifecycle and target ownership before authorizing decommissioning.
+3. Fence legacy automatic and manual Application deployment dispatch; verify no in-flight deployment, maintenance job, or writer can recreate the legacy project. Do not disable unrelated runner services. Coordinate a maintenance window and check host CPU, memory, disk and competing workloads.
+4. Revalidate the live resource allowlist, all container mounts (including stopped containers), volume labels/consumers, network membership, mount boundaries, and edge dependency. Refuse unexpected ownership or resources. A destructive helper must default to inspection, require an explicit target and separate confirmation, and stop on failure. Never use global prune or wildcard deletion.
+5. Remove only verified legacy Application resources. Retain shared edge infrastructure, unrelated backups, and the shared deployment identity. Verify absence of the legacy runtime and health of all unaffected services before installation.
+6. Install the fresh bundled profile using the exact admitted native CLI/Setup Wizard and installer bundle; keep secrets and initial administrator/recovery inputs in private operator custody. Use target-specific configuration and state under the canonical target roots. Do not transplant the old ENV or data. Qualify native readiness, workers, single Beat, database role boundaries, OpenBao and restart behavior before public activation.
+7. Use the existing standalone Shared Edge publication authority (`example/shared-edge/` and the installed edge runtime), not a duplicate Nginx/Certbot implementation. Attach only the healthy frontend to the shared network. Reconcile the application route and verify existing routes are unaffected.
+8. Reconcile first-party release automation using the existing configured-target, immutable artifact and admission contracts. A qualification receipt is not an active release receipt. Keep automatic deployment disabled until its native adapter, identity, recovery contract and actual hosted UAT are admitted. Never bypass guards to force activation.
+9. Record sanitized hosted evidence: source SHA, RC, image digest, target, CLI/doctor results, application login, worker/Beat health, provider synchronization, public route and unaffected-service checks, and explicit human acceptance. Failure remains BLOCKED.
+
+## Implementation boundary
+
+This contract is documentation only. Subsequent issue-owned increments may introduce narrowly scoped host preflight/decommission, native install orchestration, and release/edge reconciliation helpers when existing tools cannot perform those functions safely. Reuse existing CLI, server verifiers, edge tooling, and CI gates. Do not introduce a second runtime Compose model or redundant validation framework. A one-time cleanup helper is never a normal installer, CI job, or general lifecycle command.
+
+## References
+
+- [Server deployment adapter](../server/README.md)
+- [Release governance](../../docs/deployment/RELEASE_GOVERNANCE.md)
+- [GitHub Actions CI/CD](../../docs/setup/GITHUB_ACTIONS_CI_CD.md)
+- [Shared Edge Operations](../../docs/deployment/SHARED_EDGE_OPERATIONS.md)
+- [Native installation workstream](https://github.com/OXY7O/KAORI/issues/5636)
+- [Server deployment authority](https://github.com/OXY7O/KAORI/issues/619)
