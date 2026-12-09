@@ -39,7 +39,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           CANDIDATE_TAG: ${{ inputs.candidate_tag }}
           PUBLISHER_RUN_ID: ${{ inputs.publisher_run_id }}
-          AUTO_STAGING_ENABLED: ${{ vars.KAORI_APP_AUTO_STAGING_ENABLED }}
         run: |
           set -Eeuo pipefail
 
@@ -74,8 +73,8 @@ jobs:
           }
 
           if [[ -n "$PUBLISHER_RUN_ID" ]]; then
-            [[ "$PUBLISHER_RUN_ID" =~ ^[0-9]+$ && "$AUTO_STAGING_ENABLED" == 'true' && "$GITHUB_REF_PROTECTED" == 'true' ]] || {
-              printf 'Automatic deployment is disabled or publisher run ID is invalid.\n' >&2
+            [[ "$PUBLISHER_RUN_ID" =~ ^[0-9]+$ && "$GITHUB_REF_PROTECTED" == 'true' ]] || {
+              printf 'Automatic publisher run ID or protected ref is invalid.\n' >&2
               exit 1
             }
           fi

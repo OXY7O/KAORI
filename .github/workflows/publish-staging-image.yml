@@ -12,16 +12,45 @@ permissions:
   actions: read
 
 concurrency:
-  group: ${{ github.event_name == 'push' && github.ref == 'refs/heads/kaori/staging' && vars.KAORI_APP_AUTO_STAGING_ENABLED != 'true' && format('kaori-release-disabled-{0}', github.sha) || 'kaori-release-candidate' }}
+  group: kaori-release-candidate
   cancel-in-progress: false
 
 jobs:
+  staging-release-activation:
+    name: Staging Release Activation
+    if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/kaori/staging' && github.ref_protected }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    environment:
+      name: staging
+    permissions:
+      contents: read
+    outputs:
+      enabled: ${{ steps.activation.outputs.enabled }}
+    steps:
+      - name: Resolve protected staging activation on runner
+        id: activation
+        shell: bash
+        env:
+          AUTO_STAGING_ENABLED: ${{ vars.KAORI_APP_AUTO_STAGING_ENABLED }}
+        run: |
+          set -Eeuo pipefail
+          if [[ "${AUTO_STAGING_ENABLED:-}" == true ]]; then
+            echo 'enabled=true' >> "$GITHUB_OUTPUT"
+          else
+            echo 'enabled=false' >> "$GITHUB_OUTPUT"
+            echo 'Staging RC publication disabled in protected Environment.' >> "$GITHUB_STEP_SUMMARY"
+          fi
+
   wait-for-quality:
     name: Staging Gate
+    needs: staging-release-activation
     if: >-
-      ${{ (github.event_name == 'push' && github.ref == 'refs/heads/kaori/staging' && github.ref_protected && vars.KAORI_APP_AUTO_STAGING_ENABLED == 'true') ||
-          (github.event_name == 'push' && github.ref == 'refs/heads/kaori/rc-request') ||
-          (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/kaori/staging') }}
+      ${{ !cancelled() && ((github.event_name == 'push' && github.ref == 'refs/heads/kaori/staging' &&
+          github.ref_protected && needs.staging-release-activation.result == 'success' &&
+          needs.staging-release-activation.outputs.enabled == 'true') ||
+          (github.event_name == 'push' && github.ref == 'refs/heads/kaori/rc-request' && needs.staging-release-activation.result == 'skipped') ||
+          (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/kaori/staging' && needs.staging-release-activation.result == 'skipped')) }}
     runs-on: [self-hosted, linux, x64, platform-ci]
     timeout-minutes: 120
     outputs:
@@ -37,7 +66,7 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          AUTO_STAGING_ENABLED: ${{ vars.KAORI_APP_AUTO_STAGING_ENABLED }}
+          AUTO_STAGING_ENABLED: ${{ needs.staging-release-activation.outputs.enabled }}
         run: |
           set -Eeuo pipefail
           printf '⏳ RC admission · resolving accepted staging SHA\n'
@@ -813,10 +842,11 @@ jobs:
     needs: [wait-for-quality, publish]
     if: >-
       ${{ github.event_name == 'push' && github.ref == 'refs/heads/kaori/staging' && github.ref_protected &&
-          vars.KAORI_APP_AUTO_STAGING_ENABLED == 'true' &&
           needs.publish.result == 'success' && needs.wait-for-quality.outputs.should_publish == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    environment:
+      name: staging
     permissions:
       contents: read
       actions: write

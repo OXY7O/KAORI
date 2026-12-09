@@ -616,19 +616,35 @@ def test_staging_environment_selects_configured_target_and_owns_edge_boundary() 
 def test_automatic_staging_rc_uses_existing_publisher_and_deploy_authority() -> None:
     publisher = _read(ROOT / '.github' / 'workflows' / 'publish-staging-image.yml')
     deploy = _read(WORKFLOW)
-    activation = "vars.KAORI_APP_AUTO_STAGING_ENABLED == 'true'"
-    assert activation in publisher
+    activation, gate = publisher.split('  wait-for-quality:\n', 1)
+    assert '  staging-release-activation:' in activation
+    assert 'environment:\n      name: staging' in activation
+    assert 'AUTO_STAGING_ENABLED: ${{ vars.KAORI_APP_AUTO_STAGING_ENABLED }}' in activation
+    assert 'if [[ "${AUTO_STAGING_ENABLED:-}" == true ]]; then' in activation
+    assert "echo 'enabled=false'" in activation
+    assert "needs.staging-release-activation.outputs.enabled == 'true'" in gate
+    assert "needs.staging-release-activation.result == 'success'" in gate
+    assert "needs.staging-release-activation.result == 'skipped'" in gate
+    assert "vars.KAORI_APP_AUTO_STAGING_ENABLED == 'true'" not in publisher
     assert "github.ref == 'refs/heads/kaori/staging'" in publisher
     assert "needs.publish.result == 'success'" in publisher
     assert "needs.wait-for-quality.outputs.should_publish == 'true'" in publisher
-    assert "|| 'kaori-release-candidate'" in publisher
+    assert 'group: kaori-release-candidate' in publisher
     assert 'github.ref_protected' in publisher
     assert 'GITHUB_REF_PROTECTED' in deploy
     assert 'actions: write' in publisher.split('  request-auto-deployment:', 1)[1]
     assert 'deploy-staging-host.yml/dispatches' in publisher
     assert 'publisher_run_id:$run' in publisher
     assert 'publisher_run_id:' in deploy
-    assert 'Automatic deployment is disabled or publisher run ID is invalid.' in deploy
+    admission, protected = deploy.split('  deploy:\n', 1)
+    assert 'AUTO_STAGING_ENABLED' not in admission
+    assert 'Automatic publisher run ID or protected ref is invalid.' in admission
+    assert 'environment:\n      name: staging' in protected
+    assert 'AUTO_STAGING_ENABLED: ${{ vars.KAORI_APP_AUTO_STAGING_ENABLED }}' in protected
+    dispatch = publisher.split('  request-auto-deployment:', 1)[1]
+    assert 'environment:\n      name: staging' in dispatch
+    assert 'AUTO_STAGING_ENABLED: ${{ vars.KAORI_APP_AUTO_STAGING_ENABLED }}' in dispatch
+    assert '[[ "$AUTO_STAGING_ENABLED" == \'true\'' in dispatch
     assert 'Automatic RC publisher identity mismatch.' in deploy
     assert 'Automatic RC publisher did not succeed.' in deploy
     assert '.name == "Publish RC" and .conclusion == "success"' in deploy
