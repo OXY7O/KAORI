@@ -58,6 +58,7 @@ def edge_inventory(project='kaori-production'):
         'networks': [{'Id': 'edge-id', 'Name': 'edge-public', 'Driver': 'bridge', 'Labels': {}}],
         'containers': [
             {
+                'Id': 'legacy-web-id',
                 'Config': {
                     'Labels': {'com.docker.compose.project': project, 'com.docker.compose.service': 'web'},
                 },
@@ -70,7 +71,12 @@ def edge_inventory(project='kaori-production'):
 
 
 def test_edge_alias_requires_independent_ownership(planner):
-    assert planner.edge_review(edge_inventory()) == {'legacy_web_aliases': 1, 'route_review_required': True}
+    result = planner.edge_review(edge_inventory())
+    assert result['legacy_web_aliases'] == 1
+    assert result['legacy_web_identity'] == 'legacy-web-id'
+    assert result['network_identity'] == 'edge-id'
+    assert result['attachments'] == {'legacy-web-id': ['kaori-web']}
+    assert result['route_review_required'] is True
     with pytest.raises(planner.CleanupBlocked):
         planner.edge_review(edge_inventory('website'))
 
@@ -105,3 +111,18 @@ def test_review_allowlist_excludes_shared_and_mixed_paths(planner):
     assert len(planner.REVIEW_FILES) == len(set(planner.REVIEW_FILES))
     assert all('/backups/' not in name and '/trust/' not in name for name in planner.REVIEW_FILES)
     assert all(name.startswith(('/etc/kaori/', '/var/lib/kaori/deploy-state/')) for name in planner.REVIEW_FILES)
+
+
+def test_edge_alias_drift_changes_private_evidence(planner):
+    inventory = edge_inventory()
+    before = planner.edge_review(inventory)
+    inventory['containers'][0]['NetworkSettings']['Networks']['edge-public']['Aliases'].append('other-alias')
+    assert planner.edge_review(inventory) != before
+
+
+def test_mountinfo_escape_decoding_is_single_pass(planner, monkeypatch):
+    def read_mountinfo(path):
+        return r'1 0 0:1 / /mnt/literal\134040 rw - tmpfs tmpfs rw' + '\n'
+
+    monkeypatch.setattr(Path, 'read_text', read_mountinfo)
+    assert [str(item) for item in planner.mountpoints()] == [r'/mnt/literal\040']

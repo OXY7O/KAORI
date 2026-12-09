@@ -113,11 +113,10 @@ or exception stops the sequence without automatic retry or rollback.
 Preserve all host paths and mixed backups at this increment.
 
 The injected fixture adapter proves sequence, rejection and preservation
-logic only. It does not prove real Docker stop/remove behavior, live
-filesystem ownership, host exclusivity, or application/public route
-health. Do not create a live adapter or use a generic callback as a
-maintenance bypass. The hosted rehearsal below exercises actual Docker state transitions on a
-disposable runner. Live activation still requires exact host identity,
+logic only. It does not prove live filesystem ownership, host exclusivity,
+or application/public route health. Do not use a generic callback as a
+maintenance bypass. The hosted rehearsal below exercises actual Docker
+state transitions on a disposable runner. Live activation still requires exact host identity,
 admitted replacement, exclusive writer fencing, Shared Edge route
 dependencies and independent service health.
 Filesystem deletion must be independently allowlisted and ownership
@@ -158,7 +157,8 @@ The default output contains counts and a plan SHA-256 only. Use
 `--private-details` only in the private operator environment to review exact
 Docker identities and file metadata; never upload that output. No ENV
 contents are read. The digest binds the Docker plan, independent Shared
-Edge identity/alias checks, host path boundary and individual file metadata.
+Edge identity and exact configured alias inventory, host path boundary,
+mountpoint inventory and individual file metadata.
 The plan is checked against a second inventory and metadata observation.
 It is not a lock, signed authorization, or proof of host writer exclusion.
 
@@ -181,6 +181,35 @@ identity. Review that boundary before enabling any live destructive CLI.
 pytest -q tests/contracts/release/test_kaori_cloud_legacy_host_plan.py
 ```
 
+## Execution authority handoff
+
+The current canonical deploy, restore and rollback sources do not establish
+a common exclusive host writer lock. A local advisory lock taken only by a
+cleanup process would not fence those entry points. Do not implement a
+standalone lock, a caller-supplied boolean or a fabricated receipt as proof
+of exclusion. Do not revoke or disable a shared deployment account or
+runner to solve an Application-only maintenance boundary.
+
+The maintenance owner must record the following in private operator evidence
+before the execution adapter can be reviewed for activation:
+
+| Evidence | Required authority or result |
+| --- | --- |
+| Boundary contract | Accepted #6278/#6279 exact source |
+| Replacement | Admitted immutable RC, signed artifact identities and native hosted activation authority (#6026/#6281) |
+| GitHub dispatch | Explicit disabled variable/workflow states, drained runs, and control of rerun/external dispatch |
+| Host writers | Enumerated effective writers and access paths; verified Application-specific exclusion that does not disrupt other workloads |
+| Docker and edge | Exact host/daemon, reviewed plan digest and private resource identities, independently reviewed active Application route |
+| Filesystem | Positive ownership of every proposed path, exact metadata, no shared or mixed resources |
+| Preservation | Baseline independent Website, Docs, analytics, Shared Edge and runner health; repeat after cleanup |
+| Maintenance | Named authorized operator, approved window, exact reviewed execution source and explicit discard confirmation |
+
+Keep the live apply path unavailable until that boundary is established.
+If host access or a dependency is unavailable, report BLOCKED and retain
+the legacy instance. Continue the independent release admission and native
+readiness work without public cutover. Do not infer a valid fence from an
+empty process list or from a successful GitHub-hosted rehearsal.
+
 ## Remaining execution gates
 
 - Review #6278 and establish the exact admitted native replacement.
@@ -191,7 +220,7 @@ pytest -q tests/contracts/release/test_kaori_cloud_legacy_host_plan.py
 - Admit a separately reviewed live destructive adapter and explicit maintenance
   authorization, verify the exact reviewed host plan and independently verify
   unaffected-service health. Disposable Docker rehearsal passed on predecessor
-  SHA `140e7d5` (run 48251776063); later source still requires exact-head CI.
+  SHA `1b29263` (run 48254712832); later source still requires exact-head CI.
 - Perform actual decommissioning only in an authorized maintenance window.
 
 No new legacy backup, migration or rollback is required for the disposable

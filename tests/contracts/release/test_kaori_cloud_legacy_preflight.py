@@ -108,3 +108,16 @@ def test_unknown_project_resources_and_edge_member_block():
 
 def test_missing_target_is_not_cleanup_authority():
     assert ASSESS([], [], [])['blockers'] == ['legacy-containers-not-found']
+
+
+def test_stopped_container_network_identity_and_null_health():
+    web = container('web', PROJECT, 'web', networks={PROJECT: {'NetworkID': ''}})
+    site = container('site', 'website', 'web')
+    site['State'] = {'Running': True, 'Health': None}
+    assert ASSESS([web, site], [], [network()])['blockers'] == []
+
+
+def test_running_container_missing_network_identity_blocks():
+    web = container('web', PROJECT, 'web', networks={PROJECT: {'NetworkID': ''}})
+    web['State']['Running'] = True
+    assert ASSESS([web], [], [network()])['blockers'] == ['unverified-network-attachment']

@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 import json
+import re
 import socket
 import stat
 from pathlib import Path, PurePosixPath
@@ -42,8 +43,7 @@ def mountpoints():
     result = []
     for line in Path('/proc/self/mountinfo').read_text().splitlines():
         raw = line.split()[4]
-        for encoded, decoded in ((r'\040', ' '), (r'\011', '\t'), (r'\012', '\n'), (r'\134', '\\')):
-            raw = raw.replace(encoded, decoded)
+        raw = re.sub(r'\\(040|011|012|134)', lambda match: chr(int(match[1], 8)), raw)
         result.append(PurePosixPath(raw))
     if not result:
         raise CleanupBlocked('Mount namespace inventory is empty.')
@@ -111,24 +111,38 @@ def edge_review(inventory):
     labels = edge.get('Labels') or {}
     if labels.get('com.docker.compose.project') == PROJECT or edge.get('Driver') != 'bridge':
         raise CleanupBlocked('Shared Edge network ownership is not independent.')
-    legacy_aliases = 0
+    legacy_aliases = []
+    attachments = {}
     for container in inventory['containers']:
         networks = container['NetworkSettings']['Networks'] or {}
         attachment = networks.get('edge-public')
         if attachment is None:
             continue
-        if attachment.get('NetworkID') != edge['Id']:
+        network_id = attachment.get('NetworkID')
+        if not network_id and container.get('State', {}).get('Running') is False:
+            network_id = edge['Id']
+        if network_id != edge['Id']:
             raise CleanupBlocked('Shared Edge attachment identity mismatch.')
         aliases = attachment.get('Aliases') or []
+        identity = container['Id']
+        if identity in attachments:
+            raise CleanupBlocked('Duplicate Shared Edge container identity.')
+        attachments[identity] = sorted(aliases)
         if 'kaori-web' not in aliases:
             continue
         tags = container['Config'].get('Labels') or {}
         if tags.get('com.docker.compose.project') != PROJECT or tags.get('com.docker.compose.service') != 'web':
             raise CleanupBlocked('Foreign Shared Edge alias collision.')
-        legacy_aliases += 1
-    if legacy_aliases != 1:
+        legacy_aliases.append(identity)
+    if len(legacy_aliases) != 1:
         raise CleanupBlocked('Expected exactly one legacy KAORI web edge alias.')
-    return {'legacy_web_aliases': legacy_aliases, 'route_review_required': True}
+    return {
+        'legacy_web_aliases': len(legacy_aliases),
+        'legacy_web_identity': legacy_aliases[0],
+        'network_identity': edge['Id'],
+        'attachments': attachments,
+        'route_review_required': True,
+    }
 
 
 def build_host_plan(host, daemon):
@@ -153,6 +167,7 @@ def build_host_plan(host, daemon):
         'docker_plan': plan,
         'edge_review': edge,
         'boundaries': boundaries,
+        'mountpoints': sorted(str(mount) for mount in mounts),
         'file_metadata': files,
         'filesystem_operations': [],
     }

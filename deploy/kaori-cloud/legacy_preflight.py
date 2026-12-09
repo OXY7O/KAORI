@@ -125,7 +125,7 @@ def assess(containers, volumes, networks):
         state = container['State']
         if not is_owned and state.get('Running'):
             foreign_running += 1
-            if state.get('Health', {}).get('Status') == 'unhealthy':
+            if (state.get('Health') or {}).get('Status') == 'unhealthy':
                 foreign_unhealthy += 1
         for mount in container['Mounts']:
             kind = mount['Type']
@@ -154,8 +154,12 @@ def assess(containers, volumes, networks):
                 blockers.add('foreign-network-consumer')
             if is_owned and name not in {PROJECT, 'edge-public'}:
                 blockers.add('unexpected-legacy-network-attachment')
-            if name == PROJECT and attachment.get('NetworkID') not in candidate_networks:
-                blockers.add('unverified-network-attachment')
+            if name == PROJECT:
+                identity = attachment.get('NetworkID')
+                if not identity and state.get('Running') is False and len(candidate_networks) == 1:
+                    identity = next(iter(candidate_networks))
+                if identity not in candidate_networks:
+                    blockers.add('unverified-network-attachment')
 
     if foreign_unhealthy:
         blockers.add('unaffected-container-unhealthy')
