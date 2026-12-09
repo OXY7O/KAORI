@@ -668,3 +668,17 @@ def test_ghcr_staging_deployment_uses_only_scoped_consumer_credentials() -> None
     assert 'printf \'registry_password=%q\\n\' "$GHCR_READ_TOKEN"' in deploy
     assert 'printf \'registry_password=%q\\n\' "$KAORI_DOCKER_REGISTRY_PASSWORD"' in deploy
     assert deploy.index('Requested immutable image differs') < deploy.index('Deploy to Host')
+
+
+def test_rollback_checks_previous_registry_and_image_before_restore() -> None:
+    rollback = _read(ROLLBACK)
+    assert 'registry_host="${previous_image_ref%%/*}"' in rollback
+    assert 'previous registry authentication failed before database restore' in rollback
+    assert 'previous immutable image is unavailable before database restore' in rollback
+    assert 'previous immutable image source does not match recorded release' in rollback
+    assert 'DOCKER_CONFIG="$(mktemp -d)"' in rollback
+    assert 'docker pull "$previous_image_ref"' in rollback
+    assert rollback.index('docker pull "$previous_image_ref"') < rollback.index('restore.sh" "$backup_file"')
+    assert 'previous release registry precheck failed; database restore not started' in rollback
+    assert 'printf \'%s\\n\' "$registry_user" "$registry_password" |' in rollback
+    assert 'unset registry_password registry_user' in rollback
