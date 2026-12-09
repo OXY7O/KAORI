@@ -1,0 +1,113 @@
+name: Issue 6273 Reports fixture differential
+on:
+  push:
+    branches:
+      - kaori/issue-6273-reports-differential-db7d895
+
+permissions:
+  contents: read
+
+env:
+  CANDIDATE_SHA: db7d895c664a88b516a41b82ce0b4855c2c0f610
+
+jobs:
+  reports:
+    name: Disposable Report and Archive storage
+    runs-on: ubuntu-24.04
+    timeout-minutes: 38
+    steps:
+      - name: Checkout reviewed draft
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: db7d895c664a88b516a41b82ce0b4855c2c0f610
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Build and inspect disposable fixture images
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
+          test -z "$(git status --porcelain)"
+          printf 'CANDIDATE_SHA=%s\n' "$CANDIDATE_SHA"
+          pg=docker.io/library/postgres@sha256:ce81150802644ddfac1db4da9e63be6f2a3818aa6ee98a7a28838aeea65dc37a
+          redis=docker.io/library/redis@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
+          docker pull "$pg"
+          docker pull "$redis"
+          docker build --target development -t kaori-6273-app:validation .
+          context=$(mktemp -d)
+          cat > "$context/Dockerfile" <<'FIXTURE'
+          FROM docker.io/library/golang@sha256:1a6d4452c65dea36aac2e2d606b01b4a029ec90cc1ae53890540ce6173ea77ac AS builder
+          ARG PACKAGE
+          ENV CGO_ENABLED=0 GOBIN=/fixture-bin GOTOOLCHAIN=local GOMAXPROCS=2
+          RUN go install "$PACKAGE"
+          FROM docker.io/library/debian@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
+          COPY --from=builder /fixture-bin/ /usr/local/bin/
+          FIXTURE
+          docker build --build-arg PACKAGE=github.com/minio/minio@RELEASE.2025-04-22T22-12-26Z -t kaori-6273-minio:validation "$context"
+          docker build --build-arg PACKAGE=github.com/minio/mc@RELEASE.2025-04-16T18-13-26Z -t kaori-6273-mc:validation "$context"
+          for pair in "PG_IMAGE=$pg" "REDIS_IMAGE=$redis" "APP_IMAGE=kaori-6273-app:validation" "S3_IMAGE=kaori-6273-minio:validation" "MC_IMAGE=kaori-6273-mc:validation"; do
+            name=${pair%%=*}
+            ref=${pair#*=}
+            id=$(docker image inspect "$ref" --format '{{.Id}}')
+            [[ "$id" =~ ^sha256:[0-9a-f]{64}$ ]]
+            printf '%s=%s\n' "$name" "$id" >> "$GITHUB_ENV"
+          done
+      - name: Compare unchanged base with instrumented candidate
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
+          work=$(mktemp -d)
+          git worktree add --detach "$work/control" d55c89909d688a1f6b48f9999213c894df19b636
+          git worktree add --detach "$work/diagnostic" "$CANDIDATE_SHA"
+          cd "$work/diagnostic"
+          python3 - <<'SANITIZED'
+          from pathlib import Path
+          for name, marker in [('report_database_fixture.py','REPORT_DATABASE_ADAPTER_QUALIFICATION'),('committed_storage_fixture.py','COMMITTED_STORAGE_FIXTURE')]:
+              path = Path('scripts/devcontainer') / name
+              s = path.read_text()
+              old = "    except Exception:\n        print('" + marker + "=FAIL stage=' + stage, flush=True)"
+              new = """    except Exception as failure:
+                  import re as _diag_re
+                  from traceback import extract_tb
+                  frames = []
+                  for frame in extract_tb(failure.__traceback__):
+                      leaf = frame.filename.rsplit('/', 1)[-1]
+                      if _diag_re.fullmatch(r'[A-Za-z0-9_]+[.]py', leaf):
+                          frames.append(f'{leaf}:{frame.lineno}')
+                  kind = type(failure).__name__
+                  if not _diag_re.fullmatch(r'[A-Za-z0-9_]+', kind):
+                      kind = 'Exception'
+                  print('FIXTURE_DIAG=' + kind + ':' + ','.join(frames[-10:]), flush=True)
+                  print('""" + marker + """=FAIL stage=' + stage, flush=True)"""
+              assert old in s
+              path.write_text(s.replace(old, new))
+          path = Path('scripts/devcontainer/qualify_report_database_storage.py')
+          s = path.read_text()
+          old = "                for marker in markers:\n"
+          assert s.count(old) == 1
+          path.write_text(s.replace(old, """                for line in lines:
+                              if re.fullmatch(r'FIXTURE_DIAG=[A-Za-z0-9_:.,]+', line):
+                                  print(line, flush=True)
+                          for marker in markers:
+          """))
+          SANITIZED
+          git add scripts/devcontainer
+          git -c user.name='Disposable CI' -c user.email='fixture@example.invalid' commit -m 'Runner-local diagnostic only'
+          printf 'BASELINE_SHA=%s\nCANDIDATE_PARENT_SHA=%s\nDIAGNOSTIC_SHA=%s\n' 'd55c89909d688a1f6b48f9999213c894df19b636' "$CANDIDATE_SHA" "$(git rev-parse HEAD)"
+          run_case() {
+            local lane=$1 checkout=$2 expected=$3
+            shift 3
+            local log="$work/$lane.log" code=0
+            (cd "$checkout"; python3 -m scripts.devcontainer.qualify_report_database_storage --app-image "$APP_IMAGE" --postgres-image "$PG_IMAGE" --redis-image "$REDIS_IMAGE" --s3-image "$S3_IMAGE" "$@") >"$log" 2>&1 || code=$?
+            printf 'CASE=%s exit=%s\n' "$lane" "$code"
+            grep -E '^(FIXTURE_SOURCE_SHA|FIXTURE_DIAG)=|^[A-Z0-9_]+=(PASS|FAIL|FAILED)( |$)' "$log" || true
+            test "$code" = 0 && grep -Fxq "$expected" "$log"
+          }
+          outcome=0
+          run_case control-legacy "$work/control" DISPOSABLE_REPORT_DATABASE_QUALIFICATION=PASS || outcome=1
+          run_case control-committed "$work/control" DISPOSABLE_COMMITTED_STORAGE_QUALIFICATION=PASS --committed --mc-image "$MC_IMAGE" || outcome=1
+          run_case diagnostic-legacy "$work/diagnostic" DISPOSABLE_REPORT_DATABASE_QUALIFICATION=PASS || outcome=1
+          run_case diagnostic-committed "$work/diagnostic" DISPOSABLE_COMMITTED_STORAGE_QUALIFICATION=PASS --committed --mc-image "$MC_IMAGE" || outcome=1
+          exit "$outcome"
