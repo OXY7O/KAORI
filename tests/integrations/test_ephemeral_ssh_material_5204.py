@@ -6,7 +6,10 @@ import base64
 from dataclasses import replace
 from datetime import UTC, datetime
 from hashlib import sha256
-from stat import S_IMODE
+from io import StringIO
+from stat import S_IFDIR, S_IFREG, S_IMODE, S_ISVTX
+from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 from cryptography.hazmat.primitives import serialization
@@ -254,3 +257,64 @@ def test_root_worker_is_denied(monkeypatch):
     monkeypatch.setattr(ephemeral_ssh.os, 'geteuid', lambda: 0)
     with pytest.raises(ephemeral_ssh.EphemeralSSHError):
         ephemeral_ssh._worker_tmpfs_root()
+
+
+@pytest.mark.parametrize(
+    'condition',
+    [
+        'qualified',
+        'symlink',
+        'foreign_owner',
+        'not_sticky',
+        'not_directory',
+        'not_mount',
+        'disk',
+        'duplicate',
+        'absent',
+    ],
+)
+def test_worker_tmpfs_requires_exact_qualified_mount(monkeypatch, condition):
+    root = Mock()
+    root.__str__ = Mock(return_value='/dev/shm')
+    root.is_symlink.return_value = condition == 'symlink'
+    node_type = S_IFREG if condition == 'not_directory' else S_IFDIR
+    sticky = 0 if condition == 'not_sticky' else S_ISVTX
+    root.stat.return_value = SimpleNamespace(
+        st_mode=node_type | sticky | 0o777,
+        st_uid=1000 if condition == 'foreign_owner' else 0,
+    )
+
+    def mount_line(path, filesystem):
+        return f'42 22 0:43 / {path} rw,nosuid,nodev - {filesystem} fixture rw\n'
+
+    rows = mount_line('/dev/shm-unrelated', 'tmpfs')
+    if condition != 'absent':
+        rows += mount_line('/dev/shm', 'ext4' if condition == 'disk' else 'tmpfs')
+    if condition == 'duplicate':
+        rows += mount_line('/dev/shm', 'tmpfs')
+    mountinfo = Mock()
+    mountinfo.open.return_value = StringIO(rows)
+    paths = {'/dev/shm': root, '/proc/self/mountinfo': mountinfo}
+    monkeypatch.setattr(ephemeral_ssh, 'Path', paths.__getitem__)
+    monkeypatch.setattr(ephemeral_ssh.os, 'geteuid', lambda: 1000)
+    monkeypatch.setattr(ephemeral_ssh.os.path, 'ismount', lambda path: path is root and condition != 'not_mount')
+
+    if condition == 'qualified':
+        assert ephemeral_ssh._worker_tmpfs_root() is root
+    else:
+        with pytest.raises(ephemeral_ssh.EphemeralSSHError):
+            ephemeral_ssh._worker_tmpfs_root()
+
+
+def test_unqualified_mount_never_falls_back_to_disk(monkeypatch, targets):
+    def reject_mount():
+        raise ephemeral_ssh.EphemeralSSHError('synthetic mount rejection')
+
+    monkeypatch.setattr(ephemeral_ssh, '_worker_tmpfs_root', reject_mount)
+    directory_factory = Mock(side_effect=AssertionError('unqualified mount reached filesystem'))
+    monkeypatch.setattr(ephemeral_ssh, 'TemporaryDirectory', directory_factory)
+
+    with pytest.raises(ephemeral_ssh.EphemeralSSHError):
+        with ephemeral_ssh.prepare_ephemeral_ssh(targets):
+            pytest.fail('unqualified mount exposed material')
+    directory_factory.assert_not_called()
