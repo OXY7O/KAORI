@@ -60,7 +60,9 @@ IFS= read -r registry_password || fail 'previous registry password was not suppl
 
 (
   umask 077
-  DOCKER_CONFIG="$(mktemp -d)"
+  DOCKER_CONFIG="$(mktemp -d)" || fail 'unable to isolate previous registry authentication'
+  [[ -n "$DOCKER_CONFIG" && -d "$DOCKER_CONFIG" && ! -L "$DOCKER_CONFIG" ]] ||
+    fail 'unsafe previous registry authentication directory'
   export DOCKER_CONFIG
   trap 'rm -rf -- "$DOCKER_CONFIG"' EXIT
   printf '%s\n' "$registry_password" |

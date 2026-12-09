@@ -682,3 +682,94 @@ def test_rollback_checks_previous_registry_and_image_before_restore() -> None:
     assert 'previous release registry precheck failed; database restore not started' in rollback
     assert 'printf \'%s\\n\' "$registry_user" "$registry_password" |' in rollback
     assert 'unset registry_password registry_user' in rollback
+
+
+def test_rollback_registry_precheck_executes_before_restore(tmp_path: Path) -> None:
+    """Exercise the real rollback entrypoint with disposable command/target adapters."""
+    scripts = tmp_path / 'server'
+    scripts.mkdir()
+    state = tmp_path / 'state'
+    state.mkdir()
+    backup = tmp_path / 'previous.dump'
+    backup.write_text('fixture backup', encoding='utf-8')
+    sha = 'b' * 40
+    image = 'docker.io/lethisaputri/kaori@sha256:' + 'a' * 64
+    for name, value in (
+        ('previous-image', image),
+        ('previous-source-sha', sha),
+        ('previous-version', 'v0.3.0-rc.1'),
+        ('previous-backup', str(backup)),
+    ):
+        (state / name).write_text(value + '\n', encoding='utf-8')
+    env_file = tmp_path / 'deploy.env'
+    env_file.write_text('', encoding='utf-8')
+    (scripts / 'rollback.sh').write_text(_read(ROLLBACK), encoding='utf-8')
+    # Target authority is stubbed only in this fixture; the deployed validator is unchanged.
+    (scripts / 'release-state.sh').write_text('kaori_validate_target_config() { return 0; }\n', encoding='utf-8')
+    (scripts / 'restore.sh').write_text('printf "restore\\n" >> "$TRACE"\n', encoding='utf-8')
+    (scripts / 'deploy.sh').write_text(
+        'set -euo pipefail\n'
+        '[[ "$1" == "$EXPECTED_IMAGE" && "$2" == "$EXPECTED_SHA" && "$3" == v0.3.0-rc.1 ]]\n'
+        'read -r user; read -r password\n'
+        '[[ "$user" == fixture-reader && "$password" == fixture-token ]]\n'
+        'printf "deploy\\n" >> "$TRACE"\n',
+        encoding='utf-8',
+    )
+    binary = tmp_path / 'bin'
+    binary.mkdir()
+    docker = binary / 'docker'
+    docker.write_text(
+        '#!/usr/bin/env bash\nset -euo pipefail\n'
+        '[[ -n "${DOCKER_CONFIG:-}" && -d "$DOCKER_CONFIG" && "$DOCKER_CONFIG" != "$HOME/.docker" ]]\n'
+        'case "$1" in\n'
+        'login) [[ "$2" == docker.io && "$3" == --username && "$4" == fixture-reader && "$5" == --password-stdin ]]\n'
+        'read -r password; [[ "$password" == fixture-token ]]\n'
+        'echo login >> "$TRACE"; [[ "$FAIL_STAGE" != login ]] ;;\n'
+        'pull) [[ "$2" == "$EXPECTED_IMAGE" ]]; echo pull >> "$TRACE"; [[ "$FAIL_STAGE" != pull ]] ;;\n'
+        'image) [[ "$2" == inspect && "$5" == "$EXPECTED_IMAGE" ]]; echo inspect >> "$TRACE"\n'
+        'if [[ "$FAIL_STAGE" == inspect ]]; then echo mismatch; else echo "$EXPECTED_SHA"; fi ;;\n'
+        '*) exit 87 ;;\nesac\n',
+        encoding='utf-8',
+    )
+    docker.chmod(0o700)
+    real_mktemp = subprocess.check_output(['which', 'mktemp'], text=True).strip()
+    mktemp = binary / 'mktemp'
+    mktemp.write_text(
+        '#!/usr/bin/env bash\n'
+        '[[ "$FAIL_STAGE" != mktemp ]] || exit 1\n'
+        f'exec "{real_mktemp}" "$@"\n',
+        encoding='utf-8',
+    )
+    mktemp.chmod(0o700)
+    trace = tmp_path / 'trace'
+    env = {
+        **os.environ,
+        'PATH': f'{binary}:{os.environ.get("PATH", "")}',
+        'KAORI_DEPLOY_ENV_FILE': str(env_file),
+        'KAORI_STATE_DIR': str(state),
+        'TRACE': str(trace),
+        'EXPECTED_IMAGE': image,
+        'EXPECTED_SHA': sha,
+    }
+    for stage, expected in (
+        ('mktemp', []),
+        ('login', ['login']),
+        ('pull', ['login', 'pull']),
+        ('inspect', ['login', 'pull', 'inspect']),
+        ('none', ['login', 'pull', 'inspect', 'restore', 'deploy']),
+    ):
+        trace.write_text('', encoding='utf-8')
+        result = subprocess.run(
+            ['bash', str(scripts / 'rollback.sh'), '--restore-backup'],
+            input='fixture-reader\nfixture-token\n',
+            env={**env, 'FAIL_STAGE': stage},
+            text=True,
+            capture_output=True,
+            check=False,
+            timeout=10,
+        )
+        assert trace.read_text(encoding='utf-8').splitlines() == expected, result.stderr
+        assert (result.returncode == 0) == (stage == 'none'), result.stderr
+        assert 'fixture-token' not in result.stdout + result.stderr
+        if stage != 'none':
+            assert 'database restore not started' in result.stderr
