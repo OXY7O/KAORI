@@ -93,6 +93,10 @@ class FixtureAdapter:
             for item in self.inventory['containers']:
                 if item['Id'] == identity:
                     item['State']['Running'] = False
+                    for attachment in item['NetworkSettings']['Networks'].values():
+                        attachment['NetworkID'] = ''
+            for item in self.inventory['networks']:
+                item['Containers'].pop(identity, None)
         elif operation == 'remove-container':
             self.inventory['containers'] = [c for c in self.inventory['containers'] if c['Id'] != identity]
             for item in self.inventory['networks']:
@@ -177,3 +181,12 @@ def test_fence_loss_stops_before_next_operation(cleanup, inventory):
     with pytest.raises(cleanup.CleanupBlocked):
         cleanup.execute_plan(plan, cleanup.confirmation_for(plan), adapter.snapshot, adapter.fence, mutate)
     assert adapter.calls == [('stop-container', WEB)]
+
+
+def test_stopped_container_retains_configured_network_identity(cleanup, inventory):
+    inventory['containers'][0]['State']['Running'] = False
+    inventory['containers'][0]['NetworkSettings']['Networks'][PROJECT]['NetworkID'] = ''
+    view = cleanup.inventory_view(inventory)
+    assert view['containers'][WEB]['networks'][PROJECT] == NETWORK
+    assert WEB not in view['networks'][NETWORK]['members']
+    assert SITE in view['networks'][EDGE]['members']

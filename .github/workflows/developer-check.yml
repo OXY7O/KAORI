@@ -44,6 +44,7 @@ jobs:
       template_paths: ${{ steps.route.outputs.template_paths }}
       summary: ${{ steps.route.outputs.summary }}
       source_tree: ${{ steps.route.outputs.source_tree }}
+      cloud_rehearsal: ${{ steps.route.outputs.cloud_rehearsal }}
       reuse: ${{ steps.reuse.outcome == 'success' && steps.reuse.outputs.reuse == 'true' }}
       reuse_reason: ${{ steps.reuse.outputs.reuse_reason }}
     steps:
@@ -82,6 +83,11 @@ jobs:
             --head "$KAORI_SOURCE_SHA" \
             --github-output "$GITHUB_OUTPUT"
           printf 'source_tree=%s\n' "$(git show -s --format=%T HEAD)" >> "$GITHUB_OUTPUT"
+          if git diff --quiet "$BASE_SHA" "$KAORI_SOURCE_SHA" -- deploy/kaori-cloud/ tests/contracts/release/test_kaori_cloud_legacy_cleanup.py; then
+            echo 'cloud_rehearsal=false' >> "$GITHUB_OUTPUT"
+          else
+            echo 'cloud_rehearsal=true' >> "$GITHUB_OUTPUT"
+          fi
 
       # Draft evidence is a preflight identity artifact, NOT a PASS assertion.
       # Ready independently verifies the completed original workflow and all jobs.
@@ -359,6 +365,20 @@ jobs:
         env:
           EXPECTED_IMAGE: ${{ steps.hosted-toolchain.outputs.image }}
         run: docker image inspect "$EXPECTED_IMAGE" >/dev/null
+
+      - name: Rehearse first-party legacy Docker cleanup on disposable hosted runner
+        if: ${{ needs.route.outputs.cloud_rehearsal == 'true' }}
+        shell: bash
+        env:
+          FIXTURE_IMAGE: ${{ steps.hosted-toolchain.outputs.image }}
+        run: |
+          set -Eeuo pipefail
+          started="$(date +%s)"
+          status=0
+          python3 deploy/kaori-cloud/rehearse_legacy_cleanup.py "$FIXTURE_IMAGE" || status=$?
+          elapsed=$(( $(date +%s) - started ))
+          printf 'Legacy Docker rehearsal · exit %s · %ss\n' "$status" "$elapsed" >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
 
       - name: Prepare Isolated Focused Test Runtime
         id: focused-runtime

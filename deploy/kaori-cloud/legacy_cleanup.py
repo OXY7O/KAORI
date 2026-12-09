@@ -37,6 +37,7 @@ def inventory_view(inventory):
     daemon = inventory['daemon_id']
     if not isinstance(host, str) or not host or not isinstance(daemon, str) or not daemon:
         raise CleanupBlocked('Trusted host and daemon identity are required.')
+    network_ids = {item['Name']: item['Id'] for item in inventory['networks']}
     containers = {}
     for item in inventory['containers']:
         labels = item['Config'].get('Labels') or {}
@@ -47,6 +48,14 @@ def inventory_view(inventory):
             for m in item['Mounts']
         ]
         networks = item['NetworkSettings']['Networks'] or {}
+        attachments = {}
+        for name, network in networks.items():
+            network_id = network.get('NetworkID')
+            if not network_id and state['Running'] is False:
+                network_id = network_ids.get(name)
+            if not network_id or network_ids.get(name) != network_id:
+                raise CleanupBlocked('Unverified container network identity.')
+            attachments[name] = network_id
         _insert(
             containers,
             _full_id(item['Id']),
@@ -56,7 +65,7 @@ def inventory_view(inventory):
                 'running': state['Running'],
                 'health': None if project == PROJECT else (state.get('Health') or {}).get('Status'),
                 'mounts': sorted(mounts, key=json.dumps),
-                'networks': {name: network['NetworkID'] for name, network in networks.items()},
+                'networks': attachments,
             },
         )
     volumes = {}
@@ -86,7 +95,11 @@ def inventory_view(inventory):
                 'compose_network': labels.get(NETWORK_LABEL),
                 'driver': item['Driver'],
                 'scope': item['Scope'],
-                'members': sorted((item.get('Containers') or {}).keys()),
+                'members': sorted(
+                    key
+                    for key in (item.get('Containers') or {})
+                    if key not in containers or containers[key]['running'] is not False
+                ),
             },
         )
     return {'host': host, 'daemon_id': daemon, 'containers': containers, 'volumes': volumes, 'networks': networks}
@@ -129,6 +142,9 @@ def confirmation_for(plan):
 def _advance(expected, operation, identity):
     if operation == 'stop-container':
         expected['containers'][identity]['running'] = False
+        for network in expected['networks'].values():
+            if identity in network['members']:
+                network['members'].remove(identity)
     elif operation == 'remove-container':
         if expected['containers'][identity]['running']:
             raise CleanupBlocked('Refusing to remove a running container.')

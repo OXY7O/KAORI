@@ -116,16 +116,31 @@ The injected fixture adapter proves sequence, rejection and preservation
 logic only. It does not prove real Docker stop/remove behavior, live
 filesystem ownership, host exclusivity, or application/public route
 health. Do not create a live adapter or use a generic callback as a
-maintenance bypass. The next adapter increment must verify actual
-Docker state transitions on disposable isolated infrastructure and
-reconcile exact host identity, admitted replacement, exclusive writer
-fencing, Shared Edge route dependencies and independent service health.
+maintenance bypass. The hosted rehearsal below exercises actual Docker state transitions on a
+disposable runner. Live activation still requires exact host identity,
+admitted replacement, exclusive writer fencing, Shared Edge route
+dependencies and independent service health.
 Filesystem deletion must be independently allowlisted and ownership
 reviewed; no recursive parent cleanup.
 
 ```bash
 pytest -q tests/contracts/release/test_kaori_cloud_legacy_cleanup.py
 ```
+
+## Disposable Docker rehearsal
+
+The existing Developer Check hosted focused-validation job runs
+`rehearse_legacy_cleanup.py` only for relevant first-party source changes.
+The rehearsal requires a GitHub-hosted PR runner in OXY7O/KAORI, the existing
+local CI toolchain image, and an unused canonical fixture namespace.
+It creates labeled fixture-only containers, volumes and networks; mutations
+are constrained to exact newly created identities and the per-run label.
+It checks actual Docker stop/remove transitions, foreign workload and
+Shared Edge preservation; remaining fixtures are disposed of with the
+ephemeral runner. There is no Docker socket mount into the general pytest
+container, no live deployment workflow, no global prune and no host
+filesystem deletion. Do not invoke this on a self-hosted runner or the
+KAORI Cloud host. A rehearsal PASS is not hosted Application UAT.
 
 ## Remaining execution gates
 
