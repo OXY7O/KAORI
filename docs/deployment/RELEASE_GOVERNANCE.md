@@ -210,7 +210,19 @@ The approved production job must match that exact registry and image before
 read-only runtime verification or publication. Stable promotion uses the same
 digest without rebuilding; GHCR writes use its job-scoped token and isolated
 Docker/Cosign authentication. Consumer authentication remains separate from
-publisher write credentials.
+publisher write credentials. Until authorized public distribution is proven,
+use dedicated Environment secrets `KAORI_GHCR_READ_USERNAME` and
+`KAORI_GHCR_READ_TOKEN` (operator-managed account/token with read:packages only
+and access to the approved package). Do not reuse a publishing token, or the
+legacy Docker Hub secret pair for GHCR. The protected deployment job matches
+the requested digest-qualified image to configured registry identity before
+forwarding only the selected reader credentials over pinned SSH. The existing
+host adapter already isolates login and pulls the immutable digest. Credential
+preflight checks login without host mutation; the stable runtime gate also
+requires the exact accepted manifest to be readable. Initial login alone is
+not proof of package access. Cross-registry previous-receipt recovery remains
+an explicit separate gate; do not bypass the existing same-registry rollback
+verification or the database backup requirement.
 
 These publisher increments are not cutover authority. Keep automatic staging
 activation disabled. Before setting Environment registry values, complete

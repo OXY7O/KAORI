@@ -654,3 +654,17 @@ def test_automatic_staging_rc_uses_existing_publisher_and_deploy_authority() -> 
     assert 'Staging advanced; refusing stale host deployment.' in deploy
     assert 'Automatic host deployment is disabled.' in deploy
     assert deploy.index('Recheck Current Staging and Automatic Activation') < deploy.index('Deploy to Host')
+
+
+def test_ghcr_staging_deployment_uses_only_scoped_consumer_credentials() -> None:
+    workflow = _read(WORKFLOW)
+    deploy = workflow.split('  deploy:\n', 1)[1]
+    assert 'GHCR_READ_USER: ${{ secrets.KAORI_GHCR_READ_USERNAME }}' in deploy
+    assert 'GHCR_READ_TOKEN: ${{ secrets.KAORI_GHCR_READ_TOKEN }}' in deploy
+    assert 'packages: write' not in workflow
+    assert '"${REQUESTED_IMAGE%@*}" == "$REGISTRY_IMAGE"' in deploy
+    assert 'ghcr.io/oxy7o/kaori' in deploy
+    assert 'Missing GHCR consumer token' in deploy
+    assert 'printf \'registry_password=%q\\n\' "$GHCR_READ_TOKEN"' in deploy
+    assert 'printf \'registry_password=%q\\n\' "$KAORI_DOCKER_REGISTRY_PASSWORD"' in deploy
+    assert deploy.index('Requested immutable image differs') < deploy.index('Deploy to Host')
