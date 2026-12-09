@@ -735,9 +735,7 @@ def test_rollback_registry_precheck_executes_before_restore(tmp_path: Path) -> N
     real_mktemp = subprocess.check_output(['which', 'mktemp'], text=True).strip()
     mktemp = binary / 'mktemp'
     mktemp.write_text(
-        '#!/usr/bin/env bash\n'
-        '[[ "$FAIL_STAGE" != mktemp ]] || exit 1\n'
-        f'exec "{real_mktemp}" "$@"\n',
+        f'#!/usr/bin/env bash\n[[ "$FAIL_STAGE" != mktemp ]] || exit 1\nexec "{real_mktemp}" "$@"\n',
         encoding='utf-8',
     )
     mktemp.chmod(0o700)
