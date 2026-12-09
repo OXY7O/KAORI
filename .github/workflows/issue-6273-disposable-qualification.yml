@@ -3,8 +3,6 @@ on:
   push:
     branches:
       - kaori/issue-6273-docker-qualification-db7d895
-    paths:
-      - .github/workflows/issue-6273-disposable-qualification.yml
 
 permissions:
   contents: read
