@@ -49,7 +49,7 @@ def test_stable_release_verifies_registry_rc_and_promotes_same_digest() -> None:
 
 def test_stable_release_passes_registry_auth_to_cosign_container() -> None:
     assert '--env DOCKER_CONFIG=/root/.docker' in WORKFLOW
-    assert '--volume "$HOME/.docker:/root/.docker:ro"' in WORKFLOW
+    assert '--volume "$KAORI_STABLE_DOCKER_CONFIG:/root/.docker:ro"' in WORKFLOW
 
 
 def test_stable_release_builds_release_evidence_from_accepted_rc_not_legacy_docs() -> None:
@@ -132,3 +132,22 @@ def test_retired_template_driven_release_preflight_is_absent():
     assert '.env.production.example' not in source
     assert 'verify_image_labels()' in source
     assert 'ensure_registry_tag_identity()' in source
+
+
+def test_stable_registry_identity_is_bound_to_rc_and_protected_environment() -> None:
+    preflight, publish = WORKFLOW.split('  publish:', 1)
+    assert 'KAORI_DOCKER_REGISTRY_HOST' not in preflight
+    assert 'rc_image_name: ${{ steps.rc.outputs.rc_image_name }}' in preflight
+    assert 'requires exactly one immutable deployment authority' in preflight
+    assert 'RC deployment authority digest differs from accepted digest' in preflight
+    assert 'packages: write' not in preflight
+    assert 'environment:\n      name: production' in publish
+    assert 'packages: write' in publish
+    assert '"$REGISTRY_IMAGE" == "$RC_IMAGE_NAME"' in publish
+    assert 'ghcr.io/oxy7o/kaori' in publish
+    assert publish.index('Validate Accepted Registry Identity') < publish.index('Verify Selected Production Runtime')
+    assert 'GHCR_TOKEN: ${{ github.token }}' in publish
+    assert '--username "$GITHUB_ACTOR" --password-stdin' in publish
+    assert 'mktemp -d "$RUNNER_TEMP/kaori-stable-registry.XXXXXXXX"' in publish
+    assert '$HOME/.docker:/root/.docker' not in publish
+    assert 'Remove Isolated Registry Authentication' in publish

@@ -204,7 +204,15 @@ push, pull and Cosign operations use isolated temporary Docker credentials;
 runner-level upstream authentication is not rewritten or logged out. The
 legacy provider path remains available during the governed transition.
 
-This publisher increment is not cutover authority. Keep automatic staging
+Stable preflight reads the registry-qualified immutable identity from the
+accepted RC release evidence without accessing production configuration.
+The approved production job must match that exact registry and image before
+read-only runtime verification or publication. Stable promotion uses the same
+digest without rebuilding; GHCR writes use its job-scoped token and isolated
+Docker/Cosign authentication. Consumer authentication remains separate from
+publisher write credentials.
+
+These publisher increments are not cutover authority. Keep automatic staging
 activation disabled. Before setting Environment registry values, complete
 #5973 review/admission of stable promotion, consumer read access, credential
 preflight and deployment/recovery compatibility. Verify package creation and
