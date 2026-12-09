@@ -92,6 +92,41 @@ GitHub-side and host-side fence immediately before any destructive operation.
 No receipt or snapshot alone grants authorization. Release automation
 reactivation belongs to #6282; do not automatically re-enable legacy dispatch.
 
+## Fixture-qualified cleanup engine
+
+`legacy_cleanup.py` is an internal planning and sequencing module with no
+CLI or live Docker mutation adapter. It reuses the read-only ownership
+assessment, requires full container/network IDs and the three canonical
+volume names with exact logical Compose labels and creation/mount identity.
+It blocks on an incomplete canonical volume set, conditional legacy ACME
+or certificate volumes, unknown resources, and foreign consumers. Do not
+infer historical edge volume ownership from names alone.
+
+The private plan binds the expected host and daemon identities, exact
+resource projection and operation list. Explicit confirmation is bound to
+the plan SHA-256. Rebuild the plan before execution and compare the
+inventory and fence before every operation. Stop Application writers
+before PostgreSQL/Redis; remove only stopped containers, then the
+unconsumed named volumes and dedicated network. Compare the expected
+resource projection after every operation and at completion; any mismatch
+or exception stops the sequence without automatic retry or rollback.
+Preserve all host paths and mixed backups at this increment.
+
+The injected fixture adapter proves sequence, rejection and preservation
+logic only. It does not prove real Docker stop/remove behavior, live
+filesystem ownership, host exclusivity, or application/public route
+health. Do not create a live adapter or use a generic callback as a
+maintenance bypass. The next adapter increment must verify actual
+Docker state transitions on disposable isolated infrastructure and
+reconcile exact host identity, admitted replacement, exclusive writer
+fencing, Shared Edge route dependencies and independent service health.
+Filesystem deletion must be independently allowlisted and ownership
+reviewed; no recursive parent cleanup.
+
+```bash
+pytest -q tests/contracts/release/test_kaori_cloud_legacy_cleanup.py
+```
+
 ## Remaining execution gates
 
 - Review #6278 and establish the exact admitted native replacement.
@@ -99,10 +134,10 @@ reactivation belongs to #6282; do not automatically re-enable legacy dispatch.
   dispatch, and in-flight jobs and host writers. Do not disable shared runners.
 - Confirm actual legacy release/configuration/state file ownership, mount
   boundaries and shared-edge dependency with the operator.
-- Implement and exercise a separately reviewed explicit destructive mode,
-  fresh inventory comparison, exact allowlist, stop/remove order and
-  unaffected-service postconditions. Do not treat these fixture tests as a
-  destructive rehearsal.
+- Admit a separately reviewed live destructive adapter and explicit maintenance
+  authorization, exercise actual Docker operations on disposable infrastructure,
+  and verify independent unaffected-service health. The fixture engine is not
+  a destructive rehearsal.
 - Perform actual decommissioning only in an authorized maintenance window.
 
 No new legacy backup, migration or rollback is required for the disposable
