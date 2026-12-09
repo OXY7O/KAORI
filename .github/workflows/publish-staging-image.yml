@@ -15,10 +15,6 @@ concurrency:
   group: ${{ github.event_name == 'push' && github.ref == 'refs/heads/kaori/staging' && vars.KAORI_APP_AUTO_STAGING_ENABLED != 'true' && format('kaori-release-disabled-{0}', github.sha) || 'kaori-release-candidate' }}
   cancel-in-progress: false
 
-env:
-  REGISTRY_HOST: ${{ vars.KAORI_DOCKER_REGISTRY_HOST }}
-  REGISTRY_IMAGE: ${{ vars.KAORI_DOCKER_REGISTRY_IMAGE }}
-
 jobs:
   wait-for-quality:
     name: Staging Gate
@@ -34,7 +30,6 @@ jobs:
       conclusion: ${{ steps.quality.outputs.conclusion }}
       should_publish: ${{ steps.candidate.outputs.should_publish }}
       candidate_tag: ${{ steps.candidate.outputs.candidate_tag }}
-      candidate_image: ${{ steps.candidate.outputs.candidate_image }}
       compare_base: ${{ steps.candidate.outputs.compare_base }}
     steps:
       - name: Resolve Staging SHA
@@ -143,17 +138,6 @@ jobs:
           printf 'Timed out waiting for exact quality.yml success for %s\n' "$ACCEPTED_SHA" >&2
           exit 1
 
-      - name: Validate Registry Identity
-        shell: bash
-        run: |
-          set -Eeuo pipefail
-          : "${REGISTRY_HOST:?Missing repository variable KAORI_DOCKER_REGISTRY_HOST}"
-          : "${REGISTRY_IMAGE:?Missing repository variable KAORI_DOCKER_REGISTRY_IMAGE}"
-          [[ "$REGISTRY_IMAGE" == "$REGISTRY_HOST/"* ]] || {
-            printf 'KAORI_DOCKER_REGISTRY_IMAGE must be rooted at KAORI_DOCKER_REGISTRY_HOST\n' >&2
-            exit 1
-          }
-
       - name: Checkout Staging SHA
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -209,11 +193,9 @@ jobs:
                 rm -f "$release_file"
                 exit 1
               }
-              existing_image="$REGISTRY_IMAGE:$existing_rc"
               {
                 printf 'should_publish=false\n'
                 printf 'candidate_tag=%s\n' "$existing_rc"
-                printf 'candidate_image=%s\n' "$existing_image"
                 printf 'compare_base=%s\n' "$existing_rc"
               } >> "$GITHUB_OUTPUT"
               printf 'Accepted source %s already owns %s; no new RC will be consumed.\n' \
@@ -274,14 +256,12 @@ jobs:
           done < <(git tag --list "v${NEXT_VERSION}-rc.*" --sort=version:refname)
           NEXT_RC=$((latest_rc + 1))
           CANDIDATE_TAG="v${NEXT_VERSION}-rc.${NEXT_RC}"
-          CANDIDATE_IMAGE="$REGISTRY_IMAGE:$CANDIDATE_TAG"
           compare_base="${previous_rc:-$latest_stable_tag}"
           {
             printf 'should_publish=true\n'
             printf 'next_version=%s\n' "$NEXT_VERSION"
             printf 'next_rc=%s\n' "$NEXT_RC"
             printf 'candidate_tag=%s\n' "$CANDIDATE_TAG"
-            printf 'candidate_image=%s\n' "$CANDIDATE_IMAGE"
             printf 'compare_base=%s\n' "$compare_base"
           } >> "$GITHUB_OUTPUT"
           printf 'Resolved intentional KAORI RC: %s at %s\n' \
@@ -299,11 +279,13 @@ jobs:
       contents: write
       actions: read
       id-token: write
+      packages: write
     env:
+      REGISTRY_HOST: ${{ vars.KAORI_DOCKER_REGISTRY_HOST }}
+      REGISTRY_IMAGE: ${{ vars.KAORI_DOCKER_REGISTRY_IMAGE }}
       ACCEPTED_SHA: ${{ needs.wait-for-quality.outputs.accepted_sha }}
       QUALITY_RUN_ID: ${{ needs.wait-for-quality.outputs.quality_run_id }}
       CANDIDATE_TAG: ${{ needs.wait-for-quality.outputs.candidate_tag }}
-      CANDIDATE_IMAGE: ${{ needs.wait-for-quality.outputs.candidate_image }}
       COMPARE_BASE: ${{ needs.wait-for-quality.outputs.compare_base }}
       COSIGN_IMAGE: ghcr.io/sigstore/cosign/cosign:v3.1.3
     steps:
@@ -335,12 +317,17 @@ jobs:
         shell: bash
         run: |
           set -Eeuo pipefail
-          : "${REGISTRY_HOST:?Missing repository variable KAORI_DOCKER_REGISTRY_HOST}"
-          : "${REGISTRY_IMAGE:?Missing repository variable KAORI_DOCKER_REGISTRY_IMAGE}"
+          : "${REGISTRY_HOST:?Missing staging Environment variable KAORI_DOCKER_REGISTRY_HOST}"
+          : "${REGISTRY_IMAGE:?Missing staging Environment variable KAORI_DOCKER_REGISTRY_IMAGE}"
           [[ "$REGISTRY_IMAGE" == "$REGISTRY_HOST/"* ]] || {
             printf 'KAORI_DOCKER_REGISTRY_IMAGE must be rooted at KAORI_DOCKER_REGISTRY_HOST\n' >&2
             exit 1
           }
+          if [[ "$REGISTRY_HOST" == ghcr.io && "$REGISTRY_IMAGE" != ghcr.io/oxy7o/kaori ]]; then
+            printf 'GHCR publication must use the approved Application package.\n' >&2
+            exit 1
+          fi
+          printf 'CANDIDATE_IMAGE=%s:%s\n' "$REGISTRY_IMAGE" "$CANDIDATE_TAG" >> "$GITHUB_ENV"
 
       - name: Resolve CI Toolchain
         shell: bash
@@ -448,12 +435,25 @@ jobs:
         env:
           REGISTRY_USERNAME: ${{ secrets.KAORI_DOCKER_REGISTRY_USERNAME }}
           REGISTRY_PASSWORD: ${{ secrets.KAORI_DOCKER_REGISTRY_PASSWORD }}
+          GHCR_TOKEN: ${{ github.token }}
         run: |
           set -Eeuo pipefail
-          : "${REGISTRY_USERNAME:?Missing repository secret KAORI_DOCKER_REGISTRY_USERNAME}"
-          : "${REGISTRY_PASSWORD:?Missing repository secret KAORI_DOCKER_REGISTRY_PASSWORD}"
-          printf '%s' "$REGISTRY_PASSWORD" | \
-            docker login "$REGISTRY_HOST" --username "$REGISTRY_USERNAME" --password-stdin
+          umask 077
+          auth_dir="$(mktemp -d "$RUNNER_TEMP/kaori-rc-registry.XXXXXXXX")"
+          {
+            printf 'DOCKER_CONFIG=%s\n' "$auth_dir"
+            printf 'KAORI_RC_DOCKER_CONFIG=%s\n' "$auth_dir"
+          } >> "$GITHUB_ENV"
+          if [[ "$REGISTRY_HOST" == ghcr.io ]]; then
+            : "${GHCR_TOKEN:?Missing job-scoped GitHub token}"
+            printf '%s' "$GHCR_TOKEN" | \
+              docker --config "$auth_dir" login "$REGISTRY_HOST" --username "$GITHUB_ACTOR" --password-stdin
+          else
+            : "${REGISTRY_USERNAME:?Missing legacy registry username}"
+            : "${REGISTRY_PASSWORD:?Missing legacy registry password}"
+            printf '%s' "$REGISTRY_PASSWORD" | \
+              docker --config "$auth_dir" login "$REGISTRY_HOST" --username "$REGISTRY_USERNAME" --password-stdin
+          fi
 
       - name: Refuse Existing Registry Tag
         shell: bash
@@ -599,7 +599,7 @@ jobs:
             --env ACTIONS_ID_TOKEN_REQUEST_TOKEN \
             --env ACTIONS_ID_TOKEN_REQUEST_URL \
             --env DOCKER_CONFIG=/root/.docker \
-            --volume "$HOME/.docker:/root/.docker:ro" \
+            --volume "$KAORI_RC_DOCKER_CONFIG:/root/.docker:ro" \
             --volume "$PWD:/workspace:ro" \
             "$COSIGN_IMAGE" \
             attest --yes \
@@ -614,7 +614,7 @@ jobs:
             --env ACTIONS_ID_TOKEN_REQUEST_TOKEN \
             --env ACTIONS_ID_TOKEN_REQUEST_URL \
             --env DOCKER_CONFIG=/root/.docker \
-            --volume "$HOME/.docker:/root/.docker:ro" \
+            --volume "$KAORI_RC_DOCKER_CONFIG:/root/.docker:ro" \
             --volume "$PWD:/workspace:ro" \
             "$COSIGN_IMAGE" \
             attest --yes \
@@ -633,7 +633,7 @@ jobs:
           docker run --rm \
             --user 0:0 \
             --env DOCKER_CONFIG=/root/.docker \
-            --volume "$HOME/.docker:/root/.docker:ro" \
+            --volume "$KAORI_RC_DOCKER_CONFIG:/root/.docker:ro" \
             "$COSIGN_IMAGE" \
             verify-attestation \
               --certificate-identity "$identity" \
@@ -644,7 +644,7 @@ jobs:
           docker run --rm \
             --user 0:0 \
             --env DOCKER_CONFIG=/root/.docker \
-            --volume "$HOME/.docker:/root/.docker:ro" \
+            --volume "$KAORI_RC_DOCKER_CONFIG:/root/.docker:ro" \
             "$COSIGN_IMAGE" \
             verify-attestation \
               --certificate-identity "$identity" \
@@ -797,9 +797,16 @@ jobs:
             "${repo_api}${RELEASES_PATH}"
           printf 'Published GitHub prerelease %s -> %s\n' "$CANDIDATE_TAG" "$ACCEPTED_SHA"
 
-      - name: Log Out from Docker Registry
+      - name: Remove Isolated Registry Authentication
         if: ${{ always() }}
-        run: docker logout "$REGISTRY_HOST"
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          auth_dir="${KAORI_RC_DOCKER_CONFIG:-}"
+          if [[ -n "$auth_dir" ]]; then
+            [[ "$auth_dir" == "$RUNNER_TEMP"/kaori-rc-registry.* && ! -L "$auth_dir" ]]
+            rm -rf -- "$auth_dir"
+          fi
 
   request-auto-deployment:
     name: Request Automatic Staging Deployment

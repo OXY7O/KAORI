@@ -190,3 +190,27 @@ Both configured staging and production selectors may still resolve to the same c
 - Only the successful publication job can dispatch the existing staging deployment with exact candidate tag and publisher run ID. The receiver validates the pinned workflow path, push event, branch, SHA, successful terminal run, exact tag and artifact digest. Recheck current staging and activation before privileged host work; no automatic main/stable release or retired push-to-host path. The request is not deployment success.
 - Manual recovery remains the existing staging dispatch with exact candidate tag and empty publisher run ID. If the automatic request job fails after publication, inspect the failure and rerun the failed job only after confirming the exact source and target remain current. Do not rerun successful host mutation blindly; inspect actual deployment receipt and rollback readiness first.
 - Automatic qualification requires real hosted evidence after activation and separate Human Acceptance. This source change does not authorize a migration or a shared-target maintenance window by itself.
+
+
+### Organization-owned Application registry migration (#5973)
+
+The approved distribution destination is `ghcr.io/oxy7o/kaori` under #5972.
+The RC source gate resolves the immutable source and candidate tag without
+Environment credentials or registry configuration. The protected staging
+publisher resolves the configured registry identity, requires the canonical
+Application package when GHCR is selected, and authenticates with its
+job-scoped GitHub token and publisher-only package-write permission. Its
+push, pull and Cosign operations use isolated temporary Docker credentials;
+runner-level upstream authentication is not rewritten or logged out. The
+legacy provider path remains available during the governed transition.
+
+This publisher increment is not cutover authority. Keep automatic staging
+activation disabled. Before setting Environment registry values, complete
+#5973 review/admission of stable promotion, consumer read access, credential
+preflight and deployment/recovery compatibility. Verify package creation and
+repository linkage, rights and approved visibility separately; the Application
+internal-use license does not inherit the Website's public pull decision.
+Use independently scoped reader access for private consumers and never send
+the publisher write token to a host. Preserve historical Docker Hub receipts,
+artifacts and recovery authority; do not rewrite tags or delete credentials
+before the applicable acceptance and #5974 retirement gates.
