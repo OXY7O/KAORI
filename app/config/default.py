@@ -11,7 +11,7 @@ from app.config.environment import (
     _env_str,
     _load_environment_files,
 )
-from app.config.storage_helpers import _normalize_storage_backend, _resolve_path
+from app.config.storage_helpers import _archive_legacy_credentials, _normalize_storage_backend, _resolve_path
 from app.integrations.delivery.notification_channels.config import build_notification_beat_schedule
 from app.intelligence.alert_signals.config import build_alert_signal_beat_schedule
 
@@ -113,10 +113,13 @@ class Config:
         'development',
     )
 
+    SECRET_KEY_SOURCE = _env_str('SECRET_KEY_SOURCE', 'env')
     SECRET_KEY = _env_str(
         'SECRET_KEY',
-        'change-me',
+        'change-me' if SECRET_KEY_SOURCE == 'env' else '',
     )
+    FLASK_OPENBAO_VERSION = _env_optional_str('FLASK_OPENBAO_VERSION')
+    FLASK_SIGNING_KEY_FILE = _env_optional_str('FLASK_SIGNING_KEY_FILE')
 
     # ProxyFix remains disabled outside the production configuration unless
     # a deployment explicitly opts in. Defining the full contract here keeps
@@ -128,6 +131,9 @@ class Config:
     PROXY_FIX_X_PORT = _env_int('PROXY_FIX_X_PORT', 1)
     PROXY_FIX_X_PREFIX = _env_int('PROXY_FIX_X_PREFIX', 0)
 
+    INTEGRATION_CREDENTIAL_KEY_SOURCE = _env_str('INTEGRATION_CREDENTIAL_KEY_SOURCE', 'env')
+    INTEGRATION_OPENBAO_VERSION = _env_optional_str('INTEGRATION_OPENBAO_VERSION')
+    INTEGRATION_KEYRING_FILE = _env_optional_str('INTEGRATION_KEYRING_FILE')
     INTEGRATION_CREDENTIAL_KEY = _env_optional_str(
         'INTEGRATION_CREDENTIAL_KEY',
     )
@@ -135,6 +141,13 @@ class Config:
         'INTEGRATION_CREDENTIAL_PREVIOUS_KEYS',
         '',
     )
+
+    DATABASE_URL_SOURCE = _env_str('DATABASE_URL_SOURCE', 'env')
+    DATABASE_OPENBAO_VERSION = _env_optional_str('DATABASE_OPENBAO_VERSION')
+    DATABASE_MATERIAL_FILE = _env_optional_str('DATABASE_MATERIAL_FILE')
+    REDIS_CONNECTION_SOURCE = _env_str('REDIS_CONNECTION_SOURCE', 'env')
+    REDIS_OPENBAO_VERSION = _env_optional_str('REDIS_OPENBAO_VERSION')
+    REDIS_MATERIAL_FILE = _env_optional_str('REDIS_MATERIAL_FILE')
 
     SQLALCHEMY_DATABASE_URI = _env_str(
         'DATABASE_URL',
@@ -148,12 +161,12 @@ class Config:
 
     CELERY_BROKER_URL = _env_str(
         'CELERY_BROKER_URL',
-        REDIS_URL or 'redis://redis:6379/1',
+        (REDIS_URL or 'redis://redis:6379/1') if REDIS_CONNECTION_SOURCE == 'env' else '',
     )
 
     CELERY_RESULT_BACKEND = _env_str(
         'CELERY_RESULT_BACKEND',
-        REDIS_URL or 'redis://redis:6379/3',
+        (REDIS_URL or 'redis://redis:6379/3') if REDIS_CONNECTION_SOURCE == 'env' else '',
     )
 
     CELERY_RESULT_EXPIRES_SECONDS = _env_int(
@@ -273,6 +286,9 @@ class Config:
     RESOLVER_ENABLED_ACTIONS = _env_str('RESOLVER_ENABLED_ACTIONS', '')
     RESOLVER_KUBERNETES_ALLOWED_NAMESPACES = _env_str('RESOLVER_KUBERNETES_ALLOWED_NAMESPACES', '')
     RESOLVER_TOKEN_SIGNING_KEY = _env_optional_str('RESOLVER_TOKEN_SIGNING_KEY')
+    RESOLVER_TOKEN_SIGNING_KEY_SOURCE = _env_str('RESOLVER_TOKEN_SIGNING_KEY_SOURCE', 'env')
+    RESOLVER_OPENBAO_VERSION = _env_optional_str('RESOLVER_OPENBAO_VERSION')
+    RESOLVER_SIGNING_KEY_FILE = _env_optional_str('RESOLVER_SIGNING_KEY_FILE')
     JOB_MAX_ACTIVE_PER_USER = _env_int('JOB_MAX_ACTIVE_PER_USER', 5)
     JOB_MAX_HEAVY_PER_USER = _env_int('JOB_MAX_HEAVY_PER_USER', 1)
     JOB_MAX_ACTIVE_PER_RESOURCE = _env_int('JOB_MAX_ACTIVE_PER_RESOURCE', 2)
@@ -333,6 +349,7 @@ class Config:
         'task_routes': {
             'app.infrastructure_automation.tasks.collect_localhost_facts': {'queue': 'automation'},
             'app.infrastructure_automation.tasks.materialize_kubespray_plan_review': {'queue': 'automation'},
+            'app.infrastructure_automation.tasks.materialize_remote_preflight_review': {'queue': 'automation'},
             'app.kubernetes.analytics.tasks.materialize_analytics_snapshots': {
                 'queue': ANALYTICS_CELERY_QUEUE,
             },
@@ -439,10 +456,19 @@ class Config:
             'app.reports.jobs.tasks.generate_report_job': {
                 'queue': REPORTS_CELERY_QUEUE,
             },
+            'app.platform_operations.data_lifecycle.retention.tasks.verify_archive_storage_candidate': {
+                'queue': RETENTION_CELERY_QUEUE,
+            },
+            'app.platform_operations.data_lifecycle.retention.tasks.apply_archive_storage': {
+                'queue': RETENTION_CELERY_QUEUE,
+            },
             'app.reports.storage.tasks.refresh_report_storage_readiness_task': {
                 'queue': REPORT_STORAGE_HEALTH_CELERY_QUEUE,
             },
             'app.reports.storage.tasks.verify_report_storage_task': {
+                'queue': REPORT_STORAGE_HEALTH_CELERY_QUEUE,
+            },
+            'app.reports.storage.tasks.recover_report_storage_task': {
                 'queue': REPORT_STORAGE_HEALTH_CELERY_QUEUE,
             },
             'app.reports.storage.tasks.scan_report_storage_integrity_task': {
@@ -483,8 +509,18 @@ class Config:
 
     RATELIMIT_STORAGE_URI = _env_str(
         'RATELIMIT_STORAGE_URI',
-        'memory://',
+        'memory://' if REDIS_CONNECTION_SOURCE == 'env' else '',
     )
+
+    # Explicit environment authorization; never activate lockout on deployment.
+    AUTH_LOCKOUT_MONITOR_ALLOWED = _env_bool('AUTH_LOCKOUT_MONITOR_ALLOWED', False)
+    AUTH_LOCKOUT_ENFORCEMENT_ALLOWED = _env_bool('AUTH_LOCKOUT_ENFORCEMENT_ALLOWED', False)
+    # One explicitly authorized interactive management CLI process only.
+    AUTH_BREAK_GLASS_RECOVERY_ALLOWED = _env_bool('AUTH_BREAK_GLASS_RECOVERY_ALLOWED', False)
+    # Observe-only authentication abuse correlation; requires hosted qualification.
+    AUTH_ABUSE_SIGNAL_ENABLED = _env_bool('AUTH_ABUSE_SIGNAL_ENABLED', False)
+    # Opt-in uniform origin/identity budget; qualify while Login Protection is Disabled.
+    AUTH_LOGIN_ORIGIN_BUDGET_ENABLED = _env_bool('AUTH_LOGIN_ORIGIN_BUDGET_ENABLED', False)
 
     AUTH_LOGIN_RATE_LIMIT = _env_str(
         'AUTH_LOGIN_RATE_LIMIT',
@@ -521,8 +557,8 @@ class Config:
     )
     REMEMBER_COOKIE_DURATION = timedelta(days=AUTH_REMEMBER_ME_DAYS)
 
-    # Persistent sessions are disabled for local super administrators by default.
-    # Enable only after the break-glass operating procedure explicitly permits it.
+    # Legacy environment setting retained for deployment compatibility only.
+    # The committed session policy now always denies privileged Remember Me.
     AUTH_ALLOW_SUPER_ADMIN_REMEMBER_ME = _env_bool(
         'AUTH_ALLOW_SUPER_ADMIN_REMEMBER_ME',
         False,
@@ -593,17 +629,10 @@ class Config:
     # Reusable archive storage profile. The unified Activity Audit Log uses
     # this profile now; reports and future domains can reuse the same Local/S3
     # lifecycle without introducing parallel retention implementations.
-    ARCHIVE_STORAGE_BACKEND = _normalize_storage_backend(
-        _env_str(
-            'ARCHIVE_STORAGE_BACKEND',
-            _env_str('REPORT_STORAGE_BACKEND', 'local'),
-        )
-    )
+    # Archive must never inherit Report's storage target or credentials.
+    ARCHIVE_STORAGE_BACKEND = _normalize_storage_backend(_env_str('ARCHIVE_STORAGE_BACKEND', 'local'))
     ARCHIVE_LOCAL_STORAGE_DIR = _resolve_path(
-        _env_str(
-            'ARCHIVE_LOCAL_STORAGE_DIR',
-            _env_str('REPORT_LOCAL_STORAGE_DIR', 'instance'),
-        ),
+        _env_str('ARCHIVE_LOCAL_STORAGE_DIR', 'instance'),
         BASE_DIR / 'instance',
     )
     ARCHIVE_DOWNLOAD_CACHE_DIR = _resolve_path(
@@ -625,22 +654,15 @@ class Config:
         ).split(',')
         if item.strip()
     )
-    ARCHIVE_S3_BUCKET = _env_str('ARCHIVE_S3_BUCKET', _env_str('REPORT_S3_BUCKET', ''))
-    ARCHIVE_S3_REGION = _env_str('ARCHIVE_S3_REGION', _env_str('REPORT_S3_REGION', 'us-east-1'))
-    ARCHIVE_S3_ACCESS_KEY_ID = _env_optional_str('ARCHIVE_S3_ACCESS_KEY_ID') or _env_optional_str(
-        'REPORT_S3_ACCESS_KEY_ID'
-    )
-    ARCHIVE_S3_SECRET_ACCESS_KEY = _env_optional_str('ARCHIVE_S3_SECRET_ACCESS_KEY') or _env_optional_str(
-        'REPORT_S3_SECRET_ACCESS_KEY'
-    )
-    ARCHIVE_S3_ENDPOINT_URL = _env_optional_str('ARCHIVE_S3_ENDPOINT_URL') or _env_optional_str(
-        'REPORT_S3_ENDPOINT_URL'
-    )
-    ARCHIVE_S3_PREFIX = _env_str('ARCHIVE_S3_PREFIX', _env_str('REPORT_S3_PREFIX', '')).strip().strip('/')
-    ARCHIVE_S3_FORCE_PATH_STYLE = _env_bool(
-        'ARCHIVE_S3_FORCE_PATH_STYLE',
-        _env_bool('REPORT_S3_FORCE_PATH_STYLE', False),
-    )
+    ARCHIVE_S3_CREDENTIAL_SOURCE = _env_str('ARCHIVE_S3_CREDENTIAL_SOURCE', 'env')
+    ARCHIVE_S3_DATABASE_REVISION = _env_str('ARCHIVE_S3_DATABASE_REVISION', '')
+    ARCHIVE_S3_BUCKET = _env_str('ARCHIVE_S3_BUCKET', '')
+    ARCHIVE_S3_REGION = _env_str('ARCHIVE_S3_REGION', 'us-east-1')
+    ARCHIVE_S3_ACCESS_KEY_ID, ARCHIVE_S3_SECRET_ACCESS_KEY = _archive_legacy_credentials()
+    ARCHIVE_S3_ENDPOINT_URL = _env_optional_str('ARCHIVE_S3_ENDPOINT_URL')
+    ARCHIVE_S3_CA_BUNDLE = _env_optional_str('ARCHIVE_S3_CA_BUNDLE')
+    ARCHIVE_S3_PREFIX = _env_str('ARCHIVE_S3_PREFIX', '').strip().strip('/')
+    ARCHIVE_S3_FORCE_PATH_STYLE = _env_bool('ARCHIVE_S3_FORCE_PATH_STYLE', False)
 
     # Operational Activity archive-first retention policy.
     ACTIVITY_RETENTION_ENABLED = _env_bool('ACTIVITY_RETENTION_ENABLED', True)
@@ -693,33 +715,14 @@ class Config:
     # Generated Report archive-first retention policy. Ready report metadata and
     # binary artifacts are archived together before hot storage cleanup.
     GENERATED_REPORT_RETENTION_ENABLED = _env_bool('GENERATED_REPORT_RETENTION_ENABLED', False)
-    GENERATED_REPORT_RETENTION_DAYS = _env_int(
-        'GENERATED_REPORT_RETENTION_DAYS',
-        _env_int('REPORT_RETENTION_DAYS', 90),
-    )
-    GENERATED_REPORT_ARCHIVE_RETENTION_DAYS = _env_int(
-        'GENERATED_REPORT_ARCHIVE_RETENTION_DAYS',
-        _env_int('REPORT_ARCHIVE_RETENTION_DAYS', 365),
-    )
+    GENERATED_REPORT_RETENTION_DAYS = _env_int('GENERATED_REPORT_RETENTION_DAYS', 90)
+    GENERATED_REPORT_ARCHIVE_RETENTION_DAYS = _env_int('GENERATED_REPORT_ARCHIVE_RETENTION_DAYS', 365)
     GENERATED_REPORT_RETENTION_BATCH_SIZE = _env_int('GENERATED_REPORT_RETENTION_BATCH_SIZE', 250)
     GENERATED_REPORT_FAILED_RETENTION_DAYS = _env_int('GENERATED_REPORT_FAILED_RETENTION_DAYS', 30)
     GENERATED_REPORT_ARCHIVED_RETENTION_DAYS = _env_int('GENERATED_REPORT_ARCHIVED_RETENTION_DAYS', 180)
     GENERATED_REPORT_RETENTION_SCHEDULE_HOUR = _bounded_env_int('GENERATED_REPORT_RETENTION_SCHEDULE_HOUR', 5, 0, 23)
     GENERATED_REPORT_RETENTION_SCHEDULE_MINUTE = _bounded_env_int(
         'GENERATED_REPORT_RETENTION_SCHEDULE_MINUTE', 0, 0, 59
-    )
-
-    REPORT_SCHEDULE_TIMEZONE = _env_str(
-        'REPORT_SCHEDULE_TIMEZONE',
-        'Asia/Jakarta',
-    )
-
-    REPORT_PDF_CLASSIFICATION = (
-        _env_str(
-            'REPORT_PDF_CLASSIFICATION',
-            'Internal',
-        ).strip()
-        or 'Internal'
     )
 
     # Reports storage supports local filesystem and S3-compatible backends (AWS S3/MinIO).
@@ -760,9 +763,16 @@ class Config:
     # S3-compatible backend: leave endpoint empty for AWS S3; set it for MinIO.
     REPORT_S3_BUCKET = _env_str('REPORT_S3_BUCKET', '')
     REPORT_S3_REGION = _env_str('REPORT_S3_REGION', 'us-east-1')
+    REPORT_S3_CREDENTIAL_SOURCE = _env_str('REPORT_S3_CREDENTIAL_SOURCE', 'env')
+    REPORT_S3_DATABASE_REVISION = _env_str('REPORT_S3_DATABASE_REVISION', '')
+    REPORT_OPENBAO_PROVIDER_ID = _env_optional_str('REPORT_OPENBAO_PROVIDER_ID')
+    REPORT_OPENBAO_VERSION = _env_optional_str('REPORT_OPENBAO_VERSION')
+    REPORT_OPENBAO_ROLE_ID = _env_optional_str('REPORT_OPENBAO_ROLE_ID')
+    REPORT_OPENBAO_SECRET_ID_FILE = _env_optional_str('REPORT_OPENBAO_SECRET_ID_FILE')
     REPORT_S3_ACCESS_KEY_ID = _env_optional_str('REPORT_S3_ACCESS_KEY_ID')
     REPORT_S3_SECRET_ACCESS_KEY = _env_optional_str('REPORT_S3_SECRET_ACCESS_KEY')
     REPORT_S3_ENDPOINT_URL = _env_optional_str('REPORT_S3_ENDPOINT_URL')
+    REPORT_S3_CA_BUNDLE = _env_optional_str('REPORT_S3_CA_BUNDLE')
 
     # Optional root prefix inside bucket. Keep empty by default because the
     # generated object key already starts with reports/YYYY/MM/...
@@ -774,9 +784,5 @@ class Config:
     REPORT_S3_MAX_ATTEMPTS = _bounded_env_int('REPORT_S3_MAX_ATTEMPTS', 1, 1, 5)
     REPORT_STORAGE_STATUS_CACHE_SECONDS = _bounded_env_int('REPORT_STORAGE_STATUS_CACHE_SECONDS', 15, 0, 300)
 
-    # Legacy report-retention age keys remain as compatibility fallbacks for
-    # deployments upgrading to the Generated Reports Data Lifecycle domain.
-    # Execution mode and destructive cleanup are owned only by Data Lifecycle.
-    REPORT_RETENTION_DAYS = _env_int('REPORT_RETENTION_DAYS', 90)
-    REPORT_ARCHIVE_RETENTION_DAYS = _env_int('REPORT_ARCHIVE_RETENTION_DAYS', 180)
+    # Integrity observation is separate from Data Lifecycle retention and cleanup.
     REPORT_ORPHAN_DETECTION_ENABLED = _env_bool('REPORT_ORPHAN_DETECTION_ENABLED', True)

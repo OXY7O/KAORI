@@ -218,7 +218,7 @@ Tabs are optional. A page should use no tabs when sections, routes, cards, or a 
 | Peer server-rendered **routes that define the current capability workspace** | **Integrated Workspace Tabs** | `integrated-workspace` | `components/workspace_tabs.html` | Kubernetes Inventory level-3 routes; Kubernetes Operations Dashboard |
 | Several closely related **content states/sections inside one established route/page** | **Content Tabs** | `content-tabs` | `components/content_tabs.html` | Kubernetes Analytics Overview; Alert Intelligence |
 | Peer operational domains where an **explicit framed parent workspace** is part of the information architecture | **Framed Workspace Tabs** | `framed-workspace-v2` | `components/framed_workspace_tabs.html` | Kubernetes Integration detail and Integration Overview |
-| Peer sections that **define the workspace itself** and should attach through a simple divider without a parent card | **Integrated Workspace Tabs** | `integrated-workspace` | `components/workspace_tabs.html` | Kubernetes Operations Dashboard |
+| Peer sections that **define the workspace itself** and should attach through a flat integrated navigation row without a parent card | **Integrated Workspace Tabs** | `integrated-workspace` | `components/workspace_tabs.html` | Kubernetes Operations Dashboard |
 | No tab relationship is required | **No Tabs** | n/a | sections/routes/cards/detail navigation | Welcome, ordinary Inventory resource pages, Reports Generate |
 
 ### Deterministic Selection
@@ -240,7 +240,7 @@ else
   → No Tabs
 ```
 
-**Content Tabs vs Integrated Workspace Tabs:** Content Tabs switch subordinate content inside one route/page. Integrated Workspace Tabs define peer routes/sections of the current capability workspace and visually attach through a simple divider without a floating shell.
+**Content Tabs vs Integrated Workspace Tabs:** Content Tabs switch subordinate content inside one route/page. Integrated Workspace Tabs define peer routes/sections of the current capability workspace and visually align through a header-aligned flat row without a floating shell. Above-Hero peers use Minimal Focus Navigation (shared `header=true` mode on server and client renderers; retain the existing interaction owner): icon and route name only, soft selected surface, no underline or additional badge, horizontal overflow and a distinct keyboard focus ring. The Hero remains separate.
 
 **Framed vs Integrated Workspace Tabs:** use Framed Workspace Tabs only when the parent frame is semantically meaningful. Visual preference for a card is not sufficient.
 
@@ -293,3 +293,5 @@ Expected validation:
 - fresh staging Full Admission after merge.
 
 There is no runtime/UI visual baseline change in this workstream. Final Design System v2 human visual UAT remains owned by parent #572.
+
+**Storage route peers (#5818):** Reports → Storage and Operations Center → Data Lifecycle use the page-owned above-Hero Minimal Focus header for their URL-owned peer sections. Configuration, integrity, lifecycle actions and archive posture stay below the Hero; the former embedded Report content and Data Lifecycle framed tabs are superseded.

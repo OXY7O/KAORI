@@ -81,7 +81,8 @@ def test_release_authority_and_changelog_are_explicit() -> None:
     version_line = _read('VERSION').strip()
     release_doc = _read('docs/releases/README.md')
     readme = _read('README.md')
-    env_example = _read('.env.example')
+    environment_authority = _read('docs/operations/environment-configuration.md')
+    app_defaults = _read('app/config/default.py')
 
     # First-public source authority is v0.3.0; historical 0.2.0 records stay intact.
     assert version_line == '0.3.0'
@@ -93,7 +94,15 @@ def test_release_authority_and_changelog_are_explicit() -> None:
     assert 'without rebuilding application bits' in release_doc
     assert 'kaori-runtime-vX.Y.Z.zip' in release_doc
     assert f'Version-{version_line}-7C3AED' in readme
-    assert f'APP_VERSION={version_line}' in env_example
+    # Public inputs cannot select an exact release. The existing source
+    # development default stays aligned with VERSION, not a deployed receipt.
+    assert f"'APP_VERSION',\n        '{version_line}'," in app_defaults
+    assert 'Do not reintroduce these keys in either public template.' in environment_authority
+    for template in ('.env.example', '.env.production.example'):
+        env_example = _read(template)
+        for key in ('KAORI_IMAGE', 'APP_VERSION', 'APP_BUILD_SHA', 'APP_BUILD_DATE'):
+            assert f'{key}=' not in env_example
+        assert 'immutable version/build identity are adapter-owned' in env_example
 
     changelog = _read('CHANGELOG.md')
     assert '## [Unreleased]' in changelog

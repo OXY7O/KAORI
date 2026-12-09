@@ -312,13 +312,18 @@ def test_capability_workspace_uses_registry_modal_and_consistent_typography() ->
     assert 'data-kaori-capability-modal-content' in capability
     assert 'data-kaori-capability-modal-v2' in capability
     assert 'data-kaori-capability-modal-v3' in capability
-    assert 'Capability Decision' in capability
-    assert 'Contract Snapshot' in capability
-    assert 'Validation Evidence' in capability
-    assert 'Operational Decision' in capability
-    assert 'Operational Impact' in capability
-    assert 'Recommended Action' in capability
-    assert 'Governance Boundary' in capability
+    shared_detail = read('app/templates/integrations/components/_provider_capability_detail.html')
+    assert 'capability_detail.contract(context_rows,' in capability
+    assert "decision_marker='data-kaori-capability-decision-summary'" in capability
+    assert "snapshot_marker='data-kaori-capability-contract-snapshot'" in capability
+    assert 'Capability Contract' in shared_detail
+    assert "capability_detail.grouped_section('Validation Evidence'" in capability
+    assert "capability_detail.grouped_section('Operational Decision'" in capability
+    assert "capability_detail.field('Impact'" in capability
+    assert "capability_detail.field('Next Action'" in capability
+    assert 'capability_detail.boundary(' in capability
+    assert 'Evidence Boundary' in shared_detail
+    assert 'Full Validation owns API/RBAC readiness; runtime and inventory remain separate.' in capability
     assert 'Verification Command' in capability
     assert 'technical_check.render(' not in capability
     assert 'font-sans' in capability
@@ -523,9 +528,10 @@ def test_kubernetes_integration_uses_canonical_compact_label_roles() -> None:
     standard = read('docs/design/components/INTEGRATIONS_WORKSPACE_STANDARD.md')
 
     assert 'provider_front.hero(' in page
-    assert 'display="text"' in provider_frontpage
+    assert 'page_hero.context_status_badge(posture_status,' in provider_frontpage
     detail_posture = read('app/templates/integrations/components/_provider_detail_posture.html')
-    assert 'display="text"' in detail_posture
+    assert 'page_hero.context_status_badge(source_posture,' in detail_posture
+    assert 'hx-swap-oob="innerHTML"' in detail_posture
     assert 'display="indicator"' in coverage
     assert 'display="indicator"' in registry
     assert "display='special'" in connection
@@ -630,7 +636,9 @@ def test_kubernetes_validation_copy_is_compact_without_changing_capability_or_rb
     assert 'metric.description' in shared_readiness
     assert 'whitespace-nowrap' not in shared_readiness
     assert 'text-ellipsis' not in rbac
-    assert '<p class="mt-1 max-w-2xl text-xs leading-5 text-content-secondary">' in rbac
+    assert 'aria-describedby="capsule-rbac-bootstrap-description"' in rbac
+    assert '<p id="capsule-rbac-bootstrap-description"' in rbac
+    assert 'class="mt-1 max-w-2xl text-xs leading-5 text-content-secondary"' in rbac
 
 
 def test_kubernetes_connection_registry_cells_follow_header_semantics() -> None:

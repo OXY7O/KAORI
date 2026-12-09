@@ -1,174 +1,198 @@
 {% import "components/table_label.html" as table_label %}
-{% import "components/technical_check.html" as technical_check %}
 {% import "integrations/components/_workspace.html" as integration_ui %}
 {% from "integrations/components/_semantic_status.html" import integration_status %}
-{% macro content(row, provider_label, evidence_owner, query_label, evidence_boundary, presentation='standard') -%}
-    {% set status_tone = 'ready' if row.available else ('validation_required' if row.status_key == 'unverified' else ('blocked' if row.required else 'degraded')) %}
-    {% set icon_tone = 'normal' if row.available else ('info' if row.status_key == 'unverified' else ('critical' if row.required else 'warning')) %}
-    <div class="space-y-5" data-kaori-provider-capability-modal-content>
-        <section class="overflow-hidden rounded-xl border border-outline-default bg-surface-card"
-                 data-kaori-provider-capability-contract>
-            <header class="flex flex-col gap-3 border-b border-outline-subtle px-4 py-4 sm:flex-row sm:items-start sm:justify-between sm:px-5">
-                <div class="flex min-w-0 items-start gap-3">
-                    {{ integration_ui.palette_icon('box', icon_tone, size='lg', rounded='xl') }}
-                    <div class="min-w-0">
+{% macro contract(facts, status_tone, status_label, icon_tone, decision_title='', decision_message='', icon='box', decision_marker='', snapshot_marker='') -%}
+    <section class="overflow-hidden rounded-xl border border-outline-default bg-surface-card"
+             data-kaori-provider-capability-contract
+             {% if decision_marker %}{{ decision_marker }}{% endif %}>
+        <header class="flex flex-col gap-3 border-b border-outline-subtle px-4 py-4 sm:flex-row sm:items-start sm:justify-between sm:px-5">
+            <div class="flex min-w-0 items-start gap-3">
+                {{ integration_ui.palette_icon(icon, icon_tone, size='lg', rounded='xl') }}
+                <div class="min-w-0">
+                    <div class="flex flex-wrap items-baseline gap-x-3 gap-y-1">
                         <h3 class="text-base font-semibold text-content-primary">Capability Contract</h3>
-                        <p class="mt-1 text-sm leading-6 text-content-secondary">Validation result, contract ownership, operational impact, and controlled remediation for this provider capability.</p>
+                        <p class="text-xs leading-5 text-content-secondary">Validation evidence, ownership, impact, and remediation.</p>
                     </div>
+                    {% if decision_title %}
+                        <p class="mt-2 text-sm font-semibold text-content-primary">{{ decision_title }}</p>
+                        <p class="mt-1 text-sm leading-6 text-content-secondary [overflow-wrap:anywhere]">{{ decision_message }}</p>
+                    {% endif %}
                 </div>
-                {{ integration_status(status_tone, row.status_label, display='text') }}
-            </header>
-            <dl class="grid gap-px bg-outline-subtle sm:grid-cols-2 xl:grid-cols-4">
-                {% set facts = [
-                                    ('Category', row.category|title, provider_label ~ ' capability domain'),
-                                    ('Requirement', 'Required' if row.required else 'Optional', 'Core contract' if row.required else 'Optional capability depth'),
-                                    ('Evidence Owner', evidence_owner, 'Authoritative validation source'),
-                                    ('Verification Coverage', row.technical_checks|length ~ ' Check' ~ ('' if row.technical_checks|length == 1 else 's'), 'Registered technical verification')
-                                ] %}
-                {% for label, value, helper in facts %}
-                    <div class="bg-surface-card p-4">
-                        <dt class="text-xs font-semibold text-content-muted">{{ label }}</dt>
-                        <dd class="mt-1 break-words text-sm font-semibold text-content-primary [overflow-wrap:anywhere]">
-                            {{ value }}
-                        </dd>
+            </div>
+            <span class="shrink-0">{{ integration_status(status_tone, status_label, display='text') }}</span>
+        </header>
+        <dl class="grid gap-px bg-outline-subtle sm:grid-cols-2 lg:grid-cols-4"
+            {% if snapshot_marker %} {{ snapshot_marker }}{% endif %}>
+            {% for label, value, helper in facts %}
+                <div class="min-w-0 bg-surface-card p-4">
+                    <dt class="text-xs font-semibold text-content-muted">{{ label }}</dt>
+                    <dd class="mt-1 break-words text-sm font-semibold text-content-primary [overflow-wrap:anywhere]">
+                        {{ value }}
+                    </dd>
+                    {% if helper %}
                         <dd class="mt-1 text-xs leading-5 text-content-secondary">
                             {{ helper }}
                         </dd>
-                    </div>
-                {% endfor %}
-            </dl>
-        </section>
-        {% if presentation == 'metrics_source' %}
-            <section class="overflow-hidden rounded-xl border border-outline-default bg-surface-card"
-                     data-kaori-metrics-source-capability-evidence-impact>
-                <header class="flex items-start gap-3 border-b border-outline-subtle bg-surface-subtle px-4 py-3.5 sm:px-5">
-                    {{ integration_ui.palette_icon('scan-search', icon_tone, size='md') }}
-                    <div class="min-w-0">
-                        <h3 class="text-sm font-semibold text-content-primary">Evidence &amp; Operational Effect</h3>
-                        <p class="mt-1 text-xs leading-5 text-content-secondary">Provider evidence and its operational consequence stay together for this capability.</p>
-                    </div>
-                </header>
-                <div class="grid gap-px bg-outline-subtle lg:grid-cols-2">
-                    <article class="min-w-0 bg-surface-card p-4 sm:p-5"
-                             data-kaori-provider-capability-evidence>
-                        <div class="flex items-start gap-3">
-                            {{ integration_ui.palette_icon('file-check-2', icon_tone, size='sm') }}
-                            <div class="min-w-0 flex-1">
-                                <h4 class="text-sm font-semibold text-content-primary">Validation Evidence</h4>
-                                <p class="mt-2 text-sm leading-6 text-content-secondary [overflow-wrap:anywhere]">{{ row.evidence }}</p>
-                                <div class="mt-3 rounded-lg border border-outline-subtle bg-surface-subtle px-3.5 py-3">
-                                    <p class="text-xs font-semibold text-content-primary">Success Criteria</p>
-                                    <p class="mt-1 text-xs leading-5 text-content-secondary [overflow-wrap:anywhere]">{{ row.success_criteria }}</p>
-                                </div>
-                            </div>
-                        </div>
-                    </article>
-                    <article class="min-w-0 bg-surface-card p-4 sm:p-5"
-                             data-kaori-provider-capability-impact>
-                        <div class="flex items-start gap-3">
-                            {{ integration_ui.palette_icon('workflow', 'info', size='sm') }}
-                            <div class="min-w-0 flex-1">
-                                <h4 class="text-sm font-semibold text-content-primary">Operational Impact</h4>
-                                <p class="mt-2 text-sm leading-6 text-content-secondary [overflow-wrap:anywhere]">{{ row.impact }}</p>
-                            </div>
-                        </div>
-                    </article>
+                    {% endif %}
                 </div>
-                <div class="border-t border-brand-outline bg-kaori-soft px-4 py-4 sm:px-5"
-                     data-kaori-provider-capability-action>
-                    <div class="flex items-start gap-3">
-                        {{ integration_ui.palette_icon('target', icon_tone, size='sm') }}
-                        <div class="min-w-0 flex-1">
-                            <h4 class="text-sm font-semibold text-content-primary">Recommended Action</h4>
-                            <p class="mt-1 text-sm leading-6 text-content-secondary [overflow-wrap:anywhere]">{{ row.next_action }}</p>
-                            {% if not row.available and row.remediation %}
-                                <ol class="mt-3 grid gap-2 sm:grid-cols-2">
-                                    {% for step in row.remediation %}
-                                        <li class="flex items-start gap-2 text-xs leading-5 text-content-secondary">
-                                            <span class="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full border border-brand-outline bg-surface-card font-semibold text-kaori-primary">{{ loop.index }}</span>
-                                            <span class="[overflow-wrap:anywhere]">{{ step }}</span>
-                                        </li>
-                                    {% endfor %}
-                                </ol>
-                            {% endif %}
-                        </div>
-                    </div>
-                </div>
-            </section>
-        {% else %}
-            <div class="grid gap-4 xl:grid-cols-2">
-                <section class="rounded-xl border border-outline-default bg-surface-card p-5"
-                         data-kaori-provider-capability-evidence>
-                    <div class="flex items-start gap-3">
-                        {{ integration_ui.palette_icon('file-check-2', icon_tone, size='md') }}
-                        <div class="min-w-0">
-                            <h3 class="text-sm font-semibold text-content-primary">Validation Evidence</h3>
-                            <p class="mt-2 text-sm leading-6 text-content-secondary [overflow-wrap:anywhere]">{{ row.evidence }}</p>
-                            <div class="mt-3 rounded-lg border border-outline-subtle bg-surface-subtle px-3 py-3">
-                                <p class="text-xs font-semibold text-content-primary">Success Criteria</p>
-                                <p class="mt-1 text-xs leading-5 text-content-secondary [overflow-wrap:anywhere]">{{ row.success_criteria }}</p>
-                            </div>
-                        </div>
-                    </div>
-                </section>
-                <section class="rounded-xl border border-outline-default bg-surface-card p-5"
-                         data-kaori-provider-capability-impact>
-                    <div class="flex items-start gap-3">
-                        {{ integration_ui.palette_icon('workflow', 'info', size='md') }}
-                        <div class="min-w-0">
-                            <h3 class="text-sm font-semibold text-content-primary">Operational Impact</h3>
-                            <p class="mt-2 text-sm leading-6 text-content-secondary [overflow-wrap:anywhere]">{{ row.impact }}</p>
-                        </div>
-                    </div>
-                </section>
+            {% endfor %}
+        </dl>
+    </section>
+{%- endmacro %}
+{% macro grouped_section(title, icon, marker, description='', legacy_marker='') -%}
+    <section class="overflow-hidden rounded-xl border border-outline-default bg-surface-card"
+             {{ marker }}
+             {% if legacy_marker %}{{ legacy_marker }}{% endif %}>
+        <header class="flex items-center gap-3 border-b border-outline-subtle px-4 py-3 sm:px-5">
+            {{ integration_ui.palette_icon(icon, 'brand', size='md') }}
+            <div class="min-w-0">
+                <h3 class="text-sm font-semibold text-content-primary">{{ title }}</h3>
+                {% if description %}
+                    <p class="mt-1 text-xs leading-5 text-content-secondary">{{ description }}</p>
+                {% endif %}
             </div>
-            <section class="rounded-xl border border-outline-default bg-surface-card p-5"
-                     data-kaori-provider-capability-action>
-                <div class="flex items-start gap-3">
-                    {{ integration_ui.palette_icon('target', icon_tone, size='md') }}
-                    <div class="min-w-0">
-                        <h3 class="text-sm font-semibold text-content-primary">Recommended Action</h3>
-                        <p class="mt-2 text-sm leading-6 text-content-secondary [overflow-wrap:anywhere]">{{ row.next_action }}</p>
-                        {% if not row.available and row.remediation %}
-                            <ol class="mt-3 grid gap-2 sm:grid-cols-2">
-                                {% for step in row.remediation %}
-                                    <li class="flex items-start gap-2 text-xs leading-5 text-content-secondary">
-                                        <span class="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full border border-outline-default bg-surface-subtle font-semibold text-content-primary">{{ loop.index }}</span>
-                                        <span class="[overflow-wrap:anywhere]">{{ step }}</span>
-                                    </li>
-                                {% endfor %}
-                            </ol>
-                        {% endif %}
-                    </div>
-                </div>
-            </section>
-        {% endif %}
-        {% if row.technical_checks %}
-            <section class="overflow-hidden rounded-xl border border-outline-default bg-surface-card"
-                     data-kaori-provider-capability-technical-check>
-                <header class="flex items-start gap-3 border-b border-outline-subtle bg-surface-subtle p-4 sm:p-5">
-                    {{ integration_ui.palette_icon('terminal-square', 'info', size='md') }}
-                    <div class="min-w-0">
-                        <h3 class="text-sm font-semibold text-content-primary">Technical Verification</h3>
-                        <p class="mt-1 text-xs leading-5 text-content-secondary">Inspect the exact registered provider request only when deeper verification is required.</p>
-                    </div>
-                </header>
-                <div class="space-y-3 p-3 sm:p-4">
-                    {% for check in row.technical_checks %}
-                        {{ technical_check.render(check, query_label=query_label) }}
-                    {% endfor %}
-                </div>
-            </section>
-        {% endif %}
-        <section class="rounded-xl border border-outline-subtle bg-surface-subtle p-4"
-                 data-kaori-provider-capability-evidence-boundary>
-            <div class="flex items-start gap-3">
-                {{ integration_ui.palette_icon('shield-check', 'neutral', size='sm') }}
+        </header>
+        <dl class="divide-y divide-outline-subtle px-4 sm:px-5">
+            {{ caller() }}
+        </dl>
+    </section>
+{%- endmacro %}
+{% macro field(label, marker='') -%}
+    <div class="flex min-w-0 flex-col gap-1 py-3 sm:flex-row sm:gap-4"
+         {% if marker %}{{ marker }}{% endif %}>
+        <dt class="text-xs font-semibold leading-6 text-content-muted sm:w-36 sm:shrink-0">{{ label }}</dt>
+        <dd class="min-w-0 flex-1 text-sm leading-6 text-content-secondary [overflow-wrap:anywhere]">
+            {{ caller() }}
+        </dd>
+    </div>
+{%- endmacro %}
+{% macro boundary(message, legacy_marker='') -%}
+    <section class="rounded-xl border border-outline-subtle bg-surface-subtle p-4"
+             data-kaori-provider-capability-evidence-boundary
+             {% if legacy_marker %}{{ legacy_marker }}{% endif %}>
+        <div class="flex items-start gap-3">
+            {{ integration_ui.palette_icon('shield-check', 'neutral', size='sm') }}
+            <div class="min-w-0">
+                <h3 class="text-sm font-semibold text-content-primary">Evidence Boundary</h3>
+                <p class="mt-1 text-xs leading-5 text-content-secondary">{{ message }}</p>
+            </div>
+        </div>
+    </section>
+{%- endmacro %}
+{% macro verification_panel(title, description, value='', copy_label='Copy', metadata=(), status_label='', status_tone='info', status_icon=none, evidence='', observed_series='', observed_value='', error_detail='', unavailable='', legacy_marker='', unavailable_marker='') -%}
+    <section class="overflow-hidden rounded-xl border border-outline-default bg-surface-card"
+             data-kaori-provider-capability-technical-check
+             {% if legacy_marker %}{{ legacy_marker }}{% endif %}
+             {% if unavailable_marker and unavailable %}{{ unavailable_marker }}{% endif %}
+             {% if value %}x-data="{ copied: false }"{% endif %}>
+        <header class="flex flex-col gap-3 border-b border-outline-subtle px-5 py-4 sm:flex-row sm:items-start sm:justify-between">
+            <div class="flex min-w-0 items-start gap-3">
+                {{ integration_ui.palette_icon('terminal-square', 'neutral' if unavailable else 'info', size='md') }}
                 <div class="min-w-0">
-                    <h3 class="text-sm font-semibold text-content-primary">Evidence Boundary</h3>
-                    <p class="mt-1 text-xs leading-5 text-content-secondary">{{ evidence_boundary }}</p>
+                    <h3 class="text-sm font-semibold text-content-primary">{{ title }}</h3>
+                    {% if description %}
+                        <p class="mt-1 text-xs leading-5 text-content-secondary [overflow-wrap:anywhere]">{{ description }}</p>
+                    {% endif %}
                 </div>
             </div>
-        </section>
+            {% if value %}
+                <button type="button"
+                        @click="navigator.clipboard.writeText($refs.script.textContent.trim()).then(() => { copied = true; setTimeout(() => copied = false, 1600) })"
+                        class="inline-flex h-9 shrink-0 items-center justify-center gap-2 rounded-lg border border-outline-default bg-surface-card px-3 text-xs font-semibold text-content-secondary transition hover:border-outline-focus hover:bg-surface-subtle hover:text-content-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-outline-focus">
+                    <i data-lucide="copy" class="h-3.5 w-3.5" aria-hidden="true"></i>
+                    <span x-text='copied ? "Copied" : {{ copy_label|tojson }}'>{{ copy_label }}</span>
+                </button>
+            {% endif %}
+        </header>
+        {% if metadata or status_label %}
+            <div class="flex flex-wrap items-center gap-2 border-b border-outline-subtle bg-surface-subtle px-5 py-3">
+                {% for item in metadata %}{{ table_label.metadata_label(item) }}{% endfor %}
+                {% if status_label %}
+                    {{ table_label.status_label(status_label, status_tone, status_icon) }}
+                {% endif %}
+            </div>
+        {% endif %}
+        {% if evidence or observed_series or observed_value or error_detail %}
+            <div class="space-y-2 border-b border-outline-subtle px-5 py-3 text-xs leading-5 text-content-secondary [overflow-wrap:anywhere]">
+                {% if evidence %}
+                    <p>{{ evidence }}</p>
+                {% endif %}
+                {% if observed_series %}
+                    <p><span class="font-semibold text-content-primary">Observed Series:</span> {{ observed_series }}</p>
+                {% endif %}
+                {% if observed_value %}
+                    <p><span class="font-semibold text-content-primary">Observed Value:</span> {{ observed_value }}</p>
+                {% endif %}
+                {% if error_detail %}
+                    <p><span class="font-semibold text-status-critical-text">Provider Error:</span> {{ error_detail }}</p>
+                {% endif %}
+            </div>
+        {% endif %}
+        {% if value %}
+            <pre class="max-h-64 overflow-auto whitespace-pre-wrap break-words bg-surface-card px-5 py-4 text-xs leading-5 text-content-secondary"><code x-ref="script">{{ value }}</code></pre>
+        {% elif unavailable %}
+            <div class="bg-surface-subtle px-5 py-4">
+                <p class="text-xs leading-5 text-content-secondary">{{ unavailable }}</p>
+            </div>
+        {% endif %}
+    </section>
+{%- endmacro %}
+{% macro content(row, provider_label, evidence_owner, query_label, evidence_boundary) -%}
+    {% set status_tone = 'ready' if row.available else ('validation_required' if row.status_key == 'unverified' else ('blocked' if row.required else 'degraded')) %}
+    {% set icon_tone = 'normal' if row.available else ('info' if row.status_key == 'unverified' else ('critical' if row.required else 'warning')) %}
+    {% set facts = [
+            ('Category', row.category|title, provider_label ~ ' capability domain'),
+            ('Requirement', 'Required' if row.required else 'Optional', 'Core contract' if row.required else 'Optional capability depth'),
+            ('Evidence Owner', evidence_owner, 'Authoritative validation source'),
+            ('Verification Coverage', row.technical_checks|length ~ ' Check' ~ ('' if row.technical_checks|length == 1 else 's'), 'Registered technical verification')
+        ] %}
+    <div class="space-y-4" data-kaori-provider-capability-modal-content>
+        {{ contract(facts, status_tone, row.status_label, icon_tone) }}
+        {% call grouped_section('Validation Evidence', 'file-check-2', 'data-kaori-provider-capability-evidence') %}
+            {% call field('Observation') %}
+                {{ row.evidence }}
+            {% endcall %}
+            {% call field('Success Criteria', 'data-kaori-provider-capability-success-criteria') %}
+                {{ row.success_criteria }}
+            {% endcall %}
+        {% endcall %}
+        {% call grouped_section('Operational Decision', 'workflow', 'data-kaori-provider-capability-operational-decision') %}
+            {% call field('Impact', 'data-kaori-provider-capability-impact') %}
+                {{ row.impact }}
+            {% endcall %}
+            {% call field('Next Action', 'data-kaori-provider-capability-action') %}
+                <p>{{ row.next_action }}</p>
+                {% if not row.available and row.remediation %}
+                    <ol class="mt-3 grid gap-2 sm:grid-cols-2">
+                        {% for step in row.remediation %}
+                            <li class="flex items-start gap-2 text-xs leading-5 text-content-secondary">
+                                <span class="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full border border-outline-default bg-surface-subtle font-semibold text-content-primary">{{ loop.index }}</span>
+                                <span class="[overflow-wrap:anywhere]">{{ step }}</span>
+                            </li>
+                        {% endfor %}
+                    </ol>
+                {% endif %}
+            {% endcall %}
+        {% endcall %}
+        {% for check in row.technical_checks %}
+            {{ verification_panel('Technical Verification',
+                        check.query_help or 'Inspect the registered technical evidence; this is not a live provider request.',
+                        value=check.query,
+                        metadata=[check.label, query_label] if check.query else [check.label],
+                        status_label=check.status_label,
+                        status_tone=check.tone,
+                        status_icon=check.icon,
+                        evidence=check.evidence if check.evidence != row.evidence else '',
+                        observed_series=check.series_count_display,
+                        observed_value=check.value_summary,
+                        error_detail=check.error_detail) }}
+            {% if check.registered_query and check.registered_query != check.query %}
+                {{ verification_panel('Registered Analytics Query',
+                                'Registered expression; distinct from the observed technical evidence.',
+                                value=check.registered_query,
+                                metadata=[check.label]) }}
+            {% endif %}
+        {% endfor %}
+        {{ boundary(evidence_boundary) }}
     </div>
 {%- endmacro %}

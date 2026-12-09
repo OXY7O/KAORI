@@ -151,18 +151,21 @@ def claim_validation_job(
     )
     if not acquired:
         return False
+    handoff_ready = False
     try:
         store_validation_metadata(task_id=task_id, metadata=metadata)
-    except Exception:
-        release_validation_job(
-            task_id=task_id,
-            integration_type=integration_type,
-            operation=operation,
-            integration_instance_id=integration_instance_id,
-            binding_id=binding_id,
-        )
-        raise
-    return True
+        handoff_ready = True
+        return True
+    finally:
+        if not handoff_ready:
+            # Dispatch has not started. Release only this task's reservation.
+            release_validation_job(
+                task_id=task_id,
+                integration_type=integration_type,
+                operation=operation,
+                integration_instance_id=integration_instance_id,
+                binding_id=binding_id,
+            )
 
 
 def get_active_validation_task_id(

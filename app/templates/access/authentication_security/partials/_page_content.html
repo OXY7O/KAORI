@@ -1,22 +1,16 @@
 {% import "components/page_hero.html" as page_hero %}
 {% import "components/info_tip.html" as info_tip %}
 {% import "components/table_label.html" as table_label %}
-{% import "components/workspace_tabs.html" as workspace_tabs %}
+{% import "components/framed_workspace_tabs.html" as framed_tabs %}
+{% import "components/table_primitives.html" as table_primitives %}
 {% import "access/authentication_security/partials/_assurance_summary.html" as assurance %}
 <div id="authentication-security-page" class="space-y-6">
-    <div data-authentication-security-submenu hx-sync="this:replace">
-        {{ workspace_tabs.render_navigation(submenu_tabs,
-                active_tab,
-                prefix='authentication-security',
-                aria_label='Authentication Security Sections',
-                hx_target='#authentication-security-page') }}
-    </div>
     <section class="{{ page_hero.shell_classes() }}">
         <div class="{{ page_hero.layout_classes() }}">
             <div class="{{ page_hero.content_classes() }}">
                 {% call page_hero.intro('shield-check', 'Access', 'users-round') %}
                     <h1 class="{{ page_hero.title_classes() }}">Authentication Security</h1>
-                    <p class="mt-2 {{ page_hero.description_classes() }}">Review second-factor, bot protection, and session controls.</p>
+                    <p class="mt-2 {{ page_hero.description_classes() }}">Review login protection, MFA, bot protection, and session controls.</p>
                     <div class="{{ page_hero.metadata_row_classes() }}">
                         {{ page_hero.meta_label('lock-keyhole', 'Governed Changes' if can_manage_authentication_security else 'Read Only') }}
                         {{ page_hero.meta_label('shield-check', 'Policy-Governed') }}
@@ -39,6 +33,15 @@
             ) }}
         </div>
     </section>
+    <div data-authentication-security-submenu
+         class="{{ table_primitives.block_classes() }}"
+         hx-sync="this:replace">
+        {{ framed_tabs.render_navigation(submenu_tabs,
+                active_tab,
+                prefix='authentication-security',
+                aria_label='Authentication Security Sections',
+                hx_target='#authentication-security-page') }}
+    </div>
     <section aria-label="Authentication Security Workspace"
              data-auth-security-workspace="flat">
         <div class="space-y-4">
@@ -54,8 +57,8 @@
                 {{ assurance.render('authentication-posture',
                                 'Authentication Assurance Posture',
                                 'Committed security controls and their authorization boundaries.',
-                                'Controls Enabled' if mfa_active or bot_active else 'Optional Controls Disabled',
-                                'info' if mfa_active or bot_active else 'unknown',
+                                security_summary.posture_label,
+                                security_summary.posture_tone,
                                 'shield-check',
                                 [
                                 ('shield-check', 'MFA Policy', mfa_display, 'MFA follows committed policy.', 'bg-kaori-soft text-kaori-primary') ,
@@ -69,19 +72,7 @@
                 ('log-out', 'Session Revocation', 'Generation', 'New logins revoke old sessions.'),
                 ('history', 'Committed Evidence', 'Audit-Aware', 'Audit tracks policy and logins.')
                 ],
-                guide=info_tip.render(
-                'authentication-assurance-posture-guide',
-                'Authentication assurance posture',
-                'Summarizes committed KAORI policy and session-enforcement boundaries.',
-                [
-                'MFA — committed policy governs the second-factor challenge after primary sign-in.',
-                'Bot Protection — Turnstile verification is enforced only when the policy is enabled.',
-                'Session Security — generation-based admission revokes previously issued login sessions.',
-                'Configured adapters do not establish external provider availability or individual enrollment.'
-                ],
-                placement='right',
-                variant='guide'
-                )
+                metadata=table_label.metadata_label('Policy Controls', icon='shield-check')
                 ) }}
                 <div class="space-y-4" data-auth-security-overview-stack="true">
                     <header class="space-y-1" data-auth-security-control-intro="above-card">
@@ -89,15 +80,28 @@
                             class="text-base font-semibold text-content-primary">Authentication Security Control Areas</h2>
                         <p class="text-sm leading-6 text-content-secondary">Review authentication controls, ownership boundaries, and related access workspaces.</p>
                     </header>
-                    <section class="overflow-hidden rounded-2xl border border-outline-default bg-surface-card shadow-sm"
+                    <section class="overflow-visible rounded-2xl border border-outline-default bg-surface-card shadow-sm"
                              aria-labelledby="auth-security-control-areas-heading"
                              data-auth-security-overview-hub="true">
+                        {% set auth_control_guide = info_tip.render(
+                                                    'authentication-assurance-posture-guide',
+                                                    'Authentication assurance posture',
+                                                    'Summarizes committed KAORI policy and session-enforcement boundaries.',
+                                                    [
+                                                        'MFA — committed policy governs the second-factor challenge after primary sign-in.',
+                                                        'Bot Protection — Turnstile verification is enforced only when the policy is enabled.',
+                                                        'Session Security — generation-based admission revokes previously issued login sessions.',
+                                                        'Configured adapters do not establish external provider availability or individual enrollment.'
+                                                    ],
+                                                    placement='right',
+                                                variant='guide') %}
                         {{ assurance.control_header('overview',
                                                 'Authentication Controls',
                                                 'Policy workspaces and responsibility boundaries.',
-                                                'Controls Enabled' if mfa_active or bot_active else 'Optional Controls Disabled',
-                                                'info' if mfa_active or bot_active else 'unknown',
-                                                'layout-grid') }}
+                                                security_summary.posture_label,
+                                                security_summary.posture_tone,
+                                                'layout-grid',
+                                                guide=auth_control_guide) }}
                         <div class="p-4 lg:p-5">
                             <section aria-label="Authentication security controls">
                                 <div class="grid gap-4 xl:grid-cols-3">
@@ -311,6 +315,7 @@
                         </section>
                     </section>
                 </div>
+                {% include "access/authentication_security/partials/_login_protection_summary.html" %}
             {% elif active_tab == 'mfa' %}
                 {% set current_mfa_label = {
                                     'disabled': 'Disabled',
@@ -336,20 +341,7 @@
                 ('key-round', 'Recovery Authority', 'Private', 'Recovery codes are one-time and personal.'),
                 ('log-out', 'Policy Transition', 'Revocation', 'Policy changes revoke prior sessions.')
                 ],
-                guide=info_tip.render(
-                'mfa-policy-assurance-guide',
-                'MFA assurance policy',
-                'KAORI evaluates second-factor requirements after the primary identity provider verifies an account.',
-                [
-                'Disabled — a second factor is not required by the global policy.',
-                'Optional — accounts with an enrolled factor are challenged.',
-                'Required Privileged — admin-level accounts require MFA.',
-                'Required All — all human accounts require MFA enrollment and verification.',
-                'Changing the policy revokes existing authenticated and Remember Me sessions.'
-                ],
-                placement='right',
-                variant='guide'
-                )
+                metadata=table_label.metadata_label('TOTP', icon='key-round')
                 ) }}
                 <div class="space-y-4" data-auth-security-mfa-stack="true">
                     <header class="space-y-1" data-auth-security-mfa-intro="above-card">
@@ -357,15 +349,29 @@
                             class="text-base font-semibold text-content-primary">Multi-Factor Authentication Controls</h2>
                         <p class="text-sm leading-6 text-content-secondary">Manage MFA enforcement, recovery boundaries, and personal enrollment in one workspace.</p>
                     </header>
-                    <section class="overflow-hidden rounded-2xl border border-outline-default bg-surface-card shadow-sm"
+                    <section class="overflow-visible rounded-2xl border border-outline-default bg-surface-card shadow-sm"
                              aria-labelledby="auth-security-mfa-controls-heading"
                              data-auth-security-mfa-hub="true">
+                        {% set auth_control_guide = info_tip.render(
+                                                    'mfa-policy-assurance-guide',
+                                                    'MFA assurance policy',
+                                                    'KAORI evaluates second-factor requirements after the primary identity provider verifies an account.',
+                                                    [
+                                                        'Disabled — a second factor is not required by the global policy.',
+                                                        'Optional — accounts with an enrolled factor are challenged.',
+                                                        'Required Privileged — admin-level accounts require MFA.',
+                                                        'Required All — all human accounts require MFA enrollment and verification.',
+                                                        'Changing the policy revokes existing authenticated and Remember Me sessions.'
+                                                    ],
+                                                    placement='right',
+                                                variant='guide') %}
                         {{ assurance.control_header('mfa',
                                                 'MFA Policy & Enrollment',
                                                 'Second-factor requirements and personal recovery access.',
                                                 'Policy Active' if mfa_policy_mode != 'disabled' else 'Disabled',
                                                 'info' if mfa_policy_mode != 'disabled' else 'unknown',
-                                                'fingerprint') }}
+                                                'fingerprint',
+                                                guide=auth_control_guide) }}
                         <div class="p-4 lg:p-5">
                             <div class="grid items-stretch gap-4 xl:grid-cols-5">
                                 <section class="flex h-full flex-col rounded-xl border border-outline-default bg-surface-card p-5 xl:col-span-3"
@@ -521,20 +527,7 @@
                 ('clock', 'Activation Evidence', 'One Hour', 'Always requires fresh proof.'),
                 ('shield-check', 'Recovery Access', 'Required', 'Confirm recovery before enabling.')
                 ],
-                guide=info_tip.render(
-                'bot-protection-guide',
-                'Bot Protection',
-                'Turnstile challenges are checked before primary sign-in or external SSO.',
-                [
-                'Disabled — no Turnstile challenge is required at sign-in.',
-                'Always — all sign-ins require a successful one-use Cloudflare Siteverify token.',
-                'Save a complete provider configuration while disabled, then test it before enabling Always.',
-                'Stored credentials do not prove provider availability. A successful test is valid for one hour only when configuration is unchanged.',
-                'Before enabling, confirm approved recovery access and outbound HTTPS to Cloudflare.'
-                ],
-                placement='right',
-                variant='guide'
-                )
+                metadata=table_label.metadata_label('Cloudflare Turnstile', icon='cloud')
                 ) }}
                 <div class="space-y-4" data-auth-security-bot-stack="true">
                     <header class="space-y-1" data-auth-security-bot-intro="above-card">
@@ -542,15 +535,29 @@
                             class="text-base font-semibold text-content-primary">Bot Protection Controls</h2>
                         <p class="text-sm leading-6 text-content-secondary">Configure Cloudflare Turnstile, verify the provider, and review activation safeguards in one workspace.</p>
                     </header>
-                    <section class="overflow-hidden rounded-2xl border border-outline-default bg-surface-card shadow-sm"
+                    <section class="overflow-visible rounded-2xl border border-outline-default bg-surface-card shadow-sm"
                              aria-labelledby="auth-security-bot-controls-heading"
                              data-auth-security-bot-hub="true">
+                        {% set auth_control_guide = info_tip.render(
+                                                    'bot-protection-guide',
+                                                    'Bot Protection',
+                                                    'Turnstile challenges are checked before primary sign-in or external SSO.',
+                                                    [
+                                                        'Disabled — no Turnstile challenge is required at sign-in.',
+                                                        'Always — all sign-ins require a successful one-use Cloudflare Siteverify token.',
+                                                        'Save a complete provider configuration while disabled, then test it before enabling Always.',
+                                                        'Stored credentials do not prove provider availability. A successful test is valid for one hour only when configuration is unchanged.',
+                                                        'Before enabling, confirm approved recovery access and outbound HTTPS to Cloudflare.'
+                                                    ],
+                                                    placement='right',
+                                                variant='guide') %}
                         {{ assurance.control_header('bot',
                                                 'Turnstile Protection',
                                                 'Provider configuration, verification and activation safeguards.',
                                                 'Enforced' if bot_mode == 'always' else 'Disabled',
                                                 'normal' if bot_mode == 'always' else 'unknown',
-                                                'bot') }}
+                                                'bot',
+                                                guide=auth_control_guide) }}
                         <div class="p-4 lg:p-5">
                             <div class="grid items-stretch gap-4 xl:grid-cols-5"
                                  data-auth-bot-layout="configuration-safety">
@@ -732,7 +739,7 @@
                                             <i data-lucide="info"
                                                class="mt-0.5 h-4 w-4 shrink-0 text-kaori-primary"
                                                aria-hidden="true"></i>
-                                            <p>Stored configuration is not proof of provider availability. Confirm independent administrator recovery before activation.</p>
+                                            <p>Verify provider and independent admin recovery first.</p>
                                         </div>
                                     </footer>
                                 </section>
@@ -740,152 +747,81 @@
                         </div>
                     </section>
                 </div>
+            {% elif active_tab == 'login-protection' %}
+                {% set protection_label = {'disabled': 'Disabled', 'monitor_only': 'Monitor Only', 'enforced': 'Enforced'}.get(lockout_mode, 'Unknown') %}
+                {% set protection_tone = 'warning' if lockout_mode == 'enforced' else ('info' if lockout_mode == 'monitor_only' else 'unknown') %}
+                {{ assurance.render('login-protection-posture',
+                                'Login Protection',
+                                'Committed local password policy and recovery boundaries.',
+                                protection_label,
+                                protection_tone,
+                                'shield-alert',
+                                [
+                                ('shield-alert', 'Protection Mode', protection_label, 'Current committed policy mode.', 'bg-kaori-soft text-kaori-primary') ,
+                ('clock', 'Observation Window', '15 minutes', 'Rolling qualifying password failures.', 'bg-kaori-soft text-kaori-primary'),
+                ('key-round', 'Failure Threshold', '10 attempts', 'Temporary lock when enforced.', 'bg-status-warning-soft text-status-warning-text'),
+                ('lock-keyhole', 'Lock Duration', '15 minutes', 'Rejected attempts do not extend lock.', 'bg-status-warning-soft text-status-warning-text')
+                ],
+                [
+                ('timer', 'Progressive Cooldown', '5s / 30s', 'After 3–4 and 5–9 failures.'),
+                ('fingerprint', 'Credential Authority', 'Local', 'LDAP and SSO retain upstream authority.'),
+                ('lock-open', 'Account Recovery', 'Governed', 'Automatic expiry or authorized unlock.'),
+                ('monitor-check', 'Existing Sessions', 'Preserved', 'Lockout prevents new session admission.')
+                ],
+                metadata=table_label.metadata_label('Policy Revision ' ~ lockout_revision, icon='history')
+                ) }}
+                {% include "access/authentication_security/partials/_login_protection_controls.html" %}
             {% else %}
                 {{ assurance.render('session-security',
                                 'Session Security',
-                                'Committed login generation controls and recovery boundaries.',
-                                'Generation Active',
+                                'Committed session lifecycle policy and recovery boundaries.',
+                                'Policy Configured',
                                 'info',
                                 'monitor-check',
                                 [
                                 ('monitor-check', 'Concurrent Logins', 'Single Generation', 'Single active login generation per human account.', 'bg-status-normal-soft text-status-normal-text') ,
-                ('log-out', 'Provider Disablement', 'Revocation', 'Provider disablement revokes sessions.', 'bg-status-warning-soft text-status-warning-text'),
-                ('shield-check', 'Remember Me', 'Prior Rejected', 'Prior login generations cannot be reused.', 'bg-kaori-soft text-kaori-primary'),
-                ('clock', 'Idle & Absolute Timeouts', 'Not Qualified', 'Timeout enforcement is not qualified.', 'bg-status-unknown-soft text-status-unknown-text')
+                ('shield-check', 'Privileged Timeouts', session_policy.privileged_idle_minutes ~ 'm / ' ~ session_policy.privileged_absolute_hours ~ 'h', 'Idle / absolute for Admin accounts.', 'bg-status-warning-soft text-status-warning-text'),
+                ('clock', 'Regular Timeouts', session_policy.regular_idle_minutes ~ 'm / ' ~ session_policy.regular_absolute_hours ~ 'h', 'Idle / absolute for other accounts.', 'bg-kaori-soft text-kaori-primary'),
+                ('key-round', 'Remember Me', 'Regular Only' if session_policy.regular_remember else 'Disabled', 'Never bypasses server deadlines.', 'bg-status-info-soft text-status-info-text')
                 ],
                 [
-                ('shield-check', 'Admission Boundary', 'Server-Owned', 'Requests check committed generation.'),
-                ('link-2-off', 'Provider Lifecycle', 'Revocation', 'Disabling a provider rejects linked prior sessions.'),
-                ('history', 'Activity Evidence', 'Correlated', 'Auth events use non-secret session correlation.'),
-                ('shield-alert', 'Scope Limitation', 'No Inventory', 'This is not an active-device or person registry.')
+                ('shield-check', 'Admission Boundary', 'Server-Owned', 'Requests check committed deadlines.'),
+                ('link-2-off', 'Provider Lifecycle', 'Revocation', 'Provider disablement revokes sessions.'),
+                ('history', 'Activity Evidence', 'Correlated', 'Auth events use non-secret correlation.'),
+                ('shield-alert', 'Scope Limitation', 'No Inventory', 'This is not an active-device registry.')
                 ],
-                guide=info_tip.render(
-                'session-security-guide',
-                'Session Security',
-                'KAORI enforces login generations without claiming an active device inventory.',
-                [
-                'Single generation — a new successful sign-in revokes earlier generations.',
-                'Provider disablement — linked external-source sessions are invalidated.',
-                'Remember Me — older generations cannot restore access.',
-                'Idle/absolute timeouts and per-device inventories need separate qualification.'
-                ],
-                placement='right',
-                variant='guide'
-                )
+                metadata=table_label.metadata_label('Single Generation', icon='monitor-check')
                 ) }}
                 <div class="space-y-4" data-auth-security-session-stack="true">
                     <header class="space-y-1" data-auth-security-session-intro="above-card">
                         <h2 id="auth-security-session-controls-heading"
                             class="text-base font-semibold text-content-primary">Session Security Controls</h2>
-                        <p class="text-sm leading-6 text-content-secondary">Review login-generation enforcement and its documented boundaries.</p>
+                        <p class="text-sm leading-6 text-content-secondary">Govern authenticated session lifetime, revocation and recovery.</p>
                     </header>
-                    <section class="overflow-hidden rounded-2xl border border-outline-default bg-surface-card shadow-sm"
+                    <section class="overflow-visible rounded-2xl border border-outline-default bg-surface-card shadow-sm"
                              aria-labelledby="auth-security-session-controls-heading"
                              data-auth-security-session-hub="true">
+                        {% set auth_control_guide = info_tip.render(
+                                                    'session-security-guide',
+                                                    'Session Security',
+                                                    'KAORI enforces idle and absolute deadlines on the current login generation.',
+                                                    [
+                                                        'Idle timeout — deliberate activity may extend inactivity time, but passive polling does not.',
+                                                        'Absolute timeout — continuous activity cannot extend maximum session age.',
+                                                        'Remember Me — only an eligible ordinary account may restore a still-valid generation.',
+                                                        'Sign-out, new login and provider disablement revoke affected prior generations.',
+                                                        'Closing the browser does not guarantee logout. Device inventory and remote termination remain outside scope.'
+                                                    ],
+                                                    placement='right',
+                                                variant='guide') %}
                         {{ assurance.control_header('sessions',
-                                                'Session Enforcement',
-                                                'Generation-based access checks and unqualified capabilities.',
-                                                'Generation Active',
+                                                'Session Policy & Enforcement',
+                                                'Configure the server-owned lifecycle of human sessions.',
+                                                'Policy Configured',
                                                 'info',
-                                                'monitor-check') }}
-                        <div class="grid gap-4 p-4 lg:grid-cols-2 lg:p-5"
-                             data-auth-session-boundaries="read-only"
-                             data-auth-session-layout="functional-posture">
-                            <article class="flex min-w-0 flex-col overflow-hidden rounded-xl border border-outline-default bg-surface-card"
-                                     aria-labelledby="auth-session-governed-heading">
-                                <header class="flex flex-wrap items-center justify-between gap-3 border-b border-outline-subtle p-4">
-                                    <div class="flex min-w-0 items-center gap-3">
-                                        <span class="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-status-normal-soft text-status-normal-text"
-                                              aria-hidden="true">
-                                            <i data-lucide="shield-check" class="h-4 w-4"></i>
-                                        </span>
-                                        <div class="min-w-0">
-                                            <h4 id="auth-session-governed-heading"
-                                                class="text-sm font-semibold text-content-primary">Governed in Access</h4>
-                                            <p class="mt-0.5 text-xs text-content-muted">Committed admission and revocation.</p>
-                                        </div>
-                                    </div>
-                                    {{ table_label.status_indicator_label('Enforced', 'normal') }}
-                                </header>
-                                <div class="flex flex-1 flex-col divide-y divide-outline-subtle px-4"
-                                     data-auth-session-control-group="enforced">
-                                    <div class="flex min-w-0 flex-1 items-start gap-3 py-3">
-                                        <i data-lucide="check-circle-2"
-                                           class="mt-1 h-4 w-4 shrink-0 text-status-normal-text"
-                                           aria-hidden="true"></i>
-                                        <div class="min-w-0">
-                                            <p class="text-sm font-semibold text-content-primary">Admission Gate</p>
-                                            <p class="mt-1 text-xs leading-5 text-content-secondary">Protected requests validate the committed login generation.</p>
-                                        </div>
-                                    </div>
-                                    <div class="flex min-w-0 flex-1 items-start gap-3 py-3">
-                                        <i data-lucide="check-circle-2"
-                                           class="mt-1 h-4 w-4 shrink-0 text-status-normal-text"
-                                           aria-hidden="true"></i>
-                                        <div class="min-w-0">
-                                            <p class="text-sm font-semibold text-content-primary">Session Revocation</p>
-                                            <p class="mt-1 text-xs leading-5 text-content-secondary">New logins and provider disablement revoke affected prior sessions.</p>
-                                        </div>
-                                    </div>
-                                    <div class="flex min-w-0 flex-1 items-start gap-3 py-3">
-                                        <i data-lucide="check-circle-2"
-                                           class="mt-1 h-4 w-4 shrink-0 text-status-normal-text"
-                                           aria-hidden="true"></i>
-                                        <div class="min-w-0">
-                                            <p class="text-sm font-semibold text-content-primary">Remember Me</p>
-                                            <p class="mt-1 text-xs leading-5 text-content-secondary">Remember Me cannot restore an invalidated generation.</p>
-                                        </div>
-                                    </div>
-                                </div>
-                            </article>
-                            <article class="flex min-w-0 flex-col overflow-hidden rounded-xl border border-outline-default bg-surface-card"
-                                     aria-labelledby="auth-session-scope-heading">
-                                <header class="flex flex-wrap items-center justify-between gap-3 border-b border-outline-subtle p-4">
-                                    <div class="flex min-w-0 items-center gap-3">
-                                        <span class="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-status-unknown-soft text-status-unknown-text"
-                                              aria-hidden="true">
-                                            <i data-lucide="shield-alert" class="h-4 w-4"></i>
-                                        </span>
-                                        <div class="min-w-0">
-                                            <h4 id="auth-session-scope-heading"
-                                                class="text-sm font-semibold text-content-primary">Outside Current Scope</h4>
-                                            <p class="mt-0.5 text-xs text-content-muted">Timeout and inventory capabilities are not qualified.</p>
-                                        </div>
-                                    </div>
-                                    {{ table_label.status_indicator_label('Not Qualified', 'unknown') }}
-                                </header>
-                                <div class="flex flex-1 flex-col divide-y divide-outline-subtle px-4"
-                                     data-auth-session-control-group="unqualified">
-                                    <div class="flex min-w-0 flex-1 items-start gap-3 py-3">
-                                        <i data-lucide="circle-help"
-                                           class="mt-1 h-4 w-4 shrink-0 text-content-muted"
-                                           aria-hidden="true"></i>
-                                        <div class="min-w-0">
-                                            <p class="text-sm font-semibold text-content-primary">Idle Timeout</p>
-                                            <p class="mt-1 text-xs leading-5 text-content-secondary">Idle and absolute session timeouts are not qualified as enforced controls.</p>
-                                        </div>
-                                    </div>
-                                    <div class="flex min-w-0 flex-1 items-start gap-3 py-3">
-                                        <i data-lucide="circle-help"
-                                           class="mt-1 h-4 w-4 shrink-0 text-content-muted"
-                                           aria-hidden="true"></i>
-                                        <div class="min-w-0">
-                                            <p class="text-sm font-semibold text-content-primary">Absolute Timeout</p>
-                                            <p class="mt-1 text-xs leading-5 text-content-secondary">Absolute-expiry enforcement has not been qualified.</p>
-                                        </div>
-                                    </div>
-                                    <div class="flex min-w-0 flex-1 items-start gap-3 py-3">
-                                        <i data-lucide="circle-help"
-                                           class="mt-1 h-4 w-4 shrink-0 text-content-muted"
-                                           aria-hidden="true"></i>
-                                        <div class="min-w-0">
-                                            <p class="text-sm font-semibold text-content-primary">Device / Remote Sessions</p>
-                                            <p class="mt-1 text-xs leading-5 text-content-secondary">No active-device inventory or remote session registry is claimed.</p>
-                                        </div>
-                                    </div>
-                                </div>
-                            </article>
-                        </div>
+                                                'monitor-check',
+                                                guide=auth_control_guide) }}
+                        {% include "access/authentication_security/partials/_session_policy_controls.html" %}
                     </section>
                 </div>
             {% endif %}

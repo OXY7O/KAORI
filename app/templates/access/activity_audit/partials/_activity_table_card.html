@@ -1,9 +1,11 @@
 {% import "components/table.html" as table_ui %}
 {% import "components/table_label.html" as table_label %}
+{% import "components/info_tip.html" as info_tip %}
 {% import "components/table_registry.html" as registry_ui %}
 {% import "components/loading_bar.html" as loading_bar %}
+{% set audit_sync = '#activity-audit-records:replace' if embedded|default(false) else 'closest section:replace' %}
 <section id="activity-register-workspace"
-         class="{{ '' if embedded|default(false) else table_ui.block_classes() }}">
+         class="{{ '' if embedded|default(false) else table_ui.block_classes(allow_overflow=true) }}">
     <header class="border-b border-outline-subtle px-5 py-4 sm:px-6">
         <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
             <div class="flex min-w-0 items-start gap-3">
@@ -11,37 +13,40 @@
                 <div class="min-w-0">
                     <div class="flex flex-wrap items-center gap-2">
                         <h2 class="{{ table_ui.block_title_classes() }}">Activity Register</h2>
-                        {{ table_label.result_count(pagination.total) }}
+                        {{ table_label.result_count(pagination.total_items) }}
+                        {{ info_tip.render('activity-register-guide',
+                                                'Activity Register',
+                                                'Read committed activity evidence with separate source, actor, and retention boundaries.',
+                                                items=[
+                                                'Activity Register shows hot Notification-backed activity with actor identity snapshotted at commit.',
+                                                'Administrative Source Evidence shows authorized hot AuditEvent records; actor references are foreign keys, not immutable snapshots.',
+                                                'Automatic Jobs and Tenant Inventory Sync remain source-owned; they do not merge with Activity Register counts.',
+                                                'Register filters and totals do not cover administrative sources or archived records.',
+                                                'Older verified evidence belongs to Data Lifecycle; browsing archive bundles does not prove a specific job match.'
+                                                ],
+                                                placement='right',
+                                                variant='guide') }}
                     </div>
                     <p class="{{ table_ui.block_description_classes() }}">Filter system-wide evidence by category, outcome, actor, and hot-record time range.</p>
                 </div>
             </div>
             <div class="flex flex-wrap items-center gap-2">
                 {% if filters.search or filters.category != 'all' or filters.status != 'all' or filters.actor_key or filters.time_range != '7d' %}
-                    {{ registry_ui.clear_filters_action(url_for('access.activity_audit.index', view='activity', per_page=pagination.per_page, time_range='7d') ,
-                    table_ui.action_classes(),
-                    hx_get=url_for('access.activity_audit.index', view='activity', per_page=pagination.per_page, time_range='7d'),
-                    target='#activity-register-workspace',
-                    indicator='#operational-activity-loading',
-                    push_url='true'
-                    ) }}
+                    {{ registry_ui.clear_filters_link('access.activity_audit.index',
+                                        'activity-register-workspace', 'operational-activity-loading',
+                                        pagination.per_page, table_ui.action_classes() ,
+                    query_params={'view': 'activity', 'time_range': '7d'}, sync=audit_sync) }}
                 {% endif %}
             </div>
         </div>
         {{ loading_bar.render('operational-activity-loading', label='Refreshing Activity Register') }}
     </header>
     <div class="{{ table_ui.inventory_filter_bar_classes() }}">
-        <form id="operational-activity-filter-form"
-              hx-get="{{ url_for('access.activity_audit.index') }}"
-              hx-target="#activity-register-workspace"
-              hx-swap="outerHTML"
-              hx-push-url="true"
-              hx-trigger="change from:select, keyup changed delay:450ms from:input[name='search']"
-              hx-indicator="#operational-activity-loading"
-              class="{{ table_ui.filter_layout_classes() }}">
+        {% call registry_ui.filter_form('access.activity_audit.index',
+            'activity-register-workspace', 'operational-activity-loading',
+            pagination.per_page, form_id='operational-activity-filter-form',
+            aria_label='Activity Register filters', sync=audit_sync) %}
             <input type="hidden" name="view" value="activity">
-            <input type="hidden" name="page" value="1">
-            <input type="hidden" name="per_page" value="{{ pagination.per_page }}">
             <div>
                 <label class="{{ table_ui.filter_label_classes() }}" for="activity-search">Search Activity</label>
                 {{ table_ui.search_field('search', filters.search, 'Title, event, message, or actor', 'activity-search') }}
@@ -93,7 +98,10 @@
                     {% endfor %}
                 </select>
             </div>
-        </form>
+            <noscript>
+                <button type="submit" class="{{ table_ui.action_classes() }}">Apply Filters</button>
+            </noscript>
+        {% endcall %}
     </div>
     {% include "access/activity_audit/partials/_activity_table_content.html" %}
 </section>

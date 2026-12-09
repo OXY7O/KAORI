@@ -361,6 +361,8 @@ def test_internal_pki_certificate_registry_uses_committed_attested_evidence_only
 
     assert "section_intro.render('Source Readiness'" not in template
     assert 'aria-label="Internal PKI evidence workspaces"' in template
+    assert 'aria-label="Internal certificate source readiness"' in template
+    assert 'aria-label="Internal PKI source readiness"' not in template
     assert 'partials/_snapshot_context.html' in template
     assert 'partials/_collection_operations.html' in template
     assert 'partials/_posture.html' in template
@@ -452,3 +454,28 @@ def test_governance_final_release_evidence_is_wired_to_quality_gate() -> None:
         'tests/e2e/kubernetes/governance/test_tls_governance_smoke.py',
     ):
         assert path in coverage
+
+
+def test_internal_pki_evidence_tabs_use_existing_filtered_counts_and_registry_guides() -> None:
+    template = read('app/templates/kubernetes/governance/internal_certificates/index.html')
+    partial = read('app/templates/kubernetes/governance/internal_certificates/partials/_certificate_inventory.html')
+    tabs = read('app/templates/components/workspace_tabs.html').split('{% macro render_query_tabs(', 1)[1]
+    assert 'tab[4] if tab|length > 4 else none' in tabs
+    assert "tab_badge is not none and tab_badge != ''" in tabs
+    assert 'badge_classes()' in tabs
+    assert 'hx-sync="{{ hx_sync }}"' in tabs
+    assert 'hx-push-url="true"' in tabs
+    assert "table_label.count_text(payload.pagination.total_items, 'Cluster')" in template
+    assert (
+        "table_label.count_text(inventory.total, 'Certificate') "
+        'if inventory and schema_readiness and schema_readiness.ready else none'
+    ) in template
+    assert "hx_sync='#internal-pki-evidence-workspace:replace'" in template
+    for source, guide_id in (
+        (template, 'internal-pki-source-guide'),
+        (partial, 'internal-pki-certificate-guide'),
+    ):
+        assert f"guide=info_tip.render('{guide_id}'" in source
+        assert "variant='guide'" in source
+        assert 'table_ui.block_classes(allow_overflow=true)' in source
+    assert 'Inventory Schema Upgrade Required' in partial

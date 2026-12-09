@@ -25,6 +25,27 @@ def function_uses_attribute(source: str, function_name: str, attribute_name: str
     return False
 
 
+def inventory_workbook_validates_before_publication(source: str) -> bool:
+    tree = ast.parse(source)
+    functions = {node.name: node for node in tree.body if isinstance(node, ast.FunctionDef)}
+    builder = functions.get('build_inventory_workbook')
+    publisher = functions.get('_save_validated_inventory_workbook')
+    if builder is None or publisher is None:
+        return False
+    if not any(
+        ast.unparse(node) == '_save_validated_inventory_workbook(workbook, output_path)' for node in builder.body
+    ):
+        return False
+    expected = [
+        'workbook.save(staged_path)',
+        'validate_inventory_xlsx_artifact(staged_path)',
+        'staged_path.replace(output_path)',
+    ]
+    return any(
+        isinstance(node, ast.Try) and [ast.unparse(step) for step in node.body] == expected for node in publisher.body
+    )
+
+
 def main() -> int:
     errors: list[str] = []
 
@@ -174,8 +195,7 @@ def main() -> int:
 
     require('build_inventory_overview_sheet' in xlsx_builder, 'Overview sheet builder is not wired', errors)
     require(
-        'validate_inventory_xlsx_artifact' in xlsx_builder
-        and 'validate_inventory_xlsx_artifact(output_path)' in xlsx_builder,
+        inventory_workbook_validates_before_publication(xlsx_builder),
         'XLSX runtime artifact validation gate is missing',
         errors,
     )

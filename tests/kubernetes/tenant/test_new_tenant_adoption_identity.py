@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+from asyncio import CancelledError
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
@@ -98,6 +100,30 @@ def test_new_tenant_adoption_rolls_back_when_database_commit_fails(monkeypatch):
     )
     with pytest.raises(ValueError, match='conflicted with committed KAORI state'):
         module.adopt_discovered_tenant_committed({'provider_key': 'capsule'})
+    assert calls == ['commit', 'rollback']
+
+
+@pytest.mark.parametrize('provider', ['native_kubernetes', 'capsule'])
+def test_cancelled_tenant_commit_rolls_back_without_replaying_provider_work(monkeypatch, provider):
+    from app.kubernetes.tenant import discovery_adoption as module
+
+    calls = []
+    cancellation = CancelledError('governance commit interrupted')
+
+    def interrupted_commit():
+        calls.append('commit')
+        raise cancellation
+
+    session = SimpleNamespace(commit=interrupted_commit, rollback=lambda: calls.append('rollback'))
+    monkeypatch.setattr(module, 'db', SimpleNamespace(session=session))
+    context = SimpleNamespace(provider_key=provider, tenant=SimpleNamespace())
+    monkeypatch.setattr(module, '_prepare_adoption', Mock(return_value=context))
+    reconcile = Mock(return_value=(SimpleNamespace(), None))
+    monkeypatch.setattr(module, '_adopt_native' if provider == 'native_kubernetes' else '_adopt_capsule', reconcile)
+    with pytest.raises(CancelledError) as raised:
+        module.adopt_discovered_tenant_committed({'provider_key': provider})
+    assert raised.value is cancellation
+    reconcile.assert_called_once_with(context)
     assert calls == ['commit', 'rollback']
 
 

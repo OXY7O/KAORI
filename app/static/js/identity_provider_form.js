@@ -12,7 +12,6 @@
     const admissionField = form.querySelector('[data-admission-policy-field]')
     const admissionLabel = form.querySelector('[data-admission-label]')
     const admissionHelp = form.querySelector('[data-admission-help]')
-    const clientSecretInput = form.querySelector('[data-client-secret-input]')
     const browserCallback = page.querySelector('[data-browser-callback]')
     const callbackKey = page.querySelector('[data-callback-key]')
     const keyInput = form.querySelector('#key')
@@ -32,12 +31,14 @@
             : 'Complete Test Connection before saving'
         if (registrationStatus)
             registrationStatus.textContent = verified
-                ? 'Connection Verified — configuration ready to save.'
+                ? 'Configuration tested — re-enter the credential before saving.'
                 : 'Connection Test Required — test this configuration before saving.'
     }
     const invalidateRegistrationTest = (event) => {
         if (!registrationProof) return
-        if (['csrf_token', 'connection_test_proof'].includes(event.target?.name)) return
+        // The server revalidates submitted secrets on Save; the proof covers configuration only.
+        if (['csrf_token', 'connection_test_proof', 'bind_password', 'client_secret'].includes(event.target?.name))
+            return
         registrationProof.value = ''
         syncRegistrationGate()
     }
@@ -49,6 +50,17 @@
         container.querySelectorAll('input, select, textarea').forEach((control) => {
             control.disabled = !enabled
         })
+    }
+
+    const syncLdapTrust = () => {
+        const panel = form.querySelector('[data-ldap-tls-trust]')
+        const custom = panel?.querySelector('[data-ldap-custom-ca]')
+        if (!panel || !custom) return
+        const visible = !panel.closest('[data-configuration-panel]')?.hidden
+        const selected = panel.querySelector('input[name="ca_trust_mode"]:checked')
+        const enabled = visible && selected?.value === 'custom'
+        custom.hidden = !enabled
+        setControlsEnabled(custom, enabled)
     }
 
     const syncJit = (option) => {
@@ -89,6 +101,7 @@
             panel.hidden = !visible
             setControlsEnabled(panel, visible)
         })
+        syncLdapTrust()
         guidancePanels.forEach((panel) => {
             panel.hidden = panel.id !== option?.dataset.guidanceTarget
         })
@@ -100,8 +113,6 @@
         if (admissionHelp)
             admissionHelp.textContent =
                 option?.dataset.admissionHelp || 'Values are evaluated by the selected admission policy.'
-        if (clientSecretInput)
-            clientSecretInput.placeholder = option?.dataset.clientSecretPlaceholder || 'KAORI_IDP_CLIENT_SECRET'
         if (browserTitle)
             browserTitle.textContent = option
                 ? `${option.dataset.providerLabel} Application`
@@ -122,6 +133,9 @@
 
     form.addEventListener('input', invalidateRegistrationTest, true)
     form.addEventListener('change', invalidateRegistrationTest, true)
+    form.addEventListener('change', (event) => {
+        if (event.target?.name === 'ca_trust_mode') syncLdapTrust()
+    })
     syncRegistrationGate()
 
     providerInputs.forEach((input) => input.addEventListener('change', syncProvider))

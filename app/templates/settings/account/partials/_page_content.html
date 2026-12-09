@@ -1,10 +1,10 @@
 {% set auth_source = session.get('auth_source') or current_user.auth_source|default('database', true) %}
 {% set user_role = current_user.role_display_name %}
-{% set last_auth_source = current_user.last_auth_source|default(auth_source, true) %}
+{% set last_auth_source = current_user.last_auth_source|default('', true) %}
 {% set last_auth_label = last_auth_source|replace('_', ' ')|title %}
 <div id="account-authentication-page" class="space-y-6">
     {% include "settings/account/partials/_hero.html" %}
-    {# Shared nonvisual HTMX pending announcement: no Settings loading bar or extra tab geometry. #}
+    {# Shared nonvisual HTMX pending announcement for Account tabs and mutations; personal history owns its registry loading bar. #}
     <span id="account-settings-loading"
           class="htmx-indicator sr-only"
           role="status"
@@ -23,12 +23,12 @@
         {% elif active_tab == 'mfa' %}
             <div class="p-5 xl:p-6">{% include "settings/account/partials/_mfa.html" %}</div>
         {% else %}
-            <div class="grid gap-6 p-5 xl:grid-cols-12 xl:items-start xl:p-6"
+            <div class="grid gap-6 p-5 xl:grid-cols-12 xl:gap-y-0 xl:p-6"
                  data-credential-workspace-layout="natural-columns">
-                <main class="min-w-0 xl:col-span-7">
+                <main class="min-w-0 xl:col-span-7 xl:row-span-2 xl:grid xl:grid-rows-subgrid">
                     {% include "settings/account/partials/_change_password.html" %}
                 </main>
-                <aside class="min-w-0 xl:col-span-5">
+                <aside class="min-w-0 xl:col-span-5 xl:row-span-2 xl:grid xl:grid-rows-subgrid">
                     {% include "settings/account/partials/_credential_information.html" %}
                 </aside>
             </div>

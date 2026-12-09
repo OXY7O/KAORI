@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import CheckConstraint, Index, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
@@ -45,3 +45,23 @@ class AlertSignalSnapshot(db.Model):
         default=lambda: datetime.now(UTC),
         onupdate=lambda: datetime.now(UTC),
     )
+
+    if TYPE_CHECKING:
+        # SQLAlchemy owns the runtime constructor.
+        # This declaration is for static verification only.
+        def __init__(
+            self,
+            *,
+            id: int | None = None,
+            domain: str | None = None,
+            asset_key: str | None = None,
+            signal_key: str | None = None,
+            status: str | None = None,
+            payload_json: dict[str, Any] | None = None,
+            generated_at: datetime | None = None,
+            expires_at: datetime | None = None,
+            last_attempt_at: datetime | None = None,
+            last_error: str | None = None,
+            created_at: datetime | None = None,
+            updated_at: datetime | None = None,
+        ) -> None: ...

@@ -18,6 +18,23 @@ This lock applies to the Integration workspaces that have completed final visual
 
 This lock freezes presentation and interaction architecture. Provider-specific factual evidence, compatibility profiles, capability definitions, runtime values, and operational status may continue to evolve without reopening the design contract.
 
+## Guide-owned operating boundaries — Visual UAT (#5335, 2026-11-28)
+
+Across all Integrations sidebar entries, standalone generic operating
+boundary prose is redundant when the owning title Guide explains the
+same authority. The six shared domain pages (Orchestration, Observability,
+Storage, Registry, Secrets Management and Source Control) omit the Domain
+Operating Boundary footer and retain domain-specific guidance in the shared
+workspace header; Secrets Management also uses that Guide. Overview omits
+the Connection and Authority Boundary and Coverage Boundary panels, with
+their content retained in workspace-owned Guides (Provider Catalog, Runtime Overview and Domain Coverage; #5742 supersedes the Portfolio Snapshot Guide placement).
+Notification Channels retains its existing Delivery Records Guide per
+#5314 and the accepted footer removal. Provider landing pages retain their
+existing compact overview and registry Guidance. This does not retire
+action-specific safety warnings, capability gates, readiness, validation,
+configuration decisions or source-owned evidence. External providers
+remain authoritative; KAORI governance and binding semantics are unchanged.
+
 ## Frozen Workspace Architecture
 
 ### Capability and Validation
@@ -239,6 +256,8 @@ global table layout override is permitted.
 
 ## Notification Channels Title Guide & Evidence Panel Refinement (#2685, 2026-10-22)
 
+**Superseding title-label Visual UAT (#5308, 2026-11-28):** all three Notification Channels tabs follow the Access metadata/Guide separation. Delivery Overview shows the committed active-channel count; Channel Registry shows the supported-adapter count, not saved instances; Delivery Evidence Boundary shows Committed Evidence. Move contextual guidance into Recent Delivery (actual preview record count), Channel Inventory/Archived Channels and Delivery Records (filtered Results), always ordinary label before Guide. Retain provider-specific setup Guide buttons and existing evidence, lifecycle and permission semantics. Use the existing viewport-aware Info Tip and the shared inventory header optional trailing `guide` slot; do not change legacy `title_extra` ordering for other domains.
+
 The **Channel Inventory** title-level contextual hover is the shared
 `info_tip.render(..., variant='guide')`, not the icon-only field-level
 variant. The canonical guide trigger remains keyboard-focusable, touch-
@@ -255,6 +274,41 @@ panel comes **before** the Delivery Journal title/description, which must
 remain immediately above the canonical Delivery Records table card.
 The design preserves external provider authority, existing table filters,
 loading/pagination, RBAC, security boundary and committed evidence.
+
+## Notification Delivery Statistics — approved Visual UAT (#5314, 2026-11-28)
+
+This supersedes the standalone Delivery Evidence Boundary presentation
+described in #2680, #2685, #2692 and #5308. Delivery Activity presents a single
+shared operational section with ordinary **Committed Records** metadata,
+four main metrics and four compact secondary metrics. Delivery Overview
+and Channels remain unchanged. The Delivery Records Guide retains the
+provider-acceptance versus recipient-read distinction, the independent
+Activity Audit boundary and the separation between hot and archived
+evidence, including all-pages scope. The operator-approved follow-up removes
+the standalone statistics footer; the Guide retains these interpretation boundaries.
+
+Statistics are a read-only SQL aggregate over all matching retained hot
+journal records using the same normalized event key, provider, domain,
+severity and status predicates as Delivery Records, before pagination.
+Total Deliveries counts distinct journal rows (one channel/event identity
+per row); Delivered, Failed, Queued and Skipped describe the current
+committed outcome. Success Rate is sent/(sent+failed), rounded to one
+decimal percent, and unavailable when the denominator is zero. Retried
+counts records with more than one attempt, overlapping outcome totals.
+Active Providers counts distinct provider keys on active-lifecycle channels
+represented by matching records, regardless of health or eligibility; it
+excludes retired channels, which remain part of outcome totals. No archive
+read, live provider query, credentials projection or mutation is added.
+
+Only Delivery Activity requests the aggregate. Statistics and journal
+share the existing notification-delivery-registry HTMX swap boundary;
+filter changes, clear, Rows and pagination refresh both. Retain the
+canonical loading and Results-before-Guide header, default page size five,
+permission-scoped links, semantic colors and responsive wrapping. The
+aggregate and journal are separate database reads; concurrent delivery
+updates may change observations between reads. No atomic point-in-time
+snapshot is claimed. Runtime query performance and browser/HTMX UAT require
+qualification before official admission.
 
 ## Notification Channel Table Controls and Evidence Density (#2692, 2026-10-22)
 
@@ -722,3 +776,11 @@ upgrade, worker/concurrent DB test or official admission has been inferred
 from source implementation; retain disabled-by-default recovery and explicit
 at-least-once / remote-acknowledgment limitations. Never conflate provider
 Retry-After, channel validation status or human receipt.
+
+## Notification Channel lifecycle semantic indicators (#5740, 2026-12-01)
+
+The Active/Archived framed workspace tabs approved in #2768 / #2770 use the existing optional semantic indicator tuple, matching Access #5718 / #5721. Active displays the canonical, unfiltered committed active-channel posture (`payload.posture.label`), independent of registry filters or pagination; Archived displays `Read-only`, describing terminal lifecycle authority even for an empty archive. Neither indicator is a result count or a live provider probe. Preserve server route/HTMX ownership, shared badge geometry, permission and lifecycle enforcement. Level-3 Navigation remains badge-free per #5728. No additional queries or shared component changes.
+
+## Integration Overview — scoped Guides and provider card alignment (#5742, 2026-12-01)
+
+Portfolio Snapshot uses the canonical non-interactive total-target metadata label and retains its four committed metrics and permission-scoped Review Jobs action. Each framed workspace owns its title Guide: Provider Catalog retains the former Snapshot definitions and authority guidance, Runtime Overview explains persisted health versus readiness, and Domain Coverage retains its existing authority Guide. No generic boundary panels are restored. Provider Catalog uses five responsive shared grid tracks per desktop row: identity, Registered/Ready metrics, Ready Coverage, conditional attention and action. Empty attention retains an empty shared track without fabricated status; natural wrapping and single-column stacking remain supported. No provider data, readiness, routes, RBAC or HTMX changes. Browser geometry and executable validation remain required before acceptance.

@@ -12,7 +12,7 @@ class HarborConnectionResult(TypedDict):
     external_url: object | None
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True, slots=True, repr=False)
 class HarborConnectionSpec:
     endpoint: str
     auth_type: str = 'basic'
@@ -20,6 +20,7 @@ class HarborConnectionSpec:
     password: str | None = None
     timeout: int = 5
     verify_ssl: bool = True
+    tls_ca_pem: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

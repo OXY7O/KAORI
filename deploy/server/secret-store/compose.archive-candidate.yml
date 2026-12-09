@@ -1,0 +1,106 @@
+# Explicit Archive-only candidate; selected only by archive-publish/verify.
+# Append after the governed server and native startup/provider overlays.
+services:
+  native-archive-candidate:
+    profiles: [operator-bootstrap]
+    image: ${KAORI_IMAGE:?Supply immutable candidate image}
+    env_file:
+      - ${KAORI_APP_ENV_FILE:?Supply current portable configuration}
+      - ${KAORI_NATIVE_STARTUP_ENV_FILE:?Supply exact startup selectors}
+      - ${KAORI_RELEASE_ENV_FILE:?Supply immutable release identity}
+      - ${KAORI_ARCHIVE_CANDIDATE_ENV_FILE:?Supply independent non-secret candidate settings}
+    environment:
+      APP_ENV: production
+      WAIT_FOR_DB: "false"
+      KAORI_SERVER_NATIVE_TARGET: ${KAORI_COMPOSE_PROJECT:?Supply isolated target}
+      KAORI_INTERNAL_SECRET_STORE_PROVIDER: openbao
+      KAORI_INTERNAL_SECRET_STORE_ENDPOINT: https://secret-store:8200
+      INTEGRATION_OPENBAO_ALLOWED_ORIGINS: https://secret-store:8200
+      INTEGRATION_OPENBAO_CA_BUNDLE: /run/kaori/archive-openbao/ca.crt
+      KAORI_ARCHIVE_NATIVE_CANDIDATE: "true"
+      ARCHIVE_STORAGE_BACKEND: s3
+      ARCHIVE_S3_CA_BUNDLE: ""
+      ARCHIVE_S3_CREDENTIAL_SOURCE: openbao
+      ARCHIVE_OPENBAO_SECRET_ID_FILE: /run/kaori/archive-openbao/secret-id
+      ARCHIVE_DOWNLOAD_CACHE_DIR: /tmp/archive-candidate-cache
+    command: ["flask", "--app", "run:app", "archive-credentials-store", "--action", "verify-candidate"]
+    volumes:
+      - type: bind
+        source: ${KAORI_NATIVE_STARTUP_DIR:?Supply target-specific protected directory}/flask-signing.json
+        target: /run/kaori/startup/flask-signing.json
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${KAORI_NATIVE_STARTUP_DIR:?Supply target-specific protected directory}/integration-keyring.json
+        target: /run/kaori/startup/integration-keyring.json
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${KAORI_NATIVE_STARTUP_DIR:?Supply target-specific protected directory}/resolver-signing.json
+        target: /run/kaori/startup/resolver-signing.json
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${KAORI_NATIVE_STARTUP_DIR:?Supply target-specific protected directory}/postgresql-runtime.json
+        target: /run/kaori/startup/postgresql-runtime.json
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${KAORI_NATIVE_STARTUP_DIR:?Supply target-specific protected directory}/redis-clients.json
+        target: /run/kaori/startup/redis-clients.json
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${KAORI_ARCHIVE_CANDIDATE_SECRET_ID_FILE:?Supply separately scoped protected SecretID}
+        target: /run/kaori/archive-openbao/secret-id
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${KAORI_NATIVE_OPERATOR_CA_FILE:?Supply approved CA}
+        target: /run/kaori/archive-openbao/ca.crt
+        read_only: true
+        bind:
+          create_host_path: false
+    networks: [kaori_production]
+    read_only: true
+    tmpfs: ["/tmp:rw,noexec,nosuid,size=32m"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: "no"
+
+  # Only archive-publish selects this service. No application DB, runtime or writer
+  # socket mount. Its private signer is never delivered to normal web/workers.
+  native-archive-publisher:
+    profiles: [archive-publication]
+    image: ${KAORI_IMAGE:?Supply immutable candidate image}
+    environment:
+      APP_ENV: production
+      KAORI_SERVER_NATIVE_TARGET: ${KAORI_COMPOSE_PROJECT:?Supply isolated target}
+      INTEGRATION_OPENBAO_ALLOWED_ORIGINS: https://secret-store:8200
+      INTEGRATION_OPENBAO_CA_BUNDLE: /run/kaori/operator-ca.crt
+    entrypoint: ["python", "-m", "scripts.report_native_publication"]
+    volumes:
+      - type: bind
+        source: ${KAORI_ARCHIVE_PUBLISHER_IDENTITY_FILE:-/nonexistent/kaori/archive-publisher.pem}
+        target: /run/kaori/archive-publication-identity/publisher.pem
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${KAORI_NATIVE_OPERATOR_CA_FILE:?Supply approved CA}
+        target: /run/kaori/operator-ca.crt
+        read_only: true
+        bind:
+          create_host_path: false
+    networks: [kaori_production]
+    read_only: true
+    tmpfs: ["/tmp:rw,noexec,nosuid,size=32m"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: "no"

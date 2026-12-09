@@ -2,10 +2,18 @@ from __future__ import annotations
 
 from typing import Any
 
+from sqlalchemy.exc import SQLAlchemyError
+
 from app.kubernetes.analytics.forecast.presentation import present_forecast_materialized_context
 from app.kubernetes.cluster.constants import get_environment_label
 from app.models.report import Report
-from app.reports.export.payloads.common import get_report_selected_cluster, report_payload_error
+from app.reports.catalog import ReportContractError
+from app.reports.export.payloads.common import (
+    ReportSnapshotReadError,
+    get_report_selected_cluster,
+    read_snapshot_for_report,
+    report_payload_error,
+)
 
 
 def get_report_resource_forecast_payload(report: Report) -> dict[str, Any]:
@@ -73,7 +81,7 @@ def get_report_resource_forecast_payload(report: Report) -> dict[str, Any]:
                 available=bool(context),
             ),
         }
-    except Exception as exc:
+    except (ReportContractError, ReportSnapshotReadError, SQLAlchemyError) as exc:
         return report_payload_error(exc, cluster=cluster)
 
 
@@ -83,28 +91,24 @@ def _read_committed_context(
     namespace: str,
     history_window: str,
 ) -> tuple[dict[str, Any], Any]:
-    try:
-        from app.kubernetes.analytics.materialization.service import read_snapshot
-
-        result = read_snapshot(
-            cluster_id=cluster_id,
-            dataset_key='analytics.forecast',
-            parameters={
-                'cluster_id': cluster_id,
-                'history_window': history_window,
-                'namespace': namespace,
-            },
-        )
-        context = result.context or {}
-        if not isinstance(context, dict):
-            return {}, None
-        snapshot = getattr(result, 'snapshot', None)
-        collected_at = getattr(snapshot, 'generated_at', None)
-        return context, collected_at
-    except Exception:
-        # Missing or stale committed evidence is a reportable state. The PDF is
-        # still generated with explicit Not Available values.
+    result = read_snapshot_for_report(
+        cluster_id=cluster_id,
+        dataset_key='analytics.forecast',
+        parameters={
+            'cluster_id': cluster_id,
+            'history_window': history_window,
+            'namespace': namespace,
+        },
+    )
+    if result is None:
         return {}, None
+
+    context = result.context or {}
+    if not isinstance(context, dict):
+        return {}, None
+    snapshot = getattr(result, 'snapshot', None)
+    collected_at = getattr(snapshot, 'generated_at', None)
+    return context, collected_at
 
 
 def _unavailable_forecast_payload(

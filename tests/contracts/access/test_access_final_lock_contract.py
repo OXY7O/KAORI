@@ -39,7 +39,9 @@ def test_access_final_lock_preserves_authentication_actor_and_session_security()
     assert 'AUTH_REMEMBER_ME_DAYS = _bounded_env_int(' in config
     assert "'AUTH_REMEMBER_ME_DAYS'," in config
     assert 'REMEMBER_COOKIE_DURATION = timedelta(days=AUTH_REMEMBER_ME_DAYS)' in config
-    assert "current_app.config.get('AUTH_ALLOW_SUPER_ADMIN_REMEMBER_ME', False)" in session
+    assert 'remember = bool(remember_requested and not user.is_admin_level)' in session
+    assert 'login_user(user, remember=remember, fresh=True)' in session
+    assert "session['_remember'] = 'clear'" in session
 
     assert 'func.count(func.distinct(Notification.actor_key))' in queries
     assert 'Notification.actor_key == normalized_actor_key' in queries
@@ -187,3 +189,241 @@ def test_access_administration_form_actions_reuse_canonical_button_variants() ->
     assert 'formmethod="post"' in provider
     assert 'Test Connection</button>' in provider
     assert 'Save Provider</button>' in provider
+
+
+def test_activity_audit_administrative_view_skips_inactive_register() -> None:
+    routes = read('app/access/activity_audit/routes.py')
+    assert routes.count('evidence = build_administrative_evidence_context(') == 1
+    assert routes.count("@permission_required('activity_audit.view')") == 3
+    admin_branch = routes.split('    if admin_view_requested:', 1)[1].split('    context.update(', 1)[0]
+    assert 'get_activity_audit_summary()' in admin_branch
+    assert 'build_activity_audit_context(' not in admin_branch
+    assert 'abort(403)' in admin_branch
+    assert 'HX-History-Restore-Request' in routes
+    assert "@bp.get('/administrative-evidence')" in routes
+
+
+def test_activity_audit_register_uses_canonical_pagination_and_literal_search() -> None:
+    queries = read('app/platform_operations/notifications/queries.py')
+    activity = queries.split('def get_notification_activity_context(', 1)[1].split(
+        'def get_notification_activity_detail(', 1
+    )[0]
+    card = read('app/templates/access/activity_audit/partials/_activity_table_card.html')
+    content = read('app/templates/access/activity_audit/partials/_activity_table_content.html')
+    administrative = read('app/templates/access/activity_audit/partials/_administrative_evidence.html')
+    assert 'rows, pagination = paginate_query(' in activity
+    assert 'search.strip()[:120]' in activity
+    assert activity.count('icontains(normalized_search, autoescape=True)') == 5
+    assert 'Notification.created_at.desc(), Notification.id.desc()' in activity
+    assert 'registry_ui.filter_form(' in card
+    assert 'registry_ui.clear_filters_link(' in card
+    assert 'registry_ui.footer(' in content
+    assert 'noscript_submit=true' in content and 'noscript_submit=true' in administrative
+    assert 'Apply Filters' in card and 'Apply Filters' in administrative
+    assert 'No Activity Register records match' in content
+
+
+def test_activity_audit_unknown_authentication_action_does_not_become_sign_in() -> None:
+    from app.platform_operations.notifications.event_catalog import build_event_context
+
+    unknown = build_event_context('authentication', {'access_action': 'unrecognized'}, 'User signed in')
+    assert unknown['target_type'] == 'Authentication Evidence'
+    assert unknown['event_icon'] == 'history'
+    historical = build_event_context('authentication', {}, 'User signed in')
+    assert historical['event_icon'] == 'log-in'
+    known = build_event_context('authentication', {'access_action': 'session_expired'}, 'Session expired')
+    assert known['target_type'] == 'Security Control'
+
+
+def test_activity_audit_malformed_metadata_and_actor_snapshot_are_not_inferred() -> None:
+    from datetime import UTC, datetime
+    from types import SimpleNamespace
+    from typing import Any, cast
+
+    from app.models.notification import Notification
+    from app.platform_operations.notifications.metadata import redact_operational_metadata
+    from app.platform_operations.notifications.presentation import _serialize_notification
+
+    for malformed in ([], ['unexpected'], 'not an object', 42, True):
+        assert redact_operational_metadata(cast(Any, malformed)) == {}
+    notification = cast(
+        Notification,
+        SimpleNamespace(
+            id=1,
+            user_id=None,
+            actor_key='legacy:unknown',
+            actor_label='Recorded label',
+            actor_snapshot_json=['invalid'],
+            metadata_json=['invalid'],
+            created_at=datetime.now(UTC),
+            event_type='authentication',
+            category_key='access',
+            status='info',
+            title='Historical event',
+            message='Recorded',
+            detail=None,
+            action_url=None,
+            is_read=False,
+        ),
+    )
+    result = _serialize_notification(notification, include_metadata=True)
+    assert result['actor_type'] == 'unknown'
+    assert result['user_label'] == 'Recorded label'
+    assert result['user_role'] == 'Not Recorded'
+    assert result['user_auth_source'] == 'Not Recorded'
+
+
+def test_activity_audit_sensitive_evidence_candidate_cache_and_copy() -> None:
+    routes = read('app/access/activity_audit/routes.py')
+    index = read('app/templates/access/activity_audit/index.html')
+    detail = read('app/templates/access/activity_audit/partials/_activity_detail.html')
+    assert '@bp.after_request' in routes
+    assert "response.headers['Cache-Control'] = 'no-store, max-age=0'" in routes
+    assert 'hx-history="false"' in index
+    assert 'Normalized Recorded Outcome' in detail
+
+
+def test_activity_source_references_are_exact_and_fail_closed_after_redaction() -> None:
+    from app.access.activity_audit.source_links import _exact_source_reference, _source_identifier
+    from app.platform_operations.notifications.metadata import redact_operational_metadata
+
+    assert _source_identifier('job-123') == 'job-123'
+    assert _source_identifier(' job-123 ') is None
+    assert _source_identifier('job/123') is None
+    assert _source_identifier('job-123\n') is None
+    assert _source_identifier('a' * 65) is None
+    for value in (' job-123 ', 'job-123\n', 'password=synthetic-example', 'x' * 256, ['job-123'], None):
+        raw = {'delivery_event_key': value}
+        sanitized = redact_operational_metadata(raw) or {}
+        assert _exact_source_reference(raw, sanitized, 'delivery_event_key', limit=255) is None
+    raw = {'delivery_event_key': 'report.generated:123'}
+    assert _exact_source_reference(raw, raw, 'delivery_event_key', limit=255) == 'report.generated:123'
+    assert _exact_source_reference(raw, {}, 'delivery_event_key', limit=255) is None
+
+
+def test_activity_source_link_candidate_preserves_permission_and_exact_lookup_boundaries() -> None:
+    routes = read('app/access/activity_audit/routes.py')
+    links = read('app/access/activity_audit/source_links.py')
+    assert "can_view_jobs=current_user.has_permission('jobs.view')" in routes
+    assert "can_view_deliveries=current_user.has_permission('integrations.manage')" in routes
+    assert "current_user.has_permission('tenant.view') or current_user.has_permission('tenant.manage')" in routes
+    assert 'if not can_view_jobs and not can_view_tenants and not can_view_deliveries:' in links
+    assert 'JobExecution.query.filter_by(public_id=job_id)' in links
+    assert 'TenantAuditEvidence.query.filter_by(public_id=evidence_id)' in links
+    assert 'NotificationDelivery.query.filter_by(event_key=delivery_key)' in links
+    assert "'delivery_event_key' if 'delivery_event_key' in raw else 'event_key'" in links
+
+
+def test_activity_metadata_read_projection_is_globally_bounded_and_non_mutating() -> None:
+    from app.platform_operations.notifications.metadata import project_operational_metadata
+
+    raw = {'job_public_id': 'job-123', 'password': 'synthetic', 'nested': {'count': 2}}
+    projected, limited = project_operational_metadata(raw)
+    assert not limited
+    assert projected == {'job_public_id': 'job-123', 'nested': {'count': 2}}
+    assert raw['password'] == 'synthetic'
+    assert project_operational_metadata(None) == ({}, False)
+    for value in (
+        ['not an object'],
+        {'values': [0] * 501},
+        {'values': [[0] * 500 for _ in range(5)]},
+        {'values': ['a' * 32768 for _ in range(9)]},
+        {'value': 'a' * 32769},
+        {'a' * 257: 1},
+    ):
+        assert project_operational_metadata(value) == ({}, True)
+    deep: dict[str, object] = {}
+    for _ in range(12):
+        deep = {'nested': deep}
+    assert project_operational_metadata(deep) == ({}, True)
+
+
+def test_activity_audit_cross_tab_sync_uses_outer_workspace_when_embedded() -> None:
+    registry = read('app/templates/components/table_registry.html')
+    navigation = read('app/templates/components/framed_workspace_tabs.html')
+    workspace = read('app/templates/access/activity_audit/partials/_audit_records_workspace.html')
+    card = read('app/templates/access/activity_audit/partials/_activity_table_card.html')
+    content = read('app/templates/access/activity_audit/partials/_activity_table_content.html')
+    administrative = read('app/templates/access/activity_audit/partials/_administrative_evidence.html')
+    assert registry.count("sync='closest section:replace'") == 3
+    assert 'hx_sync=none' in navigation
+    assert "hx_sync='#activity-audit-records:replace'" in workspace
+    assert '#activity-audit-records:replace' in card and '#activity-audit-records:replace' in administrative
+    assert card.count('sync=audit_sync') == 2
+    assert 'sync=audit_sync' in content
+    assert administrative.count('sync=audit_sync') == 3
+
+
+def test_activity_actor_options_use_committed_recent_label_and_keep_selected_key() -> None:
+    queries = read('app/platform_operations/notifications/queries.py')
+    activity = queries.split('def get_notification_activity_context(', 1)[1].split(
+        'def get_notification_activity_detail(', 1
+    )[0]
+    assert 'func.row_number()' in activity
+    assert 'partition_by=Notification.actor_key' in activity
+    assert 'order_by=(Notification.created_at.desc(), Notification.id.desc())' in activity
+    assert 'or_(Notification.created_at >= cutoff, Notification.actor_key == normalized_actor_key)' in activity
+    assert 'ranked_actors.c.actor_rank == 1' in activity
+    assert 'Selected actor (no hot evidence)' in activity
+    assert 'func.max(Notification.actor_label)' not in activity
+
+
+def test_identity_provider_registry_mutations_stage_success_before_commit() -> None:
+    service = read('app/access/identity_providers/service.py')
+    routes = read('app/access/identity_providers/routes.py')
+    notifications = read('app/access/identity_providers/notifications.py')
+    create = service.split('def create_identity_provider(', 1)[1].split('class ProviderIdentityRebindError', 1)[0]
+    update = service.split('def update_identity_provider(', 1)[1].split('def commit_identity_projection(', 1)[0]
+    for mutation in (create, update):
+        assert mutation.index('stage_identity_provider_mutation(') < mutation.index('db.session.commit()')
+        assert mutation.index('with _identity_provider_mutation_transaction():') < mutation.index(
+            'stage_identity_provider_mutation('
+        )
+    assert create.index('db.session.flush()') < create.index('stage_identity_provider_mutation(')
+    assert update.index('revoke_disabled_provider_session_generations(provider)') < update.index(
+        'stage_identity_provider_mutation('
+    )
+    assert routes.count('queue_operational_feedback(feedback)') == 2
+    assert "event_type='identity_provider_created'" not in routes
+    assert "event_type='identity_provider_updated'" not in routes
+    assert "event_type='identity_provider_created' if created else 'identity_provider_updated'" in notifications
+
+
+def test_identity_provider_atomic_evidence_failure_rolls_back_create_and_update() -> None:
+    from types import SimpleNamespace
+    from unittest.mock import Mock, patch
+
+    import pytest
+
+    from app.access.identity_providers import service
+    from app.access.identity_providers.notifications import IdentityProviderEvidenceError
+
+    actor = Mock()
+    provider = Mock(enabled=False, authentication_revision=5)
+    configuration = Mock()
+    for create in (True, False):
+        session = Mock()
+        session.execute.return_value.scalar_one.return_value = True
+        with (
+            patch.object(service, 'db', SimpleNamespace(session=session)),
+            patch.object(service, 'database_credential_candidate', return_value=provider),
+            patch.object(service, 'credential_source', return_value='env'),
+            patch.object(service, 'legacy_credential_candidate'),
+            patch.object(service, 'apply_identity_provider_configuration'),
+            patch.object(service, 'ensure_provider_identity_continuity'),
+            patch.object(service, 'revoke_disabled_provider_session_generations', return_value=3),
+            patch.object(service, 'select'),
+            patch.object(
+                service,
+                'stage_identity_provider_mutation',
+                side_effect=IdentityProviderEvidenceError('synthetic stage failure'),
+            ) as stage,
+            pytest.raises(IdentityProviderEvidenceError),
+        ):
+            if create:
+                service.create_identity_provider(configuration, actor=actor)
+            else:
+                service.update_identity_provider(provider, configuration, actor=actor)
+        stage.assert_called_once()
+        session.commit.assert_not_called()
+        session.rollback.assert_called_once()

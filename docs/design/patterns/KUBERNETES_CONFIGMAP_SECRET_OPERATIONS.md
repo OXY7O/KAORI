@@ -280,3 +280,7 @@ final PATCH against a later concurrent change.
 Bulk TLS requests must resolve **every** unique selected certificate ID at
 preview and apply time. Missing, duplicated, or malformed identities fail the
 whole group; the provider is never called with an silently narrowed target set.
+
+### Live target and material presentation refinement (#5829)
+
+Live ConfigMap Update/Delete and Secret Create/Replace/Delete selectors use the existing `form_field.label_row` with the same reserved label height whether or not the Live indicator is present. HTMX replacement fragments retain the same geometry. The disabled replacement Secret selector already represents the empty target state; duplicate helper copy is omitted, while lookup errors remain visible. SSH upload and paste use neutral, responsive material surfaces consistent with TLS, preserving existing input names, disabled guards and transient handling. My Reveal Requests, Pending Approval, bulk certificate upload and bulk target registry use contextual interactive Guides; the bulk target registry uses its filtered result count and an external shared Section Intro. No change to authorization, validation, mutation, persistence, or audit authority.

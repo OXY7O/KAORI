@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from asyncio import CancelledError
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
@@ -104,6 +105,31 @@ def _snapshot(at: datetime, names=('team/db',), *, version=1, complete=True):
             for name in names
         ),
     )
+
+
+def test_interrupted_evidence_commit_keeps_prior_generation(store, monkeypatch):
+    commit_kv2_inventory(store, _snapshot(datetime(2026, 10, 22, tzinfo=UTC)))
+    prior = SecretInventoryCollectionState.query.one().last_committed_at
+    cancellation = CancelledError('inventory transaction interrupted')
+    commit_attempts = []
+
+    def interrupt_before_commit():
+        db.session.flush()
+        commit_attempts.append(True)
+        raise cancellation
+
+    monkeypatch.setattr(db.session, 'commit', interrupt_before_commit)
+    with pytest.raises(CancelledError) as raised:
+        commit_kv2_inventory(store, _snapshot(datetime(2026, 10, 22, 0, 2, tzinfo=UTC), version=2))
+
+    assert raised.value is cancellation
+    assert commit_attempts == [True]
+    assert not db.session().in_transaction()
+    state = SecretInventoryCollectionState.query.one()
+    assert state.status == 'ready'
+    assert state.last_committed_at == prior
+    assert state.last_error is None
+    assert SecretVersionObservation.query.count() == 1
 
 
 def test_initial_commit_and_refresh_preserve_canonical_secret_identity_and_history(store):

@@ -8,8 +8,6 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from flask import current_app
-
 from app.models.report import Report
 from app.reports.catalog import (
     FORMAT_CSV,
@@ -18,6 +16,7 @@ from app.reports.catalog import (
     get_report_type_spec,
     validate_report_instance,
 )
+from app.reports.domain_policy import get_report_domain_policy
 from app.reports.export.csv.standard import (
     ANALYTICS_HEADERS,
     COMMON_METADATA_HEADERS,
@@ -109,7 +108,7 @@ def _render_analytics_csv(report: Report, output_path: Path) -> None:
     document = build_report_document(
         report,
         payload,
-        classification=str(current_app.config.get('REPORT_PDF_CLASSIFICATION', 'Internal')),
+        classification=get_report_domain_policy()['pdf_classification'],
         retention_days=get_generated_report_hot_retention_days(),
     )
     metadata = _analytics_metadata(report, document).as_dict()

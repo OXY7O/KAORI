@@ -1,14 +1,15 @@
 from datetime import UTC, datetime
+from math import isfinite
 from typing import cast
 
-from flask import Blueprint, current_app, redirect, render_template, request, session, url_for
+from flask import Blueprint, abort, current_app, g, jsonify, redirect, render_template, request, session, url_for
 from flask_login import current_user, login_required, logout_user
 from flask_wtf.csrf import validate_csrf
 from sqlalchemy.exc import SQLAlchemyError
 from wtforms.validators import ValidationError
 
 from app.access.authentication.admission import enforce_login_admission
-from app.access.authentication.audit import record_authentication_activity
+from app.access.authentication.audit import record_authentication_activity, record_identity_budget_observation
 from app.access.authentication.bot_protection.service import (
     BotConfigurationError,
     bot_policy_state,
@@ -23,15 +24,21 @@ from app.access.authentication.identity_provider.browser import (
     state_fingerprint,
 )
 from app.access.authentication.identity_provider.catalog import provider_definition
+from app.access.authentication.identity_provider.proof import parse_external_credential_proof
 from app.access.authentication.identity_provider.registry import get_browser_sso_adapter
-from app.access.authentication.mfa.policy import MfaGate
+from app.access.authentication.login_protection import LoginProtectionUnavailable, check_login_request
+from app.access.authentication.mfa.enrollment_web import (
+    MFA_PENDING_SESSION_KEY,
+    _establish_pending_mfa_session,
+    pending_enrollment_response,
+)
+from app.access.authentication.mfa.policy import MfaGate, MfaPolicyError
 from app.access.authentication.mfa.service import (
     MFA_CHALLENGE_TTL_SECONDS,
     MfaVerificationError,
-    begin_mfa_enrollment,
-    confirm_mfa_enrollment,
+    PendingMfaWindow,
+    complete_pending_mfa_login,
     mfa_decision,
-    verify_mfa_challenge,
 )
 from app.access.authentication.readiness import check_authentication_database_readiness
 from app.access.authentication.results import ACCESS_NOT_PERMITTED_MESSAGE, AuthResult
@@ -42,12 +49,22 @@ from app.access.authentication.services import (
     credential_failure_message,
     load_pending_mfa_user,
     record_successful_authentication,
+    rollback_authentication_attempt,
 )
 from app.access.authentication.session import (
     AuthSessionError,
     clear_authenticated_session,
     establish_authenticated_session,
+    parse_authenticated_user_identifier,
     safe_next_url,
+)
+from app.access.authentication.session_lifecycle import (
+    SessionDeadlines,
+    SessionPolicy,
+    commit_logout,
+    read_session_policy,
+    refresh_activity,
+    session_deadlines,
 )
 from app.access.authentication.sso import (
     SsoProviderStoreError,
@@ -58,13 +75,13 @@ from app.access.authentication.sso import (
 from app.extensions.limiter import limiter
 from app.models import User
 from app.platform_operations.notifications.service import queue_transient_feedback
+from app.security.credentials import CredentialEncryptionError
 
 auth_bp = Blueprint('auth', __name__, url_prefix='/auth')
 
 SSO_SESSION_KEY = 'kaori_sso_flow'
 SSO_BOT_GRANT_KEY = 'kaori_sso_bot_grant'
 SSO_BOT_GRANT_TTL_SECONDS = 60
-MFA_PENDING_SESSION_KEY = 'kaori_mfa_pending'
 
 
 def _client_ip() -> str | None:
@@ -87,29 +104,51 @@ def _complete_successful_login(
     *,
     remember_requested: bool = False,
     next_url: object = None,
-    mfa_verified: bool = False,
 ):
     user = result.user
     if user is None:
         raise RuntimeError('Successful authentication result is missing its user.')
 
+    proof = result.local_credential_proof
+    if result.source == 'database' and proof is None:
+        raise AuthSessionError('Verified local credential proof is missing.')
+    external_proof = result.external_credential_proof
+    if result.source != 'database' and external_proof is None:
+        raise AuthSessionError('Verified external credential proof is missing.')
+    primary_generation = proof.generation if proof is not None else user.auth_session_version
+
     # A primary-credential-only result may NOT invalidate the previous login.
     # Every required factor must be verified before generation issuance (#3121).
-    if not mfa_verified:
-        decision = mfa_decision(user)
-        if decision.gate in (MfaGate.CHALLENGE, MfaGate.ENROLLMENT_REQUIRED):
-            session.clear()
-            session[MFA_PENDING_SESSION_KEY] = {
-                'user_id': user.id,
-                'source': result.source,
-                'version': user.auth_session_version,
-                'remember': bool(remember_requested),
-                'next_url': safe_next_url(next_url),
-                'expires_at': datetime.now(UTC).timestamp() + MFA_CHALLENGE_TTL_SECONDS,
-                'attempts': 0,
-            }
-            return redirect(url_for('auth.mfa_challenge'))
-    issued_session_version = record_successful_authentication(user, source=result.source, client_ip=_client_ip())
+    decision = mfa_decision(user)
+    if decision.gate in (MfaGate.CHALLENGE, MfaGate.ENROLLMENT_REQUIRED):
+        session.clear()
+        pending_context = {
+            'user_id': user.id,
+            'source': result.source,
+            'version': primary_generation,
+            'remember': bool(remember_requested),
+            'next_url': safe_next_url(next_url),
+            'expires_at': datetime.now(UTC).timestamp() + MFA_CHALLENGE_TTL_SECONDS,
+            'attempts': 0,
+        }
+        if external_proof is not None:
+            pending_context.update(
+                {
+                    'provider_id': external_proof.provider_id,
+                    'provider_revision': external_proof.revision,
+                    'provider_link_id': external_proof.link_id,
+                }
+            )
+        session[MFA_PENDING_SESSION_KEY] = pending_context
+        return redirect(url_for('auth.mfa_challenge'))
+    remember_requested = bool(remember_requested and read_session_policy().regular_remember)
+    issued_session_version = record_successful_authentication(
+        user,
+        source=result.source,
+        client_ip=_client_ip(),
+        local_credential_proof=proof,
+        external_credential_proof=external_proof,
+    )
 
     establish_authenticated_session(
         user,
@@ -117,6 +156,8 @@ def _complete_successful_login(
         remember_requested=remember_requested,
         issued_session_version=issued_session_version,
     )
+    if getattr(user, 'must_change_password', False) is True:
+        return redirect(url_for('settings.initial_password'))
     return redirect(safe_next_url(next_url) or url_for('welcome.index'))
 
 
@@ -168,7 +209,19 @@ def login():
             return redirect(url_for('auth.login'))
         username = form.username.data or ''
         password = form.password.data or ''
-        result = authenticate(username, password)
+        try:
+            protection = check_login_request(username)
+            if protection.origin_over_budget:
+                record_identity_budget_observation(enforced=protection.blocked, origin=True)
+            elif protection.over_budget:
+                record_identity_budget_observation(enforced=protection.blocked)
+            if protection.blocked:
+                result = AuthResult(False, 'rate_limited', source='credentials')
+            else:
+                result = authenticate(username, password, protection=protection)
+        except (SQLAlchemyError, ValueError, TypeError, LoginProtectionUnavailable):
+            rollback_authentication_attempt()
+            return DATABASE_UNAVAILABLE_MESSAGE, 503, {'Cache-Control': 'no-store'}
 
         if result.success and result.user:
             try:
@@ -178,6 +231,7 @@ def login():
                     next_url=form.next.data,
                 )
             except SQLAlchemyError:
+                rollback_authentication_attempt()
                 result = AuthResult(
                     False,
                     'database_unavailable',
@@ -186,6 +240,7 @@ def login():
                     message=DATABASE_UNAVAILABLE_MESSAGE,
                 )
             except AuthSessionError:
+                rollback_authentication_attempt()
                 result = AuthResult(
                     False,
                     'access_not_permitted',
@@ -200,7 +255,8 @@ def login():
                     _record_result(username, result)
                 return response
 
-        _record_result(username, result)
+        if not protection.blocked:
+            _record_result(username, result)
         message = credential_failure_message(result)
         queue_transient_feedback(
             status='error',
@@ -333,6 +389,7 @@ def sso_start(provider_key: str):
     redirect_uri = url_for('auth.sso_callback', provider_key=provider.key, _external=True)
     session[SSO_SESSION_KEY] = {
         'provider_id': provider.id,
+        'provider_revision': provider.authentication_revision,
         'state_hash': state_fingerprint(state),
         'nonce': nonce,
         'started_at': datetime.now(UTC).timestamp(),
@@ -422,12 +479,17 @@ def sso_callback(provider_key: str):
         if age < 0 or age > flow_ttl_seconds:
             return redirect(url_for('auth.login'))
 
-    if not sso_flow_is_valid(
-        flow,
-        provider_id=provider.id,
-        supplied_state=supplied_state,
-        now_timestamp=datetime.now(UTC).timestamp(),
-        ttl_seconds=flow_ttl_seconds,
+    revision = flow.get('provider_revision')
+    if (
+        type(revision) is not int
+        or revision != provider.authentication_revision
+        or not sso_flow_is_valid(
+            flow,
+            provider_id=provider.id,
+            supplied_state=supplied_state,
+            now_timestamp=datetime.now(UTC).timestamp(),
+            ttl_seconds=flow_ttl_seconds,
+        )
     ):
         result = AuthResult(False, 'state_mismatch', source=provider.provider_key)
         _record_result(provider.key, result)
@@ -468,7 +530,7 @@ def sso_callback(provider_key: str):
             redirect_uri=redirect_uri,
             expected_nonce=flow.get('nonce'),
         )
-        result = enforce_login_admission(resolve_sso_identity(provider, identity))
+        result = enforce_login_admission(resolve_sso_identity(provider, identity, expected_revision=revision))
     except SsoProviderError:
         current_app.logger.warning('SSO callback failed for provider %s.', provider.key, exc_info=True)
         result = AuthResult(False, 'provider_unavailable', source=provider.provider_key)
@@ -512,10 +574,13 @@ def _pending_mfa_session_valid(pending: dict) -> bool:
     expires_at = pending.get('expires_at')
     return not (
         type(pending.get('user_id')) is not int
+        or type(pending.get('version')) is not int
+        or pending.get('version', 0) < 1
         or type(expires_at) not in (int, float)
+        or not isfinite(cast(float, expires_at))
         or cast(float, expires_at) <= datetime.now(UTC).timestamp()
         or type(pending.get('attempts')) is not int
-        or pending.get('attempts', 0) >= 5
+        or not 0 <= pending.get('attempts', 0) < 5
     )
 
 
@@ -529,6 +594,10 @@ def mfa_challenge():
         session.pop(MFA_PENDING_SESSION_KEY, None)
         return redirect(url_for('auth.login'))
 
+    external_proof = parse_external_credential_proof(pending)
+    if pending.get('source') != 'database' and external_proof is None:
+        session.pop(MFA_PENDING_SESSION_KEY, None)
+        return redirect(url_for('auth.login'))
     user = load_pending_mfa_user(pending['user_id'])
     if (
         user is None
@@ -538,61 +607,19 @@ def mfa_challenge():
     ):
         session.pop(MFA_PENDING_SESSION_KEY, None)
         return redirect(url_for('auth.login'))
-    decision = mfa_decision(user)
+    try:
+        decision = mfa_decision(user)
+    except (SQLAlchemyError, CredentialEncryptionError, MfaPolicyError):
+        rollback_authentication_attempt()
+        session.pop(MFA_PENDING_SESSION_KEY, None)
+        return redirect(url_for('auth.login'))
     if decision.gate not in (MfaGate.CHALLENGE, MfaGate.ENROLLMENT_REQUIRED):
         session.pop(MFA_PENDING_SESSION_KEY, None)
         return redirect(url_for('auth.login'))
 
     form = MfaChallengeForm()
     if decision.gate == MfaGate.ENROLLMENT_REQUIRED:
-        setup_secret = None
-        codes = None
-        enrollment_error = None
-        if request.method == 'POST':
-            pending['attempts'] += 1
-            session[MFA_PENDING_SESSION_KEY] = pending
-            action = str(request.form.get('mfa_action') or '')
-            try:
-                validate_csrf(request.form.get('csrf_token'))
-                if action == 'begin':
-                    setup_secret = begin_mfa_enrollment(user, authenticated=False)
-                elif action == 'confirm' and form.validate_on_submit():
-                    codes = confirm_mfa_enrollment(user, str(form.verification_code.data or ''), authenticated=False)
-                else:
-                    raise MfaVerificationError('Invalid enrollment request.')
-            except (ValidationError, MfaVerificationError):
-                enrollment_error = 'Enrollment could not be verified. Check your code or start again.'
-            except SQLAlchemyError:
-                enrollment_error = 'Authentication is temporarily unavailable.'
-            if codes is not None:
-                # Proof has become active. Revalidate the account and create
-                # the ONLY authenticated session for this completed flow.
-                result = enforce_login_admission(AuthResult(True, 'success', source=str(pending['source']), user=user))
-                if not result.success:
-                    session.pop(MFA_PENDING_SESSION_KEY, None)
-                    return redirect(url_for('auth.login'))
-                try:
-                    _complete_successful_login(
-                        result,
-                        remember_requested=bool(pending.get('remember')),
-                        next_url=pending.get('next_url'),
-                        mfa_verified=True,
-                    )
-                except (SQLAlchemyError, AuthSessionError):
-                    session.pop(MFA_PENDING_SESSION_KEY, None)
-                    return redirect(url_for('auth.login'))
-                _record_result(user.username, result)
-                response = current_app.make_response(
-                    render_template('access/authentication/mfa_recovery_codes.html', codes=codes)
-                )
-                response.headers['Cache-Control'] = 'no-store'
-                return response
-        return render_template(
-            'access/authentication/mfa_enrollment.html',
-            form=form,
-            setup_secret=setup_secret,
-            error=enrollment_error,
-        )
+        return pending_enrollment_response(user, pending, form, external_proof)
     error = None
     if form.validate_on_submit():
         # Failed attempts are bounded in the signed pending-auth cookie as
@@ -600,7 +627,16 @@ def mfa_challenge():
         pending['attempts'] += 1
         session[MFA_PENDING_SESSION_KEY] = pending
         try:
-            verify_mfa_challenge(user, str(form.verification_code.data or ''))
+            admission = complete_pending_mfa_login(
+                user,
+                str(form.verification_code.data or ''),
+                source=str(pending['source']),
+                window=PendingMfaWindow(expected_generation=pending['version'], expires_at=pending['expires_at']),
+                enrollment=False,
+                remember_requested=bool(pending.get('remember')),
+                client_ip=_client_ip(),
+                external_credential_proof=external_proof,
+            )
         except MfaVerificationError:
             error = 'The verification code was not accepted.'
             record_authentication_activity(
@@ -611,44 +647,92 @@ def mfa_challenge():
                 reason='mfa_challenge_failed',
                 user=user,
             )
-        except SQLAlchemyError:
+        except (SQLAlchemyError, CredentialEncryptionError, AuthSessionError, MfaPolicyError):
             error = 'Authentication is temporarily unavailable.'
         else:
-            # Recheck current source and account state after consuming one-time
-            # proof. This is the only point that issues an authenticated cookie.
-            result = enforce_login_admission(AuthResult(True, 'success', source=str(pending['source']), user=user))
-            if not result.success:
-                session.pop(MFA_PENDING_SESSION_KEY, None)
-                return redirect(url_for('auth.login'))
             try:
-                response = _complete_successful_login(
-                    result,
-                    remember_requested=bool(pending.get('remember')),
-                    next_url=pending.get('next_url'),
-                    mfa_verified=True,
-                )
+                _establish_pending_mfa_session(user, admission, source=str(pending['source']))
             except (SQLAlchemyError, AuthSessionError):
-                session.pop(MFA_PENDING_SESSION_KEY, None)
+                clear_authenticated_session()
                 return redirect(url_for('auth.login'))
-            _record_result(user.username, result)
-            return response
+            if getattr(user, 'must_change_password', False) is True:
+                return redirect(url_for('settings.initial_password'))
+            return redirect(safe_next_url(pending.get('next_url')) or url_for('welcome.index'))
 
     return render_template('access/authentication/mfa_challenge.html', form=form, error=error)
+
+
+def _session_lifecycle_payload(deadlines: SessionDeadlines, policy: SessionPolicy):
+    return jsonify(deadlines.payload(datetime.now(UTC), policy)), 200, {'Cache-Control': 'no-store'}
+
+
+@auth_bp.get('/session/status')
+@login_required
+def session_status():
+    """A passive read; polling and visibility checks never refresh the session."""
+    deadlines = getattr(g, 'kaori_session_deadlines', None)
+    policy = getattr(g, 'kaori_session_policy', None)
+    if not isinstance(deadlines, SessionDeadlines) or not isinstance(policy, SessionPolicy):
+        return jsonify({'status': 'reauthentication_required'}), 401, {'Cache-Control': 'no-store'}
+    return _session_lifecycle_payload(deadlines, policy)
+
+
+@auth_bp.post('/session/activity')
+@login_required
+def session_activity():
+    """Record a deliberate authenticated interaction, not a periodic heartbeat."""
+    try:
+        validate_csrf(request.headers.get('X-CSRFToken') or request.form.get('csrf_token'))
+    except ValidationError:
+        abort(400)
+
+    user = cast(User, current_user._get_current_object())
+    policy = getattr(g, 'kaori_session_policy', None)
+    try:
+        user_id, generation = parse_authenticated_user_identifier(session.get('_user_id'))
+        if generation is None or user_id != user.id or not isinstance(policy, SessionPolicy):
+            abort(401)
+        if not refresh_activity(user, generation, policy, datetime.now(UTC)):
+            abort(401)
+        if user.auth_session_version != generation:
+            abort(401)
+        deadlines = session_deadlines(user, policy, datetime.now(UTC))
+        if not isinstance(deadlines, SessionDeadlines):
+            abort(401)
+        return _session_lifecycle_payload(deadlines, policy)
+    except SQLAlchemyError:
+        rollback_authentication_attempt()
+        return jsonify({'status': 'authentication_unavailable'}), 503, {'Cache-Control': 'no-store'}
+    except (TypeError, ValueError):
+        abort(401)
 
 
 @auth_bp.route('/logout', methods=['POST'])
 @login_required
 def logout():
+    try:
+        validate_csrf(request.form.get('csrf_token'))
+    except ValidationError:
+        abort(400)
     user = cast(User, current_user._get_current_object())
     source = str(session.get('auth_source') or user.last_auth_source or user.auth_source or 'database')
-    record_authentication_activity(
-        action='logout',
-        username=user.username,
-        source=source,
-        result='success',
-        reason='user_initiated',
-        user=user,
-    )
+    try:
+        user_id, generation = parse_authenticated_user_identifier(session.get('_user_id'))
+        if generation is None or user_id != user.id:
+            abort(401)
+        commit_logout(
+            user=user,
+            generation=generation,
+            source=source,
+        )
+    except SQLAlchemyError:
+        logout_user()
+        clear_authenticated_session()
+        return (
+            'Local session cleared; server-side revocation could not be confirmed.',
+            503,
+            {'Cache-Control': 'no-store'},
+        )
     logout_user()
     clear_authenticated_session()
     session.pop(SSO_SESSION_KEY, None)

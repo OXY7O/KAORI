@@ -1,7 +1,8 @@
 import logging
 
-from flask import Blueprint, render_template, url_for
+from flask import Blueprint, render_template, request, url_for
 from flask.typing import ResponseReturnValue
+from sqlalchemy.exc import SQLAlchemyError
 from werkzeug.exceptions import HTTPException
 
 from app.access.rbac.decorators import permission_required
@@ -37,9 +38,16 @@ from app.reports.schedules.routes import (
     update_schedule,
 )
 from app.reports.storage.routes import (
+    apply_database_storage_recovery,
+    publish_storage_candidate,
+    reconnect_historical_report,
+    save_database_storage_candidate,
+    save_report_domain_policy,
     scan_storage_integrity,
     storage,
+    storage_configuration_status,
     storage_verification_status,
+    verify_database_storage_candidate,
     verify_storage,
 )
 from app.reports.web import render_reports_unavailable
@@ -73,11 +81,12 @@ def handle_reports_exception(exc: Exception) -> ResponseReturnValue:
 @reports_bp.route('/')
 @permission_required('reports.view')
 def overview() -> ResponseReturnValue:
+    active_tab = request.args.get('tab', 'coverage').strip()
+    if active_tab not in ('coverage', 'estate', 'automation'):
+        active_tab = 'coverage'
     try:
         payload = normalize_reports_overview_payload(get_reports_overview_payload())
-    except HTTPException:
-        raise
-    except Exception:
+    except (OSError, SQLAlchemyError):
         logger.exception('Reports Overview could not be loaded.')
         return render_reports_unavailable(
             page_title='Reports Overview',
@@ -89,6 +98,7 @@ def overview() -> ResponseReturnValue:
     return render_template(
         'reports/overview/index.html',
         payload=payload,
+        active_tab=active_tab,
     )
 
 
@@ -108,6 +118,13 @@ reports_bp.add_url_rule(
     methods=[
         'GET',
     ],
+)
+
+reports_bp.add_url_rule(
+    '/generated/<int:report_id>/reconnect-storage',
+    endpoint='reconnect_historical_report',
+    view_func=reconnect_historical_report,
+    methods=['POST'],
 )
 
 reports_bp.add_url_rule(
@@ -298,6 +315,13 @@ reports_bp.add_url_rule(
 )
 
 reports_bp.add_url_rule(
+    '/storage/report-policy',
+    endpoint='save_report_domain_policy',
+    view_func=save_report_domain_policy,
+    methods=['POST'],
+)
+
+reports_bp.add_url_rule(
     '/storage/verify',
     endpoint='verify_storage',
     view_func=verify_storage,
@@ -322,4 +346,40 @@ reports_bp.add_url_rule(
     methods=[
         'POST',
     ],
+)
+
+
+reports_bp.add_url_rule(
+    '/storage/publish-candidate',
+    endpoint='publish_storage_candidate',
+    view_func=publish_storage_candidate,
+    methods=['POST'],
+)
+
+
+reports_bp.add_url_rule(
+    '/storage/database-candidate',
+    endpoint='save_database_storage_candidate',
+    view_func=save_database_storage_candidate,
+    methods=['POST'],
+)
+reports_bp.add_url_rule(
+    '/storage/database-candidate/verify',
+    endpoint='verify_database_storage_candidate',
+    view_func=verify_database_storage_candidate,
+    methods=['POST'],
+)
+
+reports_bp.add_url_rule(
+    '/storage/database-candidate/recover',
+    endpoint='apply_database_storage_recovery',
+    view_func=apply_database_storage_recovery,
+    methods=['POST'],
+)
+
+reports_bp.add_url_rule(
+    '/storage/configuration/status',
+    endpoint='storage_configuration_status',
+    view_func=storage_configuration_status,
+    methods=['GET'],
 )

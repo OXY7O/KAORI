@@ -215,7 +215,7 @@ def test_audit_event_source_security_matrix_remains_incomplete_and_export_fail_c
     assert "if domain_name == 'audit_event' and not dry_run:" in engine
 
 
-def test_audit_event_engine_rechecks_authorization_before_lock_or_archive_write() -> None:
+def test_audit_event_engine_rechecks_authorization_before_lock_or_archive_write(archive_runtime_context) -> None:
     from app.platform_operations.data_lifecycle.retention.service import run_retention_archive
 
     domain = SimpleNamespace(

@@ -10,6 +10,8 @@ TAILWIND_VERSION = '4.3.4'
 POSTCSS_VERSION = '8.5.33'
 BROTLI_VERSION = '1.2.1'
 DNSPYTHON_VERSION = '2.9.2'
+MAKO_VERSION = '1.4.3'
+WERKZEUG_VERSION = '3.1.9'
 URLLIB3_VERSION = '2.8.0'
 OAUTHLIB_VERSION = '4.0.1'
 
@@ -22,20 +24,22 @@ def test_node_and_npm_toolchain_is_exact_and_aligned() -> None:
     dockerfile = read('Dockerfile')
     ci_dockerfile = read('.github/ci/Dockerfile')
     devcontainer = json.loads(read('.devcontainer/devcontainer.json'))
-    devcontainer_lock = json.loads(read('.devcontainer/devcontainer-lock.json'))
     post_create = read('.devcontainer/post-create.sh')
     package = json.loads(read('package.json'))
 
-    node_feature = devcontainer['features']['ghcr.io/devcontainers/features/node:1']
+    assert 'features' not in devcontainer
+    assert not (ROOT / '.devcontainer/legacy/devcontainer.json').exists()
+    assert not (ROOT / '.devcontainer/legacy/devcontainer-lock.json').exists()
 
     assert f'FROM node:{NODE_VERSION}-alpine AS frontend-build' in dockerfile
+    assert f'FROM node:{NODE_VERSION}-bookworm-slim AS development-node' in dockerfile
+    assert 'FROM development AS development-editor' in dockerfile
+    assert 'COPY --from=development-node /usr/local/bin/node' in dockerfile
+    editor_node = dockerfile.split('AS development-node', 1)[1].split('FROM development AS development-editor', 1)[0]
+    assert f'npm install --global npm@{NPM_VERSION}' in editor_node
     assert f'FROM node:{NODE_VERSION}-bookworm-slim AS node-runtime' in ci_dockerfile
-    assert node_feature['version'] == NODE_VERSION
-    assert 'npmVersion' not in node_feature
-    assert 'ghcr.io/devcontainers/features/node:1' in devcontainer_lock['features']
-    assert 'ghcr.io/devcontainers/features/node:2' not in devcontainer_lock['features']
-    # The Node feature owns npm installation; do not race or replace it with
-    # an unconditional root-owned global upgrade during postCreate.
+    # The native development-editor image owns Node and npm installation;
+    # postCreate must not replace it with a root-owned global upgrade.
     assert 'sudo npm install --global' not in post_create
     assert 'bash .devcontainer/ensure-frontend.sh' in post_create
     frontend_bootstrap = read('.devcontainer/ensure-frontend.sh')
@@ -85,6 +89,8 @@ def test_runtime_security_dependency_floor_is_reproducibly_pinned() -> None:
     for name, version, vulnerable in (
         ('Brotli', BROTLI_VERSION, '1.2.0'),
         ('dnspython', DNSPYTHON_VERSION, '2.8.0'),
+        ('Mako', MAKO_VERSION, '1.3.12'),
+        ('Werkzeug', WERKZEUG_VERSION, '3.1.8'),
     ):
         assert f'{name}=={version}' in base_in
         assert f'{name}=={version}' in base_lock
@@ -94,6 +100,44 @@ def test_runtime_security_dependency_floor_is_reproducibly_pinned() -> None:
     # Also guard the subsequently disclosed WKS parser advisory floor.
     assert 'dnspython==2.9.0' not in base_in
     assert 'dnspython==2.9.0' not in base_lock
+
+
+def test_development_browser_qa_source_lock_parity() -> None:
+    dev_in = read('requirements/dev.in')
+    dev_lock = read('requirements/dev.txt')
+    base_in = read('requirements/base.in')
+
+    # Browser QA dependencies are development inputs, not runtime dependencies.
+    # Both previously existed only in the dev lock, not the pip-tools input.
+    for package, version in (
+        ('playwright', '1.62.0'),
+        ('pytest-playwright', '0.9.0'),
+    ):
+        pin = f'{package}=={version}'
+        assert dev_in.count(pin) == 1
+        assert dev_lock.count(pin) == 1
+        assert pin not in base_in
+
+
+def test_identity_provider_runtime_dependencies_have_source_authority() -> None:
+    base_in = read('requirements/base.in')
+    base_lock = read('requirements/base.txt')
+
+    for package, pin in (
+        ('ldap3', 'ldap3==2.9.1'),
+        ('google-auth', 'google-auth==2.40.3'),
+    ):
+        assert [line for line in base_in.splitlines() if line.startswith(f'{package}==')] == [pin]
+        assert [line for line in base_lock.splitlines() if line.startswith(f'{package}==')] == [pin]
+
+    ldap_client = read('app/access/authentication/identity_provider/adapters/ldap/client.py')
+    google_oidc = read('app/access/authentication/identity_provider/providers/google/browser.py')
+    adapter_registry = read('app/access/authentication/identity_provider/registry.py')
+    assert 'from ldap3 import' in ldap_client
+    assert 'from google.auth.transport import' in google_oidc
+    assert 'from google.oauth2 import id_token' in google_oidc
+    assert 'LdapCredentialAdapter' in adapter_registry
+    assert 'GoogleOidcAdapter' in adapter_registry
 
 
 def test_frontend_dependency_lock_remains_package_manager_owned() -> None:

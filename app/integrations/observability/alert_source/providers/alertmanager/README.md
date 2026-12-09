@@ -121,3 +121,13 @@ AlertCase evidence. Missing/incomplete/out-of-scope evidence fails closed
 without a secret-bearing payload or implicit notification routing.
 See `app/secrets_pki/TELEMETRY_BINDING.md` for accepted statuses, limitations
 and DevContainer acceptance requirements.
+
+### Runtime health failure boundary
+
+Lightweight runtime health records a disconnected observation only for a
+qualified Alertmanager provider error. Persisted diagnostics use the shared
+integration failure description rather than raw provider exception text.
+The original failure is re-raised to the existing caller-owned lifecycle;
+unexpected implementation or database faults are not classified as provider
+disconnection by this adapter. Full Validation, capability readiness and
+consumer binding evidence retain their existing independent ownership.

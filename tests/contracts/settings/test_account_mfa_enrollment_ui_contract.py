@@ -92,7 +92,7 @@ def test_mfa_recovery_regeneration_has_symmetric_cards_and_inline_form() -> None
     assert 'class="mt-5 grid gap-3 lg:grid-cols-12 lg:items-end"' in recovery
     assert 'min-w-0 lg:col-span-4' in recovery
     assert "'lg:col-span-4' if can_change_password else 'lg:col-span-8'" in recovery
-    assert 'min-h-11 w-full items-center justify-center' in recovery
+    assert "action_button.classes('primary', full=true)" in recovery
     assert 'data-account-mfa-recovery-steps="compact"' in recovery
     assert 'mt-auto pt-5' in recovery
     assert 'sm:grid-cols-3' in recovery
@@ -102,7 +102,7 @@ def test_mfa_recovery_regeneration_has_symmetric_cards_and_inline_form() -> None
     assert recovery.index('id="mfa-regen-code"') < recovery.index('Regenerate Recovery Codes</span>')
     assert 'flex flex-1 flex-col divide-y divide-outline-subtle' in recovery
     assert 'Password and authenticator/recovery code required.' in recovery
-    assert 'Fresh sign-in and authenticator/recovery code required.' in recovery
+    assert 'KAORI sign-in within five minutes and authenticator/recovery code required.' in recovery
     assert 'Regeneration invalidates all unused recovery codes.' in recovery
     assert 'Save new codes now; KAORI cannot show them again.' in recovery
     assert 'whitespace-nowrap' not in recovery
@@ -112,9 +112,10 @@ def test_mfa_recovery_regeneration_has_symmetric_cards_and_inline_form() -> None
 
 def test_mfa_sensitive_mutations_keep_original_server_contracts() -> None:
     html = source()
-    assert html.count('name="csrf_token"') == 3
-    assert html.count("url_for('settings.account', tab='mfa')") == 3
-    for action in ('begin', 'confirm', 'regenerate'):
+    assert html.count('name="csrf_token"') == 4
+    assert 'data-mfa-confirm-unavailable="true"' in html
+    assert html.count("url_for('settings.account', tab='mfa')") == 4
+    for action in ('begin', 'confirm', 'regenerate', 'cancel'):
         assert f'name="mfa_action" value="{action}"' in html
     assert html.count('name="current_password"') == 2
     assert html.count('name="verification_code"') == 2
@@ -132,6 +133,8 @@ def test_mfa_state_is_derived_and_recovery_warnings_remain_visible() -> None:
     html = source()
     assert 'mfa_state.enrolled' in html
     assert 'mfa_state.enrollment_pending' in html
+    assert 'mfa_state.enrollment_expired' in html
+    assert 'hx-history="false"' in html
     assert 'mfa_state.policy_mode' in html
     assert 'mfa_state.recovery_count' in html
     assert 'Not Available' in html
@@ -153,10 +156,14 @@ def test_mfa_routes_preserve_reauth_and_no_store_secrets() -> None:
     assert "if active_tab == 'mfa' and request.method == 'POST':" in routes
     assert "validate_csrf(request.form.get('csrf_token'))" in routes
     assert 'if not login_fresh():' in routes
-    assert "if action in {'begin', 'regenerate'} and user.auth_source == 'database':" in routes
-    assert 'mfa_setup_secret = begin_mfa_enrollment(user)' in routes
+    assert "if user.auth_source == 'database' else None" in routes
+    assert 'user.check_password(password)' not in routes
+    assert 'mfa_setup_secret = begin_mfa_enrollment(' in routes
+    assert 'expected_generation=generation, current_password=password' in routes
     assert 'mfa_recovery_codes = confirm_mfa_enrollment(' in routes
-    assert 'mfa_recovery_codes = regenerate_mfa_recovery_codes(user)' in routes
+    assert 'mfa_recovery_codes = regenerate_mfa_recovery_codes(' in routes
+    assert 'expected_generation=generation' in routes
+    assert 'verify_mfa_challenge(user,' not in routes
     assert 'if mfa_setup_secret is not None or mfa_recovery_codes is not None:' in routes
     assert "response.headers['Cache-Control'] = 'no-store'" in routes
 
@@ -272,3 +279,16 @@ def test_mfa_backend_queues_full_page_feedback_and_protects_one_time_response() 
     assert 'activity_audit_saved=True' in routes
     assert 'notification_deck_visible=False' in routes
     assert 'mfa_feedback' not in routes
+
+
+def test_mfa_verification_is_conditioned_on_owned_pending_state() -> None:
+    html = source()
+    confirm = html.split('id="account-mfa-step-two"', 1)[1].split('data-account-mfa-recovery-layout', 1)[0]
+    assert confirm.index('{% if mfa_state.enrollment_pending %}') < confirm.index('value="confirm"')
+    assert confirm.index('value="confirm"') < confirm.index('data-mfa-confirm-unavailable="true"')
+    assert "action_button.classes('primary')" in html
+    assert "action_button.classes('secondary')" in html
+    assert 'mfa_state.enrolled and mfa_state.recovery_count == 0' in html
+    hero = (ROOT / 'app/templates/settings/account/partials/_hero.html').read_text(encoding='utf-8')
+    assert "active_tab == 'mfa'" in hero
+    assert "context_header('Authentication Security'" in hero

@@ -6,6 +6,10 @@ from pathlib import Path
 from typing import Protocol
 
 
+class ArtifactStorageInvalidKey(ValueError):
+    """An artifact key cannot be resolved inside this backend's scope."""
+
+
 @dataclass(frozen=True)
 class StoredArtifact:
     backend: str

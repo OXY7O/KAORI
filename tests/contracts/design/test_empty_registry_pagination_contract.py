@@ -9,6 +9,7 @@ from types import SimpleNamespace
 from jinja2 import Environment, FileSystemLoader
 
 from app.common.pagination import build_pagination_window, pagination_payload
+from app.kubernetes.cluster.constants import get_environment_label
 
 ROOT = Path(__file__).resolve().parents[3]
 TEMPLATES = ROOT / 'app/templates'
@@ -100,7 +101,7 @@ def test_affected_operational_registry_footers_are_unconditional() -> None:
 
 def test_capsule_drift_empty_tables_render_canonical_footer_and_htmx_targets() -> None:
     environment = Environment(loader=FileSystemLoader(TEMPLATES), autoescape=True)
-    environment.filters['environment_name'] = lambda value, empty='': value or empty
+    environment.filters['environment_name'] = get_environment_label
     environment.globals['url_for'] = lambda endpoint, **params: '/test/operations'
     environment.globals['request'] = SimpleNamespace(
         endpoint='tenant.operations',
@@ -108,6 +109,12 @@ def test_capsule_drift_empty_tables_render_canonical_footer_and_htmx_targets() -
         args=SimpleNamespace(to_dict=lambda: {}),
     )
     empty_page = pagination_payload(build_pagination_window(total_items=0, page=9))
+    owner_id = 'tenant-operations-workspace'
+    operations = (TEMPLATES / 'kubernetes/tenant/operations.html').read_text(encoding='utf-8')
+    assert "id='tenant-operations-workspace'" in operations
+    assert "hx_target='#tenant-operations-workspace'" in operations
+    assert 'hx-select="#tenant-operations-workspace"' in operations
+
     for template, registry_id, loading_id, pagination_key, rows_key, resource in (
         (
             'kubernetes/tenant/partials/_capsule_tenant_quota_drift.html',
@@ -146,10 +153,20 @@ def test_capsule_drift_empty_tables_render_canonical_footer_and_htmx_targets() -
         )
         assert f'id="{registry_id}"' in rendered
         assert f'id="{loading_id}"' in rendered
-        assert f'data-kaori-canonical-registry-footer="{registry_id}"' in rendered
-        assert f'hx-target="#{registry_id}"' in rendered
-        assert f'hx-select="#{registry_id}"' in rendered
+        # Registry identity and HTMX response ownership are distinct.
+        assert f'data-kaori-canonical-registry-filter="{owner_id}"' in rendered
+        assert f'data-kaori-canonical-registry-footer="{owner_id}"' in rendered
+        assert f'data-kaori-canonical-registry-rows="{owner_id}"' in rendered
+        assert f'data-kaori-canonical-registry-pagination="{owner_id}"' in rendered
+        assert f'hx-target="#{owner_id}"' in rendered
+        assert f'hx-select="#{owner_id}"' in rendered
         assert f'hx-indicator="#{loading_id}"' in rendered
+        assert f'hx-target="#{registry_id}"' not in rendered
+        assert 'hx-push-url="true"' in rendered
+        assert 'hx-sync="closest section:replace"' in rendered
+        assert 'name="tab" value="allocation-drift"' in rendered
+        active_view = 'tenant-quota' if registry_id == 'capsule-tenant-quota-drift' else 'shared-allocation'
+        assert rendered.count(f'name="ops_view" value="{active_view}"') >= 2
         assert re.search(rf'Showing\s+0–0\s+of\s+0\s+{resource}', rendered)
         assert rendered.count('aria-disabled="true"') >= 2
         assert 'aria-current="page">1</span>' in rendered

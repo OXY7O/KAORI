@@ -15,7 +15,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from app.access.rbac.decorators import permission_required
 from app.integrations.deletion import DeletionBlocked
 from app.integrations.runtime.presentation import runtime_history_view, runtime_observation_state_view
-from app.integrations.runtime.repository import paginate_runtime_history
+from app.integrations.runtime.repository import RuntimeHistoryFilters, paginate_runtime_history
 from app.integrations.secrets_management.secrets_pki.inventory_presentation import vault_inventory_readiness
 from app.integrations.secrets_management.secrets_pki.providers.vault.application.forms import VaultConnectionForm
 from app.integrations.secrets_management.secrets_pki.providers.vault.application.registration import (
@@ -393,9 +393,11 @@ def _vault_runtime_history_view(instance: VaultInstance) -> dict[str, object]:
         str(instance.id),
         page=request.args.get('page', request.args.get('history_page', 1, type=int), type=int) or 1,
         per_page=request.args.get('per_page', request.args.get('history_per_page', 5, type=int), type=int) or 5,
-        trigger_type=request.args.get('history_trigger', ''),
-        health_status=request.args.get('history_health', ''),
-        readiness=request.args.get('history_readiness', ''),
+        filters=RuntimeHistoryFilters(
+            trigger_type=request.args.get('history_trigger', ''),
+            health_status=request.args.get('history_health', ''),
+            readiness=request.args.get('history_readiness', ''),
+        ),
     )
     return runtime_history_view(rows, pagination=pagination)
 

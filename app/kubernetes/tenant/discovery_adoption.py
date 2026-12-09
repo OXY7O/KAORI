@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
@@ -740,6 +741,20 @@ def _adopt_capsule(context: _AdoptionContext) -> tuple[TenantEnvironment, Tenant
     return environment, records[0] if records else None
 
 
+@contextmanager
+def _adoption_transaction(conflict_message: str) -> Iterator[None]:
+    """Discard pending governance only; never replay or compensate provider writes."""
+    completed = False
+    try:
+        yield
+        completed = True
+    except IntegrityError as exc:
+        raise ValueError(conflict_message) from exc
+    finally:
+        if not completed:
+            db.session.rollback()
+
+
 def attach_discovered_native_namespace_committed(
     source: Mapping[str, Any],
 ) -> tuple[Tenant, TenantEnvironment, TenantNamespace]:
@@ -804,7 +819,7 @@ def attach_discovered_native_namespace_committed(
 
     allocation = observe_native_namespace_allocation(context.client.core_api(), namespace)
     existing_evidence = dict(tenant.provider_evidence_json or {})
-    try:
+    with _adoption_transaction('Namespace attachment conflicted with committed governance state.'):
         record = _native_namespace_record(context, environment, metadata=metadata, allocation=allocation)
         db.session.flush()
         _take_over_native_allocation(context, record)
@@ -824,12 +839,6 @@ def attach_discovered_native_namespace_committed(
         record.provisioning_evidence_json = namespace_evidence
         db.session.commit()
         return tenant, environment, record
-    except IntegrityError as exc:
-        db.session.rollback()
-        raise ValueError('Namespace attachment conflicted with committed governance state.') from exc
-    except Exception:
-        db.session.rollback()
-        raise
 
 
 def attach_discovered_capsule_namespace_committed(
@@ -954,7 +963,7 @@ def attach_discovered_capsule_namespace_committed(
         now=datetime.now(UTC),
     )
     previous_evidence = dict(tenant.provider_evidence_json or {})
-    try:
+    with _adoption_transaction('Capsule Namespace already has a committed governance generation.'):
         scoped = {**allocation, 'correlated_namespaces': [selected]}
         records = _capsule_namespace_records(context, environment, scoped)
         if len(records) != 1:
@@ -982,12 +991,6 @@ def attach_discovered_capsule_namespace_committed(
         tenant.provider_evidence_json = previous_evidence
         db.session.commit()
         return tenant, environment, record
-    except IntegrityError as exc:
-        db.session.rollback()
-        raise ValueError('Capsule Namespace already has a committed governance generation.') from exc
-    except Exception:
-        db.session.rollback()
-        raise
 
 
 def adopt_discovered_tenant_committed(
@@ -995,7 +998,7 @@ def adopt_discovered_tenant_committed(
 ) -> tuple[Tenant, TenantEnvironment, TenantNamespace | None]:
     """Adopt provider state and perform governed takeover without changing effective values."""
 
-    try:
+    with _adoption_transaction('Tenant adoption conflicted with committed KAORI state. Refresh Discovery and retry.'):
         context = _prepare_adoption(source)
         if context.provider_key == 'native_kubernetes':
             environment, namespace_record = _adopt_native(context)
@@ -1004,12 +1007,3 @@ def adopt_discovered_tenant_committed(
 
         db.session.commit()
         return context.tenant, environment, namespace_record
-    except IntegrityError as exc:
-        db.session.rollback()
-        raise ValueError('Tenant adoption conflicted with committed KAORI state. Refresh Discovery and retry.') from exc
-    except Exception:
-        # Provider writes cannot be rolled back by a database transaction.
-        # Clear all pending governance records before the route records an
-        # operational failure; never accidentally commit a partial adoption.
-        db.session.rollback()
-        raise

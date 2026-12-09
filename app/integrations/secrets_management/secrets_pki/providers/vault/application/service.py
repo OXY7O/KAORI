@@ -37,6 +37,7 @@ def _client(values: VaultConnectionInput) -> VaultClient:
         role_id=values.role_id,
         secret_id=values.secret_id,
         timeout=values.timeout,
+        tls_ca_pem=values.tls_ca_pem,
     )
 
 
@@ -85,6 +86,7 @@ def save_connection(values: VaultConnectionInput, *, existing: VaultInstance | N
     changed = existing is None or any(
         (
             instance.endpoint != endpoint,
+            instance.tls_ca_pem != values.tls_ca_pem,
             instance.namespace != values.namespace,
             instance.auth_mount != mount,
             instance.role_id != values.role_id,
@@ -116,6 +118,7 @@ def save_connection(values: VaultConnectionInput, *, existing: VaultInstance | N
     instance.pki_mounts = approved_pki_mounts
     instance.pki_stored_certs_enabled = bool(values.pki_stored_certs_enabled)
     instance.verify_ssl = True
+    instance.tls_ca_pem = values.tls_ca_pem
     if changed:
         identity.readiness_status = 'validation_required'
         identity.health_status = None

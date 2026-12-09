@@ -1,3 +1,4 @@
+{% import "components/navigation/_reviewed_shell_icons.html" as reviewed_icons %}
 {% import "components/navigation/_global_search.html" as global_search %}
 {% import "components/table_primitives.html" as surface_ui %}
 {% set breadcrumb_items = navigation_breadcrumb|default([], true) %}
@@ -119,7 +120,7 @@
                         aria-label="Open quick actions"
                         :aria-expanded="quickOpen.toString()">
                     <span class="flex h-7 w-7 items-center justify-center rounded-lg bg-kaori-soft text-kaori-primary">
-                        <i data-lucide="zap" class="h-3.5 w-3.5"></i>
+                        {{ reviewed_icons.quick_actions("h-3.5 w-3.5") }}
                     </span>
                     <span>Quick Actions</span>
                     <i data-lucide="chevron-down" class="h-4 w-4 text-content-muted"></i>
@@ -128,9 +129,7 @@
                         type="button"
                         class="inline-flex h-10 w-10 items-center justify-center rounded-xl border border-outline-default bg-surface-card text-content-secondary shadow-sm transition hover:border-kaori-primary/30 hover:bg-kaori-soft hover:text-kaori-primary md:hidden"
                         aria-label="Open quick actions"
-                        :aria-expanded="quickOpen.toString()">
-                    <i data-lucide="zap" class="h-5 w-5"></i>
-                </button>
+                        :aria-expanded="quickOpen.toString()">{{ reviewed_icons.quick_actions("h-5 w-5") }}</button>
                 <div x-cloak
                      x-show="quickOpen"
                      @click.outside="quickOpen = false"

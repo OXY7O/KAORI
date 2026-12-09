@@ -13,7 +13,7 @@ from app.integrations.asset_owner_sources import paginate_bound_observability_so
 from app.integrations.deletion import asset_owner_deletion_guard
 from app.integrations.observability.metrics_source.providers import provider_definition
 from app.integrations.runtime.presentation import runtime_history_view, runtime_observation_state_view
-from app.integrations.runtime.repository import paginate_runtime_history
+from app.integrations.runtime.repository import RuntimeHistoryFilters, paginate_runtime_history
 from app.integrations.storage.object_storage.providers.minio.application.service import (
     alert_source_for_binding,
     current_alert_binding,
@@ -282,9 +282,11 @@ def build_detail_context(
         str(instance.id),
         page=query.history_page,
         per_page=query.history_per_page,
-        trigger_type=query.history_trigger,
-        health_status=query.history_health,
-        readiness=query.history_readiness,
+        filters=RuntimeHistoryFilters(
+            trigger_type=query.history_trigger,
+            health_status=query.history_health,
+            readiness=query.history_readiness,
+        ),
     )
     latest_rows, _latest_pagination = paginate_runtime_history(
         'object_storage',

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 from __future__ import annotations
 
+import argparse
 import json
 import re
 from pathlib import Path
@@ -10,7 +11,7 @@ ENV_ASSIGNMENT = re.compile(r'^\s*#?\s*([A-Z][A-Z0-9_]*)=')
 ACTIVE_ENV_ASSIGNMENT = re.compile(r'^([A-Z][A-Z0-9_]*)=')
 ENV_ACCESS = re.compile(
     r'(?:os\.getenv|os\.environ\.get|environ\.get|_env_str|_env_int|_env_bool|'
-    r"_env_optional_str|_bounded_env_int|_bounded_int|_env_csv)\(\s*['\"]([A-Z][A-Z0-9_]*)['\"]"
+    r"_env_optional_str|_bounded_env_int|_bounded_int|_env_csv)\(\s*['\"]([A-Z][A-Z0-9_]*)['\"](?=\s*[,\)])"
 )
 COMPOSE_ENV = re.compile(r'\$\$?\{([A-Z][A-Z0-9_]*)(?::[-+?][^}]*)?\}')
 
@@ -19,18 +20,157 @@ SECRETS_TEMPLATE = 'deploy/env/secrets.env.example'
 DEPLOY_TEMPLATE = 'deploy/env/deploy.env.example'
 RC_EXAMPLE_TEMPLATE = 'example/kaori/.env.example'
 RC_EXAMPLE_COMPOSE = 'example/kaori/compose.yml'
-DEPRECATED_PRODUCTION_TEMPLATE = '.env.production.example'
+PRODUCT_CAPACITY_TEMPLATE = '.env.production.example'
 PERSISTENT_PRODUCTION_TEMPLATES = (APP_TEMPLATE, SECRETS_TEMPLATE, DEPLOY_TEMPLATE)
 RELEASE_KEYS = {'KAORI_IMAGE', 'APP_VERSION', 'APP_BUILD_SHA', 'APP_BUILD_DATE'}
-INHERITED_OPTIONAL_KEYS = {
-    'ARCHIVE_STORAGE_BACKEND',
-    'ARCHIVE_LOCAL_STORAGE_DIR',
-    'ARCHIVE_S3_BUCKET',
-    'ARCHIVE_S3_REGION',
-    'ARCHIVE_S3_ENDPOINT_URL',
-    'ARCHIVE_S3_PREFIX',
-    'ARCHIVE_S3_FORCE_PATH_STYLE',
+# Existing adapters still own these process variables. Neither public
+# product example may expose them; this is not an exemption for unknown keys.
+PRODUCT_ADAPTER_OWNED_KEYS = {
+    'APP_ENV',
+    'REDIS_URL',
+    'CELERY_BROKER_URL',
+    'CELERY_RESULT_BACKEND',
+    'RATELIMIT_STORAGE_URI',
+    'KAORI_AUTOMATION_LOCALHOST_PILOT_ENABLED',
 }
+PRODUCT_CAPACITY_KEYS = {'INVENTORY_WORKER_CONCURRENCY', 'REPORTS_WORKER_CONCURRENCY'}
+# These exact names have a mode-specific authority, not a public template input.
+# The existing runtime and compatibility contracts remain in force until admission.
+OWNERSHIP_GUIDE = 'docs/operations/environment-configuration.md'
+NATIVE_STARTUP_TEMPLATE = 'deploy/env/native-startup.env.example'
+DEV_GENERATED_KEYS = {
+    'ADMIN_PASSWORD',
+    'DATABASE_URL',
+    'INTEGRATION_CREDENTIAL_KEY',
+    'SECRET_KEY',
+}
+LEGACY_STARTUP_KEYS = {
+    'INTEGRATION_CREDENTIAL_PREVIOUS_KEYS',
+    'RESOLVER_TOKEN_SIGNING_KEY',
+}
+LEGACY_STATIC_CREDENTIAL_KEYS = {
+    'ARCHIVE_S3_ACCESS_KEY_ID',
+    'ARCHIVE_S3_SECRET_ACCESS_KEY',
+    'KAORI_GITHUB_CLIENT_SECRET',
+    'KAORI_GOOGLE_CLIENT_SECRET',
+    'KAORI_LDAP_BIND_PASSWORD',
+    'REPORT_S3_ACCESS_KEY_ID',
+    'REPORT_S3_SECRET_ACCESS_KEY',
+}
+LEGACY_STORAGE_SELECTOR_KEYS = {
+    'ARCHIVE_LOCAL_STORAGE_DIR',
+    'ARCHIVE_STORAGE_BACKEND',
+    'REPORT_LOCAL_STORAGE_DIR',
+    'REPORT_STORAGE_BACKEND',
+}
+LEGACY_STORAGE_TARGET_KEYS = {
+    'ARCHIVE_S3_BUCKET',
+    'ARCHIVE_S3_CA_BUNDLE',
+    'ARCHIVE_S3_CREDENTIAL_SOURCE',
+    'ARCHIVE_S3_DATABASE_REVISION',
+    'ARCHIVE_S3_ENDPOINT_URL',
+    'ARCHIVE_S3_FORCE_PATH_STYLE',
+    'ARCHIVE_S3_PREFIX',
+    'ARCHIVE_S3_REGION',
+    'REPORT_S3_BUCKET',
+    'REPORT_S3_CA_BUNDLE',
+    'REPORT_S3_CREDENTIAL_SOURCE',
+    'REPORT_S3_DATABASE_REVISION',
+    'REPORT_S3_ENDPOINT_URL',
+    'REPORT_S3_FORCE_PATH_STYLE',
+    'REPORT_S3_PREFIX',
+    'REPORT_S3_REGION',
+}
+NATIVE_STARTUP_KEYS = {
+    'DATABASE_MATERIAL_FILE',
+    'DATABASE_OPENBAO_VERSION',
+    'DATABASE_URL_SOURCE',
+    'FLASK_OPENBAO_VERSION',
+    'FLASK_SIGNING_KEY_FILE',
+    'FLASK_SKIP_DOTENV',
+    'INTEGRATION_CREDENTIAL_KEY_SOURCE',
+    'INTEGRATION_KEYRING_FILE',
+    'INTEGRATION_OPENBAO_VERSION',
+    'KAORI_CONFIG_ENV_MODE',
+    'REDIS_CONNECTION_SOURCE',
+    'REDIS_MATERIAL_FILE',
+    'REDIS_OPENBAO_VERSION',
+    'RESOLVER_OPENBAO_VERSION',
+    'RESOLVER_SIGNING_KEY_FILE',
+    'RESOLVER_TOKEN_SIGNING_KEY_SOURCE',
+    'SECRET_KEY_SOURCE',
+}
+NATIVE_STORAGE_KEYS = {
+    'ARCHIVE_OPENBAO_PROVIDER_ID',
+    'ARCHIVE_OPENBAO_ROLE_ID',
+    'ARCHIVE_OPENBAO_SECRET_ID_FILE',
+    'ARCHIVE_OPENBAO_VERSION',
+    'KAORI_ARCHIVE_NATIVE_ACTIVE',
+    'KAORI_ARCHIVE_NATIVE_CANDIDATE',
+    'KAORI_ARCHIVE_NATIVE_CLUSTER_ID',
+    'KAORI_ARCHIVE_NATIVE_CONSUMER',
+    'KAORI_ARCHIVE_NATIVE_S3_CA',
+    'KAORI_REPORT_NATIVE_ACTIVE',
+    'KAORI_REPORT_NATIVE_CANDIDATE',
+    'KAORI_REPORT_NATIVE_CLUSTER_ID',
+    'KAORI_REPORT_NATIVE_CONSUMER',
+    'KAORI_REPORT_NATIVE_S3_CA',
+    'REPORT_OPENBAO_PROVIDER_ID',
+    'REPORT_OPENBAO_ROLE_ID',
+    'REPORT_OPENBAO_SECRET_ID_FILE',
+    'REPORT_OPENBAO_VERSION',
+}
+ISOLATED_PROFILE_KEYS = {
+    'AWS_CA_BUNDLE',
+    'KAORI_DEV_SESSION_NAMESPACE',
+    'KAORI_LDAP_NATIVE_CANDIDATE',
+    'KAORI_LDAP_NATIVE_CLUSTER_ID',
+    'KAORI_LDAP_NATIVE_OPERATOR',
+    'KAORI_LDAP_NATIVE_PROVIDER_ID',
+    'KAORI_LOCAL_AUTOMATION_SECURITY_REVIEW',
+    'KAORI_LOCAL_INVENTORY_KV_MOUNT',
+    'KAORI_LOCAL_INVENTORY_PROVIDER_ID',
+    'KAORI_LOCAL_OPENBAO_AUTOMATION_ENVIRONMENT',
+    'KAORI_LOCAL_OPENBAO_INVENTORY_MOUNT',
+    'KAORI_LOCAL_OPENBAO_INVENTORY_PROVIDER_ID',
+    'KAORI_LOCAL_REMOTE_PREFLIGHT_REVIEW',
+    'KAORI_LOCAL_REMOTE_REVIEW_SOURCE',
+    'KAORI_LOCAL_REMOTE_REVIEW_WORKER',
+    'KAORI_REGISTRATION_WORKLOAD_CANDIDATE',
+    'KAORI_SERVER_NATIVE_TARGET',
+}
+INSTALLER_SELECTION_KEYS = {
+    'KAORI_DEV_RUNTIME_MODE',
+    'KAORI_POSTGRES_DEPLOYMENT_PROFILE',
+    'KAORI_INTERNAL_SECRET_STORE_ENDPOINT',
+    'KAORI_INTERNAL_SECRET_STORE_PROVIDER',
+}
+SCOPED_PROVIDER_CA_KEYS = {
+    'INTEGRATION_OPENBAO_CA_BUNDLE',
+    'INTEGRATION_VAULT_CA_BUNDLE',
+}
+SCOPED_PROVIDER_ORIGIN_KEYS = {
+    'INTEGRATION_VAULT_ALLOWED_ORIGINS',
+    'INTEGRATION_OPENBAO_ALLOWED_ORIGINS',
+}
+RETIRED_PROVIDER_ORIGIN_KEYS = {'INTEGRATION_HARBOR_ALLOWED_ORIGINS'}
+SHARED_PROVIDER_TRUST_KEYS = (
+    SCOPED_PROVIDER_CA_KEYS
+    | SCOPED_PROVIDER_ORIGIN_KEYS
+    | RETIRED_PROVIDER_ORIGIN_KEYS
+    | {'INTEGRATION_HARBOR_CA_BUNDLE', 'INTEGRATION_MINIO_CA_BUNDLE'}
+)
+MODE_SPECIFIC_KEYS = (
+    SHARED_PROVIDER_TRUST_KEYS
+    | INSTALLER_SELECTION_KEYS
+    | LEGACY_STORAGE_TARGET_KEYS
+    | NATIVE_STARTUP_KEYS
+    | NATIVE_STORAGE_KEYS
+    | ISOLATED_PROFILE_KEYS
+    | LEGACY_STATIC_CREDENTIAL_KEYS
+    | LEGACY_STORAGE_SELECTOR_KEYS
+)
+DEV_PRIVATE_KEYS = DEV_GENERATED_KEYS | LEGACY_STARTUP_KEYS
 COMPOSE_COMPAT_KEYS = {'KAORI_ENV_FILE', 'KAORI_BIND_ADDRESS', 'KAORI_PORT', 'KAORI_RELEASE_ENV_FILE'}
 # The root Compose default has POSTGRES_PASSWORD for non-DevContainer uses.
 # In the DevContainer this value comes exclusively from the host-only
@@ -59,6 +199,11 @@ RC_REQUIRED_KEYS = {
 RC_INHERITED_SAFE_DEFAULT_KEYS = {
     'RATELIMIT_ENABLED',
     'AUTH_ALLOW_SUPER_ADMIN_REMEMBER_ME',
+    'AUTH_LOCKOUT_MONITOR_ALLOWED',
+    'AUTH_LOCKOUT_ENFORCEMENT_ALLOWED',
+    'AUTH_BREAK_GLASS_RECOVERY_ALLOWED',
+    'AUTH_ABUSE_SIGNAL_ENABLED',
+    'AUTH_LOGIN_ORIGIN_BUDGET_ENABLED',
     'KUBERNETES_SECRET_REVEAL_ENABLED',
     'REPORT_STORAGE_BACKEND',
     'REPORT_LOCAL_STORAGE_DIR',
@@ -66,7 +211,6 @@ RC_INHERITED_SAFE_DEFAULT_KEYS = {
     'REPORT_DOWNLOAD_CACHE_DIR',
     'ARCHIVE_DOWNLOAD_CACHE_DIR',
     'ARCHIVE_STAGING_DIR',
-    'REPORT_SCHEDULE_TIMEZONE',
     'AUTOMATION_EXECUTION_ENABLED',
     'CUSTOM_RUNBOOK_AUTHORING_ENABLED',
 }
@@ -98,7 +242,13 @@ COMMON_EXTRA_KEYS = {
     'WAIT_FOR_DB',
 }
 
+RETIRED_REPORT_DOMAIN_KEYS = {'REPORT_SCHEDULE_TIMEZONE', 'REPORT_PDF_CLASSIFICATION'}
+RETIRED_REPORT_RETENTION_KEYS = {'REPORT_RETENTION_DAYS', 'REPORT_ARCHIVE_RETENTION_DAYS'}
+
 FORBIDDEN_ENV_TOKENS = {
+    'INTEGRATION_HARBOR_CA_BUNDLE',
+    'INTEGRATION_MINIO_CA_BUNDLE',
+    'KAORI_LDAP_CA_BUNDLE',
     'CELERY_WORKER_CONCURRENCY',
     'DEV_ARCHIVE_LOCAL_STORAGE_DIR',
     'DEV_ARCHIVE_STORAGE_BACKEND',
@@ -229,6 +379,105 @@ def assert_no_duplicates(relative: str) -> None:
         raise AssertionError(f'{relative} contains duplicate active variables: {", ".join(duplicates)}')
 
 
+def verify_mode_specific_ownership(development_keys: set[str], persistent_sets: dict[str, set[str]]) -> set[str]:
+    """Require exact documented owners; never treat a prefix as an exemption."""
+    guide = read(OWNERSHIP_GUIDE)
+    owned = MODE_SPECIFIC_KEYS | DEV_PRIVATE_KEYS
+    undocumented = sorted(key for key in owned if f'`{key}`' not in guide)
+    if undocumented:
+        raise AssertionError('Mode-specific environment ownership is undocumented: ' + ', '.join(undocumented))
+    if documented_env_keys(NATIVE_STARTUP_TEMPLATE) != NATIVE_STARTUP_KEYS:
+        raise AssertionError('Protected native startup template has drifted from its exact authority')
+    assert_no_duplicates(NATIVE_STARTUP_TEMPLATE)
+
+    leaked_development = sorted((owned | DEVCONTAINER_BOOTSTRAP_SECRET_KEYS) & development_keys)
+    if leaked_development:
+        raise AssertionError(
+            'Private or mode-specific inputs in development template: ' + ', '.join(leaked_development)
+        )
+    persistent_union = set().union(*persistent_sets.values())
+    leaked_production = sorted(MODE_SPECIFIC_KEYS & persistent_union)
+    if leaked_production:
+        raise AssertionError('Mode-specific inputs in normal server templates: ' + ', '.join(leaked_production))
+    if not DEV_PRIVATE_KEYS.issubset(persistent_sets[SECRETS_TEMPLATE]):
+        raise AssertionError('Legacy server or installer credential authority is undocumented')
+    if SHARED_PROVIDER_TRUST_KEYS & documented_env_keys(RC_EXAMPLE_TEMPLATE):
+        raise AssertionError('Standalone example must not declare shared provider trust inputs')
+    if LEGACY_STORAGE_SELECTOR_KEYS & documented_env_keys(RC_EXAMPLE_TEMPLATE):
+        raise AssertionError('Standalone example must not declare legacy storage selectors')
+    native_fresh = read('.devcontainer/compose.fresh-native.yml')
+    if any(re.search(rf'^\s*{key}\s*:', native_fresh, re.MULTILINE) for key in LEGACY_STORAGE_SELECTOR_KEYS):
+        raise AssertionError('Native fresh overlay must not inject legacy storage selectors')
+    return owned
+
+
+def verify_fresh_storage_env(path: Path) -> None:
+    """Reject obsolete storage inputs from a real fresh application ENV; never display values."""
+    retired = (
+        LEGACY_STORAGE_SELECTOR_KEYS
+        | LEGACY_STORAGE_TARGET_KEYS
+        | NATIVE_STORAGE_KEYS
+        | RETIRED_REPORT_DOMAIN_KEYS
+        | RETIRED_REPORT_RETENTION_KEYS
+        | {key for key in LEGACY_STATIC_CREDENTIAL_KEYS if key.startswith(('REPORT_', 'ARCHIVE_'))}
+        | {'AWS_CA_BUNDLE'}
+    )
+    assignment = re.compile(r"""^[ \t]*(?:export[ \t]+)?['"]?([A-Z][A-Z0-9_]*)['"]?[ \t]*=""")
+    keys = {
+        match.group(1)
+        for line in path.read_text(encoding='utf-8-sig').splitlines()
+        if (match := assignment.match(line)) is not None
+    }
+    forbidden_provider = sorted(SHARED_PROVIDER_TRUST_KEYS & keys)
+    if forbidden_provider:
+        raise AssertionError(
+            'Fresh application ENV contains retired provider trust inputs: ' + ', '.join(forbidden_provider)
+        )
+    forbidden = sorted(retired & keys)
+    if forbidden:
+        raise AssertionError('Fresh application ENV contains retired storage inputs: ' + ', '.join(forbidden))
+
+
+def verify_product_template_parity() -> None:
+    """Keep the approved candidate schema identical, with capacity-only differences."""
+    default = read('.env.example').splitlines()
+    capacity = read(PRODUCT_CAPACITY_TEMPLATE).splitlines()
+    assert_no_duplicates('.env.example')
+    assert_no_duplicates(PRODUCT_CAPACITY_TEMPLATE)
+    if active_env_keys('.env.example') != active_env_keys(PRODUCT_CAPACITY_TEMPLATE):
+        raise AssertionError('Product ENV active keys or order differ')
+    public_keys = documented_env_keys('.env.example') | documented_env_keys(PRODUCT_CAPACITY_TEMPLATE)
+    private = (
+        RELEASE_KEYS
+        | PRODUCT_ADAPTER_OWNED_KEYS
+        | SENSITIVE_KEYS
+        | MODE_SPECIFIC_KEYS
+        | DEVCONTAINER_BOOTSTRAP_SECRET_KEYS
+    ) & public_keys
+    if private:
+        raise AssertionError('Private or adapter-owned product ENV keys: ' + ', '.join(sorted(private)))
+    if len(default) != len(capacity):
+        raise AssertionError('Product ENV descriptions or grouping differ')
+    for first, second in zip(default, capacity, strict=True):
+        if first == second:
+            continue
+        key, separator, value = first.partition('=')
+        other_key, other_separator, other_value = second.partition('=')
+        if (
+            key != other_key
+            or key not in PRODUCT_CAPACITY_KEYS
+            or not separator
+            or not other_separator
+            or not re.fullmatch(r'[1-9][0-9]*', value)
+            or not re.fullmatch(r'[1-9][0-9]*', other_value)
+        ):
+            raise AssertionError('Product ENV differs outside reviewed capacity recommendations')
+    guide = read(OWNERSHIP_GUIDE)
+    for key in PRODUCT_ADAPTER_OWNED_KEYS | RELEASE_KEYS:
+        if f'`{key}`' not in guide:
+            raise AssertionError(f'Product ENV adapter ownership undocumented: {key}')
+
+
 def verify() -> None:
     default_keys = accessed_env_keys('app/config/default.py')
     notification_keys = accessed_env_keys('app/integrations/delivery/notification_channels/config.py')
@@ -236,7 +485,7 @@ def verify() -> None:
     development_compose_keys = compose_env_keys('compose.yml', '.devcontainer/compose.devcontainer.yml')
     production_config_keys = accessed_env_keys('app/config/production.py', 'gunicorn.conf.py')
 
-    assert_no_duplicates('.env.example')
+    verify_product_template_parity()
     assert_no_duplicates(RC_EXAMPLE_TEMPLATE)
     for relative in PERSISTENT_PRODUCTION_TEMPLATES:
         assert_no_duplicates(relative)
@@ -248,13 +497,19 @@ def verify() -> None:
             'PostgreSQL bootstrap-only secrets must not appear in application .env.example: '
             + ', '.join(leaking_bootstrap)
         )
+    persistent_sets = {relative: documented_env_keys(relative) for relative in PERSISTENT_PRODUCTION_TEMPLATES}
+    mode_owned = verify_mode_specific_ownership(development_keys, persistent_sets)
     missing_development = sorted(
-        ((common_keys | development_compose_keys) - DEVCONTAINER_BOOTSTRAP_SECRET_KEYS) - development_keys
+        (common_keys | development_compose_keys)
+        - DEVCONTAINER_BOOTSTRAP_SECRET_KEYS
+        - mode_owned
+        - PRODUCT_ADAPTER_OWNED_KEYS
+        - RELEASE_KEYS
+        - development_keys
     )
     if missing_development:
         raise AssertionError('.env.example is missing environment contract keys: ' + ', '.join(missing_development))
 
-    persistent_sets = {relative: documented_env_keys(relative) for relative in PERSISTENT_PRODUCTION_TEMPLATES}
     persistent_union = set().union(*persistent_sets.values())
     rc_keys = documented_env_keys(RC_EXAMPLE_TEMPLATE)
 
@@ -281,17 +536,31 @@ def verify() -> None:
 
     runtime_sources = runtime_python_sources()
     runtime_keys = accessed_env_keys(*runtime_sources)
+    if (RETIRED_PROVIDER_ORIGIN_KEYS | {'INTEGRATION_HARBOR_CA_BUNDLE', 'INTEGRATION_MINIO_CA_BUNDLE'}) & runtime_keys:
+        raise AssertionError('Retired provider trust ENV input remains in runtime.')
+    retired_report_keys = (RETIRED_REPORT_DOMAIN_KEYS | RETIRED_REPORT_RETENTION_KEYS) & (
+        runtime_keys | development_keys | persistent_union | rc_keys
+    )
+    if retired_report_keys:
+        raise AssertionError('Retired Report ENV inputs remain: ' + ', '.join(sorted(retired_report_keys)))
     worker_only_secrets = verify_worker_only_secrets(
         runtime_sources=runtime_sources,
         shared_documented_keys=development_keys | persistent_union | rc_keys,
     )
     documented_runtime_inventory = (
-        development_keys | persistent_union | rc_keys | RELEASE_KEYS | COMPOSE_COMPAT_KEYS | worker_only_secrets
+        development_keys
+        | persistent_union
+        | rc_keys
+        | RELEASE_KEYS
+        | COMPOSE_COMPAT_KEYS
+        | worker_only_secrets
+        | mode_owned
+        | PRODUCT_ADAPTER_OWNED_KEYS
     )
     undocumented_runtime = sorted(runtime_keys - documented_runtime_inventory)
     if undocumented_runtime:
         raise AssertionError('Runtime reads undocumented environment keys: ' + ', '.join(undocumented_runtime))
-    required_runtime = (common_keys | production_config_keys) - RELEASE_KEYS - INHERITED_OPTIONAL_KEYS
+    required_runtime = (common_keys | production_config_keys) - RELEASE_KEYS - MODE_SPECIFIC_KEYS
     missing_runtime = sorted(required_runtime - persistent_union)
     if missing_runtime:
         raise AssertionError('Split production environment is missing runtime keys: ' + ', '.join(missing_runtime))
@@ -308,7 +577,7 @@ def verify() -> None:
     app_keys = persistent_sets[APP_TEMPLATE]
     secret_keys = persistent_sets[SECRETS_TEMPLATE]
     deploy_keys = persistent_sets[DEPLOY_TEMPLATE]
-    missing_sensitive = sorted(SENSITIVE_KEYS - secret_keys)
+    missing_sensitive = sorted(SENSITIVE_KEYS - LEGACY_STATIC_CREDENTIAL_KEYS - secret_keys)
     if missing_sensitive:
         raise AssertionError('secrets.env.example is missing sensitive keys: ' + ', '.join(missing_sensitive))
     leaked_sensitive = sorted(SENSITIVE_KEYS & (app_keys | deploy_keys))
@@ -338,15 +607,10 @@ def verify() -> None:
     if undocumented_compose:
         raise AssertionError('Compose references undocumented production keys: ' + ', '.join(undocumented_compose))
 
-    deprecated = read(DEPRECATED_PRODUCTION_TEMPLATE)
-    if 'DEPRECATED' not in deprecated or 'deploy/env/app.env.example' not in deprecated:
-        raise AssertionError('.env.production.example must point operators to the split environment contract')
-    if active_env_keys(DEPRECATED_PRODUCTION_TEMPLATE):
-        raise AssertionError('.env.production.example must not remain an active production authority')
-
     source_contract = '\n'.join(
         (
             read('.env.example'),
+            read(PRODUCT_CAPACITY_TEMPLATE),
             *(read(relative) for relative in PERSISTENT_PRODUCTION_TEMPLATES),
             read('app/config/default.py'),
             read('app/config/development.py'),
@@ -428,11 +692,23 @@ def verify() -> None:
 
     print(
         'PASS — KAORI Environment Contract · '
-        f'{len(development_keys)} development keys / '
+        f'{len(development_keys)} canonical product candidate keys / '
         f'{len(app_keys)} app + {len(secret_keys)} secret + {len(deploy_keys)} deploy + '
         f'{len(rc_keys)} RC example keys'
     )
 
 
 if __name__ == '__main__':
-    verify()
+    parser = argparse.ArgumentParser(description='KAORI environment contract')
+    parser.add_argument('--fresh-storage-env', type=Path, metavar='PATH')
+    args = parser.parse_args()
+    if args.fresh_storage_env is not None:
+        try:
+            verify_fresh_storage_env(args.fresh_storage_env)
+        except AssertionError as exc:
+            parser.exit(1, f'ABORT: {exc}\n')
+        except (OSError, UnicodeError):
+            parser.exit(1, 'ABORT: fresh application ENV could not be read\n')
+        print('FRESH_STORAGE_ENV=PASS; names-only application ENV admission')
+    else:
+        verify()

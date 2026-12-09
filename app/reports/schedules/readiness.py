@@ -22,10 +22,7 @@ def get_automation_posture(
             'status_label': 'Execution Needs Review',
             'status_tone': 'warning',
             'title': 'Artifact Execution Paused',
-            'description': (
-                'Schedule definitions remain available for management, but Run Now and unattended '
-                'generation stay paused until artifact storage is writable.'
-            ),
+            'description': 'Schedules stay editable; runs require writable storage.',
             'execution_label': 'Paused',
             'execution_tone': 'warning',
         }

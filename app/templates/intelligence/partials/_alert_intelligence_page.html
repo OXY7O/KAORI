@@ -1,11 +1,12 @@
 {% import "components/page_hero.html" as page_hero %}
 {% import "components/workspace_tabs.html" as workspace_tabs %}
-{% set tab_query = {'domain': payload.domain, 'asset': payload.selected_asset_key} %}
+{% import "components/section_intro.html" as section_intro %}
+{% set tab_query = {} if payload.global_overview else {'domain': payload.domain, 'asset': payload.selected_asset_key} %}
 {% if payload.provider_case_mode %}
     {% set _ = tab_query.update({'provider': payload.selected_provider}) %}
 {% endif %}
 {% set navigation_tabs = [
-    ('overview', 'Overview', 'layout-dashboard', none, url_for('alert_intelligence.index', tab='overview', **tab_query)),
+    ('overview', 'Overview', 'layout-dashboard', none, url_for('alert_intelligence.index', tab='overview')),
     ('active', 'Active Alerts', 'siren', none, url_for('alert_intelligence.index', tab='active', **tab_query)),
     ('routing', 'Routing & Channels', 'route', none, url_for('alert_intelligence.index', tab='routing', **tab_query)),
     ('templates', 'Templates', 'file-code-2', none, url_for('alert_intelligence.index', tab='templates', **tab_query)),
@@ -13,12 +14,14 @@
     ('resolved', 'Resolved', 'badge-check', none, url_for('alert_intelligence.index', tab='resolved', **tab_query))
 ] %}
 <div id="alert-intelligence-page-content" class="space-y-6">
-    <div hx-sync="#alert-intelligence-page-content:replace">
+    <div class="{{ workspace_tabs.header_band_classes() }}"
+         hx-sync="#alert-intelligence-page-content:replace">
         {{ workspace_tabs.render_navigation(navigation_tabs,
                 payload.tab,
                 prefix='alert-operations-sections',
                 aria_label='Alert Operations Sections',
-                hx_target='#alert-intelligence-page-content') }}
+                hx_target='#alert-intelligence-page-content',
+                header=true) }}
     </div>
     {% set hero_metrics = [
             ('bell-ring', 'Active Cases', payload.summary.active, 'Operator-managed alert cases'),
@@ -30,7 +33,7 @@
                 {% call page_hero.intro('siren', 'Insights', 'shield-alert') %}
                     <h1 class="{{ page_hero.title_classes() }}">Alert Intelligence</h1>
                     <p class="mt-2 {{ page_hero.description_classes() }}">
-                        Manage alert routing, silences, recovery, and incident evidence.
+                        Review alerts, take ownership, track delivery, and verify recovery.
                     </p>
                     <div class="{{ page_hero.metadata_row_classes() }}">
                         {{ page_hero.meta_label('boxes', payload.domain_label) }}
@@ -46,10 +49,10 @@
                                         'Provider Alert Evidence',
                                         [
                                         ('bell-ring', 'Committed Open Cases', payload.summary.active if payload.provider_case_status == 'ready' else '—', 'Exact authorized instance') ,
-                    ('shield-alert', 'Lifecycle', 'Read-only', 'Recovery and delivery not qualified')
+                    ('shield-check', 'Verification Pending', payload.summary.verification_pending if payload.provider_case_status == 'ready' else '—', 'Committed recovery awaiting closure')
                     ],
-                    'Committed evidence is not current provider health. Select an approved instance.',
-                    'Read-only' if payload.provider_case_status == 'ready' else 'Scope or Evidence Required') }}
+                    'Source evidence, operator controls and delivery approval are independently qualified.',
+                    ('Local Reconcile Available' if payload.local_case_reconcile else 'Scoped Evidence') if payload.provider_case_status == 'ready' else 'Scope or Evidence Required') }}
                 </aside>
             {% else %}
                 {{ page_hero.context_card('Alert Operations posture',
@@ -58,13 +61,25 @@
                                 payload.summary.active,
                                 'critical' if payload.summary.critical else ('warning' if payload.summary.active else 'normal') ,
                 hero_metrics,
-                'Manage Notification Channels',
-                url_for('notification_channels.index'),
-                'shield-alert'
+                none,
+                none,
+                integration_endpoint='notification_channels.index',
+                integration_permitted=current_user is defined and current_user.is_authenticated and current_user.has_permission('integrations.manage')
                 ) }}
             {% endif %}
         </div>
     </section>
     {% include 'intelligence/partials/_alert_intelligence_summary.html' %}
-    {% include 'intelligence/partials/_alert_intelligence_workspace.html' %}
+    {% set section_intros = {'overview': ('Alert Overview', 'Review alert workload, lifecycle posture, and operational readiness.'), 'active': ('Active Alert Review', 'Prioritize active cases and review ownership, mitigation, and source evidence.'), 'routing': ('Routing & Channels', 'Review routing policies and notification channel readiness.'), 'templates': ('Notification Templates', 'Review governed message templates and their supported delivery events.'), 'silences': ('Delivery Silences', 'Review delivery suppression, scope, and expiry.'), 'resolved': ('Recovery & Closure', 'Review resolved cases, verification evidence, and operator closure.')} %}
+    {% set active_intro = section_intros.get(payload.tab, section_intros['overview']) %}
+    <div class="space-y-3"
+         data-alert-intelligence-tab-section="{{ payload.tab }}">
+        {{ section_intro.render(active_intro[0], active_intro[1], 'alert-intelligence-section-intro') }}
+        {% include 'intelligence/partials/_alert_intelligence_workspace.html' %}
+    </div>
+    {% if payload.tab == 'overview' %}
+        {% include 'intelligence/partials/_alert_provider_coverage.html' %}
+    {% elif payload.tab == 'routing' and not payload.provider_case_mode and not payload.scope_invalid and payload.channel_readiness %}
+        {% include 'intelligence/partials/_alert_channel_readiness_dialog.html' %}
+    {% endif %}
 </div>

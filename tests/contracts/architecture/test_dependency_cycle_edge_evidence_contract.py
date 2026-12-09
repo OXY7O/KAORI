@@ -47,3 +47,24 @@ def test_infrastructure_automation_does_not_import_integration_provider_modules(
     ]
 
     assert not reverse_edges
+
+
+def test_kubespray_review_context_has_shared_contract_owner() -> None:
+    app_root = ROOT / 'app'
+    records = scan_imports(app_root)
+    consumers = {
+        'app/infrastructure_automation/kubernetes/integration_review.py',
+        'app/integrations/orchestration/configuration_automation/providers/ansible/preflight.py',
+    }
+    shared_consumers = {
+        record.source.relative_to(ROOT).as_posix()
+        for record in records
+        if record.target == 'app.common.kubespray_contracts' and 'KubesprayReviewContext' in record.imported_names
+    }
+
+    assert consumers <= shared_consumers
+    assert not any(
+        record.source.relative_to(ROOT).as_posix() == 'app/infrastructure_automation/kubernetes/integration_review.py'
+        and (record.target == 'app.integrations' or record.target.startswith('app.integrations.'))
+        for record in records
+    )

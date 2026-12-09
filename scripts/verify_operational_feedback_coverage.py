@@ -185,10 +185,29 @@ def main() -> int:
     )
     require(
         'app/access/identity_providers/routes.py',
-        "event_type='identity_provider_created'",
-        "event_type='identity_provider_updated'",
+        'create_identity_provider(',
+        'update_identity_provider(',
+        'queue_operational_feedback(feedback)',
         "event_type='identity_provider_validated'",
         "event_type='external_identity_provisioned'",
+    )
+    require(
+        'app/access/identity_providers/service.py',
+        'def create_identity_provider(',
+        'def update_identity_provider(',
+        'stage_identity_provider_mutation(',
+        'created=True',
+        'created=False',
+        'db.session.commit()',
+        'db.session.rollback()',
+    )
+    require(
+        'app/access/identity_providers/notifications.py',
+        'def stage_identity_provider_mutation(',
+        'return stage_operational_activity(',
+        "event_type='identity_provider_created' if created else 'identity_provider_updated'",
+        "status='success'",
+        'raise IdentityProviderEvidenceError(',
     )
     require(
         'app/access/identity_providers/notifications.py',

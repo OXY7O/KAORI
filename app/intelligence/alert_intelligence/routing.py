@@ -6,6 +6,11 @@ from typing import Any
 from app.extensions.db import db
 from app.integrations.delivery.notification_channels.catalog import domain_event_allowed
 from app.integrations.delivery.notification_channels.providers import get_notification_provider
+from app.intelligence.alert_intelligence.routing_mode import (
+    CHANNEL_DEFAULTS,
+    DELIVERY_DISABLED,
+    effective_routing_mode,
+)
 from app.models.alert_ops import AlertCase, AlertRoutingPolicy
 from app.models.integration import IntegrationInstance
 from app.models.notification_channel import NotificationChannel
@@ -41,6 +46,11 @@ class FiringRoute:
         return f'policy-{self.policy_id}' if self.policy_id is not None else 'default'
 
 
+def is_provider_origin_policy(policy: AlertRoutingPolicy) -> bool:
+    """Provider policies require their own exact-scope authoring contract."""
+    return 'provider_alert' in (policy.source_types_json or []) or 'secrets_pki' in (policy.domains_json or [])
+
+
 def routing_policy_rows() -> list[dict[str, Any]]:
     channels = {row.id: row for row in NotificationChannel.query.all()}
     return [
@@ -66,6 +76,7 @@ def routing_policy_rows() -> list[dict[str, Any]]:
             ],
         }
         for policy in AlertRoutingPolicy.query.order_by(AlertRoutingPolicy.name.asc()).all()
+        if not is_provider_origin_policy(policy)
     ]
 
 
@@ -73,6 +84,8 @@ def notification_channel_options() -> list[dict[str, Any]]:
     rows = NotificationChannel.query.order_by(NotificationChannel.name.asc(), NotificationChannel.id.asc()).all()
     result: list[dict[str, Any]] = []
     for channel in rows:
+        if 'secrets_pki' in (channel.domains or []):
+            continue
         provider = get_notification_provider(channel.provider_key)
         result.append(
             {
@@ -100,6 +113,8 @@ def notification_channel_options() -> list[dict[str, Any]]:
 
 
 def _route_channel_eligible(channel: NotificationChannel, *, registry_scoped: bool) -> bool:
+    if 'secrets_pki' in (channel.domains or []):
+        return False
     if not (channel.enabled and channel.configured and channel.test_status == 'success'):
         return False
     if registry_scoped:
@@ -147,7 +162,13 @@ def upsert_routing_policy(
         raise ValueError('Select at least one validated Notification Channel.')
     interval = max(5, min(int(config.repeat_interval_minutes or 60), 1440))
     ack_timeout = max(5, min(int(config.acknowledgement_timeout_minutes or 60), 10080))
-    row = None if policy_id is None else AlertRoutingPolicy.query.filter_by(id=policy_id).first()
+    row = (
+        None
+        if policy_id is None
+        else db.session.get(AlertRoutingPolicy, policy_id, populate_existing=True, with_for_update=True)
+    )
+    if row is not None and is_provider_origin_policy(row):
+        raise ValueError('Provider routing requires its authorized instance workspace.')
     if row is None:
         row = AlertRoutingPolicy()
         row.created_by_user_id = actor_user_id
@@ -185,6 +206,8 @@ def registry_case_route_eligible(case: AlertCase) -> bool:
 
 
 def matching_routing_policies(case: AlertCase) -> list[AlertRoutingPolicy]:
+    if case.domain == 'authentication':
+        return []
     if case.source_type != KAORI_ALERT_SOURCE_TYPE or not registry_case_route_eligible(case):
         return []
     policies = AlertRoutingPolicy.query.filter_by(enabled=True).order_by(AlertRoutingPolicy.id.asc()).all()
@@ -193,11 +216,14 @@ def matching_routing_policies(case: AlertCase) -> list[AlertRoutingPolicy]:
 
 def firing_routes(case: AlertCase) -> list[FiringRoute]:
     """Return independent route/channel schedules; never collapse cadence across channels."""
-    if case.source_type != KAORI_ALERT_SOURCE_TYPE:
+    if case.domain == 'authentication' or case.source_type != KAORI_ALERT_SOURCE_TYPE:
         return []
     if case.source_state != 'firing' or case.routing_state != 'enabled':
         return []
     if case.domain == 'registry' and not registry_case_route_eligible(case):
+        return []
+    mode = effective_routing_mode()
+    if mode == DELIVERY_DISABLED:
         return []
     policies = matching_routing_policies(case)
     if policies:
@@ -216,8 +242,8 @@ def firing_routes(case: AlertCase) -> list[FiringRoute]:
             )
         return routes
 
-    if case.domain == 'registry':
-        return []  # Registry requires an explicit enabled policy; never default-broadcast.
+    if case.domain == 'registry' or mode != CHANNEL_DEFAULTS:
+        return []  # Explicit-policy-only scopes never default-broadcast.
 
     # Channel defaults apply only when no explicit governed policy owns this
     # domain. A configured rule that does not match severity/matchers must not
@@ -264,10 +290,15 @@ def acknowledgement_timeout_for_case(case: AlertCase) -> int:
 
 
 def policy_allows_resolved(case: AlertCase, channel_id: int) -> bool:
-    if case.source_type != KAORI_ALERT_SOURCE_TYPE:
+    if case.domain == 'authentication' or case.source_type != KAORI_ALERT_SOURCE_TYPE:
+        return False
+    if case.domain == 'registry' and not registry_case_route_eligible(case):
+        return False
+    mode = effective_routing_mode()
+    if mode == DELIVERY_DISABLED:
         return False
     policies = matching_routing_policies(case)
-    if case.domain == 'registry':
+    if case.domain == 'registry' or mode != CHANNEL_DEFAULTS:
         return any(
             policy.send_resolved and channel_id in (policy.channel_ids_json or []) for policy in policies
         )  # No legacy default for Registry.

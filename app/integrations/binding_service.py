@@ -60,6 +60,7 @@ def create_source_binding(
     if 'binding.create' not in module.operations:
         raise ValueError(f'{module.label} does not support source bindings.')
 
+    completed = False
     try:
         binding = module.execute(
             'binding.create',
@@ -75,8 +76,9 @@ def create_source_binding(
             capability_scope=spec.capability_scope,
             routing_policy=spec.routing_policy,
         )
-    except Exception:
-        db.session.rollback()
-        raise
+        completed = True
+    finally:
+        if not completed:
+            db.session.rollback()
 
     return CreatedSourceBinding(source=source, asset=asset, binding=binding)

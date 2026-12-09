@@ -250,3 +250,28 @@ def test_generated_reports_hero_metadata_respects_global_three_label_limit() -> 
 
     assert "page_hero.meta_label('workflow', 'Worker-Owned Generation')" not in registry
     assert "page_hero.meta_label('file-type-2', 'PDF · XLSX · CSV Artifacts')" in registry
+
+
+def test_generated_registry_posture_and_contextual_guide_follow_shared_hierarchy() -> None:
+    from jinja2 import Environment
+
+    page = read('app/templates/reports/generated/index.html')
+    Environment().parse(page)
+    assert "table_label.count_text(posture_cards|length, 'Indicator')" in page
+    assert 'sm:grid-cols-2 lg:grid-cols-4' in page
+    assert 'Metadata-first registry; artifact verification remains on demand.' in page
+    assert "current_user.has_permission('platform_operations.view_data_lifecycle')" in page
+    assert "domain='generated_report'" in page
+    intro = page.index("section_intro.render('Report Artifact Management'")
+    registry = page.index('id="generated-report-registry"')
+    assert intro < registry
+    assert page.count("info_tip.render('generated-artifact-registry-guide'") == 1
+    assert page.index('table_label.result_count(payload.pagination.total_items)', registry) < page.index(
+        "info_tip.render('generated-artifact-registry-guide'"
+    )
+    assert 'Ready is a report lifecycle state, not proof of artifact existence.' in page
+    assert 'Downloads are storage-aware and evaluated per artifact.' in page
+    assert "table_label.status_indicator_label('Live Updates', 'info')" in page
+    filters = page.split('{% call registry_ui.filter_form(', 1)[1].split('{% endcall %}', 1)[0]
+    assert 'relative mt-1.5' not in filters
+    assert 'mt-1.5 {{ table_ui.filter_select_classes() }}' not in filters

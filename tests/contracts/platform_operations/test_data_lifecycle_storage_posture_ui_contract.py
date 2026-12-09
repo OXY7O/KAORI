@@ -39,7 +39,13 @@ def test_posture_tone_requires_matching_evidence_for_success(
 ) -> None:
     source = storage_source()
     # Exercise the actual three Jinja state expressions from the template.
-    state = '\n'.join(source.splitlines()[2:5]) + '\n{{ storage_tone }}'
+    expressions = [
+        line
+        for line in source.splitlines()
+        if line.startswith(('{% set storage_verified ', '{% set storage_pending ', '{% set storage_tone '))
+    ]
+    assert len(expressions) == 3
+    state = '\n'.join(expressions) + '\n{{ storage_tone }}'
     rendered = (
         Environment()
         .from_string(state)

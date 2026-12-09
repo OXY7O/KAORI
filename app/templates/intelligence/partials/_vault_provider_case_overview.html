@@ -1,0 +1,69 @@
+{% import "intelligence/components/_workspace.html" as intelligence_ui %}
+{% import "components/table_primitives.html" as table_ui %}
+{% import "components/table_label.html" as table_label %}
+{% import "intelligence/components/_alert_readiness_actions.html" as readiness_ui %}
+<div data-alert-intelligence-panel="overview" class="space-y-5 p-4 sm:p-5">
+    {% set active_url = url_for('alert_intelligence.index', domain=payload.domain, provider=payload.selected_provider, asset=payload.selected_asset_key, tab='active') %}
+    {% set history_url = url_for('alert_intelligence.index', domain=payload.domain, provider=payload.selected_provider, asset=payload.selected_asset_key, tab='resolved') %}
+    {% call intelligence_ui.posture_panel(
+        'Committed Provider Cases',
+        'Exact-instance case history and current source evidence are independent of provider health.',
+        icon='shield-alert',
+        badge_text='Scoped evidence',
+        badge_tone='info',
+        footer_text='Counts represent admitted records only. An empty registry does not establish healthy source coverage or recovery.',
+        actions=[('list-filter', 'Review Active Cases', active_url), ('history', 'Recovery History', history_url)]
+        ) %}
+        <div class="grid divide-y divide-outline-subtle sm:grid-cols-2 sm:divide-x sm:divide-y-0 xl:grid-cols-4">
+            {{ intelligence_ui.posture_metric('siren', 'Active Cases', payload.summary.active, 'Admitted firing or unknown cases') }}
+            {{ intelligence_ui.posture_metric('triangle-alert', 'Critical Cases', payload.summary.critical, 'Admitted critical severity') }}
+            {{ intelligence_ui.posture_metric('activity', 'Fresh Firing', payload.summary.active - payload.summary.source_unknown, 'Matching committed firing evidence') }}
+            {{ intelligence_ui.posture_metric('circle-help', 'Source Unknown', payload.summary.source_unknown, 'Current firing is not verified') }}
+        </div>
+    {% endcall %}
+    {% call intelligence_ui.posture_panel(
+        'Recovery & Verification',
+        'Admitted resolution history and independent operator closure are distinct.',
+        icon='badge-check',
+        badge_text='Committed history',
+        badge_tone='info',
+        footer_text='A source conflict is not a new recovery; review the exact occurrence before taking further action.',
+        actions=[('history', 'Review Resolved', history_url)]
+        ) %}
+        <div class="grid divide-y divide-outline-subtle sm:grid-cols-2 sm:divide-x sm:divide-y-0 xl:grid-cols-4">
+            {{ intelligence_ui.posture_metric('history', 'Resolved Records', payload.summary.resolved_total, 'Admitted positive recovery') }}
+            {{ intelligence_ui.posture_metric('shield-check', 'Verification Pending', payload.summary.verification_pending, 'Independent operator required') }}
+            {{ intelligence_ui.posture_metric('circle-check', 'Closed', payload.summary.closed, 'Verified closure recorded') }}
+            {{ intelligence_ui.posture_metric('triangle-alert', 'Source Conflicts', payload.summary.source_conflicts, 'Same occurrence observed again') }}
+        </div>
+    {% endcall %}
+    <section class="{{ table_ui.block_classes() }}">
+        <header class="{{ table_ui.block_header_classes() }}">
+            <div>
+                <h3 class="{{ table_ui.block_title_classes() }}">Lifecycle Readiness</h3>
+                <p class="{{ table_ui.block_description_classes() }}">Provider source and KAORI operator workflow have separate qualification requirements.</p>
+            </div>
+        </header>
+        <dl class="divide-y divide-outline-subtle px-5">
+            {% for label, status, tone, description in [
+                ('Source observation', 'Committed evidence', 'info', 'Review current firing or unknown on each admitted case.'),
+                ('Operator workflow', 'Conditional', 'warning', 'Requires explicit opt-in, independently approved exact decision scope and a fresh matching generation.'),
+                ('Recovery and closure', 'Conditional', 'warning', 'Requires an independently signed provider resolution record and a newer observation for independent verification. Absence and expiry never prove recovery.'),
+                ('Routing and delivery', 'Local opt-in', 'warning', 'Explicit approved firing only; dedicated channel, exact policy and current signed destination receipt required. No automatic delivery.')
+                ] %}
+                <div class="flex flex-col gap-2 py-4 sm:flex-row sm:items-start sm:justify-between">
+                    <div class="min-w-0">
+                        <dt class="text-sm font-semibold text-content-primary">{{ label }}</dt>
+                        <dd class="mt-1 text-xs leading-5 text-content-muted">
+                            {{ description }}
+                        </dd>
+                    </div>
+                    <div class="shrink-0">{{ table_label.status_label(status, tone, size='compact') }}</div>
+                </div>
+            {% endfor %}
+        </dl>
+        <div class="flex flex-wrap items-center gap-2 border-t border-outline-subtle px-5 py-3">
+            {{ readiness_ui.coverage_button() }}
+        </div>
+    </section>
+</div>

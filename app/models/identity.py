@@ -6,6 +6,7 @@ from typing import Any
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.extensions.db import db
+from app.security.credentials import EncryptedText
 
 
 def utc_now() -> datetime:
@@ -32,11 +33,15 @@ class IdentityProvider(db.Model):
     provider_key: Mapped[str] = mapped_column(db.String(80), nullable=False, index=True)
     adapter_key: Mapped[str] = mapped_column(db.String(80), nullable=False, index=True)
     enabled: Mapped[bool] = mapped_column(db.Boolean, default=False, nullable=False, index=True)
+    authentication_revision: Mapped[int] = mapped_column(
+        db.BigInteger, nullable=False, default=1, server_default=db.text('1')
+    )
     jit_enabled: Mapped[bool] = mapped_column(db.Boolean, default=False, nullable=False)
     default_role_id: Mapped[int | None] = mapped_column(
         db.ForeignKey('roles.id', ondelete='SET NULL'), nullable=True, index=True
     )
     configuration_json: Mapped[dict[str, Any]] = mapped_column(db.JSON, default=dict, nullable=False)
+    service_credential: Mapped[str | None] = mapped_column(EncryptedText(), nullable=True, deferred=True)
     admission_policy_json: Mapped[dict[str, Any]] = mapped_column(db.JSON, default=dict, nullable=False)
 
     created_at: Mapped[datetime] = mapped_column(db.DateTime(timezone=True), default=utc_now, nullable=False)

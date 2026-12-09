@@ -213,9 +213,9 @@ def test_vault_runtime_history_fragment_is_scoped_and_read_only(
             'instance_id': '15',
             'page': 2,
             'per_page': 10,
-            'trigger_type': 'scheduled',
-            'health_status': 'degraded',
-            'readiness': 'degraded',
+            'filters': routes.RuntimeHistoryFilters(
+                trigger_type='scheduled', health_status='degraded', readiness='degraded'
+            ),
         }
     ]
     assert response['instance'] is instance

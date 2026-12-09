@@ -26,7 +26,9 @@ def transaction(monkeypatch):
     events = []
     connection = SimpleNamespace(id=7)
     assignment = SimpleNamespace(id=17)
-    policy = SimpleNamespace(id=intent.scope_ref, integration_instance_id=31, current_revision=3)
+    policy = SimpleNamespace(
+        id=intent.scope_ref, integration_instance_id=31, current_revision=3, scope_level='vault_mount'
+    )
     representation = SimpleNamespace(id=41, secret_identity_id=intent.secret_identity_id)
     review = HostAccessReferenceReview('references_recorded', 'REVIEW_ONLY', 'c' * 64, True, True)
 
@@ -44,7 +46,7 @@ def transaction(monkeypatch):
     monkeypatch.setattr(service, '_locked_collection', lambda item: object())
     monkeypatch.setattr(service, '_selected_representation', lambda *args: representation)
     monkeypatch.setattr(service, '_selected_version', lambda *args: SimpleNamespace(version=2))
-    monkeypatch.setattr(service, 'assess_scoped_host_access_references', lambda **kwargs: review)
+    monkeypatch.setattr(service, 'assess_scoped_host_access_references', lambda *, evidence, host_key_digest: review)
     monkeypatch.setattr(service.db.session, 'get', get)
     monkeypatch.setattr(service.db.session, 'add', lambda row: events.append(('add', row)))
     monkeypatch.setattr(service.db.session, 'commit', lambda: events.append(('commit', None)))

@@ -15,7 +15,7 @@ from app.integrations.registry.observability import (
 )
 from app.integrations.registry.providers.harbor.capabilities import CAPABILITIES, CAPABILITY_PROFILE
 from app.integrations.runtime.presentation import runtime_history_view, runtime_observation_state_view
-from app.integrations.runtime.repository import paginate_runtime_history
+from app.integrations.runtime.repository import RuntimeHistoryFilters, paginate_runtime_history
 from app.models.harbor import HarborInstance
 from app.models.integration import IntegrationBinding, IntegrationInstance
 from app.models.registry import RegistryCollectionState, RegistryWebhookEndpoint
@@ -383,9 +383,11 @@ def build_detail_context(
         str(instance.id),
         page=query.history_page,
         per_page=query.history_per_page,
-        trigger_type=query.history_trigger,
-        health_status=query.history_health,
-        readiness=query.history_readiness,
+        filters=RuntimeHistoryFilters(
+            trigger_type=query.history_trigger,
+            health_status=query.history_health,
+            readiness=query.history_readiness,
+        ),
     )
     latest_rows, _latest_pagination = paginate_runtime_history('registry', str(instance.id), page=1, per_page=5)
     latest_runtime = latest_rows[0] if latest_rows else None

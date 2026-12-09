@@ -1,20 +1,30 @@
 {% import "intelligence/components/_workspace.html" as intelligence_ui %}
-{% import "components/table_primitives.html" as table_ui %}
-{% import "components/loading_bar.html" as loading_bar %}
 {% import "components/info_tip.html" as info_tip %}
 {% import "components/table_label.html" as table_label %}
+{% import "intelligence/components/_alert_readiness_actions.html" as readiness_ui %}
 {% set guide_items = [
     "Ownership Boundary: Prometheus and Alertmanager own source evaluation, grouping, inhibition, and provider-native silences. KAORI owns operator workflow, governed channel delivery, evidence, history, and archive.",
     "Source recovery and operator closure are separate. Resolved Today does not prove case closure.",
     "Zero open cases does not prove source health or worker reconciliation success."
 ] %}
 {% if payload.provider_case_mode %}
-    {% set guide_items = guide_items + ['Provider-origin cases require an exact independently approved instance grant. Only committed read-only evidence is qualified; source freshness, recovery, mutation and delivery remain unavailable.'] %}
+    {% set guide_items = guide_items + ['Provider-origin cases require an exact independently approved instance grant. Fresh matching committed observations are distinct from admitted case history; source absence never establishes recovery. Operator controls require separate opt-in and exact decision scope; local firing delivery additionally requires independent destination approval.'] %}
+{% elif payload.global_overview %}
+    {% set guide_items = guide_items + ['Overview totals cover committed recommendation cases across Kubernetes, Object Storage and Artifact Registry. Provider-origin cases require exact-instance access in Active Alerts or Resolved and are excluded, not counted as zero.'] %}
 {% elif not payload.snapshot.available %}
     {% set guide_items = guide_items + ['Committed Evidence Review Required: One or more managed assets have no committed inventory observation within 24 hours.'] %}
 {% endif %}
 {% if payload.snapshot.serving_last_good %}
     {% set guide_items = guide_items + ['Last Good Snapshot Active: The latest provider refresh is stale or failed. Existing alert cases remain available from committed KAORI evidence while workers retry collection.'] %}
+{% endif %}
+{% if payload.tab == 'active' %}
+    {% set guide_items = guide_items + ['Triage: prioritize critical or source-unknown cases, acknowledge ownership where qualified, then review evidence and mitigation.'] %}
+{% endif %}
+{% if payload.tab == 'routing' and not payload.provider_case_mode %}
+    {% set guide_items = guide_items + ['Routing Guidance: keep policy scope narrow, bind only validated channels owned by the receiving team, and use repeat cadence for urgency while ACK and Silence manage operator control.'] %}
+{% endif %}
+{% if payload.tab == 'templates' and not payload.provider_case_mode %}
+    {% set guide_items = guide_items + ['Notification templates are shared provider/event resources. The retained alert scope applies to the Hero and Summary, not template ownership.'] %}
 {% endif %}
 {% set workspace_guide %}
     {{ info_tip.render('alert-operations-guide', 'Alert Operations Guide',
@@ -28,102 +38,20 @@
     'Alert Operations Workspace',
     {
     'overview': 'Review alert posture, delivery readiness, and operational evidence.',
-    'active': 'Review active cases, ownership, mitigation, and source evidence.',
+    'active': 'Triage and manage alerts in the selected scope.',
     'routing': 'Review routing policies and channel readiness without duplicating channel credentials.',
     'templates': 'Review and manage governed notification templates.',
     'silences': 'Review active delivery silences and their scope.',
     'resolved': 'Review recovery evidence, verification, and case closure.'
     }.get(payload.tab, 'Review alert operations and committed evidence.'),
     'shield-alert',
-    ('Read-only' if payload.provider_case_status == 'ready' else 'Scope or Evidence Required') if payload.provider_case_mode else payload.summary.active ~ ' Active',
+    (('Local UAT' if payload.local_case_reconcile else 'Scoped Cases') if payload.provider_case_status == 'ready' else 'Scope or Evidence Required') if payload.provider_case_mode else payload.summary.active ~ ' Active',
     'warning' if payload.provider_case_mode or payload.summary.active else 'normal',
     title_extra=workspace_guide
     ) %}
-    <div class="border-b border-outline-subtle bg-surface-card px-4 py-4 sm:px-5">
-        <div class="space-y-3">
-            <div class="min-w-0">
-                <h3 class="{{ table_ui.block_title_classes() }}">Operational Context</h3>
-                <p class="{{ table_ui.block_description_classes() }}">Choose the managed domain, provider and authorized asset scope.</p>
-            </div>
-            <form id="alert-intelligence-context-form"
-                  action="{{ url_for('alert_intelligence.index') }}"
-                  method="get"
-                  hx-get="{{ url_for('alert_intelligence.index') }}"
-                  hx-trigger="change"
-                  hx-target="#alert-intelligence-page-content"
-                  hx-select="#alert-intelligence-page-content"
-                  hx-swap="outerHTML show:none focus-scroll:false"
-                  hx-push-url="true"
-                  hx-indicator="#alert-intelligence-context-loading"
-                  hx-sync="this:replace"
-                  hx-disinherit="hx-indicator"
-                  class="{{ table_ui.filter_layout_classes() }}">
-                <input class="alert-intelligence-context-persistent"
-                       type="hidden"
-                       name="tab"
-                       value="{{ payload.tab }}">
-                <input class="alert-intelligence-context-persistent"
-                       type="hidden"
-                       name="severity"
-                       value="{{ payload.filters.severity }}">
-                <input class="alert-intelligence-context-persistent"
-                       type="hidden"
-                       name="workflow"
-                       value="{{ payload.filters.workflow }}">
-                <input class="alert-intelligence-context-persistent"
-                       type="hidden"
-                       name="source"
-                       value="{{ payload.filters.source }}">
-                <input class="alert-intelligence-context-persistent"
-                       type="hidden"
-                       name="q"
-                       value="{{ payload.filters.q }}">
-                <label class="min-w-0">
-                    <span class="{{ table_ui.filter_label_classes() }}">Domain</span>
-                    <select id="alert-intelligence-domain-select"
-                            name="domain"
-                            class="{{ table_ui.filter_select_classes() }}">
-                        {% for option in payload.domain_options %}
-                            <option value="{{ option.value }}"
-                                    {% if payload.domain == option.value %}selected{% endif %}>
-                                {{ option.label }}
-                            </option>
-                        {% endfor %}
-                    </select>
-                </label>
-                {% if payload.provider_case_mode %}
-                    <label class="min-w-0">
-                        <span class="{{ table_ui.filter_label_classes() }}">Provider</span>
-                        <select name="provider" class="{{ table_ui.filter_select_classes() }}">
-                            <option value="">Select Qualified Provider</option>
-                            {% for option in payload.provider_options %}
-                                <option value="{{ option.value }}"
-                                        {% if payload.selected_provider == option.value %}selected{% endif %}>{{ option.label }}</option>
-                            {% endfor %}
-                        </select>
-                    </label>
-                {% endif %}
-                <label class="min-w-0">
-                    <span class="{{ table_ui.filter_label_classes() }}">{{ 'Instance' if payload.provider_case_mode else 'Asset Scope' }}</span>
-                    <select id="alert-intelligence-asset-select"
-                            name="asset"
-                            class="{{ table_ui.filter_select_classes() }}">
-                        {% for option in payload.assets %}
-                            <option value="{{ option.value }}"
-                                    {% if payload.selected_asset_key == option.value %}selected{% endif %}>
-                                {{ option.label }}
-                                {% if option.environment != 'Fleet scope' and option.environment != '-' %}· {{ option.environment }}{% endif %}
-                            </option>
-                        {% endfor %}
-                    </select>
-                </label>
-                <noscript>
-                    <button type="submit" class="{{ table_ui.action_classes() }}">Apply Context</button>
-                </noscript>
-            </form>
-            {{ loading_bar.render('alert-intelligence-context-loading', label='Refreshing Operational Context') }}
-        </div>
-    </div>
+    {% if payload.tab != 'overview' %}
+        {% include 'intelligence/partials/_alert_intelligence_context.html' %}
+    {% endif %}
     <div data-alert-intelligence-active-section="{{ payload.tab }}"
          class="bg-surface-card">
         {% if payload.provider_case_mode and payload.provider_case_status != 'ready' %}
@@ -133,13 +61,28 @@
                 {% set blocked_state_title = "Unable to Qualify Provider Cases" if payload.provider_case_status == 'unavailable' else "Select an Authorized Provider Instance" %}
                 {% set blocked_state_description = "Only exact approved instance grants can expose committed provider cases. Unavailable or missing evidence never proves source health." %}
                 {% include 'components/states/_blocked_state.html' %}
+                {% if payload.tab == 'overview' %}
+                    <div class="mt-4 flex flex-wrap items-center gap-2">{{ readiness_ui.coverage_button() }}</div>
+                {% endif %}
             </div>
+        {% elif payload.provider_case_mode and payload.tab == 'overview' %}
+            {% include 'intelligence/partials/_vault_provider_case_overview.html' %}
+        {% elif payload.provider_case_mode and payload.tab == 'resolved' %}
+            {% include 'intelligence/partials/_alert_provider_history.html' %}
+        {% elif payload.provider_case_mode and payload.tab == 'routing' and payload.local_routing is not none %}
+            {% include 'intelligence/partials/_vault_provider_routing.html' %}
         {% elif payload.provider_case_mode and payload.tab != 'active' %}
             <div class="p-5">
                 {% set blocked_state_icon = "shield-check" %}
-                {% set blocked_state_label = "Read-only" if payload.tab == 'overview' else "Reserved Plan" %}
-                {% set blocked_state_title = "Committed Provider Cases" if payload.tab == 'overview' else "Provider Lifecycle Not Qualified" %}
-                {% set blocked_state_description = "Review exact-instance committed cases in Active Alerts. Recovery, workflow mutations, notification routing, templates and silences are not qualified for this provider." %}
+                {% set blocked_state_label = "Reserved Plan" %}
+                {% set blocked_state_title = "Provider Lifecycle Not Qualified" %}
+                {% if payload.tab == 'routing' %}
+                    {% set blocked_state_description = "Scoped firing policies require local opt-in, an exact source binding and approved decision scope. No default delivery." %}
+                {% elif payload.tab == 'templates' %}
+                    {% set blocked_state_description = "Provider alerts use fixed redacted delivery content. Custom notification templates are not qualified for this source." %}
+                {% else %}
+                    {% set blocked_state_description = "KAORI delivery silences and provider-native silence mutation are not qualified for this source. Use the approved provider workflow separately." %}
+                {% endif %}
                 {% set blocked_state_action_url = url_for('alert_intelligence.index', domain=payload.domain, provider=payload.selected_provider, asset=payload.selected_asset_key, tab='active') %}
                 {% set blocked_state_action_label = "Review Active Cases" %}
                 {% include 'components/states/_blocked_state.html' %}
@@ -152,6 +95,9 @@
                 {% set blocked_state_description = "The requested Registry provider is unavailable, disabled, or no longer active. Select a valid provider to view its AlertCases; KAORI will not widen this scope." %}
                 {% set blocked_state_tone = "warning" %}
                 {% include 'components/states/_blocked_state.html' %}
+                {% if payload.tab == 'overview' %}
+                    <div class="mt-4 flex flex-wrap items-center gap-2">{{ readiness_ui.coverage_button() }}</div>
+                {% endif %}
             </div>
         {% elif payload.tab == 'active' %}
             {% include 'intelligence/partials/_alert_ops_active.html' %}

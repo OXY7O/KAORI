@@ -537,3 +537,15 @@ control and independent restart/readiness anomaly evidence remains separate.
 Provider transport details stay server-side; committed status contains only
 sanitized operational source errors. Normal UI reads committed snapshots and
 never queries Alertmanager or Metrics Source synchronously.
+
+## Title accessory presentation
+
+All eight Kubernetes Analytics routes follow role-specific title rules (#5845):
+readiness controls use Guide only; pre-workspace overview/summary titles use
+ordinary labels only; workspace titles use the Views count only; inner analysis
+and record/ranking titles use a label followed by Guide. Use existing shared
+macros. Counts, committed evidence, detached scope/actions, timestamps, source
+qualification, filters and lazy-loading contracts remain unchanged.
+
+The scoped readiness adapter renders the description of structured source
+warnings rather than their raw mapping; legacy plain-text warnings remain supported.

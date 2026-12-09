@@ -46,7 +46,7 @@ def test_full_lifecycle_roster_is_registered_before_admission_matrix() -> None:
 
 
 @pytest.mark.parametrize('domain_name', sorted(EXPECTED_DOMAINS))
-def test_direct_engine_requires_persisted_policy_across_every_domain(domain_name: str) -> None:
+def test_direct_engine_requires_persisted_policy_across_every_domain(archive_runtime_context, domain_name: str) -> None:
     with (
         patch(
             'app.platform_operations.data_lifecycle.retention.service.get_archive_domain',
@@ -65,7 +65,7 @@ def test_direct_engine_requires_persisted_policy_across_every_domain(domain_name
 
 
 @pytest.mark.parametrize('domain_name', sorted(EXPECTED_DOMAINS))
-def test_direct_engine_refuses_disabled_persisted_policy(domain_name: str) -> None:
+def test_direct_engine_refuses_disabled_persisted_policy(archive_runtime_context, domain_name: str) -> None:
     with (
         patch(
             'app.platform_operations.data_lifecycle.retention.service.get_archive_domain',
@@ -98,6 +98,7 @@ def test_direct_engine_refuses_disabled_persisted_policy(domain_name: str) -> No
     ],
 )
 def test_delivery_manual_archive_only_gate_precedes_archive_lock(
+    archive_runtime_context,
     trigger: str,
     scheduled: bool,
     operation_mode: str,
@@ -125,7 +126,7 @@ def test_delivery_manual_archive_only_gate_precedes_archive_lock(
 
 
 @pytest.mark.parametrize('trigger', ['manual', 'cli'])
-def test_delivery_safe_zero_record_manual_archive_path_remains_available(trigger: str) -> None:
+def test_delivery_safe_zero_record_manual_archive_path_remains_available(archive_runtime_context, trigger: str) -> None:
     stored = SimpleNamespace(
         enabled=True,
         schedule_enabled=False,
@@ -152,7 +153,7 @@ def test_delivery_safe_zero_record_manual_archive_path_remains_available(trigger
 
 
 @pytest.mark.parametrize('domain_name', ['notification_delivery', 'audit_event'])
-def test_archive_purge_denied_at_shared_service_boundary(domain_name: str) -> None:
+def test_archive_purge_denied_at_shared_service_boundary(archive_runtime_context, domain_name: str) -> None:
     with pytest.raises(RuntimeError, match='purge'):
         purge_expired_archives(domain_name=domain_name, retention_days=1, dry_run=False)
 

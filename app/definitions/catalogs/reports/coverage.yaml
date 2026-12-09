@@ -3,7 +3,7 @@ kind: report_coverage_catalog
 domains:
   - key: object_storage
     label: Object Storage Reports
-    description: Two canonical Object Storage report contracts are published; additional focused analytics contracts remain evidence-ready candidates.
+    description: Published object storage contracts; evidence-ready analytics candidates.
     icon: database
     status: Published
     tone: normal

@@ -12,13 +12,14 @@ from werkzeug.datastructures import MultiDict
 
 from app.common.registry_runtime_evidence import runtime_correlation_evidence_readiness
 from app.extensions.db import db
+from app.intelligence.authentication_recommendations import build_authentication_recommendation_findings
 from app.intelligence.catalog import INTELLIGENCE_CATALOG
 from app.intelligence.finding_presentation import (
+    _catalog_table_summary,
     build_affected_assets,
     build_affected_items,
     build_evidence_details,
     build_fix_steps,
-    compact_recommendation_summary,
     finding_scope_details,
     format_affected_summary,
     recommendation_detail_header_summary,
@@ -89,20 +90,6 @@ def _truncate_words(value: str | None, limit: int = 132) -> str:
     return f'{shortened or text[:limit].strip()}…'
 
 
-def _catalog_table_summary(value: str | None, limit: int = 72) -> str:
-    text = ' '.join(str(value or '').split())
-    if not text:
-        return 'Catalog evidence is available in View Rule.'
-    for marker in (' Examples:', ' Example:', ' Examples include:'):
-        if marker in text:
-            text = text.split(marker, 1)[0].rstrip(' .') + '.'
-            break
-    first_sentence = text.split('. ', 1)[0].strip()
-    if 24 <= len(first_sentence) <= limit:
-        return first_sentence.rstrip('.') + '.'
-    return compact_recommendation_summary(text, limit=limit)
-
-
 def _visible_filter_keys(page_mode: str) -> tuple[str, ...]:
     common = ('q', 'domain', 'provider', 'severity', 'category', 'source_kind', 'logic_type', 'signal_source')
     if page_mode == 'catalog':
@@ -132,6 +119,7 @@ def _base_payload(args: MultiDict[str, str], *, page_mode: str) -> dict[str, Any
 
     catalog = decorate_catalog_rules([normalize_rule(rule) for rule in INTELLIGENCE_CATALOG])
     evaluation_issues: list[str] = []
+    pki_readiness: dict[str, str] = {}
     source_items = (
         catalog
         if page_mode == 'catalog'
@@ -139,6 +127,7 @@ def _base_payload(args: MultiDict[str, str], *, page_mode: str) -> dict[str, Any
             get_active_recommendation_findings(
                 domain=filters['domain'] or None,
                 evidence_issues=evaluation_issues,
+                pki_readiness=pki_readiness,
             )
         )
     )
@@ -193,6 +182,7 @@ def _base_payload(args: MultiDict[str, str], *, page_mode: str) -> dict[str, Any
     return {
         'page_mode': page_mode,
         'evaluation_issues': evaluation_issues,
+        'pki_readiness': pki_readiness,
         'matching_findings': filtered if page_mode != 'catalog' else [],
         'active_filter_count': active_filter_count,
         'filters': filters,
@@ -283,6 +273,7 @@ def _build_recommendation_findings(
     catalog: list[dict[str, Any]],
     *,
     evidence_issues: list[str] | None = None,
+    pki_readiness: dict[str, str] | None = None,
 ) -> list[dict[str, Any]]:
     """Evaluate currently available catalog rules into actionable findings.
 
@@ -320,7 +311,12 @@ def _build_recommendation_findings(
     if any(key.startswith('registry.') for key in rules):
         collect('Artifact Registry', build_registry_recommendation_findings)
     if any(key.startswith('secrets_pki.') for key in rules) and _can_view_secrets_pki_intelligence():
-        collect('Secrets & PKI', build_secrets_pki_recommendation_findings)
+        collect(
+            'Secrets & PKI', lambda rules: build_secrets_pki_recommendation_findings(rules, readiness=pki_readiness)
+        )
+
+    if any(key.startswith('authentication.') for key in rules):
+        collect('Authentication', build_authentication_recommendation_findings)
 
     return _finalize_recommendation_findings(findings)
 
@@ -343,6 +339,7 @@ def get_active_recommendation_findings(
     limit: int | None = None,
     rule_keys: set[str] | None = None,
     evidence_issues: list[str] | None = None,
+    pki_readiness: dict[str, str] | None = None,
 ) -> list[dict[str, Any]]:
     """Return active catalog-backed findings for reusable product surfaces.
 
@@ -358,7 +355,7 @@ def get_active_recommendation_findings(
     if rule_keys is not None:
         catalog = [rule for rule in catalog if str(rule.get('rule_key')) in rule_keys]
 
-    findings = _build_recommendation_findings(catalog, evidence_issues=evidence_issues)
+    findings = _build_recommendation_findings(catalog, evidence_issues=evidence_issues, pki_readiness=pki_readiness)
 
     selected_asset = clean(asset_key)
     if selected_asset:
@@ -703,11 +700,12 @@ def classify_recommendation_readiness(
     issues: list[str],
     has_findings: bool,
     source_gaps: list[str] | None = None,
+    qualified_population: bool = False,
 ) -> str:
     """Source gaps are incomplete evidence; actual evaluator errors remain fail-closed."""
     if issues:
         return 'partial' if has_findings else 'unavailable'
-    if total == 0:
+    if total == 0 and not qualified_population:
         return 'not_collected'
     if recent < total or source_gaps:
         return 'partial'
@@ -760,12 +758,22 @@ def get_recommendations_payload(args: MultiDict[str, str], *, page_mode: str = '
                 issues.append('Registry Runtime: ' + runtime_evidence['title'])
             elif runtime_evidence['status'] != 'ready':
                 source_gaps.append('Registry Runtime: ' + runtime_evidence['title'])
+        pki_status = payload.get('pki_readiness', {}).get('status')
+        if pki_status == 'unavailable':
+            issues.append('Secrets & PKI: Stored Certificate Evidence Unavailable')
+        elif pki_status in ('incomplete', 'blocked', 'stale') or (
+            domain == 'secrets_pki' and pki_status == 'not_configured'
+        ):
+            source_gaps.append('Secrets & PKI: Stored Certificate Coverage Incomplete')
+        if domain == 'authentication':
+            source_gaps.append('Authentication: rule and case admission remain Reserved Plan')
         state = classify_recommendation_readiness(
             total=total,
             recent=recent,
             issues=issues,
             has_findings=bool(findings),
             source_gaps=source_gaps,
+            qualified_population=pki_status == 'ready',
         )
         payload['evidence_readiness'] = {
             'status': state,
@@ -773,7 +781,8 @@ def get_recommendations_payload(args: MultiDict[str, str], *, page_mode: str = '
             'recent_sources': recent,
             'issues': issues,
             'source_gaps': source_gaps,
-            'basis': '24-hour committed Inventory baseline; evaluator and scan coverage remain source-qualified',
+            'pki_population_status': pki_status,
+            'basis': '24-hour committed Inventory baseline and separately qualified stored PKI population evidence',
         }
         _apply_recommendation_payload(payload, findings)
     return payload

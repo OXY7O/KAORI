@@ -59,6 +59,9 @@ def test_user_management_posture_matches_permission_registry_overview_structure(
     assert 'Account &amp; Identity Posture' in summary
     assert 'grid gap-px bg-outline-subtle md:grid-cols-2 xl:grid-cols-4' in summary
     assert 'border-t border-outline-subtle bg-surface-hover' in summary
+    boundary_cards = summary.split('{% for icon, title, value, description in boundaries %}', 1)[1]
+    assert '<div class="min-w-0 flex-1">' in boundary_cards
+    assert 'flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5' in boundary_cards
     for label in ('Active Accounts', 'Inactive Accounts', 'Access Findings', 'Local Super Admins'):
         assert label in summary
     for label in ('Local Database', 'Directory', 'SSO Providers', 'Deleted & Restore'):
@@ -246,7 +249,8 @@ def test_reset_password_reuses_shared_security_surface_authority() -> None:
         assert direct_border not in template
 
     assert 'form.hidden_tag()' in template
-    assert 'Minimum 12 characters' in template
+    assert 'placeholder="Minimum " ~ form.password.flags.minlength ~ " characters"' in template
+    assert 'LOCAL_PASSWORD_MIN_LENGTH = 12' in read('app/access/authentication/password_policy.py')
     assert 'data-operation-submit' in template
     assert 'data-loading-label="Resetting password..."' in template
     assert 'sessions revoked on next request' in template
@@ -284,14 +288,20 @@ def test_reset_password_laptop_copy_density_preserves_security_semantics() -> No
     )
     for copy, budget in expected:
         assert len(copy) <= budget
-        assert template.count(copy) == 1
-        caption = re.search(r'<p class="([^"]+)">\s*' + re.escape(copy), template)
+        source_copy = copy.replace(
+            'Use 12+ characters',
+            'Use {{ form.password.flags.minlength }}+ characters',
+        )
+        assert template.count(source_copy) == 1
+        caption = re.search(r'<p class="([^"]+)">\s*' + re.escape(source_copy), template)
         assert caption, copy
         assert 'text-xs leading-5' in caption.group(1)
         assert not any(token in caption.group(1) for token in ('whitespace-nowrap', 'truncate', 'line-clamp'))
 
+    assert 'LOCAL_PASSWORD_MIN_LENGTH = 12' in read('app/access/authentication/password_policy.py')
+
     for preserved in (
-        'Minimum 12 characters',
+        'placeholder="Minimum " ~ form.password.flags.minlength ~ " characters"',
         'form.hidden_tag()',
         "operational_callout.semantic_surface_classes('warning')",
         "operational_callout.semantic_surface_classes('normal')",
@@ -409,13 +419,14 @@ def test_uat_review2_user_form_guide_and_delete_copy() -> None:
     assert "variant='guide'" in form
     assert "placement='right'" in form
     assert "if mode == 'create'" in form
-    assert 'Use at least 12 characters and a unique passphrase.' in form
+    assert ("'Use at least ' ~ form.password.flags.minlength ~ ' characters and a unique passphrase.'") in form
     assert 'Confirm the initial password exactly before creating the account.' in form
     assert '12+ characters; use a unique passphrase.</p>' not in form
     assert 'Repeat the initial password exactly before submitting the account.</p>' not in form
     assert 'autocomplete="new-password"' in form
     assert 'form.confirm_password(' in form
-    assert 'Minimum 12 characters' in form
+    assert 'placeholder="Minimum " ~ form.password.flags.minlength ~ " characters"' in form
+    assert 'LOCAL_PASSWORD_MIN_LENGTH = 12' in read('app/access/authentication/password_policy.py')
     assert 'form.password(' in form
     assert 'KAORI changes enter Activity Audit.' in form
     assert 'Manage external identity providers and admission.' in form
@@ -500,17 +511,34 @@ def test_access_user_and_reset_password_fields_keep_explicit_labels() -> None:
     assert 'data-operation-submit' in reset_form
 
 
-def test_account_identity_overview_guide_preserves_credential_and_lifecycle_authority() -> None:
+def test_user_directory_guide_preserves_credential_and_lifecycle_authority() -> None:
     from jinja2 import Environment
 
-    source = read('app/templates/access/users/partials/_summary_cards.html')
+    summary = read('app/templates/access/users/partials/_summary_cards.html')
+    source = read('app/templates/access/users/partials/_directory.html')
+    Environment().parse(summary)
     Environment().parse(source)
-    assert '{% import "components/info_tip.html" as info_tip %}' in source
-    assert source.count("info_tip.render('account-identity-posture-guide'") == 1
-    assert source.index('>Account &amp; Identity Posture</h2>') < source.index(
-        "info_tip.render('account-identity-posture-guide'"
+    assert 'info_tip.render(' not in summary
+    summary_title = summary.split('<div class="flex flex-wrap items-center gap-2">', 1)[1].split('</div>', 1)[0]
+    label = re.search(
+        r"table_label\.metadata_label\(table_label\.count_text\(summary\.managed, 'Managed Account'\)"
+        r"\s*,\s*icon='users-round'\)",
+        summary_title,
     )
-    assert "variant='guide'" in source
+    assert label is not None
+    assert summary_title.index('>Account &amp; Identity Posture</h2>') < label.start()
+    assert 'pagination.total_items' not in summary_title
+    assert '{% import "components/info_tip.html" as info_tip %}' in source
+    assert source.count('info_tip.render(') == 1
+    title_group = source.split('<div class="flex flex-wrap items-center gap-2">', 1)[1].split('</div>', 1)[0]
+    heading_position = title_group.index('>User Directory</h2>')
+    results_position = title_group.index('table_label.result_count(pagination.total_items)')
+    guide_position = title_group.index("info_tip.render('user-directory-guide'")
+    assert heading_position < results_position < guide_position
+    assert "variant='guide'" in title_group
+    assert "placement='right'" in title_group
+    assert 'surface_ui.block_classes(allow_overflow=true)' in source
+    assert 'overflow-x-auto' in read('app/templates/access/users/partials/_table.html')
     for meaning in (
         'Directory and SSO providers own upstream credentials',
         'last active Super Admin is protected',

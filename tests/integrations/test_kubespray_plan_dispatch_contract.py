@@ -29,6 +29,7 @@ def _stub_qualified(monkeypatch: pytest.MonkeyPatch, *, outcome: str = 'qualifie
     preflight = SimpleNamespace(
         state='ready_for_review' if outcome != 'blocked' else 'blocked',
         facts_job_public_id='job-55',
+        inventory_store_binding='e' * 64,
         host_registry_fingerprint='b' * 64,
         host_access_fingerprint='c' * 64,
     )
@@ -46,6 +47,7 @@ def _stub_qualified(monkeypatch: pytest.MonkeyPatch, *, outcome: str = 'qualifie
         status='requires_independent_approval' if outcome != 'invalid_plan' else 'blocked',
         plan_fingerprint='a' * 64 if outcome != 'invalid_plan' else None,
         source_sha='1' * 40,
+        inventory_store_binding='f' * 64 if outcome == 'inventory_drift' else 'e' * 64,
         host_registry_fingerprint='b' * 64,
         host_access_fingerprint='d' * 64 if outcome == 'access_drift' else 'c' * 64,
         dispatch_parameters=lambda: {
@@ -54,6 +56,7 @@ def _stub_qualified(monkeypatch: pytest.MonkeyPatch, *, outcome: str = 'qualifie
             'source_sha': '1' * 40,
             'host_registry_fingerprint': 'b' * 64,
             'host_access_fingerprint': 'c' * 64,
+            'inventory_store_binding': 'e' * 64,
         },
     )
     monkeypatch.setattr(plan_dispatch, 'committed_kubespray_preflight', lambda connection: preflight)
@@ -87,6 +90,7 @@ def test_review_only_dispatch_uses_existing_job_worker_and_secret_safe_ids(monke
         'source_sha': '1' * 40,
         'host_registry_fingerprint': 'b' * 64,
         'host_access_fingerprint': 'c' * 64,
+        'inventory_store_binding': 'e' * 64,
     }
     assert params['resource_group'] == 'kubespray:plan-review:31'
     assert params['requested_by_user_id'] == 42
@@ -116,7 +120,7 @@ def test_unqualified_connection_never_creates_plan_job(monkeypatch, bad_change) 
     assert calls == []
 
 
-@pytest.mark.parametrize('outcome', ['blocked', 'missing_job', 'invalid_plan', 'access_drift'])
+@pytest.mark.parametrize('outcome', ['blocked', 'missing_job', 'invalid_plan', 'access_drift', 'inventory_drift'])
 def test_missing_host_evidence_or_invalid_plan_fails_before_enqueue(monkeypatch, outcome) -> None:
     calls = _stub_qualified(monkeypatch, outcome=outcome)
     with pytest.raises(plan_dispatch.KubesprayPlanNotQualified):

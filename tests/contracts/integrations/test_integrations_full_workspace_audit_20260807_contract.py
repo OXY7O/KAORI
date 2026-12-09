@@ -176,7 +176,11 @@ def test_runtime_observation_modal_matches_capability_record_detail_hierarchy() 
     assert 'p-5 sm:p-6' in runtime_modal
     assert 'border-t border-outline-subtle bg-surface-subtle px-5 py-4 sm:px-6' in runtime_modal
     assert 'data-kaori-capability-decision-summary' in capability
-    assert 'Contract Snapshot' in capability
+    assert "snapshot_marker='data-kaori-capability-contract-snapshot'" in capability
+    assert 'capability_detail.contract(context_rows,' in capability
+    shared = read('app/templates/integrations/components/_provider_capability_detail.html')
+    assert 'Capability Contract' in shared
+    assert 'data-kaori-provider-capability-contract' in shared
     assert "'summary': _runtime_primary_summary(" in presentation
 
 

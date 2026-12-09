@@ -68,7 +68,10 @@ class PrometheusHttpQueryClient:
 
             self._validate_response(response)
 
-            return response.json()
+            payload = response.json()
+            if not isinstance(payload, dict):
+                raise MetricsQueryError('Metrics Source returned a non-object JSON response.')
+            return payload
 
         except requests.exceptions.ConnectionError as exc:
             raise MetricsSourceConnectionError(str(exc)) from exc

@@ -1,6 +1,8 @@
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
+from dataclasses import replace
 from typing import Any
 
 from sqlalchemy import func, select
@@ -15,7 +17,14 @@ from app.access.authentication.identity_provider.configuration import (
     IdentityProviderConfiguration,
     apply_identity_provider_configuration,
     identity_provider_configuration_complete,
+    validate_identity_provider,
 )
+from app.access.authentication.identity_provider.credential_source import (
+    IdentityCredentialUnavailable,
+    credential_source,
+    database_service_secret,
+)
+from app.access.identity_providers.notifications import stage_identity_provider_mutation
 from app.access.rbac.policy import is_local_break_glass, role_is_access_admin_level, role_is_delegable_by_actor
 from app.access.rbac.service import assignable_roles_for_actor
 from app.common.pagination import PER_PAGE_OPTIONS, build_pagination_window, normalize_per_page, positive_int
@@ -74,6 +83,11 @@ def present_identity_provider(provider: IdentityProvider, *, identity_links: int
         credential_reference = str(config.get('client_secret_env') or 'Not Configured')
         connection = 'External Browser Authentication Application'
         projection = 'Pre-Provisioned'
+
+    if credential_source(provider) == 'database':
+        credential_reference = 'Encrypted Database'
+    elif credential_source(provider) == 'openbao':
+        credential_reference = 'Managed Secret Store'
 
     return {
         'record': provider,
@@ -246,16 +260,104 @@ def provider_default_role_assignment_error(
     return 'The selected JIT default role exceeds your delegation boundary.'
 
 
-def create_identity_provider(configuration: IdentityProviderConfiguration) -> IdentityProvider:
-    provider = IdentityProvider()
-    apply_identity_provider_configuration(provider, configuration)
-    db.session.add(provider)
+class IdentityProviderCredentialError(ValueError):
+    """Sanitized administrative credential validation failure."""
+
+
+def _credential_authority(provider: IdentityProvider) -> tuple[object, ...]:
+    config = provider.configuration_json or {}
+    return (
+        provider.key,
+        provider.provider_key,
+        provider.adapter_key,
+        config.get('server_uri'),
+        config.get('tls_mode'),
+        config.get('tls_trust_mode', 'system'),
+        config.get('tls_ca_pem'),
+        config.get('bind_dn'),
+        config.get('base_dn'),
+        config.get('client_id'),
+    )
+
+
+def database_credential_candidate(
+    configuration: IdentityProviderConfiguration,
+    service_secret: str | None,
+    existing: IdentityProvider | None = None,
+    *,
+    verify: bool = True,
+) -> IdentityProvider:
+    """Build an unpersisted candidate; never reuse a secret across authority changes."""
+    candidate = IdentityProvider()
+    apply_identity_provider_configuration(candidate, configuration)
+    if service_secret is None:
+        if existing is None or credential_source(existing) != 'database':
+            raise IdentityProviderCredentialError('Enter the provider service credential.')
+        if _credential_authority(existing) != _credential_authority(candidate):
+            raise IdentityProviderCredentialError('Re-enter the service credential when changing its authority.')
+        if verify:
+            try:
+                service_secret = database_service_secret(existing)
+            except IdentityCredentialUnavailable:
+                raise IdentityProviderCredentialError('Enter a replacement service credential.') from None
+    elif not service_secret.strip() or service_secret.startswith('enc:v1:') or len(service_secret) > 4096:
+        raise IdentityProviderCredentialError('Enter a valid provider service credential.')
+    config = dict(candidate.configuration_json)
+    config.pop('bind_password_env', None)
+    config.pop('client_secret_env', None)
+    config['credential_source'] = 'database'
+    candidate.configuration_json = config
+    if service_secret is not None:
+        candidate.service_credential = service_secret
+    if verify:
+        validate_identity_provider(candidate)
+    return candidate
+
+
+def legacy_credential_candidate(
+    configuration: IdentityProviderConfiguration, provider: IdentityProvider, *, verify: bool = False
+) -> IdentityProvider:
+    """Preserve existing legacy ownership; never send an old secret to a new authority."""
+    candidate = IdentityProvider()
+    apply_identity_provider_configuration(candidate, configuration)
+    source = credential_source(provider)
+    if source not in {'env', 'openbao'}:
+        raise IdentityProviderCredentialError('Enter a replacement service credential.')
+    old = provider.configuration_json or {}
+    new = candidate.configuration_json or {}
+    if _credential_authority(provider) != _credential_authority(candidate) or any(
+        old.get(name) != new.get(name) for name in ('bind_password_env', 'client_secret_env')
+    ):
+        raise IdentityProviderCredentialError('Enter a replacement credential when changing its authority.')
+    if source == 'openbao' and (verify or configuration.enabled):
+        raise IdentityProviderCredentialError('Validate the committed provider or enter a replacement credential.')
+    if verify:
+        validate_identity_provider(candidate)
+    return candidate
+
+
+@contextmanager
+def _identity_provider_mutation_transaction() -> Iterator[None]:
+    """Discard unfinished provider, session and audit changes together."""
+    completed = False
     try:
+        yield
+        completed = True
+    finally:
+        if not completed:
+            db.session.rollback()
+
+
+def create_identity_provider(
+    configuration: IdentityProviderConfiguration, *, actor: User, service_secret: str | None = None
+) -> tuple[IdentityProvider, dict[str, Any]]:
+    with _identity_provider_mutation_transaction():
+        provider = database_credential_candidate(configuration, service_secret)
+        db.session.add(provider)
+        db.session.flush()
+        feedback = stage_identity_provider_mutation(actor=actor, provider=provider, created=True, previous_enabled=None)
         db.session.commit()
-    except SQLAlchemyError:
-        db.session.rollback()
-        raise
-    return provider
+    return provider, feedback
 
 
 class ProviderIdentityRebindError(ValueError):
@@ -302,9 +404,12 @@ def revoke_disabled_provider_session_generations(provider: IdentityProvider) -> 
 def update_identity_provider(
     provider: IdentityProvider,
     configuration: IdentityProviderConfiguration,
-) -> tuple[IdentityProvider, int]:
+    *,
+    actor: User,
+    service_secret: str | None = None,
+) -> tuple[IdentityProvider, int, dict[str, Any]]:
     revoked_identity_count = 0
-    try:
+    with _identity_provider_mutation_transaction():
         # Serialize enabled-state transitions on the provider row. A plain
         # in-memory value loaded before a concurrent update is not authoritative.
         was_enabled = bool(
@@ -316,14 +421,33 @@ def update_identity_provider(
         # otherwise another request's committed state can remain stale here.
         db.session.refresh(provider)
         ensure_provider_identity_continuity(provider, configuration)
+        if service_secret is not None or credential_source(provider) == 'database':
+            candidate = database_credential_candidate(
+                configuration,
+                service_secret,
+                provider,
+                verify=service_secret is not None or configuration.enabled,
+            )
+            configuration = replace(configuration, configuration=candidate.configuration_json)
+            if service_secret is not None:
+                provider.service_credential = service_secret
+        else:
+            legacy_credential_candidate(configuration, provider)
         apply_identity_provider_configuration(provider, configuration)
+        # Conservatively invalidate every in-flight proof on a registry update,
+        # including disable/re-enable and configuration-only changes.
+        provider.authentication_revision += 1
         if was_enabled and not provider.enabled:
             revoked_identity_count = revoke_disabled_provider_session_generations(provider)
+        feedback = stage_identity_provider_mutation(
+            actor=actor,
+            provider=provider,
+            created=False,
+            previous_enabled=was_enabled,
+            revoked_identity_count=revoked_identity_count,
+        )
         db.session.commit()
-    except (SQLAlchemyError, ProviderIdentityRebindError):
-        db.session.rollback()
-        raise
-    return provider, revoked_identity_count
+    return provider, revoked_identity_count, feedback
 
 
 def commit_identity_projection() -> None:

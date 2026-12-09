@@ -6,7 +6,7 @@
     {% import "components/page_hero.html" as page_hero %}
     {% import "components/resource_detail_modal.html" as resource_detail_modal %}
     {% import "components/section_intro.html" as section_intro %}
-    <div class="space-y-6">
+    <div class="space-y-6" hx-history="false">
         <section class="{{ page_hero.shell_classes() }}">
             <div class="{{ page_hero.layout_classes() }}">
                 <div class="{{ page_hero.content_classes() }}">
@@ -15,14 +15,14 @@
                         <p class="mt-2 {{ page_hero.description_classes() }}">Review auth events, admin actions, and operational audit evidence.</p>
                         <div class="{{ page_hero.metadata_row_classes() }}">
                             {{ page_hero.meta_label('list-checks', summary.events_24h ~ ' Events · 24H') }}
-                            {{ page_hero.meta_label('users-round', summary.actors_24h ~ ' Actors · 24H') }}
+                            {{ page_hero.meta_label('users-round', summary.actors_24h ~ ' Actor Keys · 24H') }}
                             {{ page_hero.meta_label('lock-keyhole', 'Read Only') }}
                         </div>
                     {% endcall %}
                 </div>
                 {% if current_user.has_permission('platform_operations.view_data_lifecycle') %}
-                    {{ page_hero.context_card('Administrative evidence posture',
-                                        'Administrative Evidence',
+                    {{ page_hero.context_card('Activity evidence posture',
+                                        'Activity Evidence',
                                         'Evidence Availability',
                                         summary.posture_label,
                                         summary.posture_tone,
@@ -35,8 +35,8 @@
                     'archive-restore'
                     ) }}
                 {% else %}
-                    {{ page_hero.context_card('Administrative evidence posture',
-                                        'Administrative Evidence',
+                    {{ page_hero.context_card('Activity evidence posture',
+                                        'Activity Evidence',
                                         'Evidence Availability',
                                         summary.posture_label,
                                         summary.posture_tone,

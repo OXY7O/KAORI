@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 from flask_wtf import FlaskForm
 from wtforms import SelectField, StringField, TextAreaField
 from wtforms.validators import DataRequired, Length, Optional, Regexp
@@ -20,6 +22,7 @@ from app.integrations.source_control.source_control.providers.github.public_auto
     SOURCE_CANDIDATE_SHA,
 )
 from app.kubernetes.cluster.constants import ENVIRONMENTS
+from app.models.integration import IntegrationInstance
 
 
 class AnsibleSourceConnectionForm(FlaskForm):
@@ -81,3 +84,60 @@ class AnsibleSourceConnectionForm(FlaskForm):
         )
         require_registration_policy(values)
         return values
+
+
+def _ansible_connection_form_values(connection: IntegrationInstance) -> dict[str, Any]:
+    source = connection.metadata_json if isinstance(connection.metadata_json, dict) else {}
+    return {
+        'name': connection.name,
+        'description': connection.description or '',
+        'environment': connection.environment,
+        'profile_key': source.get('profile_key') or '',
+        'repository': source.get('source_repository') or '',
+        'revision': source.get('source_sha') or '',
+        'ansible_core_version': source.get('ansible_core_version') or '',
+        'ansible_runner_version': source.get('ansible_runner_version') or '',
+        'kubespray_release': source.get('kubespray_release') or '',
+        'execution_environment_digest': source.get('execution_environment_digest') or '',
+    }
+
+
+def preserve_historical_source_choices(form: AnsibleSourceConnectionForm, persisted: dict[str, Any]) -> None:
+    for field in (
+        form.environment,
+        form.profile_key,
+        form.ansible_core_version,
+        form.ansible_runner_version,
+        form.kubespray_release,
+    ):
+        # Historical choice is visible, but require_registration_policy still rejects it.
+        old = str(persisted.get(field.name) or '')
+        choices = field.choices or []
+        if not isinstance(choices, list):
+            raise ValueError('Ansible registration choices are unqualified.')
+        if old and old not in {choice[0] for choice in choices}:
+            field.choices = [*choices, (old, old + ' (historical)')]
+
+
+def _ansible_registration_validation_message(form: AnsibleSourceConnectionForm) -> str:
+    """Return safe labels, never user-entered values or raw validation errors."""
+    if 'csrf_token' in form.errors:
+        return 'Form session expired. Reload the page and retry Validate Source.'
+    labels = {
+        'name': 'Connection Name',
+        'environment': 'Environment',
+        'description': 'Description',
+        'profile_key': 'Automation Profile',
+        'repository': 'Git Repository',
+        'revision': 'Git Commit SHA',
+        'ansible_core_version': 'Ansible Core Version',
+        'ansible_runner_version': 'Ansible Runner Version',
+        'kubespray_release': 'Kubespray Release',
+        'execution_environment_digest': 'Execution Environment Digest',
+    }
+    invalid = [label for field, label in labels.items() if field in form.errors]
+    if not invalid:
+        return 'Review required fields before continuing.'
+    visible = ', '.join(invalid[:3])
+    suffix = f' (+{len(invalid) - 3} other fields)' if len(invalid) > 3 else ''
+    return f'Review required fields: {visible}{suffix} before continuing.'

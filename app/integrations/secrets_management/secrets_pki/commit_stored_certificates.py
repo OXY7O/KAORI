@@ -8,6 +8,7 @@ from datetime import UTC, datetime
 from sqlalchemy import select
 
 from app.extensions.db import db
+from app.integrations.secrets_management.secrets_pki.commit_transaction import rollback_incomplete_evidence_commit
 from app.integrations.secrets_management.secrets_pki.providers.vault.pki_public_evidence import (
     parse_approved_pki_mounts,
 )
@@ -82,7 +83,7 @@ def commit_stored_pki_certificates(
 ) -> StoredCertificateCommitSummary:
     """One complete authorized mount commit; never infer unlisted certificate revocation."""
     _validate(evidence)
-    try:
+    with rollback_incomplete_evidence_commit():
         identity = db.session.execute(
             select(IntegrationInstance).where(IntegrationInstance.id == integration_instance_id).with_for_update()
         ).scalar_one_or_none()
@@ -176,14 +177,11 @@ def commit_stored_pki_certificates(
         state.last_error = None
         db.session.commit()
         return StoredCertificateCommitSummary(len(observed), missing, committed)
-    except Exception:
-        db.session.rollback()
-        raise
 
 
 def mark_stored_pki_certificates_failed(integration_instance_id: int, mount: str) -> None:
     """Record only sanitized failure, preserving prior authoritative PKI history."""
-    try:
+    with rollback_incomplete_evidence_commit():
         if len(parse_approved_pki_mounts(mount)) != 1:
             return
         provider = VaultInstance.query.filter_by(integration_instance_id=integration_instance_id).first()
@@ -209,6 +207,3 @@ def mark_stored_pki_certificates_failed(integration_instance_id: int, mount: str
         state.status = 'stale' if state.last_committed_at else 'failed'
         state.last_error = 'Stored PKI certificate collection unavailable; prior history retained.'
         db.session.commit()
-    except Exception:
-        db.session.rollback()
-        raise

@@ -2,9 +2,8 @@
 
 import ast
 from pathlib import Path
-from types import SimpleNamespace
 
-from jinja2 import Environment
+from jinja2 import Environment, FileSystemLoader
 
 ROOT = Path(__file__).resolve().parents[3]
 REGISTRY_PATH = ROOT / 'app/templates/access/identity_providers/partials/_registry.html'
@@ -30,21 +29,32 @@ def test_registry_root_is_frameless_when_embedded_but_standalone_is_framed() -> 
 
     root_start = registry.index('<section id="identity-provider-registry"')
     root_end = registry.index('>', root_start) + 1
-    root = Environment().from_string(registry[root_start:root_end])
-    table = SimpleNamespace(block_classes=lambda: 'rounded-xl border shadow-sm')
+    environment = Environment(
+        loader=FileSystemLoader(ROOT / 'app/templates'),
+        autoescape=True,
+    )
+    root = environment.from_string(registry[root_start:root_end])
+    table = environment.get_template('components/table_primitives.html').module
 
     embedded = root.render(table_ui=table, embedded=True)
     standalone = root.render(table_ui=table, embedded=False)
     assert 'rounded-xl' not in embedded
-    assert 'border shadow-sm' not in embedded
-    assert 'rounded-xl border shadow-sm' in standalone
+    assert 'border-outline-default' not in embedded
+    assert 'shadow-sm' not in embedded
+    assert 'overflow-visible' not in embedded
+    assert 'overflow-visible' in standalone
+    assert 'rounded-xl' in standalone
+    assert 'border-outline-default' in standalone
+    assert 'bg-surface-card' in standalone
+    assert 'shadow-sm' in standalone
 
 
 def test_workspace_owns_frame_without_disturbing_registry_interactions() -> None:
     workspace = (ROOT / 'app/templates/access/identity_providers/partials/_workspace.html').read_text(encoding='utf-8')
     registry = REGISTRY_PATH.read_text(encoding='utf-8')
 
-    assert 'class="{{ table_ui.block_classes() }}"' in workspace
+    assert 'class="{{ table_ui.block_classes(allow_overflow=true) }}"' in workspace
+    assert 'else table_ui.block_classes(allow_overflow=true)' in registry
     assert '{% set embedded = true %}' in workspace
     assert 'partials/_tabs.html' in workspace
     assert 'partials/_registry.html' in workspace

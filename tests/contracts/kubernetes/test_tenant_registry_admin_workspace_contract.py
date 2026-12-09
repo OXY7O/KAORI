@@ -1140,7 +1140,8 @@ def test_committed_tenant_snapshot_is_separate_from_on_demand_live_provider_conn
         not in base
     )
     assert 'Provider Operations Restricted' in base
-    assert 'Review Cluster Integrations' in base
+    assert 'cluster_blocked_action_label = "Open Cluster Integrations"' in base
+    assert "if current_user.is_authenticated and current_user.has_permission('integrations.manage') else none" in base
     assert 'KAORI state stays available. Provider mutations wait for a Ready, reachable integration.' not in base
 
     assert 'registered_clusters = (' in service
@@ -1152,6 +1153,7 @@ def test_tenant_discovery_reads_provider_live_and_adopts_only_after_human_prefli
     routes = tenant_routes_source()
     admin = read('app/templates/kubernetes/tenant/partials/_tenant_admin_workspace.html')
     service = tenant_discovery_source()
+    provider_reads = read('app/kubernetes/tenant/discovery_reads.py')
     cutover = read('app/kubernetes/tenant/allocation_cutover.py')
     template = read('app/templates/kubernetes/tenant/partials/_tenant_discovery.html')
     preflight = read('app/templates/kubernetes/tenant/partials/_tenant_adoption_preflight.html')
@@ -1164,10 +1166,12 @@ def test_tenant_discovery_reads_provider_live_and_adopts_only_after_human_prefli
     assert "('discovery', 'Discovery', 'radar'" in admin
     assert '_tenant_discovery.html' in admin
 
-    assert 'list_namespace(_request_timeout=5)' in service
-    assert 'list_cluster_custom_object(' in service
+    assert 'read_namespace_evidence(cluster)' in service
+    assert 'read_capsule_evidence(client)' in service
+    assert 'list_namespace(_request_timeout=5)' in provider_reads
+    assert 'list_cluster_custom_object(' in provider_reads
     assert 'get_cluster_custom_object(' in service
-    assert "'capsule.clastix.io'" in service
+    assert "'capsule.clastix.io'" in provider_reads
     assert "'native_kubernetes'" in service
     assert "'Discovered'" in service
     assert "'Managed'" in service
@@ -1185,6 +1189,7 @@ def test_tenant_discovery_reads_provider_live_and_adopts_only_after_human_prefli
         'delete_cluster_custom_object(',
     ):
         assert provider_mutation not in discovery_only
+        assert provider_mutation not in provider_reads
 
     assert 'reconcile_adopted_native_allocation(' in service
     assert "'allocation_control_state': 'provider_mirrored_policy'" in service
@@ -1227,7 +1232,7 @@ def test_tenant_discovery_reads_provider_live_and_adopts_only_after_human_prefli
     assert 'Allocation Overview' in preflight
     assert 'lg:grid-cols-2' in preflight
     assert 'lg:col-span-2' in preflight
-    assert 'lg:max-w-[62%]' in preflight
+    assert 'flex max-w-40 flex-wrap items-start justify-end gap-1.5 self-start' in preflight
     assert 'lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,1.15fr)]' not in preflight
     assert 'Effective Allocation' in preflight
     assert 'Live provider values' in preflight

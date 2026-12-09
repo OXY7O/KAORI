@@ -51,7 +51,6 @@ def validate_binding(
             commit=commit,
         )
 
-    binding.validation_profile = profile.profile_key
     attempted_at = datetime.now(UTC)
     matched_series = 0
     matched_signal: str | None = None
@@ -90,6 +89,7 @@ def validate_binding(
             attempted_at=attempted_at,
         )
 
+    binding.validation_profile = profile.profile_key
     binding.last_validated_at = attempted_at
     if commit:
         _commit_or_rollback()

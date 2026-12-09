@@ -1,0 +1,215 @@
+#!/usr/bin/env bash
+# Shared local fresh-target context (#5574); not a production installer.
+root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd -P)
+source "$root/scripts/devcontainer/cli-presentation.sh"
+image='docker.io/openbao/openbao@sha256:ba4b133eb9586630024e71a617e66f37f29cc3534cdd46a6233e098ceded8dc9'
+
+abort() {
+  printf 'KAORI fresh install: ABORT: %s\n' "$*" >&2
+  exit 1
+}
+
+fresh_context() {
+  project="$1"
+  [[ "$project" =~ ^kaori-dev-fresh-[a-z0-9][a-z0-9-]{0,23}$ ]] ||
+    abort 'select a unique kaori-dev-fresh-* project'
+  [[ -z "${KAORI_PORTABLE_PROJECT:-}" || "$project" = "$KAORI_PORTABLE_PROJECT" ]] ||
+    abort 'portable operator target differs'
+  [[ "$root" != /mnt/[a-zA-Z]/* ]] ||
+    abort 'use a separate checkout on the Linux filesystem, not a Windows drive'
+  state="$HOME/.kaori-dev/fresh/$project"
+}
+
+check_port() {
+  [[ "$1" =~ ^[0-9]{4,5}$ && "$1" != 0* ]] ||
+    abort 'supply an alternate loopback port (1024-65535, not 5000)'
+  (( $1 >= 1024 && $1 <= 65535 )) || abort 'invalid loopback port'
+  if [[ "$1" = 5000 && ! "$project" =~ ^kaori-dev-fresh-vscode-[0-9a-f]{16}$ ]]; then
+    abort 'port 5000 is reserved for the automatically bound VS Code target'
+  fi
+}
+
+# Common read-only target identity guard. A receipt proves local target binding,
+# not runtime readiness; callers still own source, cluster and lifecycle checks.
+require_native_target() {
+  local receipt mode
+  [[ -d "$state" && ! -L "$state" &&
+     "$(stat -c %u:%a "$state")" = "$(id -u):700" ]] ||
+    abort 'private native target state unavailable'
+  for receipt in checkout install-mode web-port; do
+    [[ -f "$state/$receipt" && ! -L "$state/$receipt" &&
+       "$(stat -c %u:%a:%h "$state/$receipt")" = "$(id -u):600:1" ]] ||
+      abort "invalid native target receipt: $receipt"
+  done
+  [[ "$(cat "$state/checkout")" = "$root" ]] ||
+    abort 'target belongs to another checkout'
+  mode=$(cat "$state/install-mode")
+  [[ "$mode" = native || "$mode" = native-recovery ]] ||
+    abort 'legacy ENV Compose target retired; native target required'
+  check_port "$(cat "$state/web-port")"
+}
+
+# Fresh native PostgreSQL roots never live in the application checkout.
+# Older installed targets must retain their original source/layout; do not
+# silently import, copy or recreate their credentials on this candidate.
+require_native_db_credentials() {
+  local directory="$state/postgres-credentials" asset
+  [[ -d "$directory" && ! -L "$directory" &&
+     "$(stat -c %u:%a "$directory")" = "$(id -u):700" ]] ||
+    abort 'private native PostgreSQL credential directory unavailable; preserve original source and state'
+  for asset in postgres-bootstrap.env postgres-migrate.env; do
+    [[ ! -e "$root/secrets/devcontainer/$asset" && ! -L "$root/secrets/devcontainer/$asset" ]] ||
+      abort 'unexpected checkout-local PostgreSQL credential; preserve original source and state'
+    [[ -f "$directory/$asset" && ! -L "$directory/$asset" && -s "$directory/$asset" &&
+       "$(stat -c %u:%a:%h "$directory/$asset")" = "$(id -u):600:1" ]] ||
+      abort 'invalid private native PostgreSQL credential custody'
+  done
+}
+
+# Never inherit current project/database/runtime selectors from another
+# checkout. Preserve only Docker connectivity and host execution context.
+docker_local() {
+  local -a vars=("PATH=$PATH" "HOME=$HOME")
+  local key
+  for key in DOCKER_HOST DOCKER_CONTEXT DOCKER_CONFIG DOCKER_TLS_VERIFY \
+    DOCKER_CERT_PATH XDG_RUNTIME_DIR SSH_AUTH_SOCK WSL_INTEROP WSL_DISTRO_NAME TERM \
+    KAORI_FRESH_PROJECT KAORI_FRESH_WEB_PORT KAORI_FRESH_DB_ENV_FILE \
+    KAORI_FRESH_PG_TLS_DIR KAORI_FRESH_PUBLIC_CA_FILE KAORI_FRESH_FRONTEND_DIR KAORI_FRESH_NATIVE_DIR KAORI_SECRET_STORE_IMAGE \
+    KAORI_SECRET_STORE_ENV_FILE KAORI_SECRET_STORE_CONFIG_DIR KAORI_SECRET_STORE_AUDIT_DIR \
+    KAORI_PORTABLE_PROJECT KAORI_PORTABLE_SOURCE KAORI_PORTABLE_HOST_ROOT KAORI_PORTABLE_EDITOR
+  do
+    if [[ -v "$key" ]]; then vars+=("$key=${!key}"); fi
+  done
+  if [[ -n "${KAORI_PORTABLE_PROJECT:-}" ]]; then
+    env -i "${vars[@]}" python3 -I "$root/scripts/devcontainer/portable_docker.py" "$@"
+  else
+    env -i "${vars[@]}" docker "$@"
+  fi
+}
+
+
+# The local native target uses the same independently generated Redis
+# service authority as the server. A recovery re-delivers the exact
+# protected scope before Redis starts; partial delivery is not replayable.
+prepare_local_redis() {
+  local selector="$1"
+  python3 -I - "$state" "$selector" <<'PY' || abort 'Redis service material delivery failed'
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import stat
+import sys
+from urllib.parse import unquote, urlsplit
+
+
+def require(condition):
+    if not condition:
+        raise ValueError()
+
+
+def private(info, *, empty=False):
+    require(stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid()
+            and stat.S_IMODE(info.st_mode) == 0o600 and info.st_nlink == 1)
+    require(info.st_size == 0 if empty else 0 < info.st_size <= 8192)
+
+
+try:
+    target = Path(sys.argv[1])
+    directory = target / 'redis'
+    env_file = directory / 'redis.env'
+    acl = directory / 'users.acl'
+    info = directory.lstat()
+    require(stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid()
+            and stat.S_IMODE(info.st_mode) == 0o700 and not os.path.lexists(acl))
+    fd = os.open(env_file, os.O_WRONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, 'w', encoding='ascii') as stream:
+        private(os.fstat(stream.fileno()), empty=True)
+        selector = sys.argv[2]
+        if selector == 'fresh':
+            password = secrets.token_hex(32)
+        else:
+            fd = os.open(target / 'startup/redis-clients.json', os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+            with os.fdopen(fd, 'r', encoding='utf-8') as source:
+                private(os.fstat(source.fileno()))
+                envelope = json.load(source)
+            require(set(envelope) == {'version', 'material'} and type(envelope['version']) is int)
+            require(str(envelope['version']) == selector and 1 <= envelope['version'] <= 2147483647)
+            material = envelope['material']
+            indices = {'REDIS_URL': 0, 'CELERY_BROKER_URL': 1, 'RATELIMIT_STORAGE_URI': 2, 'CELERY_RESULT_BACKEND': 3}
+            require(set(material) == {'schema', *indices}
+                    and material['schema'] == 'kaori.secrets.kv2.redis_client_connections.v1')
+            password = None
+            for name, index in indices.items():
+                url = urlsplit(material[name])
+                candidate = unquote(url.password or '')
+                require(url.scheme == 'redis' and url.hostname == 'redis' and url.port == 6379
+                        and url.path == f'/{index}' and url.username == '' and not url.query and not url.fragment)
+                require(password is None or candidate == password)
+                password = candidate
+        require(isinstance(password, str) and re.fullmatch(r'[A-Za-z0-9_-]{32,256}', password))
+        stream.write('REDIS_PASSWORD=' + password + '\n')
+        stream.flush()
+        os.fsync(stream.fileno())
+    fd = os.open(acl, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, 'w', encoding='ascii') as stream:
+        stream.write('user default on #' + hashlib.sha256(password.encode()).hexdigest() + ' ~* &* +@all\n')
+        stream.flush()
+        os.fsync(stream.fileno())
+except Exception:
+    raise SystemExit('ABORT: private Redis service material not delivered; preserve target.') from None
+PY
+  docker_local run --rm --network none --user 0 --entrypoint sh \
+    --mount "type=bind,source=$state/redis,target=/material" redis:7-alpine \
+    -ec 'chown "$(id -u redis):$(id -g redis)" /material/users.acl'
+}
+
+verify_local_redis() {
+  "${compose[@]}" exec -T redis sh -ec '
+    test -n "$REDIS_PASSWORD"
+    test "$(REDISCLI_AUTH="$REDIS_PASSWORD" redis-cli --raw ping)" = PONG
+    unauth=$(env -u REDISCLI_AUTH redis-cli --raw ping 2>/dev/null || true)
+    case "$unauth" in NOAUTH*) ;; *) exit 1 ;; esac
+    wrong=$(REDISCLI_AUTH=invalid-local-probe redis-cli --raw ping 2>/dev/null || true)
+    case "$wrong" in NOAUTH*|WRONGPASS*) ;; *) exit 1 ;; esac
+  ' || abort 'authenticated Redis positive/negative checks failed'
+  cli_evidence 'Redis authentication verified' 'NATIVE_REDIS_AUTHENTICATION=PASS'
+}
+
+prepare_frontend() {
+  # The existing workspace initialization owns the shared dependency volume.
+  # Wait for its ownership handoff before running the non-root builder.
+  local ready=false
+  for _ in {1..30}; do
+    if "${compose[@]}" exec -T -u vscode workspace test -w /workspace/kaori/node_modules; then
+      ready=true
+      break
+    fi
+    sleep 2
+  done
+  [[ "$ready" = true ]] || abort 'frontend dependency volume is not writable by vscode'
+  "${compose[@]}" run --rm --no-deps frontend-assets
+  # Verify from the serving runtime, not merely the builder.
+  "${compose[@]}" exec -T -u vscode workspace test -s /workspace/kaori/app/static/css/output.css
+  "${compose[@]}" exec -T -u vscode workspace test -s /workspace/kaori/app/static/vendor/manifest.json
+  git -C "$root" diff --quiet -- app/static/css app/static/vendor app/static/fonts ||
+    abort 'frontend preparation changed tracked source; inspect rather than reset'
+  cli_evidence 'Application assets prepared' 'FRONTEND_ASSETS=PASS'
+}
+
+# Observe worker replies before Beat is permitted to start.
+verify_worker_replies() {
+  bash "$root/scripts/devcontainer/fresh-compose.sh" "$project" exec -T -u vscode workspace \
+    python -m scripts.devcontainer.worker_readiness
+}
+
+# Observe the complete running runtime without activation.
+verify_workers() {
+  local running_beat
+  verify_worker_replies
+  running_beat=$(bash "$root/scripts/devcontainer/fresh-compose.sh" "$project" ps --status running --services beat)
+  [[ "$running_beat" = beat ]] || abort 'Beat container is not running'
+  cli_evidence 'Task scheduler verified' 'BEAT_CONTAINER=PASS'
+}

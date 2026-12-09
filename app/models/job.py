@@ -1,10 +1,10 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, ClassVar
 from uuid import uuid4
 
-from sqlalchemy import CheckConstraint, Index, UniqueConstraint
+from sqlalchemy import CheckConstraint, Index, Table, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.extensions.db import db
@@ -15,6 +15,9 @@ if TYPE_CHECKING:
 
 class JobExecution(db.Model):
     """Canonical lifecycle record for every asynchronous KAORI operation."""
+
+    if TYPE_CHECKING:
+        __table__: ClassVar[Table]
 
     __tablename__ = 'job_executions'
     __table_args__ = (

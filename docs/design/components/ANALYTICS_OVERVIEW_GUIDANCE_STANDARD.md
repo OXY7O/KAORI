@@ -184,3 +184,24 @@ They must not imply Normal health.
 Every Analytics interpretation invocation must declare `role=` explicitly.
 Do not add `semantic=true`, domain-local icon color maps, or duplicated raw
 brand icon geometry. Shared-role regression tests enforce this contract.
+
+## Kubernetes Analytics title accessories (#5845)
+
+Apply the following role-specific header rules to Overview, Usage, Capacity,
+Workloads, Storage, Consumers, Forecast, and Alerts & Anomalies:
+
+- Controls & Data Readiness: contextual Guide only; no ordinary metadata label.
+- Primary pre-workspace overview/summary: ordinary count, status, or evidence
+  label only; no Guide.
+- Workspace: existing Views count only; no Guide.
+- Inner analysis, tab content, filtered records, and ranking headers: meaningful
+  status/count/evidence label followed by contextual Guide.
+
+Reuse the canonical table label and info tip macros, responsive title wrapping,
+and existing title accessory slot. Preserve detached scope/actions, timestamps,
+unavailable states, nested metrics, modal subheadings, and loading skeletons.
+Resource counts describe rendered resource types, not measurement health.
+Unavailable snapshots retain Unknown status before Guide.
+
+Structured Metrics Source warnings display only the operator-facing description
+(or a neutral fallback), never a serialized mapping or permission metadata.

@@ -4,9 +4,11 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from app.extensions.db import db
 from app.integrations.deletion import DeletionBlocked, asset_owner_deletion_guard
+from app.integrations.origin_approval import canonical_external_origin
 from app.integrations.registry.providers.harbor.application.contracts import HarborRegistrationInput
+from app.integrations.registry.providers.harbor.application.registration import verify_registration_proof
 from app.integrations.registry.providers.harbor.client import HarborClient
-from app.integrations.registry.providers.harbor.contracts import HarborConnectionResult
+from app.integrations.registry.providers.harbor.contracts import HarborConnectionResult, HarborConnectionSpec
 from app.integrations.registry.providers.harbor.transport_policy import validate_harbor_endpoint
 from app.models.harbor import HarborInstance
 from app.models.integration import IntegrationBinding, IntegrationInstance
@@ -19,12 +21,15 @@ def get_harbor_instance(instance_id: int) -> HarborInstance | None:
 
 def test_harbor_connection(values: HarborRegistrationInput) -> HarborConnectionResult:
     client = HarborClient(
-        endpoint=values.endpoint,
-        auth_type=values.auth_type,
-        username=values.username,
-        password=values.password,
-        timeout=values.timeout,
-        verify_ssl=values.verify_ssl,
+        spec=HarborConnectionSpec(
+            endpoint=values.endpoint,
+            auth_type=values.auth_type,
+            username=values.username,
+            password=values.password,
+            timeout=values.timeout,
+            verify_ssl=values.verify_ssl,
+            tls_ca_pem=values.tls_ca_pem,
+        ),
     )
     # Test Connection proves endpoint identity/reachability only.
     # Compatibility and required capability evidence remain Full Validation authority.
@@ -57,6 +62,7 @@ def create_harbor_instance(values: HarborRegistrationInput) -> HarborInstance:
     instance.password = values.password
     instance.timeout = values.timeout
     instance.verify_ssl = values.verify_ssl
+    instance.tls_ca_pem = values.tls_ca_pem
     db.session.add(instance)
     db.session.flush()
 
@@ -93,8 +99,12 @@ def update_harbor_instance(instance: HarborInstance, values: HarborRegistrationI
             (str(instance.password) if instance.password is not None else None) != values.password,
             instance.timeout != values.timeout,
             instance.verify_ssl != values.verify_ssl,
+            instance.tls_ca_pem != values.tls_ca_pem,
         )
     )
+
+    if instance.endpoint != values.endpoint or instance.tls_ca_pem != values.tls_ca_pem:
+        test_harbor_connection(values)
 
     canonical = instance.integration_instance
     canonical.name = values.name
@@ -108,6 +118,7 @@ def update_harbor_instance(instance: HarborInstance, values: HarborRegistrationI
     instance.password = values.password
     instance.timeout = values.timeout
     instance.verify_ssl = values.verify_ssl
+    instance.tls_ca_pem = values.tls_ca_pem
 
     if connection_changed:
         canonical.readiness_status = 'validation_required'
@@ -187,3 +198,31 @@ def delete_harbor_instance(instance: HarborInstance) -> dict[str, int]:
         'asset_bindings': int(deleted_bindings or 0),
         'canonical_instance_deleted': int(canonical is not None),
     }
+
+
+def register_tested_harbor_instance(
+    *,
+    values: HarborRegistrationInput,
+    registration_proof: str,
+    user_id: int,
+) -> tuple[HarborInstance | None, str]:
+    """Serialize registration against the independent committed origin decision."""
+    committed = False
+    try:
+        origin = canonical_external_origin(values.endpoint)
+        acquire_resource_admission_locks(f'integration-origin:harbor:{origin}')
+        verified, message = verify_registration_proof(
+            token=registration_proof,
+            values=values,
+            user_id=user_id,
+        )
+        if not verified:
+            return None, message
+        instance = create_harbor_instance(values)
+        committed = True
+        return instance, ''
+    finally:
+        if not committed:
+            # Release the origin lock and discard any staged registration
+            # on rejection or interruption.
+            db.session.rollback()

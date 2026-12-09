@@ -7,6 +7,7 @@ from typing import Any, cast
 from celery.result import AsyncResult
 from flask import current_app
 from redis import Redis
+from redis.exceptions import RedisError
 
 from app.common.job_execution_contract import KUBERNETES_INVENTORY_SYNC_OPERATION
 from app.models.job import JobExecution
@@ -25,13 +26,6 @@ ACTIVE_CELERY_STATES = {
     'RETRY',
 }
 
-_COMPARE_DELETE_SCRIPT = """
-if redis.call('get', KEYS[1]) == ARGV[1] then
-    return redis.call('del', KEYS[1])
-end
-return 0
-"""
-
 _COMPARE_EXPIRE_SCRIPT = """
 if redis.call('get', KEYS[1]) == ARGV[1] then
     return redis.call('expire', KEYS[1], ARGV[2])
@@ -40,16 +34,20 @@ return 0
 """
 
 
+class ClusterSyncMetadataUnavailable(RuntimeError):
+    """Supplemental synchronization tracking configuration is unavailable."""
+
+
 def _redis_client() -> Redis:
     redis_url = current_app.config.get('REDIS_URL')
 
     if not redis_url:
-        raise RuntimeError('REDIS_URL is required for persistent cluster synchronization.')
+        raise ClusterSyncMetadataUnavailable('REDIS_URL is required for persistent cluster synchronization.')
 
-    return Redis.from_url(
-        redis_url,
-        decode_responses=True,
-    )
+    try:
+        return Redis.from_url(redis_url, decode_responses=True)
+    except ValueError as exc:
+        raise ClusterSyncMetadataUnavailable('Cluster synchronization Redis configuration is invalid.') from exc
 
 
 def _metadata_key(task_id: str) -> str:
@@ -71,13 +69,6 @@ def _result_ttl_seconds() -> int:
     )
 
 
-def _lock_ttl_seconds() -> int:
-    return max(
-        int(current_app.config.get('CLUSTER_SYNC_LOCK_TTL_SECONDS', 10800)),
-        300,
-    )
-
-
 def _completed_ttl_seconds() -> int:
     return max(
         int(current_app.config.get('CLUSTER_SYNC_COMPLETED_TTL_SECONDS', 300)),
@@ -85,39 +76,8 @@ def _completed_ttl_seconds() -> int:
     )
 
 
-def acquire_cluster_sync_lock(
-    *,
-    task_id: str,
-    metadata: dict[str, Any],
-) -> bool:
-    redis_client = _redis_client()
-    acquired = bool(
-        redis_client.set(
-            CLUSTER_SYNC_LOCK_KEY,
-            task_id,
-            nx=True,
-            ex=_lock_ttl_seconds(),
-        )
-    )
-
-    if not acquired:
-        return False
-
-    try:
-        store_cluster_sync_metadata(
-            task_id=task_id,
-            metadata=metadata,
-        )
-    except Exception:
-        release_cluster_sync_lock(
-            task_id,
-        )
-        raise
-
-    return True
-
-
 def get_active_cluster_sync_task_id() -> str | None:
+    """Prefer durable jobs; read the legacy Redis marker only as a compatibility fallback."""
     job = (
         JobExecution.query.filter(
             JobExecution.operation == KUBERNETES_INVENTORY_SYNC_OPERATION,
@@ -130,48 +90,13 @@ def get_active_cluster_sync_task_id() -> str | None:
         return str(job.celery_task_id)
     try:
         task_id = _redis_client().get(CLUSTER_SYNC_LOCK_KEY)
-    except Exception:
+    except (RedisError, ClusterSyncMetadataUnavailable, UnicodeDecodeError):
         return None
     return cast(str | None, task_id) or None
 
 
-def claim_cluster_sync_lock(task_id: str) -> bool:
-    redis_client = _redis_client()
-    current_task_id = redis_client.get(
-        CLUSTER_SYNC_LOCK_KEY,
-    )
-
-    if current_task_id == task_id:
-        return refresh_cluster_sync_lock(
-            task_id,
-        )
-
-    if current_task_id:
-        return False
-
-    return bool(
-        redis_client.set(
-            CLUSTER_SYNC_LOCK_KEY,
-            task_id,
-            nx=True,
-            ex=_lock_ttl_seconds(),
-        )
-    )
-
-
-def refresh_cluster_sync_lock(task_id: str) -> bool:
-    return bool(
-        _redis_client().eval(
-            _COMPARE_EXPIRE_SCRIPT,
-            1,
-            CLUSTER_SYNC_LOCK_KEY,
-            task_id,
-            str(_lock_ttl_seconds()),
-        )
-    )
-
-
 def mark_cluster_sync_completed(task_id: str) -> bool:
+    """Shorten an existing marker owned by this task; never acquire a Redis lock."""
     return bool(
         _redis_client().eval(
             _COMPARE_EXPIRE_SCRIPT,
@@ -179,17 +104,6 @@ def mark_cluster_sync_completed(task_id: str) -> bool:
             CLUSTER_SYNC_LOCK_KEY,
             task_id,
             str(_completed_ttl_seconds()),
-        )
-    )
-
-
-def release_cluster_sync_lock(task_id: str) -> bool:
-    return bool(
-        _redis_client().eval(
-            _COMPARE_DELETE_SCRIPT,
-            1,
-            CLUSTER_SYNC_LOCK_KEY,
-            task_id,
         )
     )
 
@@ -335,7 +249,7 @@ def build_cluster_sync_snapshot(task_id: str) -> dict[str, Any]:
         }.get(job.status, state)
     try:
         payload = get_cluster_sync_metadata(task_id)
-    except Exception:
+    except (RedisError, ClusterSyncMetadataUnavailable, UnicodeDecodeError):
         payload = {}
     job = JobExecution.query.filter_by(celery_task_id=task_id).first()
     if job is not None:

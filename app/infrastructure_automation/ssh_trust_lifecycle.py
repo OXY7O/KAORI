@@ -1,17 +1,27 @@
 """Internal SSH trust revocation and latest-revision resolution (#5185).
 
 Revocation does not require the candidate or console evidence to remain current.
-No trust activation or execution authority is provided by this module.
+Local trust activation is explicitly gated; no execution authority.
 """
 
 from __future__ import annotations
 
 from datetime import UTC, datetime
 
+from app.access.scope_policy import lock_explicit_permissions
 from app.access.scoped_grants import require_scope_grant_administrator
 from app.extensions.db import db
-from app.models.automation import AutomationHostTrustRevision, AutomationInventoryAssignment
+from app.infrastructure_automation.credential_scope_target import exact_credential_target_current
+from app.infrastructure_automation.security_review import begin_security_review_transaction
+from app.infrastructure_automation.ssh_trust_authority import ConsoleEvidence, console_target, resolve_console_evidence
+from app.infrastructure_automation.ssh_trust_candidate import trust_revision_candidate_matches
+from app.models.automation import (
+    AutomationHostAccessBinding,
+    AutomationHostTrustRevision,
+    AutomationInventoryAssignment,
+)
 from app.models.integration import IntegrationInstance
+from app.models.scope_access import AutomationCredentialScopeTarget, ScopeAccessPolicy
 from app.platform_operations.notifications.service import stage_operational_activity
 
 
@@ -120,6 +130,198 @@ def revoke_host_trust(*, actor_id: int, connection_id: int, assignment_id: int, 
         db.session.commit()
         committed = True
         return revision
+    finally:
+        if not committed:
+            db.session.rollback()
+
+
+def _current_console_context(
+    policy: ScopeAccessPolicy, target: AutomationCredentialScopeTarget, *, now: datetime
+) -> tuple[AutomationInventoryAssignment, AutomationHostAccessBinding, AutomationHostTrustRevision | None] | None:
+    # Caller owns locked canonical policy and target; re-use the complete
+    # reference/collection/source qualification rather than a second classifier.
+    if not exact_credential_target_current(policy, target, now=now):
+        return None
+    assignment = db.session.get(
+        AutomationInventoryAssignment, target.assignment_id, populate_existing=True, with_for_update=True
+    )
+    binding = db.session.get(
+        AutomationHostAccessBinding, target.assignment_id, populate_existing=True, with_for_update=True
+    )
+    if assignment is None or binding is None:
+        return None
+    return assignment, binding, latest_host_trust_revision(assignment.id, lock=True)
+
+
+def _console_actors_current(requester_id: int, verifier_id: int) -> bool:
+    if (
+        type(requester_id) is not int
+        or requester_id <= 0
+        or type(verifier_id) is not int
+        or verifier_id <= 0
+        or requester_id == verifier_id
+    ):
+        return False
+    # Proposed verifier authority follows the existing administrative trust
+    # revocation boundary. Do not infer authorization from console evidence.
+    for actor_id in sorted((requester_id, verifier_id)):
+        permissions = {'integrations.manage', 'inventory.view'}
+        if actor_id == verifier_id:
+            permissions.update(('roles.manage', 'users.manage'))
+        if not lock_explicit_permissions(actor_id, permissions):
+            return False
+    return True
+
+
+def review_console_trust_activation(
+    policy: ScopeAccessPolicy,
+    target: AutomationCredentialScopeTarget,
+    *,
+    requester_id: int,
+    verifier_id: int,
+    expected_revision: int,
+    now: datetime,
+) -> ConsoleEvidence | None:
+    """Review proposed next trust revision, without writing or granting trust."""
+    if type(expected_revision) is not int or expected_revision < 0:
+        return None
+    context = _current_console_context(policy, target, now=now)
+    if context is None or not _console_actors_current(requester_id, verifier_id):
+        return None
+    assignment, binding, latest = context
+    if latest is None:
+        if expected_revision != 0:
+            return None
+    elif latest.revision_number != expected_revision or latest.lifecycle_status != 'revoked':
+        # Never overwrite existing trust or revive an old active revision.
+        return None
+    selected = console_target(
+        assignment,
+        binding,
+        revision_number=expected_revision + 1,
+        requester_id=requester_id,
+        verifier_id=verifier_id,
+    )
+    if selected is None:
+        return None
+    evidence = resolve_console_evidence(selected, now=now)
+    if evidence is None or binding.recorded_at.utcoffset() is None or evidence.verified_at < binding.recorded_at:
+        return None
+    return evidence
+
+
+def review_current_console_trust(
+    policy: ScopeAccessPolicy, target: AutomationCredentialScopeTarget, *, now: datetime
+) -> ConsoleEvidence | None:
+    """Re-read latest persisted trust and exact current independent artifact.
+
+    This is still an internal evidence review, not SSH or material authorization.
+    The caller owns the transaction and operation authorization.
+    """
+    context = _current_console_context(policy, target, now=now)
+    if context is None:
+        return None
+    assignment, binding, latest = context
+    if latest is None or not trust_revision_candidate_matches(
+        latest=latest, assignment=assignment, binding=binding, now=now
+    ):
+        return None
+    verifier_id = latest.verified_by_user_id
+    if verifier_id is None or not _console_actors_current(latest.requested_by_user_id, verifier_id):
+        return None
+    selected = console_target(
+        assignment,
+        binding,
+        revision_number=latest.revision_number,
+        requester_id=latest.requested_by_user_id,
+        verifier_id=verifier_id,
+    )
+    if selected is None:
+        return None
+    evidence = resolve_console_evidence(selected, now=now)
+    if (
+        evidence is None
+        or latest.verified_at is None
+        or evidence.verified_at != latest.verified_at
+        or binding.recorded_at.utcoffset() is None
+        or evidence.verified_at < binding.recorded_at
+        or evidence.expires_at != latest.effective_until
+        or evidence.evidence_ref != latest.evidence_ref
+        or evidence.public_key != latest.public_key
+    ):
+        return None
+    return evidence
+
+
+def activate_host_console_trust(*, policy_id: str, requester_id: int, verifier_id: int, expected_revision: int) -> int:
+    """Append local active trust only from exact independently signed console evidence.
+
+    The internal caller supplies authenticated verifier identity. No public
+    writer, material retrieval, known_hosts creation or SSH is enabled.
+    """
+    committed = False
+    try:
+        begin_security_review_transaction()
+        policy = db.session.get(ScopeAccessPolicy, policy_id, populate_existing=True, with_for_update=True)
+        target = db.session.get(
+            AutomationCredentialScopeTarget, policy_id, populate_existing=True, with_for_update=True
+        )
+        if policy is None or target is None:
+            raise SSHTrustTransitionDenied('SSH trust activation is unavailable.')
+        evidence = review_console_trust_activation(
+            policy,
+            target,
+            requester_id=requester_id,
+            verifier_id=verifier_id,
+            expected_revision=expected_revision,
+            now=datetime.now(UTC),
+        )
+        if evidence is None:
+            raise SSHTrustTransitionDenied('SSH trust activation is unavailable.')
+        selected = evidence.target
+        now = datetime.now(UTC)
+        if not evidence.verified_at <= now < evidence.expires_at:
+            raise SSHTrustTransitionDenied('SSH trust activation is unavailable.')
+        record = AutomationHostTrustRevision()
+        record.assignment_id = selected.assignment_id
+        record.revision_number = selected.revision_number
+        record.lifecycle_status = 'active'
+        record.host_revision = selected.host_revision
+        record.reference_fingerprint = selected.reference_fingerprint
+        record.address = selected.address
+        record.ssh_port = selected.ssh_port
+        record.algorithm = 'ssh-ed25519'
+        record.public_key = evidence.public_key
+        record.host_key_digest = selected.host_key_digest
+        record.source_kind = 'independent_console'
+        record.evidence_ref = evidence.evidence_ref
+        record.requested_by_user_id = selected.requested_by_user_id
+        record.verified_by_user_id = selected.verified_by_user_id
+        record.verified_at = evidence.verified_at
+        record.effective_until = evidence.expires_at
+        record.recorded_by_user_id = verifier_id
+        record.recorded_at = now
+        db.session.add(record)
+        db.session.flush()
+        stage_operational_activity(
+            user_id=verifier_id,
+            event_type='automation_host_trust_activated',
+            status='success',
+            title='SSH Host Trust Recorded',
+            message='Independent console trust was recorded; execution remains blocked.',
+            metadata={
+                'actor_user_id': verifier_id,
+                'integration_instance_id': selected.connection_id,
+                'assignment_id': selected.assignment_id,
+                'trust_revision': selected.revision_number,
+                'execution_authorized': False,
+            },
+        )
+        if review_current_console_trust(policy, target, now=datetime.now(UTC)) != evidence:
+            raise SSHTrustTransitionDenied('SSH trust evidence changed.')
+        db.session.commit()
+        committed = True
+        return selected.revision_number
     finally:
         if not committed:
             db.session.rollback()

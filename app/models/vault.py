@@ -38,6 +38,7 @@ class VaultInstance(db.Model):
     secret_id: Mapped[str] = mapped_column(EncryptedText(), nullable=False)
     timeout: Mapped[int] = mapped_column(Integer, nullable=False, default=5)
     verify_ssl: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    tls_ca_pem: Mapped[str | None] = mapped_column(Text, nullable=True)
     detected_version: Mapped[str | None] = mapped_column(String(64), nullable=True)
     compatibility_status: Mapped[str | None] = mapped_column(String(40), nullable=True)
     compatibility_profile: Mapped[str | None] = mapped_column(String(120), nullable=True)

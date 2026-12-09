@@ -10,6 +10,7 @@ from flask import current_app
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.exc import SQLAlchemyError
 
+from app.artifact_storage.runtime_lock import storage_operation
 from app.extensions.db import db
 from app.models.job import JobExecution
 from app.models.report import Report
@@ -23,6 +24,7 @@ from app.platform_operations.data_lifecycle.retention.types import (
 from app.reports.catalog import OUTPUT_FORMAT_SPECS
 from app.reports.storage.service import (
     build_report_download_path,
+    build_report_record_download_path,
     build_report_storage_backend,
     parse_report_storage_uri,
 )
@@ -156,7 +158,11 @@ class GeneratedReportArchiveDomain:
                     raise RuntimeError(f'Report {report.id} has no retained artifact reference.')
 
                 backend_name, object_key = parse_report_storage_uri(stored_path)
-                source_path = build_report_download_path(stored_path)
+                source_path = (
+                    build_report_download_path(stored_path)
+                    if report.storage_binding is None
+                    else build_report_record_download_path(report)
+                )
                 if not source_path.is_file():
                     raise RuntimeError(f'Report {report.id} artifact is not available from {backend_name} storage.')
 
@@ -193,19 +199,27 @@ class GeneratedReportArchiveDomain:
         )
         return int(artifact_bytes or 0) + (boundary.record_count * 1200)
 
+    @storage_operation('report')
     def cleanup_records(self, record_ids: Iterable[Any], policy: RetentionPolicy) -> int:
         deleted_total = 0
         now = datetime.now(UTC)
 
         try:
             for record_id in record_ids:
-                report = Report.query.filter(
-                    Report.id == int(record_id),
-                    self._eligible_filter(policy, now=now),
-                ).first()
+                report = (
+                    Report.query.filter(
+                        Report.id == int(record_id),
+                        self._eligible_filter(policy, now=now),
+                    )
+                    .with_for_update()
+                    .populate_existing()
+                    .first()
+                )
                 if report is None:
                     continue
 
+                if report.storage_binding is not None:
+                    raise RuntimeError('Bound report cleanup requires retained-object mutation admission.')
                 if report.status in _ARTIFACT_REPORT_STATUSES and report.file_path:
                     backend_name, object_key = parse_report_storage_uri(report.file_path)
                     build_report_storage_backend(backend_name).delete(object_key)
@@ -227,6 +241,8 @@ class GeneratedReportArchiveDomain:
         active_jobs = select(JobExecution.id).where(JobExecution.status.in_(_ACTIVE_JOB_STATUSES))
         return and_(
             status_filter,
+            Report.storage_disconnect.is_(None),
+            Report.revision_series.is_(None),
             or_(Report.job_execution_id.is_(None), Report.job_execution_id.notin_(active_jobs)),
         )
 
@@ -238,7 +254,15 @@ class GeneratedReportArchiveDomain:
             or_(Report.file_path.is_(None), Report.file_path == ''),
         )
         active_generation = and_(Report.job_execution_id.is_not(None), Report.job_execution_id.in_(active_jobs))
-        return and_(aged_terminal, or_(missing_artifact, active_generation))
+        return and_(
+            aged_terminal,
+            or_(
+                missing_artifact,
+                active_generation,
+                Report.storage_disconnect.is_not(None),
+                Report.revision_series.is_not(None),
+            ),
+        )
 
     def _status_age_filter(
         self,
@@ -302,6 +326,7 @@ class GeneratedReportArchiveDomain:
                 'generated_by_auth_source_snapshot': report.generated_by_auth_source_snapshot,
                 'file_path': report.file_path,
                 'file_size_bytes': report.file_size_bytes,
+                **({'storage_binding': report.storage_binding} if report.storage_binding is not None else {}),
                 'error_message': report.error_message,
                 'created_at': _isoformat(report.created_at),
                 'updated_at': _isoformat(report.updated_at),

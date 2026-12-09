@@ -16,7 +16,7 @@
     {% set header_actions %}
         {% if capsule_tenant_quota_filters.tenant_id or capsule_tenant_quota_filters.search %}
             {{ registry_ui.clear_filters_link('tenant.operations',
-                        registry_id,
+                        'tenant-operations-workspace',
                         loading_id,
                         capsule_tenant_quota_drift_pagination.per_page,
                         table_ui.action_classes() ,
@@ -45,11 +45,11 @@
         none,
         none,
         header_actions=header_actions,
-        title_extra=title_info,
+        guide=title_info,
         result_count=capsule_tenant_quota_drift_pagination.total_items) }}
     <div class="{{ table_ui.inventory_filter_bar_classes() }}">
         {% call registry_ui.filter_form('tenant.operations',
-            registry_id, loading_id, capsule_tenant_quota_drift_pagination.per_page,
+            'tenant-operations-workspace', loading_id, capsule_tenant_quota_drift_pagination.per_page,
             page_param='ops_capsule_tenant_quota_page',
             per_page_param='ops_capsule_tenant_quota_per_page',
             aria_label='Filter Capsule Tenant Quota Drift') %}
@@ -353,7 +353,7 @@
         </table>
     </div>
     {{ registry_ui.footer('tenant.operations',
-        registry_id, loading_id, capsule_tenant_quota_drift_pagination,
+        'tenant-operations-workspace', loading_id, capsule_tenant_quota_drift_pagination,
         query_params,
         capsule_tenant_quota_drift_pagination.allowed_per_page,
         resource_label='Tenant Quota Drift',

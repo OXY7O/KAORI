@@ -112,7 +112,7 @@
             {% if access_evidence_filters.search or access_evidence_filters.status %}
                 <div class="flex shrink-0 items-center gap-2">
                     {{ registry_ui.clear_filters_link('tenant.tenants',
-                                        evidence_registry_id,
+                                        'tenant-access-inventory-workspace',
                                         evidence_loading_id,
                                         access_evidence_pagination.per_page,
                                         table_ui.action_classes() ,
@@ -124,7 +124,7 @@
         </header>
         <div class="{{ table_ui.inventory_filter_bar_classes() }}">
             {% call registry_ui.filter_form('tenant.tenants',
-                evidence_registry_id,
+                'tenant-access-inventory-workspace',
                 evidence_loading_id,
                 access_evidence_pagination.per_page,
                 page_param='access_evidence_page',
@@ -175,7 +175,7 @@
             </table>
         </div>
         {{ registry_ui.footer('tenant.tenants',
-                evidence_registry_id,
+                'tenant-access-inventory-workspace',
                 evidence_loading_id,
                 access_evidence_pagination,
                 evidence_query_params,

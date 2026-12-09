@@ -1,113 +1,160 @@
 # Running KAORI
 
 This document is the canonical entry point for three supported Docker Compose runtime modes:
-1. **Local development (Dev Container):** root `.env` + `compose.yml` + `.devcontainer/compose.devcontainer.yml` (`kaori-dev` project, bind-mounted source and VS Code debugging).
+1. **Local development (Dev Container):** checkout-bound native-first review candidate, protected startup delivery and VS Code debugging. The obsolete selectable ENV profile has been removed; preserve historical installations on their original source. See [DEVELOPMENT.md](DEVELOPMENT.md).
 2. **Local standalone (no Dev Container):** `example/kaori/.env` + `example/kaori/compose.yml` (`kaori-laptop` project, admitted immutable RC image rather than live local source).
 3. **Governed server (UAT/production):** `/etc/kaori/{app,secrets,deploy}.env` + generated `/var/lib/kaori/deploy-state/release.env`, merged `compose.production.yml` + `deploy/server/compose.server.yml` (immutable release and backup/migrate/verify flow).
 
 The files and Docker volumes for these modes are intentionally separate. A root development `.env` must never become the source of production credentials.
 
+## Global fresh installation — isolated qualification
+
+The current holding candidate exposes the existing production-equivalent native lifecycle through one fresh, environment-neutral CLI entrypoint. Both Bundled and DBA-managed External PostgreSQL select the same web, ten workers, Beat, authenticated Redis and internal OpenBao architecture. This is isolated qualification, not a supported stable customer distribution.
+
+Run only on a dedicated local rootful Docker qualification host, with exact locally present immutable image digests, a clean exact-source checkout or verified deployment-only bundle, OpenSSL and an unused `kaori-app-uat-*` target. Do not reuse an existing target or run on a live host. Use `./kaori setup --help` for the exact options. For Bundled supply `--postgres-image`; for External supply `--external-postgres-input-dir` instead, containing the DBA-prepared private inputs documented in [database preparation](../deploy/server/secret-store/DATABASE_PREPARATION.md). The command `./kaori install --qualification` delegates to the existing host preparation, preflight, independent recovery proof, native bootstrap, worker-before-Beat admission and doctor. Start, stop, restart and doctor use the same explicit qualification identity. Ordinary activation, restore, upgrade and official release remain fenced.
+
+The global candidate uses the existing protected terminal custody and network-only web contract. Fresh qualification generates a private CA and distinct short-lived service/client certificates by default (`--tls-dir auto`); the root-only CA remains outside service mounts. The isolated native contributor path reuses the same generator. External PostgreSQL retains its independently supplied DBA trust. Explicit approved TLS inputs remain available for engineering qualification; recovery does not automatically regenerate trust. These certificates expire after 14 days (CA: 30 days), and production certificate renewal is not yet qualified. Fresh single-file customer configuration projection is connected; transactional configuration changes, stable distribution, secure browser custody, ordinary native-first Dev Container runtime UAT and actual full-cycle verification remain outstanding; a successful source render is not runtime acceptance.
+
+### Source-less installation qualification
+
+This is an engineering qualification artifact, not a published stable installer. On a clean exact candidate checkout, a maintainer builds a self-contained deployment-only installer (no application Python source, Git metadata, developer environment, generated secrets or image build):
+
+```bash
+python3 -I scripts/setup/deployment_bundle.py build /tmp/kaori-install.sh \
+  --release "$RELEASE" --image "$KAORI_IMAGE" \
+  --postgres-image "$POSTGRES_IMAGE" --redis-image "$REDIS_IMAGE" \
+  --provider-image "$OPENBAO_IMAGE"
+```
+
+The maintainer supplies reviewed immutable image references (registry/name@sha256:...) and exact release version from the approved candidate artifact evidence. A pinned installer supplies these values to CLI and Web Wizard; explicit conflicting overrides are refused. The host acquires missing selected images only after private administrator confirmation and checks the application revision against the bundle source. External PostgreSQL does not acquire the bundled database image. Omitting all pins is an unbound engineering package only, with manual exact local image inputs and no automatic acquisition.
+
+Transfer the installer and its SHA-256 through independently trusted channels. On a separate disposable supported Linux host with local rootful Docker/Compose, Python 3 and OpenSSL, compare the script's SHA-256 with the independently approved value **before execution**:
+
+```bash
+sha256sum kaori-install.sh
+sudo bash kaori-install.sh
+```
+
+For direct guided qualification from the independently verified pinned local installer, choose CLI or Web:
+
+```bash
+sudo bash kaori-install.sh --qualification
+sudo bash kaori-install.sh --qualification --web
+```
+
+These options do not need a published stable GitHub Release. The CLI asks for a fresh instance name and administrator email, then presents numbered PostgreSQL choices and generates validated configuration defaults. Invalid field input is reported immediately and the same field is repeated; existing target directories and invalid private input paths are refused. The native engine still owns full Docker, custody, configuration and provider admission. Typed custody and installation confirmations remain explicit;  the Web path must be invoked via sudo from a non-root operator with the existing pinned Jinja2 dependency and local Docker inspection access. Both invoke the same native qualification engine. Use a separate unused target for each profile. An existing byte-identical, intact bundle may be reused for guided qualification; a differing or partial bundle is refused without overwrite. A rebuild of the same source can produce a different image digest. Retain the original pinned image and installer together; if unavailable, use a separately reviewed source candidate or an independent qualification host. Never move or delete a bundle referenced by retained target state just to permit a rebuild. This is not a release-signature bypass for the public installer: local artifacts must be independently approved and their installer SHA-256 verified first.
+
+Standalone bundle staging requires `QUALIFY` in the private terminal. Explicit guided launch stages the verified bundle into `/opt/kaori/installers/<source-sha>` without an extra confirmation; no application installation begins until instance-bound confirmation. Existing or partial bundles are never overwritten. Without qualification options the installer creates only the deployment assets and required target parent directories, not application services. From a private non-root terminal with the existing pinned Jinja2 dependency and permitted Docker inspection access, run the exact wizard command printed by the installer; CLI usage is available through the printed `kaori setup --help` command. Both modes reuse the native qualification engine. The root-owned manifest is verified against all installed payload files and source identity; image revision, immutable digest, target and independent recovery checks remain mandatory.
+
+This candidate accepts only explicitly isolated global fresh install/preflight/start/stop/restart/doctor. It does not admit upgrade, restore, existing-target adoption, production certificate renewal, public edge activation or stable release publication. Signed stable installer publication, the complete customer configuration lifecycle, renewable production certificates and integrated Docker/first-login UAT remain outstanding. Pinned image acquisition is connected for qualification but actual registry and runtime execution remains unverified.
+
+### Stable release selection — source-less qualification candidate
+
+The maintainer can generate the standalone release selector from the reviewed checkout:
+
+```bash
+python3 -I scripts/setup/release_selection.py --build-launcher /tmp/install.sh
+```
+
+The selector defaults to GitHub's latest published stable release, or accepts an exact stable version. No release candidate, draft, mutable tag, fallback version or unsigned artifact is admitted. It requires public access to the official GitHub release assets and GHCR package, Python 3 and trusted host Cosign. Verify the launcher itself through an independently trusted maintainer channel before execution.
+
+```bash
+bash install.sh --check
+bash install.sh --check --version vX.Y.Z
+```
+
+These commands perform read-only release selection and cryptographic verification, without staging or starting services. The required GitHub Release assets are the existing schema-v2 `kaori-release-manifest.json`, a release-bound `kaori-install.sh`, and their respective `.sigstore.json` verification bundles. The stable publisher certificate identity, issuer, immutable GHCR digest, accepted RC attestation identities and signed installer description must agree. The stable release SHA and the accepted application source SHA are distinct authorities. The current release workflow does not publish this installer asset set; stable publication remains HOLD.
+
+Only for a dedicated disposable host and an explicitly admitted signed qualification artifact:
+
+```bash
+sudo bash install.sh --qualification --version vX.Y.Z
+sudo bash install.sh --qualification --web --version vX.Y.Z
+```
+
+The verified installer enters its existing explicit qualification handoff, including byte-identical verified bundle reuse for a distinct unused target. Both CLI and Web use the same staging, custody and target checks; a partial or differing bundle is refused. The installed engine still enforces target isolation, immutable identity and independent custody. Without `--qualification` it refuses product activation. This does not admit stable customer installation or upgrade; actual registry/signature/runtime execution is still required.
+
+After an actual pinned qualification installation, inspect its committed candidate identity (host administrator, explicit target):
+
+```bash
+sudo /opt/kaori/installers/<source-sha>/kaori version --target kaori-app-uat-example
+sudo /opt/kaori/installers/<source-sha>/kaori upgrade --check --target kaori-app-uat-example
+sudo /opt/kaori/installers/<source-sha>/kaori upgrade --check --target kaori-app-uat-example --version vX.Y.Z
+```
+
+The existing native preflight and qualified receipt must agree before the release selector runs. No service is started, no image is pulled for installation, and no database or release receipt is changed. An available newer release is explicitly reported as compatibility not verified; downgrade and same-version identity mismatch are refused. Forward mutation and repeatable source-less rollback remain fenced under #5661/#5659.
+
+### Customer ENV projection — fresh qualification
+
+Global fresh qualification (both PostgreSQL profiles) uses the release-bound root
+`.env.production.example` to generate one non-secret product configuration at
+`/etc/kaori/targets/<target>/.env` (0600). Existing app/deploy/native/secret
+adapter files are installer-owned outputs, not additional customer configuration
+files. Capacity defaults use the approved production template. The installer
+projects storage paths into the server container and retains fixed internal
+ports, service ownership, proxy topology, protected secrets and release identity.
+
+The guided CLI generates and validates the approved release defaults without
+an ENV selection prompt. After successful install and doctor, the CLI and
+global Setup Wizard show the observed private Web IP, port 5000 and target
+Docker network, not a configured public URL. The address is dynamic; prefer
+the Web service name on the same network for a customer-managed proxy.
+Guided CLI and Wizard generate a reserved non-resolving hostname
+(`<internal-target>.invalid`) for strict host validation and application URL
+generation. They do not ask for DNS or a customer ENV file. The explicit
+engineering CLI retains hostname and private ENV inputs for reviewed deployments.
+A customer hostname must be configured through an approved configuration
+procedure before browser login via that hostname; that lifecycle is not yet qualified. The deployment owner manages external
+ingress, DNS, public certificates and renewal. Internal provider/database TLS
+remains within the native security boundary. Browser reachability and first
+login are separate acceptance evidence; a missing IP observation is not an
+installation failure. Enter a short instance name; the isolated adapter
+retains its internal target prefix. Interactive CLI progress uses descriptive
+completion messages; redirected evidence retains machine-readable markers.
+Set `KAORI_TECHNICAL_OUTPUT=1` for the original diagnostic labels in a private
+terminal. Do not share recovery material, passwords, or unfiltered provider logs. The advanced explicit lifecycle CLI option
+`--customer-env /root/customer.env` may optionally select a root-owned, mode-0600 copy of the
+exact release template. Set `KAORI_PUBLIC_BASE_URL=https://<approved-host>`,
+`TRUSTED_HOSTS=<approved-host>,localhost`, `ADMIN_EMAIL=<approved-email>` and
+`PROXY_FIX_ENABLED=true` to match the reviewed host inputs. Other fixed adapter
+settings and fresh capability fences must remain unchanged. Invalid assignments,
+unknown or missing keys, duplicate keys, shell interpolation and conflicting
+topology are rejected before target reservation. The file is data, not sourced
+shell. Do not put DBA credentials, release identity, provider credentials or
+recovery material in it. The existing DBA input custody remains separate.
+
+This is fresh-input projection only: editing the persisted file does not
+automatically reconfigure an installed target. Existing transactional
+configuration authority, recovery and upgrade checks remain in force.
+Actual runtime validation and full product configuration lifecycle remain open.
+
+## Setup Wizard — local review candidate
+
+From the holding branch, run `./kaori setup --web` in a private non-root Linux/WSL host terminal with the existing pinned Jinja2 dependency installed. Open the one-time loopback URL printed by the command. Do not forward the port or share the URL. The wizard runs before the application and does not require its database.
+
+For visual/navigation review, use the current checkout. For actual installation, use a separate clean Linux filesystem checkout with no existing `.env` or `secrets` directory, UID/GID 1000 and local Docker Compose. Choose a unique `kaori-dev-fresh-*` project and an unused loopback application port. The wizard checks prerequisites and hands off to the existing `./kaori install` only after private terminal confirmation. Enter recovery custody and administrator information exclusively in that terminal; never record it. Once the foreground web server is serving, refresh the Ready stage and select Verify readiness. The wizard uses the actual existing `./kaori doctor` exit status; it never infers readiness from form submission. Close with Ctrl+C; preserve partial targets and follow the existing lifecycle runbook rather than retrying or resetting automatically.
+
+The isolated fresh-native path generates independent Redis service authentication, stores the four client URLs in the fifth protected OpenBao startup scope, and checks authenticated PING plus rejected anonymous/wrong-password PING before runtime admission. Redis remains private. New isolated checkpoints carry all five exact scope versions; recovery preparation starts PostgreSQL only, then delivers the original Redis credential before starting Redis. Older four-scope checkpoints must retain their exact original source; no automatic conversion or replay.
+
+This is a local contributor qualification candidate, not the admitted universal customer installer. The contributor wizard still uses its isolated local adapter; the global qualification CLI above is a separate engineering entry to the same production-equivalent runtime for both database profiles. Actual qualification (#5966, #5968, #5967), stable product distribution and secure browser custody remain required. No live deployment or official admission is implied. Use the existing frontend build for current styles; the tracked compiled stylesheet is a review fallback. All five stages use a shared centered Violet shell, compact profile cards, planned security configuration, independent custody acknowledgement, a summary-first review with collapsed immutable artifact details, and a host readiness count derived from actual checks. Ready distinguishes terminal handoff or failure from verified runtime; private upstream IP and port appear only after successful install and doctor. No public DNS, ingress or TLS management is implied.
+
 ## Mode 1 — Local development in VS Code Dev Container
 
-### 1. Prepare the application environment
+### Native-first default — review candidate
 
-`.env.example` is the **app-only DevContainer template**. The Docker-host
-`initializeCommand` automatically creates private root `.env` if it
-does not already exist and replaces the placeholder runtime
-`DATABASE_URL` with a generated `kaori_runtime` credential. You may
-instead copy it before first open to choose your own
-`ADMIN_EMAIL`/`ADMIN_USERNAME` and optional development settings:
+For a fresh unsynced Windows native, WSL, Linux native or macOS clone, open VS Code and choose **KAORI Development → Reopen in Container**. The portable host adapter opens a separate private terminal for first-run custody and administrator setup and reuses the same native lifecycle in a temporary trusted Linux Docker operator. The editor receives only the admitted workspace Compose model, not infrastructure credentials. Once the post-start gate passes, press F5 at localhost:5000. See [DEVELOPMENT.md](DEVELOPMENT.md#first-setup--native-dev-container-review-candidate) for platform requirements. Actual first login, reopen and rebuild require UAT; Linux native and macOS human UAT are deferred. Preserve original installed source and custody; no portable backup/restore or upgrade admission yet.
 
-```bash
-# Optional — skip when the host should generate .env from its template.
-cp .env.example .env
-```
+### Database initialization and existing-state boundary
 
-The app `.env` contains non-secret `POSTGRES_DB=kaori`,
-`POSTGRES_USER=postgres` (the **image's bootstrap role**, not a Flask
-login), `POSTGRES_PORT=5432`, runtime
-`DATABASE_URL=postgresql://kaori_runtime:<generated-password>@db:5432/kaori`,
-`SECRET_KEY`, `INTEGRATION_CREDENTIAL_KEY`, `ADMIN_*`,
-Redis/Celery keys and other existing application/provider settings.
-It must **not** contain `POSTGRES_PASSWORD`,
-`KAORI_MIGRATOR_PASSWORD`, `KAORI_RUNTIME_PASSWORD`,
-`KAORI_DB_MIGRATION_URL`, `PGPASSWORD` or owner URLs.
+The sole editor profile reuses the native initializer, three-role
+PostgreSQL bootstrap and worker-before-Beat admission. No manual ENV
+creation or legacy profile selection is required. Windows clones retain
+LF shell bytes through the repository attributes, including the
+extensionless root `kaori` CLI. Preserve historical targets and their
+original source; do not migrate, reset or operate them with this candidate.
+Portable upgrade and recovery orchestration require separate admission.
 
-The first host initialization generates two additional **ignored
-repository-local** development files:
-
-- `secrets/devcontainer/postgres-bootstrap.env`, containing
-  `POSTGRES_PASSWORD` and `KAORI_RUNTIME_PASSWORD` for the `db`
-  service's initial PostgreSQL identity provisioning.
-- `secrets/devcontainer/postgres-migrate.env`, containing
-  `KAORI_MIGRATOR_PASSWORD` for `db` initdb and the explicit
-  one-shot `db-bootstrap`.
-
-`.devcontainer/examples/` holds tracked sample templates, not real
-passwords. `/secrets/` is ignored by Git **and Docker build context**.
-The initializer checks the actual PGDATA volume before migrating an
-existing local app URL: if the database is empty, it backs up `.env`
-under ignored `secrets/devcontainer/` and changes only the runtime
-connection plus missing development keys. A populated database with
-missing/mismatched credentials is a **hard stop**, not a reason to
-generate new passwords or clear Docker volumes. Because the full
-checkout is bind-mounted, these files are trusted-development
-credentials, **not production-grade secrets isolation**.
-
-See [Environment Configuration](deployment/ENVIRONMENT_CONFIGURATION.md)
-for exact file ownership, keys, and production boundaries.
-
-### 2. Open the Dev Container
-
-Open the existing Windows checkout directly in **VS Code Windows** and run
-**Dev Containers: Rebuild and Reopen in Container**. Docker Desktop must
-be running Linux containers; WSL Remote and Windows Python are unnecessary. The Dev Container compose stack starts PostgreSQL, Redis, the workspace, the canonical Celery workers, and Beat under the isolated **`kaori-dev`** Compose project. `shutdownAction` is `none`, so closing VS Code does not tear down the running development services. Docker restart policies bring them back after a Docker Desktop restart unless they were explicitly stopped.
-
-Do not use plain `docker compose down` for the Dev Container. Host-side development lifecycle commands must use both Compose files:
-
-```bash
-docker compose -f compose.yml -f .devcontainer/compose.devcontainer.yml ps
-docker compose -f compose.yml -f .devcontainer/compose.devcontainer.yml down --remove-orphans
-```
-
-Do not create or use a host `.venv`; the supported Python runtime is inside the container.
-
-### 3. Initialize or upgrade the database
-
-For a virgin development database, the `db-first-run` Compose service
-automatically invokes existing `db-bootstrap` after PostgreSQL role
-initialization. This is a one-shot, schema-empty-only operation. The web
-debugger (F5) can open the normal login page after bootstrap succeeds;
-workers and Beat wait for Alembic, immutable-ledger and admin admission.
-
-Existing or partially initialized databases are **never** automatically
-migrated or reset. If first bootstrap fails, examine the job logs and the
-**Database Setup Required** recovery command from the Windows host:
-
-```bash
-docker compose -f compose.yml -f .devcontainer/compose.devcontainer.yml logs db-first-run
-docker compose -f compose.yml -f .devcontainer/compose.devcontainer.yml run --rm db-bootstrap
-```
-
-For later development Alembic upgrades, operator action stays explicit:
-
-```bash
-docker compose -f compose.yml -f .devcontainer/compose.devcontainer.yml \
-  run --rm db-bootstrap sh scripts/devcontainer/bootstrap-db.sh --upgrade-only
-```
-
-No privileged migrator credentials are supplied to normal Flask/workers/Beat.
-The application always uses the restricted `kaori_runtime` `DATABASE_URL`.
-
-
-### 3a. Existing DevContainer databases and the historical role cutover
-
-For **new** PostgreSQL volumes use [the approved three-role fresh setup](operations/devcontainer-postgres-first-run.md).
-For older owner-initialized clusters, the [historical #1405 data-preserving cutover](operations/devcontainer-postgres-runtime-role.md) remains a distinct process.
-The old `KAORI_DEV_RUNTIME_DATABASE_URL` switch has been retired from
-active DevContainer Compose. Never destroy stored data to fix role grants;
-request a reviewed migration/back-up workstream.
-### 4. Build or watch frontend assets
+### Build or watch frontend assets
 
 For active UI development, **wait until the Dev Container has finished its post-create/post-start frontend bootstrap**, then start **Terminal → Run Task → KAORI: Watch Tailwind CSS**. This task deliberately does **not** run automatically on folder open: a fresh `kaori_node_modules` volume may still be installing Tailwind dependencies when the editor opens. Alternatively, run manually:
 
@@ -138,7 +185,7 @@ frontend build and verification, and checks CSS/vendor files inside the ZIP
 before reporting success. Node/npm and its locked dependencies are therefore
 required for creating a runtime ZIP, not for running the resulting package.
 
-### 5. Start the web application
+### Start the web application
 
 Preferred VS Code path: press `F5` and select **KAORI: Flask Debug**.
 
@@ -175,7 +222,7 @@ If a worker definition or Python dependency changed, rebuild the Dev Container i
 
 ## Mode 2 — Governed server Docker Compose (UAT and production)
 
-The deprecated `.env.production.example` is **not** an active environment template and must not be copied into a runtime file. Production uses three independent, host-owned configuration authorities plus generated release identity:
+The root `.env.production.example` is a **product installation candidate**, not an admitted governed server configuration. Production uses three independent, host-owned configuration authorities plus generated release identity:
 
 ```text
 deploy/env/app.env.example      -> /etc/kaori/app.env
@@ -244,3 +291,16 @@ When KAORI does not start or a page returns HTTP 500, investigate in this order:
 7. static quality and final release gates.
 
 Do not bypass a failing release verifier by weakening the verifier or skipping the owning test. Fix the runtime, contract, metadata, or documentation at its canonical ownership boundary.
+
+For browser-guided global fresh qualification, run `./kaori setup --web --qualification` from a non-root private host terminal. The loopback wizard gathers non-secret immutable artifact identities, database profile, external database endpoint, actual database and role names, DBA-approved public CA path (if external), and administrator email. For External, the private administrator terminal collects the independently verified cluster system identifier and three distinct passwords; a root-only temporary custody directory is generated automatically and passed to the existing native adapter. The explicit CLI protected-directory import remains supported. External live qualification is deferred; no external server provisioning or superuser access is requested. Review the instance, release, database profile and installation plan. Type the displayed `INSTALL <instance-name>` confirmation once in the private terminal. This authorizes the same fresh target's pinned images, private host preparation, application installation and independent recovery setup; direct guided CLI asks for the same phrase. Incorrect Wizard input retries without starting the installer; type `CANCEL` to return to Review & Install. Save the five recovery shares independently and type `CUSTODY` only after saving them. Enter credentials and three distinct shares at each independent pre- and post-retirement verification prompt; neither provider proof nor authentication is skipped. Standalone preparation and lifecycle/recovery operations retain explicit confirmations. Technical output is available with `KAORI_TECHNICAL_OUTPUT=1`. Normal guided installation requests quiet Compose progress (supported by Compose 2.36 and later). Only the verified independent recovery operator model ignores expected sibling-container orphan detection during guided installation; it never removes siblings. Technical mode and normal runtime retain Compose orphan detection. Provider prompts, other warnings and failures are not filtered. Internal target identities and existing lifecycle safeguards remain unchanged. The same global CLI performs preparation, install and doctor; a successful CLI exit is required for Ready. No credentials, shares or tokens are accepted in browser fields. Customer HTTPS routing and first login still require verification.
+
+
+Guided recovery verifies local share encoding and distinctness before opening a provider recovery attempt; invalid format and duplicate input can be corrected in place. Only the provider can verify share authenticity. A provider rejection or uncertain operation stops the transaction without automatic replay. The Web Wizard remains available after the installer exits; refresh its status, select Finish in the browser, or type EXIT in the terminal. Finish stops only the temporary setup session, not installed services. Guided installation asks only for the local application port, independent of the database profile. DNS and external access infrastructure are not installation prerequisites. The CLI and Ready screen provide the local HTTPS URL only after host readiness is verified. Existing explicit private-server configurations retain their original access contract. Existing instances are not reconfigured by this handoff. Internal target identifiers and immutable artifact references remain engineering evidence, not product instance labels. The administrator bootstrap uses a private temporary Fontconfig/XDG cache without changing provider or application data custody.
+
+### Local application access
+
+For a new guided installation with Bundled or External PostgreSQL, Docker Engine 28 or newer is required because older engines can expose localhost-published ports to hosts on the same L2 segment. The default local HTTPS port is 5501; select another unused port for each additional instance. The local profile publishes only the web listener at `127.0.0.1:<port>`, terminates TLS directly in Gunicorn, disables forwarded-header trust for this profile, and retains secure cookies and instance-specific session cookie names. No proxy, ingress controller, load balancer, external DNS or public certificate service is installed. A dedicated public CA is generated for the instance; the CA signing key is discarded and the private web key remains in its read-only runtime mount. The CLI prints the public CA path and SHA-256 fingerprint, and Ready provides a download when the host HTTPS readiness probe succeeds. Import only that public CA into the browser/OS trust store (for Windows browsers use the current-user trusted root store), then open the displayed HTTPS URL and verify first login. Do not bypass certificate warnings. Host readiness uses the exact CA and HTTP 200 readiness response; browser trust and Windows-side reachability still require human validation. If the local probe fails, preserve the instance and inspect the publication; do not reinstall. Existing instances are unchanged. Local access is scoped to fresh install, start, stop, doctor and version for either database profile. Local certificate renewal and backup/restore/upgrade are not qualified. External PostgreSQL local HTTPS runtime still requires integrated validation with an approved DBA-managed database. The existing explicit infrastructure-owned HTTPS path is unchanged.
+
+### Post-installation application access
+
+DNS, reverse proxies, ingress, WAFs, load balancers and public TLS are infrastructure-owner responsibilities, not installer steps. The default endpoint is loopback-only; a remote proxy cannot connect to it directly. Before exposing an instance through an external endpoint, plan a reachable, restricted upstream, exact canonical application URL, trusted hosts, TLS identity and trusted proxy boundary, and verify browser login. Do not publish private database or provider ports, disable secure cookies, or bypass certificate checks. A governed external-access reconfiguration of an existing local instance remains a separate lifecycle task; changing DNS alone is insufficient.

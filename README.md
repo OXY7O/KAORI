@@ -42,15 +42,30 @@ See the [architecture guide](docs/architecture/README.md) for data ownership, se
 
 ## Quick Start
 
-The recommended development environment is the **VS Code Dev Container**. Start Docker Desktop (Linux containers), open this repository in VS Code, and choose **Dev Containers: Reopen in Container**. The first-run setup prepares the local development environment.
-
-Press **F5** to start KAORI. If the application displays **Database Setup Required**, set your local `ADMIN_EMAIL` in `.env`, then run this one-time bootstrap command from **Windows PowerShell on the host**:
+For an isolated native-first installation review candidate (Linux/WSL, Docker, UID/GID 1000), clone a clean checkout and run:
 
 ```bash
-docker compose -f compose.yml -f .devcontainer/compose.devcontainer.yml run --rm db-bootstrap
+./kaori install
 ```
 
-Refresh the local sign-in page and use the development admin account configured in your private `.env`. Do not use production credentials.
+The guided CLI orchestrates the existing lifecycle, including native init/unseal with independent operator custody, provisioning, schema/admin and web startup. Use `./kaori --help`, `./kaori status` and `./kaori resume` at verified boundaries. This is not the governed server installer and does not replace the existing VS Code development entrypoint until admitted. See [Fresh installation](deploy/server/secret-store/FRESH_INSTALL.md).
+
+The recommended development environment is the **VS Code Dev Container**.
+For the portable native review candidate, use a clean unsynced clone, local
+Linux Docker engine, Git, VS Code Dev Containers and host Python 3.10+
+available as `python`. Windows native, WSL, Linux native and macOS are
+implementation targets; actual platform UAT remains required. Open the
+repository in VS Code and choose **Dev Containers: Reopen in Container**.
+Complete the separate private setup terminal, wait for
+`KAORI_DEVCONTAINER_READY=PASS`, then press **F5** and sign in at
+http://localhost:5000/auth/login. No manual database bootstrap or legacy
+credential initialization is required for fresh native setup. Preserve
+failed and existing targets rather than resetting them.
+
+See [Development](docs/DEVELOPMENT.md) for exact requirements, local Docker
+operator trust, protected storage and platform acceptance boundaries.
+
+For the guided environment selector, use `./kaori setup`. Development remains the default; Staging and Production server qualification require an explicit isolated target and immutable release identity. See [Server deployment](deploy/server/README.md#canonical-environment-selector-5663). Live activation remains separately governed.
 
 For setup details and troubleshooting, see [Development](docs/DEVELOPMENT.md) and [PostgreSQL first run](docs/operations/devcontainer-postgres-first-run.md). For an isolated laptop runtime using a pinned release-candidate image, see [Standalone KAORI example](example/kaori/README.md).
 
@@ -67,6 +82,8 @@ For real integration behavior and architecture, follow [KAORI architecture](docs
 Changes enter the reviewed `kaori/staging` source before an intentional release. An intentional stable release requires reviewed change notes, an accepted signed release candidate, **explicit UAT acceptance**, operator authorization, and protected production approval. Stable publication preserves the accepted immutable OCI digest rather than rebuilding the application.
 
 See [Changelog](CHANGELOG.md), [Release lifecycle](docs/releases/README.md), and [Release governance](docs/deployment/RELEASE_GOVERNANCE.md) for versions, release history, and operator procedures.
+
+See [Docker Hub image overview](docs/deployment/DOCKER_HUB_OVERVIEW.md) for container image usage and release boundaries.
 
 ## Documentation
 

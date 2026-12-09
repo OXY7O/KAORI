@@ -28,6 +28,7 @@ def edit_instance_response(instance_id: int) -> ResponseReturnValue:
         abort(404)
     form = MetricsSourceForm(obj=instance)
     source_label = provider_definition(instance.provider_key).label
+    source_name = instance.name
     setattr(form, '_existing_instance', instance)
     feedback = None
     is_htmx = is_htmx_request()
@@ -37,18 +38,23 @@ def edit_instance_response(instance_id: int) -> ResponseReturnValue:
             try:
                 instance = save_metrics_source(form.to_configuration_input(), instance=instance)
             except (MetricsSourceError, SQLAlchemyError, ValueError) as exc:
-                logger.exception('Metrics Source update failed for %s.', instance_id)
+                logger.warning('Metrics Source update failed for %s (%s).', instance_id, type(exc).__name__)
+                detail = (
+                    'Review KAORI logs and database connectivity before retrying.'
+                    if isinstance(exc, SQLAlchemyError)
+                    else str(exc) or 'Review the submitted connection settings before retrying.'
+                )
                 feedback = record_operational_activity(
                     user_id=current_user.id,
                     event_type='metrics_source_update_failed',
                     status='error',
                     title=f'{source_label} connection not updated',
-                    message=f'KAORI could not update {instance.name}.',
-                    detail=str(exc) or 'Review the submitted connection settings before retrying.',
-                    action_url=url_for('metrics.edit_instance', instance_id=instance.id),
+                    message=f'KAORI could not update {source_name}.',
+                    detail=detail,
+                    action_url=url_for('metrics.edit_instance', instance_id=instance_id),
                     action_label=f'Review {source_label} configuration',
                     action_icon='settings-2',
-                    metadata={'instance_id': instance.id, 'reason': type(exc).__name__},
+                    metadata={'instance_id': instance_id, 'reason': type(exc).__name__},
                     queue_feedback=not is_htmx,
                 )
             else:

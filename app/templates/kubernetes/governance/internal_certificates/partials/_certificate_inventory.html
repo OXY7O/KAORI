@@ -1,3 +1,4 @@
+{% import "components/info_tip.html" as info_tip %}
 {% import "components/table.html" as table_ui %}
 {% import "components/table_registry.html" as registry_ui %}
 {% import "components/table_label.html" as table_label %}
@@ -13,7 +14,7 @@
         </div>
     {% elif inventory %}
         <section id="internal-pki-certificate-registry"
-                 class="{{ table_ui.block_classes() }}">
+                 class="{{ table_ui.block_classes(allow_overflow=true) }}">
             {% set certificate_clear_query = {
                             'evidence_tab': 'certificates',
                             'clear_filters': 'certificates',
@@ -51,7 +52,8 @@
                         url_for('integrations.kubernetes') ,
             'Open Cluster Integrations',
             title_extra=certificate_scope_badge,
-            header_actions=certificate_clear_action) }}
+            header_actions=certificate_clear_action,
+            guide=info_tip.render('internal-pki-certificate-guide', 'Internal Certificate Registry', 'Review source-reported certificate validity, coverage and freshness.', ['Expiry and coverage are derived from committed operator-attested metadata, not live installed certificate checks.', 'Renewal remains owned by the platform or PKI provider.'], placement='right', variant='guide')) }}
             <div class="{{ table_ui.inventory_filter_bar_classes() }}">
                 {% call registry_ui.filter_form('governance.internal_certificates',
                     'internal-pki-evidence-workspace',

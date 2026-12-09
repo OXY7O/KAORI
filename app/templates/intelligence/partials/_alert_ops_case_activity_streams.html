@@ -1,4 +1,142 @@
 {% import "components/table_label.html" as table_label %}
+{% macro stream_row(icon, tone, timestamp) -%}
+    {% set icon_classes = 'bg-status-critical-soft text-status-critical-text' if tone == 'critical' else ('bg-status-warning-soft text-status-warning-text' if tone == 'warning' else ('bg-status-normal-soft text-status-normal-text' if tone == 'normal' else 'bg-kaori-soft text-kaori-primary')) %}
+    <article class="grid min-w-0 grid-cols-[1.75rem_minmax(0,1fr)] items-start gap-x-3 gap-y-1 px-4 py-3 xl:grid-cols-[1.75rem_minmax(0,1fr)_9rem]"
+             data-alert-evidence-row>
+        <span class="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg xl:col-start-1 xl:row-start-1 {{ icon_classes }}"
+              aria-hidden="true">
+            <i data-lucide="{{ icon }}" class="h-3.5 w-3.5"></i>
+        </span>
+        <div class="min-w-0 xl:col-start-2 xl:row-start-1">{{ caller() }}</div>
+        <time class="col-start-2 text-xs leading-5 text-content-muted tabular-nums xl:col-start-3 xl:row-start-1 xl:text-right">{{ timestamp|user_datetime }}</time>
+    </article>
+{%- endmacro %}
+{% macro timeline_row(event) -%}
+    {% call stream_row(event.icon, event.tone, event.created_at) %}
+        <div class="flex min-h-6 min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+            <p class="min-w-0 break-words text-xs font-semibold leading-5 text-content-primary [overflow-wrap:anywhere]">{{ event.label }}</p>
+            <span class="min-w-0 break-words text-xs leading-5 text-content-muted [overflow-wrap:anywhere]">{{ event.actor }}</span>
+        </div>
+        <p class="mt-0.5 break-words text-xs leading-5 text-content-secondary [overflow-wrap:anywhere]">{{ event.summary }}</p>
+    {% endcall %}
+{%- endmacro %}
+{% macro delivery_row(delivery) -%}
+    {% set tone = 'normal' if delivery.status == 'sent' else ('critical' if delivery.status == 'failed' else ('warning' if delivery.status in ('suppressed', 'review required') else 'info')) %}
+    {% call stream_row('send-horizontal', tone, delivery.sent_at or delivery.created_at) %}
+        <div class="flex min-h-6 min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+            <p class="min-w-0 break-words text-xs font-semibold leading-5 text-content-primary [overflow-wrap:anywhere]">{{ delivery.channel }}</p>
+            {{ table_label.status_label(delivery.status|title, tone, size='compact') }}
+        </div>
+        <p class="mt-0.5 break-words text-xs leading-5 text-content-secondary [overflow-wrap:anywhere]">{{ delivery.event_label }} · {{ delivery.provider }} · {{ delivery.attempt_count }} attempt{{ '' if delivery.attempt_count == 1 else 's' }}</p>
+    {% endcall %}
+{%- endmacro %}
+{% macro stream_header(icon, title, description) -%}
+    <header class="flex min-w-0 flex-wrap items-start justify-between gap-2 border-b border-outline-subtle px-4 py-3.5 xl:col-start-1 xl:row-start-1">
+        <div class="flex min-w-0 flex-1 items-start gap-2.5">
+            <span class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-kaori-soft text-kaori-primary"
+                  aria-hidden="true">
+                <i data-lucide="{{ icon }}" class="h-4 w-4"></i>
+            </span>
+            <div class="min-w-0">
+                <h5 class="break-words text-sm font-semibold leading-5 text-content-primary">{{ title }}</h5>
+                <p class="mt-0.5 text-xs leading-5 text-content-muted">{{ description }}</p>
+            </div>
+        </div>
+        {{ caller() }}
+    </header>
+{%- endmacro %}
+{% macro earlier_history(label, count) -%}
+    <details class="group border-t border-outline-subtle">
+        <summary class="flex cursor-pointer list-none items-center justify-between gap-3 px-4 py-3 text-xs font-semibold text-kaori-primary hover:bg-surface-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-outline-focus">
+            <span class="inline-flex min-w-0 items-center gap-2">
+                <i data-lucide="chevron-down"
+                   class="h-3.5 w-3.5 shrink-0 transition group-open:rotate-180"
+                   aria-hidden="true"></i>
+                {{ label }}
+            </span>
+            <span class="shrink-0 text-content-muted">{{ count }} more</span>
+        </summary>
+        <div class="max-h-72 divide-y divide-outline-subtle overflow-y-auto overscroll-contain border-t border-outline-subtle">
+            {{ caller() }}
+        </div>
+    </details>
+{%- endmacro %}
+{% macro stream_history(kind) -%}
+    {% if kind == 'timeline' %}
+        {% if case.timeline_older %}
+            {% call earlier_history('Earlier Timeline Events', case.timeline_older|length) %}
+                {% for event in case.timeline_older|sort(reverse=true, attribute='created_at') %}
+                    {{ timeline_row(event) }}
+                {% endfor %}
+            {% endcall %}
+        {% endif %}
+        {% if case.timeline_truncated %}
+            <p class="border-t border-outline-subtle px-4 py-3 text-xs text-content-muted">Showing the latest bounded event history, not a complete audit export.</p>
+        {% endif %}
+    {% elif case.provider_delivery_qualified is not sameas false and case.deliveries_older %}
+        {% call earlier_history('Earlier Delivery Attempts', case.deliveries_older|length) %}
+            {% for delivery in case.deliveries_older %}
+                {{ delivery_row(delivery) }}
+            {% endfor %}
+        {% endcall %}
+    {% endif %}
+{%- endmacro %}
+{% macro evidence_panel(kind, aligned, panel_tracks, recent_tracks, history_tracks, column_tracks) -%}
+    {% set has_history = (case.timeline_older or case.timeline_truncated) if kind == 'timeline' else (case.provider_delivery_qualified is not sameas false and case.deliveries_older) %}
+    <article class="flex min-w-0 flex-col overflow-hidden border border-outline-subtle bg-surface-card {{ 'rounded-t-xl border-b-0' if aligned and has_history else 'rounded-xl' }} {{ panel_tracks }} {{ column_tracks }} {{ 'mt-4 xl:mt-0' if aligned and kind == 'delivery' else '' }}"
+             data-alert-evidence-panel="{{ kind }}">
+        {% if kind == 'timeline' %}
+            {% call stream_header('history', 'Incident Timeline', 'Recent events · newest first.') %}
+                {% if case.timeline_unavailable %}
+                    {{ table_label.status_label('Evidence Unavailable', 'unknown', size='compact') }}
+                {% else %}
+                    {{ table_label.metadata_label(case.timeline|length ~ (' Latest Events' if case.timeline_truncated else ' Events') , 'history') }}
+                {% endif %}
+            {% endcall %}
+            <div class="divide-y divide-outline-subtle {{ recent_tracks }}"
+                 data-alert-recent-rows>
+                {% for event in case.timeline_recent|sort(reverse=true, attribute='created_at') %}
+                    {{ timeline_row(event) }}
+                {% else %}
+                    <p class="px-4 py-5 text-sm text-content-muted">{{ 'Unable to qualify the bounded event history.' if case.timeline_unavailable else 'No timeline evidence recorded yet.' }}</p>
+                {% endfor %}
+            </div>
+        {% else %}
+            {% call stream_header('send-horizontal', 'Notification Delivery Ledger', 'Recent delivery records and outcomes.') %}
+                {% if case.provider_delivery_qualified is sameas false %}
+                    {{ table_label.status_label('No Claim Recorded' if case.provider_delivery_state == 'no_claim' else 'Not Qualified', 'unknown', size='compact') }}
+                {% elif case.provider_delivery_qualified is sameas true %}
+                    {{ table_label.metadata_label(case.deliveries[0].attempt_count ~ ' Attempts', 'send') }}
+                {% else %}
+                    {{ table_label.metadata_label(case.deliveries|length ~ ' Records', 'send') }}
+                {% endif %}
+            {% endcall %}
+            {% if case.provider_delivery_qualified is sameas false %}
+                <p class="px-4 py-5 text-sm text-content-muted">{{ 'No local scoped claim is recorded in the available journal and audit. This does not establish destination approval.' if case.provider_delivery_state == 'no_claim' else 'No qualified committed provider delivery record is available. This is not a zero-attempt claim.' }}</p>
+            {% else %}
+                <div class="divide-y divide-outline-subtle {{ recent_tracks }}"
+                     data-alert-recent-rows>
+                    {% for delivery in case.deliveries_recent %}
+                        {{ delivery_row(delivery) }}
+                    {% else %}
+                        <p class="px-4 py-5 text-sm text-content-muted">No notification delivery evidence recorded yet.</p>
+                    {% endfor %}
+                </div>
+            {% endif %}
+        {% endif %}
+        {% if not aligned and has_history %}
+            <div data-alert-evidence-history="{{ kind }}"
+                 data-alert-history-placement="inline">{{ stream_history(kind) }}</div>
+        {% endif %}
+    </article>
+    {% if aligned and has_history %}
+        {# Keep the expandable body outside the recent subgrid. The footer
+           occupies its own parent row; expansion cannot resize recent rows. #}
+        <div class="min-w-0 self-start overflow-hidden rounded-b-xl border border-t-0 border-outline-subtle bg-surface-card {{ history_tracks }} {{ column_tracks }}"
+             data-alert-evidence-history="{{ kind }}"
+             data-alert-history-placement="independent">{{ stream_history(kind) }}</div>
+    {% endif %}
+{%- endmacro %}
 <section class="border-b border-outline-subtle px-4 py-4 sm:px-5">
     <div class="flex items-start gap-3">
         <span class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-kaori-soft text-kaori-primary"
@@ -7,122 +145,21 @@
         </span>
         <div class="min-w-0">
             <h4 class="text-sm font-semibold leading-5 text-content-primary">Activity & Delivery Evidence</h4>
-            <p class="mt-0.5 text-xs leading-5 text-content-muted">Recent lifecycle and channel activity stays compact here; older evidence remains expandable with bounded internal scrolling.</p>
+            <p class="mt-0.5 text-xs leading-5 text-content-muted">Review recent lifecycle events and delivery outcomes. Expand earlier records when needed.</p>
         </div>
     </div>
-    <div class="mt-4 grid gap-4 xl:grid-cols-2">
-        <article class="overflow-hidden rounded-xl border border-outline-subtle bg-surface-card">
-            <header class="flex items-center justify-between gap-3 border-b border-outline-subtle px-4 py-3.5">
-                <div class="flex min-w-0 items-center gap-2.5">
-                    <span class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-kaori-soft text-kaori-primary"
-                          aria-hidden="true">
-                        <i data-lucide="history" class="h-4 w-4"></i>
-                    </span>
-                    <div class="min-w-0">
-                        <h5 class="text-sm font-semibold leading-5 text-content-primary">Incident Timeline</h5>
-                        <p class="mt-0.5 text-xs leading-5 text-content-muted">Source, operator, and workflow events.</p>
-                    </div>
-                </div>
-                {{ table_label.metadata_label(case.timeline|length ~ ' Events', 'history') }}
-            </header>
-            <div class="divide-y divide-outline-subtle px-4">
-                {% for event in case.timeline_recent %}
-                    {% set event_icon_classes = 'bg-status-critical-soft text-status-critical-text' if event.tone == 'critical' else ('bg-status-warning-soft text-status-warning-text' if event.tone == 'warning' else ('bg-status-normal-soft text-status-normal-text' if event.tone == 'normal' else 'bg-kaori-soft text-kaori-primary')) %}
-                    <article class="grid gap-3 py-3 sm:grid-cols-[2rem_minmax(0,1fr)_9rem] sm:items-start">
-                        <span class="flex h-7 w-7 items-center justify-center rounded-lg {{ event_icon_classes }}"
-                              aria-hidden="true">
-                            <i data-lucide="{{ event.icon }}" class="h-3.5 w-3.5"></i>
-                        </span>
-                        <div class="min-w-0">
-                            <div class="flex flex-wrap items-center gap-2">
-                                <p class="text-xs font-semibold leading-5 text-content-primary">{{ event.label }}</p>
-                                <span class="text-xs leading-5 text-content-muted">{{ event.actor }}</span>
-                            </div>
-                            <p class="mt-0.5 break-words text-xs leading-5 text-content-muted [overflow-wrap:anywhere]">{{ event.summary }}</p>
-                        </div>
-                        <time class="text-xs leading-5 text-content-muted sm:text-right">{{ event.created_at|user_datetime }}</time>
-                    </article>
-                {% else %}
-                    <p class="py-5 text-sm text-content-muted">No timeline evidence recorded yet.</p>
-                {% endfor %}
-            </div>
-            {% if case.timeline_older %}
-                <details class="group border-t border-outline-subtle">
-                    <summary class="flex cursor-pointer list-none items-center justify-between gap-3 px-4 py-3 text-xs font-semibold text-kaori-primary hover:bg-surface-hover">
-                        <span class="inline-flex items-center gap-2"><i data-lucide="chevron-down"
-   class="h-3.5 w-3.5 transition group-open:rotate-180"></i>Earlier Timeline Events</span>
-                        <span class="text-content-muted">{{ case.timeline_older|length }} more</span>
-                    </summary>
-                    <div class="max-h-72 divide-y divide-outline-subtle overflow-y-auto border-t border-outline-subtle px-4">
-                        {% for event in case.timeline_older %}
-                            <article class="grid gap-2 py-2.5 sm:grid-cols-[minmax(0,1fr)_9rem]">
-                                <div class="min-w-0">
-                                    <p class="text-xs font-semibold text-content-primary">{{ event.label }}</p>
-                                    <p class="mt-0.5 break-words text-xs leading-5 text-content-muted [overflow-wrap:anywhere]">{{ event.summary }}</p>
-                                </div>
-                                <time class="text-xs leading-5 text-content-muted sm:text-right">{{ event.created_at|user_datetime }}</time>
-                            </article>
-                        {% endfor %}
-                    </div>
-                </details>
-            {% endif %}
-        </article>
-        <article class="overflow-hidden rounded-xl border border-outline-subtle bg-surface-card">
-            <header class="flex items-center justify-between gap-3 border-b border-outline-subtle px-4 py-3.5">
-                <div class="flex min-w-0 items-center gap-2.5">
-                    <span class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-kaori-soft text-kaori-primary"
-                          aria-hidden="true">
-                        <i data-lucide="send-horizontal" class="h-4 w-4"></i>
-                    </span>
-                    <div class="min-w-0">
-                        <h5 class="text-sm font-semibold leading-5 text-content-primary">Notification Delivery Ledger</h5>
-                        <p class="mt-0.5 text-xs leading-5 text-content-muted">Channel attempts and delivery outcomes.</p>
-                    </div>
-                </div>
-                {{ table_label.metadata_label(case.deliveries|length ~ ' Attempts', 'send') }}
-            </header>
-            <div class="divide-y divide-outline-subtle px-4">
-                {% for delivery in case.deliveries_recent %}
-                    {% set delivery_tone = 'normal' if delivery.status == 'sent' else ('critical' if delivery.status == 'failed' else ('warning' if delivery.status == 'suppressed' else 'info')) %}
-                    {% set delivery_icon_classes = 'bg-status-critical-soft text-status-critical-text' if delivery_tone == 'critical' else ('bg-status-warning-soft text-status-warning-text' if delivery_tone == 'warning' else ('bg-status-normal-soft text-status-normal-text' if delivery_tone == 'normal' else 'bg-kaori-soft text-kaori-primary')) %}
-                    <article class="grid gap-3 py-3 sm:grid-cols-[2rem_minmax(0,1fr)_9rem] sm:items-start">
-                        <span class="flex h-7 w-7 items-center justify-center rounded-lg {{ delivery_icon_classes }}"
-                              aria-hidden="true">
-                            <i data-lucide="send-horizontal" class="h-3.5 w-3.5"></i>
-                        </span>
-                        <div class="min-w-0">
-                            <div class="flex flex-wrap items-center gap-2">
-                                <p class="truncate text-xs font-semibold leading-5 text-content-primary">{{ delivery.channel }}</p>
-                                {{ table_label.status_label(delivery.status|title, delivery_tone, size='compact') }}
-                            </div>
-                            <p class="mt-0.5 truncate text-xs leading-5 text-content-muted">{{ delivery.event_label }} · {{ delivery.provider }} · {{ delivery.attempt_count }} attempt{{ '' if delivery.attempt_count == 1 else 's' }}</p>
-                        </div>
-                        <time class="text-xs leading-5 text-content-muted sm:text-right">{{ (delivery.sent_at or delivery.created_at)|user_datetime }}</time>
-                    </article>
-                {% else %}
-                    <p class="py-5 text-sm text-content-muted">No notification delivery evidence recorded yet.</p>
-                {% endfor %}
-            </div>
-            {% if case.deliveries_older %}
-                <details class="group border-t border-outline-subtle">
-                    <summary class="flex cursor-pointer list-none items-center justify-between gap-3 px-4 py-3 text-xs font-semibold text-kaori-primary hover:bg-surface-hover">
-                        <span class="inline-flex items-center gap-2"><i data-lucide="chevron-down"
-   class="h-3.5 w-3.5 transition group-open:rotate-180"></i>Earlier Delivery Attempts</span>
-                        <span class="text-content-muted">{{ case.deliveries_older|length }} more</span>
-                    </summary>
-                    <div class="max-h-72 divide-y divide-outline-subtle overflow-y-auto border-t border-outline-subtle px-4">
-                        {% for delivery in case.deliveries_older %}
-                            <article class="grid gap-2 py-2.5 sm:grid-cols-[minmax(0,1fr)_9rem]">
-                                <div class="min-w-0">
-                                    <p class="truncate text-xs font-semibold text-content-primary">{{ delivery.channel }} · {{ delivery.provider }}</p>
-                                    <p class="mt-0.5 truncate text-xs leading-5 text-content-muted">{{ delivery.event_label }} · {{ delivery.status|title }} · {{ delivery.attempt_count }} attempt{{ '' if delivery.attempt_count == 1 else 's' }}</p>
-                                </div>
-                                <time class="text-xs leading-5 text-content-muted sm:text-right">{{ (delivery.sent_at or delivery.created_at)|user_datetime }}</time>
-                            </article>
-                        {% endfor %}
-                    </div>
-                </details>
-            {% endif %}
-        </article>
+    {% set recent_count = case.timeline_recent|length %}
+    {% set aligned = not case.timeline_unavailable and case.provider_delivery_qualified is not sameas false and recent_count in [1, 2, 3, 4, 5] and recent_count == case.deliveries_recent|length %}
+    {% set panel_spans = {1: 'xl:row-span-2', 2: 'xl:row-span-3', 3: 'xl:row-span-4', 4: 'xl:row-span-5', 5: 'xl:row-span-6'} %}
+    {% set recent_spans = {1: 'xl:row-span-1', 2: 'xl:row-span-2', 3: 'xl:row-span-3', 4: 'xl:row-span-4', 5: 'xl:row-span-5'} %}
+    {% set history_starts = {1: 'xl:row-start-3', 2: 'xl:row-start-4', 3: 'xl:row-start-5', 4: 'xl:row-start-6', 5: 'xl:row-start-7'} %}
+    {% set panel_tracks = ('xl:grid xl:grid-cols-1 xl:grid-rows-subgrid xl:row-start-1 xl:gap-y-0 ' ~ panel_spans[recent_count]) if aligned else '' %}
+    {% set recent_tracks = ('xl:grid xl:grid-cols-1 xl:grid-rows-subgrid xl:col-start-1 xl:row-start-2 xl:gap-y-0 ' ~ recent_spans[recent_count]) if aligned else '' %}
+    {% set history_tracks = history_starts[recent_count] if aligned else '' %}
+    <div class="mt-4 grid gap-x-4 xl:grid-cols-2 {{ 'gap-y-0 xl:auto-rows-max xl:content-start' if aligned else 'gap-y-4 xl:items-start' }}"
+         data-alert-evidence-streams
+         data-alert-evidence-aligned="{{ 'true' if aligned else 'false' }}">
+        {{ evidence_panel('timeline', aligned, panel_tracks, recent_tracks, history_tracks, 'xl:col-start-1' if aligned else '') }}
+        {{ evidence_panel('delivery', aligned, panel_tracks, recent_tracks, history_tracks, 'xl:col-start-2' if aligned else '') }}
     </div>
 </section>

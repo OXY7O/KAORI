@@ -50,7 +50,7 @@ The ownership migration renames the former `settings.*_data_lifecycle` permissio
 
 ## Workspace Contract
 
-1. The page uses the shared KAORI Page Hero and Framed Workspace Tabs.
+1. The page uses the shared KAORI Page Hero and above-Hero Minimal Focus Navigation (`workspace_tabs.render_navigation(..., header=true)`, #5818). Route peers have no supplementary badges; posture remains in the Hero and content. This supersedes the historical framed-tab treatment.
 2. It does not own page-local tab geometry or hardcoded light-only tab surfaces.
 3. Only registered archive adapters appear as managed domains. Roadmap/Planned Domain placeholders are not shown.
 4. Retention Policies owns policy intent, exact preview, schedule intent, and manual archive requests.
@@ -160,3 +160,11 @@ python scripts/verify_dark_mode_standard.py
 python scripts/verify_python_syntax.py
 python scripts/verify_migration_graph.py
 ```
+
+## Storage worker composition boundary (#6025)
+
+Archive candidate verification, synthetic checksum/read-back/cleanup proof and configuration apply remain owned by the existing Data Lifecycle services. The application factory composes these exact operations into the storage consumer port before Celery initialization. Artifact Storage and Retention consume this port rather than importing Platform Operations orchestration modules. Missing or invalid registration denies the operation. The canonical worker, paired runtime locks, committed target identity, transaction and audit boundaries remain unchanged. No new operation or provider authority is introduced.
+
+Report readiness publication, exact candidate readback, legacy credential resolution and retained-reader custody likewise use an application-scoped Report storage consumer port. Reports retains its existing implementations; Artifact Storage owns the selector, lock, identity and binding checks. No callback is inferred from an ambient provider or ENV fallback. Missing composition blocks mutation and cannot establish active readiness. The original reader remains read-only and all retained estate proofs are still checked before binding mutation.
+
+The retention reader and checksum verification primitives live in `retention.archive_reader`, independently of purge and source-cleanup orchestration. Managed path resolution lives in `artifact_storage.paths`; the existing service import remains compatible. These extractions preserve the exact binding, URI, checksum and path-resolution rules while removing module-level import cycles (#6025).

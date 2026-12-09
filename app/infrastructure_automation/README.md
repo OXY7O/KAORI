@@ -42,6 +42,8 @@ The default Dockerfile final target remains `production`; this opt-in `automatio
 
 The existing reference review now has a stricter internal `assess_scoped_host_access_references` boundary for future authorized callers. It requires an active exact host membership, a matching active ready same-environment Vault source, matching ready collection generation within the existing 24-hour metadata freshness bound, and the exact current observed available KV v2 version. The guard requires undestroyed current version metadata with no deletion timestamp (including future deletion intent). It does not import the Secrets & PKI application domain or duplicate its lifecycle classifier; deleted, destroyed, scheduled-deletion, wrong-source, stale and mismatched records fail closed. The underlying reference-shape helper alone is not sufficient for operational selection.
 
+The scoped and bound assessments share `HostAccessReferenceEvidence`, a frozen, non-repr wrapper around caller-resolved committed records, observation time and optional provider deployment reference. The scoped assessment receives the proposed host-key digest separately; the bound assessment derives it from the persisted binding. The wrapper does not freeze the ORM records or confer authorization.
+
 Inputs must be resolved from authorized committed records under canonical #724 scope policy and audited access. This pure comparison does not execute that policy, establish complete collection coverage, qualify SSH key type or authorize material use. It does not persist a binding or expose a selector. The actual governed selector, credential-use policy, trusted host-key evidence producer and worker attestation remain gated under #5162/#4799/#5066. No raw material, SSH probe, queue dispatch or Run authorization is introduced.
 
 
@@ -123,3 +125,345 @@ The offline `trust_revision_candidate_matches` helper checks only the structure 
 The internal `latest_host_trust_revision` reads the highest revision for the exact assignment without filtering by lifecycle state. Its caller owns access scope; writers must lock the assignment before reading the latest row, even when no history exists. A revoked latest revision may not be bypassed by an older active row. This read is not a trust or execution decision.
 
 `revoke_host_trust` appends a revoked revision to the current active row using the authenticated actor, exact Ansible connection and assignment and expected revision. The proposed revocation authority reuses canonical Access grant-administrator eligibility (explicit roles.manage and users.manage), plus integrations.manage and inventory.view. This narrow internal administrative boundary requires independent review; no new permission or route is registered. Revocation intentionally remains possible for expired proof or disabled/retired inventory; it must not depend on an otherwise qualified current credential or live provider. The transition preserves prior evidence and stages sanitized Activity Audit in the same transaction, rolling back on failure. Audit excludes endpoint, key, digest and console evidence reference. No active trust writer, independent console verification, replacement, known_hosts generation, Plan authorization or SSH is enabled. PostgreSQL concurrency and real operational UAT remain mandatory.
+
+
+### Local Kubespray provider KV v2 readback currentness (#5257)
+
+The approved disposable `flask automation-inventory-store` CLI remains the only entrypoint for a provider KV v2 inventory/config readback. The existing `--publish` operation uses CAS-zero immutable creation, while default compare and `--check-ansible` are read-only and independently recheck source, host assignments, provider cluster, token authority and exact KV v2 version-one readback. Ansible parses the fixed compiled inventory offline; no arbitrary playbooks, SSH or inventory plugins run.
+
+A successful new readback records a schema-versioned **historical receipt** on the canonical Ansible IntegrationInstance, including exact provider/cluster/mount correlation, SHA-256 of the registered provider origin (not an endpoint credential), immutable document fingerprint, reviewed Git source SHA/repository, committed host fingerprint, non-secret pod/service network intent, parser check result and observation UTC instant. It contains no KV value or token, secret path, private key, login material, executable inventory, or approval. Previous receipts lacking this schema remain `unqualified`; run the approved compare and native parser step again rather than interpreting them as current.
+
+The permission-scoped Infrastructure Automation → Kubernetes Lifecycle detail now projects this receipt against **current KAORI committed intent** and the exact registered OpenBao or Vault provider record. Normal GET uses bounded database queries only; it never reaches OpenBao, Vault, GitHub, Ansible, SSH or the Kubernetes API and never hydrates provider SecretID. It renders `Historical Source Aligned` only if the source/host/network immutable document and provider origin still match the receipt, and shows `Review Required` for missing, changed, parser-unchecked or unqualified evidence. Credential-free UI never displays provider KV paths. The status is not an assertion that the provider entry currently exists, is fresh, or grants operational access.
+
+**Dev Container verification sequence:** use an independently authorized disposable non-production Ansible connection and three registered lab hosts; keep the exact approved Vault/OpenBao KV v2 mount and provider-specific TLS/cluster constraints; run an explicit `--publish` once, then a separate `--check-ansible` readback using a bounded transient non-root token, and refresh the Infrastructure Automation page with `inventory.view`. Confirm historical-aligned evidence, then change one source/host/network/provider origin in a disposable fixture and confirm denial. Revalidate the actual external provider, authorization, audit delivery and independent human acceptance before treating any evidence as admissible. Source-only, no-provider, sealed, wrong-cluster or expired-token scenarios must report blocked/pending, not PASS.
+
+This is independent review evidence only. It does **not** feed an executable Plan approval or grant worker access; #5162/#4799/#5066, maker/checker, approved change window, #4801 genuine non-production provisioning, Kubernetes API verification and final #5172 Human Acceptance remain mandatory. The review branch is a temporary UAT holding lane under #2227, not official staging, main, RC or release authority.
+
+
+### Local OpenBao metadata-bound host access (#5204)
+
+The canonical Access grant lifecycle accepts an isolated `openbao_mount` metadata-read
+scope for the independently selected local development provider and exact KV v2 mount.
+It does not inherit or reinterpret `vault_mount` policies. Request and independent
+approval remain required; no defaults or credential-use grant activation are added.
+Set `KAORI_LOCAL_OPENBAO_INVENTORY_PROVIDER_ID`, `KAORI_LOCAL_OPENBAO_INVENTORY_MOUNT`
+and `KAORI_LOCAL_OPENBAO_AUTOMATION_ENVIRONMENT` to the independently approved local
+provider, mount and exact non-production Ansible environment before recording a
+candidate. A successful OpenBao validation stays degraded pending independent
+credential authority; only its connected metadata reference is eligible, with
+fresh complete inventory and exact version checks. OpenBao reference fingerprints
+include the deployment identity, ownership, endpoint, cluster, mount and environment;
+legacy Vault fingerprints retain schema v1. Changes to the selected source or
+environment invalidate currentness. No key retrieval, issuer proof, SSH admission,
+credential activation, execution or new HTTP action is enabled by this slice.
+Migration and independent review are required before broader admission.
+
+
+### Exact typed credential evidence and approval precondition (#5184/#5204)
+
+The internal `resolve_current_credential_evidence` requalifies the canonical
+automation credential target under the caller's policy/target transaction.
+It resolves the latest issuer revision without filtering to active rows,
+requires the current independently signed deployment receipt and matching
+canonical source, and reconstructs the existing provider-qualified statement
+from the exact committed representation/version/creation timestamp. No caller
+can choose a verification key, provider path, proof, issuer revision or type.
+
+Proposed independent evidence format for review: on the existing operator-owned
+read-only `/run/kaori/issuer-authority` mount, `credential-<sha256>.json` is
+named by SHA-256 of canonical JSON `{"selector": asdict(selector)}`. The
+canonical signed envelope uses schema `kaori.secrets.typed_credential_evidence.v1`
+and binds current deployment evidence digest, committed issuer evidence digest,
+issuer public-key digest, exact statement SHA-256, 64-byte issuer signature
+encoded as lowercase hex, independent source owner/checker IDs and UTC
+issuance/expiry. The independent root signature attests that the provider owner
+actually inspected the exact credential schema and that custody remains current;
+the provider issuer signs the existing exact-version statement. Both signatures
+and the independent deployment receipt must be current. This is a candidate
+evidence contract, not a new general signing or secret-inspection API; the
+provider-owned producer and actual native schema inspection require review/UAT.
+Removal, expiry, identity/version/issuer drift deny. No raw secret is read.
+
+`review_credential_grant_approval` additionally locks the current policy,
+latest draft revision, maker/checker/principal explicit permissions and target.
+The approver is distinct from both maker and principal; proof must cover the
+proposed grant window. The return is redacted evidence only. No active grant,
+new route, credential material, provider call, SSH, worker dispatch or runtime
+authorization is created by this review-only slice. PostgreSQL locking and
+independent Access review remain required before adding an approval writer.
+
+
+### Independent signed console evidence review (#5185)
+
+The proposed console authority uses a distinct, operator-owned read-only
+`/run/kaori/ssh-trust-authority` mount and independently pinned Ed25519
+`root.pub` (lowercase raw public-key hex). The shared hardened authority file
+reader rejects writable mounts, symlinks, non-root ownership and oversized
+artifacts. The console authority must be independent of the managed host and
+Secrets issuer. No private key is provisioned into KAORI.
+
+The fixed artifact name `console-<sha256>.json` derives from canonical JSON
+`{"target": asdict(target)}`. Schema
+`kaori.automation.ssh_console_evidence.v1` is a signed canonical envelope
+binding exact Ansible connection, assignment, canonical host and revision,
+reference fingerprint, address/port, host-key digest, intended trust revision,
+requester and distinct verifier. It carries the canonical public key,
+independent console asset evidence digest, verification UTC and expiry
+(maximum 24 hours), not a raw console transcript. The signature attests
+independent console inspection, not mere possession of an opaque digest.
+The native host key itself cannot act as the signing root.
+
+`review_console_trust_activation` requalifies the locked exact committed
+credential target, including provider/source/current version metadata, then
+checks explicit requester/verifier permissions and the proposed next trust
+revision. Initial or explicitly revoked prior state only; no active-row
+overwrite. `review_current_console_trust` also re-resolves the latest active
+revision and matches its public key, verification/expiry and evidence digest
+against the current signed artifact; removed/revoked/changed evidence fails
+closed. Neither service writes a trust revision or grants credential use,
+creates known_hosts, probes SSH, dispatches a worker or authorizes a Plan.
+The proposed console authority, artifact custody, verifier permission
+combination and actual independent operator inspection require review and
+real UAT before the activation writer is enabled.
+
+
+### Local candidate activation and combined evidence (#5184/#5185)
+
+The review-lane candidate implements internal `approve_automation_credential_grant`
+and `activate_host_console_trust` writers. They are disabled by default.
+The local deployment must explicitly opt in with
+`KAORI_LOCAL_AUTOMATION_SECURITY_REVIEW=1` and both environment and Flask
+`APP_ENV=development`. Do not enable the flag until independent Access/security
+review of the preceding typed proof and console custody contracts. PostgreSQL
+READ COMMITTED and a clean transaction are required; the local writer lock
+serializes activation, and canonical policy/assignment locks coordinate
+revocation. No HTTP route, CLI command, role grant, fixture authority or
+production enablement is added. The flag must never be interpreted as worker,
+provider material or infrastructure-mutation authority.
+
+Credential approval requires an independent checker distinct from requester
+and principal, current exact target and typed provider proof covering the
+grant window, and no overlapping active grant for the same principal/assignment.
+The canonical active policy revision stores the exact proof digest, not secret
+material. The nullable migration preserves legacy history and refuses downgrade
+if approved evidence would be lost. The independent trust writer appends the
+next revision only after initial or explicitly revoked state, verifies the
+exact signed console evidence and rechecks the latest committed-shape record.
+Both writers stage Activity Audit and requalify evidence before commit;
+denial or audit failure rolls back the entire transition. Existing canonical
+revocation remains available independently of evidence availability or opt-in.
+
+`review_current_credential_grant` resolves a unique latest active exact policy
+and rechecks actor, maker/checker, binding, issuer and pinned proof digest.
+`review_remote_access_evidence` requires both this grant and current independent
+SSH console trust, and returns only a bounded correlation digest and expiry
+with execution_authorized=false. It cannot be used as a transferable permit.
+The future remote worker must independently qualify signed EE/source,
+actual operation/target approval, native credential material delivery,
+strict host-key validation, and job/audit admission immediately before use.
+The frozen source profile is still non-executable; no worker or provisioning
+has been enabled by this slice.
+
+Tests include isolated CI PostgreSQL candidate lifecycle cases with synthetic
+provider proof, signed synthetic console artifacts, revocation, rollback and
+combined readback. Native provider schema inspection, real independent console
+custody, migration execution, quality gates and operator acceptance remain
+pending on the exact review head.
+
+
+### Remote preflight source, target and worker evidence candidate (#5186)
+
+The accepted Kubernetes lifecycle profile remains pinned to its existing
+review-only source. The upstream remote facts candidate in
+OXY7O/kaori-operations#10 is still disabled and unaccepted. The new
+`review_remote_source_candidate` checks the exact candidate Git SHA,
+origin, clean checkout, fixed playbook/manifest/config/requirements blob
+hashes and disabled manifest shape. It does not repin the accepted profile
+or run Ansible.
+
+`review_remote_preflight_target` reads the exact current canonical connection,
+bounded 1-control-plane/2-worker inventory, historical provider KV v2
+readback and parser evidence, and combined current grant/console evidence
+for the same initiating actor on every member. It returns only correlation
+and internal fact-target aliases, capped by the shortest evidence window and
+15 minutes. Historical inventory readback is not live provider currentness;
+the future admitted worker must check the native exact document again.
+No material retrieval or dispatch occurs.
+
+Proposed external worker review artifact: separate root-owned read-only
+`/run/kaori/automation-worker-authority`, independent Ed25519 `root.pub`,
+and a `worker-<sha256>.json` artifact named by the hash of the canonical
+worker selector. Schema `kaori.automation.remote_worker_review.v1` binds
+the exact candidate SHA/blob fingerprint, committed profile SHA, EE digest,
+pinned Ansible versions, expected worker identity/automation queue, actor,
+connection, inventory and target review fingerprints. The signed envelope
+also binds independent provenance and target-ownership evidence digests,
+reviewer (distinct from initiating actor), UTC issuance and expiry.
+The reader verifies signature, exact selector and bounded expiry; the
+external authority must actually verify OCI signature/provenance and
+runtime identity. This does not measure runtime identity, authorize an
+operation, consume a one-time job permit, or replace source acceptance.
+No runtime permit is returned, and no task is registered.
+
+`normalize_remote_facts` is a candidate three-host facts adapter. It accepts
+only the exact aliases and one successful unchanged setup event per member,
+rejects mismatched recap, failed/unreachable/changed/unknown actions and
+unbounded events/mounts, and projects bounded OS/kernel/package manager,
+CPU/RAM/root disk and effective user ID. Unsupported OS or insufficient
+capacity is reported without promotion. It never treats effective UID,
+setup network or clock observations as proof of sudo, inter-host reachability,
+CIDR completeness, time synchronization or independent host identity.
+The separate facts-only result contract is deliberately not the existing
+canonical full Kubespray preflight result; no false Ready is introduced.
+
+Independent source acceptance, actual signed EE/native runtime attestation,
+separately approved disposable targets, ephemeral worker-only material,
+strict host-key transport, canonical JobExecution/audit admission, and
+native read-only UAT remain required. Regression cases are synthetic and
+do not establish actual provider/host behavior.
+
+
+### Exact SSH credential schema and transient worker preparation (#5204/#5186)
+
+The shared provider adapter now has a candidate native material validator, not
+a material retrieval API. The proposed dedicated KV v2 value is exactly
+`schema=kaori.secrets.kv2.ssh_private_key.v1`, `username` and `private_key`.
+Only a bounded canonical Linux account name (not the literal root account)
+and an unencrypted OpenSSH Ed25519 private key are accepted. No password,
+extra field, interactive authentication, PEM alternative or other key type
+is accepted. The provider-side credential owner must independently inspect
+the actual immutable version and issue the existing typed proof; schema
+validation is not proof of ownership, ACL, UID or privilege. The exact fields
+and algorithm choice are proposals requiring independent Secrets/Access review.
+
+`qualify_exact_ssh_version` compares metadata obtained before and after
+a native exact-version data read with the canonical selector, requiring
+identical current metadata, selected version, creation timestamp and explicit
+non-deleted/non-destroyed state. It validates the native response metadata
+and actual credential schema, returns an in-memory object with redacted repr,
+and raises only a generic denial for malformed input. It does not perform a
+request or establish provider identity: the future admitted worker must verify
+exact endpoint/cluster, path digest, provider ACL, short-lived token, current
+grant/issuer/console/target/job and mandatory audit before material retrieval.
+Do not use the integration metadata AppRole as worker material authority.
+
+`prepare_ephemeral_ssh` is an internal, non-dispatched context manager. It
+requires the exact three bounded private IPv4 endpoints and canonical aliases,
+independent console Ed25519 public keys matching their recorded digests, and
+separate qualified client credentials. It prepares only on the fixed Linux
+`/dev/shm` tmpfs mount in a non-root process, with a private mode-0700
+directory and exclusive mode-0600 key/config/known_hosts files; no disk fallback.
+Host entries include the actual port when non-default. Candidate SSH config
+uses strict key checking, fixed per-host identity, no agent/password/keyboard
+interactive fallback, no proxy for selected targets, no forwarding, no shared
+connection and a deny proxy for unknown aliases. The future worker must use
+only the generated config and fixed allowlisted aliases, sanitized environment,
+and never accept user-provided SSH arguments or inventory.
+
+Ordinary context exit, partial write and consumer failure remove the transient
+directory. This is not cryptographic zeroization of Python memory; tmpfs may
+swap unless the deployment prevents it. Actual worker admission must require
+a dedicated isolated tmpfs lifecycle, no swap or appropriate encrypted swap,
+no core dumps, no secret-bearing logs/artifacts, and cleanup on worker death,
+timeout and cancellation. No native SSH invocation, Runner integration,
+provider material read, canonical task registration, new route, or
+execution authorization is introduced. Synthetic regression tests exercise
+schema/metadata drift, strict configuration, file modes and cleanup, not a
+real provider or worker. Native UAT and independent review remain outstanding.
+
+
+### Canonical remote preflight review job (#5186)
+
+The internal `dispatch_remote_preflight_review` uses the canonical dispatcher
+and isolated automation queue, with one attempt and the initiating human in
+the parameter fingerprint. Only opaque connection/job identifiers cross
+Celery. The job is disabled by default; review-lane development requires
+the existing local security review opt-in plus
+`KAORI_LOCAL_REMOTE_PREFLIGHT_REVIEW=1`. The worker independently reads a
+deployment-selected absolute candidate checkout from
+`KAORI_LOCAL_REMOTE_REVIEW_SOURCE` and compares its Celery hostname with
+`KAORI_LOCAL_REMOTE_REVIEW_WORKER`. These settings are local review inputs,
+not runtime identity measurements or execution admission.
+
+The worker locks and claims only its exact queued canonical job (attempt
+zero), rejects replay, foreign queue/actor/scope or expired requests, checks
+the current target/source/signed external worker receipt, and rechecks the
+same evidence before atomic Activity Audit and JobExecution completion.
+The distinct operation/result type `automation_remote_preflight_review` /
+`automation_remote_preflight_review_v1` records only sanitized correlation
+fingerprints and explicit false runtime, full-preflight, material, SSH and
+mutation flags. It cannot satisfy the existing full preflight consumer.
+
+**Important scope separation:** the current canonical credential grants bind
+the accepted localhost facts playbook and the existing non-executable
+Kubernetes profile source. Their combined evidence is review-only for the
+remote candidate. They must never be interpreted as grants to the different
+remote playbook or candidate revision. Source acceptance and an independently
+approved exact remote operation/version scope are required before a future
+worker can access material; no implicit grant migration or reuse.
+The current job has no HTTP/CLI action or schedule and no provider read or
+SSH. Native worker/OCI, operation/target approval and actual facts remain
+separate admissions. Existing worker topology verification allowlists this
+additional review-only task; no default worker activation.
+
+
+### Remote-specific credential draft scope (#5184/#5186)
+
+The remote candidate now has a distinct canonical draft writer
+`request_remote_credential_grant_draft`, limited to the existing explicit
+local security review gate. It reuses the existing Access policy/revision
+and exact host binding storage and mandatory Activity Audit. It pins the
+fixed remote playbook and remote candidate Git SHA, not the localhost
+playbook or a caller-supplied operation/source. There is no schema change,
+route, permission seed or implicit migration of existing grants.
+
+The remote draft validator shares only the host/provider/version
+currentness checks with the existing selector. The existing credential
+approval and active-grant evaluator explicitly require the original
+operation/source pair and cannot activate or resolve the remote draft,
+even when typed credential evidence exists. The candidate source remains
+disabled and requires independent acceptance plus an approved remote
+grant activation/use contract before any material access.
+
+
+### Native exact-version SSH transport candidate (#5204/#5186)
+
+The private native credential reader is implemented but intentionally has
+no application/worker caller until independently admitted remote operation
+authority exists. It reuses provider-specific HTTPS/CA/approved origins,
+canonical signed deployment scope and native cluster health. It derives
+one bounded exact path from the canonical representation and verifies its
+SHA-256 against the typed selector. No generic user path or provider fallback.
+The shared transport accepts only an explicit positive KV v2 version on
+a GET to a qualified data path, keeping arbitrary query strings disabled.
+
+The proposed dedicated provider policy identity is
+`kaori-ssh-read-<sha256>`, derived from provider, deployment, namespace,
+mount, path digest and exact version. The candidate reader requires a
+non-renewable token with only this policy, no inherited identity policy,
+TTL at most 300 seconds and no longer than the operation deadline.
+Native lookup-self and capabilities-self must report read-only access for
+the exact metadata/data paths. This does not prove global least privilege
+or parameter constraints: provider policy content and token issuance,
+revocation and custody still require independent qualification. See
+https://developer.hashicorp.com/vault/api-docs/system/capabilities-self
+and https://developer.hashicorp.com/vault/api-docs/secret/kv/kv-v2.
+The candidate policy naming/TTL and native response shapes require actual
+OpenBao/Vault review and UAT before enablement.
+
+Metadata is checked before data access; explicit version GET is followed
+by metadata, health, token and independent deployment rechecks, then
+native data schema validation. Deleted/destroyed/stale/mismatched version,
+root/broad/expired token, wrong provider/cluster, signature/deployment drift
+or response failure never yields credential material. The result is memory
+only, with sanitized errors and redacted repr. No real provider token,
+material retrieval, AppRole login, policy apply or SSH occurred in this
+source slice. Do not use the integration's metadata AppRole or any
+review-only job/grant as material authority. Canonical admitted worker
+operation, actual signed EE/runtime identity, independently approved
+disposable target, job/operation-specific grant and mandatory pre-use audit
+are still required before wiring this private transport to the worker.
+
+## Integration review dependency boundary (#6025)
+
+The shared pure `app.common.kubespray_contracts` owns the single immutable source-profile values, exact committed source-evidence predicate, reservation key contract and review rejection type; Infrastructure Automation retains authority over changes to those contracts. The Ansible Integration consumer uses the application-scoped `AnsibleAutomationPort` composed during blueprint registration. Automation retains the actual committed preflight, compatibility and Plan currentness projections, review-only dispatch, and transactional reservation check. Missing registration blocks review dispatch and reservation-sensitive source writes; it does not enable a fallback or authorize a Run. GitHub continues to own source transport and Git objects. No change to the source pin, job admission, mutation authority or target locks.
