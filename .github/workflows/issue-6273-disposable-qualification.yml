@@ -1,0 +1,113 @@
+name: Issue 6273 disposable fixture qualification
+on:
+  push:
+    branches:
+      - kaori/issue-6273-docker-qualification-db7d895
+    paths:
+      - .github/workflows/issue-6273-disposable-qualification.yml
+
+permissions:
+  contents: read
+
+env:
+  CANDIDATE_SHA: db7d895c664a88b516a41b82ce0b4855c2c0f610
+
+jobs:
+  openbao:
+    name: Disposable OpenBao JWT and Proxy
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - name: Checkout reviewed draft
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: db7d895c664a88b516a41b82ce0b4855c2c0f610
+          persist-credentials: false
+      - name: Run pinned OpenBao fixtures
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
+          test -z "$(git status --porcelain)"
+          printf 'CANDIDATE_SHA=%s\n' "$CANDIDATE_SHA"
+          docker pull docker.io/openbao/openbao@sha256:ba4b133eb9586630024e71a617e66f37f29cc3534cdd46a6233e098ceded8dc9
+          evidence=$(mktemp -d)
+          run_fixture() {
+            local expected=$1 module=$2 log="$evidence/${2##*.}.log" code=0
+            python3 -m "$module" >"$log" 2>&1 || code=$?
+            grep -E '^[A-Z0-9_]+=(PASS|FAIL|FAILED)( |$)' "$log" || true
+            test "$code" = 0 || return "$code"
+            grep -Fxq "$expected" "$log" || return 1
+            if grep -Eq '=(FAIL|FAILED)( |$)' "$log"; then return 1; fi
+          }
+          jwt=0
+          proxy=0
+          run_fixture 'DISPOSABLE_JWT_QUALIFICATION=PASS' scripts.devcontainer.qualify_runtime_workload_native || jwt=$?
+          run_fixture 'DISPOSABLE_PROXY_QUALIFICATION=PASS' scripts.devcontainer.qualify_native_proxy || proxy=$?
+          test "$jwt" = 0 && test "$proxy" = 0
+
+  reports:
+    name: Disposable Report and Archive storage
+    runs-on: ubuntu-24.04
+    timeout-minutes: 38
+    steps:
+      - name: Checkout reviewed draft
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: db7d895c664a88b516a41b82ce0b4855c2c0f610
+          persist-credentials: false
+      - name: Build and inspect disposable fixture images
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
+          test -z "$(git status --porcelain)"
+          printf 'CANDIDATE_SHA=%s\n' "$CANDIDATE_SHA"
+          pg=docker.io/library/postgres@sha256:ce81150802644ddfac1db4da9e63be6f2a3818aa6ee98a7a28838aeea65dc37a
+          redis=docker.io/library/redis@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
+          docker pull "$pg"
+          docker pull "$redis"
+          docker build --target development -t kaori-6273-app:validation .
+          context=$(mktemp -d)
+          cat > "$context/Dockerfile" <<'FIXTURE'
+          FROM docker.io/library/golang@sha256:1a6d4452c65dea36aac2e2d606b01b4a029ec90cc1ae53890540ce6173ea77ac AS builder
+          ARG PACKAGE
+          ENV CGO_ENABLED=0 GOBIN=/fixture-bin GOTOOLCHAIN=local GOMAXPROCS=2
+          RUN go install "$PACKAGE"
+          FROM docker.io/library/debian@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
+          COPY --from=builder /fixture-bin/ /usr/local/bin/
+          FIXTURE
+          docker build --build-arg PACKAGE=github.com/minio/minio@RELEASE.2025-04-22T22-12-26Z -t kaori-6273-minio:validation "$context"
+          docker build --build-arg PACKAGE=github.com/minio/mc@RELEASE.2025-04-16T18-13-26Z -t kaori-6273-mc:validation "$context"
+          for pair in "PG_IMAGE=$pg" "REDIS_IMAGE=$redis" "APP_IMAGE=kaori-6273-app:validation" "S3_IMAGE=kaori-6273-minio:validation" "MC_IMAGE=kaori-6273-mc:validation"; do
+            name=${pair%%=*}
+            ref=${pair#*=}
+            id=$(docker image inspect "$ref" --format '{{.Id}}')
+            [[ "$id" =~ ^sha256:[0-9a-f]{64}$ ]]
+            printf '%s=%s\n' "$name" "$id" >> "$GITHUB_ENV"
+          done
+      - name: Run original legacy and committed fixture entrypoints
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
+          test -z "$(git status --porcelain)"
+          evidence=$(mktemp -d)
+          report=(python3 -m scripts.devcontainer.qualify_report_database_storage --app-image "$APP_IMAGE" --postgres-image "$PG_IMAGE" --redis-image "$REDIS_IMAGE" --s3-image "$S3_IMAGE")
+          run_fixture() {
+            local expected=$1 log=$2 code=0
+            shift 2
+            "$@" >"$log" 2>&1 || code=$?
+            grep -E '^(FIXTURE_SOURCE_SHA|FIXTURE_[A-Z]+_IMAGE_ID)=|^[A-Z0-9_]+=(PASS|FAIL|FAILED)( |$)' "$log" || true
+            test "$code" = 0 || return "$code"
+            grep -Fxq "FIXTURE_SOURCE_SHA=$CANDIDATE_SHA" "$log" || return 1
+            grep -Fxq "$expected" "$log" || return 1
+            if grep -Eq '=(FAIL|FAILED)( |$)' "$log"; then return 1; fi
+          }
+          legacy=0
+          committed=0
+          run_fixture 'DISPOSABLE_REPORT_DATABASE_QUALIFICATION=PASS' "$evidence/legacy.log" "${report[@]}" || legacy=$?
+          run_fixture 'DISPOSABLE_COMMITTED_STORAGE_QUALIFICATION=PASS' "$evidence/committed.log" "${report[@]}" --committed --mc-image "$MC_IMAGE" || committed=$?
+          test "$legacy" = 0 && test "$committed" = 0
