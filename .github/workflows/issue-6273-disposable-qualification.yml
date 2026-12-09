@@ -1,0 +1,109 @@
+name: Issue 6273 final OpenBao and writer smoke
+on:
+  push:
+    branches:
+      - kaori/issue-6273-final-fixtures-3ef5340
+    paths:
+      - .github/workflows/issue-6273-disposable-qualification.yml
+
+permissions:
+  contents: read
+
+env:
+  CANDIDATE_SHA: 3ef53405bf3e0bacd76a3ea37d3478d082a3536b
+
+jobs:
+  openbao:
+    name: Disposable OpenBao JWT and Proxy
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - name: Checkout reviewed draft
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 3ef53405bf3e0bacd76a3ea37d3478d082a3536b
+          persist-credentials: false
+      - name: Run pinned OpenBao fixtures
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
+          test -z "$(git status --porcelain)"
+          printf 'CANDIDATE_SHA=%s\n' "$CANDIDATE_SHA"
+          docker pull docker.io/openbao/openbao@sha256:ba4b133eb9586630024e71a617e66f37f29cc3534cdd46a6233e098ceded8dc9
+          evidence=$(mktemp -d)
+          run_fixture() {
+            local expected=$1 module=$2 log="$evidence/${2##*.}.log" code=0
+            python3 -m "$module" >"$log" 2>&1 || code=$?
+            grep -E '^[A-Z0-9_]+=(PASS|FAIL|FAILED)( |$)' "$log" || true
+            test "$code" = 0 || return "$code"
+            grep -Fxq "$expected" "$log" || return 1
+            if grep -Eq '=(FAIL|FAILED)( |$)' "$log"; then return 1; fi
+          }
+          jwt=0
+          proxy=0
+          run_fixture 'DISPOSABLE_JWT_QUALIFICATION=PASS' scripts.devcontainer.qualify_runtime_workload_native || jwt=$?
+          run_fixture 'DISPOSABLE_PROXY_QUALIFICATION=PASS' scripts.devcontainer.qualify_native_proxy || proxy=$?
+          test "$jwt" = 0 && test "$proxy" = 0
+
+  writer:
+    name: Real private writer socket mode
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Checkout exact candidate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 3ef53405bf3e0bacd76a3ea37d3478d082a3536b
+          persist-credentials: false
+      - name: Qualify Linux socket and exact application guard
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
+          test -z "$(git status --porcelain)"
+          printf 'CANDIDATE_SHA=%s\n' "$CANDIDATE_SHA"
+          work=$(mktemp -d)
+          trap 'rm -rf -- "$work"' EXIT
+          python3 -m venv "$work/venv"
+          "$work/venv/bin/python" -m pip -q install -r requirements/base.txt
+          "$work/venv/bin/python" - <<'PYTHON'
+          import ast
+          import os
+          from pathlib import Path
+          import socket
+          from tempfile import TemporaryDirectory
+          from scripts import report_publication_handoff_writer as writer
+
+          module = ast.parse(Path(writer.__file__).read_text())
+          main = next(node for node in module.body if isinstance(node, ast.FunctionDef) and node.name == 'main')
+          masks = [
+              node.args[0].value
+              for node in ast.walk(main)
+              if isinstance(node, ast.Call)
+              and isinstance(node.func, ast.Attribute)
+              and node.func.attr == 'umask'
+              and isinstance(node.func.value, ast.Name)
+              and node.func.value.id == 'os'
+              and isinstance(node.args[0], ast.Constant)
+          ]
+          assert masks == [0o117]
+          with TemporaryDirectory(prefix='writer-mode-') as folder:
+              for mask, expected in ((masks[0], True), (0o007, False)):
+                  path = Path(folder) / ('valid.sock' if expected else 'invalid.sock')
+                  with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
+                      previous = os.umask(mask)
+                      try:
+                          listener.bind(str(path))
+                      finally:
+                          os.umask(previous)
+                      try:
+                          writer._require_writer_socket_mode(path)
+                      except ValueError:
+                          assert not expected
+                      else:
+                          assert expected
+                          listener.listen(1)
+          print('REAL_WRITER_SOCKET_MODE=PASS')
+          PYTHON
