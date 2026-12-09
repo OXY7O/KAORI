@@ -19,7 +19,11 @@ from pathlib import Path
 from uuid import uuid4
 
 ROOT = Path(__file__).resolve().parents[2]
-PRIVATE = '/tmp/kaori-report-fixture'
+PRIVATE = '/run/kaori-report-fixture'
+CLIENT_WORKSPACE = '/run/kaori-report-client'
+APP_WORKSPACE = f'{PRIVATE}:rw,exec,nosuid,nodev,size=768m,uid=1000,gid=1000,mode=0700'
+MC_WORKSPACE = f'{CLIENT_WORKSPACE}:rw,noexec,nosuid,nodev,size=32m,uid=1000,gid=1000,mode=0700'
+MC_CONFIG = CLIENT_WORKSPACE + '/mc'
 MARKERS = (
     'ENCRYPTED_POSTGRESQL',
     'LOCAL_ARTIFACT',
@@ -184,7 +188,7 @@ def await_ready(args):
 
 def provision_fixture_identities(mc, ca, inputs):
     """Provision separate scoped writers only on the two disposable providers."""
-    config = '/tmp/mc'
+    config = MC_CONFIG
     checked(['docker', 'exec', mc, 'mkdir', '-p', config + '/certs/CAs'])
     checked(
         [
@@ -230,7 +234,7 @@ def provision_fixture_identities(mc, ca, inputs):
                 ],
             }
         ).encode()
-        policy_path = '/tmp/' + domain + '-rotation-policy.json'
+        policy_path = f'{CLIENT_WORKSPACE}/{domain}-rotation-policy.json'
         checked(
             ['docker', 'exec', '-i', mc, '/bin/sh', '-ec', 'umask 077; cat > "$1"', 'fixture', policy_path], data=policy
         )
@@ -291,7 +295,8 @@ def qualify_offline_archive(revision, pg, recovery_pg, redis, app, mc, ca, input
     require(len({*inputs.values(), reader['access_key_id'], reader['secret_access_key']}) == len(inputs) + 2)
 
     # Reuse the isolated client and the Archive admin alias; no runtime pair is exported.
-    command = ['docker', 'exec', mc, 'mc', '--config-dir', '/tmp/mc']
+    reader_policy_path = f'{CLIENT_WORKSPACE}/archive-reader-policy.json'
+    command = ['docker', 'exec', mc, 'mc', '--config-dir', MC_CONFIG]
     policy = json.dumps(
         {
             'Version': '2012-10-17',
@@ -314,11 +319,11 @@ def qualify_offline_archive(revision, pg, recovery_pg, redis, app, mc, ca, input
             '-ec',
             'umask 077; cat > "$1"',
             'fixture',
-            '/tmp/archive-reader-policy.json',
+            reader_policy_path,
         ],
         data=policy,
     )
-    checked([*command, 'admin', 'policy', 'create', 'archive', 'fixture-recovery', '/tmp/archive-reader-policy.json'])
+    checked([*command, 'admin', 'policy', 'create', 'archive', 'fixture-recovery', reader_policy_path])
     checked([*command, 'admin', 'user', 'add', 'archive', reader['access_key_id'], reader['secret_access_key']])
     checked([*command, 'admin', 'policy', 'attach', 'archive', 'fixture-recovery', '--user', reader['access_key_id']])
 
@@ -665,9 +670,9 @@ def main():
                         '--cap-drop',
                         'ALL',
                         '--tmpfs',
-                        '/tmp:rw,nosuid,size=32m,mode=1777',
+                        MC_WORKSPACE,
                         '-e',
-                        'HOME=/tmp',
+                        f'HOME={CLIENT_WORKSPACE}',
                         '--entrypoint',
                         '/bin/sh',
                     ],
@@ -705,11 +710,15 @@ def main():
                     '--cap-drop',
                     'ALL',
                     '--tmpfs',
-                    '/tmp:rw,exec,nosuid,size=768m,mode=1777',
+                    APP_WORKSPACE,
                     '--entrypoint',
                     '/bin/sh',
                     '--workdir',
-                    '/tmp',
+                    PRIVATE,
+                    '-e',
+                    f'TMPDIR={PRIVATE}',
+                    '-e',
+                    f'HOME={PRIVATE}',
                     '-e',
                     'KAORI_CONFIG_ENV_MODE=process',
                     '-e',

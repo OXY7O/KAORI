@@ -19,6 +19,11 @@ from pathlib import Path
 from uuid import uuid4
 
 IMAGE = 'docker.io/openbao/openbao@sha256:ba4b133eb9586630024e71a617e66f37f29cc3534cdd46a6233e098ceded8dc9'
+FIXTURE_WORKSPACE = '/run/kaori-native-jwt-fixture'
+FIXTURE_BOOT = (
+    'umask 077; workspace=$(mktemp -d "$2/config.XXXXXXXX"); '
+    'printf "%s" "$1" > "$workspace/native.hcl"; exec bao server -config="$workspace/native.hcl"'
+)
 CONFIG = """
 disable_mlock = true
 api_addr = "http://127.0.0.1:8200"
@@ -90,7 +95,7 @@ def main():
                 'none',
                 '--read-only',
                 '--tmpfs',
-                '/tmp:rw,noexec,nosuid,size=32m',
+                f'{FIXTURE_WORKSPACE}:rw,noexec,nosuid,nodev,size=32m,mode=1777',
                 '--cap-drop',
                 'ALL',
                 '--security-opt',
@@ -99,9 +104,10 @@ def main():
                 '/bin/sh',
                 IMAGE,
                 '-ec',
-                'printf "%s" "$1" > /tmp/native-fixture.hcl; exec bao server -config=/tmp/native-fixture.hcl',
+                FIXTURE_BOOT,
                 'fixture',
                 CONFIG,
+                FIXTURE_WORKSPACE,
             ]
         )
         require(launch.returncode == 0, stage)

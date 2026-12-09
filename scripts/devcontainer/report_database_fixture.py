@@ -35,7 +35,7 @@ from app.reports.storage.service import (
     save_report_file,
 )
 
-ROOT = Path('/tmp/kaori-report-fixture')
+ROOT = Path('/run/kaori-report-fixture')
 ENDPOINT = 'https://fixture-s3:9000'
 BUCKET = 'fixture-reports'
 PREFIX = 'reports'
