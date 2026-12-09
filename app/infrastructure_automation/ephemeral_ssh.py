@@ -77,7 +77,7 @@ def _deny() -> EphemeralSSHError:
 
 def _worker_tmpfs_root() -> Path:
     """Require the fixed Linux tmpfs mount and a non-root process; no disk fallback."""
-    root = Path('/dev/shm')
+    root = Path('/dev/shm')  # nosec B108 -- fixed mount verified below; artifacts use a private temp directory.
     if os.geteuid() == 0 or root.is_symlink():
         raise _deny()
     try:

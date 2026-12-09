@@ -17,7 +17,8 @@ from scripts.devcontainer.qualify_runtime_workload_native import IMAGE, checked,
 
 DIRECT = 'https://127.0.0.1:8200'
 PROXY = 'http://127.0.0.1:8100'
-PRIVATE = '/tmp/kaori-proxy-fixture'
+FIXTURE_WORKSPACE = '/run/kaori-proxy-fixture'
+PRIVATE = FIXTURE_WORKSPACE + '/private'
 TTL = 30
 MAX_TTL = 90
 SERVER_CONFIG = """
@@ -26,16 +27,16 @@ api_addr = "https://127.0.0.1:8200"
 storage "inmem" {}
 listener "tcp" {
   address = "127.0.0.1:8200"
-  tls_cert_file = "/tmp/kaori-proxy-fixture/server.crt"
-  tls_key_file = "/tmp/kaori-proxy-fixture/server.key"
-  tls_client_ca_file = "/tmp/kaori-proxy-fixture/ca.crt"
+  tls_cert_file = "/run/kaori-proxy-fixture/private/server.crt"
+  tls_key_file = "/run/kaori-proxy-fixture/private/server.key"
+  tls_client_ca_file = "/run/kaori-proxy-fixture/private/ca.crt"
   tls_disable_client_certs = false
 }
 """
 PROXY_CONFIG = """
 vault {
   address = "https://127.0.0.1:8200"
-  ca_cert = "/tmp/kaori-proxy-fixture/ca.crt"
+  ca_cert = "/run/kaori-proxy-fixture/private/ca.crt"
   retry { num_retries = -1 }
 }
 auto_auth {
@@ -43,9 +44,9 @@ auto_auth {
     mount_path = "auth/fixture-cert"
     config = {
       name = "reader"
-      ca_cert = "/tmp/kaori-proxy-fixture/ca.crt"
-      client_cert = "/tmp/kaori-proxy-fixture/active.crt"
-      client_key = "/tmp/kaori-proxy-fixture/active.key"
+      ca_cert = "/run/kaori-proxy-fixture/private/ca.crt"
+      client_cert = "/run/kaori-proxy-fixture/private/active.crt"
+      client_key = "/run/kaori-proxy-fixture/private/active.key"
       reload = true
     }
   }
@@ -286,7 +287,7 @@ def main() -> int:
                 'none',
                 '--read-only',
                 '--tmpfs',
-                '/tmp:rw,noexec,nosuid,size=32m',
+                f'{FIXTURE_WORKSPACE}:rw,noexec,nosuid,nodev,size=32m,mode=1777',
                 '--cap-drop',
                 'ALL',
                 '--security-opt',
