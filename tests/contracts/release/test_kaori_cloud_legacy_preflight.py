@@ -42,7 +42,10 @@ def network(consumers=None):
 def test_expected_inventory_and_shared_edge():
     name = 'kaori-production-instance'
     web = container(
-        'web', PROJECT, 'web', [{'Type': 'volume', 'Name': name}],
+        'web',
+        PROJECT,
+        'web',
+        [{'Type': 'volume', 'Name': name}],
         {PROJECT: {'NetworkID': 'network-id'}, 'edge-public': {}},
     )
     site = container('site', 'website', 'web', networks={'edge-public': {}})
@@ -57,13 +60,17 @@ def test_stopped_foreign_consumer_blocks():
     name = 'kaori-production-instance'
     web = container('web', PROJECT, 'web')
     foreign = container(
-        'foreign', 'website', 'web',
+        'foreign',
+        'website',
+        'web',
         [{'Type': 'volume', 'Name': name}, {'Type': 'bind', 'Source': '/etc'}],
         {PROJECT: {'NetworkID': 'network-id'}},
     )
     result = ASSESS([web, foreign], [volume(name)], [network({'foreign': {}})])
     assert set(result['blockers']) == {
-        'foreign-volume-consumer', 'foreign-bind-overlap', 'foreign-network-consumer',
+        'foreign-volume-consumer',
+        'foreign-bind-overlap',
+        'foreign-network-consumer',
     }
 
 
@@ -83,14 +90,19 @@ def test_unlabelled_and_driver_bound_volumes_are_not_candidates():
 
 def test_unknown_project_resources_and_edge_member_block():
     unknown = container(
-        'unknown', PROJECT, 'unknown-service',
+        'unknown',
+        PROJECT,
+        'unknown-service',
         [{'Type': 'bind', 'Source': '/opt/shared-edge'}],
         {'edge-public': {}, 'other': {}},
     )
     result = ASSESS([unknown], [volume('unknown-volume')], [])
     assert set(result['blockers']) == {
-        'unknown-legacy-service', 'unexpected-project-volume', 'unexpected-legacy-bind',
-        'unexpected-legacy-edge-member', 'unexpected-legacy-network-attachment',
+        'unknown-legacy-service',
+        'unexpected-project-volume',
+        'unexpected-legacy-bind',
+        'unexpected-legacy-edge-member',
+        'unexpected-legacy-network-attachment',
     }
 
 
