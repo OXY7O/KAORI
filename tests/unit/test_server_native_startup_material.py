@@ -156,6 +156,9 @@ def test_native_db_wait_consumes_only_admitted_snapshot(native_env, monkeypatch,
     from app.security import native_server_startup
     from scripts.wait_for_db import _database_url
 
+    # Full Admission supplies a legacy test-database URL to the test process.
+    # This case tests protected-only startup; the mixed-source case is tested separately.
+    monkeypatch.delenv('DATABASE_URL', raising=False)
     for name, value in native_env.items():
         monkeypatch.setenv(name, value)
     path = Path(native_env['DATABASE_MATERIAL_FILE'])

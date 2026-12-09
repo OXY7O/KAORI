@@ -1,5 +1,6 @@
 """Behavioral tests for the isolated Setup Wizard (#5976); no provider mutation."""
 
+from html.parser import HTMLParser
 from http.client import HTTPConnection
 from pathlib import Path
 from threading import Thread
@@ -10,6 +11,23 @@ import pytest
 from scripts.setup import web_wizard
 
 ROOT = Path(__file__).resolve().parents[2]
+
+
+def _element_attributes(page: str, tag: str, **selector: str | None) -> dict[str, str | None]:
+    """Find one rendered element regardless of source line breaks and attribute order."""
+    matches = []
+
+    class ElementParser(HTMLParser):
+        def handle_starttag(self, name, attrs):
+            attributes = dict(attrs)
+            if name == tag and all(key in attributes and attributes[key] == value for key, value in selector.items()):
+                matches.append(attributes)
+
+    parser = ElementParser()
+    parser.feed(page)
+    parser.close()
+    assert len(matches) == 1, f'Expected exactly one {tag} matching {selector}; found {len(matches)}'
+    return matches[0]
 
 
 @pytest.fixture
@@ -544,11 +562,13 @@ def test_pinned_security_stage_uses_compact_application_controls(monkeypatch, da
         can_install=False,
     )
     assert 'Infrastructure release details' not in page
-    assert 'type="hidden" name="redis_image"' in page
-    assert 'type="hidden" name="provider_image"' in page
-    assert 'type="email" name="admin_email"' in page
-    assert 'name="custody" value="yes" required' in page
-    assert 'h-4 w-4 shrink-0' in page and 'accent-kaori-primary' in page
+    for field in ('redis_image', 'provider_image'):
+        attrs = _element_attributes(page, 'input', name=field)
+        assert attrs['type'] == 'hidden' and attrs['value'] == image
+    assert _element_attributes(page, 'input', name='admin_email')['type'] == 'email'
+    custody = _element_attributes(page, 'input', name='custody')
+    assert custody['type'] == 'checkbox' and custody['value'] == 'yes' and 'required' in custody
+    assert {'h-4', 'w-4', 'shrink-0', 'accent-kaori-primary'} <= set((custody.get('class') or '').split())
     assert 'Recovery Custody' in page and 'Three distinct shares' in page
     assert ('DBA-provided CA' in page) == (profile == 'external')
     assert 'rounded-2xl' in page and 'text-lg font-semibold' in page
@@ -577,7 +597,7 @@ def test_review_and_ready_distinguish_host_checks_from_runtime(wizard, dark):
     assert '1 of 2 verified' in page and 'Action required' in page
     assert 'data-setup-summary' in page and 'data-setup-readiness' in page
     assert 'data-setup-runtime="verified"' not in page
-    assert 'value="install" disabled' in page
+    assert 'disabled' in _element_attributes(page, 'button', name='action', value='install')
     assert 'Not verified' in render()
     wizard.step = 5
     page = render()
@@ -673,9 +693,9 @@ def test_local_https_plan_and_ready(monkeypatch, dark):
     assert 'href="/local-ca.crt"' in page
     assert 'Trust the local CA before signing in.' in page
     assert 'SHA-256 fingerprint' in page and 'a' * 64 in page
-    assert (
-        '<details class="mt-4 rounded-lg border border-outline-default bg-surface-muted p-3" data-setup-certificate>'
-        in page
+    certificate = _element_attributes(page, 'details', **{'data-setup-certificate': None})
+    assert {'mt-4', 'rounded-lg', 'border', 'border-outline-default', 'bg-surface-muted', 'p-3'} <= set(
+        (certificate.get('class') or '').split()
     )
     assert page.index('Open KAORI') < page.index('Download local CA')
     assert 'Private Application Upstream' not in page
