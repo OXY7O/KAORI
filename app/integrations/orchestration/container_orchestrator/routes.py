@@ -23,7 +23,7 @@ from app.integrations.orchestration.container_orchestrator.tenant_capsule_web im
 from app.integrations.repository import get_kubernetes_connection_by_cluster_id
 from app.integrations.route_common import integrations_bp
 from app.integrations.runtime.presentation import runtime_history_view
-from app.integrations.runtime.repository import paginate_runtime_history
+from app.integrations.runtime.repository import RuntimeHistoryFilters, paginate_runtime_history
 from app.integrations.service import build_kubernetes_capability_registry, build_kubernetes_detail
 from app.integrations.validation.state import build_validation_snapshot, get_active_validation_task_id
 from app.integrations.validation.web import (
@@ -127,9 +127,11 @@ def _kubernetes_detail_context(
             str(connection.id),
             page=resolved_page,
             per_page=resolved_per_page,
-            trigger_type=request.args.get('history_trigger', '').strip(),
-            health_status=request.args.get('history_health', '').strip(),
-            readiness=request.args.get('history_readiness', '').strip(),
+            filters=RuntimeHistoryFilters(
+                trigger_type=request.args.get('history_trigger', '').strip(),
+                health_status=request.args.get('history_health', '').strip(),
+                readiness=request.args.get('history_readiness', '').strip(),
+            ),
         )
         context['history'] = runtime_history_view(rows, pagination=pagination)
     return context
@@ -505,9 +507,11 @@ def kubernetes_runtime_history(cluster_id: str) -> ResponseReturnValue:
         str(connection.id),
         page=request.args.get('page', 1, type=int) or 1,
         per_page=request.args.get('per_page', 5, type=int) or 5,
-        trigger_type=request.args.get('history_trigger', '').strip(),
-        health_status=request.args.get('history_health', '').strip(),
-        readiness=request.args.get('history_readiness', '').strip(),
+        filters=RuntimeHistoryFilters(
+            trigger_type=request.args.get('history_trigger', '').strip(),
+            health_status=request.args.get('history_health', '').strip(),
+            readiness=request.args.get('history_readiness', '').strip(),
+        ),
     )
     return render_template(
         'integrations/partials/_runtime_history.html',

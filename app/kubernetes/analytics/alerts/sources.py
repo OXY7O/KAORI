@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from datetime import UTC, datetime
 from time import perf_counter
 
@@ -51,42 +52,46 @@ def build_empty_source_status(
     }
 
 
+class InvalidAlertEvidence(ValueError):
+    """A provider response cannot establish alert presence or absence."""
+
+
 def _validated_alertmanager_items(result: object) -> list[dict]:
     """Only a complete Alertmanager list can prove an observed zero-alert state."""
     if not isinstance(result, dict):
-        raise ValueError('Alertmanager returned an invalid alert response.')
+        raise InvalidAlertEvidence('Alertmanager returned an invalid alert response.')
     if not result.get('connected'):
         return []
     if result.get('error'):
-        raise ValueError('Alertmanager returned inconsistent alert source evidence.')
+        raise InvalidAlertEvidence('Alertmanager returned inconsistent alert source evidence.')
     items = result.get('alerts')
     if not isinstance(items, list):
-        raise ValueError('Alertmanager did not return an alerts list.')
+        raise InvalidAlertEvidence('Alertmanager did not return an alerts list.')
     for item in items:
         if not isinstance(item, dict):
-            raise ValueError('Alertmanager returned a malformed alert record.')
+            raise InvalidAlertEvidence('Alertmanager returned a malformed alert record.')
         labels = item.get('labels', {})
         if (
             not isinstance(labels, dict)
             or not str(item.get('alertname') or item.get('name') or labels.get('alertname') or '').strip()
         ):
-            raise ValueError('Alertmanager returned an alert without valid identity.')
+            raise InvalidAlertEvidence('Alertmanager returned an alert without valid identity.')
     return items
 
 
 def _validated_metrics_source_items(result: object) -> list[dict]:
     """Reject partial Prometheus responses rather than fabricating no alerts."""
     if not isinstance(result, dict) or result.get('error') or result.get('status', 'success') != 'success':
-        raise ValueError('Metrics Source returned an invalid alert query response.')
+        raise InvalidAlertEvidence('Metrics Source returned an invalid alert query response.')
     data = result.get('data')
     if not isinstance(data, dict) or data.get('resultType', 'vector') != 'vector':
-        raise ValueError('Metrics Source did not return vector alert evidence.')
+        raise InvalidAlertEvidence('Metrics Source did not return vector alert evidence.')
     items = data.get('result')
     if not isinstance(items, list):
-        raise ValueError('Metrics Source did not return an alert result list.')
+        raise InvalidAlertEvidence('Metrics Source did not return an alert result list.')
     for item in items:
         if not isinstance(item, dict):
-            raise ValueError('Metrics Source returned a malformed alert series.')
+            raise InvalidAlertEvidence('Metrics Source returned a malformed alert series.')
         metric = item.get('metric')
         value = item.get('value')
         if (
@@ -95,106 +100,71 @@ def _validated_metrics_source_items(result: object) -> list[dict]:
             or not isinstance(value, (list, tuple))
             or len(value) < 2
         ):
-            raise ValueError('Metrics Source returned incomplete alert series evidence.')
+            raise InvalidAlertEvidence('Metrics Source returned incomplete alert series evidence.')
     return items
 
 
-def load_alertmanager_alerts(
+def _read_alertmanager_alerts(*, cluster: Cluster) -> AlertLoadResult:
+    started_at = perf_counter()
+    result = get_alertmanager_alerts(
+        cluster_id=cluster.id,
+    )
+
+    elapsed_ms = int((perf_counter() - started_at) * 1000)
+
+    items = _validated_alertmanager_items(result)
+    alerts = deduplicate_alerts(normalize_alertmanager_item(item) for item in items)
+
+    status = get_alertmanager_status(
+        cluster_id=cluster.id,
+    )
+
+    connected = bool(
+        result.get(
+            'connected',
+        )
+    )
+
+    raw_error = result.get('error')
+    if raw_error and not connected:
+        logger.warning('Alertmanager alert loading failed for cluster %s.', cluster.id)
+    source_status: AlertSourceStatus = {
+        'source': 'alertmanager',
+        'selected_source': 'alertmanager',
+        'resolved_source': 'alertmanager' if connected else 'none',
+        'label': 'Alertmanager Connected'
+        if connected
+        else status.get(
+            'label',
+            'Alertmanager Unavailable',
+        ),
+        'configured': bool(
+            status.get(
+                'configured',
+            )
+        )
+        or connected,
+        'connected': connected,
+        'fallback_used': False,
+        'fallback_reason': None,
+        'error': (
+            friendly_alert_source_error(raw_error, source_label='Alertmanager') if raw_error and not connected else None
+        ),
+        'response_time_ms': elapsed_ms,
+        'last_checked_at': datetime.now(
+            UTC,
+        ),
+    }
+
+    return alerts, source_status
+
+
+def _read_metrics_source_alerts(
     *,
     cluster: Cluster,
+    configured: bool,
 ) -> AlertLoadResult:
     started_at = perf_counter()
-
-    try:
-        result = get_alertmanager_alerts(
-            cluster_id=cluster.id,
-        )
-
-        elapsed_ms = int((perf_counter() - started_at) * 1000)
-
-        items = _validated_alertmanager_items(result)
-        alerts = deduplicate_alerts(normalize_alertmanager_item(item) for item in items)
-
-        status = get_alertmanager_status(
-            cluster_id=cluster.id,
-        )
-
-        connected = bool(
-            result.get(
-                'connected',
-            )
-        )
-
-        raw_error = result.get('error')
-        if raw_error and not connected:
-            logger.warning(
-                'Alertmanager alert loading failed for cluster %s: %s',
-                cluster.id,
-                raw_error,
-            )
-        source_status: AlertSourceStatus = {
-            'source': 'alertmanager',
-            'selected_source': 'alertmanager',
-            'resolved_source': 'alertmanager' if connected else 'none',
-            'label': 'Alertmanager Connected'
-            if connected
-            else status.get(
-                'label',
-                'Alertmanager Unavailable',
-            ),
-            'configured': bool(
-                status.get(
-                    'configured',
-                )
-            )
-            or connected,
-            'connected': connected,
-            'fallback_used': False,
-            'fallback_reason': None,
-            'error': (
-                friendly_alert_source_error(raw_error, source_label='Alertmanager')
-                if raw_error and not connected
-                else None
-            ),
-            'response_time_ms': elapsed_ms,
-            'last_checked_at': datetime.now(
-                UTC,
-            ),
-        }
-
-        return alerts, source_status
-    except Exception as exc:
-        elapsed_ms = int((perf_counter() - started_at) * 1000)
-        error_message = str(exc).strip() or exc.__class__.__name__
-
-        logger.exception(
-            'Unexpected Alertmanager alert loading failure for cluster %s.',
-            cluster.id,
-        )
-
-        return [], {
-            'source': 'alertmanager',
-            'selected_source': 'alertmanager',
-            'resolved_source': 'none',
-            'label': 'Alertmanager Error',
-            'configured': True,
-            'connected': False,
-            'fallback_used': False,
-            'fallback_reason': None,
-            'error': friendly_alert_source_error(error_message, source_label='Alertmanager'),
-            'response_time_ms': elapsed_ms,
-            'last_checked_at': datetime.now(
-                UTC,
-            ),
-        }
-
-
-def load_metrics_source_alerts(
-    *,
-    cluster: Cluster,
-) -> AlertLoadResult:
-    started_at = perf_counter()
-    configured = resolve_instance_for_cluster(cluster.id) is not None
     try:
         service = MetricsService(cluster)
         result = service.instant_query(ACTIVE_ALERT_STATE_QUERY)
@@ -219,7 +189,7 @@ def load_metrics_source_alerts(
 
     except MetricsSourceError as exc:
         elapsed_ms = max(int((perf_counter() - started_at) * 1000), 0)
-        logger.warning('Metrics Source alert loading failed for cluster %s: %s', cluster.id, exc)
+        logger.warning('Metrics Source alert loading failed for cluster %s (%s).', cluster.id, type(exc).__name__)
         return [], {
             'source': 'metrics_source',
             'selected_source': 'metrics_source',
@@ -233,22 +203,64 @@ def load_metrics_source_alerts(
             'response_time_ms': elapsed_ms,
             'last_checked_at': datetime.now(UTC),
         }
+
+
+def _read_provider_alerts(
+    read: Callable[[], AlertLoadResult],
+    *,
+    cluster: Cluster,
+    source: str,
+    source_label: str,
+    configured: bool,
+) -> AlertLoadResult:
+    started_at = perf_counter()
+    try:
+        return read()
+    except InvalidAlertEvidence as exc:
+        logger.warning('%s provided invalid alert evidence for cluster %s (%s).', source_label, cluster.id, exc)
+        label = f'{source_label} Alert Evidence Invalid'
+        detail = f'{source_label} did not return complete alert evidence. Alert counts are unknown.'
+        kind = 'invalid_evidence'
     except Exception as exc:
-        elapsed_ms = max(int((perf_counter() - started_at) * 1000), 0)
-        logger.exception('Unexpected Metrics Source alert loading failure for cluster %s.', cluster.id)
-        return [], {
-            'source': 'metrics_source',
-            'selected_source': 'metrics_source',
-            'resolved_source': 'none',
-            'label': 'Metrics Source Error',
-            'configured': configured,
-            'connected': False,
-            'fallback_used': False,
-            'fallback_reason': None,
-            'error': friendly_alert_source_error(exc, source_label='Metrics Source'),
-            'response_time_ms': elapsed_ms,
-            'last_checked_at': datetime.now(UTC),
-        }
+        # Keep provider failures isolated so Auto can try an independent source.
+        # Raw exception details may contain URLs, query parameters or credentials.
+        logger.error(
+            '%s alert collection failed internally for cluster %s (%s).', source_label, cluster.id, type(exc).__name__
+        )
+        label = f'{source_label} Error'
+        detail = f'{source_label} alert processing failed internally. Alert counts are unknown.'
+        kind = 'internal_error'
+
+    status = build_empty_source_status(source=source, message=detail)
+    status.update(
+        label=label,
+        configured=configured,
+        response_time_ms=max(int((perf_counter() - started_at) * 1000), 0),
+        last_checked_at=datetime.now(UTC),
+        failure_kind=kind,
+    )
+    return [], status
+
+
+def load_alertmanager_alerts(*, cluster: Cluster) -> AlertLoadResult:
+    return _read_provider_alerts(
+        lambda: _read_alertmanager_alerts(cluster=cluster),
+        cluster=cluster,
+        source='alertmanager',
+        source_label='Alertmanager',
+        configured=True,
+    )
+
+
+def load_metrics_source_alerts(*, cluster: Cluster) -> AlertLoadResult:
+    configured = resolve_instance_for_cluster(cluster.id) is not None
+    return _read_provider_alerts(
+        lambda: _read_metrics_source_alerts(cluster=cluster, configured=configured),
+        cluster=cluster,
+        source='metrics_source',
+        source_label='Metrics Source',
+        configured=configured,
+    )
 
 
 def get_source_status_message(
@@ -378,7 +390,11 @@ def load_alerts_by_source(
             primary_available=False,
             fallback_available=False,
         ),
-        'error': friendly_combined_alert_error(),
+        'error': (
+            'Alert data is unavailable because no source produced usable alert evidence.'
+            if alertmanager_status.get('failure_kind') or metrics_source_status.get('failure_kind')
+            else friendly_combined_alert_error()
+        ),
         'response_time_ms': None,
         'last_checked_at': datetime.now(
             UTC,

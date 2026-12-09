@@ -157,3 +157,18 @@ def test_blank_asset_identity_cannot_generate_review_fingerprint() -> None:
     assert plan.status == 'blocked'
     assert 'NODE_ASSET_ID_INVALID' in plan.findings
     assert plan.inventory_fingerprint is None
+
+
+@pytest.mark.parametrize(
+    ('distribution', 'release', 'expected'),
+    [('CentOSStream', '10', True), ('CentOSStream', '9', False), ('CentOS', '10', False), ('RedHat', '10', False)],
+)
+def test_exact_centos_stream_review_only(distribution, release, expected):
+    spec = _pilot()
+    for node in spec['nodes']:
+        node.update(os_distribution=distribution, os_version=release)
+    plan = assess_static_kubespray_pilot(spec)
+    assert (plan.status == 'requires_provider_evidence') is expected
+    assert plan.mutation_authorized is False
+    spec['nodes'][0]['memory_mib'] = 4095
+    assert 'NODE_RESOURCES_BELOW_PILOT_MINIMUM' in assess_static_kubespray_pilot(spec).findings

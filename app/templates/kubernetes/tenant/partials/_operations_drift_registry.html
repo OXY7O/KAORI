@@ -12,12 +12,12 @@
     'ops_drift_environment': operations_drift_filters.environment
 } %}
 <section id="{{ registry_id }}"
-         class="{{ table_ui.block_classes() }}"
+         class="{{ table_ui.block_classes(allow_overflow=true) }}"
          aria-label="Namespace Drift Registry">
     {% set header_actions %}
         {% if operations_drift_filters.search or operations_drift_filters.tenant_id or operations_drift_filters.environment %}
             {{ registry_ui.clear_filters_link('tenant.operations',
-                        registry_id,
+                        'tenant-operations-workspace',
                         loading_id,
                         operations_drift_pagination.per_page,
                         table_ui.action_classes() ,
@@ -47,11 +47,11 @@
         none,
         header_actions=header_actions,
         result_count=operations_drift_pagination.total_items,
-        title_extra=title_info) }}
+        guide=title_info) }}
     <div class="{{ table_ui.inventory_filter_bar_classes() }}">
         {% call registry_ui.filter_form(
             'tenant.operations',
-            registry_id,
+            'tenant-operations-workspace',
             loading_id,
             operations_drift_pagination.per_page,
             page_param='ops_drift_page',
@@ -244,7 +244,7 @@
         </table>
     </div>
     {{ registry_ui.footer('tenant.operations',
-        registry_id,
+        'tenant-operations-workspace',
         loading_id,
         operations_drift_pagination,
         query_params,

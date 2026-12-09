@@ -9,8 +9,8 @@ from flask import (
 )
 from flask.typing import ResponseReturnValue
 from flask_login import current_user
+from sqlalchemy.exc import SQLAlchemyError
 from werkzeug.datastructures import MultiDict
-from werkzeug.exceptions import HTTPException
 
 from app.access.authentication.session import safe_next_url
 from app.access.rbac.decorators import permission_required
@@ -120,9 +120,7 @@ def _render_invalid_template_form(
 def report_templates() -> ResponseReturnValue:
     try:
         payload = get_report_templates_payload(request.args)
-    except HTTPException:
-        raise
-    except Exception:
+    except SQLAlchemyError:
         logger.exception('Report Templates could not be loaded.')
         return render_reports_unavailable(
             page_title='Report Templates',

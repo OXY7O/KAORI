@@ -5,6 +5,7 @@ import logging
 from flask import Blueprint, abort, current_app, make_response, redirect, render_template, request, url_for
 from flask.typing import ResponseReturnValue
 from flask_login import current_user
+from sqlalchemy.exc import SQLAlchemyError
 
 from app.access.rbac.decorators import permission_required
 from app.common.http import is_htmx_request
@@ -28,11 +29,18 @@ from app.integrations.observability.metrics_source.application.workspace_web imp
 from app.integrations.observability.metrics_source.application.workspace_web import (
     render_instance_partial as _render_instance_partial,
 )
-from app.integrations.observability.metrics_source.exceptions import MetricsSourceError
+from app.integrations.observability.metrics_source.exceptions import (
+    MetricsQueryError,
+    MetricsSourceAuthenticationError,
+    MetricsSourceBindingsRemainError,
+    MetricsSourceConnectionError,
+    MetricsSourceError,
+)
 from app.integrations.observability.metrics_source.providers import provider_definition
 from app.integrations.runtime.presentation import runtime_history_view
-from app.integrations.runtime.repository import paginate_runtime_history
+from app.integrations.runtime.repository import RuntimeHistoryFilters, paginate_runtime_history
 from app.integrations.validation.state import build_validation_snapshot
+from app.integrations.validation.submission import IntegrationQueueUnconfirmed, submit_validation_job
 from app.integrations.validation.web import (
     enqueue_instance_validation,
     enqueue_runtime_health_refresh,
@@ -233,7 +241,7 @@ def delete_instance(instance_id: int) -> ResponseReturnValue:
                 operation_feedback=feedback,
             )
         return redirect(url_for('metrics.instance_detail', instance_id=instance_id) + '#scope')
-    except ValueError as exc:
+    except MetricsSourceBindingsRemainError as exc:
         feedback = record_operational_activity(
             user_id=current_user.id,
             event_type='metrics_source_delete_rejected',
@@ -254,8 +262,8 @@ def delete_instance(instance_id: int) -> ResponseReturnValue:
                 operation_feedback=feedback,
             )
         return redirect(url_for('metrics.instance_detail', instance_id=instance_id) + '#scope')
-    except Exception as exc:
-        logger.exception('Metrics Source instance deletion failed for %s.', instance_id)
+    except SQLAlchemyError as exc:
+        logger.warning('Metrics Source instance deletion failed for %s (%s).', instance_id, type(exc).__name__)
         feedback = record_operational_activity(
             user_id=current_user.id,
             event_type='metrics_source_delete_failed',
@@ -302,6 +310,50 @@ def instance_test(instance_id: int) -> ResponseReturnValue:
     is_htmx = is_htmx_request()
     try:
         result = test_and_persist_metrics_source(instance)
+    except MetricsSourceError as exc:
+        if isinstance(exc, MetricsSourceAuthenticationError):
+            detail = 'The endpoint rejected authentication. Review the configured credentials.'
+        elif isinstance(exc, MetricsSourceConnectionError):
+            detail = 'Review endpoint reachability, network access, and TLS trust.'
+        elif isinstance(exc, MetricsQueryError):
+            detail = 'The endpoint did not return usable Metrics Source query results.'
+        else:
+            detail = 'Review the configured endpoint and Metrics Source API compatibility.'
+        feedback = record_operational_activity(
+            user_id=current_user.id,
+            event_type='metrics_source_connection_test_failed',
+            status='error',
+            title=f'{source_label} connection failed',
+            message=f'KAORI could not connect to {instance.name}.',
+            detail=detail,
+            action_url=url_for('metrics.instance_detail', instance_id=instance.id) + '#validation',
+            action_label=f'Review {source_label} validation',
+            action_icon='activity',
+            metadata={'instance_id': instance.id, 'instance_name': instance.name},
+            queue_feedback=not is_htmx,
+        )
+    except SQLAlchemyError as exc:
+        rollback_metrics_source_transaction()
+        logger.error('Metrics Source could not save probe evidence for %s (%s).', instance_id, type(exc).__name__)
+        feedback = record_operational_activity(
+            user_id=current_user.id,
+            event_type='metrics_source_connection_test_failed',
+            status='error',
+            title=f'{source_label} test result could not be saved',
+            message=f'KAORI could not finish saving the connection test result for {instance.name}.',
+            detail='Review KAORI database connectivity and refresh the instance before retrying.',
+            action_url=url_for('metrics.instance_detail', instance_id=instance.id) + '#validation',
+            action_label=f'Review {source_label} validation',
+            action_icon='activity',
+            metadata={
+                'instance_id': instance.id,
+                'instance_name': instance.name,
+                'reason': type(exc).__name__,
+                'failure_stage': 'persistence',
+            },
+            queue_feedback=not is_htmx,
+        )
+    else:
         feedback = record_operational_activity(
             user_id=current_user.id,
             event_type='metrics_source_connection_test',
@@ -313,36 +365,6 @@ def instance_test(instance_id: int) -> ResponseReturnValue:
             action_label=f'Review {source_label} validation',
             action_icon='activity',
             metadata={'instance_id': instance.id, 'instance_name': instance.name, 'endpoint': instance.endpoint},
-            queue_feedback=not is_htmx,
-        )
-    except MetricsSourceError as exc:
-        feedback = record_operational_activity(
-            user_id=current_user.id,
-            event_type='metrics_source_connection_test_failed',
-            status='error',
-            title=f'{source_label} connection failed',
-            message=f'KAORI could not connect to {instance.name}.',
-            detail=str(exc),
-            action_url=url_for('metrics.instance_detail', instance_id=instance.id) + '#validation',
-            action_label=f'Review {source_label} validation',
-            action_icon='activity',
-            metadata={'instance_id': instance.id, 'instance_name': instance.name},
-            queue_feedback=not is_htmx,
-        )
-    except Exception as exc:
-        rollback_metrics_source_transaction()
-        logger.exception('Metrics Source connection test failed unexpectedly for %s.', instance_id)
-        feedback = record_operational_activity(
-            user_id=current_user.id,
-            event_type='metrics_source_connection_test_failed',
-            status='error',
-            title=f'{source_label} connection test failed',
-            message=f'KAORI could not complete the connection test for {instance.name}.',
-            detail='Review endpoint access, credentials, TLS settings, and KAORI logs before retrying.',
-            action_url=url_for('metrics.instance_detail', instance_id=instance.id) + '#validation',
-            action_label=f'Review {source_label} validation',
-            action_icon='activity',
-            metadata={'instance_id': instance.id, 'instance_name': instance.name, 'reason': type(exc).__name__},
             queue_feedback=not is_htmx,
         )
     if is_htmx:
@@ -377,11 +399,28 @@ def instance_validate(instance_id: int) -> ResponseReturnValue:
     instance = _instance_or_404(instance_id)
     is_htmx = is_htmx_request()
     try:
-        validation_job, created = enqueue_instance_validation(
+        validation_job, created = submit_validation_job(
+            enqueue_instance_validation,
             integration_type='metrics_source',
             integration_instance_id=instance.integration_instance_id,
             requested_by_user_id=int(current_user.id),
         )
+    except IntegrationQueueUnconfirmed as exc:
+        validation_job = None
+        feedback = record_operational_activity(
+            user_id=int(current_user.id),
+            event_type='metrics_source_full_validation_enqueue_failed',
+            status='error',
+            title='Metrics Source validation queue status not confirmed',
+            message=f'KAORI could not confirm whether Full Validation was queued for {instance.name}.',
+            detail='Check Jobs & Executions before submitting again.',
+            action_url=url_for('metrics.instance_detail', instance_id=instance.id) + '#validation',
+            action_label='Review Metrics Source validation',
+            action_icon='scan-search',
+            metadata={'instance_id': instance.id, 'instance_name': instance.name, 'reason': exc.reason},
+            queue_feedback=not is_htmx,
+        )
+    else:
         feedback = record_operational_activity(
             user_id=int(current_user.id),
             event_type='metrics_source_full_validation_queued'
@@ -408,22 +447,6 @@ def instance_validate(instance_id: int) -> ResponseReturnValue:
                 'instance_name': instance.name,
                 'queue': current_app.config.get('INTEGRATION_VALIDATION_CELERY_QUEUE', 'integration-validation'),
             },
-            queue_feedback=not is_htmx,
-        )
-    except Exception as exc:
-        logger.exception('Could not enqueue Metrics Source Full Validation for %s.', instance_id)
-        validation_job = None
-        feedback = record_operational_activity(
-            user_id=int(current_user.id),
-            event_type='metrics_source_full_validation_enqueue_failed',
-            status='error',
-            title='Metrics Source validation not queued',
-            message=f'KAORI could not queue Full Validation for {instance.name}.',
-            detail='Verify Redis, the Celery broker, and the integration-validation worker before retrying.',
-            action_url=url_for('metrics.instance_detail', instance_id=instance.id) + '#validation',
-            action_label='Review Metrics Source validation',
-            action_icon='scan-search',
-            metadata={'instance_id': instance.id, 'instance_name': instance.name, 'reason': type(exc).__name__},
             queue_feedback=not is_htmx,
         )
     if is_htmx:
@@ -462,11 +485,28 @@ def refresh_runtime(instance_id: int) -> ResponseReturnValue:
     instance = _instance_or_404(instance_id)
     is_htmx = is_htmx_request()
     try:
-        runtime_refresh_job, created = enqueue_runtime_health_refresh(
+        runtime_refresh_job, created = submit_validation_job(
+            enqueue_runtime_health_refresh,
             integration_type='metrics_source',
             integration_instance_id=instance.integration_instance_id,
             requested_by_user_id=int(current_user.id),
         )
+    except IntegrationQueueUnconfirmed as exc:
+        runtime_refresh_job = None
+        feedback = record_operational_activity(
+            user_id=int(current_user.id),
+            event_type='metrics_source_runtime_refresh_enqueue_failed',
+            status='error',
+            title='Metrics Source runtime refresh queue status not confirmed',
+            message=f'KAORI could not confirm whether runtime health refresh was queued for {instance.name}.',
+            detail='Check Jobs & Executions before submitting again.',
+            action_url=url_for('metrics.instance_detail', instance_id=instance.id) + '#runtime',
+            action_label='Review Metrics Source runtime',
+            action_icon='activity',
+            metadata={'instance_id': instance.id, 'reason': exc.reason},
+            queue_feedback=not is_htmx,
+        )
+    else:
         feedback = record_operational_activity(
             user_id=int(current_user.id),
             event_type='metrics_source_runtime_refresh_queued'
@@ -494,22 +534,6 @@ def refresh_runtime(instance_id: int) -> ResponseReturnValue:
                 'instance_id': instance.id,
                 'queue': current_app.config.get('INTEGRATION_RUNTIME_CELERY_QUEUE', 'integration-runtime'),
             },
-            queue_feedback=not is_htmx,
-        )
-    except Exception as exc:
-        logger.exception('Could not enqueue Metrics Source runtime refresh for %s.', instance_id)
-        runtime_refresh_job = None
-        feedback = record_operational_activity(
-            user_id=int(current_user.id),
-            event_type='metrics_source_runtime_refresh_enqueue_failed',
-            status='error',
-            title='Metrics Source runtime refresh not queued',
-            message=f'KAORI could not queue runtime health refresh for {instance.name}.',
-            detail='Verify Redis, the Celery broker, and the integration-runtime worker before retrying.',
-            action_url=url_for('metrics.instance_detail', instance_id=instance.id) + '#runtime',
-            action_label='Review Metrics Source runtime',
-            action_icon='activity',
-            metadata={'instance_id': instance.id, 'reason': type(exc).__name__},
             queue_feedback=not is_htmx,
         )
     if is_htmx:
@@ -556,9 +580,11 @@ def instance_runtime_history(instance_id: int) -> ResponseReturnValue:
         str(instance.id),
         page=page,
         per_page=per_page,
-        trigger_type=history_trigger,
-        health_status=history_health,
-        readiness=history_readiness,
+        filters=RuntimeHistoryFilters(
+            trigger_type=history_trigger,
+            health_status=history_health,
+            readiness=history_readiness,
+        ),
     )
     runtime_history = runtime_history_view(rows, pagination=pagination)
     return render_template(

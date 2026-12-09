@@ -6,6 +6,7 @@ Instance policy is separate from Secret namespace/mount scope.
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from typing import Any
 
 from flask import abort, render_template, request
@@ -16,7 +17,21 @@ from sqlalchemy.exc import SQLAlchemyError
 from app.access.scope_policy import evaluate_exact_vault_instance_case_scope
 from app.common.pagination import paginate_sequence
 from app.extensions.db import db
-from app.intelligence.alert_intelligence.vault_provider_plan import _CASE_KEY_RE, _PROFILE
+from app.intelligence.alert_intelligence.vault_case_context import read_vault_case_runtime_context
+from app.intelligence.alert_intelligence.vault_case_delivery_evidence import read_case_delivery_evidence
+from app.intelligence.alert_intelligence.vault_case_timeline import read_case_timeline
+from app.intelligence.alert_intelligence.vault_provider_admission import local_reconcile_enabled
+from app.intelligence.alert_intelligence.vault_provider_operator import (
+    _latest_event_id,
+    admitted_operator_workflow_qualified,
+)
+from app.intelligence.alert_intelligence.vault_provider_plan import (
+    _CASE_KEY_RE,
+    _PROFILE,
+    admitted_source_state_qualified,
+)
+from app.intelligence.alert_intelligence.vault_recovery_state import admitted_recovery_qualified
+from app.intelligence.alert_signals.vault_source import read_vault_alert_observations
 from app.models.alert_ops import AlertCase
 from app.models.integration import IntegrationBinding, IntegrationInstance
 from app.platform_operations.notifications.service import stage_operational_activity
@@ -69,13 +84,31 @@ def _admit_read(instance_id: int) -> bool:
         return False
 
 
-def _safe_case(case: AlertCase) -> dict[str, object]:
+def _safe_case(case: AlertCase, observations: dict[int, dict[str, Any]]) -> dict[str, object]:
+    """Current source observation and last admitted case state are independent."""
+    binding_id = case.evidence_json['source_binding_id']
+    observation = observations[binding_id]
+    current = 'unknown'
+    matching = []
+    if observation['state'] == 'fresh':
+        handle = case.case_key.removeprefix('vault-alert:')
+        matching = [entry for entry in observation['entries'] if entry['handle'] == handle]
+        if any(entry['source_state'] == 'firing' for entry in matching):
+            current = 'firing'
     return {
         'public_id': case.public_id,
         'title': 'Vault Alertmanager source condition',
         'severity': case.severity if case.severity in {'critical', 'warning', 'info'} else 'unknown',
-        'source_state': case.source_state if case.source_state == 'firing' else 'unknown',
+        'source_state': ('conflict' if matching else 'resolved') if case.source_state == 'resolved' else current,
+        'observation_status': observation['state'],
+        'last_admitted_source_state': case.source_state,
+        'source_resolved_at': case.source_resolved_at,
+        'closed_at': case.closed_at,
+        'postmortem_required': case.postmortem_required,
         'workflow_state': case.workflow_state,
+        'owner_label': 'Unassigned' if case.owner_user_id is None else 'Assigned',
+        'acknowledged_at': case.acknowledged_at,
+        'mitigating_at': case.mitigating_at,
         'first_seen_at': case.first_seen_at,
         'last_seen_at': case.last_seen_at,
         'routing': 'Suppressed',
@@ -91,9 +124,11 @@ def _case_qualified(case: AlertCase, *, instance_id: int) -> bool:
         or case.asset_key != str(instance_id)
         or case.routing_state != 'suppressed'
         or case.routing_override_reason != 'policy_ineligible'
-        # HV-12 cannot establish provider resolution or verified recovery.
-        # Reject rather than render a tampered "resolved" source state.
-        or case.source_state != 'firing'
+        or not (
+            admitted_recovery_qualified(case)
+            if case.source_state == 'resolved'
+            else admitted_source_state_qualified(case) and admitted_operator_workflow_qualified(case)
+        )
         or not isinstance(case.case_key, str)
         or _CASE_KEY_RE.fullmatch(case.case_key) is None
         or case.source_ref != case.case_key
@@ -128,6 +163,13 @@ def _case_qualified(case: AlertCase, *, instance_id: int) -> bool:
     )
 
 
+def _read_case_observations(cases: list[AlertCase]) -> dict[int, dict[str, Any]]:
+    """Read each already qualified binding once; absence never implies recovery."""
+    instant = datetime.now(UTC)
+    bindings = {case.evidence_json['source_binding_id'] for case in cases}
+    return {binding: read_vault_alert_observations(binding_id=binding, now=instant) for binding in bindings}
+
+
 def _read_cases(
     *,
     instance_id: int,
@@ -149,17 +191,23 @@ def _read_cases(
         )
         if len(records) > _MAX_CASES or any(not _case_qualified(case, instance_id=instance_id) for case in records):
             return {'status': 'unavailable', 'rows': [], 'pagination': None}
-        safe_rows = [_safe_case(case) for case in records]
+        observations = _read_case_observations(records)
+        safe_rows = [_safe_case(case, observations) for case in records]
         if filters is not None:
-            # Provider-origin lifecycle is not qualified beyond read-only open,
-            # committed firing evidence. Never project unsupported transitions.
-            if any(row['workflow_state'] != 'open' for row in safe_rows):
-                return {'status': 'unavailable', 'rows': [], 'pagination': None}
+            # Every row already passed source and committed workflow qualification.
+            active_rows = [row for row in safe_rows if row['last_admitted_source_state'] != 'resolved']
+            history_rows = [row for row in safe_rows if row['last_admitted_source_state'] == 'resolved']
             summary = {
-                'active': len(safe_rows),
-                'critical': sum(row['severity'] == 'critical' for row in safe_rows),
+                'active': len(active_rows),
+                'critical': sum(row['severity'] == 'critical' for row in active_rows),
+                'source_unknown': sum(row['source_state'] == 'unknown' for row in active_rows),
+                'resolved_total': len(history_rows),
+                'verification_pending': sum(row['workflow_state'] == 'verification_pending' for row in history_rows),
+                'closed': sum(row['workflow_state'] == 'closed' for row in history_rows),
+                'source_conflicts': sum(row['source_state'] == 'conflict' for row in history_rows),
             }
-            filtered = [row for row in safe_rows if _matches_read_filters(row, filters)]
+            selected_rows = history_rows if filters.get('history') == '1' else active_rows
+            filtered = [row for row in selected_rows if _matches_read_filters(row, filters)]
         else:
             summary = {}
             filtered = safe_rows
@@ -244,27 +292,83 @@ def vault_case_details_response(
     if instance_id is None or not _admit_read(instance_id):
         abort(404)
     try:
-        row = AlertCase.query.filter(
-            AlertCase.public_id == public_id,
-            AlertCase.domain == 'secrets_pki',
-            AlertCase.asset_type == 'vault_instance',
-            AlertCase.source_type == 'provider_alert',
-            AlertCase.asset_key == str(instance_id),
-        ).first()
-        if (
-            row is None
-            or not _case_qualified(row, instance_id=instance_id)
-            or (central and row.workflow_state != 'open')
-        ):
+        row = (
+            AlertCase.query.filter(
+                AlertCase.public_id == public_id,
+                AlertCase.domain == 'secrets_pki',
+                AlertCase.asset_type == 'vault_instance',
+                AlertCase.source_type == 'provider_alert',
+                AlertCase.asset_key == str(instance_id),
+            )
+            .populate_existing()
+            .with_for_update(of=AlertCase)
+            .first()
+        )
+        if row is None or not _case_qualified(row, instance_id=instance_id):
             db.session.rollback()
             abort(404)
-        public_case = _safe_case(row)
+        public_case = _safe_case(row, _read_case_observations([row]))
+        public_case.update(read_case_timeline(row))
+        public_case['runtime_context'] = read_vault_case_runtime_context(instance_id)
+        actor_id = getattr(current_user, 'id', None)
+        delivery_evidence = read_case_delivery_evidence(
+            row, retry_actor_id=actor_id if central and type(actor_id) is int else None
+        )
+        retry_candidate = delivery_evidence.pop('_retry_candidate', None)
+        public_case.update(delivery_evidence)
+        expected_event_id = _latest_event_id(row) if central else None
         db.session.commit()
+        from app.intelligence.alert_intelligence.vault_delivery_command import read_local_vault_policies
+        from app.intelligence.alert_intelligence.vault_operator_service import resolve_operator_binding
+        from app.intelligence.alert_intelligence.vault_operator_web import operator_controls, recovery_controls
+
+        controls = (
+            operator_controls(instance_id=instance_id, public_id=public_id, expected_event_id=expected_event_id)
+            if central and public_case['source_state'] == 'firing' and expected_event_id is not None
+            else None
+        )
+        recovery = (
+            recovery_controls(instance_id=instance_id, public_id=public_id, expected_event_id=expected_event_id)
+            if central and expected_event_id is not None
+            else None
+        )
+        delivery_controls = bool(
+            local_reconcile_enabled()
+            and controls
+            and controls['acknowledge']
+            and current_user.has_permission('integrations.manage')
+        )
+        delivery_options = []
+        delivery_state = public_case['provider_delivery_state']
+        candidate_review = delivery_state == 'no_claim' or (
+            delivery_state == 'rejected' and public_case['provider_retry_due'] and retry_candidate is not None
+        )
+        if delivery_controls and candidate_review:
+            binding_id = resolve_operator_binding(instance_id)
+            if type(actor_id) is int and binding_id is not None:
+                registry = read_local_vault_policies(
+                    instance_id=instance_id,
+                    binding_id=binding_id,
+                    actor_id=actor_id,
+                    page='1',
+                    per_page='5',
+                    include_options=True,
+                )
+                delivery_options = registry.get('options', []) if registry is not None else []
+                if delivery_state == 'rejected':
+                    delivery_options = [
+                        option for option in delivery_options if (option['id'], option['channel_id']) == retry_candidate
+                    ]
         return render_template(
             'intelligence/vault_provider_case_details.html',
             case=public_case,
+            recovery_controls=recovery,
             instance_id=instance_id,
             central_provider_scope=central,
+            operator_controls=controls,
+            local_delivery_available=delivery_controls,
+            local_delivery_options=delivery_options,
+            local_retry_owner=retry_candidate is not None,
         )
     except SQLAlchemyError:
         db.session.rollback()

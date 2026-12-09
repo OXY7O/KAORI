@@ -22,16 +22,23 @@ from app.integrations.storage.object_storage.adapters.s3 import (
 from app.integrations.storage.object_storage.adapters.s3 import (
     list_buckets as list_s3_buckets,
 )
+from app.integrations.storage.object_storage.providers.minio.admin import (
+    _coerce_non_negative_usage_counter,
+    _parse_minio_timestamp,
+    _usage_error_evidence,
+)
 from app.integrations.storage.object_storage.providers.minio.contracts import (
     MinioConnectionError,
     MinioConnectionResult,
     MinioInventoryConnection,
     MinioInventoryOptions,
     MinioInventoryResult,
+    MinioInventoryTLSPolicy,
     MinioQuotaEvidence,
     MinioRuntimeProbeResult,
     MinioUsageEvidence,
 )
+from app.integrations.storage.object_storage.providers.minio.transport import minio_tls_verify
 from app.models.minio import MinioInstance
 
 InventoryProgressCallback = Callable[[int, int, str], None]
@@ -73,7 +80,7 @@ def _list_buckets_values(
     region: str,
     addressing_style: str,
     timeout: int,
-    verify_ssl: bool,
+    verify_ssl: bool | str,
 ) -> tuple[dict[str, Any], int]:
     try:
         return list_s3_buckets(
@@ -103,7 +110,7 @@ def _list_buckets_values(
         elif exc.kind == 'connection':
             message = 'KAORI could not reach the MinIO S3 API endpoint. Verify the API URL, port, network route, and proxy settings.'
         elif exc.kind == 'tls':
-            message = 'TLS validation failed for the MinIO S3 API endpoint. Verify the certificate chain or disable TLS verification only for an approved internal exception.'
+            message = 'TLS validation failed for the MinIO S3 API endpoint. Review the certificate chain and the provider TLS trust configuration.'
         else:
             message = f'MinIO S3 API validation failed: {exc.message}'
         raise MinioConnectionError(message) from exc
@@ -153,6 +160,29 @@ def test_connection_values(
     addressing_style: str = 'path',
     timeout: int = 5,
     verify_ssl: bool = True,
+    tls_ca_pem: str | None = None,
+) -> MinioConnectionResult:
+    with minio_tls_verify(endpoint, verify_ssl, tls_ca_pem) as verify:
+        return _test_connection_values_qualified(
+            endpoint=endpoint,
+            access_key=access_key,
+            secret_key=secret_key,
+            region=region,
+            addressing_style=addressing_style,
+            timeout=timeout,
+            verify_ssl=verify,
+        )
+
+
+def _test_connection_values_qualified(
+    *,
+    endpoint: str,
+    access_key: str,
+    secret_key: str,
+    region: str = 'us-east-1',
+    addressing_style: str = 'path',
+    timeout: int = 5,
+    verify_ssl: bool | str = True,
 ) -> MinioConnectionResult:
     payload, latency_ms = _list_buckets_values(
         endpoint=endpoint,
@@ -260,7 +290,7 @@ def _minio_admin_bucket_quota(
     region: str,
     bucket_name: str,
     timeout: int,
-    verify_ssl: bool,
+    verify_ssl: bool | str,
 ) -> MinioQuotaEvidence:
     """Collect optional MinIO quota evidence; requires admin:GetBucketQuota."""
     from app.integrations.storage.object_storage.providers.minio.admin import (
@@ -296,60 +326,6 @@ def _minio_admin_bucket_quota(
     return evidence
 
 
-def _usage_error_evidence(
-    *,
-    code: str,
-    source: str,
-    checked_at: datetime,
-    status_code: int | None = None,
-    provider_code: str | None = None,
-    state: str = 'not_collected',
-) -> MinioUsageEvidence:
-    return MinioUsageEvidence(
-        buckets={},
-        state=state,
-        code=code,
-        source=source,
-        checked_at=checked_at,
-        status_code=status_code,
-        provider_code=provider_code,
-    )
-
-
-def _parse_minio_timestamp(value: object) -> datetime | None:
-    raw = str(value or '').strip()
-    if not raw:
-        return None
-    try:
-        parsed = datetime.fromisoformat(raw.replace('Z', '+00:00'))
-    except ValueError:
-        return None
-    return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=UTC)
-
-
-def _coerce_non_negative_usage_counter(value: object) -> int | None:
-    """Normalize provider usage counters without relying on untyped JSON values."""
-    if isinstance(value, bool):
-        return None
-    if isinstance(value, int):
-        return value if value >= 0 else None
-    if isinstance(value, float):
-        if not value.is_integer():
-            return None
-        parsed = int(value)
-        return parsed if parsed >= 0 else None
-    if isinstance(value, str):
-        raw = value.strip()
-        if not raw:
-            return None
-        try:
-            parsed = int(raw)
-        except ValueError:
-            return None
-        return parsed if parsed >= 0 else None
-    return None
-
-
 def _minio_admin_data_usage(
     *,
     endpoint: str,
@@ -357,7 +333,7 @@ def _minio_admin_data_usage(
     secret_key: str,
     region: str,
     timeout: int,
-    verify_ssl: bool,
+    verify_ssl: bool | str,
 ) -> MinioUsageEvidence:
     """Read one provider-aggregated per-bucket usage snapshot without a full S3 scan."""
     from app.integrations.storage.object_storage.providers.minio.admin import signed_admin_get, usage_response_error
@@ -579,7 +555,32 @@ def collect_bucket_inventory_values(
     region: str = 'us-east-1',
     addressing_style: str = 'path',
     timeout: int = 5,
-    verify_ssl: bool = True,
+    tls_policy: MinioInventoryTLSPolicy | None = None,
+    **options: Unpack[MinioInventoryOptions],
+) -> MinioInventoryResult:
+    tls_policy = tls_policy or MinioInventoryTLSPolicy()
+    with minio_tls_verify(endpoint, tls_policy.verify_ssl, tls_policy.tls_ca_pem) as verify:
+        return _collect_bucket_inventory_values_qualified(
+            endpoint=endpoint,
+            access_key=access_key,
+            secret_key=secret_key,
+            region=region,
+            addressing_style=addressing_style,
+            timeout=timeout,
+            verify_ssl=verify,
+            **options,
+        )
+
+
+def _collect_bucket_inventory_values_qualified(
+    *,
+    endpoint: str,
+    access_key: str,
+    secret_key: str,
+    region: str = 'us-east-1',
+    addressing_style: str = 'path',
+    timeout: int = 5,
+    verify_ssl: bool | str = True,
     **options: Unpack[MinioInventoryOptions],
 ) -> MinioInventoryResult:
     """Collect and enrich bucket inventory without mutating provider validation state."""
@@ -673,7 +674,7 @@ def collect_instance_bucket_inventory(
         region=instance.region,
         addressing_style=instance.addressing_style,
         timeout=instance.timeout,
-        verify_ssl=instance.verify_ssl,
+        tls_policy=MinioInventoryTLSPolicy(verify_ssl=instance.verify_ssl, tls_ca_pem=instance.tls_ca_pem),
         collect_quota=provider_key == 'minio',
         collect_usage_stats=collect_usage_stats,
         usage_stats_mode=usage_stats_mode,
@@ -682,12 +683,17 @@ def collect_instance_bucket_inventory(
 
 
 def probe_runtime_values(
-    *, endpoint: str, timeout: int = 5, verify_ssl: bool = True, product: str | None = None
+    *,
+    endpoint: str,
+    timeout: int = 5,
+    verify_ssl: bool = True,
+    product: str | None = None,
+    tls_ca_pem: str | None = None,
 ) -> MinioRuntimeProbeResult:
     """Run a lightweight provider health probe without collecting inventory."""
     from app.integrations.storage.object_storage.providers.minio.runtime import probe_runtime_values as probe
 
-    return probe(endpoint=endpoint, timeout=timeout, verify_ssl=verify_ssl, product=product)
+    return probe(endpoint=endpoint, timeout=timeout, verify_ssl=verify_ssl, product=product, tls_ca_pem=tls_ca_pem)
 
 
 def probe_instance_runtime_health(instance: MinioInstance) -> MinioRuntimeProbeResult:
@@ -695,6 +701,7 @@ def probe_instance_runtime_health(instance: MinioInstance) -> MinioRuntimeProbeR
         endpoint=instance.endpoint,
         timeout=instance.timeout,
         verify_ssl=instance.verify_ssl,
+        tls_ca_pem=instance.tls_ca_pem,
         product=instance.detected_product,
     )
 
@@ -720,7 +727,7 @@ def _detect_product_identity(
     *,
     endpoint: str,
     timeout: int,
-    verify_ssl: bool,
+    verify_ssl: bool | str,
     server_header: str | None,
     deployment_id: str | None,
 ) -> tuple[str, str]:
@@ -741,7 +748,7 @@ def _minio_identity_evidence(
     *,
     endpoint: str,
     timeout: int,
-    verify_ssl: bool,
+    verify_ssl: bool | str,
     server_header: str | None,
     deployment_id: str | None,
 ) -> str:
@@ -754,7 +761,7 @@ def _minio_identity_evidence(
     return 'unverified'
 
 
-def _probe_minio_liveness(*, endpoint: str, timeout: int, verify_ssl: bool) -> bool:
+def _probe_minio_liveness(*, endpoint: str, timeout: int, verify_ssl: bool | str) -> bool:
     parsed = urlsplit(endpoint)
     if parsed.scheme not in {'http', 'https'} or not parsed.netloc:
         return False
@@ -780,4 +787,5 @@ def test_instance_connection(instance: MinioInstance) -> MinioConnectionResult:
         addressing_style=instance.addressing_style,
         timeout=instance.timeout,
         verify_ssl=instance.verify_ssl,
+        tls_ca_pem=instance.tls_ca_pem,
     )

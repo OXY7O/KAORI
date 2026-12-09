@@ -38,6 +38,8 @@ The job domain may import a public domain dispatcher, but domain execution remai
 
 Do not move collectors, report builders, analytics processors, or retention adapters into `app.platform_operations.jobs`.
 
+Storage-fenced job types use the storage-owned runtime dispatch guard, composed in the application factory before Celery initialization. Missing guard registration denies storage dispatch before canonical job creation or broker publication. Ordinary jobs do not acquire storage locks. Report/archive scope and lock ordering remain owned by Artifact Storage; the generic dispatcher must not import the storage domain.
+
 ## Registered Jobs
 
 The Job Configuration catalog is a **two-row navigation list**:

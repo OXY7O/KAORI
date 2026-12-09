@@ -63,10 +63,12 @@ validation is blocked or not observed, do not display stale prior
 capability records as newly Ready.
 
 **Vault permission guidance and capability explorer (Human UAT #4849):**
-Vault Configuration retains the shared provider Connection Contract and adds a
-bounded **Minimum Vault Permission & Policy Example** below it, matching the
-Kubernetes explanatory RBAC reference without introducing provider-managed
-policy writes. It shows one AppRole Full Validation baseline requiring only
+Vault Configuration retains the shared provider Connection Contract and places the
+bounded **Minimum Vault Permission & Policy Example** in its shared setup-reference
+slot after Operational Context and before the Configure Connection footer (#5455).
+The summary, native dialog, integrated tabs and technical verification panels reuse
+existing components. Baseline Validation, Mount Discovery and KV v2 Metadata are
+separate tabs with independent copy actions; no provider-managed policy writes. It shows one AppRole Full Validation baseline requiring only
 `auth/token/lookup-self` read; `sys/health` and AppRole login do not imply
 elevated client token ACL. Optional `sys/mounts` read and approved, named
 KV v2 `metadata` LIST/read examples are independent, never automatically
@@ -88,12 +90,11 @@ Provider release compatibility stays distinct from required API coverage.
 
 **Vault Capability View More evidence hierarchy (Human UAT #4860):**
 The Vault `Validation & Capabilities → Capability Registry → View More`
-uses the same native detail dialog and visual hierarchy as Kubernetes:
-Capability Decision with a semantic status, Contract Snapshot, a
-three-column Validation Evidence strip, Operational Decision with two
-side-by-side impact/action columns and a Governance Boundary band,
-followed by Verification Command. Reuse the existing Violet modal,
-icons, status, labels and responsive layout; do not create a new modal.
+uses the same native detail dialog and shared capability detail hierarchy
+as Kubernetes (#5387): Capability Contract with semantic status and decision
+text, four-fact snapshot, grouped Validation Evidence rows, Operational
+Decision rows, Verification Command and Evidence Boundary. Reuse the
+existing Violet modal, icons, status, labels and responsive layout.
 Vault-specific evidence is strictly limited to the approved adapter
 contract and latest qualifying persisted Full Validation snapshot:
 the three displayed dimensions (API contract, identity/access, committed
@@ -227,13 +228,11 @@ still needs executable QA and Human Acceptance before official admission.
 
 **Vault View More copy-density refinement (Human UAT #4864):**
 Across all four Vault capability View More dialogs, the Capability Decision
-summary, Verification Command helper and Contract Snapshot Identity Boundary
-value should occupy **one desktop line**. The API Contract, Identity & Access
-and Committed Observation descriptions in the three-column Validation Evidence
-strip should occupy **at most two desktop lines** each. Use concise,
-provider-aware English and existing responsive typography utilities; the
-complete approved copy stays available through the element text/tooltip,
-while narrow/mobile layouts wrap naturally instead of overflowing. Distinct
+summary, Verification Command helper and Identity Boundary value should
+fit one desktop line where space permits. The API Contract, Identity & Access
+and Committed Observation descriptions use the shared grouped rows (#5387).
+Use concise provider-aware English; keep the complete evidence text visible
+with natural wrapping rather than clipping or forcing a line budget. Distinct
 Ready, Limited, Required Gap and Not Observed messages remain accurate,
 and the short modal summary must not replace the separately governed
 runtime, compatibility, inventory or credential boundaries. Apply changes
@@ -300,6 +299,17 @@ Integration Workspace header (#4544); the Registry Guide is the correct
 location for explanation of connection listing and evidence boundaries.
 Use short natural desktop descriptions instead of `whitespace-nowrap`
 or truncated content.
+
+**Registration helper copy (#4698):** Keep the Endpoint & Access,
+Registration Flow, Related Operational Workspace, and enable-gate helper
+sentences concise (target at most 80 characters each), naturally wrapping on
+mobile. Registration creates connection identity; successful Full Validation
+separately governs consumer eligibility, and consumer bindings retain their
+own authority. Disabled connections remain stored but unavailable to
+consumers. Do not introduce line clamps, ellipsis, `whitespace-nowrap`,
+smaller typography, or a second registration component to fit the copy.
+Shortening guidance must not change connection-test proof invalidation,
+TLS/authentication, submission, or initial-cluster binding behavior.
 
 All seven Integration provider connection-detail workspaces place the canonical
 title-adjacent Violet `components/info_tip.html::render(..., variant='guide')`
@@ -948,6 +958,8 @@ app/templates/integrations/partials/_runtime_history.html
 
 Provider-local presentation wrappers are prohibited.
 
+**GitHub canonical Runtime & History (#5403).** GitHub uses the shared immutable observation history, exact canonical installation/provider/adapter scope, and the shared Runtime Evidence surface (`integrations/components/_runtime_evidence.html`, also reused by Harbor). The current runtime badge and diagnostics use only committed observations explicitly marked `runtime_refresh`; Full Validation and older unclassified observations remain historical records and never imply a recent health refresh. New GitHub worker snapshots carry operation and available JobExecution ID; do not backfill historical provenance. Existing provider scoring and authorization remain unchanged. A new Runtime Refresh may be required before current posture is observed. Configuration changes that reset validation also invalidate current runtime observation eligibility using a UTC cutoff; historical observations remain immutable. The shared history supports five-row default, filters, View More and permission-gated lifecycle action. Recent Runtime Observations and Signed Webhook Deliveries share one framed evidence workspace with client-side tabs (history is default). Both remain independently scoped and paginated, with one visible registry at a time. Use the shared framed tabs and nested URL selection (`runtime_view`) without changing the outer `tab=runtime`; keep the history target mounted for Runtime Refresh OOB updates. The webhook registry is transport evidence, not runtime history or inventory. Following operator review of #5405, no provider-local Recent Jobs or Execution References registry is permitted: Operations Center → Jobs is the authoritative execution workspace. Runtime observation details retain immutable JobExecution IDs; a bounded lookup of the visible page's exact persisted references, verified against canonical installation scope and operation, enables a link to the Jobs registry by public ID only for users with `jobs.view`. Missing, inaccessible or retained-only job IDs remain plain text; never delete JobExecution records to remove presentation redundancy. Apply this boundary to all Integration providers. Runtime Refresh HTMX updates the history out of band without replacing the transport registry.
+
 Full-page pagination must preserve route path arguments and open the owning workspace tab. HTMX pagination must call the partial endpoint and replace only the runtime-history region.
 
 ## Binding Contract
@@ -1124,7 +1136,7 @@ The final Integration refinement preserves the last approved KAORI workspace beh
 - **Alertmanager Validation & Capability Matrix** follows the same modal-detail contract. API request evidence and remediation must not expand as an inline table row.
 - **Alertmanager Validation & Capability Matrix** uses one horizontal `Validation Decision` surface above a full-width canonical KAORI capability table. The registry uses shared table/filter/loading/pagination primitives, defaults to 5 rows with 5/10/25/50 choices, numeric pages, Previous/Next, and `Showing x–y of z Capabilities`. `View More` is decision-first and keeps full API request evidence in Technical Verification without repeating the same evidence across multiple cards. Persistent Validation Decision side rails and forced desktop horizontal scroll are prohibited.
 - `View More` for persisted runtime observations and validation/capability registries uses the shared/native dialog pattern. Inline disclosure remains allowed only for intentionally local supporting evidence that is not a registry record-detail workflow.
-- **Kubernetes Capability Registry `View More`** uses a compact `standard` native dialog with one deliberate reading flow rather than a wall of nested cards: `Capability Decision` → `Contract Snapshot` → `Validation Evidence` → `Operational Decision` → `Verification Command`. The contract snapshot is a four-fact strip; validation evidence is a symmetric three-step row; operational impact and recommended action are peer decisions with a single governance boundary beneath them. The verification command is always visible and carries compact scope/stability/identity metadata instead of a second side panel. Do not nest another disclosure/accordion inside this modal; the modal is already the detail boundary.
+- **Kubernetes Capability Registry `View More`** uses the shared compact native dialog and grouped capability detail macros (#5387). Preserve the selected API/resource/verbs facts, API Serving, Resource Discovery and Effective Authorization evidence, provider decision/status, scoped impact and next action, and explicit Evidence Boundary. The Verification Command remains visible when a selected contract exists, with scope/stability/identity metadata; otherwise render the existing safe unavailable state. Do not nest another disclosure/accordion or invent a command.
 - **Kubernetes capability workspace** renders `Kubernetes Capability Readiness` through the same shared `integrations/components/_capability_readiness.html` surface used by Metrics Source and Alertmanager. Coverage, the three evidence metrics, Operational Gate, Evidence Boundary, and Next Operational Action therefore share the same light/dark tokens, spacing, icon treatment, and divider geometry across all three providers. Kubernetes supplies provider-specific API/RBAC data only; do not reintroduce a page-local readiness/decision surface. The `Capability Registry` remains full-width with separate `Capability`, `Resource`, `API Contract`, `Requirement`, `Status`, and `Details` columns.
 
 - **Capsule Cluster RBAC summary placement and disclosure** — In Kubernetes `Validation & Capabilities`, the governed ClusterRole prerequisite section appears **before** the full validation/capability workspace so an operator selecting 50 Capability Registry rows can access **Check RBAC** and inspect committed role posture without scrolling past the table. Keep the RBAC title, overall status, cluster identity, checked time and authorized Check action always visible. Reuse the native `details/summary` disclosure pattern to display compact role counts and Show/Hide Details; **verified four-role Ready defaults collapsed**, while Not Checked, Missing, Conflict, Failed or incomplete evidence defaults expanded. The three summary metric cards, versioned role evidence, safe remediation and approval-gated Bootstrap remain inside that disclosure. Do not hide failed state behind a collapsed default, change `[data-capsule-rbac-bootstrap]` scoped HTMX targeting, replace the committed provider evidence with live requests, or introduce a duplicate modal/accordion component. The upper Capability Registry retains its independent default-five pagination, filters and native per-record `View More` boundary.
@@ -1132,7 +1144,7 @@ The final Integration refinement preserves the last approved KAORI workspace beh
 - **Provider readiness metadata** uses a concise `Profile · <key>` identity label. Metrics Source, Alertmanager, MinIO, and future providers must not stack redundant `Compatibility`, `Core Profile`, or `Product` pills beside capability coverage; compatibility/product detail belongs in the validation evidence or provider configuration surface.
 - **Kubernetes Capability Registry table** uses the canonical KAORI table, filter, loading, and pagination primitives. Default page size is 5 with 5/10/25/50 choices; the footer uses `Showing x–y of z Capabilities`, numeric pages, Previous/Next controls, and local filtering resets to page 1. The full-width table uses fixed proportional columns without a forced minimum width or desktop horizontal scroll.
 
-- **PromQL Capability Registry** follows the canonical KAORI data-table contract: shared table/filter/pagination primitives, default 5 rows, 5/10/25/50 options, numeric pages, Previous/Next controls, and `Showing x–y of z Capabilities`. Filtering resets to page 1. `View More` uses the shared provider capability-detail architecture: Capability Contract → Validation Evidence / Operational Impact → Recommended Action → Technical Verification → Evidence Boundary. Evidence must not be repeated across multiple modal cards.
+- **PromQL Capability Registry** follows the canonical KAORI data-table contract: shared table/filter/pagination primitives, default 5 rows, 5/10/25/50 options, numeric pages, Previous/Next controls, and `Showing x–y of z Capabilities`. Filtering resets to page 1. `View More` uses the shared provider capability-detail architecture: Capability Contract → Validation Evidence → Operational Decision → Technical Verification → Evidence Boundary. Evidence must not be repeated across multiple modal cards.
 - **Capability Registry loading ownership** uses one visible loading bar inside the registry header and the validation form targets that exact shared indicator id. Do not maintain a second hidden header indicator with a different id.
 - **Metrics Source Binding Decision** is a full-width horizontal decision surface. Resolution posture, resolver contract, metrics identity boundary, and next action must not live in a sticky right rail. `Effective Consumer Resolution` and `Connection Lifecycle` follow below at full width. Destructive deletion remains secondary to the lifecycle explanation and must be disabled with KAORI disabled-state styling while guardrails block removal.
 - **Alertmanager Runtime Health & Diagnostics** uses two full-width surfaces: horizontal `Runtime Decision`, then `Runtime Evidence`. Runtime posture, gate, validation readiness, observation context, primary finding, and next action are consolidated in the decision surface. Endpoint context and concise diagnostics live in Runtime Evidence. Do not restore a sticky Runtime Decision rail; detailed provider errors belong in Recent Runtime Observations rather than being duplicated in the current workspace.
@@ -1193,7 +1205,11 @@ The provider decision shell is owned by `integrations/components/_runtime_decisi
 
 ### Capability Registry detail interaction
 
-Kubernetes, Metrics Source, Alertmanager, Runtime Observations, and Integration Runtime Overview use the same shared `View More` action from `_record_actions.html`. The action reuses `table_ui.action_classes()` with a quiet trailing `chevron-right`; `panel-top-open`, oversized `h-9` page-local buttons, and provider-specific action geometry are prohibited. Provider capability modals mirror the Kubernetes capability-evidence information architecture rather than inventing provider-specific card stacks: **Capability Contract → Validation Evidence / Operational Impact → Recommended Action → Technical Verification → Evidence Boundary**. Provider-specific query/request syntax belongs only in Technical Verification.
+**Shared capability evidence presentation (#5387, following #5369).** All seven Integration Capability Registry families reuse `integrations/components/_provider_capability_detail.html`: Capability Contract and semantic status → Validation Evidence → Operational Decision → Technical Verification (or provider-specific Verification Command) → Evidence Boundary. GitHub, Metrics Source (Prometheus/Thanos), Alertmanager, Harbor and MinIO use the same `content` macro without presentation selectors. Kubernetes and Vault supply their existing API/RBAC or AppRole facts, actual evidence dimensions, status and decision text to the same `contract`, `grouped_section`, `field`, `boundary` and `verification_panel` macros; their safe command/unavailable content remains provider-owned. Use neutral surfaces, consistent responsive label widths, horizontal dividers, Violet icons and natural wrapping without truncation. Preserve conditional remediation in Next Action and actual evidence ownership; no duplicate standalone action, colored evidence blocks, provider-specific layout forks or new CSS/JS. Do not infer provider execution from committed evidence.
+
+**Canonical verification panel (#5387 follow-up; Kubernetes visual reference).** All capability detail providers use the same `verification_panel` macro: neutral full-width card, terminal icon, heading/helper and Copy action in the header, optional metadata/status strip, visible technical value in a bounded scrollable code viewport. No nested accordion, secondary colored cards or provider-local command renderer. Preserve each registered technical check, observed value/series, status, provider error and distinct registered query. Copy Script is reserved for actual operator commands; permission expressions, API requests and analytics queries use Copy. An unavailable command has no Copy action and no fabricated code. Existing provider authority and safe operator context remain unchanged. This standard applies to capability details, not unrelated technical-check disclosures.
+
+Kubernetes, Metrics Source, Alertmanager, Runtime Observations, and Integration Runtime Overview use the same shared `View More` action from `_record_actions.html`. The action reuses `table_ui.action_classes()` with a quiet trailing `chevron-right`; `panel-top-open`, oversized `h-9` page-local buttons, and provider-specific action geometry are prohibited. Provider capability modals mirror the Kubernetes capability-evidence information architecture rather than inventing provider-specific card stacks: **Capability Contract → Validation Evidence → Operational Decision → Technical Verification → Evidence Boundary**. Provider-specific query/request syntax belongs only in Technical Verification.
 - Shared Integration `View More` actions must preserve the optional `role` keyword so Runtime Observations, Capability Registry, Metrics Source, and Alertmanager can share one presentation macro without breaking semantic data markers.
 
 
@@ -1222,6 +1238,10 @@ Orchestration, Observability, and Storage MUST use the same domain workspace she
 Metrics is presented to operators through the canonical **Metrics Source** category. Product identity is shown from `provider_key` metadata (for example the currently registered provider labels), while route ownership, registry filtering, binding ownership, runtime keys, and shared workspace copy remain provider-neutral. A product label must never become a separate integration category or compatibility wrapper.
 
 Loading feedback is operation-scoped. Full/Core Validation may animate only its validation loader; Runtime Refresh may animate only its runtime loader; capability registry filters/pagination may animate only the capability-registry loader; binding validation may animate only the binding loader. A parent validation job MUST NOT automatically activate nested registry loading bars.
+
+**GitHub inventory interaction and detail (#5426).** Sync Repositories uses the existing canonical scoped inventory JobExecution and shared HTMX polling pattern. Read status by exact installation, job family and operation; do not reload the document or perform provider requests on GET. On terminal outcome, refresh the committed inventory decision, registry, unfiltered tab count and Hero grant count. Sync admission progress belongs to the Jobs/Activity Center; queued audit is not a session toast or persistent Deck item. HTMX admission rejection uses audited standard OOB feedback, while non-HTMX rejection retains redirect feedback. Terminal scoped JobExecution feedback uses the existing transient Operational Toast OOB renderer for the requester or notification subscriber (success, partial, failure, cancellation, expiry), with stable job-based identity and no duplicate audit write or queued redirect feedback. Do not render terminal inline callouts or emit toasts on normal detail GET. The committed job remains the result authority. Registry filtering and page size remain independent. Organization-scale revision collection (#5443) keeps grant discovery and retained exact-SHA coverage distinct: show committed All/Selected scope, current-granted count, eligible/observed revision count and missing exact SHA independently of table filters. Use the durable generation to rotate bounded 20-repository revision windows; no inline provider calls, schema change or new scheduler. Per-job deferred checks are not the same as retained missing evidence. Sync Repositories is the single explicit refresh action; remove the redundant Refresh Registry control and its dedicated route. Do not reinstate unconditional registry polling: job-scoped terminal updates refresh committed inventory while filters/page navigation also read persisted state. External or scheduled collection changes are reflected on the next page/registry read. The shared native View More dialog uses compact responsive fact grids, semantic access/state labels and a full, copyable SHA, preserving persisted repository identity, current effective grant, default branch and their separate observation timestamps, not inferred workflow/branch counts. Format observation time with user presentation preferences. Shared asset-owner confirmation retains provider-specific consequences and CSRF/guardrails while aligning the header, neutral scope explanation and destructive action.
+
+**GitHub detail tab badge parity (#5396).** Runtime & History uses the existing GitHub Runtime Decision health projection (not a static job/delivery label or readiness status); full-page and Runtime Refresh HTMX responses use the same health label. Inventory & Lifecycle shows the unfiltered committed repository grant count as `1 Repository` / `N Repositories`, including known zero, and `Unknown` until a complete committed collection exists. Scoped inventory HTMX responses update the same framed badge; filtered matching totals never replace the committed count.
 
 Validation and Runtime HTMX responses MUST refresh their framed-tab status badge out-of-band so newly persisted readiness/health labels are visible without a full page refresh. Provider-level labels remain derived from provider evidence; consumer-binding labels remain derived from binding evidence.
 
@@ -1376,3 +1396,23 @@ For Integration domain registries:
 - do not hide validation failures, readiness blockers, destructive warnings, or required workflow state in an Info Tip;
 - domain-specific guidance remains provider-neutral where the owning boundary is provider-neutral;
 - Integrations Overview is excluded because its portfolio and authority surfaces are first-class overview evidence rather than subordinate helper guidance.
+
+
+### Hero context status ownership (#5410)
+
+Integration provider registry, detail, edit, registration, domain and portfolio Hero status use the canonical `page_hero.context_status_badge` renderer, including provider detail HTMX OOB refresh. The Integration semantic status adapter remains the table/registry status authority; `integration_hero_status` maps its existing tone vocabulary to the Hero badge only. Portfolio status is Ready only when a nonempty committed portfolio is completely ready; configuration alone is not readiness. Keep existing provider-specific registration, validation, configuration and Back to Registry actions, and the existing OOB target IDs. No change to provider readiness or mutation authority.
+
+
+**Ansible provider detail visual parity (#5427).** The canonical provider-detail Hero uses a compact committed Git source-state helper; full source diagnostics remain in Validation & Capabilities. Execution remains independently blocked regardless of the Git source check. The Hero transitions directly into the shared four-tab framed connection workspace, matching the post-Hero rule (#4835/#4839). The exact-connection Open Infrastructure Automation link belongs to the Inventory & Lifecycle section header and is shown only with the destination permission. Configuration retains the shared provider configuration contract and operational context macros, with compact evidence helpers and complete immutable values; no local alternate design or additional action strip.
+
+
+**Ansible immutable configuration and setup reference (#5431).** The existing shared Configuration Contract optionally renders compact immutable identifiers, rendering complete committed values with width-driven single-line truncation and a copy-capable shared verification panel in the setup reference dialog. The Ansible Minimum Validation & Execution Prerequisites reference occupies the canonical setup slot after Operational Context and before the footer. Authorized Configure Connection opens the full-page shared connection form. #5448/#5449 allows a validated update for unused source-only records; dependent records stay read-only with a replacement path. No transfer of old operational evidence. Other providers keep their existing editable connection action and evidence presentation unless they explicitly opt in. Source-only validation requires no Kubernetes RBAC or GitHub credentials; worker, inventory, SSH, credentials and approval remain independent.
+
+
+**Setup Reference visual parity (#5434).** The compact reference summary uses the existing Kubernetes/Harbor geometry: neutral border without a section-card shadow, subtle header, compact icon and secondary action, and two equal summary cells. The shared `integrations/components/_provider_setup_reference.html::summary` owns this geometry for Harbor and Ansible. Ansible's Setup Guide uses the shared native dialog with its optional integrated navigation slot and `components/workspace_tabs.html`: Source Validation and Execution Admission are separate panels, not a stacked record-detail layout. Registered source identifiers are grouped into one copyable shared verification panel within Source Validation. Full immutable values remain available; the guide does not grant permissions or execution admission. Existing provider-specific guide contents and non-tabbed native dialogs remain unchanged.
+
+
+**Configuration badge and compact evidence parity (#5438).** Ansible's Configuration tab uses the connection environment, consistent with Kubernetes, Harbor and Metrics Source. Opt-in compact evidence fields render the complete committed value in a one-line CSS truncation container; never impose a fixed character preview or add a field-level Info Tip. Full values are available in the existing copyable Setup Guide evidence panel. Other provider defaults remain unchanged.
+
+
+**Provider configuration revision parity (#5446/#5449).** Configure Connection follows the same full-page Add/Edit navigation and shared form/context rail as other Integration providers. Eligible Ansible source-only connections use the shared Edit Hero, Validate Source and Save Changes with exact current policy and a connection/state-bound proof. Dependent connections retain immutable-source posture and a separate replacement path. Both methods use existing destination permission; no automatic operational evidence or binding transfer.

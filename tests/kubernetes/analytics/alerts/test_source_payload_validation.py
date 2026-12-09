@@ -52,7 +52,8 @@ def test_alertmanager_malformed_payload_is_not_observed_zero(monkeypatch, cluste
     assert alerts == []
     assert status['connected'] is False
     assert status['resolved_source'] == 'none'
-    assert status['error'] is not None
+    assert status['failure_kind'] == 'invalid_evidence'
+    assert 'Alert counts are unknown.' in status['error']
 
 
 @pytest.fixture()
@@ -96,7 +97,8 @@ def test_metrics_source_malformed_payload_is_not_observed_zero(cluster, metrics_
     assert alerts == []
     assert status['connected'] is False
     assert status['resolved_source'] == 'none'
-    assert status['error'] is not None
+    assert status['failure_kind'] == 'invalid_evidence'
+    assert 'Alert counts are unknown.' in status['error']
 
 
 def test_malformed_alertmanager_triggers_existing_metrics_fallback(monkeypatch, cluster, metrics_query) -> None:
@@ -121,4 +123,40 @@ def test_both_sources_malformed_report_unknown_not_connected(monkeypatch, cluste
     assert alerts == []
     assert status['connected'] is False
     assert status['resolved_source'] == 'none'
-    assert status['error'] is not None
+    assert status['error'] == 'Alert data is unavailable because no source produced usable alert evidence.'
+
+
+@pytest.mark.parametrize('source', ['alertmanager', 'metrics_source'])
+def test_unexpected_normalization_error_is_contained_without_raw_evidence(
+    monkeypatch, caplog, cluster, metrics_query, source
+):
+    monkeypatch.setattr(
+        sources, 'get_alertmanager_alerts', lambda **_: {'connected': True, 'alerts': [{'labels': {'alertname': 'A'}}]}
+    )
+    metrics_query.response = {'data': {'result': [{'metric': {'alertname': 'A'}, 'value': [0, '1']}]}}
+    matcher = 'normalize_alertmanager_item' if source == 'alertmanager' else 'normalize_metrics_source_alert'
+
+    def broken(_item):
+        raise RuntimeError('secret-marker')
+
+    monkeypatch.setattr(sources, matcher, broken)
+    rows, status = sources.load_alerts_by_source(cluster=cluster, source=source)
+    assert rows == []
+    assert status['connected'] is False
+    assert status['failure_kind'] == 'internal_error'
+    assert 'failed internally' in status['error']
+    assert 'secret-marker' not in repr(status) + caplog.text
+
+
+def test_expected_metrics_transport_failure_keeps_connection_guidance(monkeypatch, caplog, cluster, metrics_query):
+    def unavailable(_query):
+        raise sources.MetricsSourceError('connection timeout secret-marker')
+
+    monkeypatch.setattr(sources, 'MetricsService', lambda _: SimpleNamespace(instant_query=unavailable))
+    rows, status = sources.load_metrics_source_alerts(cluster=cluster)
+    assert rows == []
+    assert status['connected'] is False
+    assert 'failure_kind' not in status
+    assert status['label'] == 'Metrics Source Unavailable'
+    assert 'temporarily unreachable' in status['error']
+    assert 'secret-marker' not in repr(status) + caplog.text

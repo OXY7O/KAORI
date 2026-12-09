@@ -675,3 +675,47 @@ python scripts/verify_sidebar_navigation_standard.py
 ```
 
 Official Developer Check/Full Admission, `kaori/staging`, `main`, release remain HOLD pending developer results and explicit UAT acceptance.
+
+
+## BP-03 isolated management-plane recovery qualification (#4014)
+
+Use the exact admitted candidate and existing [Break-Glass runbook](../authentication/BREAK_GLASS_RUNBOOK.md). This is a hosted test plan, not a passed drill.
+
+- Verify default-false process authorization, persistent configuration rejection, no public route, no non-interactive input, and management access/dual-control evidence.
+- Expire every admin browser session; simulate Turnstile failure using authorized UAT controls. Confirm normal Local/LDAP/SSO login is denied. Use the scoped interactive CLI with the existing local Super Admin, current password, unused TOTP and incident evidence.
+- Verify committed mode Disabled, previous provider verification invalidated, existing keys/configuration, lockout, MFA enrollment, RBAC, rate limits and session generation unchanged. Verify actor and declared operator/ticket/reason/correlation in Activity Audit and Notification Deck. Do not capture hidden prompt inputs, tokens or credentials.
+- Reject wrong credentials, external/non-superadmin/inactive/deleted principal, absent/invalid acknowledgement, reused TOTP, and audit/commit failure. Concurrent/repeated operation must not invent a transition; fresh proof is required for each invocation. Verify committed result if the response is lost.
+- Restore actual provider; test that stale verification cannot re-enable Always. Complete fresh real Siteverify and restore via existing UI guard. Validate normal Local/LDAP/SSO admission and invalid challenge rejection.
+- Separately simulate Redis outage; confirm no public fail-open and record any CLI bootstrap dependency. Restore Redis by approved infrastructure procedure, not by disabling rate limits. Qualify independent Login Protection recovery separately before activation.
+
+Run existing focused pytest, Ruff/format, Pyright, `python scripts/verify_environment_contract.py`, access/security verifiers, Developer Check, Full Admission and hosted recovery evidence when authorized. Until then: NOT RUN, activation and promotion HOLD.
+
+
+## AL-04 isolated Login Protection rollback and Redis outage (#5416)
+
+The [Break-Glass runbook](../authentication/BREAK_GLASS_RUNBOOK.md) and [authentication test plan](../authentication/AUTHENTICATION_TEST_PLAN.md) own the operational sequence. In an authorized test environment expire all administrator browser sessions, exercise Redis failure and targeted request spray separately, confirm fail-closed public admission and intact independent rate limits. Verify the exact management command requires default-false process authorization, current local Super Admin password and fresh unused TOTP, operator/incident evidence, explicit acknowledgment and exact committed revision. Exercise Monitor Only/Enforced rollback, stale and unchanged repeats, audit failure and concurrent policy mutation/admission. Verify committed revision and audit correlation, preservation of MFA, Bot Protection, accounts and sessions, and no shared Redis key mutation. Restore Redis through infrastructure authority, then use existing qualified Monitor Only → Enforced reactivation, not the recovery command. A successful rollback alone is not evidence of restored browser login or DoS mitigation. Actual hosted startup/access, shared Redis, Postgres, security gates and Human Acceptance remain required.
+
+
+## AL-05 committed authentication abuse observation (#5420)
+
+Use the exact candidate in authorized UAT with observation disabled by default. Qualify the existing fast-signal worker and PostgreSQL time-window query under load, then separately authorize observation. Inject controlled committed audit outcomes for ordinary/unknown identities, recovery-principal rejection, multi-source/target patterns, identity-budget pressure, monitor/enforced thresholds, CAPTCHA/MFA/provider and endpoint limits. Validate aggregate-only snapshot, fixed observation windows, bounded sample and recipients, deduplication with concurrent retries, atomic audit/notification failure and stale/partial/missed-window posture. Check the existing Notification Deck only for eligible recipients; verify no external delivery, no new public route or login enforcement change, and existing Kubernetes runtime signal regression. These tests are not yet executed. Native recommendation/AlertCase routing and stronger throttling remain separate scope.
+
+
+## Account integrated handoff (#5323)
+
+Use the Settings General/Account Dev Container UAT matrix for personal Profile, Activity, Credentials and MFA on the exact holding SHA. Validate effective policy projection against the same privileged/ordinary session and MFA kernels, no browser-factor/device claim, exact personal history, and four-tab visual matrix. Account source completion is not runtime acceptance. All prior source-only authentication/security checkpoints remain unqualified until executable evidence is recorded. Keep optional login protection/abuse controls disabled until separately approved; native authentication AlertCase remains Reserved Plan.
+
+
+## AL-05C uniform origin/identity recovery protection (#5442)
+
+Optional default-false flag; qualify separately on an isolated exact candidate with Login Protection initially Disabled. Verify matching process environment, effective trusted origin (direct and trusted proxy, invalid/mapped IPv6 and spoofed forwarding), existing independent limiter, shared Redis 3/60s candidate pair budget and 30/60s identity budget, mode semantics, TTL/nonextension and concurrent workers, generic outcomes across all identities, anonymous evidence, audit load and independent management recovery during saturation. Record NAT/collision and distributed spray limitations; no new lockout, provider password count or public recovery bypass. Security owner approval and actual measured Monitor Only evidence required before Enforced. All executable and hosted scenarios are NOT RUN by source authoring.
+
+
+## Dedicated Login Protection workspace (#5452, 2026-11-28)
+
+Operator-approved fifth tab supersedes historical four-tab placement. On the exact holding SHA, verify Overview CTA, direct `?tab=login-protection`, shared HTMX/back-forward and no-JS GET, Bot tab separation, committed mode/revision, four metrics/four boundary cards, shared Guide and policy/recovery panels. Manager vs read-only, CSRF, stale revision, current local password and fresh unused TOTP, acknowledgment and activation authorization are unchanged; successful/rejected POST feedback returns to Login Protection. Confirm no sensitive browser history, disabled activation options, light/dark and responsive keyboard geometry. Do not enable protection solely for visual review. Existing AL-03/04/05 security and hosted recovery qualifications remain separate; no schema/env change or official admission. Run focused Access contracts, lockout governance, Ruff/format, djlint, Access Final Lock and sidebar verifiers at tested SHA. All executable and human checks remain pending.
+
+
+### Login Protection recovery panel follow-up (#5452, 2026-11-28)
+
+At the exact reviewed holding SHA, inspect Threshold Summary, Applies To and Recovery Boundary for balanced desktop spacing, natural narrow-screen wrapping, light/dark contrast and accessible heading order. Confirm 5s/30s cooldown and 15-minute lock are policy descriptions, not active enforcement in Disabled/Monitor Only; Super Admin durable-lock exception does not imply a request-limit bypass. Confirm the policy form and security controls are unchanged. Execute existing role-posture and lockout governance tests, djlint, Access Final Lock/sidebar verification and human Visual QA; no activation or official admission. Executable checks and visual acceptance are pending.

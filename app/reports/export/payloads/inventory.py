@@ -5,6 +5,8 @@ from collections.abc import Callable, Iterable
 from datetime import UTC, datetime
 from typing import Any
 
+from sqlalchemy.exc import SQLAlchemyError
+
 from app.common.inventory_generation import filter_current_generation
 from app.extensions.db import db
 from app.kubernetes.inventory.formatting import format_kubernetes_size
@@ -60,8 +62,8 @@ from app.models import (
     WorkloadInventory,
 )
 from app.models.report import Report
-from app.reports.catalog import require_selected_cluster
-from app.reports.export.payloads.common import get_report_selected_cluster
+from app.reports.catalog import ReportContractError, require_selected_cluster
+from app.reports.export.payloads.common import get_report_selected_cluster, report_payload_error
 
 InventoryRowBuilder = Callable[[Any, str, str], dict[str, Any]]
 InventoryStatusBuilder = Callable[[Any], str]
@@ -677,8 +679,8 @@ def get_report_kubernetes_inventory_payload(report: Report) -> dict[str, Any]:
     if report.report_type == 'inventory_overview':
         try:
             return _collect_overview_payload(report)
-        except Exception as exc:
-            return {'_error': str(exc)}
+        except (ReportContractError, SQLAlchemyError) as exc:
+            return report_payload_error(exc)
 
     config = _INVENTORY_REPORT_CONFIG.get(report.report_type)
     if config is None:
@@ -754,5 +756,5 @@ def get_report_kubernetes_inventory_payload(report: Report) -> dict[str, Any]:
             'collected_at': collected_at,
             'generated_at': datetime.now(UTC),
         }
-    except Exception as exc:
-        return {'_error': str(exc)}
+    except (ReportContractError, SQLAlchemyError) as exc:
+        return report_payload_error(exc)

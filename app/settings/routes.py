@@ -7,11 +7,13 @@ from typing import Any, cast
 from flask import (
     Blueprint,
     current_app,
+    g,
     jsonify,
     make_response,
     redirect,
     render_template,
     request,
+    session,
     url_for,
 )
 from flask_login import current_user, login_fresh, login_required
@@ -20,15 +22,26 @@ from sqlalchemy.exc import SQLAlchemyError
 from wtforms.validators import ValidationError
 
 from app.access.authentication.forms import ChangePasswordForm
+from app.access.authentication.identity_provider.adapters.ldap.reauthentication import ldap_reauthentication_available
+from app.access.authentication.identity_provider.catalog import is_browser_provider_key
 from app.access.authentication.mfa.qr import build_totp_qr_data_uri
 from app.access.authentication.mfa.service import (
     MfaVerificationError,
     begin_mfa_enrollment,
+    begin_mfa_replacement,
+    cancel_mfa_enrollment,
+    cancel_mfa_replacement,
     confirm_mfa_enrollment,
-    mfa_enrolled,
+    confirm_mfa_replacement,
+    mfa_enrollment_state,
     mfa_policy_mode,
+    mfa_replacement_state,
+    mfa_replacement_supports_source,
     regenerate_mfa_recovery_codes,
-    verify_mfa_challenge,
+)
+from app.access.authentication.session import (
+    parse_authenticated_user_identifier,
+    preserve_current_session_after_security_change,
 )
 from app.access.users.directory import build_user_identity_context
 from app.common.timezone import (
@@ -40,6 +53,7 @@ from app.common.timezone import (
     normalize_timezone_name,
     timezone_choice_groups,
 )
+from app.extensions.limiter import limiter
 from app.models import User
 from app.platform_operations.notifications.feedback import (
     OperationalDeliveryPolicy,
@@ -53,7 +67,11 @@ from app.settings.account.actions import process_password_change
 from app.settings.account.queries import (
     account_mfa_factor,
     authentication_activity_summary,
-    recent_authentication_events,
+    authentication_event_kind,
+    build_current_session_posture,
+    personal_authentication_history,
+    personal_security_event_label,
+    read_personal_security_posture,
 )
 from app.settings.general.actions import (
     save_regional_format_preference,
@@ -204,8 +222,10 @@ def sync_browser_timezone():
         return jsonify({'status': 'invalid_csrf'}), 400
 
     user = cast(User, current_user._get_current_object())
-    payload = request.get_json(silent=True) or {}
-    browser_timezone = str(payload.get('timezone') or '').strip()
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict) or not isinstance(payload.get('timezone'), str):
+        return jsonify({'status': 'invalid_payload'}), 400
+    browser_timezone = payload['timezone'].strip()
     status, timezone = sync_browser_timezone_preference(user=user, browser_timezone=browser_timezone)
     return jsonify({'status': status, 'timezone': timezone}), 400 if status == 'invalid_timezone' else 200
 
@@ -216,11 +236,18 @@ def _mfa_account_error_message(error: MfaVerificationError) -> str:
         'Sign in again before changing MFA.': (
             'Your sign-in session is no longer fresh. Sign out and sign back in before trying again.'
         ),
+        'Recent sign-in required before changing MFA.': (
+            'Sign out and sign back in, then start this action within five minutes.'
+        ),
+        'Verified provider reauthentication is required.': (
+            'Your identity provider must verify recent credentials before this action is available.'
+        ),
         'Your current password was not accepted.': (
             'Current password was not accepted. Verify your password and try again.'
         ),
         'MFA is already enrolled.': 'MFA is already enrolled. Use the recovery section below.',
         'Start MFA enrollment again.': 'Generate a new setup key before verifying a code.',
+        'Start authenticator replacement again.': 'Start replacement again using your current password and active factor.',
         'MFA enrollment expired; start again.': 'Setup key expired. Generate a new setup key and retry.',
         'Verification code was not accepted.': (
             'Verification code was not accepted. Check your authenticator time and retry.'
@@ -245,24 +272,70 @@ def _process_account_mfa_action(
         validate_csrf(request.form.get('csrf_token'))
         if not login_fresh():
             raise MfaVerificationError('Sign in again before changing MFA.')
-        if action in {'begin', 'regenerate'} and user.auth_source == 'database':
-            password = str(request.form.get('current_password') or '')
-            if not password or not user.check_password(password):
-                raise MfaVerificationError('Your current password was not accepted.')
+        try:
+            session_user_id, generation = parse_authenticated_user_identifier(session.get('_user_id'))
+        except ValueError as exc:
+            raise MfaVerificationError('Sign in again before changing MFA.') from exc
+        if session_user_id != user.id or generation is None:
+            raise MfaVerificationError('Sign in again before changing MFA.')
+        # The factor service verifies the current local credential only after
+        # acquiring the exact-generation account lock. LDAP credentials are accepted
+        # only for explicit provider-owned replacement reauthentication.
+        password = str(request.form.get('current_password') or '') if user.auth_source == 'database' else None
         if action == 'begin':
-            mfa_setup_secret = begin_mfa_enrollment(user)
+            mfa_setup_secret = begin_mfa_enrollment(user, expected_generation=generation, current_password=password)
             # QR contains the same one-time setup secret. Never persist it
             # or send it to a third-party QR endpoint.
             mfa_setup_qr_src = build_totp_qr_data_uri(mfa_setup_secret, account_label=user.username)
             title = 'Authenticator setup started'
             message = 'Scan the QR code or enter the setup key, then verify one code.'
+        elif action == 'cancel':
+            cancel_mfa_enrollment(user, expected_generation=generation)
+            title = 'Authenticator setup cancelled'
+            message = 'The pending setup key is no longer valid. Generate a new key when ready.'
         elif action == 'confirm':
-            mfa_recovery_codes = confirm_mfa_enrollment(user, str(request.form.get('verification_code') or ''))
+            mfa_recovery_codes = confirm_mfa_enrollment(
+                user, str(request.form.get('verification_code') or ''), expected_generation=generation
+            )
             title = 'MFA enabled'
             message = 'Save the recovery codes now. They will not be shown again.'
+        elif action == 'replace_begin':
+            mfa_setup_secret = begin_mfa_replacement(
+                user,
+                str(request.form.get('replacement_existing_code') or ''),
+                expected_generation=generation,
+                current_password=(
+                    str(request.form.get('replacement_password') or '')
+                    if mfa_replacement_supports_source(user.auth_source)
+                    else None
+                ),
+            )
+            # A distinct account label avoids overwriting the still-active entry
+            # in authenticator applications that identify entries by issuer/label.
+            replacement_label = f'{user.username[:210]} (replacement {generation})'
+            mfa_setup_qr_src = build_totp_qr_data_uri(mfa_setup_secret, account_label=replacement_label)
+            title = 'Authenticator replacement started'
+            message = 'Scan the new setup key. Your existing authenticator stays active until verification succeeds.'
+        elif action == 'replace_confirm':
+            mfa_recovery_codes, issued_generation = confirm_mfa_replacement(
+                user, str(request.form.get('replacement_new_code') or ''), expected_generation=generation
+            )
+            preserve_current_session_after_security_change(
+                user_id=session_user_id, issued_session_version=issued_generation
+            )
+            title = 'Authenticator replaced'
+            message = 'Save your new recovery codes. Your previous authenticator and remembered sign-ins are invalid.'
+        elif action == 'replace_cancel':
+            cancel_mfa_replacement(user, expected_generation=generation)
+            title = 'Authenticator replacement cancelled'
+            message = 'Your active authenticator remains unchanged.'
         elif action == 'regenerate':
-            verify_mfa_challenge(user, str(request.form.get('verification_code') or ''), authenticated=True)
-            mfa_recovery_codes = regenerate_mfa_recovery_codes(user)
+            mfa_recovery_codes = regenerate_mfa_recovery_codes(
+                user,
+                str(request.form.get('verification_code') or ''),
+                expected_generation=generation,
+                current_password=password,
+            )
             title = 'Recovery codes regenerated'
             message = 'Save the new codes now. Previously unused codes are invalid.'
         else:
@@ -280,7 +353,7 @@ def _process_account_mfa_action(
     except (CredentialEncryptionError, SQLAlchemyError):
         title = 'MFA temporarily unavailable'
         message = 'MFA configuration is temporarily unavailable.'
-        current_app.logger.warning('MFA self-service persistence unavailable.', exc_info=True)
+        current_app.logger.warning('MFA self-service persistence unavailable.')
 
     if committed_audit:
         mfa_toast = build_operational_feedback(
@@ -301,14 +374,69 @@ def _process_account_mfa_action(
     return mfa_setup_secret, mfa_setup_qr_src, mfa_recovery_codes, mfa_toast
 
 
+@bp.route('/account/initial-password', methods=['GET', 'POST'])
+@login_required
+@limiter.limit(lambda: current_app.config.get('AUTH_LOGIN_RATE_LIMIT', '5 per minute'), methods=['POST'])
+def initial_password():
+    """Restricted authenticated credential replacement, before normal workspace access."""
+    user = cast(User, current_user._get_current_object())
+    if not user.must_change_password:
+        return redirect(url_for('welcome.index')), 302, {'Cache-Control': 'no-store, max-age=0'}
+    form = ChangePasswordForm()
+    feedback = None
+    if request.method == 'POST':
+        result = process_password_change(user=user, form=form, auth_source=user.auth_source, is_htmx=False)
+        if result.saved:
+            return redirect(url_for('welcome.index')), 302, {'Cache-Control': 'no-store, max-age=0'}
+        feedback = result.inline_feedback
+        form = result.form
+    return (
+        render_template('settings/account/initial_password.html', password_form=form, password_feedback=feedback),
+        200,
+        {'Cache-Control': 'no-store, max-age=0', 'Referrer-Policy': 'no-referrer'},
+    )
+
+
+def _account_tab() -> str:
+    active_tab = (request.args.get('tab') or 'profile').strip().lower()
+    return active_tab if active_tab in {'profile', 'activity', 'credentials', 'mfa'} else 'profile'
+
+
+def _account_proof_budget_exempt() -> bool:
+    # Unauthenticated requests retain the existing login guard; no proof executes.
+    if not current_user.is_authenticated:
+        return True
+    return _account_tab() == 'mfa' and request.form.get('mfa_action') in {'cancel', 'replace_cancel'}
+
+
+def _account_proof_budget_key() -> str:
+    # Use the admitted database account ID, not request identity, cookie text,
+    # source address, or session generation. Anonymous requests are exempt.
+    if current_user.is_authenticated:
+        user = cast(User, current_user._get_current_object())
+        return f'account-proof:{user.id}'
+    return 'account-proof:anonymous'
+
+
 @bp.route('/account', methods=['GET', 'POST'])
 @login_required
+@limiter.limit(
+    lambda: current_app.config.get('AUTH_LOGIN_RATE_LIMIT', '5 per minute'),
+    methods=['POST'],
+    exempt_when=lambda: _account_tab() != 'mfa' or request.form.get('mfa_action') != 'replace_begin',
+)
+@limiter.limit(
+    lambda: current_app.config.get('AUTH_LOGIN_RATE_LIMIT', '5 per minute'),
+    methods=['POST'],
+    key_func=_account_proof_budget_key,
+    exempt_when=_account_proof_budget_exempt,
+)
 def account():
     user = cast(User, current_user._get_current_object())
-    is_htmx = bool(request.headers.get('HX-Request'))
-    active_tab = (request.args.get('tab') or 'profile').strip().lower()
-    if active_tab not in {'profile', 'activity', 'credentials', 'mfa'}:
-        active_tab = 'profile'
+    is_htmx = (
+        request.headers.get('HX-Request') == 'true' and request.headers.get('HX-History-Restore-Request') != 'true'
+    )
+    active_tab = _account_tab()
 
     password_form = ChangePasswordForm()
     auth_source = getattr(user, 'auth_source', 'database') or 'database'
@@ -340,16 +468,60 @@ def account():
             user, is_htmx=is_htmx
         )
 
-    mfa_factor = account_mfa_factor(user.id)
-    mfa_state = {
-        'enrolled': mfa_enrolled(user.id),
-        'enrollment_pending': bool(mfa_factor is not None and not mfa_factor.enabled),
-        'policy_mode': mfa_policy_mode(),
-        'recovery_count': len(mfa_factor.recovery_hashes or []) if mfa_factor is not None and mfa_factor.enabled else 0,
-    }
+    mfa_state: dict[str, Any] = {}
+    if active_tab == 'mfa':
+        mfa_factor = account_mfa_factor(user.id)
+        enrollment_state = mfa_enrollment_state(
+            mfa_factor, now=datetime.now(UTC), expected_generation=user.auth_session_version, authenticated=True
+        )
+        replacement_state = mfa_replacement_state(
+            mfa_factor, generation=user.auth_session_version, now=datetime.now(UTC)
+        )
+        can_replace_authenticator = mfa_replacement_supports_source(auth_source) and (
+            can_change_password
+            or (
+                active_tab == 'mfa'
+                and enrollment_state == 'enrolled'
+                and auth_source == 'ldap_directory'
+                and ldap_reauthentication_available(user.id, expected_subject=user.external_id)
+            )
+        )
+        mfa_state = {
+            'can_replace_authenticator': can_replace_authenticator,
+            'replacement_browser_sso': is_browser_provider_key(auth_source),
+            'replacement_password_label': 'Directory Password'
+            if auth_source == 'ldap_directory'
+            else 'Current Password',
+            'replacement_pending': replacement_state == 'pending',
+            'replacement_expired': replacement_state == 'expired',
+            'enrolled': enrollment_state == 'enrolled',
+            'enrollment_pending': enrollment_state == 'pending',
+            'enrollment_expired': enrollment_state == 'expired',
+            'policy_mode': mfa_policy_mode(),
+            'recovery_count': len(mfa_factor.recovery_hashes or [])
+            if mfa_factor is not None and mfa_factor.enabled
+            else 0,
+        }
 
     identity_context = build_user_identity_context(user)
-    recent_login_events = recent_authentication_events(user.id)
+    personal_security_posture = read_personal_security_posture(user) if active_tab == 'profile' else None
+    current_session_posture = (
+        build_current_session_posture(user, session.get('_user_id'), getattr(g, 'kaori_session_deadlines', None))
+        if active_tab == 'profile'
+        else None
+    )
+    activity_page = (
+        personal_authentication_history(
+            user.id,
+            page=request.args.get('page', 1, type=int),
+            per_page=request.args.get('per_page', 5, type=int),
+            status=request.args.get('status', 'all'),
+            time_range=request.args.get('time_range', 'all'),
+        )
+        if active_tab == 'activity'
+        else None
+    )
+    recent_login_events = activity_page.items if activity_page is not None else []
     activity_summary = authentication_activity_summary(recent_login_events)
 
     context: dict[str, Any] = {
@@ -366,6 +538,11 @@ def account():
         'identity_context': identity_context,
         'recent_login_events': recent_login_events,
         'activity_summary': activity_summary,
+        'activity_page': activity_page,
+        'authentication_event_kind': authentication_event_kind,
+        'personal_security_event_label': personal_security_event_label,
+        'personal_security_posture': personal_security_posture,
+        'current_session_posture': current_session_posture,
         'page_title': 'Account & Authentication',
     }
     template_name = 'settings/account/partials/_page_content.html' if is_htmx else 'settings/account/index.html'

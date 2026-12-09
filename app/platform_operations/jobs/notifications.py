@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from flask import current_app, url_for
+from flask import current_app, has_request_context, request
 
 from app.integrations.delivery.notification_channels.contracts import NotificationEvent, NotificationMessage
 from app.integrations.delivery.notification_channels.service import dispatch_matching_notification_event
@@ -17,7 +17,11 @@ def build_failed_job_event(job: JobExecution) -> NotificationEvent:
         raise ValueError('Only committed failed JobExecutions can produce this outbound event.')
 
     base_url = str(current_app.config.get('KAORI_PUBLIC_BASE_URL') or '').strip().rstrip('/')
-    path = url_for('jobs.executions')
+    # Like other outbound producers, use the canonical route without a request or host.
+    path = '/jobs/executions'
+    if not base_url:
+        prefix = request.script_root if has_request_context() else current_app.config.get('APPLICATION_ROOT', '/')
+        path = f'{str(prefix or "").rstrip("/")}{path}'
     job_name = str(job.job_type or 'Background Job')[:100]
     job_identity = str(job.public_id)
     message = NotificationMessage(

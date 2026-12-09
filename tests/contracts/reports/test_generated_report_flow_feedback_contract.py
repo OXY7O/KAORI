@@ -77,7 +77,7 @@ def test_generated_registry_is_compact_focused_and_auto_refreshes_pending_work()
     assert 'Ready' in template
     assert 'In Progress' in template
     assert 'Needs Review' in template
-    assert 'active generation refreshes silently' in template
+    assert 'Active generation refreshes silently without probing every stored object.' in template
     assert 'xl:grid-cols-6' not in template
     assert 'xl:grid-cols-[minmax(13rem,1.4fr)' not in template
     assert 'components/table_registry.html' in template
@@ -125,4 +125,4 @@ def test_generated_registry_keeps_storage_outage_as_degraded_not_blocking() -> N
     assert 'Open Storage' in template
     assert "'storage_notice': storage_notice" in service
     assert 'Report records remain available' in service
-    assert 'actions stay paused until connectivity returns.' in service
+    assert 'actions for affected references are paused until storage is restored.' in service

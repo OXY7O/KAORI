@@ -75,4 +75,7 @@ def test_capsule_namespace_attachment_has_no_unreviewed_provider_write() -> None
     ):
         assert forbidden not in block
     assert '_mirror_capsule_namespace_policies' in block
-    assert 'db.session.rollback()' in block
+    assert block.index('with _adoption_transaction(') < block.index('_mirror_capsule_namespace_policies')
+    transaction = source.split('def _adoption_transaction(', 1)[1].split('\ndef ', 1)[0]
+    assert 'except IntegrityError as exc:' in transaction
+    assert 'finally:\n        if not completed:\n            db.session.rollback()' in transaction

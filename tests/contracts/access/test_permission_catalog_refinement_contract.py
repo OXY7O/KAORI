@@ -1,6 +1,7 @@
 from pathlib import Path
 
-from jinja2 import Environment
+import pytest
+from jinja2 import ChoiceLoader, DictLoader, Environment, FileSystemLoader
 
 ROOT = Path(__file__).resolve().parents[3]
 
@@ -56,6 +57,8 @@ def test_permission_catalog_uses_kaori_hero_overview_tabs_tables_loading_and_pag
         assert 'components/loading_bar.html' in template
         assert 'components/table.html' in template
         assert 'components/table_registry.html' in template
+        assert 'placeholder="Search permissions..."' in template
+        assert 'Search Permission' in template
         assert 'registry_ui.filter_form(' in template
         assert 'registry_ui.clear_filters_link(' in template
         assert 'registry_ui.footer(' in template
@@ -67,7 +70,8 @@ def test_permission_catalog_uses_kaori_hero_overview_tabs_tables_loading_and_pag
         assert 'pagination_ui.numeric_pages(' not in template
         assert 'hx-trigger=' not in template  # shared canonical interaction owner
 
-    assert 'hx-sync="closest section:replace"' in canonical
+    assert "sync='closest section:replace'" in canonical
+    assert 'hx-sync="{{ sync }}"' in canonical
     assert 'hx-select="#{{ registry_id }}"' in canonical
     assert 'data-kaori-canonical-registry-filter' in canonical
     assert 'data-kaori-canonical-registry-footer' in canonical
@@ -246,10 +250,7 @@ def test_permission_catalog_detail_uses_count_free_shared_modal_hierarchy() -> N
     detail = read('app/templates/access/permissions/partials/_permission_detail.html')
     shared = read('app/templates/components/details/_detail_content.html')
 
-    assert (
-        "('registry', 'Permission Registry', 'list-tree', url_for('access.permissions.index', view='registry'))"
-        in workspace
-    )
+    assert "url_for('access.permissions.index', view='registry'), summary.posture_label)" in workspace
     assert (
         "('coverage', 'Role Coverage', 'table-properties', url_for('access.permissions.index', view='coverage'))"
         in workspace
@@ -267,7 +268,7 @@ def test_permission_catalog_detail_uses_count_free_shared_modal_hierarchy() -> N
     assert '], compact=true, borderless=true)' in detail
     assert 'data-resource-detail-summary' in shared
     assert (
-        "{% macro summary_strip(metrics, columns=4, compact=false, borderless=false, layout='default', pinned=true)"
+        "{% macro summary_strip(metrics, columns=4, compact=false, borderless=false, layout='default', pinned=true,"
         in shared
     )
     assert 'data-kaori-summary-variant="borderless"' in shared
@@ -420,20 +421,55 @@ def test_permission_detail_section_badges_derive_from_authoritative_contracts() 
     Environment().parse(detail)
 
 
-def test_permission_registry_overview_uses_one_title_level_guide() -> None:
-    source = read('app/templates/access/permissions/index.html')
-    Environment().parse(source)
-    assert '{% import "components/info_tip.html" as info_tip %}' in source
-    assert source.count("info_tip.render('permission-registry-overview-guide'") == 1
-    assert "variant='guide'" in source
-    assert source.index('>Permission Registry Overview</h2>') < source.index(
-        "info_tip.render('permission-registry-overview-guide'"
-    )
-    for meaning in (
-        'code-owned permission contracts',
-        'Role coverage shows committed mappings',
-        'governed seed-rbac deployment',
-        'Local Database Super Admin',
+def test_permission_workspace_owns_guides_and_overview_has_contract_metadata() -> None:
+    overview = read('app/templates/access/permissions/index.html')
+    registry = read('app/templates/access/permissions/partials/_registry.html')
+    coverage = read('app/templates/access/permissions/partials/_coverage.html')
+    workspace = read('app/templates/access/permissions/partials/_workspace.html')
+    for source in (overview, registry, coverage, workspace):
+        Environment().parse(source)
+    assert 'info_tip.render(' not in overview
+    assert "table_label.count_text(summary.canonical_permissions, 'Permission')" in overview
+    assert 'overflow-visible rounded-2xl' in workspace
+    for source, title, guide in (
+        (registry, 'Permission Registry', 'permission-registry-guide'),
+        (coverage, 'Role Coverage', 'permission-role-coverage-guide'),
     ):
-        assert meaning in source
-    assert 'whitespace-nowrap' not in source
+        assert source.count('info_tip.render(') == 1
+        heading = source.index(f'>{title}</h2>')
+        count = source.index('table_label.result_count(matching_count)')
+        assert heading < count < source.index(f"info_tip.render('{guide}'")
+        assert "variant='guide'" in source
+        for meaning in (
+            'code-owned permission contracts',
+            'Role coverage shows committed mappings',
+            'governed seed-rbac deployment',
+            'Local Database Super Admin',
+        ):
+            assert meaning in source
+    assert 'whitespace-nowrap' not in overview
+
+
+@pytest.mark.parametrize('posture', ['Synchronized', 'Review Required'])
+def test_permission_registry_tab_uses_posture_without_coverage_count(posture: str) -> None:
+    loader = ChoiceLoader(
+        [
+            DictLoader(
+                {
+                    'access/permissions/partials/_registry.html': '',
+                    'access/permissions/partials/_coverage.html': '',
+                }
+            ),
+            FileSystemLoader(ROOT / 'app/templates'),
+        ]
+    )
+    environment = Environment(loader=loader, autoescape=True)
+    environment.globals['url_for'] = lambda endpoint, **kwargs: f'/{endpoint}?view={kwargs["view"]}'
+    html = environment.get_template('access/permissions/partials/_workspace.html').render(
+        active_view='registry', summary={'posture_label': posture, 'matching_count': 0}
+    )
+    assert 'id="permission-workspace-registry-nav-badge"' in html
+    assert f'>{posture}</span>' in html
+    assert 'id="permission-workspace-coverage-nav-badge"' not in html
+    assert 'aria-current="page"' in html
+    assert 'hx-target="#permission-workspace"' in html

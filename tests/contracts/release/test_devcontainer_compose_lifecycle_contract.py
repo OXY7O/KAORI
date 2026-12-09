@@ -55,7 +55,9 @@ def test_devcontainer_starts_every_canonical_worker_and_beat() -> None:
         'beat',
     }
 
-    assert required_services <= run_services
+    assert run_services == {'workspace'}
+    assert list((ROOT / '.devcontainer').rglob('devcontainer.json')) == [DEVCONTAINER]
+    assert not (ROOT / '.devcontainer/legacy').exists()
     for service in required_services - {'db', 'redis'}:
         assert f'  {service}:\n' in compose
 
@@ -136,11 +138,42 @@ def test_devcontainer_frontend_bootstrap_repairs_generated_output_permissions() 
     assert source.rindex('repair_frontend_output_permissions') < source.index('npm run prepare-frontend')
 
 
+def test_development_image_owns_private_fontconfig_cache() -> None:
+    source = read(DOCKERFILE)
+    development = source.split('FROM base AS development\n', 1)[1].split('FROM node:', 1)[0]
+    assert 'ENV XDG_CACHE_HOME=/tmp/.cache' in development
+    assert (
+        development.index('useradd --create-home --uid 1000')
+        < development.index('install -d -o vscode -g vscode -m 0700 /tmp/.cache')
+        < development.index('USER vscode')
+    )
+    assert 'FROM development AS development-editor' in source
+    production = source.split('FROM base AS production', 1)[1]
+    assert 'ENV XDG_CACHE_HOME=/tmp/.cache' in production
+    assert 'install -d -o vscode' not in production
+    assert 'USER kaori' in production
+
+    production_compose = read(ROOT / 'compose.production.yml')
+    assert 'XDG_CACHE_HOME: /tmp/.cache' in production_compose
+    reports_worker = service_section(production_compose, 'reports-worker')
+    assert 'read_only: true' in reports_worker
+    assert 'tmpfs:' in reports_worker
+    assert '/tmp:rw,noexec,nosuid' in reports_worker
+
+
 def test_development_image_keeps_recursive_dev_requirements_available() -> None:
     dockerfile = read(DOCKERFILE)
     dev_requirements = read(DEV_REQUIREMENTS)
 
-    assert '-r base.txt' in dev_requirements
+    base_requirements = read(ROOT / 'requirements/base.txt')
+
+    # The generated dev lock is now a complete transitive lock. It must
+    # contain every exact runtime pin, not defer to an overlay include.
+    base_pins = {line for line in base_requirements.splitlines() if line.strip() and not line.startswith('#')}
+    dev_pins = {line for line in dev_requirements.splitlines() if line.strip() and not line.startswith('#')}
+    assert '-r base.txt' not in dev_requirements
+    assert base_pins <= dev_pins
+    assert all('==' in pin for pin in dev_pins)
 
     development = dockerfile.split('FROM base AS development', 1)[1].split('\nFROM node:', 1)[0]
     assert 'COPY requirements/base.txt requirements/dev.txt /tmp/requirements/' in development
@@ -171,7 +204,91 @@ def test_development_docs_define_one_canonical_compose_boundary() -> None:
     running = read(ROOT / 'docs' / 'RUNNING.md')
     combined = development + '\n' + running
 
-    assert 'kaori-dev' in combined
-    assert 'shutdownAction' in combined
-    assert 'docker compose -f compose.yml -f .devcontainer/compose.devcontainer.yml' in combined
-    assert 'Do not use plain `docker compose down`' in combined
+    config = json.loads(read(DEVCONTAINER))
+    assert config['shutdownAction'] == 'none'
+    assert config['runServices'] == ['workspace']
+    assert config['dockerComposeFile'] == ['../secrets/devcontainer/compose.vscode-workspace.json']
+
+    assert 'workspace-only Compose model' in combined
+    assert 'shutdownAction' in development
+    assert 'native host lifecycle' in development
+    assert 'Do not use plain `docker compose down`' in development
+    assert 'docker compose -f compose.yml -f .devcontainer/compose.devcontainer.yml' not in development
+
+
+def test_devcontainer_beat_uses_shared_worker_readiness_before_starting() -> None:
+    beat = service_section(read(DEV_COMPOSE), 'beat')
+    assert beat.index('python -m scripts.devcontainer.worker_readiness') < beat.index('exec celery')
+    common = read(ROOT / 'scripts/devcontainer/fresh-common.sh')
+    assert 'python -m scripts.devcontainer.worker_readiness' in common
+
+
+def test_development_postgres_bootstrap_is_image_owned_and_health_gated() -> None:
+    ordinary = service_section(read(DEV_COMPOSE), 'db')
+    fresh = service_section(read(ROOT / '.devcontainer/compose.fresh-openbao.yml'), 'db')
+    image = read(ROOT / '.devcontainer/Dockerfile.postgres')
+    readiness = read(ROOT / '.devcontainer/postgres-ready.sh')
+    context = read(ROOT / '.devcontainer/Dockerfile.postgres.dockerignore')
+    assert 'target: application' in ordinary and 'target: native' in fresh
+    assert '/docker-entrypoint-initdb.d/' not in ordinary + fresh
+    assert 'COPY --chmod=0755 .devcontainer/postgres-init/01-kaori-roles.sh' in image
+    assert 'COPY --chmod=0755 .devcontainer/postgres-init/02-kaori-secret-store-fresh.sh' in image
+    assert 'COPY --chmod=0644 deploy/server/secret-store/prepare-storage-database.sql' in image
+    assert 'kaori-postgres-ready' in ordinary
+    assert 'pg_isready -q -h 127.0.0.1' in readiness
+    assert 'kaori_migrator' in readiness and 'kaori_runtime' in readiness
+    assert "to_regclass('public.openbao_kv_store') IS NOT NULL" in readiness
+    assert context.startswith('# Strict build context')
+    assert '**\n' in context and 'secrets/' not in context
+    install = read(ROOT / 'scripts/devcontainer/fresh-install.sh')
+    assert 'up -d --build --wait db redis' in install
+
+
+def test_default_native_devcontainer_uses_host_lifecycle_and_existing_f5() -> None:
+    config = json.loads(read(DEVCONTAINER))
+    assert config['initializeCommand'] == ['python', '${localWorkspaceFolder}/.devcontainer/initialize-portable.py']
+    assert config['runServices'] == ['workspace']
+    assert config['waitFor'] == 'postStartCommand'
+    assert config['updateRemoteUserUID'] is False
+    assert config['forwardPorts'] == [5000]
+    assert config['dockerComposeFile'] == ['../secrets/devcontainer/compose.vscode-workspace.json']
+    portable = read(ROOT / '.devcontainer/initialize-portable.py')
+    assert 'CREATE_NEW_CONSOLE' in portable and 'osascript' in portable
+    assert 'kaori-portable-operator-' in portable
+    assert 'editor-config' in read(ROOT / 'scripts/devcontainer/fresh-compose.sh')
+    assert '/var/run/docker.sock' not in read(DEV_COMPOSE)
+    host = read(ROOT / '.devcontainer/initialize-native.sh')
+    assert 'launch_private install' in host and 'launch_private start' in host
+    assert 'wt.exe' in host and '--private-terminal' in host
+    assert 'docker.sock:' not in host
+    assert 'KAORI_NATIVE_HOST_READY=PASS' in host
+    assert 'KAORI_DEVCONTAINER_READY=PASS' in read(ROOT / '.devcontainer/post-start.sh')
+    assert 'development-editor' in read(DOCKERFILE)
+    assert 'target: development-editor' in read(ROOT / '.devcontainer/compose.fresh-openbao.yml')
+
+
+def test_native_postgres_image_admits_actual_bootstrap_reader() -> None:
+    image = read(ROOT / '.devcontainer/Dockerfile.postgres')
+    native = image.split('FROM application AS native', 1)[1]
+    assert native.index('install -d -o root -g root -m 0755 /opt/kaori-secret-store') < native.index(
+        'COPY --chmod=0644'
+    )
+    assert native.index('COPY --chmod=0644') < native.index('RUN chmod 0755 /opt/kaori-secret-store')
+    assert native.index('RUN chmod 0755 /opt/kaori-secret-store') < native.index('USER postgres')
+    checks = native.split('USER postgres', 1)[1].split('USER root', 1)[0]
+    assert 'test -x /opt/kaori-secret-store' in checks
+    for script in ('01-kaori-roles.sh', '02-kaori-secret-store-fresh.sh'):
+        assert f'test -r /docker-entrypoint-initdb.d/{script}' in checks
+        assert f'test -x /docker-entrypoint-initdb.d/{script}' in checks
+    for asset in (
+        'prepare-storage-database.sql',
+        'provision-storage-schema.sql',
+        'verify-storage-schema.sql',
+        'verify-storage-transport.sql',
+    ):
+        assert asset in checks
+    assert 'test -r "/opt/kaori-secret-store/$asset"' in checks
+    assert 'head -c 1 "/opt/kaori-secret-store/$asset" >/dev/null' in checks
+    assert native.rstrip().endswith('USER root')
+    readiness = read(ROOT / '.devcontainer/postgres-ready.sh')
+    assert 'dedicated storage readiness query failed' in readiness

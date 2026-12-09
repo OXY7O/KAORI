@@ -800,13 +800,14 @@ def test_settings_account_profile_activity_credentials_visual_qa(
         'profile': '[data-account-profile-workspace="full-width"]',
         'activity': '[data-authentication-activity-layout="full-width"]',
         'credentials': '[data-credential-workspace-layout="natural-columns"]',
+        'mfa': '[data-account-mfa-workspace="personal-enrollment"]',
     }
     for theme in ('light', 'dark'):
         _load_persisted_visual_theme(page, theme)
         for tab, selector in workspaces.items():
             scenario = f'settings-account-{tab}-{theme}'
             with _browser_evidence(page, scenario, viewport_name):
-                # Full GET first, then real shared HTMX navigation for the two other tabs.
+                # Full GET first, then real shared HTMX navigation for the remaining tabs.
                 if tab == 'profile':
                     response = page.goto(
                         f'{kaori_authenticated_base_url}{account_path}?tab=profile',
@@ -827,12 +828,153 @@ def test_settings_account_profile_activity_credentials_visual_qa(
                 if tab == 'activity':
                     expect(page.get_by_role('heading', name='No Authentication Activity Recorded')).to_be_visible()
                     expect(page.locator('[data-authentication-summary="compact-strip"]')).to_be_visible()
+                    history = workspace.locator('[data-authentication-event-feed="primary"]')
+                    loading = history.locator('header #personal-activity-loading')
+                    expect(loading.locator('.kaori-loading-bar-segment')).to_have_count(1)
+                    expect(loading).to_have_attribute('aria-label', 'Refreshing Personal Event History')
+                    expect(history.locator('[data-authentication-evidence-boundary]')).to_have_count(0)
+                    assert 'htmx-request' not in (loading.get_attribute('class') or '')
+                    page.evaluate("""() => {
+                        window.personalHistoryLoadingObserved = false;
+                        document.addEventListener('htmx:beforeSwap', event => {
+                            if (event.detail.target?.id === 'account-authentication-page') {
+                                window.personalHistoryLoadingObserved = Boolean(
+                                    document.querySelector('#personal-activity-loading.htmx-request')
+                                );
+                            }
+                        }, {once: true});
+                    }""")
+                    filters = workspace.locator('[data-personal-activity-filters="true"]')
+                    expect(filters).to_be_visible()
+                    expect(workspace.get_by_role('navigation', name='Records Pagination')).to_be_visible()
+                    expect(filters.get_by_role('button', name='Apply Filters')).to_have_count(0)
+                    expect(workspace.get_by_role('link', name='Clear Filters')).to_have_count(0)
+                    filters.locator('select[name="status"]').select_option('error')
+                    expect(page).to_have_url(re.compile(r'/settings/account\?.*status=error(?:&|$)'))
+                    expect(page).to_have_url(re.compile(r'[?&]page=1(?:&|$)'))
+                    expect(workspace.get_by_role('heading', name='No Matching Authentication Events')).to_be_visible()
+                    assert page.evaluate('() => window.personalHistoryLoadingObserved') is True
+                    expect(history.locator('header').get_by_role('link', name='Clear Filters')).to_be_visible()
+                    assert 'htmx-request' not in (loading.get_attribute('class') or '')
+                    expect(filters.locator('select[name="status"]')).to_have_value('error')
+                    expect(workspace.get_by_role('link', name='Clear Filters')).to_be_visible()
+                    filters.locator('select[name="time_range"]').select_option('7d')
+                    expect(page).to_have_url(re.compile(r'[?&]time_range=7d(?:&|$)'))
+                    expect(filters.locator('select[name="status"]')).to_have_value('error')
+                    expect(filters.locator('select[name="time_range"]')).to_have_value('7d')
+                    expect(filters).to_have_attribute('hx-indicator', '#personal-activity-loading')
+                    expect(history.get_by_role('link', name='Clear Filters')).to_have_attribute(
+                        'hx-indicator', '#personal-activity-loading'
+                    )
+                    rows = workspace.get_by_role('combobox', name='Records per page')
+                    expect(rows.locator('..')).to_have_attribute('hx-indicator', '#personal-activity-loading')
+                    expect(rows).to_have_value('5')
+                    rows.select_option('10')
+                    expect(page).to_have_url(re.compile(r'[?&]per_page=10(?:&|$)'))
+                    expect(page).to_have_url(re.compile(r'[?&]page=1(?:&|$)'))
+                    expect(filters.locator('select[name="status"]')).to_have_value('error')
+                    expect(filters.locator('select[name="time_range"]')).to_have_value('7d')
+                    workspace.get_by_role('link', name='Clear Filters').click()
+                    expect(page).to_have_url(re.compile(r'[?&]tab=activity(?:&|$)'))
+                    expect(page).to_have_url(re.compile(r'[?&]per_page=10(?:&|$)'))
+                    expect(rows).to_have_value('10')
+                    expect(workspace.get_by_role('heading', name='No Authentication Activity Recorded')).to_be_visible()
+                    expect(filters.locator('select[name="status"]')).to_have_value('all')
+                    expect(filters.locator('select[name="time_range"]')).to_have_value('all')
+                    expect(workspace.get_by_role('link', name='Clear Filters')).to_have_count(0)
                 elif tab == 'credentials':
                     expect(page.locator('input[name="current_password"]')).to_have_count(1)
                     expect(page.locator('input[name="new_password"]')).to_have_count(1)
                     # Do not submit or modify real credentials from a visual suite.
+                    form = workspace.locator('form[data-local-password-action="true"]')
+                    expect(form).to_have_attribute('hx-history', 'false')
+                    expect(form.locator('[data-password-toggle]')).to_have_count(3)
+                    current = form.locator('input[name="current_password"]')
+                    new = form.locator('input[name="new_password"]')
+                    confirmation = form.locator('input[name="confirm_password"]')
+                    for field in (current, new, confirmation):
+                        expect(field).to_have_attribute('type', 'password')
+                    new.fill('browser-visibility-fixture')
+                    confirmation.fill('different-fixture')
+                    hint = form.locator('[data-password-confirmation-feedback]')
+                    expect(hint).to_have_text('Passwords do not match.')
+                    confirmation.fill('browser-visibility-fixture')
+                    expect(hint).to_have_text('Passwords match.')
+                    form.get_by_role('button', name='Show new password', exact=True).press('Enter')
+                    expect(new).to_have_attribute('type', 'text')
+                    expect(current).to_have_attribute('type', 'password')
+                    expect(confirmation).to_have_attribute('type', 'password')
+                    form.get_by_role('button', name='Hide new password', exact=True).press('Space')
+                    expect(new).to_have_attribute('type', 'password')
+                    expect(new).to_have_value('browser-visibility-fixture')
+                    new.fill('')
+                    confirmation.fill('')
+                    expect(hint).to_have_text('Repeat the new password exactly.')
+
+                    credential_geometry = workspace.evaluate("""element => {
+                        const action = element.querySelector('[data-credential-action-panel]');
+                        const security = element.querySelector('[data-credential-security-panel]');
+                        const rect = node => {
+                            const r = node.getBoundingClientRect();
+                            return {x: r.x, y: r.y, bottom: r.bottom};
+                        };
+                        const footer = panel => panel.querySelector('[data-credential-panel-footer]');
+                        return {
+                            wide: matchMedia('(min-width: 80rem)').matches,
+                            panels: [action, security].map(rect),
+                            headers: [action, security].map(panel => rect(panel.querySelector('header'))),
+                            footers: [action, security].map(panel => rect(footer(panel))),
+                            overflow: [action, security].some(panel => panel.scrollWidth > panel.clientWidth + 1)
+                        };
+                    }""")
+                    assert not credential_geometry['overflow'], credential_geometry
+                    left, right = credential_geometry['panels']
+                    if credential_geometry['wide']:
+                        assert right['x'] > left['x'], credential_geometry
+                        assert abs(left['y'] - right['y']) <= 1, credential_geometry
+                        assert abs(left['bottom'] - right['bottom']) <= 1, credential_geometry
+                        left_header, right_header = credential_geometry['headers']
+                        assert abs(left_header['bottom'] - right_header['bottom']) <= 1, credential_geometry
+                        left_footer, right_footer = credential_geometry['footers']
+                        assert abs(left_footer['bottom'] - right_footer['bottom']) <= 1, credential_geometry
+                    else:
+                        assert right['y'] >= left['bottom'], credential_geometry
+
+                elif tab == 'mfa':
+                    expect(page.get_by_role('heading', name='Multi-Factor Authentication')).to_be_visible()
+                    expect(page.locator('[data-account-mfa-posture="cards"]')).to_be_visible()
                 else:
                     expect(page.get_by_role('heading', name='Account Profile & Access')).to_be_visible()
+                    expect(page.get_by_role('heading', name='Personal Security Posture')).to_be_visible()
+                    expect(page.locator('[data-account-security-posture="effective"]')).to_contain_text('15 min idle')
+                    expect(page.locator('[data-account-security-posture="effective"]')).to_contain_text('Not Permitted')
+                    posture = page.locator('[data-account-posture-layout="grouped"]')
+                    expect(posture.locator('section')).to_have_count(2)
+                    expect(page.locator('[data-account-posture-boundary="policy-only"]')).to_be_visible()
+                    geometry = posture.evaluate("""element => {
+                        const panels = [...element.children];
+                        const rect = node => {
+                            const r = node.getBoundingClientRect();
+                            return {x: r.x, y: r.y, width: r.width, height: r.height};
+                        };
+                        return {
+                            wide: matchMedia('(min-width: 80rem)').matches,
+                            panels: panels.map(rect),
+                            rows: panels.map(panel => [...panel.children].map(rect)),
+                            overflow: panels.some(panel => panel.scrollWidth > panel.clientWidth + 1)
+                        };
+                    }""")
+                    assert not geometry['overflow'], geometry
+                    left, right = geometry['panels']
+                    if geometry['wide']:
+                        assert right['x'] > left['x'], geometry
+                        assert abs(left['width'] - right['width']) <= 1, geometry
+                        assert abs(left['height'] - right['height']) <= 1, geometry
+                        for left_row, right_row in zip(*geometry['rows'], strict=True):
+                            assert abs(left_row['y'] - right_row['y']) <= 1, geometry
+                            assert abs(left_row['height'] - right_row['height']) <= 1, geometry
+                    else:
+                        assert right['y'] >= left['y'] + left['height'], geometry
 
                 _assert_query_tab_strip_has_no_vertical_overflow(
                     page, expect_horizontal_scroll=viewport_name in {'mobile', 'small-mobile'}
@@ -914,11 +1056,89 @@ def test_settings_general_keyboard_tab_and_enter_navigation(
     expect(page.get_by_role('heading', name='Regional Format')).to_be_visible()
 
 
+def test_settings_personal_activity_without_javascript_uses_get_fallback(
+    configured_page: Page,
+    kaori_authenticated_base_url: str,
+) -> None:
+    """Preserve native GET filtering when JavaScript is unavailable."""
+    page = configured_page
+    _login(page, kaori_authenticated_base_url)
+    browser = page.context.browser
+    assert browser is not None
+    context = browser.new_context(
+        java_script_enabled=False,
+        storage_state=page.context.storage_state(),
+        viewport={'width': 1280, 'height': 800},
+    )
+    try:
+        no_js_page = context.new_page()
+        response = no_js_page.goto(
+            f'{kaori_authenticated_base_url}/settings/account?tab=activity', wait_until='domcontentloaded'
+        )
+        assert response is not None and response.ok
+        filters = no_js_page.locator('[data-personal-activity-filters="true"]')
+        expect(filters.get_by_role('button', name='Apply Filters')).to_be_visible()
+        expect(no_js_page.get_by_role('link', name='Clear Filters')).to_have_count(0)
+        filters.locator('select[name="status"]').select_option('error')
+        filters.locator('select[name="time_range"]').select_option('7d')
+        filters.get_by_role('button', name='Apply Filters').click()
+        expect(no_js_page).to_have_url(re.compile(r'[?&]status=error(?:&|$)'))
+        expect(no_js_page).to_have_url(re.compile(r'[?&]time_range=7d(?:&|$)'))
+        expect(no_js_page).to_have_url(re.compile(r'[?&]page=1(?:&|$)'))
+        expect(filters.locator('select[name="status"]')).to_have_value('error')
+        expect(filters.locator('select[name="time_range"]')).to_have_value('7d')
+        rows = no_js_page.get_by_role('combobox', name='Records per page')
+        rows.select_option('25')
+        no_js_page.get_by_role('button', name='Apply Rows').click()
+        expect(no_js_page).to_have_url(re.compile(r'[?&]per_page=25(?:&|$)'))
+        expect(filters.locator('select[name="status"]')).to_have_value('error')
+        no_js_page.get_by_role('link', name='Clear Filters').click()
+        expect(no_js_page).to_have_url(re.compile(r'[?&]tab=activity(?:&|$)'))
+        expect(no_js_page).to_have_url(re.compile(r'[?&]per_page=25(?:&|$)'))
+        expect(rows).to_have_value('25')
+        expect(no_js_page.get_by_role('link', name='Clear Filters')).to_have_count(0)
+    finally:
+        context.close()
+
+
+def test_settings_compatibility_registry_htmx_filter_and_clear(
+    configured_page: Page,
+    kaori_authenticated_base_url: str,
+) -> None:
+    page = configured_page
+    _login(page, kaori_authenticated_base_url)
+    response = page.goto(
+        f'{kaori_authenticated_base_url}/settings/general?tab=compatibility-versions',
+        wait_until='domcontentloaded',
+    )
+    assert response is not None and response.ok
+    registry = page.locator('#compatibility-registry')
+    search = registry.locator('input[name="compatibility_search"]')
+    support = registry.locator('select[name="compatibility_support"]')
+    clear = registry.get_by_role('link', name='Clear Filters')
+    expect(clear).to_have_count(0)
+    expect(registry.get_by_role('button', name='Apply Filters')).to_have_count(0)
+    search.fill('Prometheus')
+    expect(page).to_have_url(re.compile(r'[?&]compatibility_search=Prometheus(?:&|$)'))
+    expect(search).to_be_focused()
+    expect(registry.locator('#compatibility-registry-results')).not_to_contain_text('MinIO')
+    expect(clear).to_be_visible()
+    support.select_option('includes-current')
+    expect(page).to_have_url(re.compile(r'[?&]compatibility_support=includes-current(?:&|$)'))
+    expect(search).to_have_value('Prometheus')
+    expect(clear).to_have_attribute('hx-sync', '#general-settings-page:replace')
+    clear.click()
+    expect(page).to_have_url(re.compile(r'/settings/general\?tab=compatibility-versions$'))
+    expect(search).to_have_value('')
+    expect(support).to_have_value('all')
+    expect(clear).to_have_count(0)
+
+
 def test_settings_compatibility_registry_without_javascript_uses_get_fallback(
     configured_page: Page,
     kaori_authenticated_base_url: str,
 ) -> None:
-    """Verify native GET, noscript submit and Reset without HTMX or JS."""
+    """Verify native GET, noscript submit and Clear Filters without HTMX or JS."""
     page = configured_page
     _login(page, kaori_authenticated_base_url)
 
@@ -940,6 +1160,7 @@ def test_settings_compatibility_registry_without_javascript_uses_get_fallback(
         search = registry.locator('input[name="compatibility_search"]')
         expect(search).to_be_visible()
         expect(registry.get_by_role('button', name='Apply Filters')).to_be_visible()
+        expect(registry.get_by_role('link', name='Clear Filters')).to_have_count(0)
 
         search.fill('Prometheus')
         registry.get_by_role('button', name='Apply Filters').click()
@@ -947,10 +1168,11 @@ def test_settings_compatibility_registry_without_javascript_uses_get_fallback(
         expect(no_js_page.locator('#compatibility-registry-results')).to_contain_text('Prometheus')
         expect(no_js_page.locator('#compatibility-registry-results')).not_to_contain_text('MinIO')
 
-        no_js_page.locator('#compatibility-registry a[href*="tab=compatibility-versions"]').first.click()
+        registry.get_by_role('link', name='Clear Filters').click()
         expect(no_js_page).to_have_url(re.compile(r'/settings/general[?]tab=compatibility-versions(?:&|$)'))
         expect(no_js_page.locator('#compatibility-registry-results')).to_contain_text('MinIO')
         expect(search).to_have_value('')
+        expect(registry.get_by_role('link', name='Clear Filters')).to_have_count(0)
     finally:
         no_js_context.close()
 

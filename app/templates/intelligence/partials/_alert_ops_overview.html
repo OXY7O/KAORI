@@ -1,6 +1,7 @@
 {% import "components/table_label.html" as table_label %}
 {% import "components/table_primitives.html" as table_ui %}
 {% import "intelligence/components/_workspace.html" as intelligence_ui %}
+{% import "intelligence/components/_alert_readiness_actions.html" as readiness_ui %}
 <div data-alert-intelligence-panel="overview" class="space-y-5 p-4 sm:p-5">
     <section class="overflow-hidden rounded-xl border border-outline-subtle bg-surface-card">
         <header class="flex flex-col gap-3 border-b border-outline-subtle px-4 py-4 sm:flex-row sm:items-start sm:justify-between sm:px-5">
@@ -8,9 +9,9 @@
                 <h3 class="{{ table_ui.block_title_classes() }}">Alert Operations Snapshot</h3>
                 <p class="{{ table_ui.block_description_classes() }}">Current operator workload across alert lifecycle, delivery, verification, and postmortem governance.</p>
             </div>
-            {{ table_label.status_label('Attention Required' if payload.summary.active or payload.summary.delivery_failures or payload.summary.postmortem_required else 'No Open Cases Observed' if payload.snapshot.available else 'Evidence Review Required',
-                        'warning' if payload.summary.active or payload.summary.delivery_failures or payload.summary.postmortem_required or not payload.snapshot.available else 'info',
-                        size='compact') }}
+            {{ table_label.status_label('Attention Required' if payload.summary.active or payload.summary.delivery_failures or payload.summary.postmortem_required else 'No Open Cases Recorded' if payload.global_overview else 'No Open Cases Observed' if payload.snapshot.available else 'Evidence Review Required',
+                        'warning' if payload.summary.active or payload.summary.delivery_failures or payload.summary.postmortem_required or (not payload.global_overview and not payload.snapshot.available) else 'info',
+            size='compact') }}
         </header>
         {% set open_case_tone = 'critical' if payload.summary.critical else 'warning' if payload.summary.active else 'normal' %}
         <div class="grid divide-y divide-outline-subtle sm:grid-cols-2 sm:divide-x sm:divide-y-0 xl:grid-cols-4">
@@ -36,20 +37,21 @@
                         'warning' if payload.summary.postmortem_required else 'normal') }}
         </div>
     </section>
-    <div class="grid gap-4 xl:grid-cols-[minmax(0,1.35fr)_minmax(22rem,0.65fr)]">
-        <section class="overflow-hidden rounded-xl border border-outline-subtle bg-surface-card">
-            <header class="border-b border-outline-subtle px-4 py-4 sm:px-5">
+    <div class="grid items-stretch gap-4 xl:grid-cols-[minmax(0,1.35fr)_minmax(22rem,0.65fr)]">
+        <section class="flex min-w-0 flex-col overflow-hidden rounded-xl border border-outline-subtle bg-surface-card">
+            <header class="shrink-0 border-b border-outline-subtle px-4 py-4 sm:px-5">
                 <h3 class="{{ table_ui.block_title_classes() }}">Lifecycle Control</h3>
                 <p class="{{ table_ui.block_description_classes() }}">Source recovery and operator closure remain separate so resolved alerts still receive verification evidence.</p>
             </header>
-            <div class="grid gap-px bg-outline-subtle sm:grid-cols-2 xl:grid-cols-4">
+            <div class="grid flex-1 auto-rows-fr grid-cols-1 gap-px bg-outline-subtle sm:grid-cols-2"
+                 data-alert-lifecycle-metrics>
                 {% for icon, label, value, supporting, tone in [
                     ('user-check', 'Acknowledged', payload.summary.acknowledged, 'Ownership accepted', 'info'),
                     ('bell-off', 'Silenced', payload.summary.silenced, 'KAORI delivery paused', 'warning' if payload.summary.silenced else 'normal'),
                     ('circle-check-big', 'Resolved Today', payload.summary.resolved_today, 'Closure may be pending.', 'normal'),
                     ('route', 'Routing Policies', payload.summary.routing_policies, 'Governed delivery rules', 'info')
                     ] %}
-                    <article class="bg-surface-card p-4">
+                    <article class="flex min-w-0 flex-col justify-center bg-surface-card p-4 sm:px-5">
                         <div class="flex items-center justify-between gap-3">
                             <span class="flex h-8 w-8 items-center justify-center rounded-lg bg-kaori-soft text-kaori-primary"
                                   aria-hidden="true">
@@ -57,9 +59,11 @@
                             </span>
                             {{ table_label.status_indicator_label('Active' if value else 'Clear', tone, size='compact') }}
                         </div>
-                        <p class="mt-3 text-lg font-semibold leading-6 text-content-primary">{{ value }}</p>
-                        <p class="mt-1 text-sm font-semibold leading-5 text-content-primary">{{ label }}</p>
-                        <p class="mt-1 text-xs leading-5 text-content-muted">{{ supporting }}</p>
+                        <div class="mt-3 flex min-w-0 flex-wrap items-baseline gap-x-3 gap-y-1">
+                            <p class="text-2xl font-semibold leading-none text-content-primary">{{ value }}</p>
+                            <p class="text-sm font-semibold leading-5 text-content-primary">{{ label }}</p>
+                        </div>
+                        <p class="mt-2 text-xs leading-5 text-content-muted">{{ supporting }}</p>
                     </article>
                 {% endfor %}
             </div>
@@ -97,18 +101,8 @@
                     </dd>
                 </div>
             </dl>
-            <div class="flex flex-wrap gap-2 border-t border-outline-subtle px-4 py-3 sm:px-5">
-                <a href="{{ url_for('notification_channels.index') }}"
-                   class="inline-flex min-h-9 items-center gap-2 rounded-lg border border-brand-outline bg-surface-card px-3 text-xs font-semibold text-kaori-primary hover:bg-kaori-soft">
-                    <i data-lucide="send" class="h-3.5 w-3.5" aria-hidden="true"></i>
-                    Notification Channels
-                </a>
-                <a href="{{ url_for('platform_operations.data_lifecycle.index', domain='alert_incident') }}"
-                   class="inline-flex min-h-9 items-center gap-2 rounded-lg border border-outline-default bg-surface-card px-3 text-xs font-semibold text-content-secondary hover:bg-surface-hover">
-                    <i data-lucide="archive" class="h-3.5 w-3.5" aria-hidden="true"></i>
-                    Data Lifecycle
-                </a>
-            </div>
+            <div class="space-y-2 border-t border-outline-subtle px-4 py-3 sm:px-5"
+                 data-alert-readiness-actions>{{ readiness_ui.readiness_actions() }}</div>
         </aside>
     </div>
 </div>

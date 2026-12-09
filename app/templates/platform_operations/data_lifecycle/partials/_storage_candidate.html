@@ -1,0 +1,34 @@
+{% set database_candidate = lifecycle.database_candidate %}
+{% set candidate_editable = lifecycle.candidate_editable %}
+{% set candidate_active_backend = 'unknown' if lifecycle.storage.status_label == 'Transition Fenced' else lifecycle.storage.backend %}
+{% set candidate_explicit_tls = lifecycle.candidate_explicit_tls|default(false) %}
+{% set candidate_archive_flow = candidate_explicit_tls %}
+{% set archive_apply_epoch = lifecycle.get('archive_apply_epoch') %}
+{% set archive_apply_pending = lifecycle.get('archive_apply_pending', false) %}
+{% set candidate_simple_flow = candidate_archive_flow %}
+{% set candidate_local_apply = {'epoch': archive_apply_epoch, 'job_active': archive_apply_pending} if archive_apply_epoch is not none else {} %}
+{% set configuration_job = lifecycle.get('configuration_job') %}
+{% set configuration_result = lifecycle.get('configuration_result') %}
+{% set configuration_failed = lifecycle.get('configuration_failure_message') is not none %}
+{% set configuration_failure_message = lifecycle.get('configuration_failure_message') %}
+{% if configuration_job %}
+    {% set configuration_status_url = url_for('platform_operations.data_lifecycle.storage_configuration_status', job_id=configuration_job.id) %}
+{% endif %}
+{% set candidate_local_apply_url = url_for('platform_operations.data_lifecycle.apply_local_storage') if candidate_archive_flow else none %}
+{% set candidate_selected_backend = request.args.get('configure_backend', candidate_active_backend) %}
+{% set candidate_local_url = url_for('platform_operations.data_lifecycle.index', tab='storage', configure_backend='local', open_configuration='1') %}
+{% set candidate_s3_url = url_for('platform_operations.data_lifecycle.index', tab='storage', configure_backend='s3', open_configuration='1') %}
+{% set candidate_domain_label = "Archive Storage" %}
+{% set candidate_modal_open = request.args.get('open_configuration') == '1' %}
+{% set candidate_title_id = "archive-database-candidate-title" %}
+{% set candidate_local_location = lifecycle.get('archive_managed_local_root') if candidate_archive_flow else (lifecycle.storage.location if candidate_active_backend == 'local' else lifecycle.storage.local_root) %}
+{% set candidate_local_readiness = lifecycle.storage.status_label if candidate_active_backend == 'local' else 'Local is not active. Verify & Save to select it.' %}
+{% set candidate_local_verify_href = url_for('platform_operations.data_lifecycle.index', tab='history') %}
+{% set candidate_local_verify_label = "View Archive Evidence" %}
+{% set candidate_description = "Configure an independent Archive S3 destination and encrypted access credentials." %}
+{% set candidate_save_url = url_for('platform_operations.data_lifecycle.save_storage_candidate') %}
+{% set candidate_verify_url = url_for('platform_operations.data_lifecycle.verify_storage_candidate') %}
+{% set candidate_bucket_placeholder = "kaori-archives" %}
+{% set candidate_prefix_placeholder = "archives" %}
+{% set candidate_approval_message = "Verify & Save checks the independently approved destination and TLS trust before activation." %}
+{% include 'components/storage_candidate_form.html' %}

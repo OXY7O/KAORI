@@ -14,12 +14,17 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
+from app.common.kubespray_contracts import (
+    KUBESPRAY_COMMIT as KUBESPRAY_COMMIT,
+)
+from app.common.kubespray_contracts import (
+    KUBESPRAY_RELEASE as KUBESPRAY_RELEASE,
+)
+
 KUBESPRAY_REPOSITORY = 'kubernetes-sigs/kubespray'
-KUBESPRAY_RELEASE = 'v2.32.0'
-KUBESPRAY_COMMIT = '9751ea6f63244e433a7a6263d9ecf381e57bb8e9'
 KUBESPRAY_KUBERNETES_MINOR = '1.36'
 KUBESPRAY_ANSIBLE_PACKAGE = '12.3.0'
-SUPPORTED_OPERATING_SYSTEMS = frozenset({('Ubuntu', '24.04'), ('OracleLinux', '9')})
+SUPPORTED_OPERATING_SYSTEMS = frozenset({('Ubuntu', '24.04'), ('OracleLinux', '9'), ('CentOSStream', '10')})
 _REQUIRED_EVIDENCE = (
     'authorized_asset_identity',
     'verified_inventory_provenance',
@@ -32,6 +37,14 @@ _REQUIRED_EVIDENCE = (
     'approved_git_revision_and_ee_digest',
     'human_risk_approval_and_maintenance_window',
 )
+
+
+def supports_pilot_os_package_manager(distribution: str, release: str, manager: str) -> bool:
+    """Qualify exact normalized OS and package-manager evidence, not execution."""
+    return (distribution, release) in SUPPORTED_OPERATING_SYSTEMS and (
+        (distribution == 'Ubuntu' and manager == 'apt')
+        or (distribution in ('OracleLinux', 'CentOSStream') and manager in ('dnf', 'dnf5', 'yum'))
+    )
 
 
 @dataclass(frozen=True, slots=True)

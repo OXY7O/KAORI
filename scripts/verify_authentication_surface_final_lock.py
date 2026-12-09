@@ -59,6 +59,8 @@ def main() -> int:
     layout = read('app/templates/layouts/auth.html')
     login_css = read('app/static/css/auth-login.css')
     login_js = read('app/static/js/auth_login.js')
+    password_js = read('app/static/js/password_fields.js')
+    form_field = read('app/templates/components/form_field.html')
     clipboard_js = read('app/static/js/clipboard.js')
     terminal_command = read('app/templates/components/terminal_command.html')
     readme = read('app/access/authentication/README.md')
@@ -87,7 +89,7 @@ def main() -> int:
         "if '\\\\' in candidate",
         'parsed.scheme or parsed.netloc',
         'session.clear()',
-        "current_app.config.get('AUTH_ALLOW_SUPER_ADMIN_REMEMBER_ME', False)",
+        'remember = bool(remember_requested and not user.is_admin_level)',
         "session['_remember'] = 'clear'",
     ):
         require(required in session_source, f'Authentication session contract missing: {required}', errors)
@@ -95,8 +97,20 @@ def main() -> int:
     require('form.hidden_tag()' in login, 'Login form must keep Flask-WTF CSRF ownership', errors)
     require('autocomplete="username"' in login, 'Username autocomplete contract missing', errors)
     require('autocomplete="current-password"' in login, 'Password autocomplete contract missing', errors)
-    require('data-password-toggle' in login, 'Password visibility control missing', errors)
-    require('aria-label="Show password"' in login, 'Password visibility control must be accessible', errors)
+    require(
+        'form_field.password_toggle(form.password.id)' in login
+        and 'data_password_input=""' in login
+        and 'data-password-toggle' in form_field,
+        'Shared password visibility control missing',
+        errors,
+    )
+    require(
+        'aria-label="Show {{ label }}"' in form_field
+        and 'aria-controls="{{ field_id }}"' in form_field
+        and 'type="button"' in form_field,
+        'Shared password visibility control must be accessible',
+        errors,
+    )
     require('id="auth-theme-toggle"' in login, 'Authentication theme control missing', errors)
     require('aria-label="Switch to Dark Mode"' in login, 'Authentication theme action label missing', errors)
     require('Remember Me' in login, 'Remember Me control missing', errors)
@@ -294,7 +308,16 @@ def main() -> int:
     )
     require(_inline_script_count(layout) == 1, 'Only the pre-paint theme bootstrap may remain inline', errors)
     require("localStorage.getItem('theme')" in layout, 'Pre-paint theme bootstrap missing', errors)
-    require("querySelector('[data-password-input]')" in login_js, 'External password-toggle runtime missing', errors)
+    require(
+        "filename='js/password_fields.js'" in layout
+        and "'[data-password-input]'" in password_js
+        and "'[data-password-toggle]'" in password_js
+        and "button.getAttribute('aria-controls')" in password_js
+        and 'input.form === button.form' in password_js
+        and "button.setAttribute('aria-label'" in password_js,
+        'Shared password-toggle runtime missing or unqualified',
+        errors,
+    )
     require("getElementById('auth-theme-toggle')" in login_js, 'External theme-toggle runtime missing', errors)
     require(
         'const actionLabel = `Switch to ${nextTheme} Mode`' in login_js,

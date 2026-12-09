@@ -4,13 +4,15 @@ from datetime import UTC, datetime
 from typing import Any
 
 from sqlalchemy import func, select
+from sqlalchemy.exc import SQLAlchemyError
 
 from app.extensions.db import db
 from app.kubernetes.analytics.overview.service import get_analytics_overview
 from app.models.report import Report, ReportSchedule
-from app.reports.catalog import require_selected_cluster
+from app.reports.catalog import ReportContractError, require_selected_cluster
 from app.reports.export.payloads.alerts import get_report_alerts_anomalies_payload
 from app.reports.export.payloads.common import get_report_selected_cluster, report_payload_error
+from app.reports.storage.errors import ReportStorageUnavailable
 
 
 def get_report_analytics_overview_payload(
@@ -31,7 +33,7 @@ def get_report_analytics_overview_payload(
         payload['inventory_snapshot'] = _collect_inventory_snapshot(report)
         payload['data_freshness'] = _collect_data_freshness(payload)
         return payload
-    except Exception as exc:
+    except (ReportContractError, ReportStorageUnavailable, SQLAlchemyError, OSError) as exc:
         return report_payload_error(exc, cluster=cluster)
 
 
@@ -105,7 +107,7 @@ def _collect_reporting_summary(report: Report) -> dict[str, Any]:
                 'Recurring schedules and generated records shown here are filtered to the selected cluster.',
             ],
         }
-    except Exception:
+    except (SQLAlchemyError, ReportStorageUnavailable, OSError):
         return {
             'counts': {},
             'recent_reports': [],
@@ -181,7 +183,7 @@ def _collect_inventory_snapshot(report: Report) -> dict[str, Any]:
                 'tone': 'normal' if connected and fresh else 'warning',
             },
         }
-    except Exception:
+    except SQLAlchemyError:
         return {
             'clusters': [],
             'health': {},

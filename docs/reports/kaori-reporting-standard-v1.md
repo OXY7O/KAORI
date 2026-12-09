@@ -44,7 +44,7 @@ All formats use the same high-level pipeline:
 4. `app/reports/export/artifacts.py` resolves the renderer from the output format registry.
 5. The renderer writes a staging artifact and performs format-specific validity checks.
 6. Storage persists the artifact using `app/reports/storage/naming.py`.
-7. The report record is updated to `ready`; a failed regeneration retains an already-ready artifact.
+7. The publication record is updated to `ready`. Regeneration of a published report creates a new linked record; the earlier report and artifact are unchanged on success or failure.
 
 Renderers must not silently substitute another format, report type, asset scope, or source.
 
@@ -266,6 +266,89 @@ Before merge:
 - generated PDF/XLSX/CSV opens successfully and matches the selected canonical asset scope;
 - `git diff --check` is clean.
 
+## Optional committed forecast evidence failure boundary
+
+Capacity, Storage, Utilization and Resource Forecast exports use the committed
+`analytics.forecast` snapshot read. Missing, expired, blocked or invalid
+snapshot states remain explicit unavailable evidence. SQLAlchemy read errors and
+the tagged value decoder's date, missing-value and decimal failures preserve the
+existing unavailable projection. The shared report snapshot read boundary
+retains one intentional unexpected-exception containment handler: it raises a
+publication-safe `ReportSnapshotReadError` without the original exception text.
+Unexpected implementation faults therefore reach the existing required report
+payload failure boundary instead of silently becoming optional-evidence gaps.
+No live forecast fallback is added.
+
+### Required and optional export payload failures
+
+Alerts & Anomalies uses the exact selected cluster and committed alert snapshot.
+Missing evidence retains unknown counts; database and scope failures retain
+bounded source-unavailable payloads. Tagged snapshot decoding failures are
+translated to a publication-safe `ReportSnapshotReadError`. Unexpected
+collector or presenter defects reach the generation owner rather than
+publishing a misleading evidence-limited artifact. No live provider fallback
+or publication lifecycle change is introduced.
+
+Expected selected-scope contract, Metrics Source, database and shared snapshot
+read failures are reported through the existing explicit payload error contract.
+Database exception text is not published. Optional Reporting Summary, Inventory
+Snapshot and Utilization Trends degrade only for their documented source
+failures; unexpected implementation faults propagate to the generation owner,
+which retains existing rollback, failed-attempt and prior-artifact semantics.
+Do not reinterpret programming defects as missing evidence or publish synthetic
+healthy data. Alert payload containment, download containment and XLSX cleanup
+remain unchanged by this slice.
+
+### Report Storage metadata and submission failure boundaries
+
+Metadata-only candidate, Local apply and recovery projections retain unavailable
+states for database failures and explicitly busy or fenced runtime authority.
+Unexpected implementation failures reach the existing outer request boundary.
+The S3 configuration and domain policy routes consume the application-owned
+`ReportStorageSubmissionError`; Local configuration additionally handles the
+pre-submission database availability check. Existing bounded feedback, audit,
+authorization and transaction rollback remain owned by their current services.
+Worker terminal state, credential publication uncertainty and dispatch cleanup
+containment are not narrowed by this change. The existing verification read
+model owns the actor-scoped configuration job lookup; the service retains its
+public import for existing consumers.
+
+The Reports Storage workspace preserves its page-specific unavailable and
+no-store recovery responses for database, filesystem, and typed storage
+availability or committed configuration failures. It never substitutes a
+legacy target when a committed profile is unqualified. Unexpected defects and
+HTTP exceptions reach the existing Reports workspace handler; transaction
+rollback and recovery control isolation remain unchanged.
+
+### Report registry metadata failure boundaries
+
+Reports Overview, the Generated Reports list and detail, and the Report
+Schedules list retain their page-specific unavailable responses for database
+and filesystem failures. Generated Reports also retains that response for
+typed busy or fenced storage authority. HTTP exceptions and unexpected implementation
+defects continue to the Reports workspace request handler, which preserves
+HTTP responses and sanitizes unexpected failures. Service-owned artifact and
+storage readiness projections, report mutations and schedule dispatch are
+unchanged.
+
+Report Templates catalog reads retain the bounded unavailable response for
+SQLAlchemy dependency failures. Generated Reports exact bound-reference
+qualification retains an unavailable, unverified projection for invalid
+binding, filesystem, database and typed runtime busy or fenced conditions.
+The existing presentation formatter owns storage URI display and backend
+labels; the registry service retains the imported names for current consumers.
+Unexpected faults reach existing request failure ownership. No provider
+probe, inferred artifact existence, credential resolution, publication,
+retention or job lifecycle semantics are introduced by these reads.
+
 ## Analytics PDF publication contract
 
 All Analytics PDF artifacts must follow `docs/reports/kaori-analytics-pdf-publication-standard-v3.md`. The v3 contract owns typography, vertical rhythm, concise table plus reference-register behavior, chart label collision handling, source-unavailable publication, and the public report reference convention.
+
+## Linked publication revisions (#5914)
+
+A Report row is the existing artifact, storage binding and lifecycle authority for one publication revision. A logical series uses a server-assigned stable `revision_series` and ordered `revision_number`; unlinked pre-existing rows are not fabricated into historical versions. The first successor adopts its original row into the series without changing its artifact, original actor, job, or retention timestamp. Generate New Revision from the latest eligible publication creates a separate requested Report row with the same persisted definition and current requester identity. Retry an unpublished request in place with a fresh manual evidence request. Old detail URLs remain valid. History is metadata-only, five rows per page; each revision opens its normal detail/download, permission, disconnect and archive paths. A recorded reference is not proof of provider availability. No new reader or download bypass. Series rows are explicitly held from destructive archive/cleanup admission until #5916 qualifies whole-series lifecycle and archive recovery. There is no automatic reconstruction of previously untracked objects. Exact requested/observed data windows and checksum evidence remain #5915 scope. No schema downgrade may discard existing series identity.
+
+### Operator action semantics
+
+Use **Generate New Report** for an independent report, **Generate New Revision** for a new publication using the same definition with a fresh requested evidence window, and **Retry with Latest Data** for a manual retry of an unpublished failed request (the existing manual dispatch builds a fresh job boundary). Download retrieves the selected stored artifact; Restore Historical Access reconnects the original object without rendering or changing active storage. Do not present an ambiguous Regenerate action or imply recovery through new collection. Reproduce Original Report is not an available operation: it would require immutable source evidence, exact renderer/contract version and explicit reproducibility qualification. A historical date range alone does not prove identical input data. Actual collector cutoff enforcement remains #5915.

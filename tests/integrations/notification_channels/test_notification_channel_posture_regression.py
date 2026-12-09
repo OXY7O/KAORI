@@ -4,7 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from app.integrations.delivery.notification_channels import service
+from app.integrations.delivery.notification_channels import service_helpers
 
 
 class Query:
@@ -67,14 +67,14 @@ def test_notification_overview_aggregate_never_masks_unhealthy_channel(
     monkeypatch: pytest.MonkeyPatch, channels: list[SimpleNamespace], label: str, tone: str
 ) -> None:
     monkeypatch.setattr(
-        service,
+        service_helpers,
         'NotificationChannel',
         SimpleNamespace(
             query=Query(channels),
             id=SimpleNamespace(asc=lambda: None),
         ),
     )
-    result = service.notification_channel_summary()
+    result = service_helpers.notification_channel_summary()
     assert (result['label'], result['tone']) == (label, tone)
     assert result['total'] == sum(item.lifecycle_state == 'active' for item in channels)
 
@@ -135,9 +135,9 @@ def test_notification_overview_metrics_uses_committed_state_without_provider_cal
         if outcome_rows
         else []
     )
-    monkeypatch.setattr(service, 'NotificationChannel', SimpleNamespace(query=ArchivedQuery()))
+    monkeypatch.setattr(service_helpers, 'NotificationChannel', SimpleNamespace(query=ArchivedQuery()))
     monkeypatch.setattr(
-        service,
+        service_helpers,
         'NotificationDelivery',
         SimpleNamespace(
             status=Column(),
@@ -147,14 +147,14 @@ def test_notification_overview_metrics_uses_committed_state_without_provider_cal
         ),
     )
     monkeypatch.setattr(
-        service,
+        service_helpers,
         'db',
         SimpleNamespace(
             session=SimpleNamespace(query=lambda *_args: Aggregates()),
         ),
     )
-    monkeypatch.setattr(service, 'event_type_label', lambda _: 'Active Alert')
-    result = service.notification_overview_metrics()
+    monkeypatch.setattr(service_helpers, 'event_type_label', lambda _: 'Active Alert')
+    result = service_helpers.notification_overview_metrics()
     assert result['archived'] == archived_count
     assert result['delivery_total'] == expected_total
     assert result['outcomes']['sent'] == (75 if outcome_rows else 0)

@@ -139,7 +139,7 @@ def _register_submitted_source(
             queue_feedback=not is_htmx,
         )
     except SQLAlchemyError as exc:
-        logger.exception('%s metrics-source creation failed.', provider.label)
+        logger.warning('%s metrics-source creation failed (%s).', provider.label, type(exc).__name__)
         return None, _persistence_failure(
             action_url=action_url,
             cluster_id=cluster_id,

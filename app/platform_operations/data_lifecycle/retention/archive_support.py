@@ -9,6 +9,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, cast
 
+from flask import current_app
+
 from app.models.archive import ArchiveArtifact
 from app.platform_operations.data_lifecycle.retention.types import ArchiveBoundary, RetentionPolicy
 
@@ -105,3 +107,65 @@ def _estimate_archive_size(domain, boundary: ArchiveBoundary, policy: RetentionP
         if isinstance(estimate, (int, float, str)):
             return max(int(estimate or 0), 0)
     return estimate_uncompressed_size(boundary.record_count)
+
+
+def _build_manifest(
+    *,
+    artifact: ArchiveArtifact,
+    boundary: ArchiveBoundary,
+    policy: RetentionPolicy,
+    cleanup_requested: bool,
+) -> dict[str, Any]:
+    return {
+        'schema_version': 1,
+        'archive_id': artifact.id,
+        'domain': artifact.domain,
+        'source_model': artifact.source_model,
+        'generated_at': datetime.now(UTC).isoformat(),
+        'trigger_type': artifact.trigger_type,
+        'operation_mode': artifact.operation_mode,
+        'selection': {
+            'selected_at': _isoformat(boundary.selected_at),
+            'cutoff_at': _isoformat(boundary.cutoff_at),
+            'maximum_record_id': boundary.maximum_record_id,
+            'range_start': _isoformat(boundary.range_start),
+            'range_end': _isoformat(boundary.range_end),
+            'record_count': boundary.record_count,
+            'protected_record_count': boundary.protected_record_count,
+            'protected_cutoff_at': _isoformat(boundary.protected_cutoff_at),
+        },
+        'archive': {
+            'format': 'jsonl',
+            'compression': 'gzip',
+            'content_type': 'application/gzip',
+            'size_bytes': artifact.size_bytes,
+            'checksum': {
+                'algorithm': 'sha256',
+                'value': artifact.checksum_sha256,
+            },
+            'storage_backend': artifact.storage_backend,
+            'object_key': artifact.data_object_key,
+            'storage_locator': artifact_storage_locator(artifact),
+        },
+        'supplemental_artifacts': _supplemental_artifacts(artifact),
+        'retention_policy': _serialize_policy(policy),
+        'cleanup_requested': cleanup_requested,
+    }
+
+
+def _build_archive_object_prefix(artifact: ArchiveArtifact, *, committed: bool = False) -> str:
+    generated_at = (
+        artifact.created_at.astimezone(UTC) if artifact.created_at.tzinfo else artifact.created_at.replace(tzinfo=UTC)
+    )
+    root_prefix = (
+        'archives'
+        if committed
+        else str(current_app.config.get('ARCHIVE_OBJECT_PREFIX', 'archives') or 'archives').strip().strip('/')
+    )
+    return '/'.join([root_prefix, artifact.domain, generated_at.strftime('%Y'), generated_at.strftime('%m')])
+
+
+def _supplemental_artifacts(artifact: ArchiveArtifact) -> list[dict[str, Any]]:
+    metadata = artifact.metadata_json or {}
+    items = metadata.get('supplemental_artifacts') if isinstance(metadata, dict) else None
+    return [dict(item) for item in items if isinstance(item, dict)] if isinstance(items, list) else []

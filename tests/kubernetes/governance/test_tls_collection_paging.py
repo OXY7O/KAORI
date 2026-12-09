@@ -163,3 +163,77 @@ def test_ingress_missing_identity_does_not_claim_complete_mapping(monkeypatch):
     )
     with pytest.raises(ValueError, match='without identity'):
         collector.collect_ingress_tls_usage(cluster)
+
+
+@pytest.mark.parametrize(
+    'value,detail',
+    [
+        ('%%%private-marker', 'Secret tls.crt is not valid base64.'),
+        ('Y2VydA==', 'Secret tls.crt is not a valid PEM X.509 certificate.'),
+    ],
+)
+def test_only_malformed_public_certificate_becomes_an_invalid_record(value, detail):
+    entry = secret('bad-cert')
+    entry.data['tls.crt'] = value
+    record = collector.parse_tls_secret(entry, {})
+    assert record['status'] == 'invalid'
+    assert record['parse_error'] == detail
+    assert 'private-marker' not in repr(record)
+
+
+def test_unexpected_parse_error_discards_partial_batch_and_scrubs_payloads(monkeypatch):
+    from app.kubernetes.governance.tls_certificates import certificate
+
+    invalid, unexpected = secret('invalid'), secret('unexpected')
+    invalid.data['tls.crt'] = '%%%'
+
+    def broken_parser(*args, **kwargs):
+        raise RuntimeError('private-marker')
+
+    monkeypatch.setattr(certificate, 'parse_certificate', broken_parser)
+    monkeypatch.setattr(collector, 'collect_ingress_tls_usage', lambda cluster: {})
+    monkeypatch.setattr(
+        collector,
+        'build_kubernetes_client',
+        lambda cluster: SimpleNamespace(
+            core_api=lambda: SimpleNamespace(
+                list_secret_for_all_namespaces=lambda **kwargs: page([invalid, unexpected])
+            ),
+        ),
+    )
+    batch = collector.collect_tls_certificate_batch(SimpleNamespace(name='Example'))
+    assert batch.records == []
+    assert batch.evidence.secret_collection_status == 'collection_failed'
+    assert 'private-marker' not in repr(batch)
+    assert all(entry.data is None and entry.string_data is None for entry in (invalid, unexpected))
+
+
+@pytest.mark.parametrize('status,expected', [(403, 'permission_unavailable'), (404, 'api_unavailable')])
+def test_expected_ingress_api_failure_keeps_certificate_listing(monkeypatch, status, expected):
+    from kubernetes.client.rest import ApiException
+
+    def rejected(cluster):
+        raise ApiException(status=status, reason='private-marker')
+
+    monkeypatch.setattr(collector, 'collect_ingress_tls_usage', rejected)
+    monkeypatch.setattr(
+        collector,
+        'build_kubernetes_client',
+        lambda cluster: SimpleNamespace(
+            core_api=lambda: SimpleNamespace(list_secret_for_all_namespaces=lambda **kwargs: page([])),
+        ),
+    )
+    batch = collector.collect_tls_certificate_batch(SimpleNamespace(name='Example'))
+    assert batch.error is None
+    assert batch.evidence.secret_collection_status == 'collected'
+    assert batch.evidence.ingress_mapping_status == expected
+    assert 'private-marker' not in repr(batch)
+
+
+def test_unexpected_ingress_defect_is_not_published_as_partial_coverage(monkeypatch):
+    def broken_collector(cluster):
+        raise RuntimeError('internal defect')
+
+    monkeypatch.setattr(collector, 'collect_ingress_tls_usage', broken_collector)
+    with pytest.raises(RuntimeError, match='internal defect'):
+        collector.collect_tls_certificate_batch(SimpleNamespace(name='Example'))

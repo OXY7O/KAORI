@@ -35,6 +35,14 @@ DOMAIN_NAMES = {
 }
 
 
+CONTROLS_GUIDES = {
+    'utilization': ('_readiness_scope.html', 'kubernetes-analytics-utilization-controls-guide', 'utilization_tabs'),
+    'capacity': ('_controls_readiness.html', 'kubernetes-analytics-capacity-controls-guide', 'capacity_tabs'),
+    'workload': ('_controls_readiness.html', 'kubernetes-analytics-workload-controls-guide', 'workload_tabs'),
+    'alerts': ('_filters.html', 'kubernetes-analytics-alerts-filters-guide', 'allowed_tabs'),
+}
+
+
 def read(path: Path) -> str:
     return path.read_text(encoding='utf-8')
 
@@ -78,8 +86,16 @@ def test_focused_intros_preserve_tab_ownership_and_existing_guide_surfaces() -> 
             assert page.count('analytics_workspace.tabbed(') == 1
             assert page.count('{% endcall %}') == 1
             assert f"'{tabset}'" in page
-        if domain in {'utilization', 'capacity', 'workload', 'alerts'}:
-            assert 'title_accessory=info_tip.render(' in page
+        if domain in CONTROLS_GUIDES:
+            partial, guide_id, tabs = CONTROLS_GUIDES[domain]
+            include = f'kubernetes/analytics/{domain}/partials/{partial}'
+            assert page.count(f'{{% include "{include}" %}}') == 1
+            assert page.index(include) < page.index('analytics_workspace.tabbed(')
+            assert f"title_accessory=table_label.metadata_label({tabs}|length ~ ' Views'" in page
+            controls = read(TEMPLATES / domain / 'partials' / partial)
+            assert 'components/info_tip.html" as info_tip' in controls
+            assert controls.count(f"info_tip.render('{guide_id}'") == 1
+            assert "variant='guide'" in controls
 
     usage = read(TEMPLATES / 'utilization/index.html')
     workload = read(TEMPLATES / 'workload/index.html')

@@ -88,11 +88,13 @@ def test_connectivity_recovery_does_not_clear_a_previous_write_failure() -> None
     assert 'previous_shared_status' in service
     assert "previous_shared_status.get('write_verification_required', False)" in service
     assert "source != 'manual_verification'" in service
-    assert "'state': 'degraded'" in service
-    assert "'status': 'Verification Required'" in service
-    assert "'write_available': False" in service
-    assert "'write_verification_required': True" in service
-    assert 'New report generation stays paused until Test Storage succeeds.' in service
+    assert 's3_write_verification_required_status()' in service
+    presentation = read('app/reports/storage/readiness_presentation.py')
+    assert "'state': 'degraded'" in presentation
+    assert "'status': 'Verification Required'" in presentation
+    assert "'write_available': False" in presentation
+    assert "'write_verification_required': True" in presentation
+    assert 'New report generation stays paused until Test Storage succeeds.' in presentation
 
 
 def test_overview_uses_degraded_mode_instead_of_blocking_the_workspace() -> None:

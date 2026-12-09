@@ -42,10 +42,7 @@ def test_report_content_is_full_width_and_contract_moves_below_section_grid() ->
     assert 'aria-label="Report content guidance"' not in content
     assert 'lg:grid-cols-3' not in content
     assert content.index('id="selected-section-list"') < content.index('data-content-contract="full-width"')
-    assert (
-        'Only sections published for the selected report type can be submitted. KAORI validates the selection again before queueing.'
-        in content
-    )
+    assert 'Only published sections are accepted; revalidated before queueing.' in content
 
 
 def test_report_templates_and_storage_heroes_cap_metadata_at_three() -> None:
@@ -63,7 +60,10 @@ def test_requested_report_copy_is_shortened_without_losing_contract_meaning() ->
 
     assert 'Manage report templates for Analytics and Inventory output formats.' in templates_service
     assert 'Review report storage readiness, integrity, and artifact lifecycle.' in storage_service
-    assert 'S3-compatible target for generated reports and verification evidence.' in storage_template
+    assert 'Where report artifacts are published.' in storage_template
+    assert "payload.active_backend == 's3' and payload.s3" in storage_template
+    assert '{{ payload.s3.endpoint_url }}' in storage_template
+    assert '{{ payload.s3.bucket }}' in storage_template
 
     assert 'while preserving canonical sections and reusable generation defaults.' not in templates_service
     assert 'including backend and reference integrity, verification results, retained coverage' not in storage_service

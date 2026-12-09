@@ -12,9 +12,14 @@ from datetime import datetime
 from sqlalchemy.orm import load_only
 
 from app.extensions.db import db
-from app.infrastructure_automation.host_access_reference import assess_bound_host_access_references
+from app.infrastructure_automation.host_access_reference import (
+    HostAccessReferenceEvidence,
+    assess_bound_host_access_references,
+)
 from app.infrastructure_automation.host_enrollment import get_scoped_host_assignment
 from app.infrastructure_automation.kubernetes.source_policy import PROFILE_KEY, SOURCE_CANDIDATE_SHA
+from app.infrastructure_automation.provider_operations import local_inventory_deployment_ref
+from app.infrastructure_automation.remote_preflight_source import REMOTE_CANDIDATE_SHA, REMOTE_PLAYBOOK
 from app.models.automation import AutomationHostAccessBinding
 from app.models.integration import IntegrationInstance
 from app.models.scope_access import AutomationCredentialScopeTarget, ScopeAccessPolicy
@@ -35,6 +40,7 @@ def _current_representation(
     policy: ScopeAccessPolicy,
     target: AutomationCredentialScopeTarget,
     collection: SecretInventoryCollectionState | None,
+    provider_key: str,
 ) -> SecretProviderRepresentation | None:
     """Lock a complete bounded generation and select one exact identity."""
     if (
@@ -64,7 +70,7 @@ def _current_representation(
             integration_instance_id=policy.integration_instance_id,
             provider_namespace=policy.provider_namespace,
             mount=policy.mount,
-            provider_key='vault',
+            provider_key=provider_key,
             representation_role='material_authority',
             observation_status='observed',
         )
@@ -93,14 +99,29 @@ def exact_credential_target_current(
     Missing, changed or unqualified records return false; database errors
     propagate to the transaction owner for rollback, never to an execution path.
     """
+    if target.source_revision != SOURCE_CANDIDATE_SHA or target.operation_key != READ_ONLY_FACTS_OPERATION:
+        return False
+    return _exact_reference_current(policy, target, now=now)
+
+
+def exact_remote_credential_draft_current(
+    policy: ScopeAccessPolicy, target: AutomationCredentialScopeTarget, *, now: datetime
+) -> bool:
+    """Candidate-only remote selector; never accepted by the active grant evaluator."""
+    if target.source_revision != REMOTE_CANDIDATE_SHA or target.operation_key != REMOTE_PLAYBOOK:
+        return False
+    return _exact_reference_current(policy, target, now=now)
+
+
+def _exact_reference_current(
+    policy: ScopeAccessPolicy, target: AutomationCredentialScopeTarget, *, now: datetime
+) -> bool:
     if (
         now.utcoffset() is None
         or policy.id != target.policy_id
         or policy.scope_level != 'automation_credential'
         or policy.permission_key != CREDENTIAL_USE_PERMISSION
         or target.profile_key != PROFILE_KEY
-        or target.source_revision != SOURCE_CANDIDATE_SHA
-        or target.operation_key != READ_ONLY_FACTS_OPERATION
     ):
         return False
     connection = db.session.get(
@@ -122,18 +143,34 @@ def exact_credential_target_current(
     provider = db.session.get(
         IntegrationInstance, policy.integration_instance_id, populate_existing=True, with_for_update=True
     )
-    vault = (
-        VaultInstance.query.filter_by(integration_instance_id=policy.integration_instance_id)
-        .populate_existing()
-        .with_for_update()
-        .one_or_none()
-    )
-    if (
-        provider is None
-        or vault is None
-        or (vault.namespace or '') != policy.provider_namespace
-        or policy.mount not in (vault.kv2_mounts or [])
-    ):
+    if provider is None or policy.provider_namespace is None or policy.mount is None:
+        return False
+    deployment_ref = None
+    if provider.provider_key == 'vault':
+        vault = (
+            VaultInstance.query.options(load_only(VaultInstance.namespace, VaultInstance.kv2_mounts))
+            .filter_by(integration_instance_id=policy.integration_instance_id)
+            .populate_existing()
+            .with_for_update(of=VaultInstance)
+            .one_or_none()
+        )
+        if (
+            vault is None
+            or (vault.namespace or '') != policy.provider_namespace
+            or policy.mount not in (vault.kv2_mounts or [])
+        ):
+            return False
+    elif provider.provider_key == 'openbao':
+        deployment_ref = local_inventory_deployment_ref(
+            provider,
+            namespace=policy.provider_namespace,
+            mount=policy.mount,
+            environment=connection.environment,
+            lock=True,
+        )
+        if deployment_ref is None:
+            return False
+    else:
         return False
     collection = (
         SecretInventoryCollectionState.query.filter_by(
@@ -145,7 +182,7 @@ def exact_credential_target_current(
         .with_for_update()
         .one_or_none()
     )
-    representation = _current_representation(policy, target, collection)
+    representation = _current_representation(policy, target, collection, provider.provider_key)
     if representation is None or collection is None:
         return False
     version = (
@@ -163,12 +200,15 @@ def exact_credential_target_current(
     # interpretation of host revision, source, EE and metadata freshness.
     review = assess_bound_host_access_references(
         binding=binding,
-        connection=connection,
-        assignment=assignment,
-        provider=provider,
-        representation=representation,
-        collection=collection,
-        version=version,
-        now=now,
+        evidence=HostAccessReferenceEvidence(
+            connection=connection,
+            assignment=assignment,
+            provider=provider,
+            representation=representation,
+            collection=collection,
+            version=version,
+            now=now,
+            provider_deployment_ref=deployment_ref,
+        ),
     )
     return review.state == 'references_recorded' and review.fingerprint == target.reference_fingerprint

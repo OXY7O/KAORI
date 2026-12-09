@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+from asyncio import CancelledError
 from datetime import UTC, datetime
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
@@ -144,3 +146,62 @@ def test_ready_connection_does_not_claim_committed_repository_coverage():
     assert assessment.status == 'ready'
     assert assessment.coverage_hint == 'selected_repositories'
     assert assessment.capability_states['workflow_runs'] == 'permission_unavailable'
+
+
+def test_cancelled_registration_rolls_back_all_pending_rows(monkeypatch):
+    cancellation = CancelledError('registration interrupted')
+
+    class Row(SimpleNamespace):
+        id = 1
+        query = SimpleNamespace(filter_by=lambda **_: SimpleNamespace(first=lambda: None))
+
+    for model in ('IntegrationInstance', 'GitHubAppCredential', 'SourceAccount', 'SourceInstallation'):
+        monkeypatch.setattr(registration, model, Row)
+    session = Mock()
+    session.commit.side_effect = cancellation
+    probe = Mock(return_value=_evidence())
+    monkeypatch.setattr(registration, 'db', SimpleNamespace(session=session))
+    monkeypatch.setattr(registration, 'provider_kind', lambda *_: SimpleNamespace(available=True))
+    monkeypatch.setattr(registration, 'test_connection', probe)
+
+    with pytest.raises(CancelledError) as raised:
+        registration.save_tested_connection(_input())
+
+    assert raised.value is cancellation
+    probe.assert_called_once()
+    assert session.add.call_count == 4
+    assert [event[0] for event in session.method_calls][-2:] == ['commit', 'rollback']
+
+
+@pytest.mark.parametrize('phase', ['stage', 'commit'])
+def test_cancelled_update_rolls_back_pending_configuration(monkeypatch, phase):
+    cancellation = CancelledError('configuration update interrupted')
+    canonical = SimpleNamespace(
+        id=21,
+        enabled=True,
+        environment='development',
+        metadata_json={},
+        readiness_status='ready',
+    )
+    session = Mock()
+    monkeypatch.setattr(registration, '_require_canonical_github_connection', lambda _: canonical)
+    monkeypatch.setattr(
+        registration,
+        'IntegrationInstance',
+        SimpleNamespace(query=SimpleNamespace(filter_by=lambda **_: SimpleNamespace(first=lambda: canonical))),
+    )
+    monkeypatch.setattr(registration, 'db', SimpleNamespace(session=session))
+    if phase == 'stage':
+        monkeypatch.setattr(registration, '_reset_github_validation', Mock(side_effect=cancellation))
+    else:
+        session.commit.side_effect = cancellation
+
+    with pytest.raises(CancelledError) as raised:
+        registration.update_github_connection_configuration(
+            SimpleNamespace(), name='Updated', environment='production', description=None, enabled=False
+        )
+
+    assert raised.value is cancellation
+    assert [event[0] for event in session.method_calls] == (
+        ['rollback'] if phase == 'stage' else ['commit', 'rollback']
+    )

@@ -9,19 +9,20 @@ BASE_DIR = Path(__file__).resolve().parents[2]
 
 
 def _load_environment_files() -> None:
-    """Load .env and optional .env.<APP_ENV> without overriding real OS env vars.
+    """Load one canonical .env without overriding real process variables.
 
-    Precedence:
-    1. OS environment variables
-    2. .env.<APP_ENV> values
-    3. .env values
+    Explicit process mode never reads dotenv files. Runtime environment
+    selection belongs to the adapter, not a second configuration filename.
+    In dotenv mode, process values (including empty values) take priority.
     """
-    base_values = dotenv_values(BASE_DIR / '.env')
-    app_env = os.getenv('APP_ENV') or base_values.get('APP_ENV') or 'development'
-    environment_values = dotenv_values(BASE_DIR / f'.env.{app_env}')
-    merged_values = {**base_values, **environment_values}
+    # Read the selector from the process only, never from a dotenv file.
+    mode = os.getenv('KAORI_CONFIG_ENV_MODE', 'dotenv')
+    if mode == 'process':
+        return
+    if mode != 'dotenv':
+        raise ValueError('Unsupported KAORI_CONFIG_ENV_MODE')
 
-    for key, value in merged_values.items():
+    for key, value in dotenv_values(BASE_DIR / '.env').items():
         if value is not None:
             os.environ.setdefault(key, value)
 

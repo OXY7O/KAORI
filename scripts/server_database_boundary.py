@@ -1,4 +1,4 @@
-"""Bundled KAORI PostgreSQL migrator and runtime admission (Issue #1439).
+"""KAORI PostgreSQL role admission (Issues #1439 and #5966).
 
 First-run provisioning is permitted only for a provably empty bundled database.
 No existing schema/data is reset; legacy ownership always fails closed.
@@ -10,6 +10,7 @@ import base64
 import hashlib
 import hmac
 import os
+import re
 import sys
 from contextlib import closing
 from pathlib import Path
@@ -36,8 +37,8 @@ def fail(message: str) -> None:
     raise RuntimeError(message)
 
 
-def parsed_url(name: str, user: str) -> str:
-    raw = os.getenv(name, '').strip()
+def parsed_url(name: str, user: str, *, supplied: str | None = None) -> str:
+    raw = (os.getenv(name, '') if supplied is None else supplied).strip()
     if not raw:
         fail(f'{name} is missing')
     try:
@@ -54,6 +55,28 @@ def parsed_url(name: str, user: str) -> str:
     except ValueError:
         fail(f'{name} URL is invalid')
     return raw
+
+
+def runtime_database_url() -> str:
+    """Read only the exact runtime DB envelope for independently scoped role jobs."""
+    source = os.getenv('DATABASE_URL_SOURCE', 'env')
+    if source == 'env':
+        return parsed_url('DATABASE_URL', 'kaori_runtime')
+    if source != 'protected-file' or os.getenv('DATABASE_URL'):
+        fail('Mixed or unsupported PostgreSQL runtime source')
+    try:
+        from app.security.protected_startup_material import parse_version, read_protected_material
+        from app.security.runtime_connection_material import qualify_database_payload
+
+        if os.getenv('APP_ENV') != 'production' or os.getenv('KAORI_CONFIG_ENV_MODE') != 'process':
+            fail('Native server role job requires production process configuration')
+        payload = read_protected_material(
+            os.environ['DATABASE_MATERIAL_FILE'],
+            version=parse_version(os.getenv('DATABASE_OPENBAO_VERSION')),
+        )
+        return parsed_url('DATABASE_URL', 'kaori_runtime', supplied=qualify_database_payload(payload))
+    except Exception:
+        raise RuntimeError('Native PostgreSQL runtime role material is unqualified') from None
 
 
 def ensure_same_target(runtime_url: str, migration_url: str) -> None:
@@ -187,6 +210,11 @@ def runtime_guard(cursor) -> None:
         """,
     ):
         fail('Runtime retains database CREATE or TEMPORARY privilege')
+    runtime_schema_guard(cursor)
+
+
+def runtime_schema_guard(cursor, *, require_admin: bool = True) -> None:
+    """Shared release schema, immutable evidence and first-admin admission."""
     for table in (
         'alembic_version',
         'audit_events',
@@ -223,15 +251,7 @@ def runtime_guard(cursor) -> None:
         """,
     ):
         fail('Runtime effective table privileges violate immutable evidence contract')
-    # Check the exact release's Alembic heads, not merely table existence.
-    migration_dir = Path(__file__).resolve().parents[1] / 'migrations'
-    config = Config(str(migration_dir / 'alembic.ini'))
-    config.set_main_option('script_location', str(migration_dir))
-    expected_heads = frozenset(ScriptDirectory.from_config(config).get_heads())
-    cursor.execute('SELECT version_num FROM public.alembic_version')
-    actual_heads = frozenset(row[0] for row in cursor.fetchall())
-    if not expected_heads or actual_heads != expected_heads:
-        fail('PostgreSQL Alembic heads do not match the immutable release')
+    release_schema_heads_guard(cursor)
 
     if not scalar(
         cursor,
@@ -255,7 +275,7 @@ def runtime_guard(cursor) -> None:
         """,
     ):
         fail('PostgreSQL WAL or trigger execution is not durable')
-    if not scalar(
+    if require_admin and not scalar(
         cursor,
         """
         SELECT EXISTS (
@@ -265,6 +285,18 @@ def runtime_guard(cursor) -> None:
         """,
     ):
         fail('First active super administrator has not been initialized')
+
+
+def release_schema_heads_guard(cursor) -> None:
+    # Check the exact release's Alembic heads, not merely table existence.
+    migration_dir = Path(__file__).resolve().parents[1] / 'migrations'
+    config = Config(str(migration_dir / 'alembic.ini'))
+    config.set_main_option('script_location', str(migration_dir))
+    expected_heads = frozenset(ScriptDirectory.from_config(config).get_heads())
+    cursor.execute('SELECT version_num FROM public.alembic_version')
+    actual_heads = frozenset(row[0] for row in cursor.fetchall())
+    if not expected_heads or actual_heads != expected_heads:
+        fail('PostgreSQL Alembic heads do not match the immutable release')
 
 
 def scram_password_verifier(password: str) -> str:
@@ -624,13 +656,1203 @@ GRANT SELECT, INSERT ON TABLE public.capsule_handoff_resource_consent_records TO
 """
 
 
+def native_fresh_role_bootstrap() -> None:
+    """Admit independent fresh role inputs before the provider envelope exists."""
+    from scripts.devcontainer.provision_native_startup import DB_ROOT, _private_file, _server_target
+
+    _server_target()
+    if os.getenv('DATABASE_URL') or os.getenv('DATABASE_URL_SOURCE', 'env') != 'env':
+        fail('Pre-envelope bootstrap refuses application runtime URL or protected selectors')
+    lines = _private_file(DB_ROOT).splitlines()
+    if len(lines) != 1 or not lines[0].startswith('KAORI_RUNTIME_PASSWORD='):
+        fail('Independent runtime role input is unqualified')
+    import re
+    from urllib.parse import quote
+
+    password = lines[0].partition('=')[2]
+    if not re.fullmatch(r'[A-Za-z0-9_-]{32,256}', password):
+        fail('Independent runtime role input is unqualified')
+    runtime_url = f'postgresql://kaori_runtime:{quote(password, safe="")}@postgres:5432/kaori'
+    migration_url = parsed_url('KAORI_DB_MIGRATION_URL', 'kaori_migrator')
+    ensure_same_target(runtime_url, migration_url)
+    if len({password, unquote(urlsplit(migration_url).password or ''), os.getenv('POSTGRES_PASSWORD', '')}) != 3:
+        fail('PostgreSQL role credentials must be independent')
+    fresh_bundled_bootstrap(runtime_url, migration_url)
+    # The existing empty-role branch can return without comparing passwords.
+    # Verify both actual independently supplied identities before proceeding.
+    with closing(psycopg2.connect(migration_url, connect_timeout=5)) as conn:
+        with conn.cursor() as cursor:
+            migrator_guard(cursor)
+    with closing(psycopg2.connect(runtime_url, connect_timeout=5)) as conn:
+        with conn.cursor() as cursor:
+            role_guard(cursor, 'kaori_runtime')
+            if scalar(cursor, "SELECT has_schema_privilege(current_user, 'public', 'CREATE')"):
+                fail('Fresh runtime has unexpected DDL authority')
+    print('NATIVE_PRE_ENVELOPE_ROLES=PASS')
+
+
+# External admission is intentionally separate from bundled DDL and does not
+# enable deployment. Three individually mounted operator inputs are required.
+_EXTERNAL_INPUTS = (
+    Path('/run/kaori/external-postgres-runtime.input'),
+    Path('/run/kaori/external-postgres-migrate.input'),
+    Path('/run/kaori/external-postgres-storage.input'),
+)
+_EXTERNAL_SYSTEM_ID = Path('/run/kaori/external-postgres-system-id.input')
+
+
+def external_connection(raw: str) -> dict[str, str]:
+    from app.security.runtime_connection_material import parse_external_database_url
+
+    try:
+        return parse_external_database_url(raw)
+    except RuntimeError:
+        raise RuntimeError('External PostgreSQL connection profile is unqualified') from None
+
+
+def external_profile(
+    runtime_url: str,
+    migration_url: str,
+    storage_url: str,
+) -> tuple[dict[str, str], dict[str, str], dict[str, str]]:
+    """One explicitly selected endpoint, two databases, three independent logins."""
+    runtime = external_connection(runtime_url)
+    migrator = external_connection(migration_url)
+    storage = external_connection(storage_url)
+    if (
+        len({(value['host'].lower(), int(value['port'])) for value in (runtime, migrator, storage)}) != 1
+        or runtime['dbname'] != migrator['dbname']
+        or runtime['dbname'] == storage['dbname']
+        or len({value['user'] for value in (runtime, migrator, storage)}) != 3
+        or len({value['password'] for value in (runtime, migrator, storage)}) != 3
+    ):
+        fail('External PostgreSQL endpoint, database or role separation is unqualified')
+    return runtime, migrator, storage
+
+
+def external_role_guard(cursor, connection: dict[str, str], other_database: str, *, migrator: bool) -> None:
+    """Check live session identity, TLS, membership and effective database ACL."""
+    cursor.execute(
+        """
+        SELECT current_user, session_user, current_database(), rolcanlogin,
+               rolsuper OR rolcreatedb OR rolcreaterole OR rolreplication OR rolbypassrls
+          FROM pg_roles WHERE rolname = current_user
+        """
+    )
+    if cursor.fetchone() != (connection['user'], connection['user'], connection['dbname'], True, False):
+        fail('External PostgreSQL session identity or role privileges are unqualified')
+    if scalar(cursor, 'SELECT pg_is_in_recovery()'):
+        fail('External PostgreSQL primary is required')
+    if (
+        scalar(
+            cursor,
+            """
+        SELECT EXISTS (SELECT 1 FROM pg_stat_ssl WHERE pid = pg_backend_pid()
+          AND ssl AND version IN ('TLSv1.2', 'TLSv1.3') AND bits >= 128)
+    """,
+        )
+        is not True
+    ):
+        fail('External PostgreSQL encrypted session is unqualified')
+    cursor.execute(
+        """
+        SELECT EXISTS (SELECT 1 FROM pg_roles
+          WHERE rolname <> current_user AND NOT (%s AND rolname = 'pg_database_owner')
+            AND pg_has_role(current_user, oid, 'MEMBER'))
+        """,
+        (migrator,),
+    )
+    if cursor.fetchone() != (False,):
+        fail('External PostgreSQL service role has unexpected membership')
+    cursor.execute(
+        """
+        SELECT EXISTS (SELECT 1 FROM pg_database WHERE datname = %s),
+               has_database_privilege(current_user, current_database(), 'CONNECT'),
+               has_database_privilege(current_user, %s, 'CONNECT'),
+               has_schema_privilege(current_user, 'public', 'USAGE')
+        """,
+        (other_database, other_database),
+    )
+    if cursor.fetchone() != (True, True, False, True):
+        fail('External PostgreSQL cross-database isolation is unqualified')
+    if migrator:
+        if (
+            scalar(
+                cursor,
+                """
+            SELECT (SELECT pg_get_userbyid(datdba) = current_user FROM pg_database
+                     WHERE datname = current_database())
+               AND (SELECT pg_get_userbyid(nspowner) IN (current_user, 'pg_database_owner')
+                      FROM pg_namespace WHERE nspname = 'public')
+               AND has_schema_privilege(current_user, 'public', 'CREATE')
+        """,
+            )
+            is not True
+        ):
+            fail('External PostgreSQL migrator ownership is unqualified')
+    elif (
+        scalar(
+            cursor,
+            """
+        SELECT NOT has_database_privilege(current_user, current_database(), 'CREATE')
+           AND NOT has_database_privilege(current_user, current_database(), 'TEMPORARY')
+           AND NOT has_schema_privilege(current_user, 'public', 'CREATE')
+           AND (SELECT pg_get_userbyid(datdba) <> current_user FROM pg_database
+                WHERE datname = current_database())
+           AND (SELECT pg_get_userbyid(nspowner) <> current_user FROM pg_namespace WHERE nspname = 'public')
+    """,
+        )
+        is not True
+    ):
+        fail('External PostgreSQL runtime has unexpected DDL authority')
+
+
+def external_storage_guard(
+    cursor,
+    runtime_user: str,
+    migrator_user: str,
+    *,
+    initialized: bool = False,
+) -> None:
+    """Read-only storage contract from #5202/#5569, under the restricted login.
+
+    The DBA-owned SQL verifier remains unchanged for bundled operation.
+    No KV values are selected; the final boolean checks the expected storage phase.
+    """
+    if (
+        scalar(
+            cursor,
+            """
+        SELECT EXISTS (
+          SELECT 1 FROM pg_database d
+          JOIN pg_roles owner ON owner.oid = d.datdba
+          JOIN pg_namespace n ON n.nspname = 'public' AND n.nspowner = owner.oid
+          JOIN pg_class c ON c.relnamespace = n.oid AND c.relowner = owner.oid
+          WHERE d.datname = current_database() AND c.relname = 'openbao_kv_store'
+            AND c.relkind = 'r' AND c.relpersistence = 'p' AND NOT c.relispartition
+            AND NOT c.relrowsecurity AND NOT c.relforcerowsecurity
+            AND NOT owner.rolcanlogin AND NOT (owner.rolsuper OR owner.rolcreatedb
+              OR owner.rolcreaterole OR owner.rolreplication OR owner.rolbypassrls)
+            AND NOT pg_has_role(current_user, owner.oid, 'MEMBER')
+            AND NOT EXISTS (
+              SELECT 1 FROM pg_roles r WHERE r.oid <> owner.oid
+                AND r.rolname <> 'pg_database_owner'
+                AND pg_has_role(owner.oid, r.oid, 'MEMBER')
+            )
+        )
+    """,
+        )
+        is not True
+    ):
+        fail('External Secret Store ownership or persistent table is unqualified')
+    if scalar(
+        cursor,
+        """
+        SELECT array_agg(a.attname || ':' || format_type(a.atttypid, a.atttypmod)
+          || ':' || a.attnotnull::text || ':' || COALESCE(co.collname, '-') ORDER BY a.attnum)
+          FROM pg_attribute a LEFT JOIN pg_collation co ON co.oid = a.attcollation
+         WHERE a.attrelid = 'public.openbao_kv_store'::regclass
+           AND a.attnum > 0 AND NOT a.attisdropped
+    """,
+    ) != ['parent_path:text:true:C', 'path:text:true:C', 'key:text:true:C', 'value:bytea:false:-']:
+        fail('External Secret Store column contract mismatch')
+    if (
+        scalar(
+            cursor,
+            """
+        SELECT EXISTS (
+          SELECT 1 FROM pg_constraint c JOIN pg_index i ON i.indexrelid = c.conindid
+          WHERE c.conrelid = 'public.openbao_kv_store'::regclass AND c.contype = 'p'
+            AND c.convalidated AND NOT c.condeferrable AND c.conkey = ARRAY[2, 3]::smallint[]
+            AND i.indisvalid AND i.indisready AND i.indislive AND i.indisprimary
+        ) AND EXISTS (
+          SELECT 1 FROM pg_index i JOIN pg_class c ON c.oid = i.indexrelid
+          JOIN pg_am am ON am.oid = c.relam
+          WHERE i.indrelid = 'public.openbao_kv_store'::regclass
+            AND c.relname = 'openbao_kv_store_idx' AND c.relnamespace = 'public'::regnamespace
+            AND i.indisvalid AND i.indisready AND i.indislive AND NOT i.indisunique
+            AND i.indnatts = 1 AND i.indkey::text = '1'
+            AND i.indpred IS NULL AND i.indexprs IS NULL AND am.amname = 'btree'
+        )
+    """,
+        )
+        is not True
+    ):
+        fail('External Secret Store primary key or parent-path index mismatch')
+    if (
+        scalar(
+            cursor,
+            """
+        SELECT NOT EXISTS (
+          SELECT 1 FROM pg_trigger WHERE tgrelid = 'public.openbao_kv_store'::regclass AND NOT tgisinternal
+        ) AND NOT EXISTS (
+          SELECT 1 FROM pg_rewrite WHERE ev_class = 'public.openbao_kv_store'::regclass
+        ) AND NOT EXISTS (
+          SELECT 1 FROM pg_constraint
+          WHERE conrelid = 'public.openbao_kv_store'::regclass AND contype NOT IN ('p', 'n')
+        ) AND NOT EXISTS (
+          SELECT 1 FROM pg_attrdef WHERE adrelid = 'public.openbao_kv_store'::regclass
+        ) AND NOT EXISTS (
+          SELECT 1 FROM pg_inherits WHERE inhrelid = 'public.openbao_kv_store'::regclass
+            OR inhparent = 'public.openbao_kv_store'::regclass
+        )
+    """,
+        )
+        is not True
+    ):
+        fail('External Secret Store unexpected triggers, rules, constraints or defaults')
+    # PostgreSQL 16 does not recognize MAINTAIN; match the admitted #5572 guard.
+    forbidden = ['TRUNCATE', 'REFERENCES', 'TRIGGER']
+    if int(str(scalar(cursor, "SELECT current_setting('server_version_num')"))) >= 170000:
+        forbidden.append('MAINTAIN')
+    cursor.execute(
+        """
+        SELECT NOT EXISTS (
+          SELECT 1 FROM unnest(ARRAY['SELECT','INSERT','UPDATE','DELETE']) AS p(privilege)
+          WHERE NOT has_table_privilege(current_user, 'public.openbao_kv_store', p.privilege)
+             OR has_table_privilege(current_user, 'public.openbao_kv_store', p.privilege || ' WITH GRANT OPTION')
+        ) AND NOT EXISTS (
+          SELECT 1 FROM unnest(%s::text[]) AS p(privilege)
+          WHERE has_table_privilege(current_user, 'public.openbao_kv_store', p.privilege)
+        ) AND NOT EXISTS (
+          SELECT 1 FROM unnest(%s::text[]) AS r(role_name)
+          CROSS JOIN unnest(%s::text[]) AS p(privilege)
+          WHERE has_table_privilege(r.role_name, 'public.openbao_kv_store', p.privilege)
+        ) AND NOT EXISTS (
+          SELECT 1 FROM unnest(%s::text[]) AS r(role_name)
+          CROSS JOIN unnest(ARRAY['SELECT','INSERT','UPDATE','REFERENCES']) AS p(privilege)
+          WHERE has_any_column_privilege(r.role_name, 'public.openbao_kv_store', p.privilege)
+        ) AND NOT EXISTS (
+          SELECT 1 FROM unnest(ARRAY['SELECT','INSERT','UPDATE','REFERENCES']) AS p(privilege)
+          WHERE has_any_column_privilege(current_user, 'public.openbao_kv_store', p.privilege || ' WITH GRANT OPTION')
+        ) AND NOT has_any_column_privilege(current_user, 'public.openbao_kv_store', 'REFERENCES')
+        """,
+        (
+            forbidden,
+            [runtime_user, migrator_user],
+            ['SELECT', 'INSERT', 'UPDATE', 'DELETE', *forbidden],
+            [runtime_user, migrator_user],
+        ),
+    )
+    if cursor.fetchone() != (True,):
+        fail('External Secret Store effective ACL contract mismatch')
+    empty = scalar(cursor, 'SELECT NOT EXISTS (SELECT 1 FROM public.openbao_kv_store)')
+    if initialized:
+        if empty is not False:
+            fail('External Secret Store is empty after provider initialization')
+    elif empty is not True:
+        fail('External Secret Store is not empty; refusing fresh initialization')
+
+
+def external_system_identifier(value: object) -> str:
+    from app.security.runtime_connection_material import qualify_postgres_system_identifier
+
+    try:
+        return qualify_postgres_system_identifier(value)
+    except RuntimeError:
+        raise RuntimeError('External PostgreSQL system identifier is unqualified') from None
+
+
+def external_cluster_guard(cursor, expected_system_id: str) -> None:
+    # pg_control_system is deliberately granted by the DBA, not via pg_monitor
+    # membership or a superuser connection. No other control fields are read.
+    actual = scalar(cursor, 'SELECT system_identifier::text FROM pg_catalog.pg_control_system()')
+    if external_system_identifier(actual) != expected_system_id:
+        fail('External PostgreSQL cluster identity differs from independent DBA authority')
+
+
+def external_migration_profile(
+    runtime_payload: object,
+    migration_url: str,
+    *,
+    expected_system_id: str,
+    expected_runtime_identity: tuple[str, int, str, str, str],
+    expected_migrator_identity: tuple[str, int, str, str, str],
+) -> dict[str, str]:
+    """Bind independent migrator credentials to the already admitted runtime profile."""
+    from app.security.runtime_connection_material import (
+        external_database_identity,
+        parse_external_database_url,
+        qualify_external_database_payload,
+    )
+
+    raw = qualify_external_database_payload(
+        runtime_payload,
+        expected_system_id=expected_system_id,
+        expected_identity=expected_runtime_identity,
+    )
+    runtime = parse_external_database_url(raw, runtime=True)
+    migrator = external_connection(migration_url)
+    if (
+        external_database_identity(migrator) != expected_migrator_identity
+        or expected_runtime_identity[:3] != expected_migrator_identity[:3]
+        or migrator['user'] == runtime['user']
+        or migrator['password'] == runtime['password']
+    ):
+        fail('External PostgreSQL migration authority is unqualified')
+    return migrator
+
+
+def external_migration_objects_guard(cursor, runtime_user: str) -> None:
+    """Read-only DDL ownership and effective runtime privilege check for External."""
+    cursor.execute(
+        """
+        SELECT NOT EXISTS (
+          SELECT 1 FROM pg_class WHERE relnamespace = 'public'::regnamespace
+            AND relkind IN ('r', 'p', 'v', 'm', 'S', 'f')
+            AND pg_get_userbyid(relowner) <> current_user
+        ) AND NOT EXISTS (
+          SELECT 1 FROM pg_proc WHERE pronamespace = 'public'::regnamespace
+            AND pg_get_userbyid(proowner) <> current_user
+        ) AND NOT has_schema_privilege(%s, 'public', 'CREATE')
+          AND NOT has_database_privilege(%s, current_database(), 'CREATE')
+          AND NOT has_database_privilege(%s, current_database(), 'TEMPORARY')
+        """,
+        (runtime_user, runtime_user, runtime_user),
+    )
+    if cursor.fetchone() != (True,):
+        fail('External PostgreSQL migration object ownership or runtime DDL privileges are unqualified')
+
+
+def external_migrator_connection(
+    migration_url: str,
+    *,
+    system_id: str,
+    runtime_identity: tuple[str, int, str, str, str],
+    migrator_identity: tuple[str, int, str, str, str],
+    storage_database: str,
+    require_virgin: bool = False,
+):
+    """Qualify the actual DBAPI connection used for DDL or grants."""
+    from app.security.runtime_connection_material import external_database_identity
+
+    if any(key.startswith('PG') and value for key, value in os.environ.items()):
+        fail('External PostgreSQL migration refuses ambient libpq overrides')
+    values = external_connection(migration_url)
+    if external_database_identity(values) != migrator_identity or runtime_identity[:3] != migrator_identity[:3]:
+        fail('External PostgreSQL migration authority is unqualified')
+    conn = None
+    try:
+        conn = psycopg2.connect(
+            **values,
+            connect_timeout=5,
+            gssencmode='disable',
+            ssl_min_protocol_version='TLSv1.2',
+            options='-c search_path=pg_catalog -c lock_timeout=5000',
+        )
+        with conn.cursor() as cursor:
+            external_role_guard(cursor, values, storage_database, migrator=True)
+            external_cluster_guard(cursor, system_id)
+            external_migration_objects_guard(cursor, runtime_identity[3])
+            if require_virgin:
+                external_virgin_application_guard(cursor)
+            # Guard queries use pg_catalog; Alembic DDL belongs in public.
+            # PostgreSQL implicitly searches pg_catalog before public.
+            cursor.execute('SET search_path TO public')
+        conn.commit()
+        return conn
+    except Exception:
+        if conn is not None:
+            conn.close()
+        raise RuntimeError('External PostgreSQL migration connection is unqualified') from None
+
+
+def external_virgin_application_guard(cursor) -> None:
+    if (
+        scalar(
+            cursor,
+            """
+        SELECT EXISTS (SELECT 1 FROM pg_namespace
+          WHERE nspname NOT IN ('public', 'information_schema') AND left(nspname, 3) <> 'pg_')
+        OR EXISTS (SELECT 1 FROM pg_class WHERE relnamespace = 'public'::regnamespace)
+        OR EXISTS (SELECT 1 FROM pg_proc WHERE pronamespace = 'public'::regnamespace)
+        OR EXISTS (SELECT 1 FROM pg_type WHERE typnamespace = 'public'::regnamespace)
+        OR EXISTS (SELECT 1 FROM pg_extension WHERE extname <> 'plpgsql')
+        OR EXISTS (SELECT 1 FROM pg_stat_activity WHERE datname = current_database()
+            AND pid <> pg_backend_pid() AND backend_type = 'client backend')
+    """,
+        )
+        is not False
+    ):
+        fail('External application database is not virgin or has other clients')
+
+
+def external_runtime_grants(cursor, *, database: str, runtime_user: str) -> None:
+    """Preserve bundled runtime and immutable evidence ACLs for DBA names."""
+    release_schema_heads_guard(cursor)
+    db, role = sql.Identifier(database), sql.Identifier(runtime_user)
+    for template in (
+        'GRANT CONNECT ON DATABASE {} TO {}',
+        'GRANT USAGE ON SCHEMA public TO {}',
+        'GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO {}',
+        'GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO {}',
+    ):
+        identifiers = (db, role) if template.startswith('GRANT CONNECT') else (role,)
+        cursor.execute(sql.SQL(template).format(*identifiers))
+    for table in (
+        'alembic_version',
+        'capsule_handoff_ledger_events',
+        'capsule_handoff_audit_batches',
+        'capsule_handoff_resource_consent_records',
+    ):
+        relation = sql.Identifier('public', table)
+        cursor.execute(sql.SQL('REVOKE ALL PRIVILEGES ON TABLE {} FROM {}').format(relation, role))
+        statement = (
+            'GRANT SELECT ON TABLE {} TO {}'
+            if table == 'alembic_version'
+            else ('GRANT SELECT, INSERT ON TABLE {} TO {}')
+        )
+        cursor.execute(sql.SQL(statement).format(relation, role))
+    cursor.execute(
+        """
+        SELECT NOT EXISTS (
+          SELECT 1 FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace
+            AND c.relkind IN ('r', 'p')
+            AND (
+              has_table_privilege(%s, c.oid, 'TRUNCATE,REFERENCES,TRIGGER')
+              OR has_any_column_privilege(%s, c.oid, 'REFERENCES,SELECT WITH GRANT OPTION,INSERT WITH GRANT OPTION,UPDATE WITH GRANT OPTION')
+              OR has_table_privilege(%s, c.oid, 'SELECT WITH GRANT OPTION,INSERT WITH GRANT OPTION,UPDATE WITH GRANT OPTION,DELETE WITH GRANT OPTION')
+              OR (c.relname IN ('alembic_version', 'capsule_handoff_ledger_events',
+                                'capsule_handoff_audit_batches', 'capsule_handoff_resource_consent_records')
+                  AND (has_table_privilege(%s, c.oid, 'UPDATE,DELETE')
+                       OR has_any_column_privilege(%s, c.oid, 'UPDATE')))
+              OR (c.relname = 'alembic_version' AND has_any_column_privilege(%s, c.oid, 'INSERT'))
+            )
+        )
+    """,
+        (runtime_user,) * 6,
+    )
+    if cursor.fetchone() != (True,):
+        fail('External runtime effective privilege denied; grants rolled back')
+    cursor.execute(
+        """
+        SELECT NOT EXISTS (SELECT 1 FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace
+          AND c.relkind = 'S' AND has_sequence_privilege(%s, c.oid,
+              'UPDATE,USAGE WITH GRANT OPTION,SELECT WITH GRANT OPTION'))
+    """,
+        (runtime_user,),
+    )
+    if cursor.fetchone() != (True,):
+        fail('External runtime sequence privilege denied; grants rolled back')
+    if int(str(scalar(cursor, "SELECT current_setting('server_version_num')"))) >= 170000:
+        cursor.execute(
+            """
+            SELECT NOT EXISTS (SELECT 1 FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace
+              AND c.relkind IN ('r', 'p', 'm') AND has_table_privilege(%s, c.oid, 'MAINTAIN'))
+        """,
+            (runtime_user,),
+        )
+        if cursor.fetchone() != (True,):
+            fail('External runtime MAINTAIN privilege denied; grants rolled back')
+
+
+def external_runtime_connection(
+    runtime_url: str,
+    *,
+    system_id: str,
+    runtime_identity: tuple[str, int, str, str, str],
+    storage_database: str,
+    require_admin: bool = True,
+    readonly: bool = False,
+):
+    """Guard each actual runtime connection before returning it to an operator."""
+    from app.security.runtime_connection_material import external_database_identity, parse_external_database_url
+
+    if any(key.startswith('PG') and value for key, value in os.environ.items()):
+        fail('External PostgreSQL runtime refuses ambient libpq overrides')
+    values = parse_external_database_url(runtime_url, runtime=True)
+    if external_database_identity(values) != runtime_identity or storage_database == values['dbname']:
+        fail('External PostgreSQL runtime identity differs')
+    conn = None
+    try:
+        conn = psycopg2.connect(
+            **values,
+            connect_timeout=5,
+            options='-c search_path=pg_catalog -c lock_timeout=5000',
+        )
+        if readonly:
+            conn.set_session(readonly=True)
+        with conn.cursor() as cursor:
+            external_role_guard(cursor, values, storage_database, migrator=False)
+            external_cluster_guard(cursor, system_id)
+            runtime_schema_guard(cursor, require_admin=require_admin)
+            cursor.execute('SET search_path TO public')
+        conn.commit()
+        return conn
+    except Exception:
+        if conn is not None:
+            conn.close()
+        raise RuntimeError('External PostgreSQL runtime connection is unqualified') from None
+
+
+def external_runtime_admission(
+    runtime_url: str,
+    *,
+    system_id: str,
+    runtime_identity: tuple[str, int, str, str, str],
+    storage_database: str,
+    require_admin: bool = True,
+) -> None:
+    """Read-only explicit operator admission; does not activate normal startup."""
+    from app.security.runtime_connection_material import external_database_identity, parse_external_database_url
+
+    if any(key.startswith('PG') and value for key, value in os.environ.items()):
+        fail('External PostgreSQL runtime refuses ambient libpq overrides')
+    values = parse_external_database_url(runtime_url, runtime=True)
+    if external_database_identity(values) != runtime_identity:
+        fail('External PostgreSQL runtime identity differs')
+    try:
+        with closing(
+            psycopg2.connect(
+                **values,
+                connect_timeout=5,
+                options='-c search_path=pg_catalog -c statement_timeout=5000 -c lock_timeout=5000',
+            )
+        ) as conn:
+            conn.set_session(readonly=True)
+            with conn.cursor() as cursor:
+                external_role_guard(cursor, values, storage_database, migrator=False)
+                external_cluster_guard(cursor, system_id)
+                runtime_schema_guard(cursor, require_admin=require_admin)
+    except psycopg2.Error:
+        raise RuntimeError('External PostgreSQL runtime admission failed') from None
+
+
+def external_provider_activity_guard(cursor, target: str) -> None:
+    """Correlate independently configured provider marker and live TLS sessions.
+
+    Only the dedicated storage role's other client backends are considered.
+    The marker is not authentication or proof of process ownership; the locked
+    host configuration witness and DBA exclusion of other writers are required.
+    """
+    cursor.execute(
+        """
+        SELECT count(*) > 0 AND COALESCE(bool_and(
+          a.datname = current_database() AND a.application_name = %s
+          AND COALESCE(s.ssl AND s.version IN ('TLSv1.2', 'TLSv1.3') AND s.bits >= 128, false)
+        ), false)
+        FROM pg_stat_activity a LEFT JOIN pg_stat_ssl s ON s.pid = a.pid
+        WHERE a.usename = current_user AND a.pid <> pg_backend_pid()
+          AND a.backend_type = 'client backend'
+        """,
+        (target,),
+    )
+    if cursor.fetchone() != (True,):
+        fail('External OpenBao storage session correlation is unqualified')
+
+
+def external_fresh_preflight(
+    runtime_url: str,
+    migration_url: str,
+    storage_url: str,
+    *,
+    expected_system_id: str,
+    publication_identities: tuple[tuple[str, int, str, str, str], ...] | None = None,
+    publication_target: str | None = None,
+) -> dict[str, str]:
+    """Qualify three read-only sessions; return only a candidate runtime payload in memory."""
+    import re
+
+    if (publication_identities is None) != (publication_target is None) or (
+        publication_target is not None
+        and (
+            len(publication_target) > 63
+            or re.fullmatch(r'kaori-app-[a-z0-9]+(?:-[a-z0-9]+)*', publication_target) is None
+        )
+    ):
+        fail('External PostgreSQL publication authority is incomplete')
+    expected_system_id = external_system_identifier(expected_system_id)
+    runtime, migrator, storage = external_profile(runtime_url, migration_url, storage_url)
+    from app.security.runtime_connection_material import external_database_identity
+
+    if (
+        publication_identities is not None
+        and tuple(external_database_identity(connection) for connection in (runtime, migrator, storage))
+        != publication_identities
+    ):
+        fail('External PostgreSQL publication target differs from deployment authority')
+    # Reject libpq ambient connection and session selectors in this operator job.
+    if any(key.startswith('PG') and value for key, value in os.environ.items()):
+        fail('External PostgreSQL preflight refuses ambient libpq overrides')
+    try:
+        for label, connection, other in (
+            ('runtime', runtime, storage['dbname']),
+            ('migrator', migrator, storage['dbname']),
+            ('storage', storage, runtime['dbname']),
+        ):
+            with closing(
+                psycopg2.connect(
+                    **connection,
+                    connect_timeout=5,
+                    gssencmode='disable',
+                    ssl_min_protocol_version='TLSv1.2',
+                    options='-c search_path=pg_catalog -c statement_timeout=5000 -c lock_timeout=5000',
+                )
+            ) as conn:
+                conn.set_session(readonly=True)
+                with conn.cursor() as cursor:
+                    external_role_guard(cursor, connection, other, migrator=label == 'migrator')
+                    external_cluster_guard(cursor, expected_system_id)
+                    if label == 'migrator':
+                        external_migration_objects_guard(cursor, runtime['user'])
+                        if (
+                            scalar(
+                                cursor,
+                                """
+                            SELECT EXISTS (SELECT 1 FROM pg_namespace
+                              WHERE nspname NOT IN ('public', 'information_schema') AND left(nspname, 3) <> 'pg_')
+                            OR EXISTS (SELECT 1 FROM pg_class WHERE relnamespace = 'public'::regnamespace)
+                            OR EXISTS (SELECT 1 FROM pg_proc WHERE pronamespace = 'public'::regnamespace)
+                            OR EXISTS (SELECT 1 FROM pg_type WHERE typnamespace = 'public'::regnamespace)
+                            OR EXISTS (SELECT 1 FROM pg_extension WHERE extname <> 'plpgsql')
+                        """,
+                            )
+                            is not False
+                        ):
+                            fail('External application database is not virgin')
+                    if label == 'storage':
+                        external_storage_guard(
+                            cursor,
+                            runtime['user'],
+                            migrator['user'],
+                            initialized=publication_identities is not None,
+                        )
+                        if publication_target is not None:
+                            external_provider_activity_guard(cursor, publication_target)
+    except psycopg2.Error:
+        raise RuntimeError('External PostgreSQL connection or SQL admission failed') from None
+    from app.security.runtime_connection_material import (
+        external_database_payload,
+        qualify_external_database_payload,
+    )
+
+    payload = external_database_payload(runtime_url, expected_system_id=expected_system_id)
+    qualify_external_database_payload(
+        payload,
+        expected_system_id=expected_system_id,
+        expected_identity=external_database_identity(runtime),
+    )
+    external_migration_profile(
+        payload,
+        migration_url,
+        expected_system_id=expected_system_id,
+        expected_runtime_identity=external_database_identity(runtime),
+        expected_migrator_identity=external_database_identity(migrator),
+    )
+    return payload
+
+
+def _external_input_values() -> tuple[str, str, str, str]:
+    from scripts.devcontainer.provision_native_startup import _private_file
+
+    try:
+        runtime_url, migration_url, storage_url = (_private_file(path).removesuffix('\n') for path in _EXTERNAL_INPUTS)
+        expected_system_id = _private_file(_EXTERNAL_SYSTEM_ID).removesuffix('\n')
+    except (OSError, UnicodeError, RuntimeError):
+        raise RuntimeError('External PostgreSQL protected input unavailable') from None
+    return runtime_url, migration_url, storage_url, expected_system_id
+
+
+def external_preinit_authority() -> dict[str, object]:
+    """Non-secret authority handoff after fresh DB admission; no provider mutation."""
+    import re
+
+    from app.security.runtime_connection_material import external_database_identity
+    from scripts.devcontainer.provision_native_startup import DB_ROOT, _server_redis_password, _server_target
+
+    _server_target()
+    target = os.environ['KAORI_SERVER_NATIVE_TARGET']
+    if len(target) > 63 or re.fullmatch(r'kaori-app-[a-z0-9]+(?:-[a-z0-9]+)*', target) is None:
+        fail('External PostgreSQL target is unqualified')
+    if DB_ROOT.exists() or DB_ROOT.is_symlink():
+        fail('External PostgreSQL refuses bundled bootstrap input')
+    runtime_url, migration_url, storage_url, system_id = _external_input_values()
+    connections = external_profile(runtime_url, migration_url, storage_url)
+    redis = _server_redis_password()
+    if any(connection['password'] == redis for connection in connections):
+        fail('PostgreSQL and Redis credentials must be independent')
+    external_fresh_preflight(runtime_url, migration_url, storage_url, expected_system_id=system_id)
+    return {
+        'target': target,
+        'system_identifier': system_id,
+        'identities': tuple(external_database_identity(connection) for connection in connections),
+    }
+
+
+def external_preflight_inputs(
+    *,
+    publication_system_id: str | None = None,
+    publication_identities: tuple[tuple[str, int, str, str, str], ...] | None = None,
+    publication_target: str | None = None,
+    redis_password: str | None = None,
+) -> dict[str, str]:
+    runtime_url, migration_url, storage_url, expected_system_id = _external_input_values()
+    if publication_identities is not None:
+        if publication_system_id != expected_system_id or not redis_password or not publication_target:
+            fail('External PostgreSQL publication authority is incomplete')
+        connections = external_profile(runtime_url, migration_url, storage_url)
+        if any(connection['password'] == redis_password for connection in connections):
+            fail('PostgreSQL and Redis credentials must be independent')
+    elif publication_system_id is not None or redis_password is not None or publication_target is not None:
+        fail('External PostgreSQL publication authority is incomplete')
+    return external_fresh_preflight(
+        runtime_url,
+        migration_url,
+        storage_url,
+        expected_system_id=expected_system_id,
+        publication_identities=publication_identities,
+        publication_target=publication_target,
+    )
+
+
+def external_recovery_provider_health(cluster_id: str) -> None:
+    """Fixed private TLS endpoint; no root, app credentials or provider writes."""
+    from app.integrations.secrets_management.secrets_pki.providers.kv2_http import (
+        KV2HTTPTransport,
+        KV2TransportPolicy,
+    )
+    from app.integrations.secrets_management.secrets_pki.providers.openbao.qualification import _require_current_cluster
+
+    origins = 'INTEGRATION_OPENBAO_ALLOWED_ORIGINS'
+    ca = 'INTEGRATION_OPENBAO_CA_BUNDLE'
+    if os.getenv(origins) != 'https://secret-store:8200' or os.getenv(ca) != '/run/kaori/operator-ca.crt':
+        fail('External recovery provider transport differs')
+    transport = KV2HTTPTransport(
+        endpoint='https://secret-store:8200',
+        policy=KV2TransportPolicy(
+            provider_label='OpenBao',
+            allowed_origins_env=origins,
+            ca_bundle_env=ca,
+        ),
+    )
+    _require_current_cluster(transport, cluster_id=cluster_id)
+
+
+def external_recovery_database_admission(cluster_id: str, source: str) -> None:
+    """Read-only admission of an existing, DBA-restored database pair.
+
+    This does not establish backup lineage, bind a new host authority, restore
+    databases or authorize application writers. The caller owns both fences.
+    """
+    from scripts.devcontainer.provision_native_startup import _read_external_authority
+
+    authority = _read_external_authority(cluster_id, source)
+    _external_recovery_database_checks(cluster_id, authority)
+    print('EXTERNAL_POSTGRES_RECOVERY_DATABASE=PASS; read-only authority and schema checks')
+
+
+def _external_recovery_database_checks(cluster_id: str, authority: dict[str, object]) -> None:
+    """Shared live read-only checks; neither writes nor establishes restore lineage."""
+    from app.security.runtime_connection_material import external_database_identity
+    from scripts.devcontainer.provision_native_startup import DB_ROOT, _server_redis_password
+
+    if (
+        DB_ROOT.exists()
+        or DB_ROOT.is_symlink()
+        or any(key.startswith('PG') and value for key, value in os.environ.items())
+    ):
+        fail('External recovery refuses bundled inputs or ambient libpq overrides')
+    if any(
+        name in os.environ
+        for name in (
+            'DATABASE_URL',
+            'KAORI_DB_MIGRATION_URL',
+            'POSTGRES_PASSWORD',
+            'KAORI_RUNTIME_PASSWORD',
+            'KAORI_MIGRATOR_PASSWORD',
+            'BAO_PG_CONNECTION_URL',
+            'BAO_TOKEN',
+            'VAULT_TOKEN',
+        )
+    ):
+        fail('External recovery refuses ambient credentials')
+    runtime_url, migration_url, storage_url, system_id = _external_input_values()
+    runtime, migrator, storage = external_profile(runtime_url, migration_url, storage_url)
+    if (
+        system_id != authority['system_identifier']
+        or tuple(external_database_identity(value) for value in (runtime, migrator, storage)) != authority['identities']
+        or authority['openbao_cluster_id'] != cluster_id
+    ):
+        fail('External recovery database authority differs')
+    redis = _server_redis_password()
+    if any(value['password'] == redis for value in (runtime, migrator, storage)):
+        fail('PostgreSQL and Redis credentials must be independent')
+    external_recovery_provider_health(cluster_id)
+    try:
+        for label, connection, other in (
+            ('runtime', runtime, storage['dbname']),
+            ('migrator', migrator, storage['dbname']),
+            ('storage', storage, runtime['dbname']),
+        ):
+            with closing(
+                psycopg2.connect(
+                    **connection,
+                    connect_timeout=5,
+                    gssencmode='disable',
+                    ssl_min_protocol_version='TLSv1.2',
+                    options='-c search_path=pg_catalog -c statement_timeout=5000 -c lock_timeout=5000',
+                )
+            ) as conn:
+                conn.set_session(readonly=True)
+                with conn.cursor() as cursor:
+                    external_role_guard(cursor, connection, other, migrator=label == 'migrator')
+                    external_cluster_guard(cursor, system_id)
+                    if label in ('runtime', 'migrator'):
+                        if (
+                            scalar(
+                                cursor,
+                                """
+                            SELECT NOT EXISTS (SELECT 1 FROM pg_stat_activity
+                              WHERE datname = current_database() AND pid <> pg_backend_pid()
+                                AND backend_type = 'client backend')
+                        """,
+                            )
+                            is not True
+                        ):
+                            fail('External recovery application database has other clients')
+                        if label == 'runtime':
+                            runtime_schema_guard(cursor, require_admin=True)
+                        else:
+                            external_migration_objects_guard(cursor, runtime['user'])
+                            release_schema_heads_guard(cursor)
+                    else:
+                        external_storage_guard(cursor, runtime['user'], migrator['user'], initialized=True)
+                        external_provider_activity_guard(cursor, authority['target'])
+    except psycopg2.Error:
+        raise RuntimeError('External recovery database admission failed') from None
+    external_recovery_provider_health(cluster_id)
+    if (
+        _external_input_values() != (runtime_url, migration_url, storage_url, system_id)
+        or _server_redis_password() != redis
+    ):
+        fail('External recovery independent inputs changed during admission')
+
+
+def external_committed_recovery_database_admission(cluster_id: str, source: str) -> None:
+    """Re-admit the explicit restored authority; never use installation authority."""
+    from scripts.devcontainer.provision_native_startup import _read_external_recovery_authority
+
+    authority = _read_external_recovery_authority(cluster_id, source)
+    _external_recovery_database_checks(cluster_id, authority)
+    if _read_external_recovery_authority(cluster_id, source) != authority:
+        fail('External committed recovery authority changed')
+
+
+def external_recovery_candidate_admission(cluster_id: str, source: str, raw: bytes) -> str:
+    """Admit an unpublished host candidate only; return its exact non-secret digest."""
+    import hashlib
+
+    from scripts.devcontainer.provision_native_startup import (
+        EXTERNAL_AUTHORITY,
+        EXTERNAL_POSTGRES_TRUST,
+        _qualify_external_authority,
+        read_authority_file,
+    )
+
+    if EXTERNAL_AUTHORITY.exists() or EXTERNAL_AUTHORITY.is_symlink():
+        fail('External recovery candidate refuses committed authority mount')
+    ca = read_authority_file(EXTERNAL_POSTGRES_TRUST, 'postgres-ca.pem')
+    if ca is None:
+        fail('External recovery candidate trust unavailable')
+    authority = _qualify_external_authority(raw, ca, cluster_id, source, recovery=True)
+    _external_recovery_database_checks(cluster_id, authority)
+    if read_authority_file(EXTERNAL_POSTGRES_TRUST, 'postgres-ca.pem') != ca:
+        fail('External recovery candidate trust changed during admission')
+    return hashlib.sha256(raw).hexdigest()
+
+
+def _external_runtime_operator(cluster_id: str, source: str, *, recovery: bool = False):
+    """Common explicit operator authority; no raw DBA credentials."""
+    from app.security.protected_startup_material import parse_version, read_protected_material
+    from app.security.runtime_connection_material import qualify_external_database_payload
+    from scripts.devcontainer.provision_native_startup import (
+        _read_external_authority,
+        _read_external_recovery_authority,
+    )
+
+    if (
+        os.getenv('APP_ENV') != 'production'
+        or os.getenv('DATABASE_URL_SOURCE') != 'protected-file'
+        or os.getenv('KAORI_CONFIG_ENV_MODE') != 'process'
+        or os.getenv('DATABASE_OPENBAO_VERSION') != '1'
+        or any(
+            name in os.environ
+            for name in (
+                'ADMIN_PASSWORD',
+                'DATABASE_URL',
+                'KAORI_DB_MIGRATION_URL',
+                'POSTGRES_PASSWORD',
+                'KAORI_MIGRATOR_PASSWORD',
+                'KAORI_RUNTIME_PASSWORD',
+                'BAO_PG_CONNECTION_URL',
+            )
+        )
+        or any(path.exists() or path.is_symlink() for path in (*_EXTERNAL_INPUTS, _EXTERNAL_SYSTEM_ID))
+    ):
+        fail('External runtime operator custody is unqualified')
+    authority = (
+        _read_external_recovery_authority(cluster_id, source)
+        if recovery
+        else _read_external_authority(cluster_id, source)
+    )
+    system_id = authority['system_identifier']
+    runtime_identity, _, storage_identity = authority['identities']
+    payload = read_protected_material(
+        os.environ['DATABASE_MATERIAL_FILE'],
+        version=parse_version(os.getenv('DATABASE_OPENBAO_VERSION')),
+    )
+    runtime = qualify_external_database_payload(
+        payload,
+        expected_system_id=system_id,
+        expected_identity=runtime_identity,
+    )
+    options = dict(system_id=system_id, runtime_identity=runtime_identity, storage_database=storage_identity[2])
+    return runtime, options
+
+
+def external_normal_runtime_authority() -> tuple[str, tuple[str, tuple[str, int, str, str, str], str]]:
+    """Runtime-only authority from the immutable host delivery, never DBA inputs."""
+    from uuid import UUID
+
+    if os.getenv('KAORI_POSTGRES_DEPLOYMENT_PROFILE') != 'external':
+        fail('Explicit External PostgreSQL runtime profile required')
+    cluster = os.getenv('KAORI_EXTERNAL_RUNTIME_CLUSTER_ID', '')
+    source = os.getenv('APP_BUILD_SHA', '')
+    try:
+        if str(UUID(cluster)) != cluster or not re.fullmatch(r'[0-9a-f]{40}', source):
+            fail('Exact external runtime identity required')
+        url, options = _external_runtime_operator(cluster, source)
+        return url, (options['system_id'], options['runtime_identity'], options['storage_database'])
+    except Exception:
+        raise RuntimeError('External PostgreSQL normal runtime authority is unqualified') from None
+
+
+def external_normal_runtime_connect(runtime_url: str):
+    """Guard schema, admin, TLS, identity and isolation before any runtime SQL."""
+    expected, (system_id, runtime_identity, storage_database) = external_normal_runtime_authority()
+    if not hmac.compare_digest(expected.encode('utf-8'), runtime_url.encode('utf-8')):
+        fail('External runtime connection material differs')
+    return external_runtime_connection(
+        runtime_url,
+        system_id=system_id,
+        runtime_identity=runtime_identity,
+        storage_database=storage_database,
+    )
+
+
+def external_first_admin(cluster_id: str, source: str, *, verify_only: bool = False) -> None:
+    """Run the existing first-admin command under explicit runtime-only custody."""
+    runtime, options = _external_runtime_operator(cluster_id, source)
+    if not verify_only and (
+        not sys.stdin.isatty()
+        or not os.path.ismount('/app/instance')
+        or bool(os.statvfs('/app/instance').f_flag & os.ST_RDONLY)
+    ):
+        fail('External first administrator requires private interactive input and mounted writable instance storage')
+    external_runtime_admission(runtime, **options, require_admin=verify_only)
+    if verify_only:
+        print('EXTERNAL_POSTGRES_RUNTIME_ADMISSION=PASS; normal startup remains fenced')
+        return
+    from app import create_app
+    from app.commands.admin import bootstrap_admin
+
+    app = create_app(
+        'production',
+        _external_first_admin=(
+            options['system_id'],
+            options['runtime_identity'],
+            options['storage_database'],
+        ),
+    )
+    with app.app_context():
+        from app.extensions import db
+
+        # Existing command owns password policy, RBAC and first-admin /
+        # Local Report and Archive initialization. Do not duplicate it.
+        try:
+            bootstrap_admin.main(args=['--prompt-password'], standalone_mode=False)
+        finally:
+            db.session.remove()
+            db.engine.dispose()
+    external_runtime_admission(runtime, **options, require_admin=True)
+    print('EXTERNAL_POSTGRES_FIRST_ADMIN=PASS; full runtime schema admission verified')
+
+
+def external_registration(cluster_id: str, source: str, *, phase: str) -> None:
+    """Reuse existing native registration commands and verified root retirement."""
+    if phase not in ('enroll', 'observe', 'register', 'verify'):
+        fail('External registration phase is unqualified')
+    runtime, options = _external_runtime_operator(cluster_id, source)
+    external_runtime_admission(runtime, **options, require_admin=True)
+    from app import create_app
+    from app.commands.secret_store import (
+        bootstrap_secret_store,
+        verify_internal_openbao_registration,
+        verify_secret_store,
+    )
+
+    app = create_app(
+        'production',
+        _external_registration=(
+            options['system_id'],
+            options['runtime_identity'],
+            options['storage_database'],
+        ),
+    )
+    with app.app_context():
+        from app.extensions import db
+
+        try:
+            if phase in ('enroll', 'register'):
+                # The existing command accepts transient root on bounded stdin,
+                # verifies native registration and revokes/denies root on register.
+                bootstrap_secret_store.main(
+                    args=[
+                        '--apply',
+                        '--cluster-id',
+                        cluster_id,
+                        '--installer-stdin',
+                        '--enroll-native-proxy' if phase == 'enroll' else '--native-proxy',
+                    ],
+                    standalone_mode=False,
+                )
+            elif phase == 'observe':
+                verify_secret_store.main(args=['--registration-proxy-cluster-id', cluster_id], standalone_mode=False)
+            else:
+                verify_internal_openbao_registration.main(args=['--cluster-id', cluster_id], standalone_mode=False)
+        finally:
+            db.session.remove()
+            db.engine.dispose()
+
+
+def external_recovery_registration_verify(cluster_id: str, source: str) -> None:
+    """Verify the restored canonical registration; never enroll or rotate."""
+    runtime, options = _external_runtime_operator(cluster_id, source, recovery=True)
+    external_runtime_admission(runtime, **options, require_admin=True)
+    from app import create_app
+    from app.commands.secret_store import verify_internal_openbao_registration
+
+    app = create_app(
+        'production',
+        _external_registration=(
+            options['system_id'],
+            options['runtime_identity'],
+            options['storage_database'],
+        ),
+        _external_registration_readonly=True,
+    )
+    with app.app_context():
+        from app.extensions import db
+
+        try:
+            verify_internal_openbao_registration.main(args=['--cluster-id', cluster_id], standalone_mode=False)
+        finally:
+            db.session.remove()
+            db.engine.dispose()
+
+
+def external_recovery_runtime_preflight(cluster_id: str, source: str) -> None:
+    """Read-only admission using recovered runtime material, not DBA inputs."""
+    from app.security.native_server_startup import read_native_startup_material
+
+    runtime, options = _external_runtime_operator(cluster_id, source, recovery=True)
+    material = read_native_startup_material(
+        os.environ,
+        external_migration=(options['system_id'], options['runtime_identity']),
+    )
+    if material.values['DATABASE_URL'] != runtime:
+        fail('External recovered runtime envelope differs')
+    external_recovery_provider_health(cluster_id)
+    external_runtime_admission(runtime, **options, require_admin=True)
+    external_recovery_provider_health(cluster_id)
+    if _external_runtime_operator(cluster_id, source, recovery=True) != (runtime, options):
+        fail('External recovered runtime input changed')
+
+
 def main() -> None:
     if os.getenv('APP_ENV') != 'production':
         fail('Server PostgreSQL admission requires production APP_ENV')
+    if len(sys.argv) == 4 and sys.argv[1] == 'external-recovery-runtime-preflight':
+        try:
+            external_recovery_runtime_preflight(sys.argv[2], sys.argv[3])
+            print('EXTERNAL_RECOVERY_RUNTIME_PREFLIGHT=PASS; read-only')
+        except Exception:
+            raise RuntimeError('External recovery runtime preflight failed; preserve target') from None
+        return
+    if len(sys.argv) == 4 and sys.argv[1] == 'external-recovery-registration-verify':
+        try:
+            external_recovery_registration_verify(sys.argv[2], sys.argv[3])
+        except Exception:
+            raise RuntimeError('External recovery registration verification failed; preserve target') from None
+        return
+    if len(sys.argv) == 4 and sys.argv[1] == 'external-committed-recovery-admission':
+        try:
+            external_committed_recovery_database_admission(sys.argv[2], sys.argv[3])
+            print('EXTERNAL_COMMITTED_RECOVERY_SQL=PASS')
+        except Exception:
+            raise RuntimeError('External committed recovery admission failed; preserve target') from None
+        return
+    if len(sys.argv) == 4 and sys.argv[1] == 'external-recovery-candidate-admission':
+        try:
+            digest = external_recovery_candidate_admission(sys.argv[2], sys.argv[3], sys.stdin.buffer.read(16385))
+            print('EXTERNAL_POSTGRES_RECOVERY_SQL_SHA256=' + digest)
+        except Exception:
+            raise RuntimeError('External recovery candidate admission failed; preserve DBA custody') from None
+        return
+    if len(sys.argv) == 4 and sys.argv[1] == 'external-recovery-database-admission':
+        try:
+            external_recovery_database_admission(sys.argv[2], sys.argv[3])
+        except Exception:
+            raise RuntimeError('External recovery database admission failed; preserve DBA custody') from None
+        return
+    if len(sys.argv) == 4 and sys.argv[1] in ('external-first-admin', 'external-runtime-verify'):
+        try:
+            external_first_admin(sys.argv[2], sys.argv[3], verify_only=sys.argv[1] == 'external-runtime-verify')
+        except Exception:
+            raise RuntimeError('External first administrator or runtime verification failed; preserve target') from None
+        return
+    if len(sys.argv) == 5 and sys.argv[1] == 'external-registration':
+        try:
+            external_registration(sys.argv[2], sys.argv[3], phase=sys.argv[4])
+        except Exception:
+            raise RuntimeError('External native registration failed; preserve target and independent custody') from None
+        return
     mode = sys.argv[1] if len(sys.argv) == 2 else ''
+    if mode == 'external-preinit-authority':
+        import json
+        import re
+
+        source = os.environ.get('APP_BUILD_SHA', '')
+        image = os.environ.get('KAORI_IMAGE', '')
+        if not re.fullmatch(r'[0-9a-f]{40}', source) or not re.fullmatch(
+            r'[A-Za-z0-9][A-Za-z0-9._:/-]*@sha256:[0-9a-f]{64}',
+            image,
+        ):
+            fail('Exact external operator candidate identity required')
+        print(
+            json.dumps(
+                {'database': external_preinit_authority(), 'source': source, 'application_image': image}, sort_keys=True
+            )
+        )
+        return
+    if mode == 'external-preflight':
+        external_preflight_inputs()
+        print('EXTERNAL_POSTGRES_PREFLIGHT=PASS; lifecycle qualification still required')
+        return
+    if mode == 'native-bootstrap':
+        native_fresh_role_bootstrap()
+        return
     if mode not in {'bootstrap', 'cutover', 'migrator', 'grant', 'runtime'}:
-        fail('Usage: server_database_boundary.py bootstrap|cutover|migrator|grant|runtime')
-    runtime_url = parsed_url('DATABASE_URL', 'kaori_runtime')
+        fail(
+            'Usage: server_database_boundary.py bootstrap|native-bootstrap|external-preflight|external-preinit-authority|cutover|migrator|grant|runtime'
+        )
+    if mode == 'runtime' and os.getenv('KAORI_POSTGRES_DEPLOYMENT_PROFILE') == 'external':
+        runtime_url, _ = external_normal_runtime_authority()
+        with closing(external_normal_runtime_connect(runtime_url)):
+            pass
+        print('PASS: restricted External PostgreSQL runtime and immutable evidence admitted')
+        return
+    runtime_url = runtime_database_url()
     if mode == 'runtime':
         with closing(psycopg2.connect(runtime_url, connect_timeout=5)) as conn:
             with conn.cursor() as cursor:

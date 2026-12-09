@@ -31,6 +31,7 @@ def test_minio_connection(values: MinioRegistrationInput) -> MinioConnectionResu
         addressing_style=values.addressing_style,
         timeout=values.timeout,
         verify_ssl=values.verify_ssl,
+        tls_ca_pem=values.tls_ca_pem,
     )
     # Registration Test Connection proves endpoint/authentication/S3 access only.
     # Product identity and release compatibility remain authoritative Core Validation evidence.
@@ -75,6 +76,7 @@ def create_minio_instance(values: MinioRegistrationInput) -> MinioInstance:
     instance.addressing_style = values.addressing_style
     instance.timeout = values.timeout
     instance.verify_ssl = values.verify_ssl
+    instance.tls_ca_pem = values.tls_ca_pem
     instance.declared_release = values.declared_release
     db.session.add(instance)
     db.session.flush()
@@ -128,6 +130,7 @@ def update_minio_instance(instance: MinioInstance, values: MinioRegistrationInpu
             instance.region != values.region,
             instance.addressing_style != values.addressing_style,
             instance.verify_ssl != values.verify_ssl,
+            instance.tls_ca_pem != values.tls_ca_pem,
             instance.declared_release != values.declared_release,
         )
     )
@@ -140,9 +143,13 @@ def update_minio_instance(instance: MinioInstance, values: MinioRegistrationInpu
             instance.addressing_style != values.addressing_style,
             instance.timeout != values.timeout,
             instance.verify_ssl != values.verify_ssl,
+            instance.tls_ca_pem != values.tls_ca_pem,
             instance.declared_release != values.declared_release,
         )
     )
+
+    if instance.endpoint != values.endpoint or instance.tls_ca_pem != values.tls_ca_pem:
+        test_minio_connection(values)
 
     canonical = instance.integration_instance
     asset = instance.object_storage_system
@@ -161,6 +168,7 @@ def update_minio_instance(instance: MinioInstance, values: MinioRegistrationInpu
     instance.addressing_style = values.addressing_style
     instance.timeout = values.timeout
     instance.verify_ssl = values.verify_ssl
+    instance.tls_ca_pem = values.tls_ca_pem
     instance.declared_release = values.declared_release
 
     if connection_changed:

@@ -7,16 +7,7 @@ from wtforms.validators import ValidationError
 
 from app.access.rbac.decorators import permission_required
 from app.common.http import htmx_target, is_htmx_request
-from app.infrastructure_automation.kubernetes.execution_compatibility import (
-    assess_kubespray_execution_compatibility,
-)
-from app.infrastructure_automation.kubernetes.plan_currentness import (
-    committed_kubespray_plan_currentness,
-)
-from app.infrastructure_automation.kubernetes.plan_dispatch import (
-    KubesprayPlanNotQualified,
-    dispatch_kubespray_plan_review,
-)
+from app.common.kubespray_contracts import KubesprayPlanNotQualified
 from app.integrations.binding_web import binding_response as _binding_response
 from app.integrations.domain_service import (
     BindingRegistryFilters,
@@ -29,21 +20,31 @@ from app.integrations.observability.metrics_source.application.registration_web 
 )
 from app.integrations.observability.metrics_source.providers import provider_definitions
 from app.integrations.orchestration.configuration_automation.frontpage import build_ansible_frontpage
-from app.integrations.orchestration.configuration_automation.providers.ansible.forms import AnsibleSourceConnectionForm
+from app.integrations.orchestration.configuration_automation.providers.ansible.forms import (
+    AnsibleSourceConnectionForm,
+    _ansible_connection_form_values,
+    _ansible_registration_validation_message,
+    preserve_historical_source_choices,
+)
 from app.integrations.orchestration.configuration_automation.providers.ansible.preflight import (
-    committed_kubespray_preflight,
+    committed_automation_review_context,
+    dispatch_kubespray_plan_review,
 )
 from app.integrations.orchestration.configuration_automation.providers.ansible.proof import (
     issue_source_proof,
     verified_source_proof,
 )
 from app.integrations.orchestration.configuration_automation.providers.ansible.service import (
+    SourceRevalidationDenied,
     bound_kubernetes_targets,
     commit_source_revalidation,
     connection_jobs,
     get_connection,
     save_source_connection,
+    source_update_allowed,
+    source_update_scope,
     source_validation_posture,
+    update_source_connection,
 )
 from app.integrations.orchestration.container_orchestrator.routes import (
     _capsule_rbac_feedback_response as _capsule_rbac_feedback_response,
@@ -87,6 +88,7 @@ from app.integrations.orchestration.container_orchestrator.routes import (
 from app.integrations.orchestration.container_orchestrator.routes import (
     kubernetes_runtime_refresh_status as kubernetes_runtime_refresh_status,
 )
+from app.integrations.origin_approval import PROVIDERS, decide_origin, list_origin_approvals
 from app.integrations.overview_workspace import build_integrations_overview
 from app.integrations.provider_matrix import provider_kinds
 from app.integrations.route_common import integrations_bp
@@ -97,10 +99,12 @@ from app.integrations.service import (
     build_metrics_source_page,
 )
 from app.integrations.source_control.source_control.providers.github.public_automation_source import (
+    SOURCE_CANDIDATE_SHA,
     AutomationSourceRejected,
     verify_public_kubespray_source,
 )
 from app.integrations.taxonomy import get_domain_definition
+from app.models.integration import IntegrationInstance
 from app.platform_operations.jobs.dispatcher import JobWorkerUnavailable
 from app.platform_operations.notifications.feedback import OperationalDeliveryPolicy
 from app.platform_operations.notifications.service import (
@@ -128,6 +132,40 @@ def overview() -> ResponseReturnValue:
     return render_template('integrations/overview.html', **context)
 
 
+@integrations_bp.route('/origin-approvals', methods=['GET', 'POST'])
+@permission_required('integrations.manage')
+@permission_required('system.manage')
+def origin_approvals() -> ResponseReturnValue:
+    error = None
+    if request.method == 'POST':
+        try:
+            validate_csrf(request.form.get('csrf_token'))
+            action = request.form.get('action')
+            if action not in ('approve', 'revoke') or request.form.get('acknowledge') != 'yes':
+                raise ValueError('Explicit network admission acknowledgement is required.')
+            decide_origin(
+                str(request.form.get('provider') or ''),
+                str(request.form.get('origin') or ''),
+                approved=action == 'approve',
+                evidence_reference=str(request.form.get('evidence_reference') or ''),
+            )
+        except (ValueError, ValidationError, SQLAlchemyError):
+            error = 'Origin decision denied. Verify exact HTTPS origin, authority and evidence.'
+        else:
+            return redirect(url_for('integrations.origin_approvals'))
+    rows, pagination = list_origin_approvals(
+        page=request.args.get('page', 1, type=int) or 1,
+        per_page=5,
+    )
+    return render_template(
+        'integrations/origin_approvals.html',
+        rows=rows,
+        pagination=pagination,
+        providers=PROVIDERS,
+        error=error,
+    )
+
+
 def _render_domain_page(domain_key: str) -> ResponseReturnValue:
     is_workspace_partial = is_htmx_request() and htmx_target() == 'domain-workspace'
     context = build_integration_domain_page(
@@ -149,6 +187,9 @@ def _render_domain_page(domain_key: str) -> ResponseReturnValue:
         ),
         include_capabilities=not is_workspace_partial,
     )
+    from app.integrations.secrets_management.secrets_pki.providers.openbao.service import local_provider_enabled
+
+    context['openbao_local_enabled'] = local_provider_enabled()
     if is_workspace_partial:
         return render_template('integrations/partials/_domain_workspace.html', **context)
     return render_template('integrations/domain.html', **context)
@@ -203,38 +244,35 @@ def _ansible_registration_feedback(*, event_type: str, status: str, title: str, 
     )
 
 
-def _ansible_registration_validation_message(form: AnsibleSourceConnectionForm) -> str:
-    """Return safe labels, never user-entered values or raw validation errors."""
-    if 'csrf_token' in form.errors:
-        return 'Form session expired. Reload the page and retry Validate Source.'
-    labels = {
-        'name': 'Connection Name',
-        'environment': 'Environment',
-        'description': 'Description',
-        'profile_key': 'Automation Profile',
-        'repository': 'Git Repository',
-        'revision': 'Git Commit SHA',
-        'ansible_core_version': 'Ansible Core Version',
-        'ansible_runner_version': 'Ansible Runner Version',
-        'kubespray_release': 'Kubespray Release',
-        'execution_environment_digest': 'Execution Environment Digest',
-    }
-    invalid = [label for field, label in labels.items() if field in form.errors]
-    if not invalid:
-        return 'Review required fields before continuing.'
-    visible = ', '.join(invalid[:3])
-    suffix = f' (+{len(invalid) - 3} other fields)' if len(invalid) > 3 else ''
-    return f'Review required fields: {visible}{suffix} before continuing.'
-
-
 @integrations_bp.route('/ansible/connections/new', methods=['GET', 'POST'])
 @permission_required('integrations.manage')
 def ansible_new_connection() -> ResponseReturnValue:
     """Register only after immutable Git source proof; use shared operational feedback."""
-    form = AnsibleSourceConnectionForm()
+    return _ansible_source_form()
+
+
+@integrations_bp.route('/ansible/connections/<int:instance_id>/configure', methods=['GET', 'POST'])
+@permission_required('integrations.manage')
+def ansible_connection_configure(instance_id: int) -> ResponseReturnValue:
+    connection = get_connection(instance_id)
+    if connection is None:
+        abort(404)
+    return _ansible_source_form(connection)
+
+
+def _ansible_source_form(connection: IntegrationInstance | None = None) -> ResponseReturnValue:
+    scope = source_update_scope(connection) if connection is not None else ''
+    editable = connection is None or source_update_allowed(connection)
+    form = AnsibleSourceConnectionForm(
+        data=_ansible_connection_form_values(connection) if connection is not None else None
+    )
+    if connection is not None:
+        preserve_historical_source_choices(form, _ansible_connection_form_values(connection))
     proof = ''
     if request.method == 'POST':
         action = str(request.form.get('action') or '').strip()
+        if connection is not None and (not editable or request.form.get('configuration_scope') != scope):
+            abort(409)
         if not form.validate_on_submit():
             _ansible_registration_feedback(
                 event_type='ansible_source_registration_input_rejected',
@@ -263,7 +301,7 @@ def ansible_new_connection() -> ResponseReturnValue:
                 if action == 'test':
                     try:
                         evidence = verify_public_kubespray_source(values.repository, values.revision)
-                        proof = issue_source_proof(values, evidence, int(current_user.id))
+                        proof = issue_source_proof(values, evidence, int(current_user.id), scope=scope)
                     except (AutomationSourceRejected, ValueError):
                         _ansible_registration_feedback(
                             event_type='ansible_source_validation_failed',
@@ -281,7 +319,7 @@ def ansible_new_connection() -> ResponseReturnValue:
                         )
                 else:
                     evidence = verified_source_proof(
-                        str(form.source_test_proof.data or ''), values, int(current_user.id)
+                        str(form.source_test_proof.data or ''), values, int(current_user.id), scope=scope
                     )
                     if evidence is None:
                         _ansible_registration_feedback(
@@ -292,7 +330,16 @@ def ansible_new_connection() -> ResponseReturnValue:
                         )
                     else:
                         try:
-                            connection = save_source_connection(values, evidence=evidence)
+                            if connection is None:
+                                connection = save_source_connection(values, evidence=evidence)
+                            else:
+                                connection = update_source_connection(
+                                    connection.id,
+                                    values,
+                                    evidence=evidence,
+                                    expected_scope=scope,
+                                    user_id=int(current_user.id),
+                                )
                         except SQLAlchemyError:
                             current_app.logger.exception('Ansible source connection registration failed.')
                             _ansible_registration_feedback(
@@ -310,16 +357,22 @@ def ansible_new_connection() -> ResponseReturnValue:
                                 message=(
                                     'An automation connection with this name already exists. Choose another name.'
                                     if duplicate
-                                    else 'Registration was rejected by the reviewed source policy. '
-                                    'Run Validate Source again.'
+                                    else 'Configuration changed, has dependent evidence, or failed source policy. '
+                                    'Reload the connection and review before retrying.'
                                 ),
                             )
                         else:
                             record_operational_activity(
                                 user_id=int(current_user.id),
-                                event_type='ansible_source_connection_registered',
+                                event_type=(
+                                    'ansible_source_connection_updated'
+                                    if scope
+                                    else 'ansible_source_connection_registered'
+                                ),
                                 status='success',
-                                title='Ansible Source Connection Registered',
+                                title='Ansible Source Connection Updated'
+                                if scope
+                                else 'Ansible Source Connection Registered',
                                 message='Git source was checked; remote execution and provider readiness are not enabled.',
                                 action_url=url_for('integrations.ansible_connection_detail', instance_id=connection.id),
                                 action_label='Open Ansible Connection',
@@ -334,6 +387,11 @@ def ansible_new_connection() -> ResponseReturnValue:
         'integrations/orchestration/configuration_automation/providers/ansible/form.html',
         form=form,
         source_test_proof=proof,
+        configure_mode=connection is not None,
+        edit_allowed=editable,
+        configuration_scope=scope,
+        approved_source_revision=SOURCE_CANDIDATE_SHA,
+        connection=connection,
         notification_context=get_navigation_notification_context(user_id=int(current_user.id)),
     )
 
@@ -360,17 +418,13 @@ def ansible_connection_detail(instance_id: int) -> ResponseReturnValue:
         if is_htmx_request() and htmx_target() == 'ansible-inventory-registry'
         else 'integrations/orchestration/configuration_automation/providers/ansible/detail.html'
     )
-    preflight = committed_kubespray_preflight(connection)
+    review_context = committed_automation_review_context(connection)
     return render_template(
         template,
         connection=connection,
         source=connection.metadata_json or {},
         source_posture=source_validation_posture(connection),
-        kubespray_preflight=preflight.presentation(),
-        kubespray_execution_compatibility=assess_kubespray_execution_compatibility(
-            connection, preflight
-        ).presentation(),
-        kubespray_plan_currentness=committed_kubespray_plan_currentness(connection, preflight=preflight).presentation(),
+        **review_context,
         can_generate_review_plan=bool(
             connection.enabled and getattr(current_user, 'has_permission', lambda _: False)('jobs.execute')
         ),
@@ -468,20 +522,26 @@ def ansible_revalidate_source(instance_id: int) -> ResponseReturnValue:
         source_validation = evidence.as_dict()
         state = 'success'
         message = 'Git source files reverified. Host access and execution remain blocked.'
-    commit_source_revalidation(connection, evidence=source_validation)
+    event_type = 'ansible_source_revalidated'
+    try:
+        commit_source_revalidation(connection, evidence=source_validation)
+    except SourceRevalidationDenied as exc:
+        state = 'warning'
+        message = str(exc)
+        event_type = 'ansible_source_revalidation_blocked'
     record_operational_activity(
         user_id=int(current_user.id),
-        event_type='ansible_source_revalidated',
+        event_type=event_type,
         status=state,
         title='Ansible Source Validation',
         message=message,
-        action_url=url_for('integrations.ansible_connection_detail', instance_id=connection.id) + '#validation',
+        action_url=url_for('integrations.ansible_connection_detail', instance_id=instance_id) + '#validation',
         action_label='Review Validation',
         action_icon='scan-search',
-        metadata={'provider': 'ansible', 'instance_id': connection.id},
+        metadata={'provider': 'ansible', 'instance_id': instance_id},
         queue_feedback=True,
     )
-    return redirect(url_for('integrations.ansible_connection_detail', instance_id=connection.id) + '#validation')
+    return redirect(url_for('integrations.ansible_connection_detail', instance_id=instance_id) + '#validation')
 
 
 @integrations_bp.get('/observability')
@@ -523,6 +583,7 @@ _PROVIDER_REGISTRATION_ENDPOINTS = {
     ('object_storage', 'minio'): 'minio.new_instance',
     ('registry', 'harbor'): 'harbor.new_instance',
     ('secrets_pki', 'vault'): 'vault.new_instance',
+    ('secrets_pki', 'openbao'): 'openbao.new_instance',
     ('source_control', 'github'): 'github_source.new_connection',
 }
 
@@ -537,6 +598,8 @@ def choose_integration_provider(integration_type: str) -> ResponseReturnValue:
     kinds = sorted(provider_kinds(integration_type), key=lambda kind: (not kind.available, kind.label.casefold()))
     if not kinds:
         abort(404)
+
+    from app.integrations.secrets_management.secrets_pki.providers.openbao.service import local_provider_enabled
 
     domain = get_domain_definition(kinds[0].domain_key)
     providers = [
@@ -553,7 +616,9 @@ def choose_integration_provider(integration_type: str) -> ResponseReturnValue:
             'available': kind.available,
             'registration_url': (
                 url_for(_PROVIDER_REGISTRATION_ENDPOINTS[(kind.integration_type, kind.key)])
-                if kind.available and (kind.integration_type, kind.key) in _PROVIDER_REGISTRATION_ENDPOINTS
+                if kind.available
+                and (kind.integration_type, kind.key) in _PROVIDER_REGISTRATION_ENDPOINTS
+                and (kind.key != 'openbao' or local_provider_enabled())
                 else None
             ),
         }

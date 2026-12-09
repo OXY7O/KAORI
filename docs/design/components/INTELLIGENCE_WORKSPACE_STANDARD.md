@@ -162,3 +162,194 @@ The Rule Catalog Summary title carries the existing `table_label.metadata_label(
 - Alert Operations Workspace uses the existing title-level `info_tip.render(variant='guide')` to explain provider ownership, case recovery versus closure, and conditional committed evidence / last-good snapshot guidance. Remove duplicate bottom callouts; retain visible snapshot and evidence posture, including a last-good warning when applicable. Concise supporting copy must not imply verified closure.
 - Under #5228, replace the generic Vault Provider Cases shortcut with the shared Central Alert Intelligence domain → provider → authorized instance context and shared Active Alerts registry. Preserve the existing scoped read adapter, dual permission / instance-policy / audit contracts (#2817, #2821) and legacy deep links; no provider-specific navigation. Show only authorized exact-instance options, sanitized committed records, last-observed source state, and an explicit read-only status; unsupported lifecycle metrics are unavailable and tabs Reserved Plan. Provider admission remains default-disabled (#2813); #5229 and #5230 own lifecycle and additional-provider qualification. Live integrated HV-12 / HV-09 acceptance remains required.
 - Missing Registry correlation uses a single shared actionable empty state when no recommendation records exist; retain genuine evaluator-unavailable, filter and incomplete-evidence distinctions, and show the source-qualified correlation advisory beside actual findings. The Runtime Usage CTA requires its existing Registry view permission. No evaluator or source semantics change; #5148 owns the separate evaluator-readiness correction.
+
+
+### Alert Intelligence coverage reference
+
+Keep Cross-Domain Alert Coverage on demand in the Overview Operational
+Readiness footer as **Alert Coverage**, alongside Notification Channels and
+Data Lifecycle. All three use shared table action button styling
+(`action_classes(size='header')`). Group them under **Quick Actions** in
+a single-column, full-width stack with aligned left icons and labels, equal
+minimum heights and consistent spacing at every viewport width. Do not use
+free wrapping that leaves an orphan action. Keep the Guide in the workspace
+title. The provider Lifecycle Readiness and blocked Overview
+surfaces retain the same coverage button without adding new navigation links.
+Reuse the shared native-dialog controller (the informational pattern accepted
+in #3348). A single responsive
+provider list retains origin, implementation state, and evidence limitations.
+Do not display a permanent coverage matrix below operational readiness, or
+repeat the dialog in provider-specific/blocked scope content. Coverage describes
+implementation paths only, not connected instances, health, permissions or
+runtime acceptance. Preserve the existing Notification Channels and Data
+Lifecycle navigation.
+
+
+### Alert Intelligence Overview balance
+
+The recommendation-origin Lifecycle Control and Operational Readiness panels
+share the wide-screen grid row. Lifecycle Control uses a flex-column shell
+with a two-by-two, equal-row metric grid that fills the available panel body;
+small screens use one column and the outer panels stack naturally. Retain the
+four existing committed metrics and status indicators, with no artificial
+spacer, fixed-height filler, or new evidence claims. Keep Quick Actions in the
+Operational Readiness footer. The Alert Operations Snapshot remains a separate
+four-indicator summary.
+
+
+### Alert Intelligence tab section introductions
+
+After the shared Alert Operations Summary, render one plain contextual title
+and concise description before the Alert Operations Workspace on every tab.
+Reuse `components/section_intro.html` (as in Recommendation Review and
+Intelligence Assessment), with the owning card title and Guide unchanged.
+The server-selected tab controls the introduction; it updates within the
+existing HTMX page boundary and remains present for blocked provider scopes.
+Do not add another card, Hero, status indicator, or unsupported capability
+claim to the introduction.
+
+
+### Active Alert review layout
+
+Use a shared block header and single divided metric grid for Active Alert
+Triage. Place static triage guidance in the existing workspace Guide rather
+than a separate colored callout. The queue header is followed directly by
+the canonical Search, Severity, Source State, and Workflow filter bar.
+Do not duplicate these controls with Quick Views or preset links. Preserve selected scope,
+rows per page, Review actions and existing provider qualification boundaries.
+The Alert identity cell uses wrapped title and asset/namespace context, a
+muted full Case ID, and no duplicate source origin (shown in the Source
+column). Long names and identifiers must wrap without losing content; narrow
+screens retain the table's horizontal scroll. No new alert data or controls.
+
+
+### Alert Case modal evidence layout
+
+Operational Evidence facts use a content-aware grid: one fact fills the
+entire row, two share it, three use a balanced responsive layout, and four
+use four columns at wide viewports. Never leave colored empty grid cells.
+Activity & Delivery Evidence uses matching flexible panel headers, shared
+row geometry for current and expanded records, wrap-safe text, aligned
+history disclosures, and bounded internal scrolling. Match title-line
+minimum heights to semantic status labels. At the side-by-side breakpoint,
+equal nonempty recent lists share explicit, max-content CSS subgrid tracks
+for headers and recent rows only. Earlier history disclosures occupy separate
+sibling grid items in the next parent row, aligned at the top; expanding one
+must not resize or move either recent panel or the opposite disclosure.
+Keep the history visually connected to its recent card, retain natural heights
+for independent unequal or unavailable streams, and stack in reading order on
+small screens. Never synthesize records or imply event pairing. Display timeline events
+newest first within their existing recent/older groups. Preserve delivery
+journal ordering, timestamps, qualification states and per-record attempt
+counts. Label generic bounded delivery totals as records, not attempts;
+scoped qualified delivery retains its actual attempt count. No change to
+admission, stored evidence, recovery or delivery authority.
+
+
+### Routing workspace guidance
+
+Keep recommendation-origin Routing Guidance in the existing Alert Operations
+Workspace Guide on the Routing & Channels tab. Do not repeat it as a
+permanent colored callout below routing metrics. Provider-origin guidance
+retains its independently qualified delivery and scope boundaries.
+
+
+### Routing channel readiness summary
+
+Keep the recommendation-origin Routing & Channels workspace table-led. The
+Channel Readiness card shows only total, eligible and unavailable counts from
+the existing channel option projection, respecting the Registry eligibility
+boundary. View Channels opens the shared native read-only dialog with a canonical
+server-backed search/readiness filter and default five-row pagination.
+Inside the dialog use a compact directory rather than a nested table/card:
+one title row with Results and Guide, visible filters, divided channel
+list items with icon, one-line identity, provider and lifecycle status
+metadata, and a distinct routing readiness label on the right. Allow
+responsive wrapping without table horizontal overflow. Retain the shared
+pagination footer and a bounded scrollable modal body. Modal requests swap
+only the registry and never push the parent URL. No credentials,
+destination values or management mutations are rendered in the modal. Keep
+Manage Channels as the link to Integrations, and keep Policy Registry visible.
+Provider-origin routing retains its separately authorized candidate registry.
+
+
+### Alert Intelligence Overview and operational context
+
+Overview is selector-free and read-only. Render lifecycle navigation, Hero,
+Summary, then the section heading and workspace, without a context bar before
+the Hero. Aggregate committed recommendation AlertCases across Kubernetes,
+Object Storage and Artifact Registry using the existing SQL read model and
+metric definitions under intelligence.view. Label the limited coverage:
+provider-origin cases require exact-instance grants and audited reads, and
+are excluded rather than represented as zero or live provider health. Overview
+navigation does not carry an asset filter; operational tabs establish their own
+scope. Keep Alert Coverage accessible.
+
+Operational tabs show compact committed scope metadata and a shared Change
+Scope action below the workspace header. Use the native scope dialog with
+Domain, Provider when applicable, and Asset Scope or Authorized Instance.
+Domain/provider changes refresh draft selector metadata only. Cancel leaves
+the committed scope unchanged; Apply rechecks exact option membership and
+refreshes Hero, Summary and workspace with the canonical scope URL. Preserve
+exact-instance authorization, independent policy filters and global template
+ownership. Overview remains selector-free, with no hidden scope dialog.
+
+Alert identity and resolved-case registry cells use one-line ellipsis for
+long titles and supporting metadata, with bounded column widths and full
+values preserved in native title attributes and the existing Review details.
+Keep the case ID, asset, namespace and source evidence available; do not
+truncate the underlying data or detail modal. Each identity metadata line
+remains independently readable and does not increase row height when long.
+
+
+### Alert registry title metadata
+
+Apply the existing table header authority in TABLE_AND_LABEL.md (#5345) to
+Alert Intelligence registries: Title → actual Results → contextual Guide.
+Use shared result_count and info_tip components. Keep the right-hand action
+area for controls, not metadata. Counts use the filtered registry total (or
+the actual number of available template variants); never count only the
+current paginated rows. Preserve the existing scope and evidence boundaries.
+
+
+### Routing policy editor
+
+Keep the resource-detail summary rail compact: show the starting editor
+context and initial-scope eligible channel count; do not repeat source or
+mode already visible in the header. The selected Domains and Severities
+fields, not the editor context, define the policy. Use a single divided,
+bounded scrollable channel choice list with accessible checkboxes, full
+names/destination tooltips and existing eligibility/disabled rules. Channel
+candidate counts describe initial scope, not a live authorization decision.
+Align cadence inputs and checkbox controls by the grid bottom edge, using
+identical h-10 control heights rather than compensating top padding. Limit
+the channel body to 12rem, with the list header and search (outside the
+scroll area) always visible. Use the segmented scope layout: stacked,
+individually bordered Domain and Severity groups on the left and the wider
+Notification Channels panel on the right; stack responsively on smaller
+screens. Show the live count of enabled checked channel inputs alongside
+the initial-scope eligible count. Filter existing rows with Alpine x-show;
+never remove or disable selections because of search. Provide a no-match
+state. Do not submit the search query or change routing eligibility. Small
+inventories retain natural height.
+Use a shared section header for optional exact label matchers with the
+shared Optional metadata label. Use two aligned, bordered panels on desktop,
+stacked on smaller screens: the native matcher textarea with a One per line
+label and non-interactive example labels, and a neutral guidance panel with
+three concise matching rules. Examples are illustrative, not prefilled or
+submitted values. Keep the existing exact-match serialization, accessible
+helper association and collapsed native Policy Checklist below. Retain
+existing form fields, CSRF, permission checks and save validation.
+
+
+### Recommendation routing mode
+
+Routing & Channels exposes the deployment-wide committed recommendation
+routing mode using a shared block header, current status and contextual Guide.
+Render three concise radio choices with an explicit Save action only for an
+operator with management permission. Preserve the selected workspace scope in
+the return URL; it does not narrow the global setting. Use the shared
+notification feedback path and revision-bound form. Show mode-specific
+unfiltered empty states; filtered emptiness must not imply missing policies.
+Channel readiness describes channel eligibility, not transport authorization;
+Registry explicit policy and Vault exact-instance boundaries remain visible.

@@ -1,7 +1,7 @@
+{% import "components/info_tip.html" as info_tip %}
 {% import "components/section_link_button.html" as section_link_button %}
 {% import "components/table_label.html" as table_label %}
 {% import "analytics/components/_analysis_surfaces.html" as overview_surface %}
-{% import "components/info_tip.html" as info_tip %}
 {% import "kubernetes/analytics/components/_scoped_link.html" as scoped_link %}
 {% set overview_capacity_guide %}
     {{ info_tip.render('kubernetes-analytics-overview-capacity-guide',
@@ -15,7 +15,7 @@
         placement='right', variant='guide') }}
 {% endset %}
 {% if not payload.capacity_snapshot.available|default(false) %}
-    {{ overview_surface.snapshot_unavailable('capacity', 'Worker Capacity Snapshot', 'The Analytics worker has not committed capacity evidence for the selected cluster and time range.', icon='server-cog', title_accessory=overview_capacity_guide) }}
+    {{ overview_surface.snapshot_unavailable('capacity', 'Worker Capacity Snapshot', 'The Analytics worker has not committed capacity evidence for the selected cluster and time range.', icon='server-cog', title_accessory=table_label.status_label('Snapshot Unavailable', 'unknown', size='compact') ~ overview_capacity_guide) }}
 {% else %}
     {% set capacity = payload.capacity_snapshot %}
     {% set recommendations = capacity.recommendations.value|default(0)|int %}
@@ -31,8 +31,8 @@
                 <div class="min-w-0">
                     <div class="flex flex-wrap items-center gap-2">
                         <h2 class="text-base font-semibold text-content-primary">Worker Capacity Snapshot</h2>
-                        {{ overview_capacity_guide }}
                         {{ table_label.status_label('Review Required' if recommendations > 0 else 'Normal', posture_tone) }}
+                        {{ overview_capacity_guide }}
                     </div>
                     <p class="mt-1 text-xs leading-5 text-content-secondary">Worker-only allocatable headroom and capacity recommendations for the selected analysis window.</p>
                 </div>

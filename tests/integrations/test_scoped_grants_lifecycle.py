@@ -1,16 +1,18 @@
 """#2724: scope grant transitions require independent approver and atomic audit."""
 
+from asyncio import CancelledError
 from datetime import UTC, datetime, timedelta
 
 import pytest
 from cryptography.fernet import Fernet
-from flask import Flask
+from flask import Flask, current_app
 
 from app.access import scope_policy, scoped_grants
 from app.extensions.db import db
 from app.models.identity import ExternalIdentityLink, IdentityProvider
 from app.models.integration import IntegrationInstance
 from app.models.notification import Notification
+from app.models.openbao import OpenBaoInstance
 from app.models.rbac import Permission, Role, RolePermission
 from app.models.scope_access import ScopeAccessPolicy, ScopeAccessPolicyRevision
 from app.models.user import User
@@ -36,6 +38,7 @@ def scope_store():
         ExternalIdentityLink.__table__,
         IntegrationInstance.__table__,
         VaultInstance.__table__,
+        OpenBaoInstance.__table__,
         ScopeAccessPolicy.__table__,
         ScopeAccessPolicyRevision.__table__,
         Notification.__table__,
@@ -48,6 +51,8 @@ def scope_store():
             Permission(key='roles.manage', module='access', action='manage'),
             Permission(key='users.manage', module='access', action='manage'),
             Permission(key='secrets_pki.view', module='secrets_pki', action='view'),
+            Permission(key='intelligence.view', module='intelligence', action='view'),
+            Permission(key='intelligence.decisions.create', module='intelligence', action='decisions.create'),
         ]
         db.session.add_all([role, viewer_role, *permissions])
         db.session.flush()
@@ -56,6 +61,7 @@ def scope_store():
                 RolePermission(role_id=role.id, permission_id=permissions[0].id),
                 RolePermission(role_id=role.id, permission_id=permissions[1].id),
                 RolePermission(role_id=viewer_role.id, permission_id=permissions[2].id),
+                RolePermission(role_id=viewer_role.id, permission_id=permissions[3].id),
             ]
         )
         actors = [
@@ -187,6 +193,53 @@ def test_audit_write_failure_rolls_back_approval(scope_store, monkeypatch):
     db.session.expire_all()
     assert db.session.get(ScopeAccessPolicy, policy.id).current_revision == 1
     assert ScopeAccessPolicyRevision.query.filter_by(policy_id=policy.id).count() == 1
+
+
+@pytest.mark.parametrize('transition', ['request', 'approve', 'revoke'])
+def test_interrupted_scope_grant_rolls_back_revision_and_staged_audit(scope_store, monkeypatch, transition):
+    ids = scope_store
+    policy_id = None
+    expected_revision = 0
+    if transition != 'request':
+        policy_id = _request(ids).id
+        expected_revision = 1
+    if transition == 'revoke':
+        scoped_grants.approve_scope_grant(policy_id=policy_id, approver_user_id=ids['approver'], expected_revision=1)
+        expected_revision = 2
+
+    audit_count = Notification.query.count()
+    original_audit = scoped_grants.stage_operational_activity
+    cancellation = CancelledError('scope grant interrupted')
+    events = []
+
+    def interrupt_after_audit(**kwargs):
+        original_audit(**kwargs)
+        db.session.flush()
+        events.append(kwargs['event_type'])
+        raise cancellation
+
+    monkeypatch.setattr(scoped_grants, 'stage_operational_activity', interrupt_after_audit)
+    with pytest.raises(CancelledError) as raised:
+        if transition == 'request':
+            _request(ids)
+        elif transition == 'approve':
+            scoped_grants.approve_scope_grant(
+                policy_id=policy_id, approver_user_id=ids['approver'], expected_revision=expected_revision
+            )
+        else:
+            scoped_grants.revoke_scope_grant(
+                policy_id=policy_id, actor_user_id=ids['requester'], expected_revision=expected_revision
+            )
+
+    assert raised.value is cancellation
+    assert len(events) == 1
+    assert not db.session().in_transaction()
+    assert Notification.query.count() == audit_count
+    assert ScopeAccessPolicyRevision.query.count() == expected_revision
+    if policy_id is None:
+        assert ScopeAccessPolicy.query.count() == 0
+    else:
+        assert db.session.get(ScopeAccessPolicy, policy_id).current_revision == expected_revision
 
 
 def test_foreign_mount_and_unauthorized_actor_fail_closed(scope_store):
@@ -395,11 +448,31 @@ def test_explicit_credential_use_role_still_cannot_use_metadata_scope(scope_stor
     assert result.policy_ref is None
 
 
-def _issuer_grant(ids, permission, *, provider='vault', state='active'):
+def _issuer_grant(ids, permission, *, provider='vault', state='active', monkeypatch=None):
     # Fixture-only rows: this is not a production grant writer.
     user = db.session.get(User, ids['viewer'])
     source = db.session.get(IntegrationInstance, ids['source'])
     source.provider_key = provider
+    if provider == 'openbao':
+        assert monkeypatch is not None
+        source.adapter_key = 'openbao_http_v1'
+        source.health_status = 'connected'
+        source.readiness_status = 'degraded'
+        monkeypatch.setenv('APP_ENV', 'development')
+        monkeypatch.setitem(current_app.config, 'APP_ENV', 'development')
+        monkeypatch.setenv('KAORI_LOCAL_OPENBAO_INVENTORY_PROVIDER_ID', str(source.id))
+        monkeypatch.setenv('KAORI_LOCAL_OPENBAO_INVENTORY_MOUNT', 'kv')
+        db.session.add(
+            OpenBaoInstance(
+                integration_instance_id=source.id,
+                ownership='external',
+                endpoint='https://bao.invalid',
+                cluster_id='4f6db34e-2042-4f0c-a385-a0d39582acb8',
+                auth_mount='approle',
+                role_id='fixture',
+                secret_id='test-only',
+            )
+        )
     role_permission = Permission(key=permission, module='secrets_pki', action=permission.split('.')[1])
     db.session.add(role_permission)
     db.session.flush()
@@ -431,10 +504,10 @@ def _issuer_grant(ids, permission, *, provider='vault', state='active'):
 
 @pytest.mark.parametrize('provider', ['vault', 'openbao'])
 @pytest.mark.parametrize('operation', ['request', 'approve', 'revoke'])
-def test_exact_issuer_scope_is_separate_from_metadata_and_worker_grants(scope_store, provider, operation):
+def test_exact_issuer_scope_is_separate_from_metadata_and_worker_grants(scope_store, provider, operation, monkeypatch):
     ids = scope_store
     permission = f'secrets_pki.{operation}_credential_issuer'
-    scope, policy = _issuer_grant(ids, permission, provider=provider)
+    scope, policy = _issuer_grant(ids, permission, provider=provider, monkeypatch=monkeypatch)
     result = scope_policy.evaluate_exact_issuer_scope(
         actor_user_id=ids['viewer'], scope=scope, permission_key=permission
     )
@@ -505,3 +578,162 @@ def test_issuer_scope_inactive_revision_denied(scope_store, state):
     assert not scope_policy.evaluate_exact_issuer_scope(
         actor_user_id=ids['viewer'], scope=scope, permission_key=permission
     ).allowed
+
+
+def _request_instance(ids, *, permission_key='secrets_pki.view', scope_level='instance'):
+    now = datetime.now(UTC)
+    request_grant = (
+        scoped_grants.request_vault_case_operator_grant
+        if permission_key == 'intelligence.decisions.create'
+        else scoped_grants.request_scope_grant
+    )
+    return request_grant(
+        actor_user_id=ids['requester'],
+        principal_user_id=ids['viewer'],
+        integration_instance_id=ids['source'],
+        scope_level=scope_level,
+        provider_namespace=None if scope_level == 'instance' else '',
+        mount=None if scope_level == 'instance' else 'kv',
+        validity=scoped_grants.ScopeGrantValidity(
+            effective_from=now - timedelta(minutes=1),
+            effective_until=now + timedelta(hours=1),
+        ),
+        reason_code='incident_response',
+    )
+
+
+def _approve_instance(ids, policy):
+    return scoped_grants.approve_scope_grant(policy_id=policy.id, approver_user_id=ids['approver'], expected_revision=1)
+
+
+def _operator_role(ids):
+    actor = db.session.get(User, ids['viewer'])
+    permission = Permission.query.filter_by(key='intelligence.decisions.create').one()
+    db.session.add(RolePermission(role_id=actor.role_id, permission_id=permission.id))
+    db.session.commit()
+
+
+def _operator_scope(ids):
+    decision = scope_policy.evaluate_exact_vault_instance_operator_scope(
+        actor_user_id=ids['viewer'], instance_id=ids['source']
+    )
+    db.session.rollback()
+    return decision
+
+
+def test_operator_scope_requires_two_independent_approved_instance_grants(scope_store):
+    ids = scope_store
+    _operator_role(ids)
+    read = _approve_instance(ids, _request_instance(ids))
+    assert not _operator_scope(ids).allowed
+    operator = _request_instance(ids, permission_key='intelligence.decisions.create')
+    assert not _operator_scope(ids).allowed
+    _approve_instance(ids, operator)
+    decision = _operator_scope(ids)
+    assert decision.allowed and decision.policy_ref == operator.id and decision.revision == 2
+    scoped_grants.revoke_scope_grant(policy_id=read.id, actor_user_id=ids['requester'], expected_revision=2)
+    assert not _operator_scope(ids).allowed
+
+
+def test_operator_grant_cannot_supply_read_scope_or_mount_scope(scope_store):
+    ids = scope_store
+    _operator_role(ids)
+    with pytest.raises(scoped_grants.ScopedGrantRejected):
+        _request_instance(ids, permission_key='intelligence.decisions.create', scope_level='vault_mount')
+    _approve_instance(ids, _request_instance(ids, permission_key='intelligence.decisions.create'))
+    assert not _operator_scope(ids).allowed
+    assert not scope_policy.evaluate_exact_vault_instance_case_scope(
+        actor_user_id=ids['viewer'], instance_id=ids['source']
+    ).allowed
+
+
+def test_operator_permission_absent_or_revoked_denies(scope_store):
+    ids = scope_store
+    with pytest.raises(scoped_grants.ScopedGrantRejected):
+        _request_instance(ids, permission_key='intelligence.decisions.create')
+    _operator_role(ids)
+    _approve_instance(ids, _request_instance(ids))
+    operator = _approve_instance(ids, _request_instance(ids, permission_key='intelligence.decisions.create'))
+    assert _operator_scope(ids).allowed
+    scoped_grants.revoke_scope_grant(policy_id=operator.id, actor_user_id=ids['requester'], expected_revision=2)
+    assert not _operator_scope(ids).allowed
+
+
+def test_operator_grant_ambiguity_denies_without_read_scope_regression(scope_store):
+    ids = scope_store
+    _operator_role(ids)
+    _approve_instance(ids, _request_instance(ids))
+    for _ in range(2):
+        _approve_instance(ids, _request_instance(ids, permission_key='intelligence.decisions.create'))
+    assert _operator_scope(ids).reason == 'ambiguous_scope'
+    assert scope_policy.evaluate_exact_vault_instance_case_scope(
+        actor_user_id=ids['viewer'], instance_id=ids['source']
+    ).allowed
+
+
+def test_operator_grant_approval_requires_independence_and_atomic_audit(scope_store, monkeypatch):
+    ids = scope_store
+    _operator_role(ids)
+    operator = _request_instance(ids, permission_key='intelligence.decisions.create')
+    with pytest.raises(scoped_grants.ScopedGrantRejected):
+        scoped_grants.approve_scope_grant(policy_id=operator.id, approver_user_id=ids['requester'], expected_revision=1)
+
+    def sink_failure(**_kwargs):
+        raise RuntimeError('persistence unavailable')
+
+    monkeypatch.setattr(scoped_grants, 'stage_operational_activity', sink_failure)
+    with pytest.raises(RuntimeError, match='persistence unavailable'):
+        _approve_instance(ids, operator)
+    assert db.session.get(ScopeAccessPolicy, operator.id).current_revision == 1
+    assert ScopeAccessPolicyRevision.query.filter_by(policy_id=operator.id).count() == 1
+
+
+def test_local_openbao_scope_is_independent_of_vault_and_material_use(scope_store, monkeypatch):
+    ids = scope_store
+    monkeypatch.setenv('APP_ENV', 'development')
+    monkeypatch.setitem(current_app.config, 'APP_ENV', 'development')
+    source = IntegrationInstance(
+        integration_type='secrets_pki',
+        provider_key='openbao',
+        adapter_key='openbao_http_v1',
+        name='Scope Test OpenBao',
+        enabled=True,
+        lifecycle_status='active',
+        health_status='connected',
+        readiness_status='degraded',
+    )
+    db.session.add(source)
+    db.session.flush()
+    db.session.add(
+        OpenBaoInstance(
+            integration_instance_id=source.id,
+            ownership='external',
+            endpoint='https://bao.invalid',
+            cluster_id='4f6db34e-2042-4f0c-a385-a0d39582acb8',
+            auth_mount='approle',
+            role_id='fixture',
+            secret_id='test-only',
+        )
+    )
+    db.session.commit()
+    monkeypatch.setenv('KAORI_LOCAL_OPENBAO_INVENTORY_PROVIDER_ID', str(source.id))
+    monkeypatch.setenv('KAORI_LOCAL_OPENBAO_INVENTORY_MOUNT', 'kv')
+    now = datetime.now(UTC)
+    policy = scoped_grants.request_scope_grant(
+        actor_user_id=ids['requester'],
+        principal_user_id=ids['viewer'],
+        integration_instance_id=source.id,
+        scope_level='openbao_mount',
+        provider_namespace='',
+        mount='kv',
+        validity=scoped_grants.ScopeGrantValidity(now - timedelta(minutes=1), now + timedelta(hours=1)),
+        reason_code='operational_access',
+    )
+    selector = dict(actor_user_id=ids['viewer'], instance_id=source.id, provider_namespace='', mount='kv')
+    assert not scope_policy.evaluate_exact_openbao_scope(**selector).allowed
+    scoped_grants.approve_scope_grant(policy_id=policy.id, approver_user_id=ids['approver'], expected_revision=1)
+    assert scope_policy.evaluate_exact_openbao_scope(**selector).allowed
+    assert not scope_policy.evaluate_exact_vault_scope(**selector).allowed
+    assert not scope_policy.evaluate_exact_openbao_scope(**{**selector, 'mount': 'other'}).allowed
+    monkeypatch.setenv('KAORI_LOCAL_OPENBAO_INVENTORY_MOUNT', 'other')
+    assert not scope_policy.evaluate_exact_openbao_scope(**selector).allowed

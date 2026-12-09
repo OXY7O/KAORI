@@ -26,7 +26,10 @@ def test_minio_provider_metrics_uses_one_admin_data_usage_snapshot() -> None:
     assert "params={'capacity': 'true'}" in client
     assert "payload.get('bucketsUsageInfo')" in client
     assert "'objectsCount' not in raw_usage" in client
-    assert 'def _coerce_non_negative_usage_counter(value: object) -> int | None:' in client
+    admin = read('app/integrations/storage/object_storage/providers/minio/admin.py')
+    assert 'def _coerce_non_negative_usage_counter(value: object) -> int | None:' in admin
+    assert '    _coerce_non_negative_usage_counter,' in client
+    assert 'def _coerce_non_negative_usage_counter(' not in client
     assert "_coerce_non_negative_usage_counter(raw_usage.get('size'))" in client
     assert "_coerce_non_negative_usage_counter(raw_usage.get('objectsCount'))" in client
     assert "int(raw_usage.get('size'))" not in client

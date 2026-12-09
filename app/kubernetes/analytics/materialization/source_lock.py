@@ -9,6 +9,7 @@ from typing import Any
 
 from flask import current_app
 from sqlalchemy import text
+from sqlalchemy.exc import SQLAlchemyError
 
 from app.extensions.db import db
 from app.integrations.observability.alert_source.providers.alertmanager.application.consumer import (
@@ -40,7 +41,7 @@ def _provider_lock_names(
     cluster_id: str,
     parameters: Mapping[str, Any] | None,
 ) -> tuple[str, ...]:
-    """Resolve stable provider locks without making resolution a new failure point.
+    """Resolve stable provider locks with a database-error fallback.
 
     Alert materialization can read Alertmanager and Metrics Source in one dataset
     (Alertmanager alerts plus Metrics Source anomaly candidates). Acquiring every
@@ -80,7 +81,7 @@ def _provider_lock_names(
                 )
                 if metrics_source.selected is not None:
                     lock_names.add(f'analytics-source:metrics_source:{metrics_source.selected.instance.id}')
-    except Exception:
+    except SQLAlchemyError:
         current_app.logger.warning(
             'Could not resolve provider-specific analytics query locks; using cluster fallback.',
             exc_info=True,

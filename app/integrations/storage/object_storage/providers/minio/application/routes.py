@@ -270,7 +270,7 @@ def edit_instance(instance_id: int) -> ResponseReturnValue:
     if form.validate_on_submit():
         try:
             updated = update_minio_instance(instance, form.to_input(existing_instance=instance))
-        except (CredentialEncryptionError, SQLAlchemyError, ValueError) as exc:
+        except (MinioConnectionError, CredentialEncryptionError, SQLAlchemyError, ValueError) as exc:
             logger.exception('Could not update MinIO connection %s.', instance_id)
             _queue_feedback(
                 event_type='minio_provider_update_failed',

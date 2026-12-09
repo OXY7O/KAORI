@@ -5,6 +5,8 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
+from sqlalchemy.exc import SQLAlchemyError
+
 from app.extensions.db import db
 from app.integrations.compatibility import (
     CompatibilityProfile,
@@ -18,7 +20,7 @@ from app.integrations.observability.metrics_source.adapters.prometheus_http.vali
     PROFILE_KEY as CORE_PROFILE_KEY,
 )
 from app.integrations.observability.metrics_source.adapters.prometheus_http.validation import validate_metrics_core
-from app.integrations.observability.metrics_source.exceptions import MetricsSourceError
+from app.integrations.observability.metrics_source.exceptions import MetricsQueryError, MetricsSourceError
 from app.integrations.observability.metrics_source.providers import provider_definition
 from app.integrations.observability.metrics_source.query_profiles.audit import PromQLProfileAuditor
 from app.models.metrics_source import MetricsSource
@@ -125,13 +127,22 @@ class PrometheusHttpRuntimeService:
                     'Runtime health is available. Run Full Validation to establish the metrics query API contract.'
                 )
             db.session.commit()
-        except Exception as exc:
+        except MetricsSourceError:
             db.session.rollback()
             config.last_checked_at = datetime.now(UTC)
             config.last_response_time_ms = None
             config.last_status = 'disconnected'
-            config.last_error = str(exc)[:1000]
-            db.session.commit()
+            config.last_error = (
+                'Metrics endpoint health check failed. Review connectivity, authentication, and the query response.'
+            )
+            try:
+                db.session.commit()
+            except SQLAlchemyError:
+                db.session.rollback()
+                raise
+            raise
+        except SQLAlchemyError:
+            db.session.rollback()
             raise
         return self._result_payload(config, response_time=time.perf_counter() - started)
 
@@ -213,7 +224,12 @@ class PrometheusHttpRuntimeService:
             )
 
         build_info = self.client.get_build_info()
-        endpoint_version = build_info.get('data', {}).get('version', 'unknown')
+        build_data = build_info.get('data', {})
+        if not isinstance(build_data, dict):
+            raise MetricsQueryError('Metrics Source returned malformed build information.')
+        endpoint_version = build_data.get('version', 'unknown')
+        if not isinstance(endpoint_version, str):
+            raise MetricsQueryError('Metrics Source returned a malformed version identity.')
         endpoint_product = definition.key
         endpoint_compatibility = evaluate_compatibility(
             endpoint_product,

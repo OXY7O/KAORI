@@ -28,7 +28,7 @@ from app.integrations.observability.metrics_source.routing import normalize_rout
 from app.integrations.observability.metrics_source.scope import KUBERNETES_CLUSTER_SCOPE
 from app.integrations.readiness import resolve_binding_operational_status
 from app.integrations.runtime.presentation import runtime_history_view, runtime_state_view
-from app.integrations.runtime.repository import paginate_runtime_history
+from app.integrations.runtime.repository import RuntimeHistoryFilters, paginate_runtime_history
 from app.models import Cluster, MetricsSource, ObjectStorageSystem
 from app.models.integration import IntegrationBinding, IntegrationInstance
 
@@ -216,9 +216,11 @@ def build_instance_context(
         str(instance.id),
         page=page,
         per_page=per_page,
-        trigger_type=history_trigger,
-        health_status=history_health,
-        readiness=history_readiness,
+        filters=RuntimeHistoryFilters(
+            trigger_type=history_trigger,
+            health_status=history_health,
+            readiness=history_readiness,
+        ),
     )
     provider_capability_rows: list[dict[str, Any]] = [
         _capability_row(assessment_map.get(key, {'key': key, 'status': 'not_observed'}))
@@ -289,9 +291,11 @@ def build_runtime_history_context(
         str(instance.id),
         page=page,
         per_page=per_page,
-        trigger_type=history_trigger,
-        health_status=history_health,
-        readiness=history_readiness,
+        filters=RuntimeHistoryFilters(
+            trigger_type=history_trigger,
+            health_status=history_health,
+            readiness=history_readiness,
+        ),
     )
     return runtime_history_view(rows, pagination=pagination)
 

@@ -1,0 +1,54 @@
+# Explicit, never normal lifecycle: individual old/new custody files only.
+# The host must hold both lifecycle locks and qualify all four pairs first.
+services:
+  native-recovery-operator:
+    user: "${KAORI_NATIVE_PROVIDER_USER:?Supply exact prepared provider owner}"
+    volumes:
+      - type: bind
+        source: /etc/kaori/targets/${KAORI_NEGATIVE_SOURCE_PROJECT:?Supply fenced original project}/proxy-identities/checkpoint/client.crt
+        target: /run/kaori/negative-custody/old-checkpoint/client.crt
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /etc/kaori/targets/${KAORI_NEGATIVE_SOURCE_PROJECT:?Supply fenced original project}/proxy-identities/checkpoint/client.key
+        target: /run/kaori/negative-custody/old-checkpoint/client.key
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /etc/kaori/targets/${KAORI_NEGATIVE_SOURCE_PROJECT:?Supply fenced original project}/proxy-identities/registration/client.crt
+        target: /run/kaori/negative-custody/old-registration/client.crt
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /etc/kaori/targets/${KAORI_NEGATIVE_SOURCE_PROJECT:?Supply fenced original project}/proxy-identities/registration/client.key
+        target: /run/kaori/negative-custody/old-registration/client.key
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${KAORI_SECRET_STORE_CONFIG_DIR:?Supply target provider config}/../proxy-identities/checkpoint/client.crt
+        target: /run/kaori/negative-custody/new-checkpoint/client.crt
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${KAORI_SECRET_STORE_CONFIG_DIR:?Supply target provider config}/../proxy-identities/checkpoint/client.key
+        target: /run/kaori/negative-custody/new-checkpoint/client.key
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${KAORI_SECRET_STORE_CONFIG_DIR:?Supply target provider config}/../proxy-identities/registration/client.crt
+        target: /run/kaori/negative-custody/new-registration/client.crt
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${KAORI_SECRET_STORE_CONFIG_DIR:?Supply target provider config}/../proxy-identities/registration/client.key
+        target: /run/kaori/negative-custody/new-registration/client.key
+        read_only: true
+        bind:
+          create_host_path: false

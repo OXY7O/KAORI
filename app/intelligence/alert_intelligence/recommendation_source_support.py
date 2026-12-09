@@ -13,6 +13,7 @@ from app.models.audit import AuditEvent
 from app.models.cluster import Cluster
 from app.models.integration import IntegrationBinding, IntegrationInstance
 from app.models.object_storage import ObjectStorageSystem
+from app.models.registry import RegistryCollectionState
 
 
 def _source_target(source_evidence: dict[str, Any], finding: dict[str, Any]) -> str:
@@ -238,6 +239,29 @@ def _binding_posture(integration_type: str, asset_type: str, asset_key: str) -> 
         .first()
     )
     return (True, '') if binding is not None else (False, 'source_unavailable')
+
+
+def _registry_collection_posture(asset_key: str, cutoff: datetime) -> tuple[bool, str]:
+    """Require a current, qualified committed registry observation before recovery."""
+    try:
+        identity = db.session.get(IntegrationInstance, int(asset_key))
+    except (TypeError, ValueError):
+        identity = None
+    if identity is None or identity.integration_type != 'registry':
+        return False, 'source_deleted'
+    if not identity.enabled or str(identity.lifecycle_status or '').lower() != 'active':
+        return False, 'source_unavailable'
+    if str(identity.readiness_status or '').lower() == 'blocked':
+        return False, 'source_unavailable'
+    collection = db.session.get(RegistryCollectionState, identity.id)
+    if (
+        collection is None
+        or collection.status != 'ready'
+        or collection.last_committed_at is None
+        or _as_utc(collection.last_committed_at) < cutoff
+    ):
+        return False, 'source_unavailable'
+    return True, ''
 
 
 def _source_unknown_summary(reason: str) -> str:

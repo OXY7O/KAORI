@@ -128,8 +128,10 @@ def sync_object_storage_inventory(
     system = instance.object_storage_system
     observed_at = datetime.now(UTC)
     current_stage = 'system lock'
+    system_id = system.id
+    committed = False
     try:
-        _lock_system_inventory_sync(system.id)
+        _lock_system_inventory_sync(system_id)
         # The configuration writer uses the same system-row lock. Refresh after
         # taking it so a queued job never collects using an obsolete endpoint.
         db.session.refresh(instance)
@@ -203,8 +205,7 @@ def sync_object_storage_inventory(
             **(canonical.metadata_json or {}),
             'object_storage_inventory_generation': source_generation,
         }
-        current_stage = 'commit'
-        db.session.commit()
+        current_stage = 'result preparation'
         result: ObjectStorageInventorySyncResult = {
             'created': summary['created'],
             'updated': summary['updated'],
@@ -220,20 +221,26 @@ def sync_object_storage_inventory(
         if reconciliation_evidence is not None:
             reconciliation_evidence['removed_bucket_count'] = summary['deleted']
             result['empty_reconciliation_evidence'] = reconciliation_evidence
-            logger.warning(
-                'Authorized Object Storage empty reconciliation committed for system %s: '
-                '%s prior assets, %s confirmations, actor %s.',
-                system.id,
-                previous_bucket_count,
-                2,
-                reconciliation_evidence['confirmed_by_user_id'],
+
+        current_stage = 'commit'
+        db.session.commit()
+        committed = True
+    finally:
+        if not committed:
+            db.session.rollback()
+            logger.error(
+                'Object-storage inventory synchronization failed for system %s during %s.',
+                system_id,
+                current_stage,
             )
-        return result
-    except Exception:
-        logger.exception(
-            'Object-storage inventory synchronization failed for system %s during %s.',
-            system.id,
-            current_stage,
+
+    if reconciliation_evidence is not None:
+        logger.warning(
+            'Authorized Object Storage empty reconciliation committed for system %s: '
+            '%s prior assets, %s confirmations, actor %s.',
+            system_id,
+            previous_bucket_count,
+            2,
+            reconciliation_evidence['confirmed_by_user_id'],
         )
-        db.session.rollback()
-        raise
+    return result

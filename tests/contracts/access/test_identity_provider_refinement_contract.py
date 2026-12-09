@@ -171,6 +171,35 @@ def test_identity_provider_form_family_reuses_shared_surface_and_semantic_author
         assert hook in selector
 
 
+def test_provider_form_headers_and_choices_share_theme_card_surface() -> None:
+    import re
+
+    from jinja2 import Environment
+
+    prefix = 'app/templates/access/identity_providers/'
+    for path, count in (
+        ('form.html', 1),
+        ('partials/_provider_selector.html', 1),
+        ('partials/_ldap_configuration.html', 2),
+        ('partials/_sso_configuration.html', 2),
+        ('partials/_provider_guidance.html', 2),
+    ):
+        source = read(prefix + path)
+        Environment().parse(source)
+        headers = re.findall(r'<header class="([^"]+)"', source)
+        assert len(headers) == count, path
+        assert all('bg-surface-card' in classes.split() for classes in headers), path
+        assert all('bg-surface-hover' not in classes.split() for classes in headers), path
+
+    selector = read(prefix + 'partials/_provider_selector.html')
+    assert '{% for definition in provider_options %}' in selector
+    assert 'flex h-full cursor-pointer flex-col' in selector
+    assert 'peer-checked:border-kaori-primary' in selector
+    assert 'peer-checked:bg-' not in selector
+    assert 'peer-focus-visible:ring-2' in selector
+    assert 'mt-auto pt-3 text-xs font-semibold text-content-secondary' in selector
+
+
 def test_uat_review2_idp_guidance_preserves_provider_authority_with_concise_copy() -> None:
     from jinja2 import Environment
 
@@ -240,7 +269,11 @@ def test_uat_review2_ldap_provider_choice_exposes_native_radio_and_visible_selec
     )
     assert 'configuration_profile: ldap' in definitions
     assert 'validate_tls_mode' in forms
-    assert 'Enabled LDAP providers require server, base DN, bind DN, and secret reference.' in forms
+    assert 'Enabled LDAP providers require server, base DN, bind DN, and a service credential.' in forms
+    assert 'required = [self.server_uri.data, self.base_dn.data, self.bind_dn.data]' in forms
+    assert 'not all(value and str(value).strip() for value in required)' in forms
+    assert 'self.bind_password.data or self.bind_password_env.data or self.existing_credential' in forms
+    assert "bind_password = PasswordField('Bind Password'" in forms
 
 
 def test_review3_provider_header_guides_replace_static_input_helpers() -> None:
@@ -271,15 +304,15 @@ def test_review3_provider_header_guides_replace_static_input_helpers() -> None:
     assert 'form.tls_mode.errors' in ldap
     assert 'for error in field.errors' in ldap
     assert 'form.client_id.errors' in sso
-    assert 'form.client_secret_env.errors' in sso
+    assert 'form.client_secret.errors' in sso
     assert 'data-admission-help' in sso
     assert 'data-jit-off-note' in sso
     assert 'form.jit_enabled.errors' in sso
     assert 'form.admission_values.errors' in sso
-    assert 'KAORI resolves the secret at runtime' in sso
+    assert 'KAORI encrypts it at rest and never displays it again' in sso
     assert '{query} is escaped before substitution' in ldap
     assert 'TLS Mode: choose encrypted LDAPS or StartTLS; plaintext is not available in this form.' in ldap
-    assert 'Bind Password Environment Variable: only its name; no secret value is persisted.' in ldap
+    assert 'Bind Password: write-only service credential, encrypted at rest.' in ldap
     for source in (form, ldap, sso):
         assert 'whitespace-nowrap' not in source
 
@@ -298,8 +331,10 @@ def test_review3_provider_guidance_steps_and_authority_notes() -> None:
 
     assert 'Register the exact KAORI callback URL as the authorized OAuth callback' in github
     assert 'authorized Google redirect URI' in google
-    assert 'runtime environment reference.' in github
-    assert 'runtime environment reference.' in google
+    for source in (github, google):
+        assert 'Enter the client ID and write-only secret in KAORI' in source
+        assert 'the secret is encrypted at rest.' in source
+        assert 'runtime environment reference.' not in source
     assert 'non-admin KAORI role' in github and 'approved external subjects' in github
     assert 'non-admin KAORI role' in google and 'verified email domains' in google
     assert "note='Directory owns credentials; KAORI governs access.'" in ldap

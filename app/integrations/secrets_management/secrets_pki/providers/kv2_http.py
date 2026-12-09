@@ -1,20 +1,20 @@
 from __future__ import annotations
 
 import os
+import re
+from contextlib import nullcontext
+from dataclasses import dataclass
 from time import perf_counter
 from typing import Any
 
 import requests
 
+from app.common.secret_provider_contracts import SecretProviderError as SecretProviderError
 from app.integrations.secrets_management.secrets_pki.providers.kv2_transport import (
     validate_auth_mount,
     validate_secret_endpoint,
 )
-
-
-class SecretProviderError(ValueError):
-    """Sanitized provider failure; never holds raw response or credentials."""
-
+from app.security.public_ca import scoped_public_ca, validate_public_ca
 
 _HEALTH_STATUS = {
     200: 'active',
@@ -28,6 +28,17 @@ _HEALTH_STATUS = {
 }
 
 
+@dataclass(frozen=True, slots=True, repr=False)
+class KV2TransportPolicy:
+    """Concrete provider origin and mutually exclusive CA trust sources."""
+
+    provider_label: str
+    allowed_origins_env: str
+    ca_bundle_env: str | None
+    committed_provider: str | None = None
+    tls_ca_pem: str | None = None
+
+
 class KV2HTTPTransport:
     """Shared HTTPS transport and unauthenticated status, independent of AppRole."""
 
@@ -35,18 +46,32 @@ class KV2HTTPTransport:
         self,
         *,
         endpoint: str,
-        provider_label: str,
-        allowed_origins_env: str,
-        ca_bundle_env: str,
+        policy: KV2TransportPolicy,
         namespace: str | None = None,
         timeout: int = 5,
     ) -> None:
-        if not allowed_origins_env or not ca_bundle_env:
-            raise SecretProviderError('A concrete provider transport policy is required.')
+        provider_label = policy.provider_label
+        allowed_origins_env = policy.allowed_origins_env
+        ca_bundle_env = policy.ca_bundle_env
+        committed_provider = policy.committed_provider
+        tls_ca_pem = policy.tls_ca_pem
+        if not allowed_origins_env or (ca_bundle_env == '') or (ca_bundle_env and tls_ca_pem is not None):
+            raise SecretProviderError('A concrete, unambiguous provider transport policy is required.')
+        if tls_ca_pem is not None:
+            try:
+                validate_public_ca(tls_ca_pem.encode('ascii'))
+            except (ValueError, UnicodeError, OSError) as exc:
+                raise SecretProviderError('Provider public CA is invalid.') from exc
         self.provider_label = provider_label
+        self.allowed_origins_env = allowed_origins_env
+        self.committed_provider = committed_provider
         self.ca_bundle_env = ca_bundle_env
+        self.tls_ca_pem = tls_ca_pem
         self.endpoint = validate_secret_endpoint(
-            endpoint, allowed_origins_env=allowed_origins_env, provider_label=provider_label
+            endpoint,
+            allowed_origins_env=allowed_origins_env,
+            provider_label=provider_label,
+            committed_provider=committed_provider,
         )
         self.namespace = (namespace or '').strip('/')
         if any(ord(c) < 32 or ord(c) == 127 for c in self.namespace):
@@ -54,10 +79,35 @@ class KV2HTTPTransport:
         self.timeout = max(1, min(int(timeout), 30))
 
     def _request(
-        self, path: str, *, method: str = 'GET', token: str | None = None, payload: dict[str, str] | None = None
+        self,
+        path: str,
+        *,
+        method: str = 'GET',
+        token: str | None = None,
+        payload: dict[str, Any] | None = None,
+        kv2_version: int | None = None,
     ) -> tuple[int, dict[str, Any]]:
         if not path.startswith('/v1/') or '//' in path or '?' in path:
             raise SecretProviderError(f'Unsupported {self.provider_label} API request.')
+        validate_secret_endpoint(
+            self.endpoint,
+            allowed_origins_env=self.allowed_origins_env,
+            provider_label=self.provider_label,
+            committed_provider=self.committed_provider,
+        )
+        options: dict[str, Any] = {}
+        if kv2_version is not None:
+            if (
+                method != 'GET'
+                or payload is not None
+                or token is None
+                or type(kv2_version) is not int
+                or not 1 <= kv2_version <= 2_147_483_647
+                or re.fullmatch(r'/v1/[A-Za-z0-9_-]+/data/[A-Za-z0-9._/-]+', path) is None
+                or any(part in ('.', '..') for part in path.split('/'))
+            ):
+                raise SecretProviderError('Unsupported exact KV v2 version request.')
+            options['params'] = {'version': kv2_version}
         headers = {'Accept': 'application/json'}
         if self.namespace:
             headers['X-Vault-Namespace'] = self.namespace
@@ -65,7 +115,12 @@ class KV2HTTPTransport:
             headers['X-Vault-Token'] = token
         # Disable environment proxies/netrc, redirects and untrusted certificates.
         try:
-            with requests.Session() as session:
+            ca = (
+                nullcontext(os.getenv(self.ca_bundle_env, '').strip() or True)
+                if self.ca_bundle_env
+                else scoped_public_ca(self.tls_ca_pem)
+            )
+            with ca as verify, requests.Session() as session:
                 session.trust_env = False
                 response = session.request(
                     method,
@@ -73,10 +128,11 @@ class KV2HTTPTransport:
                     headers=headers,
                     json=payload,
                     timeout=self.timeout,
-                    verify=os.getenv(self.ca_bundle_env, '').strip() or True,
+                    verify=verify,
                     allow_redirects=False,
+                    **options,
                 )
-        except requests.RequestException as exc:
+        except (requests.RequestException, OSError, ValueError) as exc:
             raise SecretProviderError(
                 f'{self.provider_label} TLS connection or request failed; verify approved egress and CA trust.'
             ) from exc
@@ -135,6 +191,8 @@ class KV2HTTPClient(KV2HTTPTransport):
     provider_label = 'Secrets provider'
     allowed_origins_env = ''
     ca_bundle_env = ''
+    instance_ca_owned = False
+    committed_provider: str | None = None
 
     def __init__(
         self,
@@ -145,12 +203,17 @@ class KV2HTTPClient(KV2HTTPTransport):
         namespace: str | None = None,
         auth_mount: str = 'approle',
         timeout: int = 5,
+        tls_ca_pem: str | None = None,
     ) -> None:
         super().__init__(
             endpoint=endpoint,
-            provider_label=self.provider_label,
-            allowed_origins_env=self.allowed_origins_env,
-            ca_bundle_env=self.ca_bundle_env,
+            policy=KV2TransportPolicy(
+                provider_label=self.provider_label,
+                allowed_origins_env=self.allowed_origins_env,
+                ca_bundle_env=None if self.instance_ca_owned else self.ca_bundle_env,
+                committed_provider=self.committed_provider,
+                tls_ca_pem=tls_ca_pem,
+            ),
             namespace=namespace,
             timeout=timeout,
         )
@@ -161,13 +224,23 @@ class KV2HTTPClient(KV2HTTPTransport):
             raise SecretProviderError(f'{self.provider_label} AppRole RoleID and SecretID are required.')
 
     @classmethod
-    def probe_health(cls, *, endpoint: str, timeout: int = 5) -> dict[str, Any]:
+    def probe_health(
+        cls,
+        *,
+        endpoint: str,
+        timeout: int = 5,
+        tls_ca_pem: str | None = None,
+    ) -> dict[str, Any]:
         """Read unauthenticated status through the concrete provider's TLS policy."""
         return KV2HTTPTransport(
             endpoint=endpoint,
-            provider_label=cls.provider_label,
-            allowed_origins_env=cls.allowed_origins_env,
-            ca_bundle_env=cls.ca_bundle_env,
+            policy=KV2TransportPolicy(
+                provider_label=cls.provider_label,
+                allowed_origins_env=cls.allowed_origins_env,
+                ca_bundle_env=None if cls.instance_ca_owned else cls.ca_bundle_env,
+                committed_provider=cls.committed_provider,
+                tls_ca_pem=tls_ca_pem,
+            ),
             timeout=timeout,
         ).health()
 

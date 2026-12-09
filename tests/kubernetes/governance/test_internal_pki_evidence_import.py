@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from asyncio import CancelledError
 from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
@@ -287,6 +288,55 @@ def test_rejected_older_import_preserves_latest_committed_evidence(pki_repositor
             import_attested_pki_metadata(old)
         assert InternalPKIEvidenceBatch.query.count() == 1
         assert InternalPKICertificateInventory.query.count() == 2
+
+
+@pytest.mark.parametrize('stage', ['first', 'complete-replacement', 'partial-refresh'])
+def test_interrupted_pki_import_restores_committed_batch_inventory_and_audit(
+    pki_repository_app, monkeypatch, stage
+) -> None:
+    with pki_repository_app.app_context():
+        cluster_id = str(uuid4())
+        db.session.add(Cluster(id=cluster_id, name='PKI Pilot', environment='non-production'))
+        db.session.commit()
+        now = datetime.now(UTC)
+        baseline = None
+        if stage != 'first':
+            original, _ = import_attested_pki_metadata(_manifest(cluster_id, collected_at=now - timedelta(hours=1)))
+            baseline = original.id
+
+        candidate = _manifest(cluster_id, collected_at=now)
+        candidate['certificates'] = candidate['certificates'][:1]
+        candidate['coverage_state'] = 'partial' if stage == 'partial-refresh' else 'complete'
+        audit = AuditEvent.query.filter_by(action='internal_pki_operator_metadata_import')
+        interruption = CancelledError('synthetic interruption before evidence commit')
+        old_count = int(baseline is not None)
+        observed = []
+        session = db.session()
+
+        def flush_then_interrupt():
+            session.flush()
+            observed.append(
+                (
+                    InternalPKIEvidenceBatch.query.count(),
+                    InternalPKICertificateInventory.query.count(),
+                    audit.count(),
+                )
+            )
+            row = InternalPKICertificateInventory.query.filter_by(component='apiserver').one()
+            assert row.evidence_batch_id != baseline
+            raise interruption
+
+        monkeypatch.setattr(session, 'commit', flush_then_interrupt)
+        with pytest.raises(CancelledError) as raised:
+            import_attested_pki_metadata(candidate)
+
+        assert raised.value is interruption
+        assert observed == [(old_count + 1, 2 if stage == 'partial-refresh' else 1, old_count + 1)]
+        assert not session.in_transaction()
+        assert [batch.id for batch in InternalPKIEvidenceBatch.query.all()] == ([baseline] if baseline else [])
+        inventory = {row.component: row.evidence_batch_id for row in InternalPKICertificateInventory.query.all()}
+        assert inventory == ({'apiserver': baseline, 'ca': baseline} if baseline else {})
+        assert [event.target_id for event in audit.all()] == ([baseline] if baseline else [])
 
 
 def _kubeadm_1364_report() -> dict:

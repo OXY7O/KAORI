@@ -18,11 +18,14 @@
         {{ caller() }}
     </section>
 {%- endmacro %}
-{% macro notification_subsection(title, description='', icon='circle-dot') -%}
+{% macro notification_subsection(title, description='', icon='circle-dot', title_extra=none) -%}
     <div class="flex min-w-0 items-start gap-2.5">
         {{ integration_ui.palette_icon(icon, 'brand', size='sm') }}
         <div class="min-w-0">
-            <h3 class="text-sm font-semibold leading-5 text-content-primary">{{ title }}</h3>
+            <div class="flex flex-wrap items-center gap-2">
+                <h3 class="text-sm font-semibold leading-5 text-content-primary">{{ title }}</h3>
+                {% if title_extra %}{{ title_extra }}{% endif %}
+            </div>
             {% if description %}
                 <p class="mt-0.5 text-xs leading-5 text-content-muted">{{ description }}</p>
             {% endif %}
@@ -47,13 +50,15 @@
                     ('channels', 'Channels', 'send', none, url_for('notification_channels.index', tab='channels')),
                     ('delivery', 'Delivery Activity', 'history', none, url_for('notification_channels.index', tab='delivery'))
                 ] %}
-        <div class="min-w-0">
+        <div class="{{ workspace_tabs.header_band_classes() }}"
+             data-kaori-page-navigation-header>
             {{ workspace_tabs.render_navigation(notification_tab_items,
                         active_tab,
                         prefix='notification-channels',
                         aria_label='Notification Channels Workspaces',
                         hx_target='#notification-channels-workspace',
-                        hx_select='#notification-channels-workspace') }}
+                        hx_select='#notification-channels-workspace',
+                        header=true) }}
         </div>
         <section class="{{ page_hero.shell_classes() }}">
             <div class="{{ page_hero.layout_classes() }}">
@@ -84,26 +89,13 @@
         </section>
         <section class="space-y-5" aria-label="Notification Channels Content">
             {% if active_tab == 'overview' %}
-                {% set delivery_overview_guide %}
-                    {{ info_tip.render('notification-delivery-overview-guide',
-                                        'Delivery Overview',
-                                        'Read committed notification delivery posture, not live provider health.',
-                                        items=[
-                                        'Active and archived channels reflect committed lifecycle state; eligible channels are enabled and successfully tested.',
-                                        'Outcome totals cover all-time committed attempts; Recent Delivery previews only the latest five.',
-                                        'Delivered means provider acceptance, not confirmation that a person received or read the message.',
-                                        'Consumers own event meaning, destinations and delivery policy; KAORI governs channels, transport, retries and delivery evidence.'
-                                        ],
-                                        placement='right',
-                                        variant='guide') }}
-                {% endset %}
                 {% call notification_section(
                     'Delivery Overview',
                     'Committed channel posture, lifecycle and delivery evidence.',
                     'layout-dashboard',
                     payload.posture.label,
                     payload.posture.tone,
-                    title_extra=delivery_overview_guide
+                    title_extra=table_label.metadata_label(table_label.count_text(payload.summary.total, 'Active Channel'), icon='radio-tower')
                     ) %}
                     <div class="grid gap-px bg-outline-subtle sm:grid-cols-2 xl:grid-cols-4"
                          aria-label="Notification summary metrics">
@@ -195,8 +187,26 @@
                             </div>
                             <div class="min-w-0 lg:col-span-3">
                                 <div class="border-b border-outline-subtle px-4 py-4 sm:px-5">
+                                    {% set recent_delivery_guide %}
+                                        {{ info_tip.render('notification-recent-delivery-guide',
+                                                                                'Recent Delivery',
+                                                                                'Read committed notification delivery posture, not live provider health.',
+                                                                                items=[
+                                                                                'Active and archived channels reflect committed lifecycle state; eligible channels are enabled and successfully tested.',
+                                                                                'Outcome totals cover all-time committed attempts; Recent Delivery previews only the latest five.',
+                                                                                'Delivered means provider acceptance, not confirmation that a person received or read the message.',
+                                                                                'Consumers own event meaning, destinations and delivery policy; KAORI governs channels, transport, retries and delivery evidence.'
+                                                                                ],
+                                                                                placement='right',
+                                                                                variant='guide') }}
+                                    {% endset %}
+                                    {% set recent_delivery_labels %}
+                                        {{ table_label.metadata_label(table_label.count_text(payload.overview.recent|length, 'Record') , icon='history') }}
+                                        {{ recent_delivery_guide }}
+                                    {% endset %}
                                     {{ notification_subsection('Recent Delivery',
-                                                                        'Latest five committed attempts. Provider acceptance does not prove human receipt.', 'list-checks') }}
+                                                                        'Latest five committed attempts. Provider acceptance does not prove human receipt.',
+                                                                        'list-checks', title_extra=recent_delivery_labels) }}
                                 </div>
                                 {% if payload.overview.recent %}
                                     <div class="hidden grid-cols-[minmax(0,1fr)_minmax(0,11rem)_auto] gap-3 border-b border-outline-subtle bg-surface-card px-4 py-2 text-xs font-semibold text-content-muted sm:grid sm:px-5"
@@ -282,55 +292,67 @@
             {% elif active_tab == 'channels' %}
                 {% include 'integrations/delivery/notification_channels/partials/_channels_workspace.html' %}
             {% elif active_tab == 'delivery' %}
-                {% set delivery_evidence_boundary_guide %}
-                    {{ info_tip.render('notification-delivery-evidence-boundary-guide',
-                                        'Delivery Evidence Boundary',
-                                        'Distinguish transport acceptance from recipient receipt and separate audit evidence.',
-                                        items=[
-                                        'Provider acceptance proves transport acknowledgement, not that a person received or read the message.',
-                                        'Notification Delivery Journal records committed attempts, provider results, retries and deduplication.',
-                                        'Activity Audit records governed actions separately; notification delivery alone does not create an audit event.',
-                                        'Hot delivery records and verified Data Lifecycle archive bundles have distinct evidence scopes.'
-                                        ],
-                                        placement='right',
-                                        variant='guide') }}
-                {% endset %}
-                {% call operational_section_card.render(
-                    'Delivery Evidence Boundary',
-                    'Interpret outbound notification outcomes against their authoritative evidence.',
-                    'shield-check',
-                    header_badge=delivery_evidence_boundary_guide,
-                    body_classes='p-5') %}
-                    {{ integration_ui.interpretation_panel('Provider Accepted ≠ Recipient Read',
-                                        'A provider acknowledgement confirms transport acceptance only—not receipt or readership by a person.',
-                                        'shield-alert') }}
-                    <dl class="mt-4 grid gap-4 sm:grid-cols-2 sm:gap-0 sm:divide-x sm:divide-outline-subtle">
-                        <div class="flex min-w-0 items-start gap-3 sm:pr-5">
-                            {{ integration_ui.palette_icon('database', 'brand', size='sm') }}
-                            <div class="min-w-0">
-                                <dt class="text-sm font-semibold text-content-primary">Committed Delivery Journal</dt>
-                                <dd class="mt-1 text-xs leading-5 text-content-secondary">
-                                    KAORI records attempts, provider outcomes, retries and deduplication.
-                                </dd>
-                            </div>
+                <div id="notification-delivery-registry" class="min-w-0 space-y-5">
+                    {% set statistics = payload.delivery_statistics %}
+                    {% call operational_section_card.render(
+                        'Delivery Statistics',
+                        'Delivery outcomes and retry evidence across all matching retained records.',
+                        'chart-no-axes-combined',
+                        header_badge=table_label.metadata_label('Committed Records', icon='database'),
+                        body_classes='p-0') %}
+                        <dl class="grid gap-px bg-outline-subtle sm:grid-cols-2 xl:grid-cols-4"
+                            aria-label="Delivery statistics">
+                            {% for label, value, detail, icon, tone in [
+                                ('Total Deliveries', statistics.total, 'Matching committed records', 'history', 'bg-kaori-soft text-kaori-primary'),
+                                ('Delivered', statistics.sent, 'Accepted by provider', 'check-circle-2', 'bg-status-normal-soft text-status-normal-text'),
+                                ('Failed', statistics.failed, 'Recorded failure outcomes', 'alert-circle', 'bg-status-warning-soft text-status-warning-text'),
+                                ('Success Rate', ('%.1f%%'|format(statistics.success_rate)) if statistics.success_rate is not none else '—', 'Delivered / (Delivered + Failed)', 'activity', 'bg-status-info-soft text-status-info-text')
+                                ] %}
+                                <div class="flex min-w-0 flex-col bg-surface-card p-4 sm:p-5">
+                                    <div class="flex items-start justify-between gap-3">
+                                        <div class="min-w-0">
+                                            <dt class="text-xs font-semibold text-content-muted">{{ label }}</dt>
+                                            <dd class="mt-2 break-words text-2xl font-bold tabular-nums text-content-primary">
+                                                {{ value }}
+                                            </dd>
+                                        </div>
+                                        <span class="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl {{ tone }}"
+                                              aria-hidden="true"><i data-lucide="{{ icon }}" class="h-5 w-5"></i></span>
+                                    </div>
+                                    <p class="mt-auto pt-3 text-xs leading-5 text-content-muted">{{ detail }}</p>
+                                </div>
+                            {% endfor %}
+                        </dl>
+                        <div class="border-t border-outline-subtle bg-surface-hover px-4 py-3 sm:px-5">
+                            <dl class="grid gap-3 sm:grid-cols-2 xl:grid-cols-4"
+                                aria-label="Delivery secondary statistics">
+                                {% for label, value, unit, detail, icon in [
+                                    ('Queued', statistics.queued, 'Record', 'Pending outcome', 'clock'),
+                                    ('Skipped', statistics.skipped, 'Record', 'Recorded skipped outcome', 'skip-forward'),
+                                    ('Retried', statistics.retried, 'Record', 'More than one attempt', 'refresh-cw'),
+                                    ('Active Providers', statistics.active_providers, 'Provider', 'Matching active-channel providers', 'network')
+                                    ] %}
+                                    <div class="flex min-w-0 items-start gap-3 rounded-xl border border-outline-subtle bg-surface-card p-3">
+                                        {{ integration_ui.palette_icon(icon, 'brand', size='sm') }}
+                                        <div class="min-w-0 flex-1">
+                                            <div class="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5">
+                                                <dt class="text-sm font-semibold text-content-primary">{{ label }}</dt>
+                                                <dd class="text-xs font-semibold tabular-nums text-content-secondary">
+                                                    {{ table_label.count_text(value, unit) }}
+                                                </dd>
+                                            </div>
+                                            <p class="mt-0.5 text-xs leading-5 text-content-muted">{{ detail }}</p>
+                                        </div>
+                                    </div>
+                                {% endfor %}
+                            </dl>
                         </div>
-                        <div class="flex min-w-0 items-start gap-3 sm:pl-5">
-                            {{ integration_ui.palette_icon('scroll-text', 'brand', size='sm') }}
-                            <div class="min-w-0">
-                                <dt class="text-sm font-semibold text-content-primary">Independent Activity Audit</dt>
-                                <dd class="mt-1 text-xs leading-5 text-content-secondary">
-                                    Governed activity is recorded separately; sending a notification does not create an audit event.
-                                </dd>
-                            </div>
-                        </div>
-                    </dl>
-                {% endcall %}
-                {{ section_intro.render('Delivery Journal',
-                                'Review hot committed attempts and retry evidence. Verified archive bundles are governed separately in Data Lifecycle.',
-                                'notification-delivery-heading') }}
-                <section class="{{ table_ui.block_classes() }}"
-                         aria-labelledby="notification-delivery-heading">
-                    <div id="notification-delivery-registry">
+                    {% endcall %}
+                    {{ section_intro.render('Delivery Journal',
+                                        'Review hot committed attempts and retry evidence. Verified archive bundles are governed separately in Data Lifecycle.',
+                                        'notification-delivery-heading') }}
+                    <section class="{{ table_ui.block_classes() }}"
+                             aria-labelledby="notification-delivery-heading">
                         {% set delivery_clear_action %}
                             {% if payload.delivery_filters_active %}
                                 {{ table_registry.clear_filters_link('notification_channels.index',
@@ -359,7 +381,20 @@
                                                 'Loading notification delivery activity',
                                                 none,
                                                 header_actions=delivery_clear_action,
-                                                result_count=payload.delivery_pagination.total_items) }}
+                                                result_count=payload.delivery_pagination.total_items,
+                                                guide=info_tip.render('notification-delivery-records-guide',
+                                                'Delivery Records',
+                                                'Distinguish transport acceptance from recipient receipt and separate audit evidence.',
+                                                items=[
+                                                'Provider acceptance confirms transport acknowledgement, not receipt or readership by a person.',
+                                                'Notification Delivery Journal records committed attempts, provider results, retries and deduplication.',
+                                                'Activity Audit records governed actions separately; notification delivery alone does not create an audit event.',
+                                                'Hot delivery records and verified Data Lifecycle archive bundles have distinct evidence scopes.',
+                                                'Statistics count all matching retained journal records, not individual transport attempts, across all pages. Success Rate is Delivered divided by Delivered plus Failed; no resolved outcomes means unavailable.',
+                                                'Retried overlaps outcome totals and counts records with more than one attempt. Active Providers counts distinct provider keys on active channels represented by matching records, not live health.'
+                                                ],
+                                                placement='right',
+                                                variant='guide') ) }}
                         <div class="{{ table_block.inventory_filter_bar_classes() }}">
                             {% call table_registry.filter_form('notification_channels.index',
                                 'notification-delivery-registry',
@@ -509,8 +544,8 @@
                                                 control_name='notification-deliveries',
                                                 page_param='delivery_page',
                                                 per_page_param='delivery_per_page') }}
-                    </div>
-                </section>
+                    </section>
+                </div>
             {% endif %}
         </section>
     </div>

@@ -1,0 +1,52 @@
+# Only the admitted native Archive profile selects this overlay. Shared app.env
+# carries non-secret settings; private reader files go only to authorized consumers.
+x-archive-env: &archive-env
+  KAORI_SERVER_NATIVE_TARGET: ${KAORI_COMPOSE_PROJECT:?Supply isolated target}
+  KAORI_INTERNAL_SECRET_STORE_PROVIDER: openbao
+  KAORI_INTERNAL_SECRET_STORE_ENDPOINT: https://secret-store:8200
+  INTEGRATION_OPENBAO_ALLOWED_ORIGINS: https://secret-store:8200
+  INTEGRATION_OPENBAO_CA_BUNDLE: /run/kaori/archive-openbao/ca.crt
+  KAORI_ARCHIVE_NATIVE_CANDIDATE: "false"
+
+x-archive-authority: &archive-authority
+  type: bind
+  source: ${KAORI_ARCHIVE_ACTIVE_DIR:?Supply admitted Archive authority}
+  target: /run/kaori/archive-active
+  read_only: true
+  bind:
+    create_host_path: false
+
+x-archive-ca: &archive-ca
+  type: bind
+  source: ${KAORI_NATIVE_OPERATOR_CA_FILE:?Supply approved provider CA}
+  target: /run/kaori/archive-openbao/ca.crt
+  read_only: true
+  bind:
+    create_host_path: false
+
+x-reader: &reader
+  type: bind
+  target: /run/kaori/archive-openbao/secret-id
+  read_only: true
+  bind:
+    create_host_path: false
+
+services:
+  web:
+    environment:
+      <<: *archive-env
+      KAORI_ARCHIVE_NATIVE_CONSUMER: web
+    volumes:
+      - *archive-authority
+      - *archive-ca
+      - <<: *reader
+        source: ${KAORI_ARCHIVE_ACTIVE_READER_DIR:?Supply admitted reader directory}/web.secret-id
+  maintenance-worker:
+    environment:
+      <<: *archive-env
+      KAORI_ARCHIVE_NATIVE_CONSUMER: maintenance-worker
+    volumes:
+      - *archive-authority
+      - *archive-ca
+      - <<: *reader
+        source: ${KAORI_ARCHIVE_ACTIVE_READER_DIR:?Supply admitted reader directory}/maintenance-worker.secret-id

@@ -1,6 +1,6 @@
 # KAORI Environment Configuration
 
-KAORI uses one canonical variable inventory with explicit ownership by runtime. The templates are intentionally not identical: development is comprehensive for the Dev Container, the disposable RC-image example is minimal, and production separates application configuration, runtime secrets, deployment-adapter configuration, and generated immutable release identity. Real environment files and credentials must never be committed.
+KAORI uses one canonical public product ENV schema with explicit ownership by runtime. The two root templates use identical ordered keys and descriptions; only reviewed worker capacity recommendations differ. The existing disposable RC example and governed server split files are adapter-specific contracts pending native installation consolidation. Real environment files and credentials must never be committed.
 
 ## Three supported runtime modes
 
@@ -12,7 +12,12 @@ KAORI uses one canonical variable inventory with explicit ownership by runtime. 
 
 The two local modes have separate Compose project names and persistent volumes. Neither local `.env` is a production/server authority. The server has no single monolithic runtime `.env` file.
 
-## DevContainer PostgreSQL first run — ignored repository-local ENV (#1427)
+## DevContainer PostgreSQL first run — legacy existing-state ENV (#1427)
+
+This section records historical existing-state ENV contracts, not an available
+editor profile or fresh native setup. The selectable legacy profile has been removed. The portable native candidate uses the [Development entrypoint](../DEVELOPMENT.md#first-setup--native-dev-container-review-candidate),
+Docker-owned per-target private state and scoped credential delivery. It
+never places PostgreSQL roots in the application checkout.
 
 On Windows, use the existing **VS Code Windows → Dev Containers: Rebuild
 and Reopen in Container** workflow. No WSL Remote or host Python. The
@@ -24,8 +29,8 @@ checked using `PG_VERSION`, rather than by counting running containers.
 | Configuration authority | Local file | Consumers |
 | --- | --- | --- |
 | App runtime | Ignored root `.env` from tracked `.env.example`; canonical `DATABASE_URL=postgresql://kaori_runtime:<secret>@db:5432/kaori`; application keys, `ADMIN_*`, integrations, Redis | Flask, workspace, workers, Beat |
-| DB initial admin and runtime provisioning | Ignored `secrets/devcontainer/postgres-bootstrap.env`; contains `POSTGRES_PASSWORD` and `KAORI_RUNTIME_PASSWORD` | `db` service only |
-| DB schema migration | Ignored `secrets/devcontainer/postgres-migrate.env`; contains `KAORI_MIGRATOR_PASSWORD` | `db` at initial role creation; guarded `db-first-run` for virgin schema; operator-only `db-bootstrap` for recovery/upgrade |
+| DB initial admin and runtime provisioning | Fresh native: private target `postgres-credentials/postgres-bootstrap.env`; existing legacy: ignored `secrets/devcontainer/postgres-bootstrap.env`. Contains `POSTGRES_PASSWORD` and `KAORI_RUNTIME_PASSWORD` | `db` service; explicit native recovery reconciliation only |
+| DB schema migration | Fresh native: private target `postgres-credentials/postgres-migrate.env`; existing legacy: ignored `secrets/devcontainer/postgres-migrate.env`. Contains `KAORI_MIGRATOR_PASSWORD` | `db` at initial role creation; guarded `db-first-run` for virgin schema; operator-only `db-bootstrap` for recovery/upgrade |
 
 The existing root `.gitignore` excludes `/secrets/`, and
 `.dockerignore` excludes that directory from images. Safe tracked
@@ -96,20 +101,20 @@ gates and UAT continue to apply.
 
 Use the template that owns the runtime you are configuring:
 
-- `.env.example` is the comprehensive **development / Dev Container** application template. The cross-platform Docker-based `initializeCommand` creates `.env` automatically when absent; operators may copy it first to customize non-secret values and the first administrator email.
+- The root `.env.example` and `.env.production.example` share one product installation candidate schema. Only inventory/report worker capacity recommendations differ. The existing contributor Docker initializer still consumes the root default example; runtime identity and connections are adapter-owned.
 - `example/kaori/.env.example` is the intentionally minimal **disposable RC-image** example. It may omit optional settings and relies on safe application defaults baked into the image where appropriate; it is not a production template.
 - `deploy/env/app.env.example` owns portable **production application configuration**.
 - `deploy/env/secrets.env.example` owns **production runtime secrets**. Example values must remain placeholders; real credentials must not be committed.
 - `deploy/env/deploy.env.example` owns **deployment-adapter configuration** used by the production deployment machinery.
 - `KAORI_IMAGE`, `APP_VERSION`, `APP_BUILD_SHA`, and `APP_BUILD_DATE` are **generated immutable release identity**. They are supplied by the release process and intentionally do not belong in persistent production templates.
-- Optional feature and provider configuration belongs to its documented application authority when enabled; minimal examples may omit it intentionally.
+- Optional feature and provider configuration belongs to its documented application authority when enabled; minimal examples may omit it intentionally. LDAP TLS trust is configured in Access > Identity Providers (System CA or uploaded public CA); no manually placed LDAP CA file or ENV selector is used.
 - Self-hosted ntfy notification delivery (issue #1458) requires operator-approved `NOTIFICATION_NTFY_ALLOWED_ORIGINS` (comma-separated HTTPS origins, including explicit ports when applicable). Both development `.env.example` and production `deploy/env/app.env.example` default this value to empty, which **blocks** all ntfy publishing until expressly configured. `NOTIFICATION_NTFY_CA_BUNDLE` optionally points to a trusted CA bundle file accessible to the application/worker for approved internal TLS endpoints; empty uses the system CA store and never disables TLS certificate validation. Approving an origin does **not** pin its resolved IP or enforce egress policy: network restrictions and DNS/rebinding controls are still required. Keep Bearer credentials in encrypted channel secrets, never in application templates.
 
-`.env.production.example` is deprecated and inactive. Do not copy it to create a production environment. Production configuration must use the split authorities under `deploy/env/` plus generated release identity.
+`.env.production.example` is a product installation candidate, not an admitted production deployment instruction. The existing governed server still consumes the split authorities under `deploy/env/` plus generated release identity until the shared native engine is qualified.
 
-## Why the templates have different sizes
+## Why adapter-specific templates differ from the canonical product schema
 
-The Dev Container contract is intentionally comprehensive because engineering needs supported settings to be discoverable and directly overridable during development.
+The contributor adapter uses one shared Compose connection mapping across workspace, workers, Beat and database bootstrap jobs. Native startup overlays replace credential delivery; each service retains its own readiness and migration controls. This is a source-level consolidation only: normal VS Code startup still uses the transitional ENV initializer until a cross-platform native bootstrap/reopen contract is implemented (#5965, #5636). The current unauthenticated Redis URLs remain transitional until #5967; they are not a product security baseline.
 
 `WAIT_FOR_SCHEMA` is a development/Dev Container orchestration control. The committed development template documents it as `false`, while the Dev Container worker and Beat service definitions override it to `true` so background processing waits for the exact current Alembic migration head. It is not a production application setting; production keeps the governed backup/migration/start sequence.
 
@@ -119,7 +124,7 @@ Production is intentionally split by responsibility so portable application poli
 
 ## Naming contract
 
-Environment-specific prefixes are not used for application settings. The same canonical keys configure report and archive storage in development and production:
+Environment-specific prefixes are not used for application settings. Fresh development and server examples independently default Report and Archive to Local. Domain UI owns new destination and encrypted static credentials; server admission and complete legacy ENV retirement remain separate (#5822). Existing deployment-owned runtime paths and compatibility keys use the same canonical names:
 
 - `REPORT_*` controls report storage, staging, delivery, and report worker behavior.
 - `ARCHIVE_*` controls reusable archive storage and lifecycle behavior.
@@ -184,4 +189,23 @@ python scripts/verify_environment_contract.py
 python scripts/validate_production_env.py
 ```
 
-`verify_environment_contract.py` protects the one-owner split production contract, development contract, local standalone Compose queue/port boundaries, sensitive-key placement, deployment-adapter ownership, generated release identity, and the requirement that `.env.production.example` remain deprecated and inactive. `validate_production_env.py` validates security-sensitive and operational production values such as URLs, credentials, queue names, worker limits, notification delivery controls, and TLS governance windows.
+`verify_environment_contract.py` protects the one-owner split production contract, development contract, local standalone Compose queue/port boundaries, sensitive-key placement, deployment-adapter ownership, generated release identity, and candidate product template parity and private/adapter-owned input exclusion. `validate_production_env.py` validates security-sensitive and operational production values such as URLs, credentials, queue names, worker limits, notification delivery controls, and TLS governance windows.
+
+
+## Authentication protection authorization (#5326 / #4014)
+
+The portable non-secret application controls below are documented in root `.env.example` and `deploy/env/app.env.example`, all default false. The intentionally minimal standalone RC example inherits these safe application defaults; both root product candidates preserve the same security defaults.
+
+| Variable | Default | Authority / meaning |
+| --- | --- | --- |
+| `AUTH_LOCKOUT_MONITOR_ALLOWED` | `false` | Explicit environment authorization for a qualified Monitor Only transition. |
+| `AUTH_LOCKOUT_ENFORCEMENT_ALLOWED` | `false` | Separate authorization for a qualified Enforced transition from Monitor Only. |
+| `AUTH_BREAK_GLASS_RECOVERY_ALLOWED` | `false` | Authorization for a single isolated interactive Bot Protection or Login Protection recovery CLI invocation; never enable in persistent runtime configuration. |
+
+The first two controls do not change committed policy by themselves or attest UAT. The third is not a login bypass or secret and is not a persistent deployment option. Production environment validation rejects a true persistent recovery flag; the approved operator supplies it only to a single already authorized management CLI process. See the [Break-Glass runbook](../authentication/BREAK_GLASS_RUNBOOK.md). No new runtime secret or environment credentials are introduced.
+
+
+`AUTH_ABUSE_SIGNAL_ENABLED=false` is an opt-in observe-only control for the existing fast signal worker (#5420), documented in both canonical application examples. The minimal RC example inherits the safe default. It is independent of Login Protection activation flags and does not change authentication enforcement; do not enable before hosted capacity, privacy and notification qualification.
+
+
+`AUTH_LOGIN_ORIGIN_BUDGET_ENABLED=false` (#5442) is an optional uniform short-lived origin/identity request budget (candidate 3/60s) within existing Login Protection modes. Both canonical application examples define false; minimal RC inherits false. This is not a secret and does not activate Login Protection. Set consistently across web instances only while the committed policy is Disabled; qualify effective trusted proxy origin, shared Redis topology, candidate threshold, observation volume and recovery in Monitor Only before approving Enforced. No automatic runtime activation.

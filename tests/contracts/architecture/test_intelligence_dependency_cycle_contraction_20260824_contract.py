@@ -9,7 +9,7 @@ def read(relative: str) -> str:
 
 
 def test_cluster_lifecycle_uses_shared_alert_case_source_state_boundary() -> None:
-    cluster = read('app/kubernetes/cluster/service.py')
+    cluster = read('app/kubernetes/cluster/deletion.py')
     shared = read('app/common/alert_case_source_state.py')
 
     assert 'from app.common.alert_case_source_state import mark_asset_alert_cases_source_unknown' in cluster

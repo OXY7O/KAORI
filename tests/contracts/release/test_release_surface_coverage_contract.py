@@ -19,8 +19,8 @@ def read(relative: str) -> str:
 def test_release_registry_closes_navigation_and_blueprint_inventory() -> None:
     assert len(navigation_endpoints()) == 76
     assert len(set(navigation_endpoints())) == 76
-    assert len(blueprint_vars()) == 36
-    assert len(set(blueprint_vars())) == 36
+    assert len(blueprint_vars()) == 37
+    assert len(set(blueprint_vars())) == 37
     assert len(SURFACES) == 18
 
     assert {surface.lock_state for surface in SURFACES} == {'LOCKED', 'BASELINE LOCKED', 'SYSTEM LOCKED'}
@@ -34,6 +34,7 @@ def test_release_registry_closes_navigation_and_blueprint_inventory() -> None:
     integrations = next(surface for surface in SURFACES if surface.key == 'integrations')
     assert 'integrations.registry' in integrations.navigation_endpoints
     assert 'harbor_bp' in integrations.blueprint_vars
+    assert 'openbao_bp' in integrations.blueprint_vars
     assert next(surface for surface in SURFACES if surface.key == 'welcome').navigation_source == (
         'app/common/workspace_navigation.py'
     )
@@ -98,7 +99,7 @@ def test_release_coverage_documentation_keeps_explicit_incomplete_feature_state(
     documentation = read('docs/architecture/RELEASE_SURFACE_COVERAGE.md')
     for token in (
         '76 navigation links',
-        '36 registered blueprints',
+        '37 registered blueprints',
         'Artifact Registry | BASELINE LOCKED',
         'Intelligence | BASELINE LOCKED',
         'Runtime Health | SYSTEM LOCKED',
@@ -122,8 +123,12 @@ def test_release_verifier_inventory_has_no_orphan_or_one_off_shell_wrappers() ->
         'scripts/quality_gate.sh',
         'scripts/verify_final_release.py',
         'scripts/release_surface_registry.py',
+        # Release-gating verifiers may be owned by the canonical Developer Check CI lane.
+        '.github/workflows/developer-check.yml',
         'package.json',
     )
+    developer_check = read('.github/workflows/developer-check.yml')
+    assert 'python scripts/verify_python_lock_reproducibility.py' in developer_check
     owner_text = '\n'.join(read(path) for path in owner_paths)
     verifier_paths = sorted(path for path in SCRIPTS.glob('verify_*') if path.is_file())
 

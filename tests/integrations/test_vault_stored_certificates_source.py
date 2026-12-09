@@ -37,15 +37,15 @@ def certificate():
 
 
 @pytest.fixture
-def client(monkeypatch):
-    monkeypatch.setenv('INTEGRATION_VAULT_ALLOWED_ORIGINS', 'https://vault.internal.example:8200')
-    provider = VaultClient(
-        endpoint='https://vault.internal.example:8200',
-        role_id='observer',
-        secret_id='not-a-real-credential',
-    )
-    monkeypatch.setattr(provider, 'login', lambda: 'ephemeral-token')
-    return provider
+def client(monkeypatch, vault_origin_approval):
+    with vault_origin_approval('https://vault.internal.example:8200'):
+        provider = VaultClient(
+            endpoint='https://vault.internal.example:8200',
+            role_id='observer',
+            secret_id='not-a-real-credential',
+        )
+        monkeypatch.setattr(provider, 'login', lambda: 'ephemeral-token')
+        yield provider
 
 
 def test_only_list_stored_and_read_public_certificate(client, certificate, monkeypatch):

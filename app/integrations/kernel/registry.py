@@ -50,6 +50,9 @@ class IntegrationImplementation:
     runtime_overview_builder: RuntimeOverviewBuilder | None = None
     # Optional provider-owned ORM mapping for bounded fleet reads; mutation stays adapter-owned.
     record_model: type[Any] | None = None
+    # This adapter returns typed provider failures as evidence; an escaped
+    # Full Validation exception is not another provider observation.
+    owns_validation_failure_evidence: bool = False
 
     def get_record(self, record_id: int) -> Any:
         record = self.instance_loader(int(record_id))
@@ -245,6 +248,11 @@ class IntegrationRegistry:
                 'app.integrations.secrets_management.secrets_pki.providers.vault',
             ):
                 import_module(module_path)
+            if provider_kind('secrets_pki', 'openbao').available:
+                provider = import_module(
+                    'app.integrations.secrets_management.secrets_pki.providers.openbao.kernel_contract'
+                )
+                provider.register_implementation(self)
             # GitHub App remains inert while provider_matrix is planned.
             # Once an explicitly admitted UAT/provider matrix is deployed,
             # register the existing SC-02 Kernel descriptor on web and workers.

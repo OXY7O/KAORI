@@ -143,7 +143,9 @@ def test_all_integration_domains_select_provider_before_registration() -> None:
     assert "@permission_required('integrations.manage')" in routes
     assert "url_for('integrations.choose_integration_provider', integration_type=item.key)" in workspace
     assert 'provider_kinds(integration_type)' in routes
-    assert 'if kind.available and (kind.integration_type, kind.key) in _PROVIDER_REGISTRATION_ENDPOINTS' in routes
+    selection = ' '.join(routes.split())
+    assert 'if kind.available and (kind.integration_type, kind.key) in _PROVIDER_REGISTRATION_ENDPOINTS' in selection
+    assert "and (kind.key != 'openbao' or local_provider_enabled())" in selection
 
     for domain in ('orchestration', 'observability', 'storage', 'registry', 'secrets_management', 'source_control'):
         assert f'domain_key: {domain}' in matrix

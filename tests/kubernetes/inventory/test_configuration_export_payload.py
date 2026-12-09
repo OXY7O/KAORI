@@ -7,6 +7,9 @@ from types import ModuleType, SimpleNamespace
 
 import pytest
 
+from app.reports.catalog import ReportContractError
+from app.reports.export.payloads.common import report_payload_error
+
 pytestmark = pytest.mark.functional
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -68,7 +71,9 @@ def _load_payload(monkeypatch: pytest.MonkeyPatch):
     ):
         setattr(modules['app.models'], name, type(name, (), {}))
     modules['app.models.report'].Report = type('Report', (), {})
+    modules['app.reports.catalog'].ReportContractError = ReportContractError
     modules['app.reports.catalog'].require_selected_cluster = lambda _report: 'cluster-id'
+    modules['app.reports.export.payloads.common'].report_payload_error = report_payload_error
     modules['app.reports.export.payloads.common'].get_report_selected_cluster = lambda _report: None
     for name, module in modules.items():
         monkeypatch.setitem(sys.modules, name, module)

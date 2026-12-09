@@ -15,6 +15,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import selectinload
 
 from app.extensions.db import db
+from app.integrations.secrets_management.secrets_pki.commit_transaction import rollback_incomplete_evidence_commit
 from app.integrations.secrets_management.secrets_pki.providers.vault.pki_public_evidence import (
     MAX_ISSUERS,
     PKIIssuerCollection,
@@ -113,7 +114,7 @@ def commit_pki_public_issuers(
 ) -> PKICommitSummary:
     """Commit an entire approved mount or nothing; never delete historic evidence."""
     _validate(evidence)
-    try:
+    with rollback_incomplete_evidence_commit():
         identity = db.session.execute(
             select(IntegrationInstance).where(IntegrationInstance.id == integration_instance_id).with_for_update()
         ).scalar_one_or_none()
@@ -226,14 +227,11 @@ def commit_pki_public_issuers(
         state.last_error = None
         db.session.commit()
         return PKICommitSummary(len(observed), certificates, missing, committed_at)
-    except Exception:
-        db.session.rollback()
-        raise
 
 
 def mark_pki_public_issuers_failed(integration_instance_id: int, mount: str) -> None:
     """Only a sanitized freshness transition; never remove committed PKI facts."""
-    try:
+    with rollback_incomplete_evidence_commit():
         configured = parse_approved_pki_mounts(mount)
         if len(configured) != 1:
             return
@@ -263,6 +261,3 @@ def mark_pki_public_issuers_failed(integration_instance_id: int, mount: str) -> 
         state.status = 'stale' if state.last_committed_at is not None else 'failed'
         state.last_error = 'PKI public issuer collection unavailable; retained evidence unchanged.'
         db.session.commit()
-    except Exception:
-        db.session.rollback()
-        raise

@@ -7,8 +7,13 @@ from sqlalchemy.exc import SQLAlchemyError
 from app.extensions.db import db
 from app.integrations.delivery.notification_channels.contracts import NotificationMessage
 from app.integrations.delivery.notification_channels.service import send_channel_preview_message
+from app.intelligence.alert_intelligence.delivery_mode import save_routing_mode
 from app.intelligence.alert_intelligence.lifecycle import get_case
-from app.intelligence.alert_intelligence.routing import RoutingPolicyConfig, upsert_routing_policy
+from app.intelligence.alert_intelligence.routing import (
+    RoutingPolicyConfig,
+    is_provider_origin_policy,
+    upsert_routing_policy,
+)
 from app.intelligence.alert_intelligence.templates import (
     render_template_preview,
     reset_template_override,
@@ -33,7 +38,7 @@ def apply_case_mutation(
         return None
     # Provider-origin cases require independently qualified mutation capability.
     # Do not admit another provider by omitting a domain-specific deny rule.
-    if case.source_type != 'recommendation':
+    if case.domain == 'authentication' or case.source_type != 'recommendation':
         return None
     try:
         operation(case)
@@ -82,8 +87,9 @@ def save_routing_policy_command(
 
 
 def delete_routing_policy_command(*, policy_id: int, actor_user_id: int | None) -> bool:
-    row = AlertRoutingPolicy.query.filter_by(id=policy_id).first()
-    if row is None:
+    row = db.session.get(AlertRoutingPolicy, policy_id, populate_existing=True, with_for_update=True)
+    if row is None or is_provider_origin_policy(row):
+        db.session.rollback()
         return False
     try:
         target_id = str(row.id)
@@ -243,3 +249,23 @@ def _audit_governance(
     event.summary = summary
     event.metadata_json = {'module': 'Alert Intelligence', **(metadata or {})}
     db.session.add(event)
+
+
+def save_routing_mode_command(
+    *,
+    mode: str,
+    revision: int | None,
+    actor_user_id: int | None,
+) -> bool:
+    """Apply routing mode with application-owned failure recovery."""
+    try:
+        if revision is None:
+            raise ValueError('Reload the current routing mode before saving.')
+        return save_routing_mode(
+            mode=mode,
+            revision=revision,
+            actor_user_id=actor_user_id,
+        )
+    except (ValueError, SQLAlchemyError):
+        db.session.rollback()
+        raise

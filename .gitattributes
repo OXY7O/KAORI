@@ -8,3 +8,9 @@
 *.toml text eol=lf
 *.txt text eol=lf
 *.md text eol=lf
+
+# Extensionless Linux product CLI must remain executable from Windows clones.
+/kaori text eol=lf
+
+# Text checksum manifests must be stable across host checkouts.
+*.sha256 text eol=lf

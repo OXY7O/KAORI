@@ -460,9 +460,20 @@ def test_vault_policy_guide_and_capability_explorer_reuse_shared_kaori_contracts
     routes = ROUTES.read_text(encoding='utf-8')
 
     assert 'partials/_minimum_validation_policy.html' in configuration
-    assert 'Minimum Vault Permission &amp; Policy Example' in policy
+    assert 'setup_reference_template=' in configuration
+    assert '{% include' not in configuration
+    assert 'Minimum Vault Permission & Policy Example' in policy
     assert 'integrations/components/_record_detail_modal.html' in policy
-    assert 'integrations/components/_record_actions.html' in policy
+    assert 'integrations/components/_provider_setup_reference.html' in policy
+    assert 'setup_reference.summary(' in policy
+    assert 'components/workspace_tabs.html' in policy
+    assert 'navigation_html=policy_navigation' in policy
+    assert policy.count('capability_detail.verification_panel(') == 3
+    for tab in ('baseline', 'mounts', 'metadata'):
+        assert f'id="vault-policy-panel-{tab}"' in policy
+        assert f'aria-labelledby="vault-policy-tab-{tab}"' in policy
+        assert f"activeTab === '{tab}'" in policy
+    assert policy.count('x-cloak') == 2
     for endpoint in ('auth/token/lookup-self', 'sys/mounts', 'approved-kv-mount/metadata'):
         assert endpoint in policy
     assert 'capabilities = ["read", "list"]' in policy
@@ -500,7 +511,7 @@ def test_vault_policy_guide_and_capability_explorer_reuse_shared_kaori_contracts
     assert "@permission_required('integrations.manage')\ndef capability_registry(" in routes
     assert 'instance = _instance_or_404(instance_id)' in routes
 
-    for template in (policy, registry, validation):
+    for template in (configuration, policy, registry, validation):
         Environment().parse(template)
 
 
@@ -531,17 +542,19 @@ def test_vault_capability_modal_parity_with_kubernetes_without_invented_checks()
         'data-kaori-capability-verification-unavailable',
     ):
         assert section in modal
+    shared = (ROOT / 'app/templates/integrations/components/_provider_capability_detail.html').read_text()
     for title in (
-        'Capability Decision',
-        'Contract Snapshot',
+        'Capability Contract',
         'Validation Evidence',
         'Operational Decision',
-        'Operational Impact',
-        'Recommended Action',
-        'Governance Boundary',
+        'Impact',
+        'Next Action',
+        'Evidence Boundary',
         'Verification Command',
     ):
-        assert title in modal
+        assert title in modal + shared
+    for macro in ('contract', 'grouped_section', 'field', 'boundary', 'verification_panel'):
+        assert f'capability_detail.{macro}(' in modal
 
     # Three evidence dimensions explain real adapter facts, not three
     # independent persisted per-capability checks which Vault does not store.
@@ -614,11 +627,10 @@ def test_vault_view_more_copy_line_budgets_cover_all_capabilities_and_statuses()
         assert len(variants) == expected_count, name
         assert max(map(len, variants)) <= max_chars, name
 
-    assert 'lg:line-clamp-1"' in modal
-    assert 'title="{{ decision_message }}">{{ decision_message }}</p>' in modal
-    assert "{% if label == 'Identity Boundary' %}lg:line-clamp-1{% endif %}" in modal
-    assert 'lg:line-clamp-2"' in modal
-    assert 'title="{{ description }}">{{ description }}</p>' in modal
+    assert 'decision_message=decision_message' in modal
+    assert 'capability_detail.contract(' in modal
+    assert '{{ description }}' in modal
+    assert 'lg:line-clamp-2' not in modal
     assert "('03', 'Committed Observation', result.status_label, observation_description)" in modal
     assert "('03', 'Committed Observation', result.status_label, decision_message)" not in modal
 
@@ -626,12 +638,9 @@ def test_vault_view_more_copy_line_budgets_cover_all_capabilities_and_statuses()
     assert contract_copy is not None
     assert len(contract_copy.group(1)) <= 64
 
-    verification_headers = re.findall(
-        r'<p class="mt-1 text-xs leading-5 text-content-secondary lg:line-clamp-1">([^<]+)</p>',
-        modal,
-    )
-    assert len(verification_headers) == 2  # CLI example and AppRole safe fallback
-    assert all(len(line) <= 64 for line in verification_headers)
+    assert 'capability_detail.verification_panel(' in modal
+    assert 'Read-only CLI check; not proof of the KAORI AppRole.' in modal
+    assert 'AppRole login is verified securely by the KAORI worker.' in modal
     assert 'No copyable login command or SecretID is provided.' in modal
 
     Environment().parse(modal)

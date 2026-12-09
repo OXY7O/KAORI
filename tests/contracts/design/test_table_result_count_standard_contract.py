@@ -34,6 +34,12 @@ def test_shared_block_header_accepts_count_without_replacing_info_tip_or_actions
     assert '{% if result_count is not none %}{{ table_label.result_count(result_count) }}{% endif %}' in content
     assert 'class="flex min-h-6 flex-wrap items-center gap-1.5"' in content
     assert 'data-kaori-table-header-actions' in content
+    assert "result_count=none, guide=''" in content
+    assert (
+        content.index('table_label.result_count(result_count)')
+        < content.index('{% if title_extra %}{{ title_extra }}{% endif %}')
+        < content.index('{% if guide %}{{ guide }}{% endif %}')
+    )
 
 
 def test_inventory_and_tenant_results_use_filtered_total_not_visible_rows() -> None:
@@ -83,7 +89,7 @@ def test_other_domain_tables_reuse_same_badge() -> None:
         'access/roles/partials/_registry.html': 'summary.matching',
         'access/permissions/partials/_registry.html': 'matching_count',
         'access/identity_providers/partials/_registry.html': 'summary.matching',
-        'access/activity_audit/partials/_activity_table_card.html': 'pagination.total',
+        'access/activity_audit/partials/_activity_table_card.html': 'pagination.total_items',
         'reports/generated/index.html': 'payload.pagination.total_items',
         'reports/report_templates/index.html': 'payload.pagination.total_items',
         'reports/schedules/index.html': 'payload.run_pagination.total_items',
@@ -178,3 +184,90 @@ def test_special_registry_headers_share_one_result_badge() -> None:
     assert 'table_label.result_count(alert_table.pagination.total_items)' in alerts
     assert "alert_table.pagination.total_items ~ ' Alerts'" not in alerts
     assert 'table_label.status_label(alert_source.label, alert_source.tone)' in alerts
+
+
+def test_inventory_header_renders_metadata_results_guide_and_actions_in_order() -> None:
+    environment = Environment(loader=FileSystemLoader(str(TEMPLATES)), autoescape=True)
+    # Unrelated table macros reference this application filter; this isolated
+    # header render does not call it.
+    environment.filters['environment_name'] = lambda value, **_kwargs: value
+    render = environment.get_template('components/table.html').module.inventory_block_header
+    html = str(
+        render(
+            'send',
+            'Channel Inventory',
+            'Committed channels.',
+            'test-loading',
+            'Loading',
+            None,
+            title_extra='Scope Metadata',
+            result_count=1,
+            guide='Contextual Guide',
+            header_actions='Clear Filters',
+        )
+    )
+    assert html.index('Channel Inventory') < html.index('1 Result') < html.index('Scope Metadata')
+    assert html.index('Scope Metadata') < html.index('Contextual Guide') < html.index('Clear Filters')
+    legacy = str(render('send', 'Registry', 'Description', 'loading', 'Loading', None, result_count=0))
+    assert '0 Results' in legacy and 'Contextual Guide' not in legacy
+    for count, label in ((0, '0 Results'), (1, '1 Result'), (3, '3 Results')):
+        legacy_guide = str(
+            render(
+                'send',
+                'Registry',
+                'Description',
+                'loading',
+                'Loading',
+                None,
+                title_extra='Legacy Guide',
+                result_count=count,
+            )
+        )
+        assert legacy_guide.index(label) < legacy_guide.index('Legacy Guide')
+    without_count = str(render('send', 'Registry', 'Description', 'loading', 'Loading', None, guide='Contextual Guide'))
+    assert 'Contextual Guide' in without_count and 'Results' not in without_count
+
+
+def test_provider_registry_header_renders_results_before_guide() -> None:
+    environment = Environment(loader=FileSystemLoader(str(TEMPLATES)), autoescape=True)
+    environment.filters['environment_name'] = lambda value, **_kwargs: value
+    render = environment.get_template('integrations/components/_provider_registry.html').module.registry_header
+    for count, label in ((0, '0 Results'), (1, '1 Result'), (3, '3 Results')):
+        html = str(render('Repository Coverage', 'Committed evidence.', 'route', 'coverage', result_count=count))
+        assert html.index('Repository Coverage') < html.index(label) < html.index('data-kaori-info-tip-trigger')
+        assert html.count('data-kaori-info-tip-trigger') == 1
+    missing = str(render('Repository Coverage', 'Committed evidence.', 'route', 'coverage'))
+    assert 'data-kaori-info-tip-trigger' in missing and 'Results' not in missing
+
+
+def test_direct_bucket_record_headers_render_results_before_guide() -> None:
+    paths = {
+        'storage/object_storage/analytics/partials/_bucket_table.html': 'bucket_table',
+        'storage/object_storage/analytics/partials/_bucket_forecast_table.html': 'forecast_table',
+    }
+    for path, payload in paths.items():
+        source = _template(path)
+        assert source.index(f'table_label.result_count({payload}.pagination.total_items)') < source.index(
+            'info_tip.render('
+        )
+
+
+def test_github_registration_related_workspace_copy_is_compact() -> None:
+    source = _template('integrations/source_control/github/form.html')
+    assert 'GitHub executes; KAORI governs.' in source
+    assert 'GitHub App installation grants remain authoritative.' in source
+    assert 'GitHub OAuth SSO uses separate credentials.' in source
+
+
+def test_kubernetes_alert_record_labels_precede_guides() -> None:
+    cases = {
+        '_alerts_table.html': ('Active Alert Records', 'alerts_pagination'),
+        '_anomalies_table.html': ('Anomaly Candidates', 'anomalies_pagination'),
+    }
+    for name, (title, pagination) in cases.items():
+        source = _template(f'kubernetes/analytics/alerts/partials/{name}')
+        header = source.split('</header>', 1)[0]
+        label = f'table_label.status_label(({pagination}.total_items'
+        assert header.count(label) == 1
+        assert header.index(title) < header.index(label) < header.index('info_tip.render(')
+        assert header.index('info_tip.render(') < header.index('registry_ui.clear_filters_action(')
