@@ -13,6 +13,7 @@ def connection_spec(source: HarborInstance) -> HarborConnectionSpec:
         password=source.password,
         timeout=source.timeout,
         verify_ssl=source.verify_ssl,
+        tls_ca_pem=source.tls_ca_pem,
     )
 
 
@@ -24,12 +25,7 @@ def build_client(
 ) -> HarborClient:
     spec = connection_spec(source)
     return HarborClient(
-        endpoint=spec.endpoint,
-        auth_type=spec.auth_type,
-        username=spec.username,
-        password=spec.password,
-        timeout=spec.timeout,
-        verify_ssl=spec.verify_ssl,
+        spec=spec,
         retry_policy=HarborRetryPolicy(
             transport_retries=transport_retries,
             backoff_seconds=retry_backoff_seconds,

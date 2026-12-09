@@ -219,9 +219,10 @@ def _partition_tenant_contributions(
 def build_resource_profile_capacity_workspace(context: dict[str, Any], *, active_view: str, args: Any) -> None:
     """Project committed Capacity/Allocation evidence into Resource Profile workspace."""
     capacity_search = str(args.get('capacity_search') or '').strip()
-    allocation_view = str(args.get('allocation_view') or 'overview').strip().lower()
-    if allocation_view not in {'overview', 'budget'}:
-        allocation_view = 'overview'
+    allocation_view = str(args.get('allocation_view') or 'policy').strip().lower()
+    # Legacy overview links still open the persistent overview with policy selected.
+    if allocation_view not in {'policy', 'budget'}:
+        allocation_view = 'policy'
     context['active_allocation_view'] = allocation_view
     capacity_environment = str(args.get('capacity_environment') or '').strip().lower()
     capacity_state = str(args.get('capacity_state') or '').strip()
@@ -242,7 +243,6 @@ def build_resource_profile_capacity_workspace(context: dict[str, Any], *, active
         context,
         capacity_rows=capacity_rows,
         active_view=active_view,
-        allocation_view=allocation_view,
         args=args,
     )
     _filter_capacity_governance_rows(
@@ -264,7 +264,6 @@ def _project_capacity_allocation_overview(
     *,
     capacity_rows: list[Any],
     active_view: str,
-    allocation_view: str,
     args: Any,
 ) -> None:
     # Read-only cluster visual projection uses the same committed #654 summaries
@@ -284,7 +283,7 @@ def _project_capacity_allocation_overview(
     context['allocation_tenant_summary'] = {'tenants': 0, 'namespaces': 0, 'shared': 0, 'attention': 0}
     allocation_search = str(args.get('allocation_search') or '').strip()
     context['allocation_search'] = allocation_search
-    if active_view == 'capacity' and allocation_view == 'overview' and selected is not None:
+    if active_view == 'capacity' and selected is not None:
         bars = build_tenant_allocation_bars(selected)
         context['allocation_overview'] = {
             'cluster': selected['cluster'],

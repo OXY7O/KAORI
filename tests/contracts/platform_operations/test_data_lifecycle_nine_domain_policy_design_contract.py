@@ -47,15 +47,19 @@ def test_all_registered_policies_reuse_normalized_source_owned_coverage(domain_n
     assert _domain_description(domain_name).strip()
 
 
-def test_execution_boundary_is_canonical_title_adjacent_guide_not_question_mark() -> None:
+def test_execution_boundary_footer_is_compact_and_archive_guides_keep_authority() -> None:
     index = INDEX.read_text(encoding='utf-8')
     Environment().parse(index)
     footer = index.split('<footer class="flex shrink-0 items-center justify-between', 1)[1].split('</footer>', 1)[0]
-    guide = footer.split("info_tip.render('data-lifecycle-execution-boundary',", 1)[1].split('}}', 1)[0]
-    assert "'Execution Boundary'" in guide
-    assert "variant='guide'" in guide
-    assert "placement='top'" in guide
-    assert footer.index('>Execution Boundary</span>') < footer.index('data-lifecycle-execution-boundary')
+    assert 'info_tip.render(' not in footer
+    assert '>Execution Boundary</span>' in footer
+    assert 'Worker runtime, retries, and cancellation remain canonical' in footer
+    assert 'aria-describedby="data-lifecycle-execution-boundary-description"' in footer
+    for name in ('history', 'storage'):
+        template = (INDEX.parent / f'partials/_{name}.html').read_text(encoding='utf-8')
+        assert f"info_tip.render('data-lifecycle-archive-{name}-guide'" in template
+        assert 'Worker runtime, retries, and cancellation remain canonical in Jobs & Executions.' in template
+        assert "variant='guide'" in template
     assert "{% if current_user.has_permission('jobs.view') %}" in footer
     assert "url_for('jobs.executions')" in footer
     canonical = (ROOT / 'app/templates/components/info_tip.html').read_text(encoding='utf-8')

@@ -27,6 +27,7 @@ from app.integrations.observability.metrics_source.application.workspace_web imp
     render_instance_partial as _render_instance_partial,
 )
 from app.integrations.validation.state import build_validation_snapshot
+from app.integrations.validation.submission import IntegrationQueueUnconfirmed, submit_validation_job
 from app.integrations.validation.web import (
     enqueue_binding_validation,
     snapshot_feedback_for_user,
@@ -98,6 +99,7 @@ def add_instance_binding(instance_id: int) -> ResponseReturnValue:
             ),
         )
     except ValueError as exc:
+        rollback_metrics_source_transaction()
         error = str(exc)
         operation_feedback = record_operational_activity(
             user_id=current_user.id,
@@ -119,9 +121,9 @@ def add_instance_binding(instance_id: int) -> ResponseReturnValue:
             },
             queue_feedback=not is_htmx,
         )
-    except Exception as exc:
+    except SQLAlchemyError as exc:
         rollback_metrics_source_transaction()
-        logger.exception('Metrics Source binding creation failed for instance %s.', instance_id)
+        logger.error('Metrics Source binding creation failed for instance %s (%s).', instance_id, type(exc).__name__)
         error = 'KAORI could not save the consumer binding. Review database connectivity and retry.'
         operation_feedback = record_operational_activity(
             user_id=current_user.id,
@@ -197,6 +199,8 @@ def update_instance_binding_selector(instance_id: int, binding_id: int) -> Respo
             routing_policy=routing_policy,
         )
     except ValueError as exc:
+        # Selector changes can be pending before routing policy validation.
+        rollback_metrics_source_transaction()
         feedback = record_operational_activity(
             user_id=current_user.id,
             event_type='metrics_binding_selector_update_rejected',
@@ -210,9 +214,11 @@ def update_instance_binding_selector(instance_id: int, binding_id: int) -> Respo
             metadata={'instance_id': instance.id, 'binding_id': binding.id},
             queue_feedback=not is_htmx,
         )
-    except Exception as exc:
+    except SQLAlchemyError as exc:
         rollback_metrics_source_transaction()
-        logger.exception('Metrics Source binding selector update failed for binding %s.', binding_id)
+        logger.error(
+            'Metrics Source binding selector update failed for binding %s (%s).', binding_id, type(exc).__name__
+        )
         feedback = record_operational_activity(
             user_id=current_user.id,
             event_type='metrics_binding_selector_update_failed',
@@ -262,12 +268,29 @@ def validate_instance_binding(instance_id: int, binding_id: int) -> ResponseRetu
         abort(404)
     is_htmx = is_htmx_request()
     try:
-        validation_job, created = enqueue_binding_validation(
+        validation_job, created = submit_validation_job(
+            enqueue_binding_validation,
             integration_type='metrics_source',
             integration_instance_id=instance.integration_instance_id,
             binding_id=binding.id,
             requested_by_user_id=int(current_user.id),
         )
+    except IntegrationQueueUnconfirmed as exc:
+        validation_job = None
+        feedback = record_operational_activity(
+            user_id=int(current_user.id),
+            event_type='metrics_binding_validation_enqueue_failed',
+            status='error',
+            title='Metrics Source binding validation queue status not confirmed',
+            message='KAORI could not confirm whether the metrics identity validation was queued.',
+            detail='Check Jobs & Executions before submitting again.',
+            action_url=url_for('metrics.instance_detail', instance_id=instance.id) + '#scope',
+            action_label='Review Metrics Source scope',
+            action_icon='scan-search',
+            metadata={'instance_id': instance.id, 'binding_id': binding.id, 'reason': exc.reason},
+            queue_feedback=not is_htmx,
+        )
+    else:
         feedback = record_operational_activity(
             user_id=int(current_user.id),
             event_type='metrics_binding_validation_queued' if created else 'metrics_binding_validation_already_running',
@@ -294,22 +317,6 @@ def validate_instance_binding(instance_id: int, binding_id: int) -> ResponseRetu
                 'binding_id': binding.id,
                 'queue': current_app.config.get('INTEGRATION_VALIDATION_CELERY_QUEUE', 'integration-validation'),
             },
-            queue_feedback=not is_htmx,
-        )
-    except Exception as exc:
-        logger.exception('Could not enqueue Metrics source binding validation for %s.', binding_id)
-        validation_job = None
-        feedback = record_operational_activity(
-            user_id=int(current_user.id),
-            event_type='metrics_binding_validation_enqueue_failed',
-            status='error',
-            title='Metrics Source binding validation not queued',
-            message='KAORI could not queue the metrics identity validation.',
-            detail='Verify Redis, the Celery broker, and the integration-validation worker before retrying.',
-            action_url=url_for('metrics.instance_detail', instance_id=instance.id) + '#scope',
-            action_label='Review Metrics Source scope',
-            action_icon='scan-search',
-            metadata={'instance_id': instance.id, 'binding_id': binding.id, 'reason': type(exc).__name__},
             queue_feedback=not is_htmx,
         )
     if is_htmx:

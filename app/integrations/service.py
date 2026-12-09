@@ -26,10 +26,17 @@ from app.integrations.orchestration.container_orchestrator.adapters.kubernetes_a
     compact_readiness_reasons,
 )
 from app.integrations.overview_extensions import (
+    _capability_attention_display,
     build_provider_portfolio_counts,
     effective_runtime_readiness,
     portfolio_posture,
     sort_runtime_rows,
+)
+from app.integrations.overview_extensions import (
+    _runtime_scope_label as _runtime_scope_label,
+)
+from app.integrations.overview_extensions import (
+    _runtime_stats as _runtime_stats,
 )
 from app.integrations.provider_matrix import provider_kind
 from app.integrations.taxonomy import (
@@ -628,40 +635,6 @@ def _paginate(
     }
 
 
-def _runtime_stats(rows: list[dict[str, Any]]) -> dict[str, int]:
-    return {
-        'total': len(rows),
-        'healthy': sum(1 for row in rows if row['health_status'] == 'healthy'),
-        'degraded': sum(1 for row in rows if row['health_status'] == 'degraded'),
-        'unhealthy': sum(1 for row in rows if row['health_status'] == 'unhealthy'),
-        'not_observed': sum(1 for row in rows if row['health_status'] == 'not_observed'),
-        'capability_attention': sum(1 for row in rows if row['capability_attention'] > 0),
-    }
-
-
-def _runtime_scope_label(*, integration_type: str, health: str, readiness: str) -> str:
-    parts: list[str] = []
-    if integration_type:
-        try:
-            module = get_integration(integration_type)
-            parts.append(module.runtime_label or module.label)
-        except IntegrationNotRegistered:
-            parts.append(integration_type.replace('_', ' ').title())
-    if health:
-        parts.append(health.replace('_', ' ').title())
-    if readiness:
-        parts.append(readiness.replace('_', ' ').title())
-    return ' · '.join(parts) if parts else 'All Registered Targets'
-
-
-def _capability_attention_display(count: int) -> str:
-    if count <= 0:
-        return 'No Capability Attention'
-    if count == 1:
-        return '1 Item Needs Attention'
-    return f'{count} Items Need Attention'
-
-
 def _latest_runtime_observation(integration_type: str, instance_id: str) -> IntegrationRuntimeObservation | None:
     return (
         IntegrationRuntimeObservation.query.filter_by(integration_type=integration_type, instance_id=instance_id)
@@ -870,7 +843,29 @@ def build_integration_runtime_detail(integration_type: str, instance_id: str) ->
         if record is None:
             return None
         provider_record_id = str(record.id)
-        observation = _latest_runtime_observation(integration_type, provider_record_id)
-        latest = {(integration_type, provider_record_id): observation} if observation is not None else {}
+        canonical = record.integration_instance
+        observation = (
+            IntegrationRuntimeObservation.query.filter_by(
+                integration_type=integration_type,
+                provider_key=canonical.provider_key,
+                adapter_key=canonical.adapter_key,
+                integration_instance_id=canonical.id,
+            )
+            .order_by(IntegrationRuntimeObservation.observed_at.desc(), IntegrationRuntimeObservation.id.desc())
+            .first()
+        )
+        if observation is None:
+            observation = (
+                IntegrationRuntimeObservation.query.filter_by(
+                    integration_type=integration_type,
+                    provider_key=canonical.provider_key,
+                    adapter_key=canonical.adapter_key,
+                    instance_id=provider_record_id,
+                    integration_instance_id=None,
+                )
+                .order_by(IntegrationRuntimeObservation.observed_at.desc(), IntegrationRuntimeObservation.id.desc())
+                .first()
+            )
+        latest = {(integration_type, observation.instance_id): observation} if observation is not None else {}
         rows = module.build_runtime_overview_rows(latest, target_id)
     return rows[0] if rows else None

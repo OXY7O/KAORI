@@ -1,8 +1,9 @@
 {% import "components/table_primitives.html" as table_ui %}
 {% import "components/table_label.html" as table_label %}
+{% import "components/table_registry.html" as table_registry %}
 {% import "analytics/components/_record_pagination.html" as record_pagination %}
 {% set pagination_query = {
-    'tab': 'active',
+    'tab': payload.tab if payload.provider_case_mode else 'active',
     'domain': payload.domain,
     'asset': payload.selected_asset_key,
     'severity': payload.filters.severity,
@@ -25,10 +26,10 @@
     {% else %}
         <div class="overflow-x-auto">
             <table class="{{ table_ui.table_classes('min-w-[1080px]') }}">
-                <caption class="sr-only">Active alert cases and operational review actions</caption>
+                <caption class="sr-only">{{ 'Committed provider recovery and closure history' if payload.provider_case_mode and payload.tab == 'resolved' else 'Active alert cases and operational review actions' }}</caption>
                 <thead class="{{ table_ui.head_classes() }}">
                     <tr>
-                        <th scope="col" class="{{ table_ui.header_cell_classes() }}">Alert</th>
+                        <th scope="col" class="{{ table_ui.header_cell_classes() }} w-[38%]">Alert</th>
                         <th scope="col" class="{{ table_ui.header_cell_classes() }}">Severity</th>
                         <th scope="col" class="{{ table_ui.header_cell_classes() }}">Source</th>
                         <th scope="col" class="{{ table_ui.header_cell_classes() }}">Workflow</th>
@@ -40,24 +41,44 @@
                 </thead>
                 <tbody class="{{ table_ui.body_classes() }}">
                     {% for case in payload.active_cases %}
-                        {% set review_url = url_for('alert_intelligence.case_details', public_id=case.public_id, tab='active', domain=payload.domain, asset=payload.selected_asset_key, severity=payload.filters.severity, workflow=payload.filters.workflow, source=payload.filters.source, q=payload.filters.q, page=payload.active_pagination.page, per_page=payload.active_pagination.per_page) %}
+                        {% set review_url = url_for('alert_intelligence.case_details', public_id=case.public_id, tab=payload.tab if payload.provider_case_mode else 'active', domain=payload.domain, asset=payload.selected_asset_key, provider=payload.selected_provider if payload.provider_case_mode else none, severity=payload.filters.severity, workflow=payload.filters.workflow, source=payload.filters.source, source_state=payload.filters.source_state, q=payload.filters.q, page=payload.active_pagination.page, per_page=payload.active_pagination.per_page) %}
                         <tr id="alert-case-row-{{ case.public_id }}"
                             class="{{ table_ui.row_classes() }}">
-                            <td class="{{ table_ui.cell_classes() }}">
-                                <div class="min-w-0">
-                                    <p class="max-w-lg break-words text-sm font-semibold leading-5 text-content-primary [overflow-wrap:anywhere]">{{ case.alert_name }}</p>
-                                    <p class="mt-1 max-w-lg truncate text-xs leading-5 text-content-muted">
-                                        {{ case.asset_name }}
-                                        {% if case.namespace != '-' %}· {{ case.namespace }}{% endif %}
-                                        · {{ case.source_type_label }}
-                                    </p>
-                                    <p class="mt-1 font-mono text-xs leading-5 text-content-muted">{{ case.public_id }}</p>
+                            <td class="{{ table_ui.cell_classes() }} w-[38%] max-w-0">
+                                <div class="flex min-w-0 w-full items-start gap-3"
+                                     data-alert-case-identity>
+                                    <span class="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-md bg-kaori-soft text-kaori-primary"
+                                          aria-hidden="true">
+                                        <i data-lucide="siren" class="h-4 w-4"></i>
+                                    </span>
+                                    <div class="min-w-0 flex-1 space-y-1">
+                                        <p class="truncate text-sm font-semibold leading-5 text-content-primary"
+                                           title="{{ case.alert_name }}">{{ case.alert_name }}</p>
+                                        <p class="truncate text-xs leading-5 text-content-secondary"
+                                           title="{{ case.asset_name }}{% if case.namespace != '-' %} · {{ case.namespace }}{% endif %}">
+                                            <i data-lucide="boxes"
+                                               class="inline-block h-3 w-3 align-middle text-content-muted"
+                                               aria-hidden="true"></i>
+                                            {{ case.asset_name }}
+                                            {% if case.namespace != '-' %}
+                                                <i data-lucide="layers-3"
+                                                   class="ml-1 inline-block h-3 w-3 align-middle text-content-muted"
+                                                   aria-hidden="true"></i>
+                                                {{ case.namespace }}
+                                            {% endif %}
+                                        </p>
+                                        <p class="truncate text-xs leading-5 text-content-muted"
+                                           title="Case ID · {{ case.public_id }}">
+                                            <span class="font-medium">Case ID</span>
+                                            <span class="font-mono">{{ case.public_id }}</span>
+                                        </p>
+                                    </div>
                                 </div>
                             </td>
                             <td class="{{ table_ui.cell_classes() }}">{{ table_label.status_label(case.severity_label, case.severity_tone, size='compact') }}</td>
                             <td class="{{ table_ui.cell_classes() }}">
                                 {{ table_label.status_indicator_label(case.source_state_label, case.source_state_tone, size='compact') }}
-                                <p class="mt-1 text-xs leading-5 text-content-muted">{{ case.source_type_label }}</p>
+                                <p class="mt-1 max-w-[10rem] break-words text-xs leading-5 text-content-muted [overflow-wrap:anywhere]">{{ case.source_type_label }}</p>
                             </td>
                             <td class="{{ table_ui.cell_classes() }}">{{ table_label.status_label(case.workflow_label, case.workflow_tone, size='compact') }}</td>
                             <td class="{{ table_ui.cell_classes() }}">{{ case.owner }}</td>
@@ -96,7 +117,15 @@
                 </tbody>
             </table>
         </div>
-        {{ record_pagination.render(payload.active_pagination, 'page', 'per_page', 'alert-operations-active-registry', 'alert-operations-filter-form', 'alert-operations-active-loading', 'alert_intelligence.index', 'alert_intelligence.index', pagination_query, 'Alert Cases', embedded=true) }}
+        {% if payload.provider_case_mode and payload.tab == 'resolved' %}
+            {{ table_registry.footer('alert_intelligence.index',
+                        'alert-operations-provider-history', 'alert-operations-provider-history-loading',
+                        payload.active_pagination, pagination_query, payload.active_pagination.allowed_per_page,
+                        resource_label='Resolved Cases', rows_aria_label='Resolved cases per page',
+                        control_name='provider-resolved-cases') }}
+        {% else %}
+            {{ record_pagination.render(payload.active_pagination, 'page', 'per_page', 'alert-operations-active-registry', 'alert-operations-filter-form', 'alert-operations-active-loading', 'alert_intelligence.index', 'alert_intelligence.index', pagination_query, 'Alert Cases', embedded=true) }}
+        {% endif %}
     {% endif %}
 </div>
 {% if request.headers.get('HX-Request') == 'true' %}

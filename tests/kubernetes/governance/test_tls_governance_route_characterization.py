@@ -571,6 +571,10 @@ def test_internal_pki_committed_inventory_renders_after_readiness_without_live_p
     assert 'control-plane-01' in content
     assert 'Operator Attested' in content
     assert 'Installed status unverified' in content
+    assert 'Provider-Owned Renewal' in content
+    assert 'Renewal Deferred' not in content
+    assert 'Request Renewal' not in content
+    assert 'Rotate All' not in content
     assert 'Internal PKI Collection Snapshot' in content
     assert 'Source-Reported Certificate Posture' in content
     assert 'Partial Source Evidence' in content

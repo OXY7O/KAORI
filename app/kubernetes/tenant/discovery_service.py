@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from datetime import UTC, datetime
-from typing import Any, cast
+from typing import Any
 
 from kubernetes.client.rest import ApiException
 
@@ -30,6 +30,12 @@ from app.kubernetes.tenant.discovery_presentation import (
     _tone,
     _unclaimed_provider_ownership_reason,
 )
+from app.kubernetes.tenant.discovery_reads import (
+    CAPSULE_GROUP,
+    CAPSULE_VERSIONS,
+    read_capsule_evidence,
+    read_namespace_evidence,
+)
 from app.models import Cluster
 from app.models.kubernetes import KubernetesConnection
 from app.models.tenant import (
@@ -40,9 +46,6 @@ from app.models.tenant import (
     TenantNamespace,
     TenantNamespaceProvisioningStatus,
 )
-
-_CAPSULE_GROUP = 'capsule.clastix.io'
-_CAPSULE_VERSIONS = ('v1beta2', 'v1beta1')
 
 
 def _managed_namespace_map(cluster_ids: list[str]) -> dict[tuple[str, str], TenantNamespace]:
@@ -58,25 +61,6 @@ def _managed_namespace_map(cluster_ids: list[str]) -> dict[tuple[str, str], Tena
         .all()
     )
     return {(str(item.cluster_id), item.namespace): item for item in rows}
-
-
-def _capsule_items(client) -> tuple[str | None, list[dict[str, Any]]]:
-    api = client.custom_objects_api()
-    for version in _CAPSULE_VERSIONS:
-        try:
-            payload = api.list_cluster_custom_object(
-                _CAPSULE_GROUP,
-                version,
-                'tenants',
-                _request_timeout=5,
-            )
-        except ApiException as exc:
-            if exc.status == 404:
-                continue
-            raise
-        items = payload.get('items') if isinstance(payload, dict) else None
-        return version, [item for item in (items or []) if isinstance(item, dict)]
-    return None, []
 
 
 def _apply_capsule_allocation_capability_state(
@@ -191,10 +175,8 @@ def get_tenant_discovery_context(
 
     for cluster in clusters:
         cluster_key = str(cluster.id)
-        try:
-            client = runtime_adapter.build_client(cluster)
-            namespace_items = cast(Any, client.core_api().list_namespace(_request_timeout=5)).items or []
-        except Exception:
+        namespace_evidence = read_namespace_evidence(cluster)
+        if namespace_evidence is None:
             errors.append(
                 {
                     'cluster_id': cluster_key,
@@ -204,12 +186,11 @@ def get_tenant_discovery_context(
             )
             continue
 
+        client, namespace_items = namespace_evidence
         observed_native_names: set[str] = set()
         for item in namespace_items:
             metadata = getattr(item, 'metadata', None)
             name = str(getattr(metadata, 'name', None) or '').strip()
-            if not name:
-                continue
             observed_native_names.add(name)
             raw_labels = getattr(metadata, 'labels', None)
             labels = dict(raw_labels) if isinstance(raw_labels, Mapping) else {}
@@ -272,9 +253,8 @@ def get_tenant_discovery_context(
                 }
             )
 
-        try:
-            capsule_version, capsule_items = _capsule_items(client)
-        except Exception:
+        capsule_evidence = read_capsule_evidence(client)
+        if capsule_evidence is None:
             errors.append(
                 {
                     'cluster_id': cluster_key,
@@ -282,14 +262,16 @@ def get_tenant_discovery_context(
                     'message': 'Live Capsule Tenant discovery failed.',
                 }
             )
-            capsule_version, capsule_items = None, []
+            continue
 
+        capsule_version, capsule_items = capsule_evidence
+        # An undiscovered API version is not successful negative evidence.
+        if capsule_version is None:
+            continue
         observed_capsule_names: set[str] = set()
         for item in capsule_items:
             metadata = item.get('metadata') or {}
             name = str(metadata.get('name') or '').strip()
-            if not name:
-                continue
             observed_capsule_names.add(name)
             tenant = managed_capsule.get((cluster_key, name))
             status = _capsule_phase(item)
@@ -887,10 +869,10 @@ def _next_namespace_generation(*, cluster_id: str, namespace: str) -> int:
 
 def _read_capsule_tenant(client, name: str) -> tuple[str, dict[str, Any]]:
     api = client.custom_objects_api()
-    for version in _CAPSULE_VERSIONS:
+    for version in CAPSULE_VERSIONS:
         try:
             item = api.get_cluster_custom_object(
-                _CAPSULE_GROUP,
+                CAPSULE_GROUP,
                 version,
                 'tenants',
                 name,

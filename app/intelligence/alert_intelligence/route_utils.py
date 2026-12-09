@@ -5,17 +5,103 @@ from typing import Any
 from flask import make_response, redirect, render_template, request, url_for
 from flask.typing import ResponseReturnValue
 from flask_login import current_user
+from werkzeug.datastructures import MultiDict
 
-from app.intelligence.alert_intelligence.service import get_alert_intelligence_payload
+from app.intelligence.alert_intelligence.service import (
+    get_alert_intelligence_payload,
+    get_alert_overview_payload,
+    get_alert_scope_draft,
+)
+
+
+def _render_index_fragment(target: str, payload: dict[str, Any]) -> ResponseReturnValue:
+    if target == 'alert-channel-readiness-registry':
+        if (
+            payload.get('tab') != 'routing'
+            or payload.get('provider_case_mode')
+            or payload.get('channel_readiness') is None
+        ):
+            response = make_response('', 200)
+            response.headers['HX-Redirect'] = url_for(
+                'alert_intelligence.index',
+                tab='routing',
+                domain=payload['domain'],
+                asset=payload.get('selected_asset_key') or '',
+                provider=payload.get('selected_provider') or '',
+            )
+            return response
+        return render_template('intelligence/partials/_alert_channel_readiness_registry.html', payload=payload)
+    # Scoped registry fragments may disappear when a grant is revoked or
+    # evidence fails. Replace the whole document rather than leaving old
+    # case rows, summary or action controls in the browser.
+    if (
+        payload.get('provider_case_mode')
+        and (
+            payload.get('provider_case_status') != 'ready'
+            or (payload.get('tab') == 'routing' and payload.get('local_routing') is None)
+        )
+        and target != 'alert-intelligence-page-content'
+    ):
+        response = make_response('', 200)
+        response.headers['HX-Redirect'] = url_for(
+            'alert_intelligence.index',
+            domain=payload['domain'],
+            provider=payload.get('selected_provider') or '',
+            asset=payload.get('selected_asset_key') or '',
+            tab=payload['tab'],
+        )
+        return response
+    if target == 'alert-operations-active-records':
+        return render_template('intelligence/partials/_alert_ops_active_table.html', payload=payload)
+    return render_template('intelligence/partials/_alert_intelligence_page.html', payload=payload)
 
 
 def index_response() -> ResponseReturnValue:
-    payload = get_alert_intelligence_payload(request.args)
+    target = str(request.headers.get('HX-Target') or '').strip()
+    if request.headers.get('HX-Request') == 'true' and target == 'alert-intelligence-context-form':
+        return render_template(
+            'intelligence/partials/_alert_scope_form.html', scope=get_alert_scope_draft(request.args)
+        )
+    # A draft whose dependent choices failed to refresh cannot silently widen
+    # an applied scope. Recheck current option membership before the real read.
+    if request.args.get('apply_scope') == '1':
+        draft = get_alert_scope_draft(request.args)
+        if (
+            request.args.get('domain') != draft['domain']
+            or request.args.get('draft_domain') != draft['domain']
+            or not draft['selected_asset_key']
+            or request.args.get('asset') != draft['selected_asset_key']
+            or (
+                draft['provider_case_mode']
+                and (
+                    request.args.get('provider') != draft['selected_provider']
+                    or request.args.get('draft_provider') != draft['selected_provider']
+                )
+            )
+        ):
+            return ('Select a current authorized scope and try again.', 400)
+        # Keep draft-only fields out of the canonical URL and page filters.
+        values = {
+            'tab': draft['tab'],
+            'domain': draft['domain'],
+            'asset': draft['selected_asset_key'],
+        }
+        if draft['provider_case_mode']:
+            values['provider'] = draft['selected_provider']
+        canonical_url = url_for('alert_intelligence.index', **values)
+        if request.headers.get('HX-Request') != 'true':
+            return redirect(canonical_url)
+        payload = get_alert_intelligence_payload(MultiDict(values))
+        response = make_response(
+            render_template('intelligence/partials/_alert_intelligence_page.html', payload=payload)
+        )
+        response.headers['HX-Push-Url'] = canonical_url
+        return response
+    operational_tabs = {'active', 'routing', 'templates', 'silences', 'resolved', 'history'}
+    is_overview = request.args.get('tab') not in operational_tabs and target in ('', 'alert-intelligence-page-content')
+    payload = get_alert_overview_payload() if is_overview else get_alert_intelligence_payload(request.args)
     if request.headers.get('HX-Request') == 'true':
-        target = str(request.headers.get('HX-Target') or '').strip()
-        if target == 'alert-operations-active-records':
-            return render_template('intelligence/partials/_alert_ops_active_table.html', payload=payload)
-        return render_template('intelligence/partials/_alert_intelligence_page.html', payload=payload)
+        return _render_index_fragment(target, payload)
     return render_template('intelligence/alert_intelligence.html', payload=payload)
 
 

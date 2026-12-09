@@ -89,6 +89,158 @@
         if (dialog instanceof HTMLDialogElement && dialog.open) dialog.close()
     }
 
+    // Backend selection swaps only dialog content, not the open native dialog.
+    document.addEventListener('htmx:afterSwap', (event) => {
+        const target = event.detail?.target || event.target
+        if (!(target instanceof HTMLElement) || !target.matches('[data-storage-configuration-content]')) return
+        const content = document.getElementById(target.id)
+        const dialog = content?.closest('dialog[data-storage-configuration-dialog]')
+        if (!(dialog instanceof HTMLDialogElement) || !dialog.open) return
+        content
+            .querySelector('[data-storage-configuration-choice][aria-current="true"]')
+            ?.focus?.({ preventScroll: true })
+        window.renderKaoriIcons?.()
+    })
+
+    const syncHistoricalHandling = (form) => {
+        const ack = form.querySelector('input[name="historical_ack"]')
+        if (!(ack instanceof HTMLInputElement)) return
+        const disconnect = form.querySelector('input[name="historical_handling"]:checked')?.value === 'disconnect'
+        const fields = form.querySelector('[data-report-historical-reader-fields]')
+        if (fields instanceof HTMLElement) {
+            fields.hidden = disconnect
+            fields.querySelectorAll('input[type="password"]').forEach((field) => {
+                field.disabled = disconnect
+                if (disconnect) field.value = ''
+            })
+        }
+        const acknowledgement = form.querySelector('[data-report-historical-acknowledgement]')
+        if (acknowledgement instanceof HTMLElement) acknowledgement.hidden = !disconnect
+        ack.disabled = !disconnect
+        ack.required = disconnect
+        if (!disconnect) ack.checked = false
+        for (const control of form.elements) {
+            if (control instanceof HTMLButtonElement && control.type === 'submit') {
+                control.disabled = disconnect && !ack.checked
+            }
+        }
+    }
+
+    const syncStorageTrust = (form) => {
+        const panel = form.querySelector('[data-storage-custom-ca]')
+        const file = form.querySelector('input[name="ca_file"]')
+        if (!(panel instanceof HTMLElement) || !(file instanceof HTMLInputElement)) return
+        const custom = form.querySelector('input[name="trust_mode"]:checked')?.value === 'custom'
+        panel.hidden = !custom
+        file.disabled = !custom
+        if (!custom) file.value = ''
+    }
+
+    document.addEventListener('change', (event) => {
+        const input = event.target
+        if (
+            input instanceof HTMLInputElement &&
+            input.name === 'trust_mode' &&
+            input.form &&
+            !input.form.classList.contains('htmx-request')
+        )
+            syncStorageTrust(input.form)
+    })
+
+    document.addEventListener('change', (event) => {
+        const input = event.target
+        if (!(input instanceof HTMLInputElement) || !['historical_handling', 'historical_ack'].includes(input.name))
+            return
+        if (input.form && !input.form.classList.contains('htmx-request')) syncHistoricalHandling(input.form)
+    })
+
+    // Native form validation also applies to keyboard submission. The server
+    // independently rejects any direct POST without explicit acknowledgement.
+    document.addEventListener(
+        'submit',
+        (event) => {
+            const form = event.target
+            if (!(form instanceof HTMLFormElement)) return
+            const ack = form.querySelector('input[name="historical_ack"]')
+            if (
+                ack instanceof HTMLInputElement &&
+                form.querySelector('input[name="historical_handling"]:checked')?.value === 'disconnect' &&
+                !ack.checked
+            ) {
+                event.preventDefault()
+                event.stopImmediatePropagation()
+                syncHistoricalHandling(form)
+                ack.reportValidity()
+            }
+        },
+        true
+    )
+
+    // A rejected S3 submission swaps feedback only. The browser retains
+    // non-secret form values; never round-trip credentials through HTML.
+    document.addEventListener('htmx:confirm', (event) => {
+        const choice = event.detail?.elt
+        if (!(choice instanceof HTMLElement) || !choice.matches('[data-storage-configuration-choice]')) return
+        if (choice.closest('dialog')?.querySelector('[data-report-s3-configuration-submit].htmx-request')) {
+            event.preventDefault()
+        }
+    })
+    document.addEventListener('htmx:afterRequest', (event) => {
+        const form = event.detail?.elt
+        if (!(form instanceof HTMLFormElement) || !form.matches('[data-report-s3-configuration-submit]')) return
+        form.querySelectorAll('input[type="password"]').forEach((input) => {
+            input.value = ''
+        })
+        syncHistoricalHandling(form)
+        syncStorageTrust(form)
+        window.renderKaoriIcons?.()
+    })
+
+    // Opt-in for credential forms: discard unsaved inputs on Close or Escape.
+    document.addEventListener(
+        'close',
+        (event) => {
+            const dialog = event.target
+            if (!(dialog instanceof HTMLDialogElement) || !dialog.matches('[data-kaori-dialog-reset-forms]')) return
+            if (dialog.matches('[data-storage-configuration-dialog]')) {
+                dialog.querySelectorAll('[data-storage-configuration-choice][hx-get]').forEach((choice) => {
+                    window.htmx?.trigger(choice, 'htmx:abort')
+                })
+            }
+            if (dialog.matches('[data-storage-configuration-clean-url]')) {
+                const url = new URL(window.location.href)
+                const poll = dialog.querySelector('[data-report-storage-configuration-poll]')
+                for (const name of [
+                    'open_configuration',
+                    'configure_backend',
+                    'configuration_job',
+                    'configuration_failed',
+                ]) {
+                    url.searchParams.delete(name)
+                }
+                dialog.removeAttribute('data-kaori-dialog-auto-open')
+                window.history.replaceState(window.history.state, '', url)
+                if (poll) {
+                    window.htmx?.trigger(poll, 'htmx:abort')
+                    poll.remove()
+                    window.location.replace(url.href)
+                } else if (dialog.matches('[data-report-storage-configuration-terminal]')) {
+                    window.location.replace(url.href)
+                }
+            }
+            dialog.querySelectorAll('form').forEach((form) => {
+                form.reset()
+                syncStorageTrust(form)
+                const retain = form.querySelector('input[name="historical_handling"][value="retain"]')
+                if (retain instanceof HTMLInputElement) retain.dispatchEvent(new Event('change', { bubbles: true }))
+            })
+            dialog.querySelectorAll('input[type="password"]').forEach((input) => {
+                input.value = ''
+            })
+        },
+        true
+    )
+
     document.addEventListener('click', (event) => {
         const target = event.target instanceof Element ? event.target : null
         if (!target) return

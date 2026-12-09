@@ -26,23 +26,6 @@ document.addEventListener('DOMContentLoaded', () => {
     associateValidationError('username')
     associateValidationError('password')
 
-    const passwordInput = document.querySelector('[data-password-input]')
-    const passwordToggle = document.querySelector('[data-password-toggle]')
-    const passwordIcon = document.querySelector('[data-password-icon]')
-
-    if (passwordInput && passwordToggle) {
-        passwordToggle.addEventListener('click', () => {
-            const showingPassword = passwordInput.type === 'text'
-            passwordInput.type = showingPassword ? 'password' : 'text'
-            passwordToggle.setAttribute('aria-label', showingPassword ? 'Show password' : 'Hide password')
-
-            if (passwordIcon) {
-                passwordIcon.setAttribute('data-lucide', showingPassword ? 'eye' : 'eye-off')
-                renderIcons()
-            }
-        })
-    }
-
     const themeToggle = document.getElementById('auth-theme-toggle')
     const themeIcon = document.getElementById('auth-theme-icon')
 

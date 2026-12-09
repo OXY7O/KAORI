@@ -1,10 +1,14 @@
 from __future__ import annotations
 
 import logging
+from json import JSONDecodeError
 from typing import Any, cast
 
 from kubernetes.client import V1NodeList
 from kubernetes.client.rest import ApiException
+from kubernetes.config.config_exception import ConfigException
+from urllib3.exceptions import HTTPError
+from yaml import YAMLError
 
 from app.common.integration_errors import describe_integration_failure
 from app.integrations.compatibility import evaluate_compatibility, kubernetes_lifecycle
@@ -48,31 +52,14 @@ def test_cluster_runtime_health(
             'endpoint_port': None,
             'request_path': '/version',
         }
-    except ApiException as exc:
+    except (ApiException, ConfigException, HTTPError, JSONDecodeError, OSError, YAMLError) as exc:
         failure = describe_integration_failure(
             exc,
             service_name='Kubernetes API',
             endpoint=endpoint,
             request_path='/version',
         )
-        logger.warning('Kubernetes runtime health probe failed: %s', exc, exc_info=True)
-        return {
-            'success': False,
-            'error': failure['detail'],
-            'reason': failure['reason'],
-            'failure_code': failure['code'],
-            'endpoint_host': failure['endpoint_host'],
-            'endpoint_port': failure['endpoint_port'],
-            'request_path': failure['request_path'],
-        }
-    except Exception as exc:
-        failure = describe_integration_failure(
-            exc,
-            service_name='Kubernetes API',
-            endpoint=endpoint,
-            request_path='/version',
-        )
-        logger.exception('Unexpected Kubernetes runtime health probe failure.')
+        logger.warning('Kubernetes runtime health probe failed (%s): %s', type(exc).__name__, failure['code'])
         return {
             'success': False,
             'error': failure['detail'],

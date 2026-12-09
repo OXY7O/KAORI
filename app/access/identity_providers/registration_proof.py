@@ -22,6 +22,8 @@ REGISTRATION_PROOF_MAX_AGE_SECONDS = 600
 # Include all fields which can influence persisted provider identity,
 # authentication, projection or admission. Hidden inactive configuration
 # fields are harmlessly included to invalidate a stale draft as they change.
+# Write-only service credentials are deliberately excluded: Save validates
+# the submitted credential again; no credential-derived proof is emitted.
 _FINGERPRINT_FIELDS = (
     'key',
     'display_name',
@@ -36,6 +38,8 @@ _FINGERPRINT_FIELDS = (
     'bind_password_env',
     'user_filter',
     'tls_mode',
+    'ca_trust_mode',
+    'ca_pem',
     'username_attribute',
     'email_attribute',
     'display_name_attribute',

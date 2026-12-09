@@ -10,7 +10,7 @@ FILTERS_PATH = ROOT / 'app' / 'templates' / 'access' / 'users' / 'partials' / '_
 REGISTRY_PATH = ROOT / 'app' / 'templates' / 'components' / 'table_registry.html'
 BASELINE_PATH = ROOT / 'docs' / 'architecture' / 'ui-style-debt-baseline.json'
 COPIED_SHELL = 'overflow-hidden rounded-xl border border-outline-default bg-surface-card shadow-sm'
-SHARED_SHELL = 'surface_ui.block_classes()'
+SHARED_SHELL = 'surface_ui.block_classes(allow_overflow=true)'
 
 
 def test_user_directory_uses_shared_surface_shell_authority() -> None:
@@ -49,17 +49,20 @@ def test_user_directory_uses_shared_surface_shell_authority() -> None:
 
     # Canonical HTMX semantics are owned by a shared registry macro, not by
     # obsolete page-local attribute copies. The swap targets the registry.
+    filter_form = registry.split('{% macro filter_form(', 1)[1].split('{%- endmacro %}', 1)[0]
+    assert "push_url='true'" in filter_form
+    assert "sync='closest section:replace'" in filter_form
     for marker in (
         'hx-get="{{ url_for(endpoint, **(path_params or {}) ) }}"',
         'hx-target="#{{ registry_id }}"',
         'hx-select="#{{ registry_id }}"',
         'hx-swap="outerHTML"',
-        'hx-push-url="true"',
+        'hx-push-url="{{ push_url }}"',
         'hx-indicator="#{{ loading_id }}"',
-        'hx-sync="closest section:replace"',
+        'hx-sync="{{ sync }}"',
         'data-kaori-canonical-registry-filter="{{ registry_id }}"',
     ):
-        assert marker in registry
+        assert marker in filter_form
 
 
 def test_user_directory_copied_shell_debt_is_removed() -> None:

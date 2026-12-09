@@ -44,10 +44,25 @@ def test_archive_browse_is_permissioned_not_a_job_archive_match() -> None:
 
 def test_all_admin_entrypoints_require_lifecycle_permission() -> None:
     routes = read('app/access/activity_audit/routes.py')
-    assert routes.count('can_browse_job_archives=') == 3
-    assert routes.count("current_user.has_permission('platform_operations.view_data_lifecycle')") == 2
-    assert routes.count('build_administrative_evidence_context(') == 3
-    assert "@permission_required('activity_audit.view')" in routes
+    assert routes.count('build_administrative_evidence_context(') == 1
+
+    context = routes.split('def _administrative_context()', 1)[1].split('@bp.get', 1)[0]
+    assert 'build_administrative_evidence_context(' in context
+    assert "can_view_jobs=current_user.has_permission('jobs.view')" in context
+    assert "can_manage_tenants=current_user.has_permission('tenant.manage')" in context
+    assert ("can_browse_job_archives=current_user.has_permission('platform_operations.view_data_lifecycle')") in context
+    assert 'if evidence is None:' in context
+    assert 'abort(403)' in context
+
+    index = routes.split('def index()', 1)[1].split('@bp.get', 1)[0]
+    assert 'if admin_view_requested:' in index
+    assert 'if not has_administrative_sources:' in index
+    assert 'abort(403)' in index
+    assert "context['administrative_evidence'] = _administrative_context()" in index
+
+    administrative = routes.split('def administrative_evidence()', 1)[1]
+    assert 'evidence = _administrative_context()' in administrative
+    assert routes.count("@permission_required('activity_audit.view')") == 3
     lifecycle = read('app/platform_operations/data_lifecycle/routes.py')
     assert "@permission_required('platform_operations.view_data_lifecycle')" in lifecycle
 

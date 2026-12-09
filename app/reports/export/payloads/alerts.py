@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+from decimal import InvalidOperation
 from typing import Any, cast
+
+from sqlalchemy.exc import SQLAlchemyError
 
 from app.intelligence.recommendation_engine import build_alerts_actionable_recommendations
 from app.kubernetes.analytics.alerts.application import present_alerts_materialized_context
@@ -9,7 +12,12 @@ from app.kubernetes.analytics.alerts.health import build_summary, is_alert_evide
 from app.kubernetes.analytics.alerts.signals import build_selected_cluster_signal_overview
 from app.kubernetes.cluster.constants import get_environment_label
 from app.models.report import Report
-from app.reports.export.payloads.common import get_report_selected_cluster, report_payload_error
+from app.reports.catalog import ReportContractError
+from app.reports.export.payloads.common import (
+    ReportSnapshotReadError,
+    get_report_selected_cluster,
+    report_payload_error,
+)
 
 
 def get_report_alerts_anomalies_payload(report: Report) -> dict[str, Any]:
@@ -111,18 +119,21 @@ def get_report_alerts_anomalies_payload(report: Report) -> dict[str, Any]:
             'namespace_options': presented.get('namespace_options', []),
             'committed_evidence_available': bool(context),
         }
-    except Exception as exc:
+    except (ReportContractError, ReportSnapshotReadError, SQLAlchemyError) as exc:
         return report_payload_error(exc, cluster=cluster)
 
 
 def _read_committed_context(*, cluster_id: str) -> tuple[dict[str, Any], Any]:
     from app.kubernetes.analytics.materialization.service import read_snapshot
 
-    result = read_snapshot(
-        cluster_id=cluster_id,
-        dataset_key='analytics.alerts',
-        parameters={'cluster_id': cluster_id, 'source': 'auto'},
-    )
+    try:
+        result = read_snapshot(
+            cluster_id=cluster_id,
+            dataset_key='analytics.alerts',
+            parameters={'cluster_id': cluster_id, 'source': 'auto'},
+        )
+    except (ValueError, KeyError, InvalidOperation):
+        raise ReportSnapshotReadError('Committed alert evidence could not be decoded.') from None
     context = result.context or {}
     if not isinstance(context, dict):
         return {}, None

@@ -18,6 +18,16 @@ def test_shared_integration_modals_own_intentional_semantic_borders() -> None:
     for relative in _SHARED_INTEGRATION_MODAL_AUTHORITIES:
         source = (ROOT / relative).read_text(encoding='utf-8')
 
-        assert 'border-status-critical-border' in source
         assert f"'{relative}'" in verifier
         assert baseline.get(relative, {}).get('semantic_border_utilities', 0) == 0
+        if relative.endswith('_asset_owner_delete_modal.html'):
+            assert 'border-status-critical-border' not in source
+            assert 'rounded-lg border border-outline-default bg-surface-subtle p-3' in source
+            assert 'This action cannot be undone.' in source
+            assert 'text-status-critical-text' in source
+            assert 'bg-status-critical px-4' in source
+            assert 'method="post"' in source
+            assert 'name="csrf_token"' in source
+        else:
+            assert 'border-status-critical-border bg-status-critical-soft' in source
+            assert '{{ binding_error }}' in source

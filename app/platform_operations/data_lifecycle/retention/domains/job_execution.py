@@ -5,15 +5,40 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from flask import current_app
-from sqlalchemy import and_, func, or_
+from sqlalchemy import and_, func, or_, select
 
 from app.extensions.db import db
+from app.models.automation import AutomationRunReservationAdoption, AutomationRunTargetClaim
 from app.models.job import JobExecution, JobExecutionSubscriber
 from app.models.user import User
 from app.platform_operations.data_lifecycle.retention.policy_service import resolve_policy
 from app.platform_operations.data_lifecycle.retention.types import ArchiveBoundary, PartialCleanupError, RetentionPolicy
 
 TERMINAL_STATUSES = ('succeeded', 'partially_succeeded', 'failed', 'canceled', 'expired')
+
+
+def _without_target_claims():
+    # Preserve both the claimed Plan and its direct child execution history.
+    # Otherwise retention could erase a child and make a prior attempt look
+    # like a never-dispatched Plan to the review reservation release service.
+    return and_(
+        ~select(AutomationRunTargetClaim.id)
+        .where(
+            or_(
+                AutomationRunTargetClaim.plan_job_id == JobExecution.id,
+                AutomationRunTargetClaim.plan_job_id == JobExecution.parent_job_id,
+            )
+        )
+        .exists(),
+        ~select(AutomationRunReservationAdoption.id)
+        .where(
+            or_(
+                AutomationRunReservationAdoption.plan_job_id == JobExecution.id,
+                AutomationRunReservationAdoption.run_job_id == JobExecution.id,
+            )
+        )
+        .exists(),
+    )
 
 
 class JobExecutionArchiveDomain:
@@ -131,11 +156,35 @@ class JobExecutionArchiveDomain:
     def _delete_id_batch(record_ids: list[int]) -> int:
         # Database FKs preserve child-job history by setting parent_job_id to NULL,
         # while subscribers are deleted with the archived execution record.
-        deleted = JobExecution.query.filter(
-            JobExecution.id.in_(record_ids),
-            JobExecution.status.in_(TERMINAL_STATUSES),
-            JobExecution.active_deduplication_key.is_(None),
-        ).delete(synchronize_session=False)
+        # Lock candidates AND their parents in canonical order. The reservation
+        # writer locks the Plan row before inserting claims. A second statement
+        # sees late claims under READ COMMITTED, including on a child's parent.
+        candidate = JobExecution.__table__.alias('cleanup_candidate')
+        parent_ids = select(candidate.c.parent_job_id).where(
+            candidate.c.id.in_(record_ids), candidate.c.parent_job_id.is_not(None)
+        )
+        locked_ids = (
+            db.session.execute(
+                select(JobExecution.id)
+                .where(or_(JobExecution.id.in_(record_ids), JobExecution.id.in_(parent_ids)))
+                .order_by(JobExecution.id)
+                .with_for_update(of=JobExecution)
+            )
+            .scalars()
+            .all()
+        )
+        # Lock-only parents are never added to the verified archive cleanup set.
+        deletable_ids = sorted(set(locked_ids).intersection(record_ids))
+        deleted = (
+            db.session.query(JobExecution)
+            .filter(
+                JobExecution.id.in_(deletable_ids),
+                JobExecution.status.in_(TERMINAL_STATUSES),
+                JobExecution.active_deduplication_key.is_(None),
+                _without_target_claims(),
+            )
+            .delete(synchronize_session=False)
+        )
         db.session.commit()
         return int(deleted or 0)
 
@@ -162,6 +211,7 @@ class JobExecutionArchiveDomain:
             JobExecution.status.in_(TERMINAL_STATUSES),
             JobExecution.completed_at.is_not(None),
             JobExecution.active_deduplication_key.is_(None),
+            _without_target_claims(),
             or_(
                 and_(JobExecution.status == 'failed', JobExecution.completed_at < now - timedelta(days=failed_days)),
                 and_(JobExecution.status != 'failed', or_(*retention_clauses)),

@@ -22,7 +22,7 @@ def test_production_stage_uses_explicit_runtime_allowlist() -> None:
         'COPY --chown=kaori:kaori app /app/app',
         'COPY --chown=kaori:kaori migrations /app/migrations',
         'COPY --chown=kaori:kaori run.py celery_worker.py gunicorn.conf.py /app/',
-        'COPY --chown=kaori:kaori \\\n    scripts/wait_for_db.py \\\n    scripts/validate_production_env.py \\\n    scripts/server_database_boundary.py \\\n    scripts/server_migrate_db.sh \\\n    /app/scripts/',
+        'COPY --chown=kaori:kaori \\\n    scripts/wait_for_db.py \\\n    scripts/validate_production_env.py \\\n    scripts/server_database_boundary.py \\\n    scripts/server_migrate_db.sh \\\n    scripts/server_native_migrate.py \\\n    scripts/report_native_publication.py \\\n    scripts/report_publication_handoff_writer.py \\\n    scripts/openbao_native_recovery.py \\\n    /app/scripts/',
     )
 
     for expected in expected_copy_contracts:
@@ -83,3 +83,26 @@ def test_base_stage_rejects_unpatched_libpq5_from_cached_security_layer() -> Non
     assert 'ge "$LIBPQ5_MIN_VERSION"' in base_stage
     assert base_stage.index('apt-get update') < base_stage.index('libpq5')
     assert base_stage.index('libpq5') < base_stage.index('dpkg --compare-versions')
+
+
+def test_base_stage_refreshes_and_verifies_inherited_bookworm_packages() -> None:
+    base_stage = DOCKERFILE.read_text(encoding='utf-8').split('FROM base AS development', maxsplit=1)[0]
+    update = base_stage.split('RUN apt-get update', maxsplit=1)[1]
+    refresh = update.split('&& apt-get install -y --no-install-recommends', maxsplit=2)[1]
+    pam_packages = ('libpam-modules', 'libpam-modules-bin', 'libpam-runtime', 'libpam0g')
+
+    for package in (*pam_packages, 'libzstd1', 'zlib1g'):
+        assert package in refresh.split()
+
+    for floor in (
+        'ARG PAM_MIN_VERSION=1.5.2-6+deb12u3',
+        'ARG LIBZSTD1_MIN_VERSION=1.5.4+dfsg2-5+deb12u1',
+        'ARG ZLIB1G_MIN_VERSION=1:1.2.13.dfsg-1+deb12u1',
+    ):
+        assert floor in base_stage
+
+    installed_pam_check = ' '.join(pam_packages)
+    assert f'for pam_package in {installed_pam_check}; do' in update
+    assert 'ge "$PAM_MIN_VERSION" || exit 1;' in update
+    assert 'ge "$LIBZSTD1_MIN_VERSION"' in update
+    assert 'ge "$ZLIB1G_MIN_VERSION"' in update

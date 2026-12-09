@@ -7,6 +7,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from jinja2 import Environment, FileSystemLoader
 
 ROOT = Path(__file__).resolve().parents[3]
 
@@ -538,3 +539,139 @@ def test_secrets_pki_missing_source_blocked_hero_and_prerequisite_contract(
     monkeypatch.setitem(check.__globals__, '_read', false_ready_metrics)
     with pytest.raises(AssertionError, match='shared blocked prerequisite component'):
         check()
+
+
+def test_hero_integration_navigation_is_destination_specific_and_permission_scoped() -> None:
+    environment = Environment(
+        loader=FileSystemLoader(ROOT / 'app/templates'),
+        autoescape=True,
+    )
+    environment.globals['url_for'] = lambda endpoint: '/navigation/' + endpoint
+    hero = environment.get_template('components/page_hero.html').module
+    rendered = str(hero.integration_navigation('integrations.ansible', True))
+    assert 'Open Ansible Integrations' in rendered
+    assert 'href="/navigation/integrations.ansible"' in rendered
+    assert 'data-kaori-hero-cta="integration-navigation"' in rendered
+    assert 'data-lucide="plug-zap"' in rendered
+    assert not str(hero.integration_navigation('integrations.ansible', False)).strip()
+    assert not str(hero.integration_navigation('unknown.endpoint', True)).strip()
+
+
+def test_hero_accessory_renderers_have_distinct_semantics() -> None:
+    environment = Environment(
+        loader=FileSystemLoader(ROOT / 'app/templates'),
+        autoescape=True,
+    )
+    hero = environment.get_template('components/page_hero.html').module
+    status = str(hero.context_header_status('Execution', 'Boundary', 'Not Admitted', 'warning'))
+    context = str(hero.context_header('Scope', 'Inventory', 'server'))
+    action = str(hero.context_header_action('Scope', 'Inventory', 'settings', '/settings', 'Open Settings'))
+    assert 'data-kaori-hero-header-accessory="status"' in status
+    assert 'Not Admitted' in status
+    assert 'data-kaori-hero-header-accessory="context"' in context
+    assert 'aria-hidden="true"' in context
+    assert 'data-kaori-hero-header-accessory="action"' in action
+    assert 'aria-label="Open Settings"' in action
+
+
+@pytest.mark.parametrize(
+    ('endpoint', 'label'),
+    (
+        ('integrations.storage', 'Open Storage Integrations'),
+        ('integrations.source_control', 'Open Source Control Integrations'),
+        ('integrations.alertmanager', 'Open Alertmanager Integrations'),
+        ('integrations.metrics_sources', 'Open Metrics Source Integrations'),
+    ),
+)
+def test_profile_integration_navigation_keeps_blocked_and_denied_states_link_free(endpoint: str, label: str) -> None:
+    environment = Environment(
+        loader=FileSystemLoader(ROOT / 'app/templates'),
+        autoescape=True,
+    )
+    environment.globals['url_for'] = lambda name: '/navigation/' + name
+    hero = environment.get_template('components/page_hero.html').module
+    args = (
+        'Test',
+        'server',
+        'Workspace',
+        'Review committed evidence for authorized operational scope.',
+        [],
+        'All',
+        None,
+        None,
+    )
+    dashboard = str(hero.operational_dashboard(*args, integration_endpoint=endpoint, integration_permitted=True))
+    denied = str(hero.operational_dashboard(*args, integration_endpoint=endpoint, integration_permitted=False))
+    blocked = str(
+        hero.operational_dashboard(*args, state='blocked', integration_endpoint=endpoint, integration_permitted=True)
+    )
+    card_args = ('Test context', 'Readiness', 'Evidence', 'Ready', 'normal', [], None, None)
+    card = str(hero.context_card(*card_args, integration_endpoint=endpoint, integration_permitted=True))
+    denied_card = str(hero.context_card(*card_args, integration_endpoint=endpoint, integration_permitted=False))
+    blocked_card = str(
+        hero.context_card(*card_args, blocked=True, integration_endpoint=endpoint, integration_permitted=True)
+    )
+    for rendered in (dashboard, card):
+        assert label in rendered
+        assert f'href="/navigation/{endpoint}"' in rendered
+        assert rendered.count('data-kaori-hero-cta="integration-navigation"') == 1
+    for rendered in (denied, blocked, denied_card, blocked_card):
+        assert 'data-kaori-hero-cta="integration-navigation"' not in rendered
+        assert f'href="/navigation/{endpoint}"' not in rendered
+
+
+def test_integration_hero_status_adapter_preserves_semantic_tones() -> None:
+    environment = Environment(loader=FileSystemLoader(ROOT / 'app/templates'), autoescape=True)
+    adapter = environment.get_template('integrations/components/_semantic_status.html').module
+    for value, label, tone in (
+        ('ready', 'Ready', 'normal'),
+        ('degraded', 'Attention', 'warning'),
+        ('blocked', 'Blocked', 'critical'),
+        ('validation_required', 'Validation Required', 'info'),
+        ('not_configured', 'Draft', 'unknown'),
+    ):
+        rendered = str(adapter.integration_hero_status(value, label))
+        assert 'data-kaori-hero-header-accessory="status"' in rendered
+        assert f'kaori-hero-status-{tone}' in rendered
+        assert label in rendered
+    assert 'data-kaori-hero-header-accessory' not in str(adapter.integration_status('ready', 'Ready'))
+
+
+def test_integration_provider_detail_oob_uses_same_hero_badge() -> None:
+    from types import SimpleNamespace
+
+    environment = Environment(loader=FileSystemLoader(ROOT / 'app/templates'), autoescape=True)
+    environment.globals['request'] = SimpleNamespace(headers={'HX-Request': 'true'})
+    posture = environment.get_template('integrations/components/_provider_detail_posture.html').module
+    rendered = str(posture.state_oob('example', 'ready', 2))
+    assert 'id="example-posture-status"' in rendered
+    assert 'hx-swap-oob="innerHTML"' in rendered
+    assert 'data-kaori-hero-header-accessory="status"' in rendered
+    assert 'kaori-hero-status-normal' in rendered
+
+
+def test_context_census_distinguishes_source_candidates_and_explicit_navigation(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    verifier = runpy.run_path(str(ROOT / 'scripts/verify_hero_component_standard.py'))
+    census = verifier['_hero_context_census']
+    templates = tmp_path / 'templates'
+    templates.mkdir()
+    (templates / 'local.html').write_text(
+        "{{ page_hero.context_header('Scope', 'Inventory', 'server') }}\n{{ url_for('integrations.storage') }}",
+        encoding='utf-8',
+    )
+    (templates / 'shared.html').write_text(
+        "{{ page_hero.context_card('Scope', 'Readiness', 'Evidence', 'Ready', 'normal', [], none, none, "
+        "integration_endpoint='integrations.storage', integration_permitted=can_manage) }}",
+        encoding='utf-8',
+    )
+    (templates / 'unrelated.html').write_text('<p>Not a Hero</p>', encoding='utf-8')
+    monkeypatch.setitem(census.__globals__, 'ROOT', tmp_path)
+    monkeypatch.setitem(census.__globals__, 'TEMPLATES', templates)
+    records = {record['template']: record for record in census()}
+    assert set(records) == {'templates/local.html', 'templates/shared.html'}
+    assert records['templates/local.html']['review_raw_or_indirect_destination'] is True
+    assert records['templates/shared.html']['explicit_integration_endpoints'] == ['integrations.storage']
+    assert records['templates/shared.html']['declared_permission_expression'] is True

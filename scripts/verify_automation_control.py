@@ -51,6 +51,7 @@ def main() -> int:
     )
     notification_forms = read('app/integrations/delivery/notification_channels/forms.py')
     notification_service = read('app/integrations/delivery/notification_channels/service.py')
+    notification_helpers = read('app/integrations/delivery/notification_channels/service_helpers.py')
     notification_catalog = read('app/definitions/catalogs/platform_operations/notifications/outbound_delivery.yaml')
     decision_notifications = read('app/intelligence/automation_control/notifications.py')
     execution_notifications = read('app/intelligence/resolver/notifications.py')
@@ -217,7 +218,11 @@ def main() -> int:
         errors,
     )
     require(
-        'event_type_label' in notification_service,
+        'from app.integrations.delivery.notification_channels.service_helpers import (' in notification_service
+        and '_channel_view(channel)' in notification_service
+        and 'from app.integrations.delivery.notification_channels.catalog import domain_label, event_type_label'
+        in notification_helpers
+        and 'event_type_label(value) for value in (channel.event_types or [])' in notification_helpers,
         'Notification service must resolve event labels from the canonical catalog',
         errors,
     )

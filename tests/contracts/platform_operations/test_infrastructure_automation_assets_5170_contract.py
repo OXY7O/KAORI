@@ -121,6 +121,7 @@ def test_permission_denial_template_never_discloses_endpoint():
     with app.test_request_context('/platform-operations/infrastructure-automation/'):
         rendered = render_template(
             PARTIAL,
+            active_tab='inventory',
             details=details,
             connections=[details.connection],
             pagination=pagination_payload(build_pagination_window(total_items=1)),

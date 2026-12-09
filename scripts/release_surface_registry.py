@@ -250,6 +250,7 @@ SURFACES: tuple[ReleaseSurface, ...] = (
             'security_posture_bp',
             'source_control_bp',
             'vault_bp',
+            'openbao_bp',
         ),
         verifiers=(
             'scripts/verify_integration_provider_foundation.py',

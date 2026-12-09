@@ -11,10 +11,12 @@ from app.access.authentication.identity_provider.browser import (
     load_client_secret,
     request_timeout_seconds,
 )
+from app.access.authentication.identity_provider.provider_endpoints import (
+    GITHUB_TOKEN_URL as GITHUB_TOKEN_URL,
+)
 from app.models import IdentityProvider
 
 GITHUB_AUTHORIZE_URL = 'https://github.com/login/oauth/authorize'
-GITHUB_TOKEN_URL = 'https://github.com/login/oauth/access_token'
 GITHUB_USER_URL = 'https://api.github.com/user'
 GITHUB_EMAILS_URL = 'https://api.github.com/user/emails'
 GITHUB_META_URL = 'https://api.github.com/meta'
@@ -67,7 +69,10 @@ class GitHubOAuthAdapter:
                 },
                 headers=headers,
                 timeout=request_timeout_seconds(provider),
+                allow_redirects=False,
             )
+            if 300 <= token_response.status_code < 400:
+                raise SsoProviderError('Identity provider token endpoint returned an unexpected redirect.')
             token_response.raise_for_status()
             access_token = token_response.json().get('access_token')
             if not access_token:

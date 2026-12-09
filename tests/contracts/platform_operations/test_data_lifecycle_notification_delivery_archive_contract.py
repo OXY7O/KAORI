@@ -40,7 +40,7 @@ def test_archive_eligibility_is_terminal_and_non_destructive() -> None:
     assert 'raise RuntimeError(' in adapter.split('def cleanup_records(', 1)[1]
     assert "if cleanup and not getattr(domain, 'cleanup_supported', True)" in engine
     assert engine.index("if cleanup and not getattr(domain, 'cleanup_supported', True)") < engine.index(
-        'with retention_lock(domain.name):'
+        'with report_scope, retention_lock(domain.name):'
     )
 
 

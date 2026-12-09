@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import ast
+import json
 from pathlib import Path
 
 import yaml
@@ -115,7 +116,10 @@ def test_reports_blueprint_and_page_routes_hide_raw_dependency_errors() -> None:
     assert '@reports_bp.errorhandler(Exception)' in reports_routes
     assert 'handle_reports_exception' in reports_routes
     assert 'render_reports_unavailable(' in reports_routes
-    assert 'Raw Error Hidden' in unavailable
+    assert 'raw errors are never shown here.' in unavailable
+    assert '{{ payload.reason }}' in unavailable
+    assert '{{ error }}' not in unavailable
+    assert '{{ exception }}' not in unavailable
     assert 'technical exception in server logs' in unavailable
     assert 'data-reports-recovery-panel="unified"' in unavailable
     assert 'Operational Impact' in unavailable
@@ -178,7 +182,12 @@ def test_report_schedule_dispatcher_uses_canonical_worker_job() -> None:
     assert 'reports-worker:' in dev_compose
     assert 'REPORTS_CELERY_QUEUE:-reports' in dev_compose
     assert '--hostname=reports@%h' in dev_compose
-    assert '"reports-worker"' in devcontainer
+    editor_config = json.loads(devcontainer)
+
+    assert editor_config['service'] == 'workspace'
+    assert editor_config['runServices'] == ['workspace']
+    assert editor_config['dockerComposeFile'] == ['../secrets/devcontainer/compose.vscode-workspace.json']
+    assert editor_config['shutdownAction'] == 'none'
     assert 'get_reports_queue_name()' in adapter
     assert 'REPORTS_CELERY_QUEUE' in queue_contract
 

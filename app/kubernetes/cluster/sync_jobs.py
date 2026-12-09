@@ -6,6 +6,7 @@ from typing import Any
 
 from app.common.job_execution_contract import KUBERNETES_INVENTORY_SYNC_OPERATION
 from app.integrations.orchestration.container_orchestrator.adapters.kubernetes_api.resolver import (
+    KubernetesBindingUnavailable,
     connection_for_cluster,
 )
 from app.kubernetes.cluster.individual_sync_state import register_individual_sync_task
@@ -37,7 +38,7 @@ def build_fleet_inventory_targets(*, log_skipped: bool = True) -> list[dict[str,
     for cluster in clusters:
         try:
             connection_for_cluster(cluster)
-        except RuntimeError:
+        except KubernetesBindingUnavailable:
             if log_skipped:
                 logger.warning(
                     'Skipping cluster %s from fleet inventory sync because no enabled canonical '

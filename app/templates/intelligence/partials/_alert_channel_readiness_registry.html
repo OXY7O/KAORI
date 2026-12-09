@@ -1,0 +1,104 @@
+{% import "components/info_tip.html" as info_tip %}
+{% import "components/loading_bar.html" as loading_bar %}
+{% import "components/table_label.html" as table_label %}
+{% import "components/table_primitives.html" as table_ui %}
+{% import "components/table_registry.html" as table_registry %}
+{% set readiness = payload.channel_readiness %}
+{% set scope_query = {'tab': 'routing', 'domain': payload.domain, 'asset': payload.selected_asset_key} %}
+{% set query = scope_query.copy() %}
+{% set _ = query.update(readiness.filters) %}
+<section id="alert-channel-readiness-registry"
+         class="min-w-0 space-y-3"
+         data-channel-readiness-directory>
+    <header class="flex min-w-0 flex-wrap items-center justify-between gap-2">
+        <div class="min-w-0">
+            <div class="flex min-h-6 flex-wrap items-center gap-1.5">
+                <h3 class="{{ table_ui.block_title_classes() }}">Notification Channels</h3>
+                {{ table_label.result_count(readiness.pagination.total_items) }}
+                {{ info_tip.render('alert-channel-readiness-guide', 'Notification Channels',
+                                'Review channel eligibility for the current domain.', items=['Status describes the channel lifecycle; readiness describes routing eligibility.', 'Eligible does not prove successful delivery or permission to send. Manage configuration in Integrations.'], variant='guide') }}
+            </div>
+        </div>
+        <div class="flex flex-wrap items-center gap-2"
+             data-kaori-table-header-actions>
+            {% if readiness.filters.channel_q or readiness.filters.channel_readiness != 'all' %}
+                {% set clear_query = scope_query.copy() %}
+                {% set _ = clear_query.update({'channel_per_page': readiness.pagination.per_page}) %}
+                {% set clear_url = url_for('alert_intelligence.index', **clear_query) %}
+                {{ table_registry.clear_filters_action(clear_url, table_ui.action_classes() ,
+                hx_get=clear_url, target='#alert-channel-readiness-registry',
+                indicator='#alert-channel-readiness-loading', select='#alert-channel-readiness-registry',
+                push_url='false', sync='closest section:replace') }}
+            {% endif %}
+        </div>
+    </header>
+    {{ loading_bar.render('alert-channel-readiness-loading', label='Refreshing Channel Readiness') }}
+    <div class="min-w-0">
+        {% call table_registry.filter_form('alert_intelligence.index',
+            'alert-channel-readiness-registry', 'alert-channel-readiness-loading',
+            readiness.pagination.per_page, page_param='channel_page', per_page_param='channel_per_page',
+            aria_label='Filter notification channels', push_url='false') %}
+            {% for key, value in scope_query.items() %}
+                <input type="hidden" name="{{ key }}" value="{{ value }}">
+            {% endfor %}
+            <label>
+                <span class="{{ table_ui.filter_label_classes() }}">Search</span>
+                {{ table_ui.search_field('channel_q', readiness.filters.channel_q, 'Search channels') }}
+            </label>
+            <label>
+                <span class="{{ table_ui.filter_label_classes() }}">Readiness</span>
+                <select name="channel_readiness"
+                        class="{{ table_ui.filter_select_classes() }}">
+                    {% for value, label in [('all', 'All Channels'), ('eligible', 'Eligible'), ('unavailable', 'Unavailable')] %}
+                        <option value="{{ value }}"
+                                {% if readiness.filters.channel_readiness == value %}selected{% endif %}>{{ label }}</option>
+                    {% endfor %}
+                </select>
+            </label>
+        {% endcall %}
+    </div>
+    <div class="overflow-hidden rounded-lg border border-outline-subtle bg-surface-card">
+        {% if readiness.rows %}
+            <ul aria-label="Notification channel routing eligibility"
+                class="divide-y divide-outline-subtle"
+                data-channel-readiness-list>
+                {% for channel in readiness.rows %}
+                    <li class="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2 px-3 py-3 sm:flex-nowrap sm:px-4"
+                        data-channel-readiness-item>
+                        <div class="flex min-w-0 flex-1 basis-44 items-center gap-3">
+                            <span class="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-kaori-soft text-kaori-primary"
+                                  aria-hidden="true">
+                                <i data-lucide="{{ channel.icon }}" class="h-4 w-4"></i>
+                            </span>
+                            <div class="min-w-0 flex-1">
+                                <p class="truncate text-sm font-semibold leading-5 text-content-primary"
+                                   title="{{ channel.name }}">{{ channel.name }}</p>
+                                <div class="mt-1 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+                                    <span class="min-w-0 truncate text-xs leading-5 text-content-muted"
+                                          title="{{ channel.provider }}">{{ channel.provider }}</span>
+                                    {{ table_label.status_label(channel.status, 'normal' if channel.status in ['Operational', 'Ready'] else 'unknown' if channel.status in ['Retired', 'Disabled'] else 'warning', size='compact') }}
+                                </div>
+                            </div>
+                        </div>
+                        <div class="ml-auto shrink-0" data-channel-readiness-status>
+                            {{ table_label.status_indicator_label('Eligible' if channel.eligible else 'Unavailable', 'normal' if channel.eligible else 'warning', size='compact') }}
+                        </div>
+                    </li>
+                {% endfor %}
+            </ul>
+        {% else %}
+            {% set empty_state_icon = "send" %}
+            {% set empty_state_label = "No Channels" %}
+            {% set empty_state_title = "No Notification Channels Match" if readiness.total else "No Notification Channels Configured" %}
+            {% set empty_state_description = "Adjust the readiness filter or search." if readiness.total else "Manage notification destinations in Integrations." %}
+            {% set empty_state_min_height = "min-h-[180px]" %}
+            {% include 'components/states/_empty_state.html' %}
+        {% endif %}
+    </div>
+    <div class="overflow-hidden rounded-lg border border-outline-subtle">
+        {{ table_registry.footer('alert_intelligence.index', 'alert-channel-readiness-registry',
+                'alert-channel-readiness-loading', readiness.pagination, query, readiness.pagination.allowed_per_page,
+                resource_label='Channels', rows_aria_label='Channels per page', control_name='alert-channel-readiness',
+                page_param='channel_page', per_page_param='channel_per_page', push_url='false') }}
+    </div>
+</section>

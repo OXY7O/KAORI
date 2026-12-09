@@ -1,5 +1,6 @@
 """Stored PKI certificate evidence is atomic, retained and scope-qualified."""
 
+from asyncio import CancelledError
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
@@ -105,6 +106,35 @@ def _snapshot(when=DAY, *, serial='65', fingerprint='a' * 64, empty=False, compl
         ),
         complete=complete,
     )
+
+
+@pytest.mark.parametrize('mark_failed', [False, True])
+def test_interrupted_evidence_commit_keeps_prior_generation(store, monkeypatch, mark_failed):
+    commit_stored_pki_certificates(store, _snapshot())
+    prior = PKIStoredCertificateCollectionState.query.one().last_committed_at
+    cancellation = CancelledError('inventory transaction interrupted')
+    commit_attempts = []
+
+    def interrupt_before_commit():
+        db.session.flush()
+        commit_attempts.append(True)
+        raise cancellation
+
+    monkeypatch.setattr(db.session, 'commit', interrupt_before_commit)
+    with pytest.raises(CancelledError) as raised:
+        if mark_failed:
+            mark_stored_pki_certificates_failed(store, 'pki')
+        else:
+            commit_stored_pki_certificates(store, _snapshot(DAY + timedelta(minutes=2), serial='66'))
+
+    assert raised.value is cancellation
+    assert commit_attempts == [True]
+    assert not db.session().in_transaction()
+    state = PKIStoredCertificateCollectionState.query.one()
+    assert state.status == 'ready'
+    assert state.last_committed_at == prior
+    assert state.last_error is None
+    assert PKIStoredCertificateObservation.query.count() == 1
 
 
 def test_successful_commit_and_repeat_do_not_duplicate(store):

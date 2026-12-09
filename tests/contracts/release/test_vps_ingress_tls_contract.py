@@ -12,7 +12,7 @@ APPLY = EDGE_ROOT / 'apply.sh'
 VERIFY = EDGE_ROOT / 'verify.sh'
 KAORI_CUTOVER = EDGE_ROOT / 'kaori-cutover-example.sh'
 SERVER_COMPOSE = ROOT / 'deploy' / 'server' / 'compose.server.yml'
-LEGACY_ENV_EXAMPLE = ROOT / '.env.production.example'
+PRODUCT_ENV_EXAMPLE = ROOT / '.env.production.example'
 APP_ENV_EXAMPLE = ROOT / 'deploy/env/app.env.example'
 SECRETS_ENV_EXAMPLE = ROOT / 'deploy/env/secrets.env.example'
 POSTGRES_ADMIN_ENV_EXAMPLE = ROOT / 'deploy/env/postgres-admin.env.example'
@@ -187,7 +187,7 @@ def test_runtime_environment_contract_is_split_by_authority():
     server_compose = _read(SERVER_COMPOSE)
     deploy = _read(DEPLOY_ENV_EXAMPLE)
     edge = _read(EDGE_ENV_EXAMPLE)
-    legacy = _read(LEGACY_ENV_EXAMPLE)
+    product = _read(PRODUCT_ENV_EXAMPLE)
 
     for key in ('APP_ENV=', 'KAORI_PUBLIC_BASE_URL=', 'TRUSTED_HOSTS=', 'PROXY_FIX_ENABLED='):
         assert key in app
@@ -236,10 +236,29 @@ def test_runtime_environment_contract_is_split_by_authority():
     assert '/opt/shared-edge/config/sites' in edge
     assert '/opt/shared-edge/state/letsencrypt' in edge
 
-    assert 'deprecated' in legacy.lower()
-    assert 'deploy/env/app.env.example' in legacy
-    assert 'deploy/env/secrets.env.example' in legacy
-    assert 'deploy/env/deploy.env.example' in legacy
+    # Root examples now define the fresh public product schema (#5965).
+    # The separately governed server adapter still owns its split inputs.
+    assert 'KAORI canonical product environment' in product
+    assert 'The product installer is not admitted yet.' in product
+    assert 'Existing contributor and governed deployment adapters remain separate.' in product
+    for key in ('KAORI_PUBLIC_BASE_URL=', 'TRUSTED_HOSTS=', 'PROXY_FIX_ENABLED='):
+        assert key in product
+    for forbidden in (
+        'APP_ENV=',
+        'APP_VERSION=',
+        'APP_BUILD_SHA=',
+        'APP_BUILD_DATE=',
+        'KAORI_IMAGE=',
+        'SECRET_KEY=',
+        'INTEGRATION_CREDENTIAL_KEY=',
+        'DATABASE_URL=',
+        'REDIS_PASSWORD=',
+        'POSTGRES_PASSWORD=',
+        'KAORI_DB_MIGRATION_URL=',
+        'KAORI_NGINX_IMAGE=',
+        'EDGE_NGINX_IMAGE=',
+    ):
+        assert forbidden not in product
 
 
 def test_release_identity_is_generated_separately_from_persistent_configuration():

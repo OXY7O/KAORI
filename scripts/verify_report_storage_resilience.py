@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import ast
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -17,6 +18,27 @@ def require(source: str, needle: str, message: str) -> None:
 def forbid(source: str, needle: str, message: str) -> None:
     if needle in source:
         raise SystemExit(message)
+
+
+def require_sanitized_integrity_failure(source: str) -> None:
+    tree = ast.parse(source)
+    handlers = [
+        handler
+        for function in tree.body
+        if isinstance(function, ast.FunctionDef) and function.name == '_check_reference'
+        for statement in function.body
+        if isinstance(statement, ast.Try)
+        for handler in statement.handlers
+        if isinstance(handler.type, ast.Name) and handler.type.id == 'ReportStorageUnavailable'
+    ]
+    expected = ast.parse(
+        'try: pass\n'
+        'except ReportStorageUnavailable:\n'
+        "    return backend_name, False, 'Storage backend was unavailable during this integrity check.'\n"
+    ).body[0]
+    assert isinstance(expected, ast.Try)
+    if len(handlers) != 1 or ast.dump(handlers[0]) != ast.dump(expected.handlers[0]):
+        raise SystemExit('Integrity checks must not expose raw S3 exceptions.')
 
 
 def main() -> None:
@@ -51,9 +73,10 @@ def main() -> None:
     )
     require(
         storage_service,
-        "'error': 'Storage backend was unavailable during this integrity check.'",
-        'Integrity checks must not expose raw S3 exceptions.',
+        'return scan_integrity(',
+        'Reports Storage must use the canonical integrity scanner.',
     )
+    require_sanitized_integrity_failure(read('app/reports/storage/integrity.py'))
     require(
         storage_template,
         'report-storage-connectivity-title',
@@ -126,17 +149,17 @@ def main() -> None:
     )
     require(
         s3_storage,
-        "'connect_timeout': max(int(connect_timeout_seconds), 1)",
+        "'connect_timeout': max(int(transport.connect_timeout_seconds), 1)",
         'S3 connect timeout is not bounded.',
     )
     require(
         s3_storage,
-        "'read_timeout': max(int(read_timeout_seconds), 1)",
+        "'read_timeout': max(int(transport.read_timeout_seconds), 1)",
         'S3 read timeout is not bounded.',
     )
     require(
         s3_storage,
-        "'total_max_attempts': max(int(max_attempts), 1)",
+        "'total_max_attempts': max(int(transport.max_attempts), 1)",
         'S3 retry policy does not enforce a bounded total attempt count.',
     )
     for setting in (

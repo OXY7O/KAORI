@@ -124,7 +124,7 @@ def _apply_authentication_event_context(
     auth_source: str | None,
 ) -> None:
     """Preserve Access event presentation for sign-in and security controls."""
-    if access_action and access_action.startswith(('mfa_', 'bot_')):
+    if access_action and access_action.startswith(('mfa_', 'bot_', 'session_', 'lockout_', 'identity_budget_')):
         # Authentication Security settings and factor evidence are not
         # sign-in events. Preserve the KAORI committed security-control
         # authority while retaining the existing Access audit category.
@@ -133,6 +133,10 @@ def _apply_authentication_event_context(
             if access_action.startswith('mfa_policy_')
             else 'MFA Factor'
             if access_action.startswith('mfa_')
+            else 'Session Security'
+            if access_action.startswith('session_')
+            else 'Login Protection'
+            if access_action.startswith(('lockout_', 'identity_budget_'))
             else 'Bot Protection'
         )
         context.update(
@@ -144,7 +148,7 @@ def _apply_authentication_event_context(
             source_label='Authentication security',
             source_detail='KAORI committed evidence',
         )
-    else:
+    elif access_action in {'login', 'logout'}:
         action_is_logout = access_action == 'logout'
         result_failed = auth_result == 'failed'
         context.update(
@@ -154,6 +158,16 @@ def _apply_authentication_event_context(
             event_icon='log-out' if action_is_logout else 'log-in',
             event_tone='rose' if result_failed else 'indigo',
             source_label='Authentication provider',
+            source_detail=auth_source or 'Provider not recorded',
+        )
+    else:
+        context.update(
+            module_label='Access',
+            target_type='Authentication Evidence',
+            target_name=username or 'Target not recorded',
+            event_icon='history',
+            event_tone='slate',
+            source_label='Authentication evidence',
             source_detail=auth_source or 'Provider not recorded',
         )
 
@@ -172,7 +186,8 @@ def _append_authentication_context_items(
             'label': 'Action',
             'value': (
                 _display_event_label(access_action.replace('_', ' '))
-                if access_action and access_action.startswith(('mfa_', 'bot_'))
+                if access_action
+                and access_action.startswith(('mfa_', 'bot_', 'session_', 'lockout_', 'identity_budget_'))
                 else 'Sign out'
                 if access_action == 'logout'
                 else 'Sign in'
@@ -199,6 +214,79 @@ def _append_authentication_context_items(
         )
 
 
+def _apply_event_source_context(
+    context: dict[str, Any],
+    *,
+    event_type: str,
+    task_id: str | None,
+    access_action: str | None,
+    auth_source: str | None,
+) -> None:
+    """Preserve the source attribution precedence for audit and notification events."""
+    if task_id:
+        context['source_label'] = 'Background task'
+        context['source_detail'] = f'Task {task_id}'
+    elif event_type == 'authentication' and access_action in {'login', 'logout'}:
+        context['source_label'] = 'Authentication provider'
+        context['source_detail'] = auth_source or 'Provider not recorded'
+    elif event_type.endswith('_connection_test'):
+        context['source_label'] = 'Interactive test'
+        context['source_detail'] = 'KAORI web action'
+    elif event_type == 'kubernetes_inventory_sync':
+        context['source_label'] = 'Inventory worker'
+        context['source_detail'] = 'Synchronous inventory action'
+
+
+def _build_event_context_items(
+    context: dict[str, Any],
+    *,
+    event_type: str,
+    access_action: str | None,
+    auth_source: str | None,
+    browser: str | None,
+    operating_system: str | None,
+    environment: str | None,
+    cluster_name: str | None,
+) -> list[dict[str, Any]]:
+    """Project the existing ordered context descriptors for event detail surfaces."""
+    context_items = [
+        {
+            'label': 'Module',
+            'value': context['module_label'],
+            'tone': 'blue',
+        }
+    ]
+
+    if event_type == 'authentication':
+        _append_authentication_context_items(
+            context_items,
+            access_action=access_action,
+            auth_source=auth_source,
+            browser=browser,
+            operating_system=operating_system,
+        )
+
+    if environment:
+        context_items.append(
+            {
+                'label': 'Environment',
+                'value': environment,
+                'tone': 'emerald' if environment.lower() == 'production' else 'amber',
+            }
+        )
+
+    if cluster_name and context['target_type'] != 'Cluster':
+        context_items.append(
+            {
+                'label': 'Cluster',
+                'value': cluster_name,
+                'tone': 'indigo',
+            }
+        )
+
+    return context_items
+
+
 def build_event_context(
     event_type: str,
     metadata: dict[str, Any],
@@ -210,6 +298,12 @@ def build_event_context(
     instance_name = _string_metadata(metadata, 'instance_name', 'submitted_name')
     task_id = _string_metadata(metadata, 'task_id')
     access_action = _string_metadata(metadata, 'access_action')
+    if event_type == 'authentication' and not access_action:
+        access_action = {
+            'User signed in': 'login',
+            'Sign-in attempt failed': 'login',
+            'User signed out': 'logout',
+        }.get(title)
     auth_source = _string_metadata(metadata, 'authentication_provider', 'auth_source')
     auth_result = _string_metadata(metadata, 'result')
     username = _string_metadata(metadata, 'username')
@@ -335,53 +429,17 @@ def build_event_context(
             event_tone='violet',
         )
 
-    if task_id:
-        context['source_label'] = 'Background task'
-        context['source_detail'] = f'Task {task_id}'
-    elif event_type == 'authentication' and not (access_action and access_action.startswith(('mfa_', 'bot_'))):
-        context['source_label'] = 'Authentication provider'
-        context['source_detail'] = auth_source or 'Provider not recorded'
-    elif event_type.endswith('_connection_test'):
-        context['source_label'] = 'Interactive test'
-        context['source_detail'] = 'KAORI web action'
-    elif event_type == 'kubernetes_inventory_sync':
-        context['source_label'] = 'Inventory worker'
-        context['source_detail'] = 'Synchronous inventory action'
-
-    context_items = [
-        {
-            'label': 'Module',
-            'value': context['module_label'],
-            'tone': 'blue',
-        }
-    ]
-
-    if event_type == 'authentication':
-        _append_authentication_context_items(
-            context_items,
-            access_action=access_action,
-            auth_source=auth_source,
-            browser=browser,
-            operating_system=operating_system,
-        )
-
-    if environment:
-        context_items.append(
-            {
-                'label': 'Environment',
-                'value': environment,
-                'tone': 'emerald' if environment.lower() == 'production' else 'amber',
-            }
-        )
-
-    if cluster_name and context['target_type'] != 'Cluster':
-        context_items.append(
-            {
-                'label': 'Cluster',
-                'value': cluster_name,
-                'tone': 'indigo',
-            }
-        )
-
-    context['context_items'] = context_items
+    _apply_event_source_context(
+        context, event_type=event_type, task_id=task_id, access_action=access_action, auth_source=auth_source
+    )
+    context['context_items'] = _build_event_context_items(
+        context,
+        event_type=event_type,
+        access_action=access_action,
+        auth_source=auth_source,
+        browser=browser,
+        operating_system=operating_system,
+        environment=environment,
+        cluster_name=cluster_name,
+    )
     return context

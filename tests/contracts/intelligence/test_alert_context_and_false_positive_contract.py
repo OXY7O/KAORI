@@ -11,21 +11,40 @@ def test_alert_context_filters_submit_one_canonical_form_state() -> None:
     workspace = read('app/templates/intelligence/partials/_alert_intelligence_workspace.html')
     service = read('app/intelligence/alert_intelligence/service.py')
 
-    assert 'id="alert-intelligence-context-form"' in workspace
-    context_form = workspace.split('id="alert-intelligence-context-form"', 1)[1].split('</form>', 1)[0]
-    assert 'hx-get="{{ url_for(\'alert_intelligence.index\') }}"' in context_form
-    assert 'hx-trigger="change"' in context_form
-    assert 'hx-target="#alert-intelligence-page-content"' in context_form
-    assert 'hx-push-url="true"' in context_form
-    assert 'hx-sync="this:replace"' in context_form
+    context = read('app/templates/intelligence/partials/_alert_intelligence_context.html')
+    scope_form = read('app/templates/intelligence/partials/_alert_scope_form.html')
+
+    assert 'id="alert-intelligence-context-form"' not in workspace
+    assert '_alert_intelligence_context.html' in workspace
+    assert 'data-kaori-native-dialog' in context
+    assert 'Change Scope' in context
+    assert '_alert_scope_form.html' in context
+
+    assert scope_form.count('id="alert-intelligence-context-form"') == 1
+    context_form = scope_form.split('id="alert-intelligence-context-form"', 1)[1].split('</form>', 1)[0]
+    form_open = context_form.split('>', 1)[0]
+
+    assert 'hx-get="{{ url_for(\'alert_intelligence.index\') }}"' in form_open
+    assert 'hx-trigger="submit"' in form_open
+    assert 'hx-target="#alert-intelligence-page-content"' in form_open
+    assert 'hx-push-url="false"' in form_open
+    assert 'hx-sync="this:replace"' in form_open
+    assert 'hx-disabled-elt="#alert-intelligence-context-form fieldset"' in form_open
+    assert 'hx-include=' not in form_open
+
     assert 'id="alert-intelligence-domain-select"' in context_form
     assert 'id="alert-intelligence-asset-select"' in context_form
     assert 'name="domain"' in context_form
     assert 'name="asset"' in context_form
-    assert 'hx-disabled-elt=' not in context_form
-    assert 'hx-include=' not in context_form
-    assert 'table_ui.filter_layout_classes()' in workspace
-    assert 'option.label }} · {{ option.count' not in workspace
+    assert 'name="apply_scope" value="1"' in context_form
+    assert 'hx-trigger="change"' in context_form
+    assert 'hx-include="closest form"' in context_form
+    assert 'hx-params="tab,domain"' in context_form
+    assert 'hx-params="tab,domain,provider"' in context_form
+    assert 'hx-target="#alert-intelligence-context-form"' in context_form
+    assert 'Apply Scope' in context_form
+    assert 'table_ui.filter_select_classes()' in scope_form
+    assert 'option.label }} · {{ option.count' not in scope_form
 
     # Cross-domain selection retains the legacy fleet behavior for Kubernetes/Storage.
     # Registry direct deep links are special: invalid/disabled scope must fail closed.
@@ -70,15 +89,19 @@ def test_registry_alert_intelligence_handoff_and_notification_policy_are_explici
     assert 'Select an Active Registry Provider' in workspace
     assert "{% elif payload.tab == 'routing' %}" in workspace
     assert "if 'registry' in normalized_domains and len(normalized_domains) != 1:" in routing
-    assert 'return []  # Registry requires an explicit enabled policy; never default-broadcast.' in routing
+    assert "if case.domain == 'registry' or mode != CHANNEL_DEFAULTS:" in routing
+    explicit_policy_branch = routing.split("if case.domain == 'registry' or mode != CHANNEL_DEFAULTS:", 1)[1]
+    assert explicit_policy_branch.lstrip().startswith('return []')
     assert "not domain_event_allowed('registry', 'alert_ops.firing')" in routing
     assert 'get_case(requested)' not in service
     assert 'return next((case for case in rows if case.public_id == requested), None)' in service
     assert "payload.get('selected_case') is None" in route_support
     assert "return ('Alert case not found.', 404)" in route_support
     assert "if 'registry' in normalized_domains and set(config.channel_ids) != valid_channels:" in routing
-    assert "if case.domain == 'registry':" in routing
-    assert "if case.domain == 'registry':" in notifications
+    assert "if case.domain == 'registry' and not registry_case_route_eligible(case):" in routing
+    assert "if case.domain == 'registry' and not registry_case_route_eligible(case):" in notifications
+    assert "if case.domain == 'registry' or mode == POLICY_REQUIRED:" in notifications
+    assert 'if policy_allows_resolved(case, channel_id)' in notifications
     assert "'domain': case.domain, 'asset': case.asset_key, 'case': case.public_id" in notifications
     assert "'domain': case.domain, 'asset': case.asset_key, 'case': case.public_id" in lifecycle
     assert lifecycle.count("action_url=_case_workspace_url(case, tab='active')") == 2
@@ -103,7 +126,9 @@ def test_false_positive_is_governed_closure_without_source_resolution() -> None:
     )
     assert "/false-positive'" in routes
     assert 'Close as False Positive' in workspace
-    assert "'false_positive': 'False Positive'" in service
+    presentation = read('app/intelligence/alert_intelligence/case_presentation.py')
+    assert "'false_positive': 'False Positive'" in presentation
+    assert "'closure_label': _closure_label(case.closure_reason)" in service
 
 
 def test_false_positive_migration_extends_closure_reason_constraint() -> None:

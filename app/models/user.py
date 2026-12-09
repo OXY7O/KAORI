@@ -57,12 +57,22 @@ class User(UserMixin, db.Model):
 
     password_hash: Mapped[str] = mapped_column(db.String(255), nullable=False, default='')
 
+    must_change_password: Mapped[bool] = mapped_column(
+        db.Boolean,
+        nullable=False,
+        default=False,
+        server_default=db.false(),
+    )
+
     auth_session_version: Mapped[int] = mapped_column(
         db.Integer,
         nullable=False,
         default=1,
         server_default=db.text('1'),
     )
+
+    auth_session_issued_at: Mapped[datetime | None] = mapped_column(db.DateTime(timezone=True), nullable=True)
+    auth_session_activity_at: Mapped[datetime | None] = mapped_column(db.DateTime(timezone=True), nullable=True)
 
     role_id: Mapped[int | None] = mapped_column(
         db.ForeignKey('roles.id', ondelete='SET NULL'), nullable=True, index=True

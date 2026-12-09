@@ -147,3 +147,12 @@ These should remain examples or clone-based custom profiles until repeated custo
 7. **Authorization test depth:** service-level regression tests now cover seed convergence, dependency expansion, system-role immutability, delete blockers, and slug normalization; route-level authorization and UI regression coverage still need to be added.
 
 Priority recommendation: implement scoped role bindings before adding many more global permissions.
+
+## 2026-12-03 — Infrastructure Automation baseline (#5184)
+
+The protected Admin role includes `secrets_pki.use_automation_credential` as an explicit
+capability prerequisite for governed automation. Other default roles do not receive it.
+Converge existing installations through `flask --app run:app seed-rbac`; do not create a
+mandatory custom role or edit protected role assignments manually. This assignment neither
+grants access to credential material nor approves a host, secret scope, worker or Run.
+Credential issuer administration and direct Secret reveal remain separately restricted.

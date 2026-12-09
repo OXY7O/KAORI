@@ -369,3 +369,62 @@ def test_schedule_run_now_and_delete_confirmation_use_canonical_action_states() 
         'disabled:cursor-not-allowed',
     ):
         assert state in shared
+
+
+def test_schedule_posture_metrics_use_compact_source_owned_labels() -> None:
+    template = read(TEMPLATE)
+    service = read(SERVICE)
+
+    assert "table_label.count_text(payload.summary_cards|length, 'Indicator')" in template
+    assert "table_label.count_text(payload.scheduler_context|length, 'Check')" in template
+    metrics = template.split('{% for card in payload.summary_cards %}', 1)[1].split('{% endfor %}', 1)[0]
+    assert metrics.index('</div>') < metrics.index('{{ card.value }}') < metrics.index('{{ card.caption }}')
+    for caption in ('Saved definitions', 'Enabled · Next run', 'Disabled definitions', 'Recent run sample'):
+        assert f"'caption': '{caption}'" in service
+    assert "'label': 'Successful Runs'" in service
+    assert "successful_runs = sum(1 for item in recent_runs if item['status'] == 'success')" in service
+    assert 'def _get_recent_runs(limit: int = 8)' in service
+
+
+def test_schedule_operations_intro_and_registry_guides_keep_filtered_counts_local() -> None:
+    from jinja2 import Environment
+
+    template = read(TEMPLATE)
+    Environment().parse(template)
+
+    intro = template.index("section_intro.render('Reporting Automation'")
+    workspace = template.index('id="schedule-operations-workspace"')
+    assert intro < workspace
+    assert 'components/section_intro.html' in template
+    assert 'components/info_tip.html' in template
+    assert 'Lifecycle Workspace' not in template
+    navigation = template.split('framed_workspace_tabs.render_navigation(', 1)[1].split('}}', 1)[0]
+    assert 'total_items' not in navigation
+    assert "hx_target='#schedule-operations-workspace'" in navigation
+    assert "hx_select='#schedule-operations-workspace'" in navigation
+    for guide, count in (
+        ('schedule-registry-guide', 'payload.pagination.total_items'),
+        ('schedule-runs-registry-guide', 'payload.run_pagination.total_items'),
+    ):
+        marker = f"info_tip.render('{guide}'"
+        assert template.count(marker) == 1
+        assert template.index(f'table_label.result_count({count})') < template.index(marker)
+    assert template.count("variant='guide'") == 2
+
+
+def test_schedule_dependency_copy_preserves_full_readiness_evidence() -> None:
+    template = read(TEMPLATE)
+    delivery = read(ROOT / 'app/reports/schedules/delivery.py')
+
+    for caption in (
+        'Schedule contract and timing stored.',
+        'Report artifact storage is writable.',
+        'Managed in Integrations.',
+    ):
+        assert caption in delivery
+    assert "if storage_context.get('ready') else ''" in delivery
+    assert "'description': str(storage_context['description'])" in delivery
+    assert "'description': str(worker_context['description'])" in delivery
+    assert '{% if item.compact_description %}' in template
+    assert 'title="{{ item.description }}">{{ item.compact_description }}</span>' in template
+    assert '<span class="sr-only">{{ item.description }}</span>' in template

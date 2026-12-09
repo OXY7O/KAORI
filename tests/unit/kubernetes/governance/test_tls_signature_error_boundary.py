@@ -1,90 +1,117 @@
-"""Narrow RSA signature errors without weakening certificate pair validity."""
+"""TLS pair validation compares public key evidence and remains fail-closed."""
 
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
-from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import dsa, ec, ed448, ed25519, rsa
+from cryptography.x509.oid import NameOID
 
 from app.kubernetes.governance.tls_certificates import certificate
 
 
-class _InvalidSignature(Exception):
-    pass
-
-
-class _RSAKey:
-    def sign(self, *_args: object) -> bytes:
-        return b'signature'
-
-
-class _ForeignPublicKey:
-    def __init__(self, error: Exception) -> None:
-        self.error = error
-
-    def verify(self, *_args: object) -> None:
-        raise self.error
-
-
-class _ForeignCertificate:
-    def __init__(self, error: Exception) -> None:
-        self.public_key_object = _ForeignPublicKey(error)
-
-    def public_key(self) -> _ForeignPublicKey:
-        return self.public_key_object
-
-
-class _NotRSA:
-    pass
-
-
-def _mock_crypto(monkeypatch: pytest.MonkeyPatch, error: Exception) -> None:
-    certificate_object = _ForeignCertificate(error)
-    crypto = SimpleNamespace(
-        x509=SimpleNamespace(load_pem_x509_certificate=lambda _pem: certificate_object),
-        serialization=SimpleNamespace(load_pem_private_key=lambda _key, password=None: _RSAKey()),
-        rsa=SimpleNamespace(RSAPrivateKey=_RSAKey, RSAPublicKey=_NotRSA),
-        ec=SimpleNamespace(EllipticCurvePrivateKey=_NotRSA, EllipticCurvePublicKey=_NotRSA),
-        ed25519=SimpleNamespace(Ed25519PrivateKey=_NotRSA),
-        ed448=SimpleNamespace(Ed448PrivateKey=_NotRSA),
-        hashes=SimpleNamespace(SHA256=lambda: object()),
-        padding=SimpleNamespace(PKCS1v15=lambda: object()),
-        invalid_signature=_InvalidSignature,
-    )
-    monkeypatch.setattr(certificate, '_load_crypto', lambda: crypto)
-
-
-@pytest.mark.parametrize('error', [_InvalidSignature(), TypeError('wrong key shape'), ValueError('invalid key')])
-def test_expected_rsa_signature_mismatch_is_rejected(monkeypatch: pytest.MonkeyPatch, error: Exception) -> None:
-    _mock_crypto(monkeypatch, error)
-    assert not certificate._public_key_matches_certificate(b'certificate', b'private-key')
-
-
-def test_unexpected_crypto_defect_propagates_from_private_matcher(monkeypatch: pytest.MonkeyPatch) -> None:
-    _mock_crypto(monkeypatch, LookupError('unexpected crypto backend defect'))
-
-    with pytest.raises(LookupError, match='unexpected crypto backend defect'):
-        certificate._public_key_matches_certificate(b'certificate', b'private-key')
-
-
-def test_public_certificate_pair_validation_remains_fail_closed(monkeypatch: pytest.MonkeyPatch) -> None:
-    _mock_crypto(monkeypatch, LookupError('unexpected crypto backend defect'))
+def _pair(key, *, expired=False, encrypted=False):
     now = datetime.now(UTC)
-    parsed = certificate.ParsedCertificate(
-        common_name='api.example.invalid',
-        issuer='Test CA',
-        serial_number='1',
-        fingerprint_sha256='0000',
-        dns_names=['api.example.invalid'],
-        not_before=now - timedelta(days=1),
-        not_after=now + timedelta(days=20),
-        days_remaining=20,
-        status='healthy',
-        risk_level='healthy',
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, 'api.example.invalid')])
+    algorithm = None if isinstance(key, (ed25519.Ed25519PrivateKey, ed448.Ed448PrivateKey)) else hashes.SHA256()
+    cert = (
+        x509.CertificateBuilder()
+        .subject_name(name)
+        .issuer_name(name)
+        .public_key(key.public_key())
+        .serial_number(1)
+        .not_valid_before(now - timedelta(days=2))
+        .not_valid_after(now + timedelta(days=-1 if expired else 20))
+        .sign(key, algorithm)
     )
-    monkeypatch.setattr(certificate, 'parse_certificate', lambda *_args, **_kwargs: parsed)
+    encryption = serialization.BestAvailableEncryption(b'test-only') if encrypted else serialization.NoEncryption()
+    return (
+        cert.public_bytes(serialization.Encoding.PEM),
+        key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, encryption),
+    )
 
-    result = certificate.validate_certificate_pair(b'certificate', b'private-key')
-    assert result.is_valid is False
-    assert any('match validation failed' in error for error in result.errors)
+
+def _rsa():
+    return rsa.generate_private_key(public_exponent=65537, key_size=2048)
+
+
+@pytest.mark.parametrize(
+    'make_key',
+    [
+        _rsa,
+        lambda: ec.generate_private_key(ec.SECP256R1()),
+        ed25519.Ed25519PrivateKey.generate,
+        ed448.Ed448PrivateKey.generate,
+    ],
+)
+def test_matching_supported_pairs_remain_valid(make_key):
+    result = certificate.validate_certificate_pair(*_pair(make_key()))
+    assert result.is_valid
+    assert result.errors == []
+    assert result.parsed_certificate.common_name == 'api.example.invalid'
+
+
+@pytest.mark.parametrize('same_family', [True, False])
+def test_mismatched_keys_are_rejected(same_family):
+    cert, _ = _pair(ed25519.Ed25519PrivateKey.generate())
+    _, key = _pair(ed25519.Ed25519PrivateKey.generate() if same_family else _rsa())
+    result = certificate.validate_certificate_pair(cert, key)
+    assert not result.is_valid
+    assert result.errors == ['Certificate and private key do not match.']
+
+
+def test_unsupported_key_family_does_not_gain_acceptance():
+    cert, key = _pair(dsa.generate_private_key(key_size=2048))
+    assert not certificate.validate_certificate_pair(cert, key).is_valid
+
+
+@pytest.mark.parametrize('case', ['bad_certificate', 'bad_private_key', 'encrypted_key', 'expired'])
+def test_expected_input_failures_are_bounded(case):
+    cert, key = _pair(_rsa(), encrypted=case == 'encrypted_key', expired=case == 'expired')
+    expected = 'Private key cannot be parsed as an unencrypted PEM key.'
+    if case == 'bad_certificate':
+        cert = b'marker_not_a_certificate'
+        expected = 'Certificate cannot be parsed as a valid PEM X.509 certificate.'
+    elif case == 'bad_private_key':
+        key = b'marker_not_a_key'
+    elif case == 'expired':
+        expected = 'Certificate is already expired.'
+    result = certificate.validate_certificate_pair(cert, key)
+    assert not result.is_valid
+    assert result.errors == [expected]
+
+
+def test_unexpected_crypto_failure_is_rejected_without_pem_details(monkeypatch, caplog):
+    cert, key = _pair(ed25519.Ed25519PrivateKey.generate())
+    matcher = Mock(side_effect=LookupError('pem-detail-marker'))
+    monkeypatch.setattr(certificate, '_public_key_matches_certificate', matcher)
+    result = certificate.validate_certificate_pair(cert, key)
+    matcher.assert_called_once()
+    assert not result.is_valid
+    assert result.parsed_certificate is None
+    assert result.errors == ['Certificate/key match validation failed due to an internal validation error.']
+    assert 'pem-detail-marker' not in repr(result) + caplog.text
+
+
+def test_bulk_rotation_does_not_reach_kubernetes_on_internal_validation_fault(monkeypatch):
+    from flask import Flask
+
+    from app.kubernetes.governance.tls_certificates import updates
+
+    pair = _pair(ed25519.Ed25519PrivateKey.generate())
+    monkeypatch.setattr(updates, 'read_uploaded_pair', lambda _files: pair)
+    monkeypatch.setattr(certificate, '_public_key_matches_certificate', Mock(side_effect=RuntimeError('internal')))
+    patch = Mock()
+    resolve = Mock()
+    monkeypatch.setattr(updates, 'patch_tls_secret', patch)
+    monkeypatch.setattr(updates, '_selected_tls_targets', resolve)
+    with Flask(__name__).app_context():
+        result = updates.apply_bulk_update({}, [1])
+    assert result['status'] == 'failed'
+    assert result['provider_updated_count'] == 0
+    patch.assert_not_called()
+    resolve.assert_not_called()

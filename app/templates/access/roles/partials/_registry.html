@@ -1,9 +1,11 @@
 {% import "components/table.html" as table_ui %}
 {% import "components/table_registry.html" as registry_ui %}
 {% import "components/table_label.html" as table_label %}
+{% import "components/info_tip.html" as info_tip %}
 {% import "components/loading_bar.html" as loading_bar %}
 {% import "components/resource_detail_modal.html" as resource_detail_modal %}
-<section id="role-registry" class="{{ table_ui.block_classes() }}">
+<section id="role-registry"
+         class="{{ table_ui.block_classes(allow_overflow=true) }}">
     <header class="border-b border-outline-subtle px-5 py-4 sm:px-6">
         <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
             <div class="flex min-w-0 items-start gap-3">
@@ -12,106 +14,117 @@
                     <div class="flex flex-wrap items-center gap-2">
                         <h2 class="{{ table_ui.block_title_classes() }}">Role Registry</h2>
                         {{ table_label.result_count(summary.matching) }}
-                    </div>
-                    <p class="{{ table_ui.block_description_classes() }}">Review role type, lifecycle state, baseline integrity, assignments, permission coverage, and governed actions.</p>
-                </div>
-            </div>
-            <div class="flex flex-wrap items-center gap-2">
-                {% if filters.search or filters.role_type != 'all' or filters.state != 'all' %}
-                    {% set clear_action_classes = table_ui.action_classes() %}
-                    {{ registry_ui.clear_filters_link('access.roles.index',
-                                        'role-registry',
-                                        'role-registry-loading',
-                                        filters.per_page,
-                                        clear_action_classes) }}
-                {% endif %}
-            </div>
-        </div>
-        {{ loading_bar.render('role-registry-loading', label='Refreshing Role Registry') }}
-    </header>
-    <div class="{{ table_ui.inventory_filter_bar_classes() }}">
-        {% call registry_ui.filter_form(
-            'access.roles.index',
-            'role-registry',
-            'role-registry-loading',
-            filters.per_page,
-            form_id='role-registry-filter-form',
-            aria_label='Role Registry filters'
-            ) %}
-            <label class="min-w-0">
-                <span class="{{ table_ui.filter_label_classes() }}">Search Role</span>
-                {{ table_ui.search_field('search', filters.search, 'Role name, slug, or purpose', 'role-search') }}
-            </label>
-            <label class="min-w-0">
-                <span class="{{ table_ui.filter_label_classes() }}">Role Type</span>
-                <select name="role_type" class="{{ table_ui.filter_select_classes() }}">
-                    <option value="all" {% if filters.role_type == 'all' %}selected{% endif %}>All Types</option>
-                    <option value="system"
-                            {% if filters.role_type == 'system' %}selected{% endif %}>Protected/System Roles</option>
-                    <option value="custom"
-                            {% if filters.role_type == 'custom' %}selected{% endif %}>Custom Roles</option>
-                </select>
-            </label>
-            <label class="min-w-0">
-                <span class="{{ table_ui.filter_label_classes() }}">Role State</span>
-                <select name="state" class="{{ table_ui.filter_select_classes() }}">
-                    <option value="all" {% if filters.state == 'all' %}selected{% endif %}>All States</option>
-                    <option value="active" {% if filters.state == 'active' %}selected{% endif %}>Active</option>
-                    <option value="inactive"
-                            {% if filters.state == 'inactive' %}selected{% endif %}>Inactive</option>
-                </select>
-            </label>
-        {% endcall %}
-    </div>
-    <div class="overflow-x-auto">
-        <table class="{{ table_ui.table_classes('min-w-[1080px]') }}">
-            <thead class="{{ table_ui.head_classes() }}">
-                <tr>
-                    <th class="{{ table_ui.header_cell_classes() }}">Role</th>
-                    <th class="{{ table_ui.header_cell_classes() }}">Type</th>
-                    <th class="{{ table_ui.header_cell_classes() }}">State</th>
-                    <th class="{{ table_ui.header_cell_classes() }}">Baseline</th>
-                    <th class="{{ table_ui.header_cell_classes() }}">Assigned Users</th>
-                    <th class="{{ table_ui.header_cell_classes() }}">Permissions</th>
-                    <th class="{{ table_ui.header_cell_classes(action=true) }}">Action</th>
-                </tr>
-            </thead>
-            <tbody class="{{ table_ui.body_classes() }}">
-                {% for row in role_rows %}
-                    {% set role = row.record %}
-                    <tr class="{{ table_ui.row_classes() }}">
-                        <td class="{{ table_ui.cell_classes() }}">{{ table_ui.title_cell(role.display_name, role.name, row.type.icon) }}</td>
-                        <td class="{{ table_ui.cell_classes() }}">{{ table_label.metadata_label(row.type.short_label, icon=row.type.icon) }}</td>
-                        <td class="{{ table_ui.cell_classes() }}">{{ table_label.status_label(row.state.label, row.state.tone, row.state.icon) }}</td>
-                        <td class="{{ table_ui.cell_classes() }}">{{ table_label.status_label(row.baseline.label, row.baseline.tone, row.baseline.icon) }}</td>
-                        <td class="{{ table_ui.cell_classes() }}"><span class="text-sm font-semibold text-content-primary">{{ row.assigned_users }}</span></td>
-                        <td class="{{ table_ui.cell_classes() }}"><span class="text-sm font-semibold text-content-primary">{{ row.permission_count }}</span></td>
-                        <td class="{{ table_ui.cell_classes(action=true) }}">{{ resource_detail_modal.detail_button(role.id, url_for('access.roles.modal_details', role_id=role.id) , role.display_name, 'Role', label='View Details') }}</td>
-                    </tr>
-                {% else %}
-                    <tr>
-                        <td colspan="7" class="p-0">
-                            {% set empty_state_icon = "shield-off" %}
-                            {% set empty_state_label = "No Results" %}
-                            {% set empty_state_title = 'No Matching Roles' if summary.total_roles else 'No Roles Registered' %}
-                            {% set empty_state_description = 'Adjust the active filters.' if summary.total_roles else 'Run the RBAC seed command before managing role assignments.' %}
-                            {% set empty_state_min_height = "min-h-[220px]" %}
-                            {% include "components/states/_empty_state.html" %}
-                        </td>
-                    </tr>
-                {% endfor %}
-            </tbody>
-        </table>
-    </div>
-    {% set footer_query = pagination_query.copy() %}
-    {% set _ = footer_query.pop('per_page', none) %}
-    {{ registry_ui.footer('access.roles.index',
-        'role-registry',
-        'role-registry-loading',
-        pagination,
-        footer_query,
-        per_page_options,
-        resource_label='Roles',
-        rows_aria_label='Rows Per Page',
-        control_name='role-registry') }}
+                        {{ info_tip.render('role-registry-guide',
+                                                'Role Registry',
+                                                'Review protected role defaults, effective authorization, and controlled delegation.',
+                                                items=[
+                                                'System roles are code-owned protected defaults; custom roles support governed administrator changes.',
+                                                'Assigned roles grant access only when role, user, and provider admission gates permit; inactive roles fail closed.',
+                                                'Delegation cannot exceed the actor\'s effective access; Local Database Super Admin remains a separate break-glass authority.',
+                                                'Permission dependencies derive from the code-owned catalog; baseline drift requires explicit review.'
+                                                ],
+                                                placement='right',
+                                                variant='guide') }}
+                                            </div>
+                                            <p class="{{ table_ui.block_description_classes() }}">Review role type, lifecycle state, baseline integrity, assignments, permission coverage, and governed actions.</p>
+                                        </div>
+                                    </div>
+                                    <div class="flex flex-wrap items-center gap-2">
+                                        {% if filters.search or filters.role_type != 'all' or filters.state != 'all' %}
+                                            {% set clear_action_classes = table_ui.action_classes() %}
+                                            {{ registry_ui.clear_filters_link('access.roles.index',
+                                            'role-registry',
+                                            'role-registry-loading',
+                                            filters.per_page,
+                                            clear_action_classes) }}
+                                        {% endif %}
+                                    </div>
+                                </div>
+                                {{ loading_bar.render('role-registry-loading', label='Refreshing Role Registry') }}
+                            </header>
+                            <div class="{{ table_ui.inventory_filter_bar_classes() }}">
+                                {% call registry_ui.filter_form(
+                                    'access.roles.index',
+                                    'role-registry',
+                                    'role-registry-loading',
+                                    filters.per_page,
+                                    form_id='role-registry-filter-form',
+                                    aria_label='Role Registry filters'
+                                    ) %}
+                                    <label class="min-w-0">
+                                        <span class="{{ table_ui.filter_label_classes() }}">Search Role</span>
+                                        {{ table_ui.search_field('search', filters.search, 'Role name, slug, or purpose', 'role-search') }}
+                                    </label>
+                                    <label class="min-w-0">
+                                        <span class="{{ table_ui.filter_label_classes() }}">Role Type</span>
+                                        <select name="role_type" class="{{ table_ui.filter_select_classes() }}">
+                                            <option value="all" {% if filters.role_type == 'all' %}selected{% endif %}>All Types</option>
+                                            <option value="system"
+                                                    {% if filters.role_type == 'system' %}selected{% endif %}>Protected/System Roles</option>
+                                            <option value="custom"
+                                                    {% if filters.role_type == 'custom' %}selected{% endif %}>Custom Roles</option>
+                                        </select>
+                                    </label>
+                                    <label class="min-w-0">
+                                        <span class="{{ table_ui.filter_label_classes() }}">Role State</span>
+                                        <select name="state" class="{{ table_ui.filter_select_classes() }}">
+                                            <option value="all" {% if filters.state == 'all' %}selected{% endif %}>All States</option>
+                                            <option value="active" {% if filters.state == 'active' %}selected{% endif %}>Active</option>
+                                            <option value="inactive"
+                                                    {% if filters.state == 'inactive' %}selected{% endif %}>Inactive</option>
+                                        </select>
+                                    </label>
+                                {% endcall %}
+                            </div>
+                            <div class="overflow-x-auto">
+                                <table class="{{ table_ui.table_classes('min-w-[1080px]') }}">
+                                    <thead class="{{ table_ui.head_classes() }}">
+                                        <tr>
+                                            <th class="{{ table_ui.header_cell_classes() }}">Role</th>
+                                            <th class="{{ table_ui.header_cell_classes() }}">Type</th>
+                                            <th class="{{ table_ui.header_cell_classes() }}">State</th>
+                                            <th class="{{ table_ui.header_cell_classes() }}">Baseline</th>
+                                            <th class="{{ table_ui.header_cell_classes() }}">Assigned Users</th>
+                                            <th class="{{ table_ui.header_cell_classes() }}">Permissions</th>
+                                            <th class="{{ table_ui.header_cell_classes(action=true) }}">Action</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody class="{{ table_ui.body_classes() }}">
+                                        {% for row in role_rows %}
+                                            {% set role = row.record %}
+                                            <tr class="{{ table_ui.row_classes() }}">
+                                                <td class="{{ table_ui.cell_classes() }}">{{ table_ui.title_cell(role.display_name, role.name, row.type.icon) }}</td>
+                                                <td class="{{ table_ui.cell_classes() }}">{{ table_label.metadata_label(row.type.short_label, icon=row.type.icon) }}</td>
+                                                <td class="{{ table_ui.cell_classes() }}">{{ table_label.status_label(row.state.label, row.state.tone, row.state.icon) }}</td>
+                                                <td class="{{ table_ui.cell_classes() }}">{{ table_label.status_label(row.baseline.label, row.baseline.tone, row.baseline.icon) }}</td>
+                                                <td class="{{ table_ui.cell_classes() }}"><span class="text-sm font-semibold text-content-primary">{{ row.assigned_users }}</span></td>
+                                                <td class="{{ table_ui.cell_classes() }}"><span class="text-sm font-semibold text-content-primary">{{ row.permission_count }}</span></td>
+                                                <td class="{{ table_ui.cell_classes(action=true) }}">{{ resource_detail_modal.detail_button(role.id, url_for('access.roles.modal_details', role_id=role.id) , role.display_name, 'Role', label='View Details') }}</td>
+                                            </tr>
+                                        {% else %}
+                                            <tr>
+                                                <td colspan="7" class="p-0">
+                                                    {% set empty_state_icon = "shield-off" %}
+                                                    {% set empty_state_label = "No Results" %}
+                                                    {% set empty_state_title = 'No Matching Roles' if summary.total_roles else 'No Roles Registered' %}
+                                                    {% set empty_state_description = 'Adjust the active filters.' if summary.total_roles else 'Run the RBAC seed command before managing role assignments.' %}
+                                                    {% set empty_state_min_height = "min-h-[220px]" %}
+                                                    {% include "components/states/_empty_state.html" %}
+                                                </td>
+                                            </tr>
+                                        {% endfor %}
+                                    </tbody>
+                                </table>
+                            </div>
+                            {% set footer_query = pagination_query.copy() %}
+                            {% set _ = footer_query.pop('per_page', none) %}
+                            {{ registry_ui.footer('access.roles.index',
+                            'role-registry',
+                            'role-registry-loading',
+                            pagination,
+                            footer_query,
+                            per_page_options,
+                            resource_label='Roles',
+                            rows_aria_label='Rows Per Page',
+                            control_name='role-registry') }}
 </section>

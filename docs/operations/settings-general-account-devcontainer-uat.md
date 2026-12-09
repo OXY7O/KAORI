@@ -634,16 +634,39 @@ Feature: Local password and session security
       | an incorrect current password   | current_password_mismatch  |
       | a new password equal to current | current_password_reuse     |
 
-  Scenario: Rotate a valid local password and revoke other browser sessions
-    Given the same disposable Local Database UAT user has sessions A and B
-    And both sessions can access a protected KAORI workspace
-    When the user successfully changes the local password in session A
-    Then session A remains authenticated
-    And session B is rejected on its next protected request
+  Scenario: Rotate a valid local password and revoke the previous generation
+    Given a disposable Local Database UAT user has one admitted login generation
+    And a second isolated client holds an old or copied credential-bound session identifier
+    When the user successfully changes the local password in the admitted session
+    Then that browser remains bound to the committed replacement generation
+    And the previous generation is rejected on its next protected request
     And the old password can no longer authenticate
     And the new password can authenticate
     And a successful password-change audit event and user feedback are recorded
     And remembered sign-ins are subject to the same revocation boundary
+    And the absolute session deadline is not reset
+
+  Scenario: Reject stale verified primary credential proof at session issuance
+    Given a Local Database password has been verified in an isolated sign-in request
+    And a concurrent authorized request commits a replacement password
+    When the first request attempts final session issuance
+    Then no new generation is issued from the stale proof
+    And the replacement password remains authoritative
+    And no credential value is written to audit or session state
+
+  Scenario: Reject stale pending MFA proof at final issuance
+    Given a pending MFA flow is bound to generation G
+    And a concurrent authorized request advances the account generation
+    When the original pending flow attempts final session issuance after factor verification
+    Then the original generation is denied
+    And the newer generation is not overwritten
+    And no authenticated cookie is issued for the stale pending flow
+
+  Scenario: Allow independent sign-ins verified against the unchanged current password
+    Given two independent Local Database sign-in requests verified the same current credential
+    When both complete final issuance with no intervening credential change
+    Then each receives only the generation minted by its own transaction
+    And only the latest committed generation remains admitted
 ```
 
 **Evidence:** Human PASS for both rejection messages and the successful
@@ -651,6 +674,136 @@ two-browser rotation/revocation flow; isolated pytest checks no commit/session
 mutation on rejection and session-generation implementation. A **second distinct
 rejection audit-detail capture** (for reuse) and a standalone **CSRF browser
 negative trace** were not supplied. Do not claim those independent checks PASS.
+The October historical acceptance predates the single-active-generation and server-side expiry work. The revised generation/replay scenarios above require new exact-candidate evidence; do not interpret the historical two-browser result as concurrent independently admitted sessions.
+
+### SET-ACC-05 — Effective MFA enrollment and one-time response boundary
+
+```gherkin
+Feature: Personal and required MFA enrollment safety
+  Scenario: Keep an activated authenticator when a stale setup request arrives
+    Given a pending MFA enrollment is being confirmed by an authorized request
+    When a concurrent setup request reaches the locked factor after activation
+    Then setup is rejected without replacing the enabled factor
+    And no new setup secret is returned
+
+  Scenario: Project an expired pending setup accurately
+    Given an inactive MFA factor has an enrollment deadline
+    When that deadline is reached or has passed
+    Then the personal workspace shows Setup Expired rather than Setup Pending
+    And the user can generate a new setup key through the guarded action
+
+  Scenario: Reject a stale generation before changing MFA state
+    Given an authenticated or pending MFA request presents generation G
+    And another authorized request has advanced the committed generation
+    When the stale request tries to confirm enrollment or consume factor proof
+    Then the factor mutation is denied
+    And no successful factor event or one-time response is returned
+
+  Scenario: Reject a pending setup from another generation or authentication context
+    Given an inactive MFA setup belongs to generation G and its originating authentication context
+    When another generation or context attempts confirmation
+    Then the old setup cannot be activated
+    And the user must generate a new setup key
+
+  Scenario: Cancel the originating pending setup without disabling an enrolled factor
+    Given an inactive setup belongs to the current admitted context
+    When the user cancels setup
+    Then the inactive setup and its secret are removed with committed audit evidence
+    And no active authenticator is disabled
+    And cancellation of required enrollment cannot issue an authenticated session
+
+  Scenario: Require authoritative recent assurance for personal factor mutations
+    Given a personal MFA action presents a currently admitted generation
+    When Local Database begin or recovery rotation receives an invalid current password
+    Then the action is rejected under the account lock before changing the factor
+    And a fresh session flag alone cannot authorize the action
+
+  Scenario: Reject old external admission without claiming upstream reauthentication
+    Given an external-owned account has a KAORI admission timestamp at least five minutes old
+    When it attempts personal begin or recovery rotation
+    Then the request requires a new KAORI sign-in
+    And activity refresh cannot extend the assurance window
+    And KAORI does not claim that the provider callback proves recent upstream credentials
+
+  Scenario: Replace an enrolled Local Database authenticator without an assurance gap
+    Given an enrolled Local Database user presents the current generation and password
+    And the user submits valid existing authenticator or recovery proof
+    When replacement starts
+    Then the old authenticator remains active
+    And only the one-time response contains the replacement setup key
+    When the same admitted generation confirms a valid new authenticator code within five minutes
+    Then the active seed, recovery hashes, generation and audit commit atomically
+    And old authenticator and previous recovery codes are invalid
+    And the current browser retains only the exact committed generation without resetting session deadlines
+
+  Scenario: Reject or cancel an invalid replacement without disabling the active authenticator
+    Given an enrolled user has a pending replacement
+    When a stale generation, expired setup, invalid new OTP or unqualified external identity attempts confirmation
+    Then the active factor is not replaced
+    And cancellation of an owned pending replacement preserves the active factor
+    And audit or commit failure must not report replacement success
+
+  Scenario: Rotate recovery codes and consume factor proof atomically
+    Given an enrolled user has passed primary reauthentication and submits valid factor proof
+    When the user regenerates recovery codes
+    Then proof consumption, replacement hashes and both audit events commit together
+    And the new codes are displayed only after commit
+    And if persistence fails the previous factor and recovery state are unchanged
+
+  Scenario: Commit pending factor proof and session admission in one transaction
+    Given a valid pending primary authentication and its original generation
+    When required enrollment or existing factor verification succeeds
+    Then factor activation or proof consumption, exact generation issuance and login audit commit together
+    And the authenticated browser session is established only after commit
+    And a failed issuance or audit does not consume proof or activate enrollment
+    And the committed reference correlates only the issued generation
+    And database admission does not assert delivery of the browser cookie
+
+  Scenario: Reject in-flight external proof after provider registry revision changes
+    Given LDAP primary proof or an SSO authorization flow is bound to provider instance P and revision R
+    When that provider is disabled or updated before final issuance
+    Then the old proof cannot issue a session or mutate a pending MFA setup
+    And re-enabling the provider cannot revive revision R
+    And Local Database admission is unaffected
+
+  Scenario: Verify authoritative LDAP primary credentials for authenticator replacement
+    Given an enrolled LDAP account with exactly one enabled linked directory identity and verified TLS
+    When the current directory password and existing factor proof are accepted
+    Then the stable directory subject must match the existing link
+    And the pending replacement is bound to the provider revision, identity link and admitted generation
+    And no directory password is persisted
+    And a changed provider revision or identity binding blocks confirmation
+    And unsupported LDAP transport, ambiguous identity and browser SSO cannot authorize replacement
+
+  Scenario: Reject unqualified browser SSO replacement even after recent sign-in
+    Given an enrolled Google OIDC or GitHub OAuth account has a fresh KAORI session
+    When the user views Replace Authenticator or submits a direct replacement mutation
+    Then no replacement password or mutation form is shown
+    And replacement begin, confirmation and cancellation fail closed
+    And the existing authenticator and recovery codes remain unchanged
+    And the UI explains governed recovery without claiming upstream reauthentication
+
+  Scenario: Clean invalid pending MFA material without changing active factors
+    Given expired, unowned, stale generation and invalid provider-bound pending material exists
+    When the operator previews the bounded maintenance page
+    Then no database mutation or audit write occurs
+    When the operator explicitly executes the page
+    Then invalidity is rechecked under account then factor locks
+    And only inactive enrollment rows or pending replacement fields are removed
+    And valid pending material, active factors, recovery codes and session generations are preserved
+    And each cleanup has committed secret-free system evidence
+    And audit failure rolls back the page
+    And skipped locks can be revisited on the next pass
+
+  Scenario: Do not cache or restore one-time MFA material through HTMX history
+    Given an authorized enrollment or recovery response contains one-time material
+    When the response is returned
+    Then the response prohibits cache storage and referrer disclosure
+    And the Account MFA workspace opts out of HTMX history snapshots
+    And the user must not receive those values again by a normal GET
+```
+
+Source-level scenario/test mapping: #5340, #5342, #5346, #5351, #5357, #5361, #5365, #5374, #5376 and #5381. Actual browser Back/Forward/cache behavior, PostgreSQL concurrent factor transition and provider-specific UAT remain NOT RUN.
 
 ### SET-VIS-01 — Deterministic responsive/theme/three-tab visual contract
 
@@ -716,7 +869,8 @@ session and independent browser-failure trace were not archived.
 | SET-ACC-01 | `tests/contracts/settings/test_account_settings_redesign_contract.py` (profile/layout); `tests/ui/test_representative_interactions.py::test_settings_account_profile_activity_credentials_visual_qa` | Local/LDAP read-only profile screenshots: Human PASS; no live-provider health check |
 | SET-ACC-02 | `tests/contracts/settings/test_account_settings_redesign_contract.py` (activity/layout); same Playwright browser test (mocked empty state) | Latest-five and Viewer deny/authorized audit: Human PASS; separate HTTP 403 header pending |
 | SET-ACC-03 | `tests/contracts/settings/test_settings_uat_negative_boundaries.py::test_external_credentials_are_rejected_before_validation_or_password_access`; `tests/contracts/settings/test_account_credential_security_contract.py` | Local/LDAP credential ownership: Human PASS; contract-level external mutation rejection |
-| SET-ACC-04 | `tests/contracts/settings/test_settings_uat_negative_boundaries.py::test_password_rejections_preserve_credential_and_session_state`; `tests/contracts/settings/test_account_credential_security_contract.py` | Rejection and two-browser session rotation: Human PASS; separate reuse audit detail and CSRF browser trace pending |
+| SET-ACC-04 | `tests/contracts/settings/test_settings_uat_negative_boundaries.py::test_password_rejections_preserve_credential_and_session_state`; `tests/contracts/settings/test_account_credential_security_contract.py`; `tests/access/authentication/test_single_session_generation.py::test_stale_local_proof_cannot_issue_a_generation`, `::test_pending_mfa_issuance_guards_original_generation`, `::test_login_generation_is_atomic_database_update_with_exact_returning` | Historical password rejection and rotation accepted; revised proof/replay/concurrency scenarios (#5333) source-mapped, NOT RUN; real PostgreSQL/browser evidence and independent CSRF trace pending |
+| SET-ACC-05 | `tests/access/authentication/test_mfa_pending_enrollment.py`; `tests/access/authentication/test_mfa_pending_cleanup.py`; `tests/access/authentication/test_ldap_reauthentication.py`; `tests/migrations/test_ldap_replacement_proof.py`; `tests/access/authentication/test_external_provider_proof.py`; `tests/migrations/test_provider_auth_revision.py`; `tests/access/authentication/test_mfa_pending_admission.py`; `tests/access/authentication/test_mfa_replacement.py`; `tests/migrations/test_mfa_replacement_migration.py`; `tests/access/authentication/test_mfa_recent_assurance.py`; `tests/access/authentication/test_mfa_enrollment_ownership.py`; `tests/migrations/test_mfa_enrollment_ownership_migration.py`; `tests/access/authentication/test_mfa_atomic_recovery.py`; `tests/contracts/settings/test_account_mfa_enrollment_ui_contract.py`; `tests/contracts/settings/test_account_mfa_replacement_contract.py`; `tests/contracts/settings/test_account_mfa_enrollment_feedback_contract.py` | Source-mapped; executable and actual browser/PostgreSQL qualification NOT RUN |
 | SET-VIS-01 | `tests/ui/test_representative_interactions.py::test_settings_account_profile_activity_credentials_visual_qa`; `tests/ui/test_visual_audit_contract.py` | 6/6 browser parameterizations PASS; exact same-run SHA not recorded |
 | SET-OPS-01 | Shared HTMX tab contract in `tests/contracts/settings/test_account_settings_redesign_contract.py`; read-only browser navigation in the visual QA test | Account history, keyboard, HTMX and offline recovery: Human PASS; full AT audit not claimed |
 
@@ -826,3 +980,78 @@ posting passwords or session cookies in GitHub evidence.
 registry pagination and the previously approved no-visible-loading-bar design
 remain authoritative. Exact-head Full Admission is a separate future
 human-authorized step.
+
+
+## 2026-11-28 — consolidated Account security candidate (#5323)
+
+Prior 2026-10-23–25 evidence remains historical only; new password, session, MFA, Login Protection and personal posture changes require exact-candidate requalification. **Do not mark the following PASS before execution.** Use a disposable Dev Container database, a known working local Super Admin recovery path and dedicated ordinary test users. Review migrations and snapshot/backup before upgrade; never run destructive migration or recovery drills on production. Restart the app/worker after dependency/schema changes and sign in again (legacy sessions intentionally invalidated).
+
+| ID | New candidate scenario | Status |
+| --- | --- | --- |
+| SET-ACC-01 | Profile source/role and effective MFA, idle/absolute, Remember Me; regular/privileged and external ownership | NOT RUN |
+| SET-ACC-02 | Exact-user combined five-row history, security actions separate from login, unknown evidence, direct unauthorized audit access | NOT RUN |
+| SET-ACC-03/04 | Local password negative/blocklist and atomic change, exact generation/current session age, old cookie replay, external owner denial | NOT RUN |
+| SET-ACC-05 | MFA setup/cancel/confirm/expiry, recovery regeneration/replay, replacement/cancel, one-time secret response/history, provider boundary | NOT RUN |
+| SET-VIS-01 | Four Account tabs in six viewports and both themes, HTMX/back/focus/no page overflow | NOT RUN |
+| SET-OPS-01 | Session idle and absolute expiry; passive polling not activity; DB failure and browser history | NOT RUN |
+
+Use the existing authentication full-cycle UAT for AL-01–05, isolated recovery, actual provider and concurrency drills. Default-false optional controls remain disabled until separately authorized; test policies in an isolated environment only. Native authentication AlertCase is Reserved Plan.
+
+```bash
+git status --short
+git fetch origin
+git switch kaori/review/staging-uat
+git pull --ff-only origin kaori/review/staging-uat
+git rev-parse HEAD
+flask --app run:app db heads
+flask --app run:app db current
+# Review migration plan and backup disposable UAT data before any upgrade.
+python scripts/verify_settings_final_lock.py
+python scripts/verify_environment_contract.py
+python -m pytest -q tests/contracts/settings tests/access/authentication
+python -m pytest -q tests/contracts/intelligence/test_authentication_intelligence_contract.py
+python -m pytest -q -s tests/ui/test_representative_interactions.py -k settings_account_profile_activity_credentials_visual_qa
+```
+
+The existing test name is retained for compatibility, now covering all four tabs; synthetic browser fixtures do not prove real session admission. Executable checks and Human Acceptance remain NOT RUN in the source authoring session. No baseline hash update or official admission.
+
+
+## 2026-11-29 — Account geometry contract reconciliation (#5484)
+
+Merged holding refinements #5474 and #5478 supersede the former three-column Profile posture and independent natural-height Credential panels. The existing Account source and browser tests now target paired header/row geometry and equal footer bottom insets at XL; smaller layouts stack naturally. The earlier human acceptance and visual runs remain historical. Execute focused Settings contracts, existing final-lock verifiers, CSS rebuild and six-viewport light/dark browser QA against the exact new holding SHA; record results and human acceptance separately. No new executed evidence is claimed here.
+
+
+## 2026-11-29 — Personal history continuation (#5490)
+Historical latest-five PASS remains historical. For the new candidate, verify five rows per page, status and time filters reset to page one, numeric navigation retains filters, GET fallback, browser back/forward, matching/nonmatching empty states, visible 1,000-match cap, exact user isolation and summary/Hero agreement with the displayed page. Verify tied timestamps order by descending ID and record PostgreSQL query evidence under realistic retained volume. No new executable or Human PASS claimed.
+
+
+## 2026-11-29 — Shared password interaction continuation (#5491)
+Verify Login and Local Database Account masked defaults, independent keyboard reveal/hide, matching/mismatching/empty confirmation feedback, screen-reader error association, unchanged password manager autocomplete, HTMX swap and back/forward behavior, ordinary GET/POST with JavaScript unavailable, and external-provider guidance without reveal controls. Use synthetic inputs only; do not capture revealed values or submit real credentials in visual evidence. Existing security regression and full admission remain pending; no new Human PASS claimed.
+
+
+## 2026-11-29 — Consolidated Account qualification checkpoint (#5484)
+
+At holding source baseline `03805b32cc999b26b6b3dbb081666def2f830678`, the Account password transaction binds the current browser to the exact issued generation. The release-gated Settings Final Lock verifier still required the retired user-object-only call; reconcile that assertion without weakening the generation fence. Existing credential source contract now checks verifier/implementation agreement. Historical UAT remains historical; no new full-gate PASS is claimed. The separate Account proof-budget candidate #5505 remains draft, not part of the holding candidate.
+
+For the integrated holding candidate, rebuild frontend CSS using the existing npm build and verification scripts. Run the existing Settings verifier, all Settings and authentication contracts, Ruff, djlint, Pyright and frontend format checks under the existing Developer Check flow. Use the existing four-tab six-viewport/two-theme Account browser selector, with synthetic inputs only. Execute real Local Database, LDAP and configured SSO acceptance separately, including session expiry/replay, MFA state transitions and nonempty personal history isolation. Record the exact tested SHA and any generated CSS separately; do not reuse this source checkpoint as executable or human acceptance evidence. Qualify the draft proof budget separately with real shared Redis before merge. Official admission remains HOLD.
+
+
+### Personal history automatic filtering (#5490)
+Operator visual UAT identified redundant filter actions. Verify independent status and time-range dropdown changes refresh automatically, reset to page one, retain the other selection, update Hero/summary and history count, and preserve push-url/back navigation. Default filters show no Reset or Apply Filters in JavaScript-enabled mode; active filters show Reset. Verify ordinary GET with JavaScript disabled via `test_settings_personal_activity_without_javascript_uses_get_fallback`, then the existing four-tab browser matrix. Five rows and the 1,000 matching-record cap are unchanged. No new runtime PASS claimed.
+
+
+### Canonical Personal Event History table adoption (#5490)
+Supersedes fixed five-row and custom Reset visual expectations. Verify standard shared table header/result count, filter layout, Clear Filters only when active, empty state, Showing start–end of total, Rows 5/10/25/50 (default 5), Previous/numeric/Next, filter/Rows page reset and preservation, cap disclosure and summary/Hero page agreement. Execute existing Account matrix and native no-JS fallback including Apply Rows; confirm exact-user isolation and bounded queries. No new executable or human PASS claimed.
+
+
+### Personal history header and evidence footer (#5490)
+Operator UAT requests no redundant Authentication Evidence footer and canonical header loading feedback. Verify shared loading track below title/actions during delayed filter, Rows, Clear Filters and pagination requests, absent at idle; conditional Clear Filters standard action position, preserved Rows and page reset; Guide retains proxy/secret caveats. Nonvisual Account tab/mutation status and all other Settings loading restrictions remain unchanged. No new runtime PASS claimed.
+
+
+## 2026-11-29 — General refinement qualification (#5518, #5519, #5520, #5521)
+
+Preserve the approved four-tab General layout and nonvisual pending status. Test malformed JSON shapes and invalid path-shaped IANA timezone input with valid CSRF, verifying HTTP 400 and unchanged account preference. Test interrupted browser synchronization and automatic/manual concurrent requests separately; the document-local pending guard is not a database concurrency guarantee. Verify shared regional choices, invalid mode/value and field error associations, native form submission and persisted preview. System Information remains a curated reference: exact accepted release notes and artifact lineage, not source VERSION or sidebar presence, govern any later catalog expansion. For Compatibility Registry, verify fixed five product/qualification rows, stable search focus, debounced search, immediate support filter, selection/page navigation, conditional shared Clear Filters and no-JS fallback. Exercise overlapping delayed requests against the stable General synchronization scope and confirm the final results match the last interaction. No executable or Human PASS claimed here; official admission HOLD.
+
+
+## 2026-11-29 — Authenticated proof budget candidate (#5486)
+Verify the real Account POST endpoint with the configured Flask-Limiter and shared Redis on two independent web processes. Test aggregate exhaustion across password and factor proof actions, account separation, changed origins and session generation, normalized tab input, existing replacement-origin budget, and unaffected GET/cancellation. Cancellation must retain fresh-session, CSRF and generation guards. Verify HTTP 429 normal/HTMX recovery without POST replay, stale secret display or durable login lockout changes; verify recovery after budget expiry and document behavior when Redis is unavailable (including configured fail-open/fail-closed behavior). Review threshold with the security owner and record exact candidate SHA and configuration without secrets. Memory-backed route tests are not distributed admission. No new executed evidence claimed.

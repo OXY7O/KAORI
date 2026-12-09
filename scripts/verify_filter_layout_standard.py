@@ -35,7 +35,11 @@ STANDARD_CONSUMERS = (
     'app/templates/integrations/storage/object_storage/providers/minio/partials/_coverage.html',
     'app/templates/integrations/storage/object_storage/providers/minio/partials/_registry.html',
     'app/templates/intelligence/partials/_alert_intelligence_alerts.html',
-    'app/templates/intelligence/partials/_alert_intelligence_workspace.html',
+    'app/templates/intelligence/partials/_alert_ops_active.html',
+    'app/templates/intelligence/partials/_alert_ops_history.html',
+    'app/templates/intelligence/partials/_alert_ops_routing.html',
+    'app/templates/intelligence/partials/_alert_ops_silences.html',
+    'app/templates/intelligence/partials/_alert_provider_history.html',
     'app/templates/intelligence/partials/_filters.html',
     'app/templates/kubernetes/analytics/components/_record_filter_bar.html',
     'app/templates/kubernetes/analytics/alerts/partials/_table_filters.html',
@@ -268,13 +272,37 @@ def main() -> int:
         errors,
     )
 
-    intelligence_filters = ''.join(
-        read(relative)
-        for relative in (
-            'app/templates/intelligence/partials/_filters.html',
-            'app/templates/intelligence/partials/_alert_intelligence_alerts.html',
-            'app/templates/intelligence/partials/_alert_intelligence_workspace.html',
+    # #5226: the parent is a dispatcher; scope selection is a dialog, not
+    # a registry filter row. Enforce geometry at the actual record consumers.
+    intelligence_workspace = read('app/templates/intelligence/partials/_alert_intelligence_workspace.html')
+    intelligence_context = read('app/templates/intelligence/partials/_alert_intelligence_context.html')
+    intelligence_scope = read('app/templates/intelligence/partials/_alert_scope_form.html')
+    intelligence_standard = read('docs/design/components/INTELLIGENCE_WORKSPACE_STANDARD.md')
+    require(
+        "{% if payload.tab != 'overview' %}" in intelligence_workspace
+        and "{% include 'intelligence/partials/_alert_intelligence_context.html' %}" in intelligence_workspace
+        and '<dialog id="alert-scope-dialog"' in intelligence_context
+        and "{% include 'intelligence/partials/_alert_scope_form.html' %}" in intelligence_context
+        and 'class="space-y-4 px-5 py-5 sm:px-6"' in intelligence_scope
+        and 'Overview is selector-free and read-only.' in intelligence_standard,
+        'Alert Intelligence must keep scope selection in the reviewed operational dialog.',
+        errors,
+    )
+    for partial in (
+        '_alert_ops_active.html',
+        '_alert_ops_history.html',
+        '_alert_ops_routing.html',
+        '_alert_ops_silences.html',
+        '_alert_provider_history.html',
+    ):
+        require(
+            f"{{% include 'intelligence/partials/{partial}' %}}" in intelligence_workspace,
+            f'Alert Intelligence workspace must delegate record filters to {partial}.',
+            errors,
         )
+
+    intelligence_filters = ''.join(
+        read(relative) for relative in STANDARD_CONSUMERS if relative.startswith('app/templates/intelligence/')
     )
     require(
         'lg:col-span-' not in intelligence_filters,

@@ -7,6 +7,7 @@ representation identity, not an immutable KAORI Secret identity.
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from typing import TYPE_CHECKING
 from uuid import uuid4
 
 from sqlalchemy import Boolean, CheckConstraint, DateTime, ForeignKey, Index, Integer, String, UniqueConstraint
@@ -143,6 +144,23 @@ class SecretInventoryCollectionState(db.Model):
     last_observed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     last_committed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     last_error: Mapped[str | None] = mapped_column(String(250), nullable=True)
+
+    if TYPE_CHECKING:
+        # SQLAlchemy owns the runtime constructor.
+        # This declaration is for static verification only.
+        def __init__(
+            self,
+            *,
+            id: int | None = None,
+            integration_instance_id: int | None = None,
+            provider_namespace: str | None = None,
+            mount: str | None = None,
+            status: str | None = None,
+            observed_count: int | None = None,
+            last_observed_at: datetime | None = None,
+            last_committed_at: datetime | None = None,
+            last_error: str | None = None,
+        ) -> None: ...
 
 
 class SecretCredentialIssuerRevision(db.Model):

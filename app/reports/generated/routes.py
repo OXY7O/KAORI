@@ -9,15 +9,18 @@ from flask import (
 )
 from flask.typing import ResponseReturnValue
 from flask_login import current_user
-from werkzeug.exceptions import HTTPException
+from sqlalchemy.exc import SQLAlchemyError
 
 from app.access.authentication.session import safe_next_url
 from app.access.rbac.decorators import permission_required
+from app.artifact_storage.runtime_lock import StorageRuntimeBusy
+from app.artifact_storage.runtime_state import StorageRuntimeFenced
 from app.platform_operations.notifications.service import record_operational_activity
 from app.reports.generated.service import (
     archive_report_record,
     bulk_archive_report_records,
     get_generated_reports_payload,
+    get_historical_reconnect_job,
     get_report_detail_payload,
     restore_archived_report_record,
 )
@@ -68,9 +71,7 @@ def _record_archive_feedback(
 def generated_reports() -> ResponseReturnValue:
     try:
         payload = get_generated_reports_payload(request.args)
-    except HTTPException:
-        raise
-    except Exception:
+    except (OSError, SQLAlchemyError, StorageRuntimeBusy, StorageRuntimeFenced):
         logger.exception('Generated Reports could not be loaded.')
         return render_reports_unavailable(
             page_title='Generated Reports',
@@ -85,11 +86,20 @@ def generated_reports() -> ResponseReturnValue:
 def generated_report_detail(report_id: int) -> ResponseReturnValue:
     registry_return_url = _generated_registry_return_url(request.args.get('next'))
     try:
-        payload = get_report_detail_payload(report_id)
+        payload = get_report_detail_payload(report_id, revision_page=request.args.get('revision_page', 1))
         payload['registry_return_url'] = registry_return_url
-    except HTTPException:
-        raise
-    except Exception:
+        payload['historical_reconnect_job'] = None
+        historical_job_id = request.args.get('historical_job', type=int)
+        if historical_job_id and current_user.has_permission('reports.manage_storage'):
+            reconnect_job = get_historical_reconnect_job(
+                job_id=historical_job_id,
+                report_id=report_id,
+                actor_user_id=_current_user_id(),
+            )
+            payload['historical_reconnect_job'] = reconnect_job
+            if reconnect_job is not None and reconnect_job['pending']:
+                payload['poll_interval_seconds'] = 8
+    except (OSError, SQLAlchemyError, StorageRuntimeBusy, StorageRuntimeFenced):
         logger.exception('Generated report detail could not be loaded for report_id=%s.', report_id)
         return render_reports_unavailable(
             page_title='Report Detail',

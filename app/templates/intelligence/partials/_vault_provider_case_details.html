@@ -8,7 +8,7 @@
             <h2 class="mt-1 text-lg font-semibold leading-7 text-content-primary">{{ case.title }}</h2>
             <p class="mt-1 text-xs font-mono text-content-muted">{{ case.public_id }}</p>
         </div>
-        <a href="{{ url_for('alert_intelligence.index', domain='secrets_pki', provider='vault', asset=instance_id, tab='active') if central_provider_scope else url_for('alert_intelligence.vault_cases', instance_id=instance_id) }}"
+        <a href="{{ url_for('alert_intelligence.index', domain='secrets_pki', provider='vault', asset=instance_id, tab='resolved' if case.last_admitted_source_state == 'resolved' else 'active') if central_provider_scope else url_for('alert_intelligence.vault_cases', instance_id=instance_id) }}"
            class="{{ table_ui.action_classes() }}">Back to Cases</a>
     </header>
     <dl class="mt-4 grid gap-4 sm:grid-cols-2">
@@ -21,7 +21,13 @@
         <div>
             <dt class="text-xs text-content-muted">Source</dt>
             <dd class="mt-1 font-semibold text-content-primary">
-                {{ 'Last observed firing' if central_provider_scope else case.source_state|title }}
+                {{ {'firing': 'Fresh firing evidence', 'resolved': 'Committed recovery', 'conflict': 'Source evidence conflict', 'unknown': 'Source unknown'}.get(case.source_state, 'Source unknown') }}
+            </dd>
+        </div>
+        <div>
+            <dt class="text-xs text-content-muted">Committed Observation</dt>
+            <dd class="mt-1 text-content-primary">
+                {{ {'fresh': 'Fresh', 'stale': 'Expired', 'unobserved': 'No alerts observed', 'unavailable': 'Unavailable'}.get(case.observation_status, 'Unavailable') }}
             </dd>
         </div>
         <div>
@@ -30,6 +36,28 @@
                 {{ case.workflow_state|replace('_', ' ') |title }}
             </dd>
         </div>
+        <div>
+            <dt class="text-xs text-content-muted">Ownership</dt>
+            <dd class="mt-1 text-content-primary">
+                {{ case.owner_label }}
+            </dd>
+        </div>
+        {% if case.acknowledged_at %}
+            <div>
+                <dt class="text-xs text-content-muted">Acknowledged At</dt>
+                <dd class="mt-1 text-content-primary">
+                    {{ case.acknowledged_at|user_datetime }}
+                </dd>
+            </div>
+        {% endif %}
+        {% if case.mitigating_at %}
+            <div>
+                <dt class="text-xs text-content-muted">Mitigation Started</dt>
+                <dd class="mt-1 text-content-primary">
+                    {{ case.mitigating_at|user_datetime }}
+                </dd>
+            </div>
+        {% endif %}
         <div>
             <dt class="text-xs text-content-muted">Routing</dt>
             <dd class="mt-1 text-content-primary">
@@ -43,14 +71,215 @@
             </dd>
         </div>
         <div>
-            <dt class="text-xs text-content-muted">Last Seen</dt>
+            <dt class="text-xs text-content-muted">Last Admitted Source State</dt>
+            <dd class="mt-1 text-content-primary">
+                {{ case.last_admitted_source_state|title }}
+            </dd>
+        </div>
+        <div>
+            <dt class="text-xs text-content-muted">Last Admitted Observation</dt>
             <dd class="mt-1 text-content-primary">
                 {{ case.last_seen_at|user_datetime }}
             </dd>
         </div>
     </dl>
+    {% if recovery_controls %}
+        <section class="mt-5 space-y-3 border-t border-outline-subtle pt-4"
+                 aria-label="Scoped Recovery">
+            <h3 class="text-sm font-semibold leading-5 text-content-primary">Provider Recovery Verification</h3>
+            <p class="text-xs text-content-muted">Explicit signed occurrence evidence is required. Closure requires a newer committed observation and a different authorized operator.</p>
+            <form method="post"
+                  action="{{ url_for('alert_intelligence.vault_case_operator', public_id=case.public_id) }}"
+                  hx-post="{{ url_for('alert_intelligence.vault_case_operator', public_id=case.public_id) }}"
+                  hx-swap="none"
+                  hx-disabled-elt="find button">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                <input type="hidden" name="instance_id" value="{{ instance_id }}">
+                <input type="hidden"
+                       name="expected_event_id"
+                       value="{{ recovery_controls.expected_event_id }}">
+                <input type="hidden" name="action" value="{{ recovery_controls.action }}">
+                <button type="submit" class="{{ table_ui.action_classes() }}">
+                    {{ 'Admit Provider Recovery (Local UAT)' if recovery_controls.action == 'admit_recovery' else 'Verify and Close (Local UAT)' }}
+                </button>
+            </form>
+        </section>
+    {% elif case.last_admitted_source_state == 'resolved' %}
+        <section class="mt-5 space-y-2 border-t border-outline-subtle pt-4"
+                 aria-label="Recorded Recovery">
+            <h3 class="text-sm font-semibold leading-5 text-content-primary">Recorded Provider Recovery</h3>
+            <p class="text-xs text-content-muted">Resolved at {{ case.source_resolved_at|user_datetime }}. {{ 'Independent verification is recorded.' if case.workflow_state == 'closed' else 'Independent verification requires a different authorized operator and newer qualifying source evidence.' }}</p>
+            {% if case.postmortem_required %}
+                <p class="text-xs text-content-muted">Postmortem required; provider-specific editing remains unqualified.</p>
+            {% endif %}
+        </section>
+    {% endif %}
+    {% if operator_controls %}
+        <section class="mt-5 space-y-3 border-t border-outline-subtle pt-4"
+                 aria-label="Scoped Operator Actions">
+            <h3 class="text-sm font-semibold leading-5 text-content-primary">Operator Actions</h3>
+            <div class="flex flex-wrap items-end gap-3">
+                {% for action, label in [('acknowledge', 'Acknowledge'), ('mitigating', 'Mark as Mitigating')] %}
+                    {% if operator_controls[action] %}
+                        <form method="post"
+                              action="{{ url_for('alert_intelligence.vault_case_operator', public_id=case.public_id) }}"
+                              hx-post="{{ url_for('alert_intelligence.vault_case_operator', public_id=case.public_id) }}"
+                              hx-swap="none"
+                              hx-disabled-elt="find button">
+                            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                            <input type="hidden" name="instance_id" value="{{ instance_id }}">
+                            <input type="hidden"
+                                   name="expected_event_id"
+                                   value="{{ operator_controls.expected_event_id }}">
+                            <input type="hidden" name="action" value="{{ action }}">
+                            <button type="submit" class="{{ table_ui.action_classes() }}">{{ label }}</button>
+                        </form>
+                    {% endif %}
+                {% endfor %}
+                <form method="post"
+                      action="{{ url_for('alert_intelligence.vault_case_operator', public_id=case.public_id) }}"
+                      hx-post="{{ url_for('alert_intelligence.vault_case_operator', public_id=case.public_id) }}"
+                      hx-swap="none"
+                      hx-disabled-elt="find button"
+                      class="flex flex-wrap items-end gap-2">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                    <input type="hidden" name="instance_id" value="{{ instance_id }}">
+                    <input type="hidden"
+                           name="expected_event_id"
+                           value="{{ operator_controls.expected_event_id }}">
+                    <input type="hidden" name="action" value="assign">
+                    <label>
+                        <span class="{{ table_ui.filter_label_classes() }}">Eligible Owner</span>
+                        <select name="owner_user_id" class="{{ table_ui.filter_select_classes() }}">
+                            {% if operator_controls.has_owner and not operator_controls.owner_user_id %}
+                                <option value="unavailable" disabled selected>Current owner unavailable — choose explicitly</option>
+                            {% endif %}
+                            <option value="">Unassigned</option>
+                            {% for recipient in operator_controls.recipients %}
+                                <option value="{{ recipient.id }}"
+                                        {% if recipient.id == operator_controls.owner_user_id %}selected{% endif %}>{{ recipient.label }}</option>
+                            {% endfor %}
+                        </select>
+                    </label>
+                    <button type="submit" class="{{ table_ui.action_classes() }}">Update Owner</button>
+                </form>
+            </div>
+            <p class="text-xs text-content-muted">Actions require current source evidence and an independently approved operator grant. Delivery has its own independent approval.</p>
+        </section>
+    {% elif central_provider_scope and not recovery_controls and case.last_admitted_source_state != 'resolved' %}
+        <section class="mt-5 border-t border-outline-subtle pt-4"
+                 aria-label="Operator Actions Readiness">
+            {% set blocked_state_icon = "shield-check" %}
+            {% set blocked_state_label = "Action Not Qualified" %}
+            {% set blocked_state_title = "Operator Controls Unavailable" %}
+            {% if case.source_state == 'unknown' %}
+                {% set blocked_state_description = "Current source firing is not verified. Refresh and admit a qualified observation before changing operator workflow." %}
+            {% else %}
+                {% set blocked_state_description = "Controls require explicit opt-in, independent exact read and decision grants, a matching admitted generation and committed audit evidence. Refresh the case after these requirements are met." %}
+            {% endif %}
+            {% include 'components/states/_blocked_state.html' %}
+        </section>
+    {% elif not central_provider_scope %}
+        <div class="mt-5 border-t border-outline-subtle pt-4">
+            <a href="{{ url_for('alert_intelligence.case_details', public_id=case.public_id, domain='secrets_pki', provider='vault', asset=instance_id, tab='active') }}"
+               class="{{ table_ui.action_classes() }}">Review in Alert Intelligence</a>
+        </div>
+    {% endif %}
+    <section class="mt-5 border-t border-outline-subtle pt-4"
+             aria-label="Related Vault Runtime Evidence">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+            <h3 class="text-sm font-semibold leading-5 text-content-primary">Related Vault Runtime Evidence</h3>
+            {{ table_label.status_label(case.runtime_context.status, case.runtime_context.tone, size='compact') }}
+        </div>
+        <p class="mt-1 text-xs leading-5 text-content-muted">Latest committed runtime observation for this exact Vault instance. Historical context only; not live health, alert recovery, or proof of root cause.</p>
+        <dl class="mt-3 grid gap-3 sm:grid-cols-3">
+            <div>
+                <dt class="text-xs text-content-muted">Observed At</dt>
+                <dd class="mt-1 text-content-primary">
+                    {{ case.runtime_context.observed_at|user_datetime if case.runtime_context.observed_at else 'Not available' }}
+                </dd>
+            </div>
+            <div>
+                <dt class="text-xs text-content-muted">Readiness at Observation</dt>
+                <dd class="mt-1 text-content-primary">
+                    {{ case.runtime_context.readiness or 'Not available' }}
+                </dd>
+            </div>
+            <div>
+                <dt class="text-xs text-content-muted">Recorded Health Score</dt>
+                <dd class="mt-1 text-content-primary">
+                    {{ (case.runtime_context.score ~ '/100') if case.runtime_context.score is not none else 'Not available' }}
+                </dd>
+            </div>
+        </dl>
+    </section>
+    {% if local_delivery_available %}
+        <section class="mt-5 space-y-3 border-t border-outline-subtle pt-4"
+                 aria-label="Scoped Notification Delivery">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+                <h3 class="text-sm font-semibold leading-5 text-content-primary">Notification Delivery (Local UAT)</h3>
+                {{ table_label.status_label('Independent Approval Required', 'warning', size='compact') }}
+            </div>
+            {% if case.provider_delivery_state == 'sent' %}
+                <p class="text-xs text-content-muted">A committed accepted outcome already exists. No repeat or second destination is permitted.</p>
+            {% elif case.provider_delivery_state in ('review_required', 'unavailable') %}
+                <p class="text-xs text-content-muted">Review the committed delivery ledger. Unconfirmed or contradictory evidence cannot authorize another attempt.</p>
+            {% elif case.provider_delivery_state == 'rejected' and not case.provider_retry_due %}
+                <p class="text-xs text-content-muted">A rejection is recorded. Retry is not due or the attempt limit has been reached.</p>
+            {% elif case.provider_delivery_state == 'rejected' and not local_retry_owner %}
+                <p class="text-xs text-content-muted">Only the original authorized maker can retry this rejected claim with a new independent receipt.</p>
+            {% elif not local_delivery_options %}
+                {% if case.provider_delivery_state == 'rejected' %}
+                    <p class="text-xs text-content-muted">The original routing candidate is no longer eligible. Another destination cannot retry this claim.</p>
+                {% else %}
+                    <p class="text-xs text-content-muted">No enabled scoped candidate with validated channel evidence is available. Configure a candidate before reviewing independent approval.</p>
+                {% endif %}
+                <a href="{{ url_for('alert_intelligence.index', domain='secrets_pki', provider='vault', asset=instance_id, tab='routing') }}"
+                   class="{{ table_ui.action_classes() }}">Review Routing Candidates</a>
+            {% else %}
+                <p class="text-xs text-content-muted">Select one exact routing candidate. Channel validation is not approval; every attempt rechecks the independent signed receipt and current source.</p>
+                <form method="post"
+                      action="{{ url_for('alert_intelligence.vault_case_local_delivery', public_id=case.public_id) }}"
+                      hx-post="{{ url_for('alert_intelligence.vault_case_local_delivery', public_id=case.public_id) }}"
+                      hx-swap="none"
+                      hx-disabled-elt="find button"
+                      class="flex flex-wrap items-end gap-2">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                    <input type="hidden" name="instance_id" value="{{ instance_id }}">
+                    <label>
+                        <span class="{{ table_ui.filter_label_classes() }}">Routing Candidate</span>
+                        <select name="candidate"
+                                required
+                                class="{{ table_ui.filter_select_classes() }}">
+                            <option value="">Select Candidate</option>
+                            {% for option in local_delivery_options %}
+                                <option value="{{ option.id }}:{{ option.channel_id }}">Policy #{{ option.id }} · Channel #{{ option.channel_id }}</option>
+                            {% endfor %}
+                        </select>
+                    </label>
+                    {% if case.provider_delivery_state == 'no_claim' %}
+                        <button type="submit"
+                                name="action"
+                                value="review"
+                                class="{{ table_ui.action_classes() }}">Review Approval</button>
+                        <button type="submit"
+                                name="action"
+                                value="send"
+                                class="{{ table_ui.action_classes() }}">Send Approved Firing</button>
+                    {% else %}
+                        <button type="submit"
+                                name="action"
+                                value="retry"
+                                class="{{ table_ui.action_classes() }}">Retry Explicit Rejection</button>
+                    {% endif %}
+                </form>
+            {% endif %}
+        </section>
+    {% endif %}
+    {% include 'intelligence/partials/_alert_ops_case_activity_streams.html' %}
     <p class="mt-5 text-xs text-content-muted">
-        Read-only committed AlertCase evidence. Source absence does not imply recovery.
-        Provider-case mutation, routing, and notifications remain disabled.
+        Committed AlertCase evidence. Source absence does not imply recovery.
+        Committed operator workflow is shown independently of source state. Recovery requires positive source evidence.
+        Delivery remains explicit and local-only; no default broadcast, automatic replay or resolved notification is enabled.
     </p>
 </section>

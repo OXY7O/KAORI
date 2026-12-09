@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Literal
 
 if TYPE_CHECKING:
@@ -19,8 +19,26 @@ AuthReason = Literal[
     'authorization_denied',
     'authorization_code_missing',
     'rate_limited',
+    'account_gate_rejected',
     'bot_challenge_failed',
 ]
+
+
+@dataclass(frozen=True)
+class LocalCredentialProof:
+    """Request-local snapshot of the exact verified Local Database credential."""
+
+    password_hash: str = field(repr=False)
+    generation: int
+
+
+@dataclass(frozen=True)
+class ExternalCredentialProof:
+    """Non-secret exact provider instance, revision and provisioned identity binding."""
+
+    provider_id: int
+    revision: int
+    link_id: int
 
 
 @dataclass(frozen=True)
@@ -30,6 +48,9 @@ class AuthResult:
     source: str = 'database'
     user: User | None = None
     message: str | None = None
+    local_credential_proof: LocalCredentialProof | None = field(default=None, repr=False, compare=False)
+    external_credential_proof: ExternalCredentialProof | None = field(default=None, repr=False, compare=False)
+    local_authoritative: bool = field(default=False, repr=False, compare=False)
 
 
 INVALID_LOGIN_MESSAGE = 'Invalid username or password.'

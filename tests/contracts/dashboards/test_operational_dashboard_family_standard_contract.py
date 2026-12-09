@@ -2,6 +2,10 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+from jinja2 import Environment, FileSystemLoader, select_autoescape
 
 ROOT = Path(__file__).resolve().parents[3]
 KUBERNETES = ROOT / 'app' / 'templates' / 'kubernetes' / 'dashboard'
@@ -660,9 +664,42 @@ def test_operational_dashboard_inner_presentation_is_shared_across_three_consume
     assert '<span class="truncate">{{ action.source }}</span>' in recommendations
 
     kubernetes_capacity = read('app/templates/kubernetes/dashboard/partials/_capacity_snapshot.html')
-    object_hero = read('app/templates/storage/object_storage/dashboard/partials/_hero.html')
     assert "operational_callout.render('Capacity Action Flow'" not in kubernetes_capacity
-    assert "'Open Object Storage Integrations'" in object_hero
+
+
+@pytest.mark.parametrize(
+    'authenticated,permitted,configured,shows_navigation',
+    [(True, True, True, True), (True, False, True, False), (False, True, True, False), (True, True, False, False)],
+)
+def test_object_storage_dashboard_uses_shared_permission_scoped_integration_navigation(
+    authenticated: bool, permitted: bool, configured: bool, shows_navigation: bool
+) -> None:
+    env = Environment(loader=FileSystemLoader(ROOT / 'app' / 'templates'), autoescape=select_autoescape())
+    destinations = []
+
+    def url_for(endpoint: str) -> str:
+        destinations.append(endpoint)
+        return '/integrations/storage'
+
+    env.globals['url_for'] = url_for
+    hero = env.get_template('storage/object_storage/dashboard/partials/_hero.html')
+    html = hero.render(
+        dashboard={'selected_system': None, 'systems': ['registered-system'] if configured else []},
+        current_user=SimpleNamespace(
+            is_authenticated=authenticated,
+            has_permission=lambda permission: permitted and permission == 'integrations.manage',
+        ),
+    )
+
+    marker = 'data-kaori-hero-cta-endpoint="integrations.storage"'
+    assert destinations == (['integrations.storage'] if shows_navigation else [])
+    if shows_navigation:
+        assert html.count(marker) == 1
+        assert 'href="/integrations/storage"' in html
+        assert 'Open Storage Integrations' in html
+    else:
+        assert 'data-kaori-hero-cta="integration-navigation"' not in html
+        assert 'Open Storage Integrations' not in html
 
 
 def test_operational_signal_kpi_cards_share_independent_geometry_across_three_domains() -> None:

@@ -213,6 +213,7 @@ def import_attested_pki_metadata(payload: Any) -> tuple[InternalPKIEvidenceBatch
     batch.collected_at = manifest['collected_at']
     batch.imported_at = datetime.now(UTC)
     batch.record_count = len(manifest['certificates'])
+    committed = False
     try:
         db.session.add(batch)
         existing = {
@@ -257,7 +258,10 @@ def import_attested_pki_metadata(payload: Any) -> tuple[InternalPKIEvidenceBatch
             )
         )
         db.session.commit()
-    except Exception:
-        db.session.rollback()
-        raise
+        committed = True
+    finally:
+        if not committed:
+            # The batch, inventory edits and audit are one transaction,
+            # including when the operator cancels before commit.
+            db.session.rollback()
     return batch, True

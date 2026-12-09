@@ -20,7 +20,10 @@ def test_reports_recovery_view_uses_one_unified_operational_incident_panel() -> 
     assert 'Open Storage' in source
     assert 'Retry Storage Check' in source
     assert 'technical exception in server logs' in source
-    assert 'Raw Error Hidden' in source
+    assert 'raw errors are never shown here.' in source
+    assert '{{ payload.reason }}' in source
+    assert '{{ error }}' not in source
+    assert '{{ exception }}' not in source
     assert 'What Happened' not in source
     assert 'xl:grid-cols-[minmax(0,1fr)_340px]' not in source
     assert "'storage_verify_url': url_for('reports.verify_storage')" in web

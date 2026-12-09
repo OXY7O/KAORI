@@ -72,7 +72,9 @@ def test_dashboard_uses_integrated_tabs_and_equal_height_peer_content() -> None:
     assert 'rounded-xl' not in integrated_tabs
     assert 'bg-surface-card' not in integrated_tabs
     assert 'shadow-sm' not in integrated_tabs
-    assert 'border-b border-outline-subtle' in integrated_tabs
+    rail = tabs.split('{% macro rail_classes(', 1)[1].split('{%- endmacro %}', 1)[0]
+    assert 'rail_classes(header)' in integrated_tabs
+    assert "'' if header else ' border-b border-outline-subtle'" in rail
     assert 'data-kaori-tab-variant="integrated-workspace"' in integrated_tabs
     assert 'dashboard_workspace.standard_tabs' in source
     assert "('capacity', 'Capacity & Demand', 'gauge')" in framework

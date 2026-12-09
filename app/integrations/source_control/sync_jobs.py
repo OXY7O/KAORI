@@ -11,9 +11,10 @@ from app.integrations.provider_matrix import provider_kind
 from app.integrations.source_control.eligibility import MAX_INSTALLATIONS as MAX_INSTALLATIONS
 from app.integrations.source_control.eligibility import _eligible as _eligible
 from app.integrations.source_control.uat_access import local_super_admin, uat_enabled
+from app.models.job import JobExecution
 from app.models.source_control import SourceInstallation
 from app.models.user import User
-from app.platform_operations.jobs.constants import WORKLOAD_STANDARD
+from app.platform_operations.jobs.constants import ACTIVE_JOB_STATUSES, WORKLOAD_STANDARD
 from app.platform_operations.jobs.dispatcher import JobDispatchOptions, enqueue_canonical_job
 
 JOB_KEY = 'source_control.repository.sync'
@@ -97,3 +98,16 @@ def enqueue_source_repository_sync(
             hard_time_limit_seconds=1800,
         ),
     )
+
+
+def repository_sync_job(installation: SourceInstallation, *, job_id: int | None = None) -> JobExecution | None:
+    query = JobExecution.query.filter_by(
+        integration_type='source_control',
+        job_type='source_control_repository_inventory',
+        operation=OPERATION,
+        scope_type='source_control_installation',
+        scope_key=f'installation:{installation.id}',
+    )
+    if job_id is not None:
+        return query.filter_by(id=job_id).first()
+    return query.filter(JobExecution.status.in_(ACTIVE_JOB_STATUSES)).order_by(JobExecution.id.desc()).first()

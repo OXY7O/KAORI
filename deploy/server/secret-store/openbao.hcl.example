@@ -10,6 +10,10 @@ listener "tcp" {
   tls_cert_file = "/openbao/config/tls/server.crt"
   tls_key_file = "/openbao/config/tls/server.key"
   tls_min_version = "tls12"
+  tls_client_ca_file = "/openbao/config/tls/client-ca.crt"
+  tls_disable_client_certs = false
+  # OpenBao >=2.6: root generation requires authenticated native authority.
+  disable_unauthed_generate_root_endpoints = true
 }
 
 storage "postgresql" {

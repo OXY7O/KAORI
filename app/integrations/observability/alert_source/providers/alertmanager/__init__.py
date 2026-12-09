@@ -67,6 +67,7 @@ provider_implementation = IntegrationImplementation(
     canonical_record_loader=canonical_model_loader(AlertmanagerInstance),
     module_path='app.integrations.observability.alert_source.providers.alertmanager',
     detail_url_builder=_detail_url,
+    owns_validation_failure_evidence=True,
 )
 
 registry.register(integration_module)

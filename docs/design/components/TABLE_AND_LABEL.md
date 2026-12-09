@@ -326,3 +326,8 @@ available. Actual destructive Delete is always `critical` and gated by
 existing confirmation and server-side dependency checks. Do not apply
 these drawer variants to dense table row utilities: those remain owned
 by `table_ui.action_classes()`.
+
+
+### Notification Channels header label order (#5308)
+
+For all KAORI table headers (#5345, superseding the Notification Channels-only refinement), render Title → Results/ordinary metadata → Guide. Use the shared `inventory_block_header(..., result_count=..., guide=...)` slots. Filtered Results render before `title_extra` so legacy title-extra Guides also follow the count; ordinary title_extra metadata stays before the explicit trailing `guide` slot. The shared Integration `provider_registry.registry_header` renders Results before its canonical Guide. Direct table headers follow the same order. Do not use CSS visual reordering, duplicate badges, or fabricate counts. Header actions remain separate. The Recent Delivery preview uses the actual preview count, not the journal total. Overview and evidence-boundary titles use ordinary metadata, not duplicate Guides.

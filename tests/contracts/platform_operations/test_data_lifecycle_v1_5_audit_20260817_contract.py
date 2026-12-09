@@ -13,7 +13,8 @@ def test_archive_selection_uses_one_frozen_selection_timestamp_end_to_end() -> N
 
     assert 'selected_at: datetime' in types
     assert "'selection_as_of': _isoformat(boundary.selected_at)" in service
-    assert "'selected_at': _isoformat(boundary.selected_at)" in service
+    support = read('app/platform_operations/data_lifecycle/retention/archive_support.py')
+    assert "'selected_at': _isoformat(boundary.selected_at)" in support
 
     for relative in (
         'app/platform_operations/data_lifecycle/retention/domains/operational_activity.py',
@@ -53,8 +54,9 @@ def test_data_lifecycle_top_level_workspaces_are_server_owned_and_demand_loaded(
     index = read('app/templates/platform_operations/data_lifecycle/index.html')
     presentation = read('app/platform_operations/data_lifecycle/retention/presentation.py')
 
-    assert 'framed_workspace_tabs.render_navigation(' in index
-    assert "hx_target='#data-lifecycle-workspace-shell'" in index
+    assert 'workspace_tabs.render_navigation(' in index
+    assert "hx_target='#data-lifecycle-page'" in index
+    assert "hx_select='#data-lifecycle-page'" in index
     assert "lifecycle.active_tab == 'history'" in index
     assert "lifecycle.active_tab == 'storage'" in index
     assert 'x-show="activeTab' not in index

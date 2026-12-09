@@ -5,6 +5,9 @@ FROM python:3.12-slim-bookworm AS base
 ARG PIP_VERSION=26.2.1
 # Minimum vendor security floor invalidates stale Bookworm APT build layers.
 ARG LIBPQ5_MIN_VERSION=15.20-0+deb12u1
+ARG PAM_MIN_VERSION=1.5.2-6+deb12u3
+ARG LIBZSTD1_MIN_VERSION=1.5.4+dfsg2-5+deb12u1
+ARG ZLIB1G_MIN_VERSION=1:1.2.13.dfsg-1+deb12u1
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
@@ -17,6 +20,7 @@ WORKDIR /app
 # hadolint ignore=DL3008
 RUN apt-get update \
     && apt-get install -y --no-install-recommends --only-upgrade libpcre2-8-0 \
+        libpam-modules libpam-modules-bin libpam-runtime libpam0g libzstd1 zlib1g \
     && apt-get install -y --no-install-recommends \
         ca-certificates \
         libpq5 \
@@ -27,6 +31,11 @@ RUN apt-get update \
         libpangoft2-1.0-0 \
         shared-mime-info \
     && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' libpq5)" ge "$LIBPQ5_MIN_VERSION" \
+    && for pam_package in libpam-modules libpam-modules-bin libpam-runtime libpam0g; do \
+        dpkg --compare-versions "$(dpkg-query -W -f='${Version}' "$pam_package")" ge "$PAM_MIN_VERSION" || exit 1; \
+    done \
+    && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' libzstd1)" ge "$LIBZSTD1_MIN_VERSION" \
+    && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' zlib1g)" ge "$ZLIB1G_MIN_VERSION" \
     && rm -rf /var/lib/apt/lists/*
 
 COPY requirements/base.txt /tmp/requirements/base.txt
@@ -46,6 +55,8 @@ FROM base AS development
 
 # Browser tests use the same non-user-specific Playwright cache as CI.
 ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
+# Keep Fontconfig/XDG caches inside the container, not in host-mounted source.
+ENV XDG_CACHE_HOME=/tmp/.cache
 
 # Development utilities intentionally follow Bookworm repository patch levels.
 # hadolint ignore=DL3008
@@ -73,6 +84,7 @@ RUN python -m playwright install --with-deps chromium \
 RUN useradd --create-home --uid 1000 --shell /bin/bash vscode \
     && echo "vscode ALL=(root) NOPASSWD:ALL" > /etc/sudoers.d/vscode \
     && chmod 0440 /etc/sudoers.d/vscode \
+    && install -d -o vscode -g vscode -m 0700 /tmp/.cache \
     && mkdir -p /workspace/kaori \
     && chown -R vscode:vscode /workspace
 
@@ -110,6 +122,19 @@ RUN mkdir -p app/static/css app/static/vendor app/static/fonts \
 
 # Dedicated, unprivileged Ansible execution image; build only by explicit target.
 # The default build target remains production (defined below).
+# The native lifecycle creates workspace before VS Code attaches.
+# Keep Node out of worker and production images.
+FROM node:22.23.2-bookworm-slim AS development-node
+RUN npm install --global npm@10.9.9
+
+FROM development AS development-editor
+COPY --from=development-node /usr/local/bin/node /usr/local/bin/node
+COPY --from=development-node /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/npm
+USER root
+RUN ln -s /usr/local/lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
+    && ln -s /usr/local/lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx
+USER vscode
+
 FROM base AS automation-worker
 
 RUN apt-get update \
@@ -142,6 +167,9 @@ CMD ["celery", "--app", "celery_worker:celery_app", "worker", "--queues=automati
 
 FROM base AS production
 
+# Keep font and report caches outside the protected application filesystem.
+ENV XDG_CACHE_HOME=/tmp/.cache
+
 ARG OCI_SOURCE=""
 ARG OCI_REVISION=""
 ARG OCI_VERSION=""
@@ -171,7 +199,12 @@ COPY --chown=kaori:kaori \
     scripts/validate_production_env.py \
     scripts/server_database_boundary.py \
     scripts/server_migrate_db.sh \
+    scripts/server_native_migrate.py \
+    scripts/report_native_publication.py \
+    scripts/report_publication_handoff_writer.py \
+    scripts/openbao_native_recovery.py \
     /app/scripts/
+COPY --chown=kaori:kaori scripts/devcontainer/provision_native_startup.py /app/scripts/devcontainer/
 COPY --from=frontend-build --chown=kaori:kaori \
     /build/app/static/css/output.css \
     /app/app/static/css/output.css

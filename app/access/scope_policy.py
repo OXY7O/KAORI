@@ -17,6 +17,9 @@ from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.extensions.db import db
+from app.integrations.secrets_management.secrets_pki.providers.openbao.inventory_scope import (
+    current_local_inventory_source,
+)
 from app.models.integration import IntegrationInstance
 from app.models.rbac import Permission, Role, RolePermission
 from app.models.scope_access import ScopeAccessPolicy, ScopeAccessPolicyRevision
@@ -24,6 +27,7 @@ from app.models.user import User
 from app.models.vault import VaultInstance
 
 _SENSITIVE_PERMISSION = 'secrets_pki.view'
+VAULT_CASE_OPERATOR_PERMISSION = 'intelligence.decisions.create'
 _MAX_MATCHING_POLICIES = 32
 
 
@@ -117,6 +121,54 @@ def evaluate_exact_vault_scope(
     now: datetime | None = None,
     lock_for_read: bool = False,
 ) -> ScopeAdmission:
+    """Preserve the existing exact Vault mount admission contract."""
+    return _evaluate_exact_metadata_scope(
+        actor_user_id=actor_user_id,
+        instance_id=instance_id,
+        provider_namespace=provider_namespace,
+        mount=mount,
+        permission_key=permission_key,
+        now=now,
+        lock_for_read=lock_for_read,
+        scope_level='vault_mount',
+    )
+
+
+def evaluate_exact_openbao_scope(
+    *,
+    actor_user_id: int,
+    instance_id: int,
+    provider_namespace: str,
+    mount: str,
+    now: datetime | None = None,
+    lock_for_read: bool = False,
+) -> ScopeAdmission:
+    """Exact local OpenBao metadata scope; never a material-use permit."""
+    if provider_namespace != '' or not isinstance(mount, str) or '+' in mount:
+        return ScopeAdmission('deny', 'invalid_scope')
+    return _evaluate_exact_metadata_scope(
+        actor_user_id=actor_user_id,
+        instance_id=instance_id,
+        provider_namespace=provider_namespace,
+        mount=mount,
+        permission_key=_SENSITIVE_PERMISSION,
+        now=now,
+        lock_for_read=lock_for_read,
+        scope_level='openbao_mount',
+    )
+
+
+def _evaluate_exact_metadata_scope(
+    *,
+    actor_user_id: int,
+    instance_id: int,
+    provider_namespace: str,
+    mount: str,
+    permission_key: str,
+    now: datetime | None,
+    lock_for_read: bool,
+    scope_level: Literal['vault_mount', 'openbao_mount'],
+) -> ScopeAdmission:
     """Check persisted latest policy; lock the policy row for audited sensitive reads.
 
     No default inheritance from the instance to the namespace/mount.
@@ -134,10 +186,13 @@ def evaluate_exact_vault_scope(
             # Do not inherit the local super-admin's global permission shortcut.
             return ScopeAdmission('deny', 'permission_required')
         source = db.session.get(IntegrationInstance, instance_id)
-        if not _ready_vault_mount_source(source):
-            return ScopeAdmission('deny', 'source_unqualified')
-        vault = VaultInstance.query.filter_by(integration_instance_id=instance_id).first()
-        if vault is None or (vault.namespace or '') != provider_namespace or mount not in (vault.kv2_mounts or ()):
+        if scope_level == 'vault_mount':
+            if not _ready_vault_mount_source(source):
+                return ScopeAdmission('deny', 'source_unqualified')
+            vault = VaultInstance.query.filter_by(integration_instance_id=instance_id).first()
+            if vault is None or (vault.namespace or '') != provider_namespace or mount not in (vault.kv2_mounts or ()):
+                return ScopeAdmission('deny', 'source_unqualified')
+        elif current_local_inventory_source(source, namespace=provider_namespace, mount=mount, lock=False) is None:
             return ScopeAdmission('deny', 'source_unqualified')
 
         query = (
@@ -145,7 +200,7 @@ def evaluate_exact_vault_scope(
                 ScopeAccessPolicy.principal_user_id == actor_user_id,
                 ScopeAccessPolicy.permission_key == permission_key,
                 ScopeAccessPolicy.integration_instance_id == instance_id,
-                ScopeAccessPolicy.scope_level == 'vault_mount',
+                ScopeAccessPolicy.scope_level == scope_level,
                 ScopeAccessPolicy.provider_namespace == provider_namespace,
                 ScopeAccessPolicy.mount == mount,
             )
@@ -174,6 +229,10 @@ def evaluate_exact_vault_scope(
             if len(approved_matches) > 1:
                 return ScopeAdmission('deny', 'ambiguous_scope')
         if len(approved_matches) == 1:
+            if scope_level == 'openbao_mount' and lock_for_read:
+                source = db.session.get(IntegrationInstance, instance_id, populate_existing=True, with_for_update=True)
+                if current_local_inventory_source(source, namespace=provider_namespace, mount=mount, lock=True) is None:
+                    return ScopeAdmission('deny', 'source_unqualified')
             policy, current, ends = approved_matches[0]
             return ScopeAdmission(
                 'allow',
@@ -204,6 +263,56 @@ def evaluate_exact_vault_instance_case_scope(
     instance_id: int,
     now: datetime | None = None,
 ) -> ScopeAdmission:
+    """Authorize exact read scope; never treat it as operator authorization."""
+    return _evaluate_exact_vault_instance_case_permission(
+        actor_user_id=actor_user_id,
+        instance_id=instance_id,
+        permission_key=_SENSITIVE_PERMISSION,
+        now=now,
+    )
+
+
+def evaluate_exact_vault_instance_operator_scope(
+    *,
+    actor_user_id: int,
+    instance_id: int,
+    now: datetime | None = None,
+) -> ScopeAdmission:
+    """Require independent exact read and decision grants in fixed lock order.
+
+    Internal precondition only. The owning command must requalify its action,
+    source, case and mandatory audit in the same transaction. No route is wired.
+    """
+    instant = now or datetime.now(UTC)
+    read = evaluate_exact_vault_instance_case_scope(actor_user_id=actor_user_id, instance_id=instance_id, now=instant)
+    if not read.allowed:
+        return read
+    return _evaluate_exact_vault_instance_case_permission(
+        actor_user_id=actor_user_id,
+        instance_id=instance_id,
+        permission_key=VAULT_CASE_OPERATOR_PERMISSION,
+        now=instant,
+    )
+
+
+def _approved_instance_revision_end(revision: ScopeAccessPolicyRevision, *, instant: datetime) -> datetime | None:
+    if not _approved_instance_case_revision(revision):
+        return None
+    start = _timestamp(revision.effective_from)
+    end = _timestamp(revision.effective_until)
+    approval = _timestamp(revision.approved_at)
+    if start is None or end is None or approval is None or start > instant or instant >= end or approval > instant:
+        return None
+    return end
+
+
+def _evaluate_exact_vault_instance_case_permission(
+    *,
+    actor_user_id: int,
+    instance_id: int,
+    permission_key: str,
+    now: datetime | None = None,
+) -> ScopeAdmission:
     """Authorize exact instance-level case access, never inherited mount access.
 
     An allowed decision is only a precondition: the caller must audit and
@@ -211,20 +320,24 @@ def evaluate_exact_vault_instance_case_scope(
     """
     if type(actor_user_id) is not int or actor_user_id < 1 or type(instance_id) is not int or instance_id < 1:
         return ScopeAdmission('deny', 'invalid_scope')
+    if permission_key not in {_SENSITIVE_PERMISSION, VAULT_CASE_OPERATOR_PERMISSION}:
+        return ScopeAdmission('deny', 'invalid_scope')
     instant = _timestamp(now or datetime.now(UTC))
     if instant is None:
         return ScopeAdmission('deny', 'invalid_time')
     try:
-        actor = db.session.get(User, actor_user_id)
+        actor = db.session.get(User, actor_user_id, populate_existing=True)
         if (
             actor is None
             or not actor.is_active
             or actor.role_record is None
             or not actor.role_record.is_active
-            or not {'secrets_pki.view', 'intelligence.view'}.issubset(actor.role_record.permission_keys())
+            or not {_SENSITIVE_PERMISSION, 'intelligence.view', permission_key}.issubset(
+                actor.role_record.permission_keys()
+            )
         ):
             return ScopeAdmission('deny', 'permission_required')
-        source = db.session.get(IntegrationInstance, instance_id)
+        source = db.session.get(IntegrationInstance, instance_id, populate_existing=True)
         if (
             source is None
             or source.integration_type != 'secrets_pki'
@@ -236,13 +349,14 @@ def evaluate_exact_vault_instance_case_scope(
         policies = (
             ScopeAccessPolicy.query.filter(
                 ScopeAccessPolicy.principal_user_id == actor_user_id,
-                ScopeAccessPolicy.permission_key == 'secrets_pki.view',
+                ScopeAccessPolicy.permission_key == permission_key,
                 ScopeAccessPolicy.integration_instance_id == instance_id,
                 ScopeAccessPolicy.scope_level == 'instance',
                 ScopeAccessPolicy.provider_namespace.is_(None),
                 ScopeAccessPolicy.mount.is_(None),
             )
             .enable_eagerloads(False)
+            .populate_existing()
             .order_by(ScopeAccessPolicy.id.asc())
             .limit(_MAX_MATCHING_POLICIES + 1)
             .with_for_update(of=ScopeAccessPolicy)
@@ -257,22 +371,14 @@ def evaluate_exact_vault_instance_case_scope(
                     ScopeAccessPolicyRevision.policy_id == policy.id,
                     ScopeAccessPolicyRevision.revision_number == policy.current_revision,
                 )
+                .populate_existing()
                 .with_for_update(of=ScopeAccessPolicyRevision)
                 .first()
             )
-            if revision is None or not _approved_instance_case_revision(revision):
+            if revision is None:
                 continue
-            start = _timestamp(revision.effective_from)
-            end = _timestamp(revision.effective_until)
-            approval = _timestamp(revision.approved_at)
-            if (
-                start is None
-                or end is None
-                or approval is None
-                or start > instant
-                or instant >= end
-                or approval > instant
-            ):
+            end = _approved_instance_revision_end(revision, instant=instant)
+            if end is None:
                 continue
             approved.append((policy, revision, end))
         if len(approved) != 1:
@@ -367,6 +473,13 @@ def _locked_issuer_source(scope: CredentialIssuerScope, permission_key: str) -> 
     if permission_key == 'secrets_pki.revoke_credential_issuer':
         # Revocation must remain possible even when the original source is disabled.
         return True
+    if scope.provider_key == 'openbao':
+        # Local OpenBao is deliberately degraded until credential authority exists.
+        # This admits only issuer administration preconditions, not material use.
+        return (
+            current_local_inventory_source(source, namespace=scope.provider_namespace, mount=scope.mount, lock=True)
+            is not None
+        )
     return source.enabled is True and source.lifecycle_status == 'active' and source.readiness_status == 'ready'
 
 

@@ -3,9 +3,23 @@ from __future__ import annotations
 import os
 from urllib.parse import urlsplit
 
+from app.common.secret_provider_contracts import validate_auth_mount as validate_auth_mount
 
-def validate_secret_endpoint(value: str, *, allowed_origins_env: str, provider_label: str) -> str:
+
+def validate_secret_endpoint(
+    value: str,
+    *,
+    allowed_origins_env: str,
+    provider_label: str,
+    committed_provider: str | None = None,
+) -> str:
     """Fail closed on HTTP, user-info, redirects and unapproved origins."""
+    if committed_provider is not None:
+        from app.integrations.origin_approval import canonical_external_origin, require_origin_revision
+
+        origin = canonical_external_origin(str(value or '').strip())
+        require_origin_revision(committed_provider, origin)
+        return origin
     value = str(value or '').strip()
     try:
         url = urlsplit(value)
@@ -49,11 +63,3 @@ def validate_secret_endpoint(value: str, *, allowed_origins_env: str, provider_l
     if origin not in allowed:
         raise ValueError(f'{provider_label} HTTPS origin is not approved by {allowed_origins_env}.')
     return origin
-
-
-def validate_auth_mount(value: str) -> str:
-    """Only an approved single mount segment; never arbitrary API paths."""
-    mount = str(value or '').strip('/')
-    if not mount or len(mount) > 160 or not all(c.isascii() and (c.isalnum() or c in '-_') for c in mount):
-        raise ValueError('AppRole auth mount must be one safe path segment.')
-    return mount

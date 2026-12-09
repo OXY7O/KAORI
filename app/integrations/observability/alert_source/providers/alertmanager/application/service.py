@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import urlsplit
@@ -38,7 +40,10 @@ from app.integrations.observability.alert_source.providers.alertmanager.applicat
     AlertmanagerSourceResolution,
     resolve_alertmanager_sources,
 )
-from app.integrations.observability.alert_source.providers.alertmanager.exceptions import AlertmanagerError
+from app.integrations.observability.alert_source.providers.alertmanager.exceptions import (
+    AlertmanagerBindingsRemainError,
+    AlertmanagerError,
+)
 from app.models.alertmanager import AlertmanagerInstance
 from app.models.cluster import Cluster
 from app.models.integration import IntegrationBinding, IntegrationInstance
@@ -173,12 +178,25 @@ def save_alertmanager_instance(
     return instance
 
 
+@contextmanager
+def _instance_lifecycle_transaction() -> Iterator[None]:
+    """Finish registry mutations and release admission locks before web feedback."""
+    committed = False
+    try:
+        yield
+        db.session.commit()
+        committed = True
+    finally:
+        if not committed:
+            db.session.rollback()
+
+
 def create_alertmanager_instance(
     *,
     form: AlertmanagerInstanceForm,
     initial_binding: AlertmanagerBindingForm | None = None,
 ) -> AlertmanagerInstance:
-    try:
+    with _instance_lifecycle_transaction():
         instance = save_alertmanager_instance(form=form, commit=False)
         if initial_binding is not None:
             create_or_update_binding(
@@ -186,10 +204,6 @@ def create_alertmanager_instance(
                 form=initial_binding,
                 commit=False,
             )
-        db.session.commit()
-    except Exception:
-        db.session.rollback()
-        raise
     return instance
 
 
@@ -209,34 +223,35 @@ def validate_alertmanager_binding(
 
 
 def remove_alertmanager_instance(instance: AlertmanagerInstance) -> None:
-    acquire_resource_admission_locks(f'integration:alertmanager:{instance.id}')
+    with _instance_lifecycle_transaction():
+        _stage_alertmanager_deletion(instance)
+
+
+def _stage_alertmanager_deletion(instance: AlertmanagerInstance) -> None:
+    integration_instance_id = instance.integration_instance_id
+    # Share the canonical admission key used by validation and runtime jobs.
+    acquire_resource_admission_locks(
+        f'integration:alertmanager:{instance.id}',
+        f'integration:alert_source:{integration_instance_id}' if integration_instance_id is not None else None,
+    )
     canonical_bindings = get_alertmanager_bindings(instance.id)
     if canonical_bindings:
-        raise ValueError(
+        raise AlertmanagerBindingsRemainError(
             'Remove all scope bindings before deleting this Alertmanager instance. '
             f'Canonical bindings: {len(canonical_bindings)}.'
         )
 
     guard = provider_deletion_guard(
         integration_type='alert_source',
-        integration_instance_id=instance.integration_instance_id,
+        integration_instance_id=integration_instance_id,
     )
     if guard.blocked:
         raise DeletionBlocked(guard)
 
-    canonical = (
-        db.session.get(IntegrationInstance, instance.integration_instance_id)
-        if instance.integration_instance_id
-        else None
-    )
+    canonical = db.session.get(IntegrationInstance, integration_instance_id) if integration_instance_id else None
     db.session.delete(instance)
     if canonical is not None:
         db.session.delete(canonical)
-    try:
-        db.session.commit()
-    except SQLAlchemyError:
-        db.session.rollback()
-        raise
 
 
 def refresh_alertmanager_runtime_health(instance: AlertmanagerInstance) -> dict[str, Any]:
@@ -310,24 +325,6 @@ def test_alertmanager_form_connection(
             'endpoint_port': failure['endpoint_port'],
             'request_path': failure['request_path'],
         }
-    except Exception as exc:  # pragma: no cover - defensive network boundary
-        failure = describe_integration_failure(
-            exc,
-            service_name='Alertmanager',
-            endpoint=form.endpoint,
-            request_path='/api/v2/status',
-            timeout_seconds=form.timeout,
-        )
-        return {
-            'connected': False,
-            'label': 'Connection test failed',
-            'error': failure['detail'],
-            'reason': failure['reason'],
-            'failure_code': failure['code'],
-            'endpoint_host': failure['endpoint_host'],
-            'endpoint_port': failure['endpoint_port'],
-            'request_path': failure['request_path'],
-        }
 
     parsed_endpoint = urlsplit(form.endpoint)
     return {
@@ -346,13 +343,25 @@ def test_alertmanager_form_connection(
     }
 
 
+@contextmanager
+def _rollback_failed_binding_write(*, commit: bool) -> Iterator[None]:
+    """Roll back owned binding operations before the caller records error feedback."""
+    try:
+        yield
+    except SQLAlchemyError:
+        if commit:
+            db.session.rollback()
+        raise
+
+
 def add_alertmanager_binding(
     *,
     instance: AlertmanagerInstance,
     form: AlertmanagerBindingForm,
     commit: bool = True,
 ) -> IntegrationBinding:
-    return create_or_update_binding(instance=instance, form=form, commit=commit)
+    with _rollback_failed_binding_write(commit=commit):
+        return create_or_update_binding(instance=instance, form=form, commit=commit)
 
 
 def update_alertmanager_binding_selector(
@@ -364,15 +373,16 @@ def update_alertmanager_binding_selector(
     selector_operator: str = '=',
     commit: bool = True,
 ) -> IntegrationBinding:
-    return get_integration('alert_source').execute(
-        'binding.selector.update',
-        instance,
-        binding=binding,
-        selector_label=selector_label,
-        selector_value=selector_value,
-        selector_operator=selector_operator,
-        commit=commit,
-    )
+    with _rollback_failed_binding_write(commit=commit):
+        return get_integration('alert_source').execute(
+            'binding.selector.update',
+            instance,
+            binding=binding,
+            selector_label=selector_label,
+            selector_value=selector_value,
+            selector_operator=selector_operator,
+            commit=commit,
+        )
 
 
 def remove_alertmanager_binding(binding_id: int) -> IntegrationBinding | None:

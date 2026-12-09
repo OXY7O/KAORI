@@ -64,8 +64,11 @@ def test_grouped_promotion_uses_rule_asset_and_preserves_child_evidence():
     assert "'affected_preview': targets[:5]" in source
     assert 'def _rehome_state_for_grouping(' in source
     assert 'supersede_recommendation_alert(' in source
-    assert "'accepted_risk_count', 'Accepted Risk Findings'" in service
-    assert "return 'Suppressed · Accepted Risk'" in service
+    presentation = read('app/intelligence/alert_intelligence/case_presentation.py')
+    assert "'accepted_risk_count', 'Accepted Risk Findings'" in presentation
+    assert "return 'Suppressed · Accepted Risk'" in presentation
+    assert "'evidence_facts': _evidence_facts(evidence)" in service
+    assert "'delivery_label': _delivery_label(case, silence=silence)" in service
     assert 'def _remove_accepted_risk_source(' in source
     assert "evidence['affected_preview'] = []" in source
 

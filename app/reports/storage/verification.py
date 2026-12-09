@@ -276,3 +276,27 @@ def get_report_storage_integrity_scan_presentation(backend_name: str) -> dict[st
         ),
         'result_is_current': latest is not None and latest is completed,
     }
+
+
+def get_report_configuration_job(
+    job_id: int | None,
+    *,
+    actor_id: int,
+) -> JobExecution | None:
+    """Read only the actor-owned non-historical configuration job."""
+    if job_id is None:
+        return None
+
+    job = db.session.get(JobExecution, job_id)
+
+    if (
+        job is None
+        or job.requested_by_user_id != actor_id
+        or job.job_type != 'report_storage'
+        or job.operation != 'recover_same_target'
+        or job.scope_key != 's3-recovery'
+        or 'reconnect_report_id' in (job.payload_json or {})
+    ):
+        return None
+
+    return job

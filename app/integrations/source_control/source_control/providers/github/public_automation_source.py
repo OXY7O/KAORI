@@ -17,10 +17,11 @@ from typing import Any
 
 import requests
 
-from app.infrastructure_automation.kubernetes.kubespray_preflight import KUBESPRAY_COMMIT, KUBESPRAY_RELEASE
-from app.infrastructure_automation.kubernetes.source_policy import (
+from app.common.kubespray_contracts import (
     ANSIBLE_CORE_VERSION,
     ANSIBLE_RUNNER_VERSION,
+    KUBESPRAY_COMMIT,
+    KUBESPRAY_RELEASE,
     PROFILE_KEY,
     REPOSITORY,
     SOURCE_CANDIDATE_SHA,

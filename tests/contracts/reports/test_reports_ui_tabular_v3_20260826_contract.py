@@ -30,7 +30,10 @@ def test_reports_operational_copy_is_compact_and_consistent() -> None:
         storage_service,
         'Review report storage readiness, integrity, and artifact lifecycle.',
     )
-    assert 'S3-compatible target for generated reports and verification evidence.' in storage
+    assert 'Where report artifacts are published.' in storage
+    assert "payload.active_backend == 's3' and payload.s3" in storage
+    assert '{{ payload.s3.endpoint_url }}' in storage
+    assert '{{ payload.s3.bucket }}' in storage
 
 
 def test_template_registry_uses_compact_six_column_layout_without_horizontal_scroll() -> None:

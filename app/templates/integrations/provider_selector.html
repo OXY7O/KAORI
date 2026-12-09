@@ -84,6 +84,8 @@
                             <p class="mt-4 min-h-10 text-sm leading-5 text-content-secondary">
                                 {% if provider.lifecycle == 'planned' %}
                                     Registration is not yet available.
+                                {% elif provider.key == 'openbao' and integration_type == 'secrets_pki' %}
+                                    Local Dev Container registration and connection qualification only. Internal ownership is deployment-managed; credential consumption remains separately gated.
                                 {% elif provider.description is defined and provider.description %}
                                     {{ provider.description }}
                                 {% else %}

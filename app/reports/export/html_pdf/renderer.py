@@ -6,6 +6,7 @@ from flask import current_app
 
 from app.models.report import Report
 from app.reports.catalog import FORMAT_PDF, REPORT_FAMILY_ANALYTICS, get_report_type_spec, validate_report_instance
+from app.reports.domain_policy import get_report_domain_policy
 from app.reports.export.html_pdf.builder import build_report_document
 from app.reports.export.html_pdf.collectors import collect_report_payload
 from app.reports.export.html_pdf.engine import render_document_pdf
@@ -23,7 +24,7 @@ def render_weasyprint_pdf(report: Report, output_path: Path) -> None:
     document = build_report_document(
         report,
         payload,
-        classification=str(current_app.config.get('REPORT_PDF_CLASSIFICATION', 'Internal')),
+        classification=get_report_domain_policy()['pdf_classification'],
         retention_days=get_generated_report_hot_retention_days(),
     )
 

@@ -4,7 +4,7 @@
 {% import "components/table_registry.html" as registry_ui %}
 {% from "integrations/components/_semantic_status.html" import integration_status %}
 <section id="github-runtime-deliveries"
-         class="{{ 'min-w-0' if runtime_table_embedded|default(false) else table_ui.block_classes(allow_overflow=true) }}"
+         class="min-w-0"
          data-kaori-github-runtime-deliveries
          data-kaori-server-filtered-registry
          data-kaori-runtime-registry-view="deliveries"
@@ -39,7 +39,7 @@
     <div class="{{ table_ui.inventory_filter_bar_classes() }}">
         <form method="get"
               aria-label="Signed Webhook Deliveries filters"
-              action="{{ url_for('github_source_uat.detail', installation_id=installation.id, tab='runtime', runtime_view='deliveries') }}"
+              action="{{ url_for('github_source_uat.detail', installation_id=installation.id, tab='runtime') }}"
               hx-get="{{ url_for('github_source_uat.runtime_deliveries', installation_id=installation.id) }}"
               hx-target="#github-runtime-deliveries"
               hx-select="#github-runtime-deliveries"
@@ -142,13 +142,15 @@
         <div class="{{ pagination_ui.summary_group_classes() }}">
             <span>Showing {{ delivery_pagination.start_item }}–{{ delivery_pagination.end_item }} of {{ delivery_pagination.total_items }} Deliveries</span>
             <form method="get"
-                  action="{{ url_for('github_source_uat.detail', installation_id=installation.id, tab='runtime', runtime_view='deliveries') }}"
+                  action="{{ url_for('github_source_uat.detail', installation_id=installation.id, tab='runtime') }}"
                   hx-get="{{ url_for('github_source_uat.runtime_deliveries', installation_id=installation.id) }}"
                   hx-target="#github-runtime-deliveries"
                   hx-swap="outerHTML"
                   hx-indicator="#github-runtime-deliveries-loading"
                   class="{{ pagination_ui.rows_group_classes() }}"
                   data-kaori-page-size-control="github-runtime-deliveries">
+                <input type="hidden" name="tab" value="runtime">
+                <input type="hidden" name="runtime_view" value="deliveries">
                 <input type="hidden" name="delivery_page" value="1">
                 <input type="hidden" name="delivery_state" value="{{ delivery_state }}">
                 <input type="hidden" name="delivery_search" value="{{ delivery_search }}">

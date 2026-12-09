@@ -4,6 +4,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from flask import Flask
 
 from app.platform_operations.jobs import notification_delivery_task, notifications
 
@@ -21,13 +22,11 @@ def _failed_job() -> SimpleNamespace:
     )
 
 
-def test_committed_job_failure_event_is_redacted_and_has_stable_identity(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(notifications, 'current_app', SimpleNamespace(config={}))
-    monkeypatch.setattr(notifications, 'url_for', lambda name: '/jobs/executions')
+def test_committed_job_failure_event_is_redacted_and_has_stable_identity() -> None:
+    app = Flask(__name__)
     job = _failed_job()
-    event = notifications.build_failed_job_event(job)
+    with app.app_context():
+        event = notifications.build_failed_job_event(job)
     assert event.domain == 'platform_operations'
     assert event.event_type == 'jobs.execution_failed'
     assert event.event_key == 'jobs.execution_failed:JOB-UAT-14'
@@ -39,9 +38,28 @@ def test_committed_job_failure_event_is_redacted_and_has_stable_identity(
     assert 'secret-token' not in str(event.payload)
 
 
-def test_uncommitted_or_nonfailure_cannot_be_emitted(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(notifications, 'current_app', SimpleNamespace(config={}))
-    monkeypatch.setattr(notifications, 'url_for', lambda name: '/jobs/executions')
+@pytest.mark.parametrize(
+    ('public_url', 'application_root', 'expected'),
+    [
+        ('', '/', '/jobs/executions'),
+        ('', '/kaori', '/kaori/jobs/executions'),
+        ('https://kaori.example/kaori/', '/kaori', 'https://kaori.example/kaori/jobs/executions'),
+    ],
+)
+def test_worker_action_url_without_server_name(public_url: str, application_root: str, expected: str) -> None:
+    app = Flask(__name__)
+    app.config.update(KAORI_PUBLIC_BASE_URL=public_url, APPLICATION_ROOT=application_root, SERVER_NAME=None)
+    with app.app_context():
+        assert notifications.build_failed_job_event(_failed_job()).message.action_url == expected
+
+
+def test_request_action_url_preserves_mount_prefix() -> None:
+    app = Flask(__name__)
+    with app.test_request_context('/', environ_overrides={'SCRIPT_NAME': '/kaori'}):
+        assert notifications.build_failed_job_event(_failed_job()).message.action_url == '/kaori/jobs/executions'
+
+
+def test_uncommitted_or_nonfailure_cannot_be_emitted() -> None:
     job = _failed_job()
     for status in ('queued', 'running', 'succeeded', 'retrying'):
         job.status = status

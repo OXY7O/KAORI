@@ -10,6 +10,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from werkzeug.exceptions import HTTPException
 
 from app.access import authentication_security as security_routes
+from app.access.authentication_security.presentation import security_policy_summary, security_tab_badges
 from app.platform_operations.notifications.event_catalog import build_event_context
 from app.platform_operations.notifications.feedback import pop_operational_feedback
 
@@ -127,8 +128,7 @@ def test_changed_policy_audit_commits_before_session_clear_and_toast_survives(
             'action': 'mfa_policy_changed',
             'authenticated': True,
             'success': True,
-            'previous_mode': 'disabled',
-            'next_mode': 'optional',
+            'transition': security_routes.SecurityPolicyTransition(previous_mode='disabled', next_mode='optional'),
         }
     ]
 
@@ -154,7 +154,9 @@ def test_unchanged_policy_is_audited_without_fake_transition_or_logout(
     assert store.commits == 1 and not store.executions
     assert len(store.committed) == 1
     assert audit[0]['action'] == 'mfa_policy_unchanged'
-    assert audit[0]['previous_mode'] == audit[0]['next_mode'] == 'disabled'
+    assert audit[0]['transition'] == security_routes.SecurityPolicyTransition(
+        previous_mode='disabled', next_mode='disabled'
+    )
 
 
 def test_failed_commit_rolls_back_and_never_emits_success(
@@ -234,8 +236,7 @@ def test_committed_mfa_event_keeps_actor_policy_delta_and_session_reference(
             action='mfa_policy_changed',
             authenticated=True,
             success=True,
-            previous_mode='disabled',
-            next_mode='optional',
+            transition=mfa_audit.SecurityPolicyTransition(previous_mode='disabled', next_mode='optional'),
         )
         assert event.title == 'MFA Policy Changed'
         assert event.event_type == 'authentication'
@@ -248,3 +249,48 @@ def test_committed_mfa_event_keeps_actor_policy_delta_and_session_reference(
         assert 'verification_code' not in event.metadata_json
         assert 'totp_secret' not in event.metadata_json
         assert 'recovery_code' not in event.metadata_json
+
+
+@pytest.mark.parametrize(
+    ('mfa', 'bot', 'lockout', 'expected'),
+    [
+        ('disabled', 'disabled', 'disabled', ('Disabled', 'Disabled', 'Disabled')),
+        ('optional', 'always', 'monitor_only', ('Optional', 'Always', 'Monitor Only')),
+        ('required_privileged', 'always', 'enforced', ('Required · Privileged', 'Always', 'Enforced')),
+        ('required_all', 'disabled', 'enforced', ('Required · All Users', 'Disabled', 'Enforced')),
+        ('unknown', 'unknown', 'unknown', ('Unknown', 'Unknown', 'Unknown')),
+    ],
+)
+def test_security_tab_badges_preserve_distinct_committed_policy_modes(
+    mfa: str, bot: str, lockout: str, expected: tuple[str, str, str]
+) -> None:
+    badges = security_tab_badges(mfa, bot, lockout)
+    assert (badges['mfa'], badges['bot'], badges['login-protection']) == expected
+    assert 'overview' not in badges
+    assert 'sessions' not in badges
+
+
+@pytest.mark.parametrize(
+    ('mfa', 'bot', 'lockout', 'expected'),
+    [
+        ('disabled', 'disabled', 'disabled', ('Optional Controls Disabled', 'unknown')),
+        ('optional', 'disabled', 'disabled', ('Controls Enabled', 'info')),
+        ('required_privileged', 'disabled', 'disabled', ('Controls Enabled', 'info')),
+        ('required_all', 'always', 'enforced', ('Controls Enabled', 'info')),
+        ('disabled', 'disabled', 'monitor_only', ('Monitoring Only', 'info')),
+        ('disabled', 'disabled', 'enforced', ('Controls Enabled', 'info')),
+        ('unknown', 'always', 'enforced', ('Unknown Policy', 'unknown')),
+        ('optional', 'unknown', 'monitor_only', ('Unknown Policy', 'unknown')),
+        ('optional', 'disabled', 'unknown', ('Unknown Policy', 'unknown')),
+    ],
+)
+def test_security_overview_summary_shares_committed_badges_without_inventing_health(
+    mfa: str, bot: str, lockout: str, expected: tuple[str, str]
+) -> None:
+    summary = security_policy_summary(mfa, bot, lockout)
+    badges = security_tab_badges(mfa, bot, lockout)
+    assert (summary['posture_label'], summary['posture_tone']) == expected
+    assert summary['mfa'] == badges['mfa']
+    assert summary['bot'] == badges['bot']
+    assert summary['login_protection'] == badges['login-protection']
+    assert set(summary) == {'mfa', 'bot', 'login_protection', 'posture_label', 'posture_tone'}

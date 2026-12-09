@@ -80,6 +80,10 @@ def test_alert_operations_archive_links_use_canonical_data_lifecycle_endpoint() 
     overview = read('app/templates/intelligence/partials/_alert_ops_overview.html')
     history = read('app/templates/intelligence/partials/_alert_ops_history.html')
 
-    for template in (overview, history):
-        assert "url_for('platform_operations.data_lifecycle.index', domain='alert_incident')" in template
+    actions = read('app/templates/intelligence/components/_alert_readiness_actions.html')
+    assert '{% import "intelligence/components/_alert_readiness_actions.html" as readiness_ui %}' in overview
+    assert 'readiness_ui.readiness_actions()' in overview
+    assert "url_for('platform_operations.data_lifecycle.index', domain='alert_incident')" in actions
+    assert "url_for('platform_operations.data_lifecycle.index', domain='alert_incident')" in history
+    for template in (overview, history, actions):
         assert "url_for('data_lifecycle.index'" not in template

@@ -17,6 +17,16 @@ For every target, the worker:
 
 A newly registered cluster is intentionally excluded from an already admitted fleet job. A deleted or disabled target remains represented in the final result as a failed snapshot target rather than silently disappearing.
 
+## Supplemental tracking failure boundaries
+
+Fleet and individual polling retain durable JobExecution tracking when the
+supplemental Redis read fails with a Redis transport/protocol error, unavailable
+or invalid Redis configuration, or response decoding failure. Unexpected
+implementation errors reach the request owner instead of being interpreted as
+missing metadata. This does not grant admission, override job state, or replace
+canonical execution evidence. Post-dispatch metadata containment, lock cleanup,
+and inventory worker transaction/failure ownership remain unchanged.
+
 ## Result semantics
 
 - all targets successful: `succeeded`;

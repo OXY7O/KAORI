@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import ssl
 from dataclasses import dataclass, field
-from pathlib import Path
 
 import pytest
 
@@ -116,40 +115,45 @@ def _transport_for_tls_test(*, start_tls: bool) -> LdapDirectoryClient:
 
 
 @pytest.mark.parametrize('start_tls', [False, True])
-def test_configured_ldap_ca_bundle_is_used_with_required_verification(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, *, start_tls: bool
+def test_committed_ldap_ca_is_used_with_required_verification(
+    monkeypatch: pytest.MonkeyPatch, *, start_tls: bool
 ) -> None:
-    # This is a wiring test; a real TLS certificate chain is verified during UAT.
-    bundle = tmp_path / 'ca.pem'
-    bundle.write_text('test-only CA fixture, never a real certificate', encoding='utf-8')
-    monkeypatch.setenv('KAORI_LDAP_CA_BUNDLE', str(bundle))
+    # Wiring only: certificate parsing is exercised by the form tests.
+    client = _transport_for_tls_test(start_tls=start_tls)
+    client.config.update(tls_trust_mode='custom', tls_ca_pem='public-test-fixture')
+    monkeypatch.setattr(ldap_client, 'qualified_ldap_ca', lambda mode, value: value if mode == 'custom' else None)
     monkeypatch.setattr(ldap_client, 'Tls', lambda **options: options)
     monkeypatch.setattr(ldap_client, 'Server', lambda host, **options: {'host': host, **options})
 
-    server = _transport_for_tls_test(start_tls=start_tls)._server()
+    server = client._server()
 
     assert server['host'] == 'adds.kaori.cloud'
     assert server['use_ssl'] is not start_tls
     assert server['tls']['validate'] == ssl.CERT_REQUIRED
-    assert server['tls']['ca_certs_file'] == str(bundle)
+    assert server['tls']['ca_certs_data'] == 'public-test-fixture'
 
 
-def test_no_ldap_ca_override_preserves_system_trust(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv('KAORI_LDAP_CA_BUNDLE', raising=False)
+def test_system_trust_does_not_read_legacy_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv('KAORI_LDAP_CA_BUNDLE', '/nonexistent/retired-ca.pem')
     monkeypatch.setattr(ldap_client, 'Tls', lambda **options: options)
     monkeypatch.setattr(ldap_client, 'Server', lambda host, **options: {'host': host, **options})
-
     server = _transport_for_tls_test(start_tls=False)._server()
-
     assert server['tls']['validate'] == ssl.CERT_REQUIRED
-    assert server['tls']['ca_certs_file'] is None
+    assert server['tls']['ca_certs_data'] is None
 
 
-@pytest.mark.parametrize('invalid_path', ['relative-ca.pem', '/nonexistent/kaori/ldap/ca.pem'])
-def test_invalid_configured_ldap_ca_fails_closed_without_network(
-    monkeypatch: pytest.MonkeyPatch, invalid_path: str
-) -> None:
-    monkeypatch.setenv('KAORI_LDAP_CA_BUNDLE', invalid_path)
-
-    with pytest.raises(ExternalProviderError, match='LDAP CA bundle is unavailable or unreadable'):
-        _transport_for_tls_test(start_tls=False)._server()
+@pytest.mark.parametrize(
+    ('mode', 'material'),
+    [
+        ('custom', None),
+        ('custom', '-----BEGIN PRIVATE KEY-----\nAA==\n-----END PRIVATE KEY-----'),
+        ('custom', '/tmp/ca.pem'),
+        ('system', 'unexpected material'),
+        ('disabled', None),
+    ],
+)
+def test_invalid_committed_ldap_ca_fails_closed(mode: str, material: str | None) -> None:
+    client = _transport_for_tls_test(start_tls=False)
+    client.config.update(tls_trust_mode=mode, tls_ca_pem=material)
+    with pytest.raises(ExternalProviderError, match='LDAP'):
+        client._server()

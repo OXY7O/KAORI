@@ -4,17 +4,14 @@ import json
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from flask import url_for
-from sqlalchemy import func, or_
+from sqlalchemy import and_, func, or_
 from sqlalchemy.exc import IntegrityError
 
-from app.common.pagination import paginate_query
 from app.extensions.db import db
 from app.integrations.delivery.notification_channels.catalog import (
     domain_event_allowed,
     domain_options,
     event_severity_scoped,
-    event_type_label,
     event_type_options,
 )
 from app.integrations.delivery.notification_channels.config import (
@@ -24,38 +21,52 @@ from app.integrations.delivery.notification_channels.config import (
     notification_delivery_timeout_seconds,
 )
 from app.integrations.delivery.notification_channels.contracts import (
+    RECOMMENDATION_DOMAINS as DOMAINS,
+)
+from app.integrations.delivery.notification_channels.contracts import (
+    RECOMMENDATION_EVENTS as EVENTS,
+)
+from app.integrations.delivery.notification_channels.contracts import (
     DeliveryResult,
     NotificationChannelFormInput,
     NotificationEvent,
     NotificationMessage,
 )
-from app.integrations.delivery.notification_channels.lifecycle import channel_usage_map
 from app.integrations.delivery.notification_channels.providers import (
     get_notification_provider,
     provider_catalog,
 )
+from app.integrations.delivery.notification_channels.recommendation_admission import recommendation_event_allowed
 from app.integrations.delivery.notification_channels.service_helpers import (
     _PROVIDER_LABELS,
     ChannelRegistryFilters,
     DeliveryRegistryFilters,
     _alert_message,
+    _channel_registry_page,
     _channel_view,
     _credential_map,
-    _delivery_view,
+    _delivery_registry_page,
+    _delivery_statistics,
     _encode_credentials,
     _event_key,
+    _filter_delivery_query,
     _normalize_severity,
     _provider_label,
     _reset_channel_validation,
+    _set_replay_status,
+    notification_channel_summary,
+    notification_overview_metrics,
 )
 from app.integrations.delivery.notification_channels.service_helpers import (
     DeliveryPagination as DeliveryPagination,
 )
 from app.integrations.delivery.notification_channels.service_helpers import (
+    _report_id_for_delivery as _report_id_for_delivery,
+)
+from app.integrations.delivery.notification_channels.service_helpers import (
     recent_delivery_summary as recent_delivery_summary,
 )
 from app.models.notification_channel import NotificationChannel, NotificationDelivery
-from app.models.report import Report
 from app.security.credentials import CredentialEncryptionError, decrypt_credential, encrypt_credential
 
 _SEVERITY_RANK = {'info': 1, 'warning': 2, 'critical': 3}
@@ -161,95 +172,12 @@ def send_channel_preview_message(channel: NotificationChannel, message: Notifica
     return _deliver(channel, message)
 
 
-def notification_channel_summary() -> dict[str, Any]:
-    channels = (
-        NotificationChannel.query.filter_by(lifecycle_state='active').order_by(NotificationChannel.id.asc()).all()
-    )
-    enabled = [channel for channel in channels if channel.enabled]
-    eligible = [channel for channel in enabled if channel.configured and channel.test_status == 'success']
-    operational = [channel for channel in eligible if channel.last_delivery_status == 'success']
-    delivery_failed = [channel for channel in eligible if channel.last_delivery_status == 'failed']
-    validation_failed = [channel for channel in enabled if channel.test_status == 'failed']
-    validation_required = [
-        channel for channel in enabled if not channel.configured or channel.test_status not in {'success', 'failed'}
-    ]
-    # The aggregate must not hide an unhealthy enabled destination behind
-    # another channel's successful historical delivery.
-    if delivery_failed:
-        label, tone = 'Degraded', 'warning'
-    elif validation_failed:
-        label, tone = 'Validation Failed', 'warning'
-    elif validation_required:
-        label, tone = 'Validation Required', 'warning'
-    elif operational:
-        label, tone = 'Operational', 'normal'
-    elif eligible:
-        label, tone = 'Ready', 'info'
-    elif channels:
-        label, tone = 'Disabled', 'unknown'
-    else:
-        label, tone = 'Not Configured', 'unknown'
-    return {
-        'label': label,
-        'tone': tone,
-        'total': len(channels),
-        'enabled': len(enabled),
-        'eligible': len(eligible),
-        'operational': len(operational),
-        'failed': len(delivery_failed) + len(validation_failed),
-        'provider_labels': sorted({_provider_label(channel.provider_key) for channel in channels}),
-    }
-
-
-def notification_overview_metrics() -> dict[str, Any]:
-    """Summarize committed channel lifecycle and delivery evidence, never live providers."""
-    archived = NotificationChannel.query.filter_by(lifecycle_state='retired').count()
-    outcome_rows = (
-        db.session.query(NotificationDelivery.status, func.count(NotificationDelivery.id))
-        .group_by(NotificationDelivery.status)
-        .all()
-    )
-    outcomes = {str(status): int(count) for status, count in outcome_rows}
-    for status in ('sent', 'failed', 'queued', 'skipped'):
-        outcomes.setdefault(status, 0)
-    recent = (
-        NotificationDelivery.query.order_by(NotificationDelivery.created_at.desc(), NotificationDelivery.id.desc())
-        .limit(5)
-        .all()
-    )
-    return {
-        'archived': int(archived),
-        'delivery_total': sum(outcomes.values()),
-        'outcomes': outcomes,
-        'recent': [
-            {
-                'id': delivery.id,
-                'channel_name': delivery.channel.name,
-                'event_label': event_type_label(delivery.event_type),
-                'status_label': {
-                    'sent': 'Delivered',
-                    'failed': 'Failed',
-                    'queued': 'Queued',
-                    'skipped': 'Skipped',
-                }.get(delivery.status, 'Unknown'),
-                'status_tone': {
-                    'sent': 'normal',
-                    'failed': 'warning',
-                    'queued': 'info',
-                    'skipped': 'unknown',
-                }.get(delivery.status, 'unknown'),
-                'created_at': delivery.created_at,
-            }
-            for delivery in recent
-        ],
-    }
-
-
 def get_notification_channels_payload(
     *,
     channel_filters: ChannelRegistryFilters = ChannelRegistryFilters(),
     delivery_filters: DeliveryRegistryFilters = DeliveryRegistryFilters(),
     include_overview: bool = False,
+    include_delivery_statistics: bool = False,
     can_view_reports: bool = False,
 ) -> dict[str, Any]:
     normalized_channel_search = str(channel_filters.search or '').strip()[:160]
@@ -295,6 +223,20 @@ def get_notification_channels_payload(
         status=normalized_delivery_status,
         can_view_reports=can_view_reports,
     )
+    delivery_statistics = (
+        _delivery_statistics(
+            _filter_delivery_query(
+                NotificationDelivery.query,
+                event_key=normalized_delivery_key,
+                provider=normalized_delivery_provider,
+                domain=normalized_delivery_domain,
+                severity=normalized_delivery_severity,
+                status=normalized_delivery_status,
+            )
+        )
+        if include_delivery_statistics
+        else None
+    )
     summary = notification_channel_summary()
     provider_counts = {
         str(provider_key): int(count)
@@ -327,6 +269,7 @@ def get_notification_channels_payload(
         },
         'deliveries': delivery_rows,
         'delivery_pagination': delivery_window,
+        'delivery_statistics': delivery_statistics,
         'delivery_filter': normalized_delivery_key,
         'delivery_filters': {
             'provider': normalized_delivery_provider,
@@ -368,91 +311,6 @@ def get_notification_channels_payload(
     }
 
 
-def _channel_registry_page(
-    *,
-    page: int,
-    per_page: int,
-    search: str = '',
-    provider: str = '',
-    state: str = '',
-    lifecycle: str = 'active',
-) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    query = NotificationChannel.query.filter_by(lifecycle_state=lifecycle)
-    if search:
-        query = query.filter(func.lower(NotificationChannel.name).contains(search.lower(), autoescape=True))
-    if provider:
-        query = query.filter(NotificationChannel.provider_key == provider)
-    if state == 'enabled':
-        query = query.filter(NotificationChannel.enabled.is_(True))
-    elif state == 'disabled':
-        query = query.filter(NotificationChannel.enabled.is_(False))
-    query = query.order_by(NotificationChannel.name.asc(), NotificationChannel.id.asc())
-    rows, pagination = paginate_query(query, page=page, per_page=per_page)
-    usage_map = channel_usage_map([channel.id for channel in rows])
-    return [_channel_view(channel, usage=usage_map.get(channel.id)) for channel in rows], pagination
-
-
-def _delivery_registry_page(
-    *,
-    page: int,
-    per_page: int,
-    event_key: str = '',
-    provider: str = '',
-    domain: str = '',
-    severity: str = '',
-    status: str = '',
-    can_view_reports: bool = False,
-) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    query = NotificationDelivery.query
-    if event_key:
-        query = query.filter(NotificationDelivery.event_key == event_key)
-    if provider:
-        query = query.filter(NotificationDelivery.channel.has(NotificationChannel.provider_key == provider))
-    if domain:
-        query = query.filter(NotificationDelivery.domain == domain)
-    if severity:
-        query = query.filter(NotificationDelivery.severity == severity)
-    if status:
-        query = query.filter(NotificationDelivery.status == status)
-    query = query.order_by(NotificationDelivery.created_at.desc(), NotificationDelivery.id.desc())
-    rows, pagination = paginate_query(query, page=page, per_page=per_page)
-    # An exact, permissioned page-local read: no per-delivery report query.
-    report_ids = (
-        {report_id for row in rows if (report_id := _report_id_for_delivery(row)) is not None}
-        if can_view_reports
-        else set()
-    )
-    report_lookup = (
-        {report.id: report for report in Report.query.filter(Report.id.in_(report_ids)).all()} if report_ids else {}
-    )
-    return [
-        {
-            **_delivery_view(row),
-            'report_source_url': _report_source_url(row, report_lookup) if can_view_reports else None,
-        }
-        for row in rows
-    ], pagination
-
-
-def _report_id_for_delivery(delivery: NotificationDelivery) -> int | None:
-    """Trust only the exact source-owned report identity from a committed delivery."""
-    if delivery.event_type != 'report.generated' or delivery.asset_type != 'report':
-        return None
-    report_id = str(delivery.asset_key or '')
-    if not report_id.isascii() or not report_id.isdecimal() or len(report_id) > 18:
-        return None
-    if delivery.event_key != f'report.generated:{report_id}':
-        return None
-    return int(report_id)
-
-
-def _report_source_url(delivery: NotificationDelivery, report_lookup: dict[int, Report]) -> str | None:
-    report_id = _report_id_for_delivery(delivery)
-    if report_id is None or report_id not in report_lookup:
-        return None
-    return url_for('reports.generated_report_detail', report_id=report_id)
-
-
 def dispatch_alert_notification(
     *,
     domain: str,
@@ -474,6 +332,17 @@ def dispatch_alert_notification(
     stats = {'eligible': 0, 'sent': 0, 'failed': 0, 'retried': 0, 'duplicate': 0, 'skipped': 0}
     max_attempts = notification_delivery_max_attempts()
     for channel in channels:
+        if not recommendation_event_allowed(
+            domain=domain,
+            event_type='alert_intelligence.active_alert',
+            asset_type=asset_type,
+            asset_key=str(asset_key),
+            event_key=event_key,
+            channel_id=channel.id,
+            payload={},
+        ):
+            stats['skipped'] += 1
+            continue
         if not _channel_matches(
             channel,
             domain=domain,
@@ -537,6 +406,19 @@ def dispatch_alert_notification(
                 db.session.rollback()
                 continue
             message = original
+        if domain in DOMAINS and not recommendation_event_allowed(
+            domain=domain,
+            event_type='alert_intelligence.active_alert',
+            asset_type=asset_type,
+            asset_key=str(asset_key),
+            event_key=event_key,
+            channel_id=channel.id,
+            payload={},
+        ):
+            _set_replay_status(delivery, status='skipped', reason='Delivery blocked by current alert routing mode.')
+            db.session.commit()
+            stats['skipped'] += 1
+            continue
         if delivery.attempt_count:
             stats['retried'] += 1
         _begin_delivery_attempt(delivery, channel, message)
@@ -617,6 +499,74 @@ def list_event_channel_options(
     return options
 
 
+def _claim_event_delivery(
+    channel: NotificationChannel, event: NotificationEvent, max_attempts: int, stats: dict[str, Any]
+) -> NotificationDelivery | None:
+    delivery = (
+        NotificationDelivery.query.filter_by(channel_id=channel.id, event_key=event.event_key)
+        .with_for_update(skip_locked=True)
+        .first()
+    )
+    if delivery is not None:
+        if delivery.status == 'sent':
+            stats['duplicate'] += 1
+            stats['skipped'] += 1
+            stats['results'].append(
+                {
+                    'channel_id': channel.id,
+                    'channel': channel.name,
+                    'provider': _provider_label(channel.provider_key),
+                    'status': 'skipped',
+                    'message': 'This event was already delivered to the channel.',
+                }
+            )
+            return None
+        if _provider_retry_not_due(delivery):
+            stats['skipped'] += 1
+            stats['results'].append(
+                {
+                    'channel_id': channel.id,
+                    'channel': channel.name,
+                    'provider': _provider_label(channel.provider_key),
+                    'status': 'skipped',
+                    'message': 'Provider retry deadline has not elapsed.',
+                }
+            )
+            return None
+        if delivery.status != 'failed' or delivery.attempt_count >= max_attempts:
+            stats['skipped'] += 1
+            stats['results'].append(
+                {
+                    'channel_id': channel.id,
+                    'channel': channel.name,
+                    'provider': _provider_label(channel.provider_key),
+                    'status': 'skipped',
+                    'message': 'Delivery is not eligible for another attempt.',
+                }
+            )
+            return None
+    else:
+        delivery = NotificationDelivery()
+        delivery.channel_id = channel.id
+        delivery.event_key = event.event_key
+        delivery.event_type = event.event_type
+        delivery.domain = event.domain
+        delivery.asset_type = event.asset_type
+        delivery.asset_key = str(event.asset_key)
+        delivery.severity = _normalize_severity(event.severity)
+        delivery.status = 'queued'
+        delivery.payload_json = dict(event.payload)
+        db.session.add(delivery)
+        try:
+            db.session.flush()
+        except IntegrityError:
+            db.session.rollback()
+            stats['duplicate'] += 1
+            stats['skipped'] += 1
+            return None
+    return delivery
+
+
 def dispatch_notification_event(*, channel_ids: list[int], event: NotificationEvent) -> dict[str, Any]:
     """Deliver one governed event to explicitly selected channel instances."""
     normalized_ids = list(dict.fromkeys(value for value in channel_ids if int(value) > 0))
@@ -630,6 +580,26 @@ def dispatch_notification_event(*, channel_ids: list[int], event: NotificationEv
     }
     max_attempts = notification_delivery_max_attempts()
     for channel_id in normalized_ids:
+        if not recommendation_event_allowed(
+            domain=event.domain,
+            event_type=event.event_type,
+            asset_type=event.asset_type,
+            asset_key=str(event.asset_key),
+            event_key=event.event_key,
+            channel_id=channel_id,
+            payload=dict(event.payload or {}),
+        ):
+            stats['skipped'] += 1
+            stats['results'].append(
+                {
+                    'channel_id': channel_id,
+                    'channel': f'Channel {channel_id}',
+                    'provider': '-',
+                    'status': 'skipped',
+                    'message': 'Delivery blocked by current alert routing mode.',
+                }
+            )
+            continue
         channel = db.session.get(NotificationChannel, channel_id)
         if channel is None:
             stats['skipped'] += 1
@@ -660,68 +630,9 @@ def dispatch_notification_event(*, channel_ids: list[int], event: NotificationEv
                 }
             )
             continue
-        delivery = (
-            NotificationDelivery.query.filter_by(channel_id=channel.id, event_key=event.event_key)
-            .with_for_update(skip_locked=True)
-            .first()
-        )
-        if delivery is not None:
-            if delivery.status == 'sent':
-                stats['duplicate'] += 1
-                stats['skipped'] += 1
-                stats['results'].append(
-                    {
-                        'channel_id': channel.id,
-                        'channel': channel.name,
-                        'provider': _provider_label(channel.provider_key),
-                        'status': 'skipped',
-                        'message': 'This event was already delivered to the channel.',
-                    }
-                )
-                continue
-            if _provider_retry_not_due(delivery):
-                stats['skipped'] += 1
-                stats['results'].append(
-                    {
-                        'channel_id': channel.id,
-                        'channel': channel.name,
-                        'provider': _provider_label(channel.provider_key),
-                        'status': 'skipped',
-                        'message': 'Provider retry deadline has not elapsed.',
-                    }
-                )
-                continue
-            if delivery.status != 'failed' or delivery.attempt_count >= max_attempts:
-                stats['skipped'] += 1
-                stats['results'].append(
-                    {
-                        'channel_id': channel.id,
-                        'channel': channel.name,
-                        'provider': _provider_label(channel.provider_key),
-                        'status': 'skipped',
-                        'message': 'Delivery is not eligible for another attempt.',
-                    }
-                )
-                continue
-        else:
-            delivery = NotificationDelivery()
-            delivery.channel_id = channel.id
-            delivery.event_key = event.event_key
-            delivery.event_type = event.event_type
-            delivery.domain = event.domain
-            delivery.asset_type = event.asset_type
-            delivery.asset_key = str(event.asset_key)
-            delivery.severity = _normalize_severity(event.severity)
-            delivery.status = 'queued'
-            delivery.payload_json = dict(event.payload)
-            db.session.add(delivery)
-            try:
-                db.session.flush()
-            except IntegrityError:
-                db.session.rollback()
-                stats['duplicate'] += 1
-                stats['skipped'] += 1
-                continue
+        delivery = _claim_event_delivery(channel, event, max_attempts, stats)
+        if delivery is None:
+            continue
         message = event.message
         if delivery.attempt_count and _REPLAY_KEY in (delivery.payload_json or {}):
             original = _replay_message(delivery, channel)
@@ -739,6 +650,32 @@ def dispatch_notification_event(*, channel_ids: list[int], event: NotificationEv
                 )
                 continue
             message = original
+        if (
+            event.domain in DOMAINS
+            and event.event_type in EVENTS
+            and not recommendation_event_allowed(
+                domain=event.domain,
+                event_type=event.event_type,
+                asset_type=event.asset_type,
+                asset_key=str(event.asset_key),
+                event_key=event.event_key,
+                channel_id=channel_id,
+                payload=dict(event.payload or {}),
+            )
+        ):
+            _set_replay_status(delivery, status='skipped', reason='Delivery blocked by current alert routing mode.')
+            db.session.commit()
+            stats['skipped'] += 1
+            stats['results'].append(
+                {
+                    'channel_id': channel_id,
+                    'channel': channel.name,
+                    'provider': _provider_label(channel.provider_key),
+                    'status': 'skipped',
+                    'message': 'Delivery blocked by current alert routing mode.',
+                }
+            )
+            continue
         _begin_delivery_attempt(delivery, channel, message)
         result = _deliver(channel, message)
         _record_delivery_outcome(delivery, channel, result)
@@ -872,6 +809,17 @@ def _record_delivery_outcome(
     db.session.commit()
 
 
+def _generic_recovery_eligible():
+    """Keep the manual-only scoped Vault journal outside generic replay ownership."""
+    return ~and_(
+        NotificationDelivery.domain == 'secrets_pki',
+        NotificationDelivery.asset_type == 'vault_instance',
+        NotificationDelivery.event_type == 'alert_ops.firing',
+        NotificationDelivery.event_key.startswith('alert-case:', autoescape=True),
+        NotificationDelivery.event_key.endswith(':firing:scoped-v1', autoescape=True),
+    )
+
+
 def recover_notification_deliveries(*, limit: int = 25) -> dict[str, int]:
     """Retry due committed attempts with one PostgreSQL skip-locked claim at a time.
 
@@ -885,6 +833,7 @@ def recover_notification_deliveries(*, limit: int = 25) -> dict[str, int]:
         delivery = (
             NotificationDelivery.query.filter(
                 NotificationDelivery.status.in_(('failed', 'queued')),
+                _generic_recovery_eligible(),
                 NotificationDelivery.updated_at <= cutoff,
                 or_(
                     NotificationDelivery.next_retry_at.is_(None),
@@ -901,18 +850,21 @@ def recover_notification_deliveries(*, limit: int = 25) -> dict[str, int]:
         )
         if delivery is None:
             break
-        channel = delivery.channel
-        if channel.lifecycle_state != 'active':
-            delivery.status = 'skipped'
-            delivery.error_message = 'Replay suppressed: notification channel has been retired.'
-            delivery.updated_at = datetime.now(UTC)
+        if delivery.domain == 'secrets_pki' or delivery.channel.lifecycle_state != 'active':
+            reason = (
+                'Replay suppressed: Secrets & PKI delivery is not qualified.'
+                if delivery.domain == 'secrets_pki'
+                else 'Replay suppressed: notification channel has been retired.'
+            )
+            _set_replay_status(delivery, status='skipped', reason=reason)
             db.session.commit()
             totals['skipped'] += 1
             continue
+        channel = delivery.channel
         if delivery.attempt_count >= max_attempts:
-            delivery.status = 'failed'
-            delivery.error_message = 'Delivery attempts exhausted; last provider outcome may be unknown.'
-            delivery.updated_at = datetime.now(UTC)
+            _set_replay_status(
+                delivery, status='failed', reason='Delivery attempts exhausted; last provider outcome may be unknown.'
+            )
             db.session.commit()
             totals['skipped'] += 1
             continue
@@ -920,11 +872,28 @@ def recover_notification_deliveries(*, limit: int = 25) -> dict[str, int]:
         if message is None or not _channel_matches_event(
             channel, domain=delivery.domain, event_type=delivery.event_type, severity=delivery.severity
         ):
-            delivery.status = 'skipped'
-            delivery.error_message = (
-                'Replay unavailable: source snapshot missing, invalid, or channel policy/transport changed.'
+            _set_replay_status(
+                delivery,
+                status='skipped',
+                reason='Replay unavailable: source snapshot missing, invalid, or channel policy/transport changed.',
             )
-            delivery.updated_at = datetime.now(UTC)
+            db.session.commit()
+            totals['skipped'] += 1
+            continue
+        if (
+            delivery.domain in DOMAINS
+            and delivery.event_type in EVENTS
+            and not recommendation_event_allowed(
+                domain=delivery.domain,
+                event_type=delivery.event_type,
+                asset_type=delivery.asset_type,
+                asset_key=str(delivery.asset_key),
+                event_key=delivery.event_key,
+                channel_id=delivery.channel_id,
+                payload=dict(delivery.payload_json or {}),
+            )
+        ):
+            _set_replay_status(delivery, status='skipped', reason='Replay blocked by current alert routing mode.')
             db.session.commit()
             totals['skipped'] += 1
             continue
@@ -952,6 +921,7 @@ def _channel_matches_event(
         and channel.configured
         and channel.test_status == 'success'
         and domain in (channel.domains or [])
+        and domain != 'secrets_pki'
         and domain_event_allowed(domain, event_type)
         and event_type in allowed_events
     ):
@@ -983,9 +953,4 @@ def _channel_matches(
     severity: str,
     event_type: str,
 ) -> bool:
-    return _channel_matches_event(
-        channel,
-        domain=domain,
-        event_type=event_type,
-        severity=severity,
-    )
+    return _channel_matches_event(channel, domain=domain, event_type=event_type, severity=severity)

@@ -23,15 +23,20 @@ class ScopeAccessPolicy(db.Model):
     __tablename__ = 'access_scope_policies'
     __table_args__ = (
         CheckConstraint(
-            "scope_level IN ('instance', 'vault_mount', 'automation_credential', 'credential_issuer')",
+            "scope_level IN ('instance', 'vault_mount', 'openbao_mount', 'automation_credential', 'credential_issuer')",
             name='ck_access_scope_policy_level',
         ),
         CheckConstraint(
             "(scope_level = 'instance' AND provider_namespace IS NULL AND mount IS NULL)"
-            " OR (scope_level IN ('vault_mount', 'automation_credential', 'credential_issuer')"
+            " OR (scope_level IN ('vault_mount', 'openbao_mount', 'automation_credential', 'credential_issuer')"
             ' AND provider_namespace IS NOT NULL'
             " AND mount IS NOT NULL AND mount <> '' AND mount NOT LIKE '%*%')",
             name='ck_access_scope_policy_exact_target',
+        ),
+        CheckConstraint(
+            "scope_level <> 'openbao_mount' OR (permission_key = 'secrets_pki.view'"
+            " AND provider_namespace = '' AND mount NOT LIKE '%+%')",
+            name='ck_access_scope_policy_openbao_target',
         ),
         CheckConstraint(
             "(scope_level = 'automation_credential' AND permission_key = 'secrets_pki.use_automation_credential')"
@@ -141,6 +146,10 @@ class ScopeAccessPolicyRevision(db.Model):
             ' AND approved_by_user_id <> requested_by_user_id)',
             name='ck_access_scope_revision_approved',
         ),
+        CheckConstraint(
+            "credential_evidence_ref IS NULL OR (lifecycle_status = 'active' AND length(credential_evidence_ref) = 64)",
+            name='ck_access_scope_revision_credential_proof',
+        ),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
@@ -176,6 +185,7 @@ class ScopeAccessPolicyRevision(db.Model):
         DateTime(timezone=True),
         nullable=True,
     )
+    credential_evidence_ref: Mapped[str | None] = mapped_column(String(64), nullable=True)
     change_reason: Mapped[str] = mapped_column(String(160), nullable=False)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),

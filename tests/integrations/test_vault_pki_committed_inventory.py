@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from asyncio import CancelledError
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
@@ -106,6 +107,35 @@ def _snapshot(at=DAY, *, fingerprint='a' * 64, issuer_id=ISSUER_UUID, complete=T
         issuers=() if empty else (record,),
         complete=complete,
     )
+
+
+@pytest.mark.parametrize('mark_failed', [False, True])
+def test_interrupted_evidence_commit_keeps_prior_generation(store, monkeypatch, mark_failed):
+    commit_pki_public_issuers(store, _snapshot())
+    prior = PKIIssuerCollectionState.query.one().last_committed_at
+    cancellation = CancelledError('inventory transaction interrupted')
+    commit_attempts = []
+
+    def interrupt_before_commit():
+        db.session.flush()
+        commit_attempts.append(True)
+        raise cancellation
+
+    monkeypatch.setattr(db.session, 'commit', interrupt_before_commit)
+    with pytest.raises(CancelledError) as raised:
+        if mark_failed:
+            mark_pki_public_issuers_failed(store, 'pki')
+        else:
+            commit_pki_public_issuers(store, _snapshot(DAY + timedelta(minutes=2), fingerprint='c' * 64))
+
+    assert raised.value is cancellation
+    assert commit_attempts == [True]
+    assert not db.session().in_transaction()
+    state = PKIIssuerCollectionState.query.one()
+    assert state.status == 'ready'
+    assert state.last_committed_at == prior
+    assert state.last_error is None
+    assert PKIPublicCertificateObservation.query.count() == 1
 
 
 def test_committed_public_certificate_history_uses_stable_local_issuer_identity(store):

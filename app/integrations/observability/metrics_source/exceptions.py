@@ -12,3 +12,7 @@ class MetricsSourceAuthenticationError(MetricsSourceError):
 
 class MetricsQueryError(MetricsSourceError):
     """Raised when Metrics Source query execution fails."""
+
+
+class MetricsSourceBindingsRemainError(MetricsSourceError):
+    """Raised when canonical scope bindings prevent Metrics Source deletion."""
