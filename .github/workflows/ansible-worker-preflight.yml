@@ -152,7 +152,7 @@ jobs:
           python -m pyright app/integrations/secrets_management/secrets_pki/providers/report_s3_credential_material.py
           python -m pytest -q -p no:cacheprovider tests/integrations/test_report_s3_credential_material_5532.py
       - name: Qualify unchanged activation and source-only boundaries
-        run: python -m pytest -q -p no:cacheprovider tests/integrations/test_remote_review_diagnostics_5186.py tests/integrations/test_remote_activation_request_5466.py tests/integrations/test_remote_runtime_measurement_5471.py
+        run: python -m pytest -q -p no:cacheprovider tests/integrations/test_remote_review_boundaries_5186.py tests/integrations/test_remote_activation_request_5466.py tests/integrations/test_remote_runtime_measurement_5471.py
       - name: Qualify existing remote credential draft and access evidence
         run: python -m pytest -q -p no:cacheprovider tests/integrations/test_remote_credential_draft_5184.py tests/integrations/test_native_credential_reader_5204.py
       - name: Qualify domain-owned job lifecycle fence

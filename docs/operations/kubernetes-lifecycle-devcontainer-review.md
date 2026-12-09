@@ -79,7 +79,7 @@ Run the existing security/worker/transaction regression batch as well:
 
 ```bash
 python -m pytest -q \
-  tests/integrations/test_remote_review_diagnostics_5186.py \
+  tests/integrations/test_remote_review_boundaries_5186.py \
   tests/integrations/test_remote_activation_request_5466.py \
   tests/integrations/test_remote_preflight_review_5186.py \
   tests/integrations/test_remote_runner_inputs_5509.py \
