@@ -8,6 +8,7 @@ import stat
 import sys
 from datetime import UTC, datetime
 from getpass import getpass
+from pathlib import Path
 
 from app.integrations.secrets_management.secrets_pki.providers.kv2_http import (
     KV2HTTPTransport,
@@ -16,6 +17,12 @@ from app.integrations.secrets_management.secrets_pki.providers.kv2_http import (
 from app.integrations.secrets_management.secrets_pki.providers.openbao import bootstrap
 from app.reports.storage import publication_handoff as handoff
 from scripts.report_native_publication import publish_as_native_workload, publish_as_operator, verify_policy
+
+
+def _require_writer_socket_mode(path: Path) -> None:
+    mode = path.lstat().st_mode
+    if not stat.S_ISSOCK(mode) or stat.S_IMODE(mode) != 0o660:
+        raise ValueError('Private writer socket required')
 
 
 def main() -> None:
@@ -66,7 +73,8 @@ def main() -> None:
             os.umask(0o117)
             listener.bind(str(handoff.SOCKET_PATH))
             bound = True
-            os.chmod(handoff.SOCKET_PATH, 0o660)
+            # Bind with the restrictive umask; never widen an existing path.
+            _require_writer_socket_mode(handoff.SOCKET_PATH)
             listener.listen(1)
             listener.settimeout(min(120, max(1, (approved.expires - datetime.now(UTC)).total_seconds())))
             connection, _ = listener.accept()
