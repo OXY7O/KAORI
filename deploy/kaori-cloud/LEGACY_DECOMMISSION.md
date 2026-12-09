@@ -142,6 +142,45 @@ container, no live deployment workflow, no global prune and no host
 filesystem deletion. Do not invoke this on a self-hosted runner or the
 KAORI Cloud host. A rehearsal PASS is not hosted Application UAT.
 
+## Host-bound plan and individual file review
+
+After boundary review, use the exact reviewed source on the intended host
+for a read-only plan. Do not run this inside CI or a Dev Container.
+
+```bash
+python3 deploy/kaori-cloud/legacy_host_plan.py \
+  --target kaori-production \
+  --host '<expected-hostname>' \
+  --daemon-id '<expected-daemon-id>'
+```
+
+The default output contains counts and a plan SHA-256 only. Use
+`--private-details` only in the private operator environment to review exact
+Docker identities and file metadata; never upload that output. No ENV
+contents are read. The digest binds the Docker plan, independent Shared
+Edge identity/alias checks, host path boundary and individual file metadata.
+The plan is checked against a second inventory and metadata observation.
+It is not a lock, signed authorization, or proof of host writer exclusion.
+
+The fixed file review list is derived from the canonical server bootstrap,
+deployment and release-state adapters. Only ordinary single-link files
+are listed for ownership review; symlinks, nonregular files, mountpoints
+and hardlinks block. Metadata alone does not prove Application ownership.
+All release directories, trust material, mixed backups, shared edge files,
+unknown paths and parent directories remain preserved. No filesystem
+operation is emitted, and there is no live apply command in this increment.
+
+A real execution adapter must be separately reviewed against the actual
+host plan, approved native replacement, independently verified writer fence
+and maintenance authorization. Do not convert plan SHA-256 or a boolean
+attestation into authorization to mutate the host. The current source
+does not establish a host-wide exclusion mechanism for the shared deployment
+identity. Review that boundary before enabling any live destructive CLI.
+
+```bash
+pytest -q tests/contracts/release/test_kaori_cloud_legacy_host_plan.py
+```
+
 ## Remaining execution gates
 
 - Review #6278 and establish the exact admitted native replacement.
@@ -150,9 +189,9 @@ KAORI Cloud host. A rehearsal PASS is not hosted Application UAT.
 - Confirm actual legacy release/configuration/state file ownership, mount
   boundaries and shared-edge dependency with the operator.
 - Admit a separately reviewed live destructive adapter and explicit maintenance
-  authorization, exercise actual Docker operations on disposable infrastructure,
-  and verify independent unaffected-service health. The fixture engine is not
-  a destructive rehearsal.
+  authorization, verify the exact reviewed host plan and independently verify
+  unaffected-service health. Disposable Docker rehearsal passed on predecessor
+  SHA `140e7d5` (run 48251776063); later source still requires exact-head CI.
 - Perform actual decommissioning only in an authorized maintenance window.
 
 No new legacy backup, migration or rollback is required for the disposable
