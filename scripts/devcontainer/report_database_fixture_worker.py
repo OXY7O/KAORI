@@ -13,6 +13,7 @@ from contextlib import contextmanager
 from redis import Redis
 
 from app.artifact_storage.runtime_lock import storage_job_dispatch_guard
+from app.bootstrap.storage_operations import register_storage_operations
 from app.commands.report_credentials import verify_database_runtime
 from app.extensions.celery import init_celery
 from app.platform_operations.jobs.constants import STORAGE_DISPATCH_GUARD_EXTENSION
@@ -26,6 +27,7 @@ PROBE = 'kaori.disposable.report_consumer_probe'
 def configure_celery(app):
     # These fixtures build minimal Flask apps without the production bootstrap.
     app.extensions[STORAGE_DISPATCH_GUARD_EXTENSION] = storage_job_dispatch_guard
+    register_storage_operations(app)
     app.config['CELERY'] = {
         'broker_url': BROKER,
         'result_backend': RESULTS,
