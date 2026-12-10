@@ -457,7 +457,12 @@ def test_deployment_commits_release_state_only_after_runtime_verification() -> N
 
     assert runtime_verified < current_image < active_release
     assert 'committed=false' in deploy
-    assert '[[ "$committed" == \'true\' ]] || rm -f -- "$candidate_release_env"' in deploy
+    assert 'candidate_prepared=false' in deploy
+    assert 'if [[ "$committed" != true && "$candidate_prepared" == true ]]; then' in deploy
+    assert 'rm -f -- "$candidate_release_env"' in deploy
+    assert deploy.index('candidate_prepared=false') < deploy.index('cleanup()')
+    assert deploy.index('image revision does not match requested source SHA') < deploy.index('candidate_prepared=true')
+    assert deploy.index('candidate_prepared=true') < deploy.index('cat > "$candidate_release_env"')
 
 
 def test_expanded_uat_deployment_steps_expose_immutable_evidence_and_host_phases() -> None:
