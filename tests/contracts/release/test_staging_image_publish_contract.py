@@ -23,11 +23,13 @@ def test_rc_publish_uses_governed_triggers_and_exact_staging_authority() -> None
     assert '- kaori/staging' in trigger_section
     assert '- main' not in trigger_section
     assert 'kaori/uat-request' not in trigger_section
-    auto_gate = (
-        "github.event_name == 'push' && github.ref == 'refs/heads/kaori/staging' && "
-        "github.ref_protected && vars.KAORI_APP_AUTO_STAGING_ENABLED == 'true'"
-    )
-    assert auto_gate in workflow
+    activation, gate = workflow.split('  wait-for-quality:\n', 1)
+    assert "github.event_name == 'push' && github.ref == 'refs/heads/kaori/staging'" in activation
+    assert 'github.ref_protected' in activation
+    assert 'environment:\n      name: staging' in activation
+    assert 'AUTO_STAGING_ENABLED: ${{ vars.KAORI_APP_AUTO_STAGING_ENABLED }}' in activation
+    assert "needs.staging-release-activation.outputs.enabled == 'true'" in gate
+    assert "needs.staging-release-activation.result == 'success'" in gate
     assert '[[ "$AUTO_STAGING_ENABLED" == \'true\' && "$GITHUB_REF_PROTECTED" == \'true\' ]]' in workflow
     assert '"$GITHUB_SHA" == "$ACCEPTED_SHA"' in workflow
     assert workflow.index('Require Full Admission') < workflow.index('  publish:\n')
@@ -45,7 +47,8 @@ def test_rc_publish_uses_governed_triggers_and_exact_staging_authority() -> None
     assert 'KAORI_DOCKER_REGISTRY_PASSWORD' in workflow
     assert 'KAORI_DOCKER_REGISTRY_USERNAME' not in quality
     assert 'KAORI_DOCKER_REGISTRY_PASSWORD' not in quality
-    assert 'ghcr.io/oxy7o/kaori' not in workflow.lower()
+    assert 'ghcr.io/oxy7o/kaori' not in gate.split('  publish:\n', 1)[0]
+    assert 'ghcr.io/oxy7o/kaori' in gate.split('  publish:\n', 1)[1]
 
 
 def test_staging_publish_derives_semver_rc_tag_from_git_history() -> None:
@@ -108,14 +111,15 @@ def test_rc_publish_reserves_tag_and_refuses_registry_tag_reuse() -> None:
 def test_staging_publish_validates_exact_image_before_registry_push() -> None:
     workflow = publish_source()
 
-    assert 'CANDIDATE_IMAGE="$REGISTRY_IMAGE:$CANDIDATE_TAG"' in workflow
+    assert "printf 'CANDIDATE_IMAGE=%s:%s\\n'" in workflow
+    assert '"$REGISTRY_IMAGE" "$CANDIDATE_TAG" >> "$GITHUB_ENV"' in workflow
     assert '--build-arg OCI_SOURCE=' in workflow
     assert '--build-arg OCI_REVISION="$ACCEPTED_SHA"' in workflow
     assert '--build-arg OCI_VERSION=' in workflow
     assert 'trivy image' in workflow
     assert '"$CANDIDATE_IMAGE"' in workflow
     assert 'run-runtime-validation.sh "$CANDIDATE_IMAGE"' in workflow
-    assert 'docker login "$REGISTRY_HOST"' in workflow
+    assert 'docker --config "$auth_dir" login "$REGISTRY_HOST"' in workflow
     assert '--password-stdin' in workflow
     assert 'docker push "$CANDIDATE_IMAGE"' in workflow
     assert 'docker pull "$CANDIDATE_IMAGE"' in workflow
@@ -201,3 +205,23 @@ def test_rc_runtime_isolates_compose_and_preserves_failure_diagnostics() -> None
     assert 'reports-worker.log 2>&1' in runtime
     assert 'if [[ "$worker_ready" != "1" ]]; then' in runtime
     assert 'exit 1' in runtime
+
+
+def test_rc_publisher_explicitly_admits_success_after_skipped_activation() -> None:
+    workflow = publish_source()
+    publisher, automatic = workflow.split('  publish:\n', 1)[1].split('  request-auto-deployment:\n', 1)
+    publish_condition = publisher.split('    runs-on:', 1)[0]
+    automatic_condition = automatic.split('    runs-on:', 1)[0]
+
+    # A manual RC has a skipped activation ancestor, not a failed staging gate.
+    assert 'needs: wait-for-quality' in publish_condition
+    assert '!cancelled()' in publish_condition
+    assert "needs.wait-for-quality.result == 'success'" in publish_condition
+    assert "needs.wait-for-quality.outputs.conclusion == 'success'" in publish_condition
+    assert "needs.wait-for-quality.outputs.should_publish == 'true'" in publish_condition
+    assert '!cancelled()' in automatic_condition
+    assert "github.event_name == 'push'" in automatic_condition
+    assert 'github.ref_protected' in automatic_condition
+    assert "needs.wait-for-quality.result == 'success'" in automatic_condition
+    assert "needs.publish.result == 'success'" in automatic_condition
+    assert "needs.wait-for-quality.outputs.should_publish == 'true'" in automatic_condition

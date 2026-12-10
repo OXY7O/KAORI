@@ -91,6 +91,8 @@ def test_manifest_and_safe_download_boundaries():
         ('digest', 'latest'),
         ('rebuild', True),
         ('image', 'docker.io/personal/kaori'),
+        ('image', 'ghcr.io/oxy7o/kaori-website'),
+        ('image', 'ghcr.io/oxy7o/kaori/other'),
     ]:
         invalid = {**manifest, key: value}
         with pytest.raises(ValueError):

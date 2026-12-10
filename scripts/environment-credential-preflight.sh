@@ -46,12 +46,32 @@ case "${RELEASE_GATE:-false}" in
   *) fail 'unknown stable runtime gate mode' ;;
 esac
 
-for name in REGISTRY_HOST REGISTRY_IMAGE REGISTRY_USER REGISTRY_PASSWORD DEPLOY_HOST DEPLOY_PORT DEPLOY_USER DEPLOY_ROOT DEPLOY_SSH_KEY DEPLOY_SSH_PASSPHRASE DEPLOY_KNOWN_HOSTS; do
+for name in REGISTRY_HOST REGISTRY_IMAGE DEPLOY_HOST DEPLOY_PORT DEPLOY_USER DEPLOY_ROOT DEPLOY_SSH_KEY DEPLOY_SSH_PASSPHRASE DEPLOY_KNOWN_HOSTS; do
   [[ -n "$(printenv "$name")" ]] || fail "missing required Environment credential/config: $name"
 done
 
 [[ "$REGISTRY_HOST" =~ ^[a-zA-Z0-9.-]+(:[0-9]{1,5})?$ ]] || fail 'invalid registry hostname'
 [[ "$REGISTRY_IMAGE" == "$REGISTRY_HOST/"* ]] || fail 'registry image outside configured registry'
+anonymous=false
+if [[ "$REGISTRY_HOST" == ghcr.io ]]; then
+  [[ "$REGISTRY_IMAGE" == ghcr.io/oxy7o/kaori ]] || fail 'unapproved Application GHCR package'
+  # Historical consumer credentials are not used for the approved public package.
+  if [[ -n "${GHCR_READ_USER:-}" || -n "${GHCR_READ_TOKEN:-}" ]]; then
+    [[ -n "${GHCR_READ_USER:-}" && -n "${GHCR_READ_TOKEN:-}" ]] ||
+      fail 'partial GHCR consumer credential pair'
+  fi
+  anonymous=true
+  if [[ "${RELEASE_GATE:-false}" == true ]]; then
+    probe_digest="$EXPECTED_RC_IMAGE_DIGEST"
+  else
+    probe_digest="${REGISTRY_PROBE_DIGEST:-}"
+  fi
+  [[ "$probe_digest" =~ ^sha256:[0-9a-f]{64}$ ]] ||
+    fail 'public GHCR preflight requires an explicit immutable probe digest'
+else
+  [[ -n "${REGISTRY_USER:-}" && -n "${REGISTRY_PASSWORD:-}" ]] ||
+    fail 'missing scoped registry consumer credentials'
+fi
 [[ "$DEPLOY_HOST" =~ ^[a-zA-Z0-9._-]+$ ]] || fail 'invalid SSH host'
 [[ "$DEPLOY_USER" =~ ^[a-zA-Z0-9._-]+$ ]] || fail 'invalid SSH user'
 [[ "$DEPLOY_PORT" =~ ^[0-9]{1,5}$ ]] || fail 'SSH port must be a number'
@@ -72,14 +92,26 @@ umask 077
 tmp="$(mktemp -d)"
 trap 'rm -rf -- "$tmp"' EXIT
 mkdir -m 700 "$tmp/docker"
-if ! printf '%s' "$REGISTRY_PASSWORD" |
-  docker --config "$tmp/docker" login "$REGISTRY_HOST" \
-    --username "$REGISTRY_USER" --password-stdin >/dev/null 2>&1
-then
-  echo 'BLOCK: configured Environment registry credentials were rejected' >&2
-  exit 1
+printf '{"auths":{"%s":{}}}\n' "$REGISTRY_HOST" > "$tmp/docker/config.json"
+if [[ "$anonymous" == true ]]; then
+  docker --config "$tmp/docker" manifest inspect "$REGISTRY_IMAGE@$probe_digest" >/dev/null 2>&1 ||
+    fail 'canonical public immutable manifest is not anonymously readable'
+  echo 'PASS: canonical public immutable manifest readable anonymously (no image push/pull)'
+else
+  if ! printf '%s' "$REGISTRY_PASSWORD" |
+    docker --config "$tmp/docker" login "$REGISTRY_HOST" \
+      --username "$REGISTRY_USER" --password-stdin >/dev/null 2>&1
+  then
+    echo 'BLOCK: configured Environment registry credentials were rejected' >&2
+    exit 1
+  fi
+  echo 'PASS: Environment registry credential authentication (no image push/pull)'
+  if [[ "${RELEASE_GATE:-false}" == true ]]; then
+    docker --config "$tmp/docker" manifest inspect "$REGISTRY_IMAGE@$EXPECTED_RC_IMAGE_DIGEST" >/dev/null 2>&1 ||
+      fail 'accepted immutable RC is not readable with configured consumer credentials'
+    echo 'PASS: accepted immutable RC manifest readable with consumer credentials'
+  fi
 fi
-echo 'PASS: Environment registry credential authentication (no image push/pull)'
 rm -rf -- "$tmp"
 trap - EXIT
 
@@ -345,7 +377,7 @@ REMOTE_READ_ONLY
 
 {
   echo '### Environment credential preflight — PASS'
-  echo 'Registry login, pinned SSH identity and remote target/receipt/Docker access verified.'
+  echo 'Registry consumer access, pinned SSH identity and remote target/receipt/Docker access verified.'
   echo 'Read-only: no image publication, Docker container change, database command, host file write, DNS, release or deployment.'
   echo 'This check does NOT replace signed digest verification, real UAT, Human Acceptance or production deployment approval.'
   if [[ "$(printenv TARGET_INVENTORY || printf false)" == true ]]; then

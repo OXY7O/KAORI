@@ -44,8 +44,8 @@ release_version="$3"
 deployment_started="$(date +%s)"
 status '⏳' 'UAT host deployment · validating immutable release and deployment prerequisites'
 
-[[ "$image" =~ @sha256:[0-9a-f]{64}$ ]] || fail 'application image must be digest-qualified'
-[[ "$image" == */* ]] || fail 'application image must include an explicit registry host'
+[[ "$image" =~ ^[a-zA-Z0-9.-]+(:[0-9]+)?/[a-z0-9._/-]+@sha256:[0-9a-f]{64}$ ]] ||
+  fail 'application image must be digest-qualified and include an explicit registry host'
 [[ "$source_sha" =~ ^[0-9a-f]{40}$ ]] || fail 'source SHA must be exactly 40 lowercase hex characters'
 [[ "$release_version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?$ ]] || fail 'release version must be vX.Y.Z or vX.Y.Z-rc.N'
 app_version="${release_version#v}"
@@ -137,37 +137,61 @@ for image_var in KAORI_POSTGRES_IMAGE KAORI_REDIS_IMAGE; do
 done
 
 umask 077
-mkdir -p "$KAORI_STATE_DIR" "$KAORI_BACKUP_DIR" "$(dirname -- "$active_release_env")"
-
 registry_user=''
 registry_password=''
 IFS= read -r registry_user || fail 'registry username was not supplied on stdin'
 IFS= read -r registry_password || fail 'registry password was not supplied on stdin'
-[[ -n "$registry_user" ]] || fail 'registry username is empty'
-[[ -n "$registry_password" ]] || fail 'registry password is empty'
-
 registry_host="${image%%/*}"
-DOCKER_CONFIG="$(mktemp -d)"
+anonymous=false
+if [[ -z "$registry_user" && -z "$registry_password" ]]; then
+  [[ "$image" =~ ^ghcr\.io/oxy7o/kaori@sha256:[0-9a-f]{64}$ ]] ||
+    fail 'anonymous consumption is limited to the canonical public Application digest'
+  anonymous=true
+else
+  [[ -n "$registry_user" && -n "$registry_password" ]] || fail 'partial registry credential pair'
+fi
+
+DOCKER_CONFIG="$(mktemp -d)" || fail 'unable to isolate registry authentication'
+[[ -n "$DOCKER_CONFIG" && -d "$DOCKER_CONFIG" && ! -L "$DOCKER_CONFIG" ]] ||
+  fail 'unsafe registry authentication directory'
 export DOCKER_CONFIG
 committed=false
+candidate_prepared=false
 cleanup() {
   registry_password=''
   rm -rf -- "$DOCKER_CONFIG"
-  [[ "$committed" == 'true' ]] || rm -f -- "$candidate_release_env"
+  if [[ "$committed" != true && "$candidate_prepared" == true ]]; then
+    rm -f -- "$candidate_release_env"
+  fi
 }
 trap cleanup EXIT INT TERM HUP
 
-status '🔐' "Registry authentication · $registry_host"
-printf '%s\n' "$registry_password" | docker login "$registry_host" --username "$registry_user" --password-stdin >/dev/null
+# Explicit empty host entry suppresses Docker's default credential-store discovery.
+printf '{"auths":{"%s":{}}}\n' "$registry_host" > "$DOCKER_CONFIG/config.json"
+if [[ "$anonymous" == true ]]; then
+  status '🔐' 'Canonical public GHCR · anonymous consumption'
+else
+  status '🔐' "Registry authentication · $registry_host"
+  printf '%s\n' "$registry_password" | docker login "$registry_host" --username "$registry_user" --password-stdin >/dev/null ||
+    fail 'registry authentication failed'
+fi
 registry_password=''
 status '🐳' 'Pulling immutable KAORI candidate'
 docker pull "$image" >/dev/null
+repo_digests="$(docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$image")"
+if ! grep -Fxq -- "$image" <<< "$repo_digests"; then
+  [[ "$registry_host" == docker.io ]] &&
+    grep -Fxq -- "${image#docker.io/}" <<< "$repo_digests" ||
+    fail 'pulled image digest does not match requested reference'
+fi
 status '✅' 'Immutable candidate image pull PASS'
 image_revision="$(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}' "$image")"
 [[ "$image_revision" == "$source_sha" ]] || fail "image revision does not match requested source SHA (image=$image_revision source=$source_sha)"
 image_created="$(docker image inspect --format '{{.Created}}' "$image")"
 [[ -n "$image_created" ]] || fail 'image creation timestamp is missing'
 
+mkdir -p "$KAORI_STATE_DIR" "$KAORI_BACKUP_DIR" "$(dirname -- "$active_release_env")"
+candidate_prepared=true
 cat > "$candidate_release_env" <<EOF
 KAORI_IMAGE=$image
 APP_VERSION=$app_version

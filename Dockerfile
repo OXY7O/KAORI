@@ -8,6 +8,9 @@ ARG LIBPQ5_MIN_VERSION=15.20-0+deb12u1
 ARG PAM_MIN_VERSION=1.5.2-6+deb12u3
 ARG LIBZSTD1_MIN_VERSION=1.5.4+dfsg2-5+deb12u1
 ARG ZLIB1G_MIN_VERSION=1:1.2.13.dfsg-1+deb12u1
+ARG UTIL_LINUX_MIN_VERSION=2.38.1-5+deb12u4
+ARG BSDUTILS_MIN_VERSION=1:2.38.1-5+deb12u4
+ARG GLIBC_MIN_VERSION=2.36-9+deb12u15
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
@@ -21,6 +24,8 @@ WORKDIR /app
 RUN apt-get update \
     && apt-get install -y --no-install-recommends --only-upgrade libpcre2-8-0 \
         libpam-modules libpam-modules-bin libpam-runtime libpam0g libzstd1 zlib1g \
+        bsdutils libblkid1 libmount1 libsmartcols1 libuuid1 mount util-linux util-linux-extra \
+        libc-bin libc6 \
     && apt-get install -y --no-install-recommends \
         ca-certificates \
         libpq5 \
@@ -36,6 +41,13 @@ RUN apt-get update \
     done \
     && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' libzstd1)" ge "$LIBZSTD1_MIN_VERSION" \
     && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' zlib1g)" ge "$ZLIB1G_MIN_VERSION" \
+    && dpkg --compare-versions "$(dpkg-query -W -f='${Version}' bsdutils)" ge "$BSDUTILS_MIN_VERSION" \
+    && for util_package in libblkid1 libmount1 libsmartcols1 libuuid1 mount util-linux util-linux-extra; do \
+        dpkg --compare-versions "$(dpkg-query -W -f='${Version}' "$util_package")" ge "$UTIL_LINUX_MIN_VERSION" || exit 1; \
+    done \
+    && for glibc_package in libc-bin libc6; do \
+        dpkg --compare-versions "$(dpkg-query -W -f='${Version}' "$glibc_package")" ge "$GLIBC_MIN_VERSION" || exit 1; \
+    done \
     && rm -rf /var/lib/apt/lists/*
 
 COPY requirements/base.txt /tmp/requirements/base.txt
@@ -193,6 +205,7 @@ RUN groupadd --system kaori \
 
 COPY --chown=kaori:kaori app /app/app
 COPY --chown=kaori:kaori migrations /app/migrations
+COPY --chown=kaori:kaori LICENSE NOTICE /app/
 COPY --chown=kaori:kaori run.py celery_worker.py gunicorn.conf.py /app/
 COPY --chown=kaori:kaori \
     scripts/wait_for_db.py \
