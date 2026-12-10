@@ -39,14 +39,17 @@ ownership privately; never loosen checks to fit an unknown resource.
 The admitted RC must be available before fencing its publisher. Do not
 perform this procedure during #6026 admission or while any other Application
 release or maintenance activity is authorized. Coordinate the maintenance
-window with the release and host operators. The current candidate workflow
-source (reviewed at `e91c5a0`) uses separate concurrency groups; these are
+window with the release and host operators. The admitted GHCR workflow
+source (reviewed at `d5e0d13`) uses separate concurrency groups; these are
 not a host-wide maintenance lock. The auto-staging variable gates automatic
 publication/deployment but does not fence manual dispatch or reconciliation.
 
-The authorized repository administrator must set the repository variable
-`KAORI_APP_AUTO_STAGING_ENABLED` explicitly to `false`, then manually
-disable the following Application workflows after the immutable replacement
+The authorized repository administrator must set the protected `staging`
+Environment variable `KAORI_APP_AUTO_STAGING_ENABLED` explicitly to `false`.
+Verify repository and applicable organization values are absent or explicitly
+`false` as separate private operator evidence; do not substitute a repository
+variable for the Environment value. Then manually disable the following
+Application workflows after the immutable replacement
 is available and the required release evidence is retained:
 
 | Workflow | Fence rationale |
@@ -67,16 +70,18 @@ verify the remote process has stopped. Keep repository administration
 and rerun authority under coordinated maintenance control.
 
 An authorized operator with an authenticated GitHub CLI and repository
-variable/Actions read access can then run the non-mutating check:
+Environment variable/Actions read access can then run the non-mutating check:
 
 ```bash
 python3 deploy/kaori-cloud/legacy_dispatch_fence.py
 ```
 
-It requires the explicit repository variable value `false`, the four known
+It requires the explicit protected staging Environment variable value `false`,
+the four known
 workflow identities in `disabled_manually` state and zero queued,
 in-progress, waiting, requested or pending runs, checked twice. An API
-failure or malformed result blocks. This is only a GitHub-side snapshot;
+failure or malformed result blocks. Repository/organization fallback review
+remains a separate operator evidence requirement. This is only a GitHub-side snapshot;
 it cannot prevent an administrator from re-enabling or rerunning a workflow,
 detect every external caller, or prove the absence of host writers.
 Never pass tokens on the command line or commit raw API responses.
@@ -197,7 +202,7 @@ before the execution adapter can be reviewed for activation:
 | --- | --- |
 | Boundary contract | Accepted #6278/#6279 exact source |
 | Replacement | Admitted immutable RC, signed artifact identities and native hosted activation authority (#6026/#6281) |
-| GitHub dispatch | Explicit disabled variable/workflow states, drained runs, and control of rerun/external dispatch |
+| GitHub dispatch | Explicit disabled staging Environment variable, absent/false repository and applicable organization values, disabled workflow states, drained runs, and control of rerun/external dispatch |
 | Host writers | Enumerated effective writers and access paths; verified Application-specific exclusion that does not disrupt other workloads |
 | Docker and edge | Exact host/daemon, reviewed plan digest and private resource identities, independently reviewed active Application route |
 | Filesystem | Positive ownership of every proposed path, exact metadata, no shared or mixed resources |

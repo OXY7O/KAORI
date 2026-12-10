@@ -11,6 +11,7 @@ WORKFLOWS = (
     'release-image.yml',
 )
 ACTIVE_STATES = ('queued', 'in_progress', 'waiting', 'requested', 'pending')
+ACTIVATION_ENDPOINT = 'environments/staging/variables/KAORI_APP_AUTO_STAGING_ENABLED'
 
 
 def github_get(endpoint):
@@ -30,9 +31,9 @@ def assess_dispatch_fence(read=github_get):
     blockers = set()
     root = 'actions/workflows'
     for _ in range(2):
-        variable = read('actions/variables/KAORI_APP_AUTO_STAGING_ENABLED')
+        variable = read(ACTIVATION_ENDPOINT)
         if variable.get('name') != 'KAORI_APP_AUTO_STAGING_ENABLED' or variable.get('value') != 'false':
-            blockers.add('auto-staging-not-explicitly-disabled')
+            blockers.add('staging-environment-auto-staging-not-explicitly-disabled')
         for workflow in WORKFLOWS:
             metadata = read(f'{root}/{workflow}')
             if metadata.get('path') != f'.github/workflows/{workflow}':

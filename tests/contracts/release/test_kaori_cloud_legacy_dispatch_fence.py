@@ -8,10 +8,11 @@ MODULE = runpy.run_path(str(SOURCE))
 ASSESS = MODULE['assess_dispatch_fence']
 WORKFLOWS = MODULE['WORKFLOWS']
 ACTIVE_STATES = MODULE['ACTIVE_STATES']
+ACTIVATION_ENDPOINT = 'environments/staging/variables/KAORI_APP_AUTO_STAGING_ENABLED'
 
 
 def fenced(endpoint):
-    if endpoint.startswith('actions/variables/'):
+    if endpoint == ACTIVATION_ENDPOINT:
         return {'name': 'KAORI_APP_AUTO_STAGING_ENABLED', 'value': 'false'}
     if '/runs?' in endpoint:
         return {'total_count': 0, 'workflow_runs': []}
@@ -30,6 +31,8 @@ def test_fence_is_read_only_snapshot_and_not_cleanup_authority():
     assert report['github_dispatch_snapshot'] == 'PASS'
     assert report['host_writer_fence_verified'] is False
     assert report['cleanup_authorized'] is False
+    assert calls.count(ACTIVATION_ENDPOINT) == 2
+    assert not any(endpoint.startswith('actions/variables/') for endpoint in calls)
     assert len(calls) == 2 * (1 + len(WORKFLOWS) * (1 + len(ACTIVE_STATES)))
 
 
@@ -55,15 +58,15 @@ def test_waiting_run_blocks_even_when_workflow_disabled():
 def test_invalid_inventory_and_auto_flag_block():
     def read(endpoint):
         value = fenced(endpoint)
-        if endpoint.startswith('actions/variables/'):
+        if endpoint == ACTIVATION_ENDPOINT:
             value['value'] = 'true'
         if 'release-image.yml/runs?status=pending' in endpoint:
             value['total_count'] = None
         return value
 
     assert ASSESS(read)['blockers'] == [
-        'auto-staging-not-explicitly-disabled',
         'release-image.yml:invalid-run-inventory',
+        'staging-environment-auto-staging-not-explicitly-disabled',
     ]
 
 
@@ -79,3 +82,27 @@ def test_second_observation_detects_new_run():
         return fenced(endpoint)
 
     assert ASSESS(read)['blockers'] == ['publish-staging-image.yml:active-queued']
+
+
+def test_second_observation_detects_environment_activation_change():
+    observations = 0
+
+    def read(endpoint):
+        nonlocal observations
+        value = fenced(endpoint)
+        if endpoint == ACTIVATION_ENDPOINT:
+            observations += 1
+            if observations == 2:
+                value['value'] = 'true'
+        return value
+
+    assert ASSESS(read)['blockers'] == ['staging-environment-auto-staging-not-explicitly-disabled']
+
+
+def test_missing_environment_activation_cannot_pass():
+    def read(endpoint):
+        if endpoint == ACTIVATION_ENDPOINT:
+            return {}
+        return fenced(endpoint)
+
+    assert ASSESS(read)['blockers'] == ['staging-environment-auto-staging-not-explicitly-disabled']
