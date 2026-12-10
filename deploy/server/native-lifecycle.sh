@@ -579,8 +579,29 @@ compare_startup_material() {
   done
   fail 'native checkpoint Proxy comparison failed'
 }
+# Shared Edge owns publication. Only the permanent Cloud frontend may retain
+# its exact published network attachment during ordinary lifecycle operations.
+verify_service_network_identity() {
+  local service="$1" cid="$2" network expected_networks aliases
+  network="$(docker inspect --format '{{range $k, $v := .NetworkSettings.Networks}}{{println $k}}{{end}}' "$cid")" ||
+    fail "network inspection failed: $service"
+  [[ "$network" = "$KAORI_NETWORK_NAME" ]] && return 0
+  if [[ "$project" = kaori-app-cloud && "$service" = web && "$KAORI_NETWORK_NAME" != edge-public ]]; then
+    case "$action" in
+      --native-start|--native-stop|--native-doctor)
+        expected_networks="$(printf '%s\n' "$KAORI_NETWORK_NAME" edge-public | LC_ALL=C sort)"
+        if [[ "$(printf '%s\n' "$network" | LC_ALL=C sort)" = "$expected_networks" ]]; then
+          aliases="$(docker inspect --format '{{range (index .NetworkSettings.Networks "edge-public").Aliases}}{{println .}}{{end}}' "$cid")" ||
+            fail 'Cloud edge alias inspection failed'
+          grep -Fxq kaori-web <<< "$aliases" || fail 'Cloud edge alias mismatch'
+          return 0
+        fi ;;
+    esac
+  fi
+  fail "unexpected network: $service"
+}
 verify_container_identity() {
-  local service cid expected network
+  local service cid expected
   for service in "${infrastructure[@]}" "${app[@]}"; do
     cid=$("${compose[@]}" ps -a -q "$service")
     [[ "$cid" =~ ^[0-9a-f]{12,64}$ ]] || fail "missing or duplicate container: $service"
@@ -594,8 +615,7 @@ verify_container_identity() {
        "$(docker inspect --format '{{.Image}}' "$cid")" = "$(docker image inspect --format '{{.Id}}' "$expected")" &&
        "$(docker inspect --format '{{index .Config.Labels "com.docker.compose.project"}}' "$cid")" = "$project" ]] ||
       fail "container identity mismatch: $service"
-    network="$(docker inspect --format '{{range $k, $v := .NetworkSettings.Networks}}{{println $k}}{{end}}' "$cid")"
-    [[ "$network" = "$KAORI_NETWORK_NAME" ]] || fail "unexpected network: $service"
+    verify_service_network_identity "$service" "$cid"
   done
   # Named persistence must be the actual mounted storage, not merely an
   # independently existing volume bearing the same project label.

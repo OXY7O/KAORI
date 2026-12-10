@@ -40,6 +40,19 @@ The private Cloud target is `kaori-app-cloud`; configuration, state and runtime 
 
 The automatic internal PKI uses the existing 30-day CA and 14-day leaf certificate lifetime for the current prerelease native runtime. The Cloud target is explicitly bundled-only at the shared PKI helper. Long-lived operation requires admitted certificate renewal/rotation before expiry; this change does not implement rotation. A failed host preparation retains its pending marker and must not be replayed over partial state. An operator may discard an independently verified virgin, unused failed target before a fresh attempt; never discard initialized provider/database state or independent custody.
 
+## Published frontend lifecycle identity (#6293)
+
+Shared Edge remains the sole publication owner. For the permanent Cloud target,
+ordinary native start, stop and doctor admit either the exact private network
+alone or that network plus `edge-public` on the web service with alias
+`kaori-web`. Infrastructure, workers, Beat, isolated targets, initial installation
+and pending-install continuation retain strict private-only checks. The lifecycle
+does not attach, detach or recreate the shared edge. Use the existing edge
+publication authority and verify its route separately. The exact source/image
+binding remains mandatory; a merged host change is not permission to substitute
+scripts for an already installed older release. Upgrade and unattended delivery
+remain separately fenced under #6282.
+
 ## Implementation boundary
 
 This directory contains the first-party boundary and narrowly scoped legacy inspection/cleanup planning. The canonical server installer owns native installation. Subsequent issue-owned increments may add release/edge reconciliation helpers only when existing tools cannot perform those functions safely. Reuse existing CLI, server verifiers, edge tooling, and CI gates. Do not introduce a second runtime Compose model or redundant validation framework. A one-time cleanup helper is never a normal installer, CI job, or general lifecycle command.

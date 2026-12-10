@@ -398,3 +398,53 @@ def test_post_beat_cloud_finalize_preserves_original_identity():
         'drain',
     ):
         assert forbidden not in source
+
+
+@pytest.mark.parametrize(
+    ('project', 'service', 'action', 'networks', 'aliases', 'allowed'),
+    [
+        ('kaori-app-cloud', 'web', '--native-doctor', 'private', '', True),
+        ('kaori-app-cloud', 'web', '--native-doctor', 'private\nedge-public', 'kaori-web', True),
+        ('kaori-app-cloud', 'web', '--native-start', 'edge-public\nprivate', 'kaori-web\nweb', True),
+        ('kaori-app-cloud', 'web', '--native-stop', 'private\nedge-public', 'kaori-web', True),
+        ('kaori-app-cloud', 'web', '--native-doctor', 'private\nedge-public', 'other', False),
+        ('kaori-app-cloud', 'web', '--native-doctor', 'edge-public', 'kaori-web', False),
+        ('kaori-app-cloud', 'web', '--native-doctor', 'private\nedge-public\nforeign', 'kaori-web', False),
+        ('kaori-app-cloud', 'worker', '--native-doctor', 'private\nedge-public', 'kaori-web', False),
+        ('kaori-app-cloud', 'postgres', '--native-doctor', 'private\nedge-public', 'kaori-web', False),
+        ('kaori-app-uat-test', 'web', '--native-doctor', 'private\nedge-public', 'kaori-web', False),
+        ('kaori-app-cloud', 'web', '--native-install', 'private\nedge-public', 'kaori-web', False),
+        ('kaori-app-cloud', 'web', '--native-finalize-install', 'private\nedge-public', 'kaori-web', False),
+        ('kaori-app-cloud', 'web', '--native-upgrade', 'private\nedge-public', 'kaori-web', False),
+    ],
+)
+def test_native_service_network_identity(project, service, action, networks, aliases, allowed):
+    source = (SERVER / 'native-lifecycle.sh').read_text()
+    function = source.split('verify_service_network_identity() {', 1)[1].split('verify_container_identity() {', 1)[0]
+    script = r"""
+set -Eeuo pipefail
+project="$1"
+action="$2"
+KAORI_NETWORK_NAME=private
+mock_networks="$4"
+mock_aliases="$5"
+fail() { echo "$*" >&2; exit 1; }
+docker() {
+  [[ "$1" = inspect && "$2" = --format && "$4" = test-container ]] || exit 99
+  case "$3" in
+    *Aliases*) printf '%s\n' "$mock_aliases" ;;
+    *Networks*) printf '%s\n' "$mock_networks" ;;
+    *) exit 99 ;;
+  esac
+}
+"""
+    script += (
+        '\nverify_service_network_identity() {' + function + '\nverify_service_network_identity "$3" test-container'
+    )
+    result = subprocess.run(
+        ['bash', '-c', script, 'network-contract', project, action, service, networks, aliases],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == (0 if allowed else 1), result.stderr
