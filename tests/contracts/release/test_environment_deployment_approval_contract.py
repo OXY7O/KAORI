@@ -179,3 +179,18 @@ def test_runtime_inventory_remote_shell_and_negative_cases(tmp_path: Path) -> No
     )
     assert duplicate.returncode != 0
     assert 'BLOCK: release receipt identity is missing or duplicated' in duplicate.stderr
+
+
+def test_ghcr_preflight_uses_separate_consumer_credentials() -> None:
+    script = (ROOT / 'scripts/environment-credential-preflight.sh').read_text(encoding='utf-8')
+    workflow = (WORKFLOWS / 'environment-credential-preflight.yml').read_text(encoding='utf-8')
+    stable = _job('release-image.yml', 'publish')
+    for source in (workflow, stable):
+        assert 'GHCR_READ_USER: ${{ secrets.KAORI_GHCR_READ_USERNAME }}' in source
+        assert 'GHCR_READ_TOKEN: ${{ secrets.KAORI_GHCR_READ_TOKEN }}' in source
+    assert 'REGISTRY_USER="${GHCR_READ_USER:-}"' in script
+    assert 'REGISTRY_PASSWORD="${GHCR_READ_TOKEN:-}"' in script
+    assert 'unapproved Application GHCR package' in script
+    assert 'missing scoped registry consumer credentials' in script
+    assert 'manifest inspect "$REGISTRY_IMAGE@$EXPECTED_RC_IMAGE_DIGEST"' in script
+    assert 'accepted immutable RC is not readable with configured consumer credentials' in script

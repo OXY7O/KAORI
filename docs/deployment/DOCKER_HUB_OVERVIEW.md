@@ -1,4 +1,11 @@
-# KAORI
+# KAORI — historical Docker Hub distribution overview
+
+> Migration notice (#5972/#5973): this is the legacy Docker Hub listing, retained for
+> historical release and recovery identity. New Application distribution targets
+> `ghcr.io/oxy7o/kaori` after reviewed admission and operator cutover. Package rights,
+> visibility and consumer access are independently governed; no public access or
+> new GHCR release is asserted here. Always use the exact registry-qualified reference
+> in the applicable signed release evidence. See [Release Governance](RELEASE_GOVERNANCE.md).
 
 **Knowledge, Automation, Operations, Resilience & Intelligence**
 
@@ -22,7 +29,7 @@ Capabilities depend on the supported release and configured integrations; a publ
 
 ## Get started
 
-This repository distributes the **KAORI application runtime image**. It is **not** a standalone single-container appliance: supported operation also requires the application database, Redis, migrations, and web/background services in an appropriate deployment topology.
+The historical Docker Hub repository distributed the **KAORI application runtime image**. It is **not** a standalone single-container appliance: supported operation also requires the application database, Redis, migrations, and web/background services in an appropriate deployment topology.
 
 | Use case | Supported path |
 | --- | --- |
@@ -30,7 +37,7 @@ This repository distributes the **KAORI application runtime image**. It is **not
 | **Deploy to a governed server** | [Deployment guide](https://github.com/OXY7O/KAORI/blob/main/docs/DEPLOYMENT.md) and [server adapter](https://github.com/OXY7O/KAORI/tree/main/deploy/server) |
 | **Develop or contribute to source** | [Development environment](https://github.com/OXY7O/KAORI/blob/main/docs/DEVELOPMENT.md) |
 
-Before deployment, select an **admitted image identity** from the release evidence. A digest-qualified pull looks like:
+For an authorized historical Docker Hub release only, select its exact **admitted image identity** from the original release evidence. A legacy digest-qualified pull looks like:
 
 ```bash
 # Replace <approved-digest> with the exact digest from accepted release evidence.

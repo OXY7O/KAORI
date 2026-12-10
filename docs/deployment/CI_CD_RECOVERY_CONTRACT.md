@@ -60,7 +60,9 @@ Rollback is appropriate only when all of the following are true:
 - external/API consumers will remain compatible with the restored state;
 - the rollback path itself has not been invalidated by irreversible external side effects.
 
-The recovery sequence is conceptually one transaction: validate previous release identity and backup -> restore reviewed database state -> deploy the previous immutable image -> verify readiness/smoke -> record recovery evidence. An image-only rollback is prohibited.
+The recovery sequence is conceptually one transaction: validate previous release identity and backup -> verify previous registry authentication, pull the exact previous immutable image and check its source label -> restore reviewed database state -> deploy the previous immutable image -> verify readiness/smoke -> record recovery evidence. An image-only rollback is prohibited.
+
+For #5973, the previous receipt may refer to a different registry from the active image. Supply the existing two-line stdin credential contract using read access to the **previous image's registry**, not the current publisher or its write token. The rollback adapter checks image availability before database restore, using isolated temporary authentication. Retain the original registry-qualified digest and verify its signature/attestations and reviewed backup independently before any rollback. A successful pull does not establish full recovery safety. The subsequent deploy still authenticates/pulls again, so a later registry outage can interrupt recovery after restore; do not claim atomic rollback. Keep reviewed recovery evidence, private credentials and the exact prior image available until runtime verification commits the recovery. The stable runtime preflight's existing same-registry previous-receipt check remains fail-closed until the cross-registry transition has separately reviewed recovery evidence; do not rewrite receipts or waive backup requirements. First-party disposable legacy decommission #6280 is a separate one-time exception, not a change to ordinary Application recovery.
 
 ## Roll-forward contract
 

@@ -46,12 +46,19 @@ case "${RELEASE_GATE:-false}" in
   *) fail 'unknown stable runtime gate mode' ;;
 esac
 
-for name in REGISTRY_HOST REGISTRY_IMAGE REGISTRY_USER REGISTRY_PASSWORD DEPLOY_HOST DEPLOY_PORT DEPLOY_USER DEPLOY_ROOT DEPLOY_SSH_KEY DEPLOY_SSH_PASSPHRASE DEPLOY_KNOWN_HOSTS; do
+for name in REGISTRY_HOST REGISTRY_IMAGE DEPLOY_HOST DEPLOY_PORT DEPLOY_USER DEPLOY_ROOT DEPLOY_SSH_KEY DEPLOY_SSH_PASSPHRASE DEPLOY_KNOWN_HOSTS; do
   [[ -n "$(printenv "$name")" ]] || fail "missing required Environment credential/config: $name"
 done
 
 [[ "$REGISTRY_HOST" =~ ^[a-zA-Z0-9.-]+(:[0-9]{1,5})?$ ]] || fail 'invalid registry hostname'
 [[ "$REGISTRY_IMAGE" == "$REGISTRY_HOST/"* ]] || fail 'registry image outside configured registry'
+if [[ "$REGISTRY_HOST" == ghcr.io ]]; then
+  [[ "$REGISTRY_IMAGE" == ghcr.io/oxy7o/kaori ]] || fail 'unapproved Application GHCR package'
+  REGISTRY_USER="${GHCR_READ_USER:-}"
+  REGISTRY_PASSWORD="${GHCR_READ_TOKEN:-}"
+fi
+[[ -n "${REGISTRY_USER:-}" && -n "${REGISTRY_PASSWORD:-}" ]] ||
+  fail 'missing scoped registry consumer credentials'
 [[ "$DEPLOY_HOST" =~ ^[a-zA-Z0-9._-]+$ ]] || fail 'invalid SSH host'
 [[ "$DEPLOY_USER" =~ ^[a-zA-Z0-9._-]+$ ]] || fail 'invalid SSH user'
 [[ "$DEPLOY_PORT" =~ ^[0-9]{1,5}$ ]] || fail 'SSH port must be a number'
@@ -80,6 +87,11 @@ then
   exit 1
 fi
 echo 'PASS: Environment registry credential authentication (no image push/pull)'
+if [[ "${RELEASE_GATE:-false}" == true ]]; then
+  docker --config "$tmp/docker" manifest inspect "$REGISTRY_IMAGE@$EXPECTED_RC_IMAGE_DIGEST" >/dev/null 2>&1 ||
+    fail 'accepted immutable RC is not readable with configured consumer credentials'
+  echo 'PASS: accepted immutable RC manifest readable with consumer credentials'
+fi
 rm -rf -- "$tmp"
 trap - EXIT
 
