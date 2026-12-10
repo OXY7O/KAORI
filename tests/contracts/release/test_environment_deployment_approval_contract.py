@@ -181,16 +181,118 @@ def test_runtime_inventory_remote_shell_and_negative_cases(tmp_path: Path) -> No
     assert 'BLOCK: release receipt identity is missing or duplicated' in duplicate.stderr
 
 
-def test_ghcr_preflight_uses_separate_consumer_credentials() -> None:
+def test_ghcr_preflight_uses_anonymous_manifest_and_preserves_publisher() -> None:
     script = (ROOT / 'scripts/environment-credential-preflight.sh').read_text(encoding='utf-8')
     workflow = (WORKFLOWS / 'environment-credential-preflight.yml').read_text(encoding='utf-8')
     stable = _job('release-image.yml', 'publish')
     for source in (workflow, stable):
         assert 'GHCR_READ_USER: ${{ secrets.KAORI_GHCR_READ_USERNAME }}' in source
         assert 'GHCR_READ_TOKEN: ${{ secrets.KAORI_GHCR_READ_TOKEN }}' in source
-    assert 'REGISTRY_USER="${GHCR_READ_USER:-}"' in script
-    assert 'REGISTRY_PASSWORD="${GHCR_READ_TOKEN:-}"' in script
+    assert 'REGISTRY_PROBE_DIGEST: ${{ vars.KAORI_GHCR_PROBE_DIGEST }}' in workflow
+    assert 'partial GHCR consumer credential pair' in script
+    assert 'public GHCR preflight requires an explicit immutable probe digest' in script
+    assert 'manifest inspect "$REGISTRY_IMAGE@$probe_digest"' in script
+    assert 'canonical public immutable manifest is not anonymously readable' in script
+    assert 'probe_digest="$EXPECTED_RC_IMAGE_DIGEST"' in script
     assert 'unapproved Application GHCR package' in script
     assert 'missing scoped registry consumer credentials' in script
     assert 'manifest inspect "$REGISTRY_IMAGE@$EXPECTED_RC_IMAGE_DIGEST"' in script
     assert 'accepted immutable RC is not readable with configured consumer credentials' in script
+
+
+def test_public_registry_probe_fails_closed_before_ssh(tmp_path: Path) -> None:
+    script = (ROOT / 'scripts/environment-credential-preflight.sh').read_text(encoding='utf-8')
+    # Exercise the actual pre-SSH stage; SSH and host execution are outside this fixture.
+    prefix = script.split('\nset -Eeuo pipefail\numask 077\nfail()', 1)[0]
+    binary = tmp_path / 'bin'
+    binary.mkdir()
+    trace = tmp_path / 'trace'
+    docker = binary / 'docker'
+    docker.write_text(
+        '#!/usr/bin/env bash\nset -euo pipefail\n'
+        '[[ "$1" == --config && -s "$2/config.json" ]]\n'
+        'case "$3" in\n'
+        'manifest) [[ "$4" == inspect && "$5" == "$EXPECTED_REF" ]]; echo manifest >> "$TRACE" ;;\n'
+        'login) echo login >> "$TRACE"; cat >/dev/null ;;\n'
+        '*) exit 87 ;;\nesac\n'
+        '[[ "$FAIL_PROBE" != true ]]\n',
+        encoding='utf-8',
+    )
+    docker.chmod(0o700)
+    digest = 'sha256:' + 'a' * 64
+    env = {
+        **os.environ,
+        'PATH': f'{binary}:{os.environ.get("PATH", "")}',
+        'GITHUB_EVENT_NAME': 'push',
+        'GITHUB_REF': 'refs/heads/kaori/staging',
+        'TARGET_ENV': 'staging',
+        'TARGET_INVENTORY': 'false',
+        'RELEASE_GATE': 'false',
+        'REGISTRY_HOST': 'ghcr.io',
+        'REGISTRY_IMAGE': 'ghcr.io/oxy7o/kaori',
+        'REGISTRY_PROBE_DIGEST': digest,
+        'GHCR_READ_USER': '',
+        'GHCR_READ_TOKEN': '',
+        'REGISTRY_USER': '',
+        'REGISTRY_PASSWORD': '',
+        'DEPLOY_HOST': 'fixture',
+        'DEPLOY_PORT': '22',
+        'DEPLOY_USER': 'fixture',
+        'DEPLOY_ROOT': '/opt/kaori',
+        'DEPLOY_SSH_KEY': 'fixture',
+        'DEPLOY_SSH_PASSPHRASE': 'fixture',
+        'DEPLOY_KNOWN_HOSTS': 'fixture',
+        'RECEIPT_PATH': '/var/lib/kaori/deploy-state/release.env',
+        'HOST_ENV_PATH': '/etc/kaori/deploy.env',
+        'GITHUB_ENV': str(tmp_path / 'github-env'),
+        'EXPECTED_REF': f'ghcr.io/oxy7o/kaori@{digest}',
+        'TRACE': str(trace),
+        'FAIL_PROBE': 'false',
+    }
+    for overrides, expected, success in (
+        ({}, ['manifest'], True),
+        ({'GHCR_READ_USER': 'fixture', 'GHCR_READ_TOKEN': 'fixture'}, ['manifest'], True),
+        ({'GHCR_READ_TOKEN': 'fixture'}, [], False),
+        ({'REGISTRY_PROBE_DIGEST': ''}, [], False),
+        ({'REGISTRY_IMAGE': 'ghcr.io/other/kaori'}, [], False),
+        ({'FAIL_PROBE': 'true'}, ['manifest'], False),
+        (
+            {
+                'GITHUB_EVENT_NAME': 'workflow_dispatch',
+                'GITHUB_REF': 'refs/heads/main',
+                'TARGET_ENV': 'production',
+                'TARGET_INVENTORY': 'true',
+                'RELEASE_GATE': 'true',
+                'EXPECTED_RC_SOURCE_SHA': 'b' * 40,
+                'EXPECTED_RC_IMAGE_DIGEST': digest,
+                'EXPECTED_RELEASE_VERSION': '0.3.0',
+                'EXPECTED_RC_TAG': 'v0.3.0-rc.17',
+                'EXPECTED_RUNTIME_VERSION': '0.3.0',
+                'REGISTRY_PROBE_DIGEST': 'sha256:' + 'c' * 64,
+            },
+            ['manifest'],
+            True,
+        ),
+        ({'REGISTRY_HOST': 'docker.io', 'REGISTRY_IMAGE': 'docker.io/example/kaori'}, [], False),
+        (
+            {
+                'REGISTRY_HOST': 'docker.io',
+                'REGISTRY_IMAGE': 'docker.io/example/kaori',
+                'REGISTRY_USER': 'fixture',
+                'REGISTRY_PASSWORD': 'fixture',
+            },
+            ['login'],
+            True,
+        ),
+    ):
+        trace.write_text('', encoding='utf-8')
+        result = subprocess.run(
+            ['bash', '-c', prefix],
+            env={**env, **overrides},
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=10,
+        )
+        assert trace.read_text(encoding='utf-8').splitlines() == expected, result.stderr
+        assert (result.returncode == 0) == success, result.stderr

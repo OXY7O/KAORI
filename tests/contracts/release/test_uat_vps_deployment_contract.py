@@ -457,7 +457,12 @@ def test_deployment_commits_release_state_only_after_runtime_verification() -> N
 
     assert runtime_verified < current_image < active_release
     assert 'committed=false' in deploy
-    assert '[[ "$committed" == \'true\' ]] || rm -f -- "$candidate_release_env"' in deploy
+    assert 'candidate_prepared=false' in deploy
+    assert 'if [[ "$committed" != true && "$candidate_prepared" == true ]]; then' in deploy
+    assert 'rm -f -- "$candidate_release_env"' in deploy
+    assert deploy.index('candidate_prepared=false') < deploy.index('cleanup()')
+    assert deploy.index('image revision does not match requested source SHA') < deploy.index('candidate_prepared=true')
+    assert deploy.index('candidate_prepared=true') < deploy.index('cat > "$candidate_release_env"')
 
 
 def test_expanded_uat_deployment_steps_expose_immutable_evidence_and_host_phases() -> None:
@@ -656,16 +661,17 @@ def test_automatic_staging_rc_uses_existing_publisher_and_deploy_authority() -> 
     assert deploy.index('Recheck Current Staging and Automatic Activation') < deploy.index('Deploy to Host')
 
 
-def test_ghcr_staging_deployment_uses_only_scoped_consumer_credentials() -> None:
+def test_ghcr_staging_deployment_does_not_forward_public_consumer_credentials() -> None:
     workflow = _read(WORKFLOW)
     deploy = workflow.split('  deploy:\n', 1)[1]
-    assert 'GHCR_READ_USER: ${{ secrets.KAORI_GHCR_READ_USERNAME }}' in deploy
-    assert 'GHCR_READ_TOKEN: ${{ secrets.KAORI_GHCR_READ_TOKEN }}' in deploy
+    assert 'GHCR_READ_USER' not in deploy
+    assert 'GHCR_READ_TOKEN' not in deploy
     assert 'packages: write' not in workflow
     assert '"${REQUESTED_IMAGE%@*}" == "$REGISTRY_IMAGE"' in deploy
     assert 'ghcr.io/oxy7o/kaori' in deploy
-    assert 'Missing GHCR consumer token' in deploy
-    assert 'printf \'registry_password=%q\\n\' "$GHCR_READ_TOKEN"' in deploy
+    assert 'Missing GHCR consumer token' not in deploy
+    assert "printf 'registry_user=%q\\n' ''" in deploy
+    assert "printf 'registry_password=%q\\n' ''" in deploy
     assert 'printf \'registry_password=%q\\n\' "$KAORI_DOCKER_REGISTRY_PASSWORD"' in deploy
     assert deploy.index('Requested immutable image differs') < deploy.index('Deploy to Host')
 
@@ -711,7 +717,7 @@ def test_rollback_registry_precheck_executes_before_restore(tmp_path: Path) -> N
         'set -euo pipefail\n'
         '[[ "$1" == "$EXPECTED_IMAGE" && "$2" == "$EXPECTED_SHA" && "$3" == v0.3.0-rc.1 ]]\n'
         'read -r user; read -r password\n'
-        '[[ "$user" == fixture-reader && "$password" == fixture-token ]]\n'
+        '[[ "$user" == "$EXPECTED_USER" && "$password" == "$EXPECTED_PASSWORD" ]]\n'
         'printf "deploy\\n" >> "$TRACE"\n',
         encoding='utf-8',
     )
@@ -721,13 +727,17 @@ def test_rollback_registry_precheck_executes_before_restore(tmp_path: Path) -> N
     docker.write_text(
         '#!/usr/bin/env bash\nset -euo pipefail\n'
         '[[ -n "${DOCKER_CONFIG:-}" && -d "$DOCKER_CONFIG" && "$DOCKER_CONFIG" != "$HOME/.docker" ]]\n'
+        '[[ -s "$DOCKER_CONFIG/config.json" ]]\n'
         'case "$1" in\n'
-        'login) [[ "$2" == docker.io && "$3" == --username && "$4" == fixture-reader && "$5" == --password-stdin ]]\n'
-        'read -r password; [[ "$password" == fixture-token ]]\n'
+        'login) [[ "$2" == "${EXPECTED_IMAGE%%/*}" && "$3" == --username && "$4" == "$EXPECTED_USER" && "$5" == --password-stdin ]]\n'
+        'read -r password; [[ "$password" == "$EXPECTED_PASSWORD" ]]\n'
         'echo login >> "$TRACE"; [[ "$FAIL_STAGE" != login ]] ;;\n'
         'pull) [[ "$2" == "$EXPECTED_IMAGE" ]]; echo pull >> "$TRACE"; [[ "$FAIL_STAGE" != pull ]] ;;\n'
-        'image) [[ "$2" == inspect && "$5" == "$EXPECTED_IMAGE" ]]; echo inspect >> "$TRACE"\n'
-        'if [[ "$FAIL_STAGE" == inspect ]]; then echo mismatch; else echo "$EXPECTED_SHA"; fi ;;\n'
+        'image) [[ "$2" == inspect && "$5" == "$EXPECTED_IMAGE" ]]\n'
+        'if [[ "$4" == *RepoDigests* ]]; then echo digest >> "$TRACE"; '
+        'if [[ "$FAIL_STAGE" == digest ]]; then echo mismatch; else echo "$EXPECTED_IMAGE"; fi\n'
+        'else echo inspect >> "$TRACE"; '
+        'if [[ "$FAIL_STAGE" == inspect ]]; then echo mismatch; else echo "$EXPECTED_SHA"; fi; fi ;;\n'
         '*) exit 87 ;;\nesac\n',
         encoding='utf-8',
     )
@@ -748,13 +758,16 @@ def test_rollback_registry_precheck_executes_before_restore(tmp_path: Path) -> N
         'TRACE': str(trace),
         'EXPECTED_IMAGE': image,
         'EXPECTED_SHA': sha,
+        'EXPECTED_USER': 'fixture-reader',
+        'EXPECTED_PASSWORD': 'fixture-token',
     }
     for stage, expected in (
         ('mktemp', []),
         ('login', ['login']),
         ('pull', ['login', 'pull']),
-        ('inspect', ['login', 'pull', 'inspect']),
-        ('none', ['login', 'pull', 'inspect', 'restore', 'deploy']),
+        ('digest', ['login', 'pull', 'digest']),
+        ('inspect', ['login', 'pull', 'digest', 'inspect']),
+        ('none', ['login', 'pull', 'digest', 'inspect', 'restore', 'deploy']),
     ):
         trace.write_text('', encoding='utf-8')
         result = subprocess.run(
@@ -771,3 +784,51 @@ def test_rollback_registry_precheck_executes_before_restore(tmp_path: Path) -> N
         assert 'fixture-token' not in result.stdout + result.stderr
         if stage != 'none':
             assert 'database restore not started' in result.stderr
+
+    public_image = 'ghcr.io/oxy7o/kaori@sha256:' + 'a' * 64
+    foreign_image = 'ghcr.io/other/kaori@sha256:' + 'a' * 64
+    for ref, user, password, stage, expected in (
+        (public_image, '', '', 'none', ['pull', 'digest', 'inspect', 'restore', 'deploy']),
+        (public_image, '', '', 'pull', ['pull']),
+        (public_image, '', '', 'digest', ['pull', 'digest']),
+        (public_image, '', '', 'inspect', ['pull', 'digest', 'inspect']),
+        (public_image, '', 'fixture-token', 'none', []),
+        (public_image, 'fixture-reader', '', 'none', []),
+        (foreign_image, '', '', 'none', []),
+        (image, '', '', 'none', []),
+        (public_image, 'fixture-reader', 'fixture-token', 'login', ['login']),
+    ):
+        (state / 'previous-image').write_text(ref + '\n', encoding='utf-8')
+        trace.write_text('', encoding='utf-8')
+        result = subprocess.run(
+            ['bash', str(scripts / 'rollback.sh'), '--restore-backup'],
+            input=f'{user}\n{password}\n',
+            env={
+                **env,
+                'EXPECTED_IMAGE': ref,
+                'EXPECTED_USER': user,
+                'EXPECTED_PASSWORD': password,
+                'FAIL_STAGE': stage,
+            },
+            text=True,
+            capture_output=True,
+            check=False,
+            timeout=10,
+        )
+        assert trace.read_text(encoding='utf-8').splitlines() == expected, result.stderr
+        assert (result.returncode == 0) == ('deploy' in expected), result.stderr
+        assert 'fixture-token' not in result.stdout + result.stderr
+
+
+def test_deploy_anonymous_consumer_remains_canonical_and_fail_closed() -> None:
+    deploy = _read(DEPLOY)
+    assert 'anonymous consumption is limited to the canonical public Application digest' in deploy
+    assert 'partial registry credential pair' in deploy
+    assert 'registry authentication failed' in deploy
+    assert 'pulled image digest does not match requested reference' in deploy
+    assert deploy.index('pulled image digest does not match requested reference') < deploy.index(
+        'cat > "$candidate_release_env"'
+    )
+    assert deploy.index('image revision does not match requested source SHA') < deploy.index(
+        'cat > "$candidate_release_env"'
+    )
