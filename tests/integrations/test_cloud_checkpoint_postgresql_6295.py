@@ -137,3 +137,36 @@ def test_exported_snapshot_is_not_shared_across_application_and_provider_databas
             with pytest.raises(DBAPIError, match='different database'), importer.begin():
                 importer.exec_driver_sql('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY')
                 importer.exec_driver_sql('SET TRANSACTION SNAPSHOT %s', (snapshot,))
+
+@pytest.mark.parametrize('loss', ['terminated', 'idle-timeout'])
+def test_provider_fence_loss_releases_writer_and_invalidates_owner(checkpoint_databases, loss):
+    _, provider = checkpoint_databases
+    with provider.connect() as fence:
+        transaction = fence.begin()
+        try:
+            pid = fence.exec_driver_sql('SELECT pg_backend_pid()').scalar_one()
+            fence.exec_driver_sql('LOCK TABLE public.openbao_kv_store IN SHARE MODE NOWAIT')
+            if loss == 'terminated':
+                with provider.begin() as controller:
+                    assert controller.exec_driver_sql('SELECT pg_terminate_backend(%s)', (pid,)).scalar_one()
+            else:
+                fence.exec_driver_sql("SET LOCAL idle_in_transaction_session_timeout = '1s'")
+
+            # Either loss releases the lock without consent from the original
+            # owner. A succeeding writer is not proof of a completed capture.
+            with provider.begin() as writer:
+                writer.exec_driver_sql("SET LOCAL lock_timeout = '5s'")
+                writer.exec_driver_sql("SET LOCAL statement_timeout = '8s'")
+                writer.exec_driver_sql("UPDATE public.openbao_kv_store SET value = decode('04', 'hex')")
+                assert (
+                    writer.exec_driver_sql("SELECT encode(value, 'hex') FROM public.openbao_kv_store").scalar_one()
+                    == '04'
+                )
+
+            # A completion check must use the original transaction/session,
+            # not a fresh connection that could silently reacquire a lock.
+            with pytest.raises(DBAPIError) as error:
+                fence.exec_driver_sql('SELECT 1')
+            assert error.value.connection_invalidated
+        finally:
+            transaction.rollback()
