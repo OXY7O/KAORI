@@ -918,7 +918,7 @@ def main() -> None:
         )
         target = os.environ['KAORI_SERVER_NATIVE_TARGET']
         if install_proof:
-            require(target.startswith('kaori-app-uat-'))
+            require(target.startswith('kaori-app-uat-') or target == 'kaori-app-cloud')
             print(f'Installation recovery verification: {target.removeprefix("kaori-app-uat-")}', flush=True)
         elif not installer:
             confirm_recovery_input(target, 'Confirm the application instance for this recovery operation.')
