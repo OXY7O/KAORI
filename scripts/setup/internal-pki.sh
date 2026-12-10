@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Shared, short-lived private PKI for isolated native fresh qualification.
+# Shared, short-lived private PKI for native fresh installation.
 set +x
 set +a
 set -Eeuo pipefail
@@ -7,14 +7,21 @@ umask 077
 [[ $# -eq 6 ]] || exit 2
 project="$1" ca_dir="$2" pg_dir="$3" pg_dns="$4" bao_dir="$5" proxy_dir="$6"
 [[ ( "$project" =~ ^kaori-dev-fresh-[a-z0-9][a-z0-9-]{0,23}$ ||
-     "$project" =~ ^kaori-app-uat-[a-z0-9]+(-[a-z0-9]+)*$ ) && ${#project} -le 48 ]] || exit 2
+     "$project" =~ ^kaori-app-uat-[a-z0-9]+(-[a-z0-9]+)*$ ||
+     "$project" = kaori-app-cloud ) && ${#project} -le 48 ]] || exit 2
+# The first-party Cloud path is the exact bundled target only.
+if [[ "$project" = kaori-app-cloud ]]; then
+  [[ "$pg_dir" != - && "$pg_dns" = postgres ]] || exit 2
+fi
 [[ ( "$pg_dir" = - && "$pg_dns" = - ) ||
    ( "$pg_dir" != - && ( "$pg_dns" = db || "$pg_dns" = postgres ) ) ]] || exit 2
 # All outputs must be new. The callers own parent-directory isolation.
 mkdir -m 0700 -- "$ca_dir" "$bao_dir" "$proxy_dir"
 if [[ "$pg_dir" != - ]]; then mkdir -m 0700 -- "$pg_dir"; fi
+ca_subject="$project local UAT CA"
+if [[ "$project" = kaori-app-cloud ]]; then ca_subject="$project internal CA"; fi
 openssl req -x509 -newkey rsa:3072 -nodes -sha256 -days 30 \
-  -subj "/CN=$project local UAT CA" \
+  -subj "/CN=$ca_subject" \
   -addext 'basicConstraints=critical,CA:TRUE' \
   -addext 'keyUsage=critical,keyCertSign,cRLSign' \
   -keyout "$ca_dir/ca.key" -out "$ca_dir/ca.crt" >/dev/null 2>&1

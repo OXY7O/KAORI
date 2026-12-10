@@ -1754,9 +1754,40 @@ def test_external_runtime_candidate_requires_exact_completed_continuity(scenario
 @pytest.mark.parametrize(
     ('project', 'database_dns'),
     [
+        ('kaori-app-cloud-other', 'postgres'),
+        ('kaori-app-cloud', 'db'),
+        ('kaori-app-cloud', '-'),
+        ('kaori-production', 'postgres'),
+    ],
+)
+def test_shared_pki_rejects_unsupported_cloud_identity_before_writes(tmp_path, project, database_dns):
+    import subprocess
+
+    result = subprocess.run(
+        [
+            'bash',
+            str(ROOT / 'scripts/setup/internal-pki.sh'),
+            project,
+            str(tmp_path / 'ca'),
+            '-' if database_dns == '-' else str(tmp_path / 'postgres'),
+            database_dns,
+            str(tmp_path / 'openbao'),
+            str(tmp_path / 'proxy'),
+        ],
+        capture_output=True,
+        check=False,
+    )
+    assert result.returncode == 2
+    assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize(
+    ('project', 'database_dns'),
+    [
         ('kaori-dev-fresh-pki', 'db'),
         ('kaori-app-uat-pki', 'postgres'),
         ('kaori-app-uat-pki', '-'),
+        ('kaori-app-cloud', 'postgres'),
     ],
 )
 def test_shared_fresh_pki_real_certificates(tmp_path, project, database_dns):
