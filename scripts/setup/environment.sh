@@ -21,6 +21,8 @@ Existing native candidate compatibility only (not normal fresh onboarding):
           archive-publish, archive-verify, archive-activate, ldap-publish, ldap-verify
 Fresh install uses Local storage; ordinary static credentials are configured
 in KAORI UI after qualification. Database S3 cutover is not yet admitted.
+First-party Cloud: install --cloud --target kaori-app-cloud (exact artifact and bundled profile options)
+               Requires app.kaori.cloud and a clean checkout; no public edge mutation.
 Fresh install: install --qualification --target kaori-app-uat-NAME (same identity flags)
                --postgres-image DIGEST OR --external-postgres-input-dir ABSOLUTE_PATH
                --redis-image DIGEST --provider-image DIGEST [--tls-dir ABSOLUTE_PATH|auto]
@@ -102,7 +104,13 @@ if [[ "${1:-}" = setup ]]; then
 fi
 command_name="${1:-}"
 global_fresh=false
-if [[ "${2:-}" = --qualification ]]; then
+cloud=false
+if [[ "${2:-}" = --cloud ]]; then
+  cloud=true
+  global_fresh=true
+  environment=''
+  shift 2
+elif [[ "${2:-}" = --qualification ]]; then
   global_fresh=true
   environment=''
   shift
@@ -135,11 +143,12 @@ while (($#)); do
     *) abort 'unknown server option' ;;
   esac
 done
-[[ "$qualification" = true ]] || abort 'explicit --qualification required; live server activation is not admitted'
+[[ "$qualification" = true || "$cloud" = true ]] || abort 'explicit --qualification required; live server activation is not admitted'
+[[ "$cloud" = false || "$qualification" = false ]] || abort 'Cloud and qualification modes are mutually exclusive'
 # Read immutable release identity from the verified installer, never source a
 # customer-controlled shell file. Explicit conflicting options are refused.
 if [[ -e "$root/deployment-bundle.json" || -L "$root/deployment-bundle.json" ]]; then
-  [[ "$global_fresh" = true ]] || abort 'deployment bundle requires global qualification'
+  [[ "$global_fresh" = true && "$cloud" = false ]] || abort 'deployment bundle requires global qualification'
   pinned_plan=$(python3 -I "$root/scripts/setup/deployment_bundle.py" plan) ||
     abort 'deployment bundle release plan unavailable'
   if [[ "$pinned_plan" != unbound ]]; then
@@ -170,10 +179,22 @@ release="${options[--release]:-}"
    "$sha" =~ ^[0-9a-f]{40}$ && "$release" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?$ ]] ||
   abort 'exact immutable image, source and release required'
 args=("$image" "$sha" "$release")
+if [[ "$cloud" = true ]]; then
+  [[ "$target" = kaori-app-cloud && "$image" = ghcr.io/oxy7o/kaori@sha256:* ]] ||
+    abort 'Cloud requires the permanent first-party target and GHCR artifact'
+  case "$command_name" in install|start|stop|restart|doctor|preflight) ;; *) abort 'Cloud lifecycle action not admitted' ;; esac
+  [[ ! -v 'options[--external-postgres-input-dir]' && ! -v 'options[--local-port]' &&
+     ! -v 'options[--customer-env]' ]] || abort 'Cloud requires bundled PostgreSQL and private upstream'
+  if [[ "$command_name" = install ]]; then
+    [[ "${options[--hostname]:-}" = app.kaori.cloud ]] || abort 'Cloud requires app.kaori.cloud'
+  fi
+elif [[ "$target" = kaori-app-cloud ]]; then
+  abort 'Permanent Cloud target requires explicit --cloud'
+fi
 external_profile=false
 prepare_fresh=false
 if [[ "$global_fresh" = true ]]; then
-  [[ "$target" =~ ^kaori-app-uat-[a-z0-9]+(-[a-z0-9]+)*$ ]] ||
+  [[ "$cloud" = true || "$target" =~ ^kaori-app-uat-[a-z0-9]+(-[a-z0-9]+)*$ ]] ||
     abort 'Installation requires a dedicated application instance'
   case "$command_name" in install|start|stop|restart|doctor|preflight|version|upgrade-check) ;; *) abort 'fresh product qualification command not admitted' ;; esac
   if [[ "$command_name" = install ]]; then
@@ -300,9 +321,11 @@ if [[ "$prepare_fresh" = true ]]; then
     database_args=(--postgres-image "${options[--postgres-image]}")
     preflight_args=()
     install_action=--native-install-uat
+    if [[ "$cloud" = true ]]; then install_action=--native-install-cloud; fi
     doctor_action=--native-doctor
   fi
   customer_args=()
+  if [[ "$cloud" = true ]]; then customer_args+=(--cloud-install); fi
   if [[ -v 'options[--customer-env]' ]]; then customer_args=(--customer-env "${options[--customer-env]}"); fi
   if [[ -v 'options[--local-port]' ]]; then customer_args+=(--local-port "${options[--local-port]}"); fi
   python3 "$root/deploy/server/prepare-native-host.py" --target "$target" --image "$image" --source "$sha" --release "$release" \

@@ -64,7 +64,9 @@ Engineering environment selection (first option after COMMAND):
   Staging and Production select governed server qualification only.
   Server commands require --qualification --target NAME --image IMAGE@sha256:DIGEST
   --source SHA --release vX.Y.Z[-rc.N]; see ./kaori setup --help.
-  No live deployment or public ingress activation is available through this candidate.
+  First-party only: ./kaori install --cloud --target kaori-app-cloud [exact artifacts]
+  Cloud installs remain private until independently accepted Shared Edge publication.
+  No governed release activation is performed by this CLI.
 
 Options for local lifecycle:
   --check          Read-only migration preflight (migrate only)
@@ -185,7 +187,7 @@ if [[ "${1:-}" = setup ]]; then
   shift
   exec bash "$root/scripts/setup/environment.sh" setup "$@"
 fi
-if [[ "${2:-}" = --qualification ]]; then
+if [[ "${2:-}" = --qualification || "${2:-}" = --cloud ]]; then
   exec bash "$root/scripts/setup/environment.sh" "$@"
 fi
 if [[ "${2:-}" = --environment ]]; then

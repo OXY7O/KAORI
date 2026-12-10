@@ -73,6 +73,49 @@ def test_delegated_host_preparation_requires_root_exact_fresh_target(
     assert docker.call_count == int(accepted)
 
 
+@pytest.mark.parametrize(
+    ('cloud', 'target', 'hostname', 'registry', 'uid', 'external', 'accepted'),
+    [
+        (True, 'kaori-app-cloud', 'app.kaori.cloud', 'ghcr.io/oxy7o/kaori', 0, None, True),
+        (False, 'kaori-app-cloud', 'app.kaori.cloud', 'ghcr.io/oxy7o/kaori', 0, None, False),
+        (True, 'kaori-app-uat-example', 'app.kaori.cloud', 'ghcr.io/oxy7o/kaori', 0, None, False),
+        (True, 'kaori-app-cloud', 'other.invalid', 'ghcr.io/oxy7o/kaori', 0, None, False),
+        (True, 'kaori-app-cloud', 'app.kaori.cloud', 'registry.invalid/kaori', 0, None, False),
+        (True, 'kaori-app-cloud', 'app.kaori.cloud', 'ghcr.io/oxy7o/kaori', 1000, None, False),
+        (True, 'kaori-app-cloud', 'app.kaori.cloud', 'ghcr.io/oxy7o/kaori', 0, '/external', False),
+    ],
+)
+def test_cloud_preparation_requires_exact_private_bundled_authority(
+    monkeypatch, cloud, target, hostname, registry, uid, external, accepted
+):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    args = SimpleNamespace(
+        target=target,
+        cloud_install=cloud,
+        authorized_install_target=target,
+        hostname=hostname,
+        image=registry + '@sha256:' + 'a' * 64,
+        admin_email='admin@kaori.cloud',
+        source='b' * 40,
+        release='v0.3.0-rc.19',
+        checkpoint=None,
+        custody_dir=None,
+        external_postgres_input_dir=external,
+    )
+    tty = Mock()
+    tty.isatty.return_value = True
+    monkeypatch.setattr(prepare, 'sys', SimpleNamespace(stdin=tty, stdout=tty, stderr=tty))
+    monkeypatch.setattr(prepare.os, 'geteuid', lambda: uid)
+    docker = Mock(side_effect=RuntimeError('read-only Docker boundary reached'))
+    monkeypatch.setattr(prepare, 'local_docker', docker)
+    match = 'read-only Docker boundary reached' if accepted else 'Cloud installation requires'
+    with pytest.raises(RuntimeError, match=match):
+        prepare.prepare(args)
+    assert docker.call_count == int(accepted)
+
+
 def test_preparation_exclusive_and_no_runtime_start():
     source = (ROOT / 'deploy/server/prepare-native-host.py').read_text()
     assert 'os.O_EXCL' in source

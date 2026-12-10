@@ -32,9 +32,15 @@ Inventory evidence belongs in the authorized operator environment, not in this p
 8. Reconcile first-party release automation using the existing configured-target, immutable artifact and admission contracts. A qualification receipt is not an active release receipt. Keep automatic deployment disabled until its native adapter, identity, recovery contract and actual hosted UAT are admitted. Never bypass guards to force activation.
 9. Record sanitized hosted evidence: source SHA, RC, image digest, target, CLI/doctor results, application login, worker/Beat health, provider synchronization, public route and unaffected-service checks, and explicit human acceptance. Failure remains BLOCKED.
 
+For the unused pre-release instance, the maintainer explicitly changed the sequence on 2026-12-10: Application downtime is acceptable and the legacy Application may be discarded before its replacement is operationally ready. The operator completed that scoped cleanup; the exception does not relax shared-resource ownership, writer exclusion, or native activation requirements. See #6280 for execution evidence. Do not recreate the legacy runtime or re-enable legacy deployment automation.
+
+## Permanent first-party native installation (#6281)
+
+The private Cloud target is `kaori-app-cloud`; configuration, state and runtime use the existing target roots under `/etc/kaori/targets`, `/var/lib/kaori/targets` and `/opt/kaori/targets`. Use a clean exact-source checkout, matching GHCR image and pinned bundled PostgreSQL, Redis and OpenBao images. Root-owned canonical parent directories are required. The first-party CLI is `./kaori install --cloud --target kaori-app-cloud` with the existing immutable artifact, hostname (`app.kaori.cloud`) and administrator inputs. It invokes the canonical host preparation, preflight, bundled bootstrap and doctor; it refuses UAT targets, External PostgreSQL, loopback access, customer bundles and conflicting registry identities. No automatic replay or active release receipt is created. Start, stop, restart and doctor reuse the private native lifecycle. Public Shared Edge publication and governed upgrades remain separately admitted.
+
 ## Implementation boundary
 
-This contract is documentation only. Subsequent issue-owned increments may introduce narrowly scoped host preflight/decommission, native install orchestration, and release/edge reconciliation helpers when existing tools cannot perform those functions safely. Reuse existing CLI, server verifiers, edge tooling, and CI gates. Do not introduce a second runtime Compose model or redundant validation framework. A one-time cleanup helper is never a normal installer, CI job, or general lifecycle command.
+This directory contains the first-party boundary and narrowly scoped legacy inspection/cleanup planning. The canonical server installer owns native installation. Subsequent issue-owned increments may add release/edge reconciliation helpers only when existing tools cannot perform those functions safely. Reuse existing CLI, server verifiers, edge tooling, and CI gates. Do not introduce a second runtime Compose model or redundant validation framework. A one-time cleanup helper is never a normal installer, CI job, or general lifecycle command.
 
 ## References
 
