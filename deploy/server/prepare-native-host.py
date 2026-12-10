@@ -2263,6 +2263,11 @@ def prepare(args: argparse.Namespace, *, external_recovery: tuple[str, str] | No
                 'Local HTTPS requires Docker Engine 28 or newer for loopback isolation')
         require_local_port(local_port)
     require_source(args.source, 'Exact clean checkout or verified deployment bundle required')
+    if cloud_install:
+        canonical(ROOT)
+        require(ROOT.stat().st_uid == 0 and not (ROOT.stat().st_mode & 0o022)
+                and not run('git', '-C', str(ROOT), 'status', '--porcelain', '--untracked-files=all'),
+                'Cloud installation requires a root-owned clean checkout')
     if os.path.lexists(ROOT / 'deployment-bundle.json'):
         require(args.target.startswith('kaori-app-uat-') and not args.checkpoint
                 and not args.custody_dir and external_recovery is None,
