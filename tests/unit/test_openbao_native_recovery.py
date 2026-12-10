@@ -1802,7 +1802,11 @@ def test_collect_shares_retries_format_and_duplicates_without_echo(capsys):
     [
         ('verify-install-recovery', 'kaori-app-uat-example', True, 0),
         ('verify-recovery', 'kaori-app-uat-example', True, 2),
+        ('verify-install-recovery', 'kaori-app-cloud', True, 0),
+        ('verify-recovery', 'kaori-app-cloud', True, 2),
+        ('verify-install-recovery', 'kaori-app-cloud-other', False, 0),
         ('verify-install-recovery', 'kaori-app-example', False, 0),
+        ('verify-install-recovery', 'kaori-production', False, 0),
     ],
 )
 def test_install_recovery_keeps_provider_proof_and_authentication(
@@ -1881,6 +1885,8 @@ def test_install_recovery_keeps_provider_proof_and_authentication(
     assert 'synthetic-password' not in output.out + output.err
     if action == 'verify-install-recovery':
         assert 'kaori-app-uat-' not in output.out + output.err
+        if target == 'kaori-app-cloud' and accepted:
+            assert 'Installation recovery verification: kaori-app-cloud' in output.out
 
 
 def test_collect_shares_interrupt_propagates():
