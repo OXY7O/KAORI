@@ -44,7 +44,7 @@ Git release tags use `v${APP_VERSION}` for stable releases and `v${APP_VERSION}`
 
 `APP_BUILD_SHA` and `APP_BUILD_DATE` must describe the exact immutable image selected by release evidence. System Information may display these safe values but must never expose credentials, connection strings, provider secrets, or internal service endpoints.
 
-The container image must additionally preserve the governed OCI identity annotations for source, revision, version, creation time, title, description, documentation, and license identity so a release candidate can be verified independently from mutable registry tags. KAORI's proprietary internal-use license is represented as the SPDX-compatible custom identifier `LicenseRef-KAORI-Internal-Use`, with the repository `LICENSE` file remaining the authoritative license text.
+The container image must additionally preserve the governed OCI identity annotations for source, revision, version, creation time, title, description, documentation, and license identity so a release candidate can be verified independently from mutable registry tags. For new candidates, the OCI license identity is `Apache-2.0` for KAORI-authored software, aligned with the authoritative repository `LICENSE` and `NOTICE` shipped in the production image. The label is not an exhaustive inventory of third-party component licenses, nor a grant of trademark, brand, private operations or hosted-service rights. Preserve upstream notices and the SBOM. Historical signed candidates bearing `LicenseRef-KAORI-Internal-Use` (including RC.17) remain immutable evidence; do not relabel, retag or promote a mismatched candidate. Admit a new corrected RC through the existing exact-source gates.
 
 Production host configuration and release identity are separate authorities. Long-lived settings live in `/etc/kaori/app.env` (application policy), `/etc/kaori/secrets.env` (credentials, mode 0600), and `/etc/kaori/deploy.env` (deployment adapter); they are not rewritten for routine releases. The two root examples are canonical product configuration candidates, not admitted replacements for the current governed adapter. Neither contains release identity. Governed deployment resolves the immutable image digest and Git release tag, normalizes the tag to `APP_VERSION` without its `v` prefix, and writes the generated `APP_VERSION`, `APP_BUILD_SHA`, `APP_BUILD_DATE`, and `KAORI_IMAGE` into `/var/lib/kaori/deploy-state/release.env` for the two-file Compose deployment.
 
@@ -210,8 +210,11 @@ The approved production job must match that exact registry and image before
 read-only runtime verification or publication. Stable promotion uses the same
 digest without rebuilding; GHCR writes use its job-scoped token and isolated
 Docker/Cosign authentication. Consumer authentication remains separate from
-publisher write credentials. Until authorized public distribution is proven,
-use dedicated Environment secrets `KAORI_GHCR_READ_USERNAME` and
+publisher write credentials. The maintainer approved public Application OCI
+distribution on 2026-12-10 under #5973. Anonymous digest access must be
+qualified separately. Until the governed consumer adapters explicitly admit
+anonymous pulls, their existing credential contract remains mandatory. Use
+dedicated Environment secrets `KAORI_GHCR_READ_USERNAME` and
 `KAORI_GHCR_READ_TOKEN` (operator-managed account/token with read:packages only
 and access to the approved package). Do not reuse a publishing token, or the
 legacy Docker Hub secret pair for GHCR. The protected deployment job matches
@@ -228,8 +231,10 @@ These publisher increments are not cutover authority. Keep automatic staging
 activation disabled. Before setting Environment registry values, complete
 #5973 review/admission of stable promotion, consumer read access, credential
 preflight and deployment/recovery compatibility. Verify package creation and
-repository linkage, rights and approved visibility separately; the Application
-internal-use license does not inherit the Website's public pull decision.
+repository linkage, rights and approved visibility separately. Application
+public distribution is independently authorized by the maintainer under #5973;
+that decision does not resolve the open #4212 exposure and third-party rights
+audit, change the source license, or authorize hosted activation.
 Use independently scoped reader access for private consumers and never send
 the publisher write token to a host. Preserve historical Docker Hub receipts,
 artifacts and recovery authority; do not rewrite tags or delete credentials

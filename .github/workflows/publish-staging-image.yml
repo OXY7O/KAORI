@@ -395,7 +395,7 @@ jobs:
             --build-arg OCI_TITLE="KAORI" \
             --build-arg OCI_DESCRIPTION="Knowledge, Automation, Operations, Resilience & Intelligence" \
             --build-arg OCI_DOCUMENTATION="https://github.com/${GITHUB_REPOSITORY}#readme" \
-            --build-arg OCI_LICENSES="LicenseRef-KAORI-Internal-Use" \
+            --build-arg OCI_LICENSES="Apache-2.0" \
             --tag "$CANDIDATE_IMAGE" \
             .
           printf '✅ RC publication · production image build PASS\n'

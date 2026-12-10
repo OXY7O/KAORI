@@ -205,6 +205,7 @@ RUN groupadd --system kaori \
 
 COPY --chown=kaori:kaori app /app/app
 COPY --chown=kaori:kaori migrations /app/migrations
+COPY --chown=kaori:kaori LICENSE NOTICE /app/
 COPY --chown=kaori:kaori run.py celery_worker.py gunicorn.conf.py /app/
 COPY --chown=kaori:kaori \
     scripts/wait_for_db.py \

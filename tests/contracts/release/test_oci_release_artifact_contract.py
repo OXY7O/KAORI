@@ -38,7 +38,7 @@ def test_rc_publication_attaches_real_sbom_and_provenance_to_immutable_digest() 
     assert 'KAORI_IMAGE_PLATFORM=' in workflow
     assert '--build-arg OCI_CREATED="$OCI_CREATED"' in workflow
     assert '--build-arg OCI_TITLE="KAORI"' in workflow
-    assert '--build-arg OCI_LICENSES="LicenseRef-KAORI-Internal-Use"' in workflow
+    assert '--build-arg OCI_LICENSES="Apache-2.0"' in workflow
 
     assert 'trivy image' in workflow
     assert '--format spdx-json' in workflow
@@ -79,7 +79,8 @@ def test_release_verification_checks_full_oci_metadata_and_attestations() -> Non
     ):
         assert annotation in release_lib
 
-    assert 'LicenseRef-KAORI-Internal-Use' in release_lib
+    assert "OCI_LICENSES_EXPECTED='Apache-2.0'" in release_lib
+    assert 'LicenseRef-KAORI-Internal-Use' not in release_lib
     assert 'sbom: true' not in release_lib
     assert 'provenance: true' not in release_lib
     assert 'verification_sha256' in release_lib
@@ -141,3 +142,12 @@ def test_rc_registry_authentication_is_isolated_from_runner_credentials() -> Non
     assert 'rm -rf -- "$auth_dir"' in workflow
     assert 'if [[ "$REGISTRY_HOST" == ghcr.io ]]; then' in workflow
     assert 'Missing legacy registry password' in workflow
+
+
+def test_oci_license_identity_matches_existing_source_license_and_notice() -> None:
+    assert read('LICENSE').lstrip().startswith('Apache License\nVersion 2.0')
+    notice = read('NOTICE')
+    assert 'Only KAORI-authored software source is licensed under Apache License' in notice
+    assert 'Third-party code and assets retain their respective upstream licenses' in notice
+    assert 'brand artwork are not licensed by' in notice
+    assert 'COPY --chown=kaori:kaori LICENSE NOTICE /app/' in read('Dockerfile')
