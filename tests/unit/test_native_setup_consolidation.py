@@ -400,7 +400,6 @@ def test_post_beat_cloud_finalize_preserves_original_identity():
         assert forbidden not in source
 
 
-
 @pytest.mark.parametrize(
     ('project', 'service', 'action', 'networks', 'aliases', 'allowed'),
     [
@@ -422,7 +421,7 @@ def test_post_beat_cloud_finalize_preserves_original_identity():
 def test_native_service_network_identity(project, service, action, networks, aliases, allowed):
     source = (SERVER / 'native-lifecycle.sh').read_text()
     function = source.split('verify_service_network_identity() {', 1)[1].split('verify_container_identity() {', 1)[0]
-    script = r'''
+    script = r"""
 set -Eeuo pipefail
 project="$1"
 action="$2"
@@ -438,8 +437,10 @@ docker() {
     *) exit 99 ;;
   esac
 }
-'''
-    script += '\nverify_service_network_identity() {' + function + '\nverify_service_network_identity "$3" test-container'
+"""
+    script += (
+        '\nverify_service_network_identity() {' + function + '\nverify_service_network_identity "$3" test-container'
+    )
     result = subprocess.run(
         ['bash', '-c', script, 'network-contract', project, action, service, networks, aliases],
         capture_output=True,
