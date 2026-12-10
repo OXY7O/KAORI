@@ -56,7 +56,14 @@ registry_user=''
 registry_password=''
 IFS= read -r registry_user || fail 'previous registry username was not supplied on stdin'
 IFS= read -r registry_password || fail 'previous registry password was not supplied on stdin'
-[[ -n "$registry_user" && -n "$registry_password" ]] || fail 'previous registry credentials are empty'
+anonymous=false
+if [[ -z "$registry_user" && -z "$registry_password" ]]; then
+  [[ "$previous_image_ref" =~ ^ghcr\.io/oxy7o/kaori@sha256:[0-9a-f]{64}$ ]] ||
+    fail 'anonymous consumption is limited to the canonical public Application digest'
+  anonymous=true
+else
+  [[ -n "$registry_user" && -n "$registry_password" ]] || fail 'partial previous registry credential pair'
+fi
 
 (
   umask 077
@@ -65,11 +72,23 @@ IFS= read -r registry_password || fail 'previous registry password was not suppl
     fail 'unsafe previous registry authentication directory'
   export DOCKER_CONFIG
   trap 'rm -rf -- "$DOCKER_CONFIG"' EXIT
-  printf '%s\n' "$registry_password" |
-    docker login "$registry_host" --username "$registry_user" --password-stdin >/dev/null 2>&1 ||
-    fail 'previous registry authentication failed before database restore'
+  # Explicit empty host entry suppresses default credential-store discovery.
+  printf '{"auths":{"%s":{}}}\n' "$registry_host" > "$DOCKER_CONFIG/config.json" ||
+    fail 'unable to initialize isolated previous registry configuration'
+  if [[ "$anonymous" != true ]]; then
+    printf '%s\n' "$registry_password" |
+      docker login "$registry_host" --username "$registry_user" --password-stdin >/dev/null 2>&1 ||
+      fail 'previous registry authentication failed before database restore'
+  fi
   docker pull "$previous_image_ref" >/dev/null 2>&1 ||
     fail 'previous immutable image is unavailable before database restore'
+  repo_digests="$(docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$previous_image_ref")" ||
+    fail 'unable to inspect previous immutable image digest'
+  if ! grep -Fxq -- "$previous_image_ref" <<< "$repo_digests"; then
+    [[ "$registry_host" == docker.io ]] &&
+      grep -Fxq -- "${previous_image_ref#docker.io/}" <<< "$repo_digests" ||
+      fail 'previous immutable image digest does not match recorded release'
+  fi
   [[ "$(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}' "$previous_image_ref")" == "$previous_source_sha" ]] ||
     fail 'previous immutable image source does not match recorded release'
 ) || fail 'previous release registry precheck failed; database restore not started'
