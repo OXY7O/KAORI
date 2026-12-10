@@ -72,6 +72,28 @@ unseal shares into GitHub Actions, substitute a database-only backup, or
 silently reuse the quiesced checkpoint format for a live provider. Existing
 qualification, one-shot upgrade and automation fences remain in force.
 
+### Candidate: bounded PostgreSQL write fence
+
+The bundled provider stores encrypted values in
+`kaori_secret_store.public.openbao_kv_store`; the application uses a separate
+database on the same PostgreSQL instance. Two independent logical dumps must
+not be assumed to share a transaction snapshot. The candidate is to drain
+application writers, verify external writer exclusion, acquire a bounded
+`SHARE` lock on the exact provider storage table, capture both logical
+payloads while writes are excluded, and release the lock before any migration
+or runtime verification. PostgreSQL permits concurrent readers under this
+lock, but provider writes may wait; live OpenBao health, lock duration and
+recovery must be verified on an isolated target. A failed or expired fence
+must not make any payload eligible for recovery.
+
+The real PostgreSQL integration tests under #6295 use two uniquely named
+disposable databases in the existing isolated CI fixture. They exercise
+read access, write exclusion, contention and rollback of the lock, and the
+failure to import a snapshot from a different database. These are mechanism
+tests, not evidence of actual OpenBao backup or restoration. No live-provider
+capture action, eligible receipt, shared-edge mutation or upgrade dispatch is
+introduced in this increment. The offline checkpoint format remains unchanged.
+
 ## Implementation boundary
 
 This directory contains the first-party boundary and narrowly scoped legacy inspection/cleanup planning. The canonical server installer owns native installation. Subsequent issue-owned increments may add release/edge reconciliation helpers only when existing tools cannot perform those functions safely. Reuse existing CLI, server verifiers, edge tooling, and CI gates. Do not introduce a second runtime Compose model or redundant validation framework. A one-time cleanup helper is never a normal installer, CI job, or general lifecycle command.
