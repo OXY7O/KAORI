@@ -39,6 +39,23 @@ def test_environment_rejects_ambiguous_or_noninteractive_requests(args):
     assert 'ABORT' in result.stderr
 
 
+@pytest.mark.parametrize(
+    ('mode', 'target', 'registry', 'extra'),
+    [
+        ('--cloud', 'kaori-app-uat-example', 'ghcr.io/oxy7o/kaori', ()),
+        ('--qualification', 'kaori-app-cloud', 'ghcr.io/oxy7o/kaori', ()),
+        ('--cloud', 'kaori-app-cloud', 'registry.invalid/kaori', ()),
+        ('--cloud', 'kaori-app-cloud', 'ghcr.io/oxy7o/kaori', ('--qualification',)),
+        ('--cloud', 'kaori-app-cloud', 'ghcr.io/oxy7o/kaori', ('--local-port', '5500')),
+    ],
+)
+def test_cloud_rejects_conflicting_mode_target_registry_or_profile(mode, target, registry, extra):
+    result = cli('install', mode, '--target', target, '--image', registry + '@sha256:' + 'a' * 64,
+                 '--source', 'b' * 40, '--release', 'v0.3.0-rc.19', *extra)
+    assert result.returncode != 0 and 'ABORT' in result.stderr
+    assert 'NATIVE_HOST_PREPARED' not in result.stdout
+
+
 def test_server_wizard_dispatches_only_canonical_adapter():
     source = (ROOT / 'scripts/setup/environment.sh').read_text()
     assert 'exec bash "$root/deploy/server/deploy.sh"' in source

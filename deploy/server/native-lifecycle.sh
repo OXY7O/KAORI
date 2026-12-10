@@ -8,7 +8,7 @@ umask 077
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 authorized_install_target=''
 if [[ "${!#}" = --authorized-install-target=* ]]; then
-  [[ $# -eq 5 && ( "$1" = --native-install-uat || "$1" = --native-external-install-uat ) ]] ||
+  [[ $# -eq 5 && ( "$1" = --native-install-uat || "$1" = --native-external-install-uat || "$1" = --native-install-cloud ) ]] ||
     { printf '%s\n' 'ABORT: installation authorization is not valid for this action' >&2; exit 1; }
   authorized_install_target="${5#*=}"
   [[ -n "$authorized_install_target" && "$(id -u)" = 0 && -t 0 && -t 1 && -t 2 ]] ||
@@ -18,9 +18,11 @@ fi
 [[ $# -eq 4 || ( $# -eq 5 && ( "$1" = --native-restore || "$1" = --native-resume || "$1" = --native-rollback || "$1" = --native-report-database-prepare || "$1" = --native-report-database-check-prepared || "$1" = --native-report-database-activate || "$1" = --native-report-database-rollback ) ) || ( $# -eq 7 && ( "$1" = --native-upgrade || "$1" = --native-resume-install ) ) ]] || { echo 'Usage: deploy.sh NATIVE_ACTION IMAGE SOURCE_SHA RELEASE_VERSION [CHECKPOINT | REPORT_DATABASE_REVISION | NEW_IMAGE NEW_SHA NEW_VERSION]' >&2; exit 1; }
 action="$1"
 fresh_install_uat=false
+fresh_install_cloud=false
 external_runtime_uat=false
 case "$action" in
   --native-install-uat) fresh_install_uat=true; action=--native-install ;;
+  --native-install-cloud) fresh_install_cloud=true; action=--native-install ;;
   --native-external-install-uat) fresh_install_uat=true; external_runtime_uat=true ;;
   --native-external-start|--native-external-stop|--native-external-doctor|--native-external-version)
     external_runtime_uat=true; action="--native-${action#--native-external-}" ;;
@@ -54,10 +56,25 @@ command -v python3 >/dev/null && command -v flock >/dev/null || fail 'python3 an
 # Only an explicit private root authorization for this fresh target is accepted.
 fresh_install_authorized=false
 if [[ -n "$authorized_install_target" ]]; then
-  [[ "$fresh_install_uat" = true && "$authorized_install_target" = "$project" &&
-     "$project" =~ ^kaori-app-uat-[a-z0-9]+(-[a-z0-9]+)*$ ]] ||
+  [[ "$authorized_install_target" = "$project" &&
+     ( ( "$fresh_install_uat" = true && "$project" =~ ^kaori-app-uat-[a-z0-9]+(-[a-z0-9]+)*$ ) ||
+       ( "$fresh_install_cloud" = true && "$project" = kaori-app-cloud ) ) ]] ||
     fail 'Installation authorization target differs'
   fresh_install_authorized=true
+fi
+# First-party Cloud is a permanent bundled target, not an alias of UAT.
+# Only initial private installation and existing start/stop/doctor are admitted.
+if [[ "$fresh_install_cloud" = true || "$project" = kaori-app-cloud ]]; then
+  [[ "$project" = kaori-app-cloud && "$external_postgres" = false &&
+     "$image" = ghcr.io/oxy7o/kaori@sha256:* && -z "${KAORI_LOCAL_WEB_PORT:-}" &&
+     "$(grep -Fxc 'KAORI_PUBLIC_BASE_URL=https://app.kaori.cloud' "$KAORI_APP_ENV_FILE")" = 1 &&
+     ! -e "$ROOT_DIR/deployment-bundle.json" && ! -L "$ROOT_DIR/deployment-bundle.json" ]] ||
+    fail 'Cloud target, profile or artifact differs'
+  case "$action" in
+    --native-install) [[ "$fresh_install_cloud" = true && "$fresh_install_authorized" = true ]] || fail 'explicit Cloud installation required' ;;
+    --native-start|--native-stop|--native-doctor) [[ "$fresh_install_cloud" = false ]] || fail 'invalid Cloud action' ;;
+    *) fail 'Cloud lifecycle action not admitted' ;;
+  esac
 fi
 # Candidate scripts and exact immutable image must come from the same checkout.
 if [[ -e "$ROOT_DIR/deployment-bundle.json" || -L "$ROOT_DIR/deployment-bundle.json" ]]; then
@@ -1132,7 +1149,7 @@ case "$action" in
   --native-install)
     # The ordinary action remains fenced. The explicit isolated UAT action
     # executes the same lifecycle with independent proof before activation.
-    [[ "$fresh_install_uat" = true ]] ||
+    [[ "$fresh_install_uat" = true || "$fresh_install_cloud" = true ]] ||
       fail 'Bundled install activation fenced pending independent recovery and integrated qualification'
     [[ "$report_active" = false && "$archive_active" = false ]] || fail 'virgin install must use Local Report and Archive profiles'
     [[ ! -e "$KAORI_STATE_DIR/host-recovery-intent" && ! -L "$KAORI_STATE_DIR/host-recovery-intent" ]] || fail 'recovery-prepared target cannot initialize a new provider'
@@ -1190,7 +1207,11 @@ case "$action" in
     verify_all
     record "$qualified" "$binding $cluster"
     rm -- "$pending"
-    cli_evidence 'Application services installed; verify first login and scheduled execution' 'NATIVE_SERVER_INSTALL=PASS; isolated qualification only; human login and scheduled execution still required'
+    if [[ "$fresh_install_cloud" = true ]]; then
+      cli_evidence 'Cloud application installed privately; Shared Edge publication requires separate acceptance' 'NATIVE_CLOUD_INSTALL=PASS; private runtime only; no active release receipt or public activation'
+    else
+      cli_evidence 'Application services installed; verify first login and scheduled execution' 'NATIVE_SERVER_INSTALL=PASS; isolated qualification only; human login and scheduled execution still required'
+    fi
     ;;
   --native-start)
     require_qualified

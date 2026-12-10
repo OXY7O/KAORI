@@ -86,6 +86,7 @@ def test_delegated_consent_is_limited_to_marked_install_intent(intent, authorize
     ('action', 'expected'),
     [
         ('--native-install-uat', 'private host administrator authorization required'),
+        ('--native-install-cloud', 'private host administrator authorization required'),
         ('--native-external-install-uat', 'private host administrator authorization required'),
         ('--native-stop', 'installation authorization is not valid for this action'),
         ('--native-restore', 'installation authorization is not valid for this action'),

@@ -2234,13 +2234,25 @@ def prepare(args: argparse.Namespace, *, external_recovery: tuple[str, str] | No
             'Exact source and release required')
     require(sys.stdin.isatty() and sys.stdout.isatty() and sys.stderr.isatty(), 'Private terminal required')
     authorized_target = getattr(args, 'authorized_install_target', None)
+    cloud_install = getattr(args, 'cloud_install', False)
+    if cloud_install or args.target == 'kaori-app-cloud':
+        require(cloud_install and args.target == 'kaori-app-cloud'
+                and authorized_target == args.target and os.geteuid() == 0
+                and args.hostname == 'app.kaori.cloud' and args.image.startswith('ghcr.io/oxy7o/kaori@sha256:')
+                and not (args.checkpoint or args.custody_dir or external_recovery)
+                and not getattr(args, 'external_postgres_input_dir', None)
+                and not getattr(args, 'local_port', None) and not getattr(args, 'customer_env', None)
+                and not os.path.lexists(ROOT / 'deployment-bundle.json'),
+                'Cloud installation requires the private bundled first-party checkout and exact target')
     if authorized_target is not None:
         require(os.geteuid() == 0 and authorized_target == args.target
-                and args.target.startswith('kaori-app-uat-') and not args.checkpoint
+                and (cloud_install or args.target.startswith('kaori-app-uat-')) and not args.checkpoint
                 and not args.custody_dir and external_recovery is None,
                 'Installation authorization is not valid for this target or action')
     instance = args.target.removeprefix('kaori-app-uat-')
-    fresh_instance = args.target.startswith('kaori-app-uat-') and not (args.checkpoint or args.custody_dir or external_recovery)
+    fresh_instance = (cloud_install or args.target.startswith('kaori-app-uat-')) and not (
+        args.checkpoint or args.custody_dir or external_recovery
+    )
     local_docker()
     local_port = getattr(args, 'local_port', None)
     if local_port is not None:
@@ -2258,7 +2270,7 @@ def prepare(args: argparse.Namespace, *, external_recovery: tuple[str, str] | No
     customer_path = getattr(args, 'customer_env', None)
     customer = None
     projected_application = None
-    if args.target.startswith('kaori-app-uat-') and not args.checkpoint and not args.custody_dir and external_recovery is None:
+    if fresh_instance:
         raw = source_file(Path(customer_path), private=True).decode('utf-8') if customer_path else None
         customer, projected_application = customer_config(args.hostname, args.admin_email, raw, local_port=local_port)
     else:
@@ -2314,9 +2326,8 @@ def prepare(args: argparse.Namespace, *, external_recovery: tuple[str, str] | No
     tls = Path(args.tls_dir)
     automatic_tls = args.tls_dir == 'auto'
     require(not automatic_tls or (
-        args.target.startswith('kaori-app-uat-') and not args.checkpoint
-        and not args.custody_dir and external_recovery is None
-    ), 'Automatic PKI is limited to virgin isolated qualification targets')
+        fresh_instance
+    ), 'Automatic PKI is limited to virgin native installation targets')
     pg_tls: dict[str, bytes] = {}
     bao_tls: dict[str, bytes] = {}
     proxy_tls: dict[str, dict[str, bytes]] = {}
@@ -2705,6 +2716,7 @@ def main() -> None:
     parser.add_argument('--custody-dir')
     parser.add_argument('--customer-env')
     parser.add_argument('--authorized-install-target', help=argparse.SUPPRESS)
+    parser.add_argument('--cloud-install', action='store_true', help=argparse.SUPPRESS)
     parser.add_argument('--local-port', type=int)
     try:
         prepare(parser.parse_args())
