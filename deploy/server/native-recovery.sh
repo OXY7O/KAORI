@@ -475,29 +475,19 @@ with tarfile.open(fileobj=sys.stdin.buffer, mode="r|*") as archive:
 ' < "$archive" || fail 'instance archive extraction incomplete; preserve target'
 }
 
-capture_native_checkpoint() {
-  require_qualified
-  verify_container_identity
-  observe || fail 'provider unavailable'
-  verify_all
-  if [[ "$report_active" = true ]]; then
-    confirm 'Confirm independent original Report reader identity and S3 CA custody, external S3 artifact protection and fenced external writers'
-  fi
-  if [[ "$archive_active" = true ]]; then
-    confirm 'Confirm independent original Archive reader identity and S3 CA custody, external Archive artifact protection and fenced external writers'
-  fi
-  confirm 'Capture paired checkpoint and stop source; external writers fenced, independent custody ready'
-  version_refs
-  # Verify exact native material, not merely local selector syntax.
-  local certificate_evidence
-  certificate_evidence=$(native_proxy_fingerprints "/etc/kaori/targets/$project" "$KAORI_NATIVE_PROVIDER_USER") ||
-    fail 'original certificate custody not qualified'
-  compare_startup_material
-  if [[ "$action" = --native-report-database-prepare ]]; then report_database_before_checkpoint_drain; fi
-  drain
-  if [[ "$action" = --native-report-database-prepare ]]; then report_database_after_checkpoint_drain; fi
-  "${compose[@]}" stop secret-store
-  assert_no_writers
+# The current paired checkpoint format requires a quiesced provider and
+# application. Separate payload creation from the lifecycle shutdown; do not
+# treat a live-provider dump as a qualified paired checkpoint.
+assert_native_checkpoint_storage_only() {
+  local inventory
+  inventory=$(docker ps --filter "label=com.docker.compose.project=$project" \
+    --format '{{.Label "com.docker.compose.service"}}' | LC_ALL=C sort) ||
+    fail 'checkpoint storage inventory unavailable'
+  [[ "$inventory" = "$(printf '%s\n' postgres redis)" ]] ||
+    fail 'paired checkpoint requires only PostgreSQL and Redis running'
+}
+write_native_checkpoint_payload() {
+  assert_native_checkpoint_storage_only
   [[ "$(query_db kaori "SELECT cluster_id FROM openbao_instances WHERE internal_slot='bundled'")" = "$cluster" ]] ||
     fail 'canonical registration differs from provider identity'
   [[ -d "$KAORI_BACKUP_DIR" && ! -L "$KAORI_BACKUP_DIR" &&
@@ -523,9 +513,36 @@ capture_native_checkpoint() {
   query_db kaori "$(cat "$SCRIPT_DIR/archive-recovery-catalog.sql")" > "$checkpoint/archive-recovery-catalog.json"
   instance_archive > "$checkpoint/instance.tar"
   validate_instance_archive "$checkpoint/instance.tar"
-  assert_no_writers
+  assert_native_checkpoint_storage_only
   for file in "${checkpoint_manifest[@]}"; do private_checkpoint_file "$checkpoint/$file"; done
   (cd "$checkpoint"; sha256sum "${checkpoint_manifest[@]}" > SHA256SUMS; sha256sum -c --status SHA256SUMS)
+  assert_native_checkpoint_storage_only
+}
+
+capture_native_checkpoint() {
+  require_qualified
+  verify_container_identity
+  observe || fail 'provider unavailable'
+  verify_all
+  if [[ "$report_active" = true ]]; then
+    confirm 'Confirm independent original Report reader identity and S3 CA custody, external S3 artifact protection and fenced external writers'
+  fi
+  if [[ "$archive_active" = true ]]; then
+    confirm 'Confirm independent original Archive reader identity and S3 CA custody, external Archive artifact protection and fenced external writers'
+  fi
+  confirm 'Capture paired checkpoint and stop source; external writers fenced, independent custody ready'
+  version_refs
+  # Verify exact native material, not merely local selector syntax.
+  local certificate_evidence
+  certificate_evidence=$(native_proxy_fingerprints "/etc/kaori/targets/$project" "$KAORI_NATIVE_PROVIDER_USER") ||
+    fail 'original certificate custody not qualified'
+  compare_startup_material
+  if [[ "$action" = --native-report-database-prepare ]]; then report_database_before_checkpoint_drain; fi
+  drain
+  if [[ "$action" = --native-report-database-prepare ]]; then report_database_after_checkpoint_drain; fi
+  "${compose[@]}" stop secret-store
+  assert_no_writers
+  write_native_checkpoint_payload
   "${compose[@]}" stop postgres redis
   local stopped_inventory certificate_checkpoint_hash
   stopped_inventory=$(docker ps -q --filter "label=com.docker.compose.project=$project") ||

@@ -1101,7 +1101,9 @@ def test_checkpoint_capture_binds_public_evidence_before_eligibility_pointer():
     assert capture.count('native_proxy_fingerprints') == 2
     assert capture.index('source not fully stopped') < capture.index('native-checkpoint-certificates-')
     assert capture.index('native-checkpoint-certificates-') < capture.index('mv -T -- "$pointer"')
-    assert 'native-server-v2' in capture
+    payload = source.split('write_native_checkpoint_payload() {', 1)[1].split('capture_native_checkpoint() {', 1)[0]
+    assert 'native-server-v2' in payload
+    assert capture.index('write_native_checkpoint_payload') < capture.index('source not fully stopped')
     assert 'native-restore-certificates-attempted' in source
     assert 'native-restore-certificates-replaced' in source
 
