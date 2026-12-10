@@ -299,7 +299,12 @@ jobs:
   publish:
     name: Publish RC
     needs: wait-for-quality
-    if: ${{ needs.wait-for-quality.outputs.should_publish == 'true' }}
+    # Manual dispatch intentionally skips the push-only activation ancestor.
+    # Override implicit success() without admitting failed/cancelled source gates.
+    if: >-
+      ${{ !cancelled() && needs.wait-for-quality.result == 'success' &&
+          needs.wait-for-quality.outputs.conclusion == 'success' &&
+          needs.wait-for-quality.outputs.should_publish == 'true' }}
     runs-on: [self-hosted, linux, x64, kaori-ci]
     environment:
       name: staging
@@ -841,8 +846,9 @@ jobs:
     name: Request Automatic Staging Deployment
     needs: [wait-for-quality, publish]
     if: >-
-      ${{ github.event_name == 'push' && github.ref == 'refs/heads/kaori/staging' && github.ref_protected &&
-          needs.publish.result == 'success' && needs.wait-for-quality.outputs.should_publish == 'true' }}
+      ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/kaori/staging' && github.ref_protected &&
+          needs.wait-for-quality.result == 'success' && needs.publish.result == 'success' &&
+          needs.wait-for-quality.outputs.should_publish == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     environment:

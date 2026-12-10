@@ -205,3 +205,23 @@ def test_rc_runtime_isolates_compose_and_preserves_failure_diagnostics() -> None
     assert 'reports-worker.log 2>&1' in runtime
     assert 'if [[ "$worker_ready" != "1" ]]; then' in runtime
     assert 'exit 1' in runtime
+
+
+def test_rc_publisher_explicitly_admits_success_after_skipped_activation() -> None:
+    workflow = publish_source()
+    publisher, automatic = workflow.split('  publish:\n', 1)[1].split('  request-auto-deployment:\n', 1)
+    publish_condition = publisher.split('    runs-on:', 1)[0]
+    automatic_condition = automatic.split('    runs-on:', 1)[0]
+
+    # A manual RC has a skipped activation ancestor, not a failed staging gate.
+    assert 'needs: wait-for-quality' in publish_condition
+    assert '!cancelled()' in publish_condition
+    assert "needs.wait-for-quality.result == 'success'" in publish_condition
+    assert "needs.wait-for-quality.outputs.conclusion == 'success'" in publish_condition
+    assert "needs.wait-for-quality.outputs.should_publish == 'true'" in publish_condition
+    assert '!cancelled()' in automatic_condition
+    assert "github.event_name == 'push'" in automatic_condition
+    assert 'github.ref_protected' in automatic_condition
+    assert "needs.wait-for-quality.result == 'success'" in automatic_condition
+    assert "needs.publish.result == 'success'" in automatic_condition
+    assert "needs.wait-for-quality.outputs.should_publish == 'true'" in automatic_condition
