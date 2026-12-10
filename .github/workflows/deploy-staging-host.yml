@@ -245,8 +245,6 @@ jobs:
       KAORI_HOST_KNOWN_HOSTS: ${{ secrets.KAORI_HOST_KNOWN_HOSTS }}
       REGISTRY_HOST: ${{ vars.KAORI_DOCKER_REGISTRY_HOST }}
       REGISTRY_IMAGE: ${{ vars.KAORI_DOCKER_REGISTRY_IMAGE }}
-      GHCR_READ_USER: ${{ secrets.KAORI_GHCR_READ_USERNAME }}
-      GHCR_READ_TOKEN: ${{ secrets.KAORI_GHCR_READ_TOKEN }}
       KAORI_DOCKER_REGISTRY_USERNAME: ${{ secrets.KAORI_DOCKER_REGISTRY_USERNAME }}
       KAORI_DOCKER_REGISTRY_PASSWORD: ${{ secrets.KAORI_DOCKER_REGISTRY_PASSWORD }}
       REQUESTED_IMAGE: ${{ needs.admission.outputs.image_ref }}
@@ -295,8 +293,7 @@ jobs:
           }
           if [[ "$REGISTRY_HOST" == ghcr.io ]]; then
             [[ "$REGISTRY_IMAGE" == ghcr.io/oxy7o/kaori ]] || exit 1
-            : "${GHCR_READ_USER:?Missing GHCR consumer username}"
-            : "${GHCR_READ_TOKEN:?Missing GHCR consumer token}"
+            [[ "$REQUESTED_IMAGE" =~ ^ghcr\.io/oxy7o/kaori@sha256:[0-9a-f]{64}$ ]] || exit 1
           else
             : "${KAORI_DOCKER_REGISTRY_USERNAME:?Missing legacy registry username}"
             : "${KAORI_DOCKER_REGISTRY_PASSWORD:?Missing legacy registry password}"
@@ -394,7 +391,7 @@ jobs:
           REMOTE_PERMISSIONS
           } | run_remote_script
 
-          # Registry auth remains remote and ephemeral; deploy.sh uses docker login --password-stdin.
+          # Public GHCR uses empty stdin credentials; legacy registry login remains remote and ephemeral (--password-stdin).
           printf '⏳ UAT host · starting governed deploy.sh (backup, migration, runtime and release state)\n'
           printf '📦 Requested release %s · source %s\n' "$REQUESTED_VERSION" "$REQUESTED_SHA"
           {
@@ -406,8 +403,8 @@ jobs:
             printf 'requested_sha=%q\n' "$REQUESTED_SHA"
             printf 'requested_version=%q\n' "$REQUESTED_VERSION"
             if [[ "$REGISTRY_HOST" == ghcr.io ]]; then
-              printf 'registry_user=%q\n' "$GHCR_READ_USER"
-              printf 'registry_password=%q\n' "$GHCR_READ_TOKEN"
+              printf 'registry_user=%q\n' ''
+              printf 'registry_password=%q\n' ''
             else
               printf 'registry_user=%q\n' "$KAORI_DOCKER_REGISTRY_USERNAME"
               printf 'registry_password=%q\n' "$KAORI_DOCKER_REGISTRY_PASSWORD"

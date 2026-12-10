@@ -656,16 +656,17 @@ def test_automatic_staging_rc_uses_existing_publisher_and_deploy_authority() -> 
     assert deploy.index('Recheck Current Staging and Automatic Activation') < deploy.index('Deploy to Host')
 
 
-def test_ghcr_staging_deployment_uses_only_scoped_consumer_credentials() -> None:
+def test_ghcr_staging_deployment_does_not_forward_public_consumer_credentials() -> None:
     workflow = _read(WORKFLOW)
     deploy = workflow.split('  deploy:\n', 1)[1]
-    assert 'GHCR_READ_USER: ${{ secrets.KAORI_GHCR_READ_USERNAME }}' in deploy
-    assert 'GHCR_READ_TOKEN: ${{ secrets.KAORI_GHCR_READ_TOKEN }}' in deploy
+    assert 'GHCR_READ_USER' not in deploy
+    assert 'GHCR_READ_TOKEN' not in deploy
     assert 'packages: write' not in workflow
     assert '"${REQUESTED_IMAGE%@*}" == "$REGISTRY_IMAGE"' in deploy
     assert 'ghcr.io/oxy7o/kaori' in deploy
-    assert 'Missing GHCR consumer token' in deploy
-    assert 'printf \'registry_password=%q\\n\' "$GHCR_READ_TOKEN"' in deploy
+    assert 'Missing GHCR consumer token' not in deploy
+    assert "printf 'registry_user=%q\\n' ''" in deploy
+    assert "printf 'registry_password=%q\\n' ''" in deploy
     assert 'printf \'registry_password=%q\\n\' "$KAORI_DOCKER_REGISTRY_PASSWORD"' in deploy
     assert deploy.index('Requested immutable image differs') < deploy.index('Deploy to Host')
 
@@ -721,6 +722,7 @@ def test_rollback_registry_precheck_executes_before_restore(tmp_path: Path) -> N
     docker.write_text(
         '#!/usr/bin/env bash\nset -euo pipefail\n'
         '[[ -n "${DOCKER_CONFIG:-}" && -d "$DOCKER_CONFIG" && "$DOCKER_CONFIG" != "$HOME/.docker" ]]\n'
+        '[[ -s "$DOCKER_CONFIG/config.json" ]]\n'
         'case "$1" in\n'
         'login) [[ "$2" == "${EXPECTED_IMAGE%%/*}" && "$3" == --username && "$4" == "$EXPECTED_USER" && "$5" == --password-stdin ]]\n'
         'read -r password; [[ "$password" == "$EXPECTED_PASSWORD" ]]\n'
@@ -778,7 +780,6 @@ def test_rollback_registry_precheck_executes_before_restore(tmp_path: Path) -> N
         if stage != 'none':
             assert 'database restore not started' in result.stderr
 
-
     public_image = 'ghcr.io/oxy7o/kaori@sha256:' + 'a' * 64
     foreign_image = 'ghcr.io/other/kaori@sha256:' + 'a' * 64
     for ref, user, password, stage, expected in (
@@ -820,5 +821,9 @@ def test_deploy_anonymous_consumer_remains_canonical_and_fail_closed() -> None:
     assert 'partial registry credential pair' in deploy
     assert 'registry authentication failed' in deploy
     assert 'pulled image digest does not match requested reference' in deploy
-    assert deploy.index('pulled image digest does not match requested reference') < deploy.index('cat > "$candidate_release_env"')
-    assert deploy.index('image revision does not match requested source SHA') < deploy.index('cat > "$candidate_release_env"')
+    assert deploy.index('pulled image digest does not match requested reference') < deploy.index(
+        'cat > "$candidate_release_env"'
+    )
+    assert deploy.index('image revision does not match requested source SHA') < deploy.index(
+        'cat > "$candidate_release_env"'
+    )
