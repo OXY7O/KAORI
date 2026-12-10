@@ -53,6 +53,25 @@ binding remains mandatory; a merged host change is not permission to substitute
 scripts for an already installed older release. Upgrade and unattended delivery
 remain separately fenced under #6282.
 
+## Routine release checkpoint boundary (#6295)
+
+The existing paired checkpoint remains a quiesced application/provider backup.
+Its payload writer requires exactly PostgreSQL and Redis running before and
+after capture; the provider, web, workers and Beat must be stopped. The
+existing source-stop, certificate custody, private checksum manifest and
+independent restore contract remain unchanged. Separating payload creation
+from shutdown does not qualify an online provider checkpoint.
+
+Routine unattended app/schema delivery must avoid restarting the Shamir-sealed
+provider, but preserving its running state is not sufficient to prove a
+recoverable application/provider pair. Before admitting that path, prove
+cross-database consistency, immutable startup selectors, external-writer
+exclusion, provider state and recovery on an independent target. If a provider
+restart is required, the deployment remains operator-assisted. Never transfer
+unseal shares into GitHub Actions, substitute a database-only backup, or
+silently reuse the quiesced checkpoint format for a live provider. Existing
+qualification, one-shot upgrade and automation fences remain in force.
+
 ## Implementation boundary
 
 This directory contains the first-party boundary and narrowly scoped legacy inspection/cleanup planning. The canonical server installer owns native installation. Subsequent issue-owned increments may add release/edge reconciliation helpers only when existing tools cannot perform those functions safely. Reuse existing CLI, server verifiers, edge tooling, and CI gates. Do not introduce a second runtime Compose model or redundant validation framework. A one-time cleanup helper is never a normal installer, CI job, or general lifecycle command.
