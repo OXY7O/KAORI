@@ -385,7 +385,16 @@ def test_post_beat_cloud_finalize_preserves_original_identity():
     assert 'expected complete running post-Beat topology' in source
     assert source.index('compare_startup_material') < source.index('verify_all')
     assert source.index('verify_all') < source.index('record "$finalization"')
-    assert source.index('record "$finalization"') < source.index('record "$qualified"') < source.index('rm -- "$pending"')
-    for forbidden in ('operator init', 'native-storage prepare', 'native-startup-provision',
-                      'db-bootstrap-admin', 'up -d', 'force-recreate', 'drain'):
+    assert (
+        source.index('record "$finalization"') < source.index('record "$qualified"') < source.index('rm -- "$pending"')
+    )
+    for forbidden in (
+        'operator init',
+        'native-storage prepare',
+        'native-startup-provision',
+        'db-bootstrap-admin',
+        'up -d',
+        'force-recreate',
+        'drain',
+    ):
         assert forbidden not in source
