@@ -8,7 +8,7 @@ OCI_SOURCE_EXPECTED='https://github.com/OXY7O/KAORI'
 OCI_TITLE_EXPECTED='KAORI'
 OCI_DESCRIPTION_EXPECTED='Knowledge, Automation, Operations, Resilience & Intelligence'
 OCI_DOCUMENTATION_EXPECTED='https://github.com/OXY7O/KAORI#readme'
-OCI_LICENSES_EXPECTED='LicenseRef-KAORI-Internal-Use'
+OCI_LICENSES_EXPECTED='Apache-2.0'
 
 registry_digest() {
   local ref="${1:?image reference required}"

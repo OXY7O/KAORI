@@ -21,6 +21,7 @@ def test_production_stage_uses_explicit_runtime_allowlist() -> None:
     expected_copy_contracts = (
         'COPY --chown=kaori:kaori app /app/app',
         'COPY --chown=kaori:kaori migrations /app/migrations',
+        'COPY --chown=kaori:kaori LICENSE NOTICE /app/',
         'COPY --chown=kaori:kaori run.py celery_worker.py gunicorn.conf.py /app/',
         'COPY --chown=kaori:kaori \\\n    scripts/wait_for_db.py \\\n    scripts/validate_production_env.py \\\n    scripts/server_database_boundary.py \\\n    scripts/server_migrate_db.sh \\\n    scripts/server_native_migrate.py \\\n    scripts/report_native_publication.py \\\n    scripts/report_publication_handoff_writer.py \\\n    scripts/openbao_native_recovery.py \\\n    /app/scripts/',
     )
