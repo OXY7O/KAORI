@@ -109,3 +109,35 @@ def test_stable_promotion_remains_digest_preserving() -> None:
     assert 'source_ref="${REGISTRY_IMAGE}@${RC_IMAGE_DIGEST}"' in stable
     assert 'Promote Digest' in stable
     assert 'docker buildx imagetools create' in stable
+
+
+def test_rc_registry_identity_is_resolved_only_in_protected_publisher() -> None:
+    workflow = read('.github/workflows/publish-staging-image.yml')
+    gate, publisher = workflow.split('  publish:\n', 1)
+    publisher, automatic = publisher.split('  request-auto-deployment:\n', 1)
+
+    assert 'KAORI_DOCKER_REGISTRY_HOST' not in gate
+    assert 'candidate_image:' not in gate
+    assert 'packages: write' not in gate
+    assert 'packages: write' not in automatic
+    assert 'environment:\n      name: staging' in publisher
+    assert 'packages: write' in publisher
+    assert 'ghcr.io/oxy7o/kaori' in publisher
+    assert 'CANDIDATE_IMAGE=%s:%s' in publisher
+    assert 'GHCR_TOKEN: ${{ github.token }}' in publisher
+    assert '--username "$GITHUB_ACTOR" --password-stdin' in publisher
+
+
+def test_rc_registry_authentication_is_isolated_from_runner_credentials() -> None:
+    workflow = read('.github/workflows/publish-staging-image.yml')
+
+    assert 'mktemp -d "$RUNNER_TEMP/kaori-rc-registry.XXXXXXXX"' in workflow
+    assert 'DOCKER_CONFIG=%s' in workflow
+    assert 'KAORI_RC_DOCKER_CONFIG=%s' in workflow
+    assert 'docker --config "$auth_dir" login' in workflow
+    assert '$HOME/.docker:/root/.docker' not in workflow
+    assert workflow.count('--volume "$KAORI_RC_DOCKER_CONFIG:/root/.docker:ro"') >= 4
+    assert 'Remove Isolated Registry Authentication' in workflow
+    assert 'rm -rf -- "$auth_dir"' in workflow
+    assert 'if [[ "$REGISTRY_HOST" == ghcr.io ]]; then' in workflow
+    assert 'Missing legacy registry password' in workflow

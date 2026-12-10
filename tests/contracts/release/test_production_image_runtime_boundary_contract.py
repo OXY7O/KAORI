@@ -106,3 +106,23 @@ def test_base_stage_refreshes_and_verifies_inherited_bookworm_packages() -> None
     assert 'ge "$PAM_MIN_VERSION" || exit 1;' in update
     assert 'ge "$LIBZSTD1_MIN_VERSION"' in update
     assert 'ge "$ZLIB1G_MIN_VERSION"' in update
+
+
+def test_base_stage_refreshes_util_linux_and_glibc_security_floors() -> None:
+    base_stage = DOCKERFILE.read_text(encoding='utf-8').split('FROM base AS development', maxsplit=1)[0]
+    update = base_stage.split('RUN apt-get update', maxsplit=1)[1]
+    refresh = update.split('&& apt-get install -y --no-install-recommends', maxsplit=2)[1]
+    util_packages = ('libblkid1', 'libmount1', 'libsmartcols1', 'libuuid1', 'mount', 'util-linux', 'util-linux-extra')
+    glibc_packages = ('libc-bin', 'libc6')
+
+    for package in ('bsdutils', *util_packages, *glibc_packages):
+        assert package in refresh.split()
+
+    assert 'ARG UTIL_LINUX_MIN_VERSION=2.38.1-5+deb12u4' in base_stage
+    assert 'ARG BSDUTILS_MIN_VERSION=1:2.38.1-5+deb12u4' in base_stage
+    assert 'ARG GLIBC_MIN_VERSION=2.36-9+deb12u15' in base_stage
+    assert 'ge "$BSDUTILS_MIN_VERSION"' in update
+    assert f'for util_package in {" ".join(util_packages)}; do' in update
+    assert 'ge "$UTIL_LINUX_MIN_VERSION" || exit 1;' in update
+    assert f'for glibc_package in {" ".join(glibc_packages)}; do' in update
+    assert 'ge "$GLIBC_MIN_VERSION" || exit 1;' in update

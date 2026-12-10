@@ -185,8 +185,52 @@ Both configured staging and production selectors may still resolve to the same c
 
 ### Automatic staging release train (#5243)
 
-- Repository Actions variable `KAORI_APP_AUTO_STAGING_ENABLED=true` explicitly activates the protected `kaori/staging` push train; missing, false or any other value disables it. Leave unset on first source admission. Confirm the native `staging` Environment branch restrictions, credentials, effective configured target, maintenance scope and recovery readiness before enabling. Do not override this variable inconsistently at Environment scope; use the repository variable as the activation authority. To disable, set it to false; cancel queued/in-progress requests before host mutation if immediate cessation is required.
+- Protected GitHub Environment `staging` variable `KAORI_APP_AUTO_STAGING_ENABLED=true` explicitly activates the protected `kaori/staging` push train; missing, false or any other value disables it. Follow the Website protected runner-side activation resolver. Do not use organization or repository fallbacks: verify those scopes have no variable of this name. During migration, keep the repository variable false until this source is admitted; set the staging Environment variable false, remove the obsolete repository variable only after admitted source and operator readback, and keep staging disabled until hosted readiness and maintenance authority are accepted. Confirm native Environment branch restrictions, credentials, effective target and recovery before enabling. Cancel/drain active requests and verify remote processes have stopped if immediate cessation is required.
 - The existing publisher waits for exact post-merge staging Full Admission, serializes RC publication and preserves signed immutable evidence. Only newly published RCs from activated staging pushes request deployment; manual publication and `kaori/rc-request` remain publication-only fallback. Already-published source does not allocate another RC or automatically redeploy.
-- Only the successful publication job can dispatch the existing staging deployment with exact candidate tag and publisher run ID. The receiver validates the pinned workflow path, push event, branch, SHA, successful terminal run, exact tag and artifact digest. Recheck current staging and activation before privileged host work; no automatic main/stable release or retired push-to-host path. The request is not deployment success.
+- The protected staging dispatch job rechecks the activation variable on its runner after successful publication and requests the existing deployment with exact candidate tag and publisher run ID. The receiver validates the pinned workflow path, push event, branch, SHA, successful terminal run, exact tag and artifact digest. Recheck current staging and activation before privileged host work; no automatic main/stable release or retired push-to-host path. The request is not deployment success.
 - Manual recovery remains the existing staging dispatch with exact candidate tag and empty publisher run ID. If the automatic request job fails after publication, inspect the failure and rerun the failed job only after confirming the exact source and target remain current. Do not rerun successful host mutation blindly; inspect actual deployment receipt and rollback readiness first.
 - Automatic qualification requires real hosted evidence after activation and separate Human Acceptance. This source change does not authorize a migration or a shared-target maintenance window by itself.
+
+
+### Organization-owned Application registry migration (#5973)
+
+The approved distribution destination is `ghcr.io/oxy7o/kaori` under #5972.
+The RC source gate resolves the immutable source and candidate tag without
+Environment credentials or registry configuration. The protected staging
+publisher resolves the configured registry identity, requires the canonical
+Application package when GHCR is selected, and authenticates with its
+job-scoped GitHub token and publisher-only package-write permission. Its
+push, pull and Cosign operations use isolated temporary Docker credentials;
+runner-level upstream authentication is not rewritten or logged out. The
+legacy provider path remains available during the governed transition.
+
+Stable preflight reads the registry-qualified immutable identity from the
+accepted RC release evidence without accessing production configuration.
+The approved production job must match that exact registry and image before
+read-only runtime verification or publication. Stable promotion uses the same
+digest without rebuilding; GHCR writes use its job-scoped token and isolated
+Docker/Cosign authentication. Consumer authentication remains separate from
+publisher write credentials. Until authorized public distribution is proven,
+use dedicated Environment secrets `KAORI_GHCR_READ_USERNAME` and
+`KAORI_GHCR_READ_TOKEN` (operator-managed account/token with read:packages only
+and access to the approved package). Do not reuse a publishing token, or the
+legacy Docker Hub secret pair for GHCR. The protected deployment job matches
+the requested digest-qualified image to configured registry identity before
+forwarding only the selected reader credentials over pinned SSH. The existing
+host adapter already isolates login and pulls the immutable digest. Credential
+preflight checks login without host mutation; the stable runtime gate also
+requires the exact accepted manifest to be readable. Initial login alone is
+not proof of package access. Cross-registry previous-receipt recovery remains
+an explicit separate gate; do not bypass the existing same-registry rollback
+verification or the database backup requirement.
+
+These publisher increments are not cutover authority. Keep automatic staging
+activation disabled. Before setting Environment registry values, complete
+#5973 review/admission of stable promotion, consumer read access, credential
+preflight and deployment/recovery compatibility. Verify package creation and
+repository linkage, rights and approved visibility separately; the Application
+internal-use license does not inherit the Website's public pull decision.
+Use independently scoped reader access for private consumers and never send
+the publisher write token to a host. Preserve historical Docker Hub receipts,
+artifacts and recovery authority; do not rewrite tags or delete credentials
+before the applicable acceptance and #5974 retirement gates.

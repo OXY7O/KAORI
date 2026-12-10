@@ -46,8 +46,39 @@ backup_file="$(tr -d '\r\n' < "$previous_backup_file")"
 [[ "$previous_version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?$ ]] || fail 'recorded previous release version is invalid'
 [[ -n "$backup_file" && -f "$backup_file" ]] || fail 'recorded rollback backup does not exist'
 
+# Resolve the previous artifact's registry, not the currently configured publisher.
+# Consume the existing deploy.sh stdin contract before database mutation. Credentials
+# must be scoped to the previous registry; never forward a GHCR publisher token.
+[[ "$previous_image_ref" =~ ^[a-zA-Z0-9.-]+(:[0-9]+)?/[a-z0-9._/-]+@sha256:[0-9a-f]{64}$ ]] ||
+  fail 'recorded previous image must include an explicit registry host'
+registry_host="${previous_image_ref%%/*}"
+registry_user=''
+registry_password=''
+IFS= read -r registry_user || fail 'previous registry username was not supplied on stdin'
+IFS= read -r registry_password || fail 'previous registry password was not supplied on stdin'
+[[ -n "$registry_user" && -n "$registry_password" ]] || fail 'previous registry credentials are empty'
+
+(
+  umask 077
+  DOCKER_CONFIG="$(mktemp -d)" || fail 'unable to isolate previous registry authentication'
+  [[ -n "$DOCKER_CONFIG" && -d "$DOCKER_CONFIG" && ! -L "$DOCKER_CONFIG" ]] ||
+    fail 'unsafe previous registry authentication directory'
+  export DOCKER_CONFIG
+  trap 'rm -rf -- "$DOCKER_CONFIG"' EXIT
+  printf '%s\n' "$registry_password" |
+    docker login "$registry_host" --username "$registry_user" --password-stdin >/dev/null 2>&1 ||
+    fail 'previous registry authentication failed before database restore'
+  docker pull "$previous_image_ref" >/dev/null 2>&1 ||
+    fail 'previous immutable image is unavailable before database restore'
+  [[ "$(docker image inspect --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}' "$previous_image_ref")" == "$previous_source_sha" ]] ||
+    fail 'previous immutable image source does not match recorded release'
+) || fail 'previous release registry precheck failed; database restore not started'
+printf '%s\n' 'Previous immutable image availability and source identity verified.' >&2
+
 printf '%s\n' 'Restoring reviewed pre-migration database backup before image rollback.' >&2
 bash "$SCRIPT_DIR/restore.sh" "$backup_file"
 
 printf '%s\n' 'Database restore completed; redeploying previous immutable release.' >&2
-exec bash "$SCRIPT_DIR/deploy.sh" "$previous_image_ref" "$previous_source_sha" "$previous_version"
+printf '%s\n' "$registry_user" "$registry_password" |
+  bash "$SCRIPT_DIR/deploy.sh" "$previous_image_ref" "$previous_source_sha" "$previous_version"
+unset registry_password registry_user
