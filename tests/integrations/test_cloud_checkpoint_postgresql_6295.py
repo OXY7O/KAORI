@@ -123,7 +123,9 @@ def test_provider_fence_rollback_releases_writer(checkpoint_databases):
         with provider.begin() as writer:
             writer.exec_driver_sql("SET LOCAL lock_timeout = '100ms'")
             writer.exec_driver_sql("UPDATE public.openbao_kv_store SET value = decode('03', 'hex')")
-            assert writer.exec_driver_sql("SELECT encode(value, 'hex') FROM public.openbao_kv_store").scalar_one() == '03'
+            assert (
+                writer.exec_driver_sql("SELECT encode(value, 'hex') FROM public.openbao_kv_store").scalar_one() == '03'
+            )
 
 
 def test_exported_snapshot_is_not_shared_across_application_and_provider_databases(checkpoint_databases):
