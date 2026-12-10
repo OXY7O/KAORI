@@ -138,6 +138,7 @@ def test_exported_snapshot_is_not_shared_across_application_and_provider_databas
                 importer.exec_driver_sql('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY')
                 importer.exec_driver_sql('SET TRANSACTION SNAPSHOT %s', (snapshot,))
 
+
 @pytest.mark.parametrize('loss', ['terminated', 'idle-timeout'])
 def test_provider_fence_loss_releases_writer_and_invalidates_owner(checkpoint_databases, loss):
     _, provider = checkpoint_databases
