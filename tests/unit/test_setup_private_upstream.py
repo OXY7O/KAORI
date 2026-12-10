@@ -32,9 +32,17 @@ def test_observe_only_running_target_web(monkeypatch, running, project, service,
 
 def test_cloud_private_upstream_observes_only_permanent_web(monkeypatch):
     target = 'kaori-app-cloud'
-    inspect = Mock(return_value='\n'.join(json.dumps(x) for x in (
-        True, target, 'web', {'IPAddress': '172.22.0.8'},
-    )))
+    inspect = Mock(
+        return_value='\n'.join(
+            json.dumps(x)
+            for x in (
+                True,
+                target,
+                'web',
+                {'IPAddress': '172.22.0.8'},
+            )
+        )
+    )
     monkeypatch.setattr(private_upstream.subprocess, 'check_output', inspect)
     assert private_upstream.observe(target) == {'ip': '172.22.0.8', 'port': 5000, 'network': target}
     assert inspect.call_args.args[0][-1] == target + '-web-1'

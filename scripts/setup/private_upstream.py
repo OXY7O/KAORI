@@ -16,10 +16,9 @@ PORT = 5000
 
 
 def observe(target: str) -> dict:
-    if (
-        target != 'kaori-app-cloud'
-        and not re.fullmatch(r'kaori-app-uat-[a-z0-9]+(?:-[a-z0-9]+)*', target)
-    ) or len(target) > 48:
+    if (target != 'kaori-app-cloud' and not re.fullmatch(r'kaori-app-uat-[a-z0-9]+(?:-[a-z0-9]+)*', target)) or len(
+        target
+    ) > 48:
         raise ValueError('Invalid isolated application target.')
     result = {'ip': '', 'port': PORT, 'network': target}
     template = (

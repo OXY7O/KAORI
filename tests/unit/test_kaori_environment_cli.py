@@ -51,8 +51,17 @@ def test_environment_rejects_ambiguous_or_noninteractive_requests(args):
 )
 def test_cloud_rejects_conflicting_mode_target_registry_or_profile(mode, target, registry, extra):
     result = cli(
-        'install', mode, '--target', target, '--image', registry + '@sha256:' + 'a' * 64,
-        '--source', 'b' * 40, '--release', 'v0.3.0-rc.19', *extra,
+        'install',
+        mode,
+        '--target',
+        target,
+        '--image',
+        registry + '@sha256:' + 'a' * 64,
+        '--source',
+        'b' * 40,
+        '--release',
+        'v0.3.0-rc.19',
+        *extra,
     )
     assert result.returncode != 0 and 'ABORT' in result.stderr
     assert 'NATIVE_HOST_PREPARED' not in result.stdout
@@ -60,13 +69,26 @@ def test_cloud_rejects_conflicting_mode_target_registry_or_profile(mode, target,
 
 def test_cloud_accepts_only_private_interactive_first_party_install():
     result = cli(
-        'install', '--cloud', '--target', 'kaori-app-cloud',
-        '--image', 'ghcr.io/oxy7o/kaori@sha256:' + 'a' * 64,
-        '--source', 'b' * 40, '--release', 'v0.3.0-rc.19',
-        '--postgres-image', 'docker.io/library/postgres@sha256:' + 'c' * 64,
-        '--redis-image', 'docker.io/library/redis@sha256:' + 'd' * 64,
-        '--provider-image', 'docker.io/openbao/openbao@sha256:' + 'e' * 64,
-        '--hostname', 'app.kaori.cloud', '--admin-email', 'admin@kaori.cloud',
+        'install',
+        '--cloud',
+        '--target',
+        'kaori-app-cloud',
+        '--image',
+        'ghcr.io/oxy7o/kaori@sha256:' + 'a' * 64,
+        '--source',
+        'b' * 40,
+        '--release',
+        'v0.3.0-rc.19',
+        '--postgres-image',
+        'docker.io/library/postgres@sha256:' + 'c' * 64,
+        '--redis-image',
+        'docker.io/library/redis@sha256:' + 'd' * 64,
+        '--provider-image',
+        'docker.io/openbao/openbao@sha256:' + 'e' * 64,
+        '--hostname',
+        'app.kaori.cloud',
+        '--admin-email',
+        'admin@kaori.cloud',
     )
     assert result.returncode != 0 and 'private interactive terminal required' in result.stderr
     assert 'NATIVE_HOST_PREPARED' not in result.stdout
