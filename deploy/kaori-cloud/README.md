@@ -94,6 +94,43 @@ tests, not evidence of actual OpenBao backup or restoration. No live-provider
 capture action, eligible receipt, shared-edge mutation or upgrade dispatch is
 introduced in this increment. The offline checkpoint format remains unchanged.
 
+### Isolated provider-preserving rehearsal gates
+
+Fence termination and idle-transaction expiry must be treated as loss of
+capture authority, even if both dump commands return successfully. The
+PostgreSQL fixture exercises both failure modes and verifies that the
+original fence connection is invalidated and writes resume. A successor
+capture implementation must use a hard elapsed-time deadline covering both
+dumps, check the original lock-owning transaction before accepting either
+payload, and discard eligibility on loss, timeout or ambiguous completion.
+An idle timeout alone is not a hard capture deadline.
+
+Qualify the following in order using a fresh, independently owned disposable
+native target and the existing pinned provider, PostgreSQL, TLS, role and
+operator-custody contracts. Do not use the permanent Cloud target or copy
+its state. This is an acceptance matrix, not an executable online checkpoint
+or authorization to bypass the existing lifecycle.
+
+| Gate | Required runtime evidence |
+| --- | --- |
+| Preflight | Exact source and image digests, isolated project and database ownership, private networking, original independent Shamir custody, active provider UUID and exact startup selectors |
+| Writer exclusion | Drain app writers and exclude external writes; acquire the provider fence with NOWAIT; confirm the original transaction owns the expected table lock |
+| Provider continuity | Under the bounded fence, measure authenticated read and health behavior, observe contention from a synthetic provider write, and verify no restart, seal or identity change |
+| Paired capture | Use the canonical PostgreSQL container's matching-version dump tools and existing private payload contract; record both archive identities, checksums and elapsed fence duration; verify continuous fence ownership until capture is complete |
+| Failure cases | Existing writer, lost lock session, deadline, failed dump and ambiguous completion must produce no eligible checkpoint or migration dispatch; verify writer release and provider health |
+| Independent recovery | Fence and stop the disposable source before restoring into independently prepared empty storage; use original shares under human custody, verify original provider UUID, startup values/selectors, synthetic app/provider consistency and existing recovery admission gates |
+| Operational acceptance | Observe post-fence provider writes and service recovery, preserve sanitized evidence only, obtain independent review; retain default-off automatic deployment |
+
+The existing native-server-v2 writer and restore path require the stopped
+source boundary. No live capture format, runtime action, or recovery
+eligibility is implemented by this matrix. Do not pass an experimental
+archive into the existing restore command as an admitted native checkpoint.
+Actual provider health, backup and independent restoration remain pending
+until separately implemented and exercised. Use the existing native
+[recovery authority](../server/secret-store/INDEPENDENT_RECOVERY.md) and
+[lifecycle guidance](../server/secret-store/LIFECYCLE.md) for the isolated
+target and independent custody; never initialize a restored provider.
+
 ## Implementation boundary
 
 This directory contains the first-party boundary and narrowly scoped legacy inspection/cleanup planning. The canonical server installer owns native installation. Subsequent issue-owned increments may add release/edge reconciliation helpers only when existing tools cannot perform those functions safely. Reuse existing CLI, server verifiers, edge tooling, and CI gates. Do not introduce a second runtime Compose model or redundant validation framework. A one-time cleanup helper is never a normal installer, CI job, or general lifecycle command.
