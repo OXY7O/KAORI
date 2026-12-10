@@ -426,14 +426,14 @@ set -Eeuo pipefail
 project="$1"
 action="$2"
 KAORI_NETWORK_NAME=private
-networks="$4"
-aliases="$5"
+mock_networks="$4"
+mock_aliases="$5"
 fail() { echo "$*" >&2; exit 1; }
 docker() {
   [[ "$1" = inspect && "$2" = --format && "$4" = test-container ]] || exit 99
   case "$3" in
-    *Aliases*) printf '%s\n' "$aliases" ;;
-    *Networks*) printf '%s\n' "$networks" ;;
+    *Aliases*) printf '%s\n' "$mock_aliases" ;;
+    *Networks*) printf '%s\n' "$mock_networks" ;;
     *) exit 99 ;;
   esac
 }
