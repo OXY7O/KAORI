@@ -22,6 +22,7 @@ Existing native candidate compatibility only (not normal fresh onboarding):
 Fresh install uses Local storage; ordinary static credentials are configured
 in KAORI UI after qualification. Database S3 cutover is not yet admitted.
 First-party Cloud: install --cloud --target kaori-app-cloud (exact artifact and bundled profile options)
+               finalize-install --cloud (original identity, --to reviewed host source)
                Requires app.kaori.cloud and a clean checkout; no public edge mutation.
 Fresh install: install --qualification --target kaori-app-uat-NAME (same identity flags)
                --postgres-image DIGEST OR --external-postgres-input-dir ABSOLUTE_PATH
@@ -123,7 +124,7 @@ fi
 case "$command_name" in
   registration-enroll|registration-cycle|registration-status|registration-schedule|registration-recover)
     abort 'legacy registration command retired; native identity recovery requires qualification (#5968)' ;;
-  prepare|prepare-recovery|report-publish|report-verify|report-stage|report-activate|archive-publish|archive-verify|archive-activate|ldap-publish|ldap-verify|preflight|install|start|stop|restart|doctor|backup|restore|resume|resume-install|upgrade|rollback|stop-failed-upgrade|version|upgrade-check) ;;
+  prepare|prepare-recovery|report-publish|report-verify|report-stage|report-activate|archive-publish|archive-verify|archive-activate|ldap-publish|ldap-verify|preflight|install|start|stop|restart|doctor|backup|restore|resume|resume-install|finalize-install|upgrade|rollback|stop-failed-upgrade|version|upgrade-check) ;;
   *) abort 'command is not admitted for the server candidate' ;;
 esac
 declare -A options=()
@@ -182,7 +183,7 @@ args=("$image" "$sha" "$release")
 if [[ "$cloud" = true ]]; then
   [[ "$target" = kaori-app-cloud && "$image" = ghcr.io/oxy7o/kaori@sha256:* ]] ||
     abort 'Cloud requires the permanent first-party target and GHCR artifact'
-  case "$command_name" in install|start|stop|restart|doctor|preflight) ;; *) abort 'Cloud lifecycle action not admitted' ;; esac
+  case "$command_name" in install|start|stop|restart|doctor|preflight|finalize-install) ;; *) abort 'Cloud lifecycle action not admitted' ;; esac
   [[ ! -v 'options[--external-postgres-input-dir]' && ! -v 'options[--local-port]' &&
      ! -v 'options[--customer-env]' ]] || abort 'Cloud requires bundled PostgreSQL and private upstream'
   if [[ "$command_name" = install ]]; then
@@ -196,7 +197,7 @@ prepare_fresh=false
 if [[ "$global_fresh" = true ]]; then
   [[ "$cloud" = true || "$target" =~ ^kaori-app-uat-[a-z0-9]+(-[a-z0-9]+)*$ ]] ||
     abort 'Installation requires a dedicated application instance'
-  case "$command_name" in install|start|stop|restart|doctor|preflight|version|upgrade-check) ;; *) abort 'fresh product qualification command not admitted' ;; esac
+  case "$command_name" in install|start|stop|restart|doctor|preflight|version|upgrade-check|finalize-install) ;; *) abort 'fresh product qualification command not admitted' ;; esac
   if [[ "$command_name" = install ]]; then
     prepare_fresh=true
     if [[ ! -v 'options[--tls-dir]' ]]; then options[--tls-dir]=auto; fi
@@ -255,6 +256,10 @@ case "$command_name" in
   restore|resume|rollback)
     [[ "${options[--checkpoint]:-}" = /* && ${#options[@]} = 5 ]] || abort 'one absolute checkpoint required'
     args+=("${options[--checkpoint]}") ;;
+  finalize-install)
+    [[ "$cloud" = true && ${#options[@]} = 5 && "${options[--to]:-}" =~ ^[0-9a-f]{40}$ ]] ||
+      abort 'Cloud finalization requires exact reviewed host source'
+    args+=("${options[--to]}") ;;
   upgrade|resume-install)
     [[ ${#options[@]} = 7 && "${options[--next-image]:-}" == */* &&
        "${options[--next-image]:-}" =~ @sha256:[0-9a-f]{64}$ &&

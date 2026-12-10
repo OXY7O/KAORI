@@ -382,6 +382,25 @@ committed only after full admission. An interrupted attempt is not retryable
 without independent inspection. Do not hand-edit receipts or use this path for
 an earlier failed provisioning boundary.
 
+### Interrupted post-Beat Cloud installation finalization (#6281)
+
+For an interrupted first-party bundled Cloud installation with all 15 core
+services already running and all three original independent operator receipts
+present, use the reviewed host-only descendant checkout and
+`./kaori finalize-install --cloud --target kaori-app-cloud --image IMAGE --source ORIGINAL_SHA --release ORIGINAL_VERSION --to HOST_SHA`.
+The original immutable candidate remains installed; the explicit host source
+must be a clean descendant containing only the bounded continuation delta.
+The existing lifecycle lock, private pending and host receipts, current provider
+cluster, exact recovery receipts, runtime inventory, storage, startup material,
+registration and full runtime verification are required. No initialization,
+migration, administrator creation, image replacement, or public activation is
+performed. Run in a durable private terminal; do not log custody input.
+The finalization receipt records the original binding and reviewed host source.
+Only after successful verification is the original qualification committed and
+the pending receipt removed. An interruption at receipt publication requires
+inspection, not manual receipt edits. This path is not a general repair or
+upgrade command.
+
 ### Report candidate private S3 trust (#5675)
 
 The isolated Report candidate defaults to SDK system trust. For an approved

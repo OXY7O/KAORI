@@ -15,7 +15,7 @@ if [[ "${!#}" = --authorized-install-target=* ]]; then
     { printf '%s\n' 'ABORT: private host administrator authorization required' >&2; exit 1; }
   set -- "${@:1:4}"
 fi
-[[ $# -eq 4 || ( $# -eq 5 && ( "$1" = --native-restore || "$1" = --native-resume || "$1" = --native-rollback || "$1" = --native-report-database-prepare || "$1" = --native-report-database-check-prepared || "$1" = --native-report-database-activate || "$1" = --native-report-database-rollback ) ) || ( $# -eq 7 && ( "$1" = --native-upgrade || "$1" = --native-resume-install ) ) ]] || { echo 'Usage: deploy.sh NATIVE_ACTION IMAGE SOURCE_SHA RELEASE_VERSION [CHECKPOINT | REPORT_DATABASE_REVISION | NEW_IMAGE NEW_SHA NEW_VERSION]' >&2; exit 1; }
+[[ $# -eq 4 || ( $# -eq 5 && ( "$1" = --native-finalize-install || "$1" = --native-restore || "$1" = --native-resume || "$1" = --native-rollback || "$1" = --native-report-database-prepare || "$1" = --native-report-database-check-prepared || "$1" = --native-report-database-activate || "$1" = --native-report-database-rollback ) ) || ( $# -eq 7 && ( "$1" = --native-upgrade || "$1" = --native-resume-install ) ) ]] || { echo 'Usage: deploy.sh NATIVE_ACTION IMAGE SOURCE_SHA RELEASE_VERSION [CHECKPOINT | REPORT_DATABASE_REVISION | NEW_IMAGE NEW_SHA NEW_VERSION]' >&2; exit 1; }
 action="$1"
 fresh_install_uat=false
 fresh_install_cloud=false
@@ -37,6 +37,7 @@ requested_checkpoint="${4:-}"
 case "$action" in
   --native-report-database-prepare|--native-report-database-check-prepared|--native-report-database-activate|--native-report-database-rollback) [[ $# -eq 4 && "$4" =~ ^[0-9a-f]{32}$ ]] || { echo "Exact Report database revision required" >&2; exit 1; }; report_database_revision="$4";;
   --native-restore|--native-resume|--native-rollback) [[ $# -eq 4 && -n "$requested_checkpoint" ]] || { echo "Absolute checkpoint required" >&2; exit 1; } ;;
+  --native-finalize-install) [[ $# -eq 4 && "$4" =~ ^[0-9a-f]{40}$ ]] || exit 1; finalize_source="$4" ;;
   --native-upgrade|--native-resume-install) [[ $# -eq 6 ]] || exit 1; next_identity=("$4" "$5" "$6") ;;
   *) [[ $# -eq 3 ]] || exit 1 ;;
 esac
@@ -72,9 +73,14 @@ if [[ "$fresh_install_cloud" = true || "$project" = kaori-app-cloud ]]; then
     fail 'Cloud target, profile or artifact differs'
   case "$action" in
     --native-install) [[ "$fresh_install_cloud" = true && "$fresh_install_authorized" = true ]] || fail 'explicit Cloud installation required' ;;
-    --native-start|--native-stop|--native-doctor) [[ "$fresh_install_cloud" = false ]] || fail 'invalid Cloud action' ;;
+    --native-start|--native-stop|--native-doctor|--native-finalize-install) [[ "$fresh_install_cloud" = false ]] || fail 'invalid Cloud action' ;;
     *) fail 'Cloud lifecycle action not admitted' ;;
   esac
+fi
+# Finalization uses a narrowly scoped reviewed host-only descendant; the
+# installed candidate image and its original source identity do not change.
+if [[ "$action" = --native-finalize-install ]]; then
+  [[ "$project" = kaori-app-cloud && "$external_postgres" = false ]] || fail 'Cloud finalization target required'
 fi
 # Candidate scripts and exact immutable image must come from the same checkout.
 if [[ -e "$ROOT_DIR/deployment-bundle.json" || -L "$ROOT_DIR/deployment-bundle.json" ]]; then
@@ -91,6 +97,7 @@ else
   checkout_sha="$(git -C "$ROOT_DIR" rev-parse HEAD)"
   expected_checkout="$sha"
   if [[ "$action" = --native-resume-install ]]; then expected_checkout="${next_identity[1]}"; fi
+  if [[ "$action" = --native-finalize-install ]]; then expected_checkout="$finalize_source"; fi
   [[ "$checkout_sha" = "$expected_checkout" ]] &&
     git -C "$ROOT_DIR" diff --quiet && git -C "$ROOT_DIR" diff --cached --quiet &&
     [[ -z "$(git -C "$ROOT_DIR" ls-files --others --exclude-standard)" ]] ||
@@ -1127,6 +1134,7 @@ case "$action" in
     cli_evidence 'Application services installed; verify first login and scheduled execution' 'NATIVE_EXTERNAL_INSTALL=PASS; human login and scheduled execution still required'
     ;;
   --native-resume-install) resume_pending_install ;;
+  --native-finalize-install) finalize_pending_cloud_install ;;
   --native-report-publish) publish_native_report_candidate ;;
   --native-report-verify) verify_native_report_candidate ;;
   --native-report-stage) stage_native_report_activation ;;
