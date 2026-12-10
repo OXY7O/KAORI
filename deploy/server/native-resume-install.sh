@@ -80,3 +80,70 @@ resume_pending_install() {
   rm -- "$pending"
   echo 'NATIVE_SERVER_INSTALL_RESUME=PASS; exact repaired image admitted; original infrastructure and custody preserved'
 }
+
+# Complete only an already-running, post-Beat Cloud installation. The
+# original candidate identity and all independent custody remain authoritative.
+# Called under the existing exclusive lifecycle lock.
+finalize_pending_cloud_install() {
+  local path changes receipt retirement_binding current_inventory expected_inventory
+  local finalization="$KAORI_STATE_DIR/native-install-finalized"
+  [[ "$project" = kaori-app-cloud && "$external_postgres" = false &&
+     "$report_active" = false && "$archive_active" = false ]] || fail 'fresh bundled Cloud profile required'
+  [[ "$finalize_source" != "$sha" ]] || fail 'distinct reviewed host continuation source required'
+  git -C "$ROOT_DIR" merge-base --is-ancestor "$sha" "$finalize_source" || fail 'continuation is not a descendant'
+  changes=$(git -C "$ROOT_DIR" diff --name-only "$sha" "$finalize_source") || fail 'continuation delta unavailable'
+  [[ -n "$changes" ]] || fail 'empty continuation delta'
+  while IFS= read -r path; do
+    case "$path" in
+      deploy/server/native-lifecycle.sh|deploy/server/native-resume-install.sh|deploy/server/deploy.sh|scripts/setup/environment.sh|deploy/server/README.md|tests/unit/test_native_setup_consolidation.py) ;;
+      *) fail 'continuation changes exceed host finalization scope' ;;
+    esac
+  done <<< "$changes"
+  private_checkpoint_file "$pending"
+  [[ "$(cat "$pending")" = "$binding" ]] || fail 'original pending install identity differs'
+  private_checkpoint_file "$KAORI_STATE_DIR/host-prepared"
+  [[ "$(cat "$KAORI_STATE_DIR/host-prepared")" = "$project $sha $image" ]] || fail 'host preparation identity differs'
+  for path in "$qualified" "$finalization" "$KAORI_STATE_DIR/native-install-repair-attempted" \
+    "$KAORI_STATE_DIR/host-recovery-intent" "$KAORI_STATE_DIR/native-recovery-fence" \
+    "$KAORI_STATE_DIR/native-upgrade-pending" "$KAORI_STATE_DIR/archive-activation-pending" \
+    "$KAORI_STATE_DIR/report-activation-pending"; do
+    [[ ! -e "$path" && ! -L "$path" ]] || fail 'conflicting qualification or transition; preserve state'
+  done
+  observe || fail 'provider unavailable'
+  [[ "$initialized" = true && "$sealed" = false ]] || fail 'original provider not active'
+  cluster="$observed_cluster"
+  retirement_binding=$(independent_retirement_binding) || fail 'original retirement binding unavailable'
+  for receipt in native-operator-enrollment-attempted native-operator-pre-retirement native-operator-post-retirement; do
+    private_checkpoint_file "$KAORI_STATE_DIR/$receipt"
+    printf '%s\n' "$retirement_binding" | cmp -s - "$KAORI_STATE_DIR/$receipt" ||
+      fail 'independent recovery evidence differs'
+  done
+  expected_inventory=$(printf '%s\n' "${infrastructure[@]}" "${app[@]}" | sort)
+  current_inventory=$(docker ps --filter "label=com.docker.compose.project=$project" \
+    --format '{{.Label "com.docker.compose.service"}}' | sort) || fail 'target inventory unavailable'
+  [[ "$current_inventory" = "$expected_inventory" ]] || fail 'expected complete running post-Beat topology'
+  verify_container_identity
+  confirm 'Finalize the existing private Cloud installation without replay or image replacement'
+  wait_infra
+  version_refs
+  verify_registration
+  compare_startup_material
+  verify_all
+  observe || fail 'provider unavailable after verification'
+  [[ "$initialized" = true && "$sealed" = false && "$observed_cluster" = "$cluster" ]] ||
+    fail 'provider identity changed during finalization'
+  verify_container_identity
+  current_inventory=$(docker ps --filter "label=com.docker.compose.project=$project" \
+    --format '{{.Label "com.docker.compose.service"}}' | sort) || fail 'target inventory unavailable'
+  [[ "$current_inventory" = "$expected_inventory" ]] || fail 'target inventory changed during finalization'
+  [[ "$(independent_retirement_binding)" = "$retirement_binding" ]] || fail 'retirement binding changed'
+  for receipt in native-operator-enrollment-attempted native-operator-pre-retirement native-operator-post-retirement; do
+    private_checkpoint_file "$KAORI_STATE_DIR/$receipt"
+    printf '%s\n' "$retirement_binding" | cmp -s - "$KAORI_STATE_DIR/$receipt" ||
+      fail 'independent recovery evidence changed'
+  done
+  record "$finalization" "$retirement_binding $finalize_source"
+  record "$qualified" "$binding $cluster"
+  rm -- "$pending"
+  echo 'NATIVE_CLOUD_INSTALL_FINALIZE=PASS; original image and independent custody preserved; no public activation'
+}

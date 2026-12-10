@@ -372,3 +372,20 @@ def test_local_proxy_retry_checks_namespace_before_and_after_comparison():
         assert body.index('require_running_native_proxy') < body.index('run --rm --no-deps -T')
         assert body.rindex('require_running_native_proxy') > body.index('run --rm --no-deps -T')
         assert body.rindex('require_running_native_proxy') < body.index('sleep 2')
+
+
+def test_post_beat_cloud_finalize_preserves_original_identity():
+    lifecycle = (SERVER / 'native-lifecycle.sh').read_text()
+    source = (SERVER / 'native-resume-install.sh').read_text().split('finalize_pending_cloud_install() {', 1)[1]
+    assert '--native-finalize-install) finalize_pending_cloud_install' in lifecycle
+    assert 'expected_checkout="$finalize_source"' in lifecycle
+    assert 'continuation changes exceed host finalization scope' in source
+    assert 'native-operator-post-retirement' in source
+    assert 'independent_retirement_binding' in source
+    assert 'expected complete running post-Beat topology' in source
+    assert source.index('compare_startup_material') < source.index('verify_all')
+    assert source.index('verify_all') < source.index('record "$finalization"')
+    assert source.index('record "$finalization"') < source.index('record "$qualified"') < source.index('rm -- "$pending"')
+    for forbidden in ('operator init', 'native-storage prepare', 'native-startup-provision',
+                      'db-bootstrap-admin', 'up -d', 'force-recreate', 'drain'):
+        assert forbidden not in source
