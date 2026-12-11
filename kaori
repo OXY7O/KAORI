@@ -411,8 +411,13 @@ if [[ "$command_name" = start || "$command_name" = stop || "$command_name" = res
   [[ -d "$state" && ! -L "$state" && "$(cat "$state/checkout")" = "$root" &&
      "$(cat "$state/install-mode")" = native && ! -e "$state/native-restore-pending" && -f "$state/installed-source" && -f "$state/cluster-id" ]] ||
     abort "lifecycle requires a completed native installation"
-  [[ "$(cat "$state/installed-source")" = "$(git -C "$root" rev-parse HEAD)" ]] ||
-    abort "checkout differs from installed source"
+  installed_sha=$(cat "$state/installed-source")
+  current_sha=$(git -C "$root" rev-parse HEAD)
+  if [[ "$installed_sha" != "$current_sha" ]]; then
+    [[ "$editor" = true && ( "$command_name" = start || "$command_name" = restart ) ]] &&
+      portable_editor_source_compatible "$installed_sha" "$current_sha" ||
+      abort "checkout differs from installed source"
+  fi
   cli_banner "Local lifecycle: $command_name"
   cli_field Target "$project"
   if [[ "$command_name" = stop || "$command_name" = restart ]]; then
