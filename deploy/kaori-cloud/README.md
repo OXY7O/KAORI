@@ -72,7 +72,7 @@ unseal shares into GitHub Actions, substitute a database-only backup, or
 silently reuse the quiesced checkpoint format for a live provider. Existing
 qualification, one-shot upgrade and automation fences remain in force.
 
-### Candidate: bounded PostgreSQL write fence
+### Rejected candidate: bounded PostgreSQL write fence
 
 The bundled provider stores encrypted values in
 `kaori_secret_store.public.openbao_kv_store`; the application uses a separate
@@ -84,7 +84,10 @@ payloads while writes are excluded, and release the lock before any migration
 or runtime verification. PostgreSQL permits concurrent readers under this
 lock, but provider writes may wait; live OpenBao health, lock duration and
 recovery must be verified on an isolated target. A failed or expired fence
-must not make any payload eligible for recovery.
+must not make any payload eligible for recovery. The actual provider
+continuity gate failed under a waiting writer; this candidate is rejected
+for unattended provider-preserving release upgrades. Do not dispatch
+capture or migration using this mechanism.
 
 The real PostgreSQL integration tests under #6295 use two uniquely named
 disposable databases in the existing isolated CI fixture. They exercise
@@ -131,7 +134,7 @@ until separately implemented and exercised. Use the existing native
 [lifecycle guidance](../server/secret-store/LIFECYCLE.md) for the isolated
 target and independent custody; never initialize a restored provider.
 
-### Disposable CI provider continuity candidate
+### Disposable CI provider continuity rejection
 
 The existing Full Admission functional lane starts a pinned OpenBao 2.7.3
 server with dedicated disposable PostgreSQL storage on an internal
@@ -142,8 +145,9 @@ fixture explicitly opts in; a non-CI invocation skips the provider case.
 
 The synthetic fixture creates a virgin Shamir provider in memory, initializes
 one synthetic KV path using a scoped token, and checks the active cluster
-identity, authenticated read access, actual provider-side PostgreSQL write
-contention, bounded SHARE lock ownership and successful writes after release.
+identity, authenticated read access before contention, actual provider-side
+PostgreSQL write contention, bounded SHARE lock ownership, the observed
+read-timeout failure mode and recovery after release.
 The generated single-share custody and root/token material are disposable
 test-only inputs; never use real recovery material, publish tokens, or
 persist it outside the fixture. The fixture deliberately uses private
@@ -155,13 +159,42 @@ Initial actual CI execution (#6299, candidate `7a5a2a8`,
 [Developer Check 48678485448](https://github.com/OXY7O/KAORI/actions/runs/48678485448))
 started the pinned provider and reached the authenticated KV read, but
 the GET exceeded the three-second read budget. The original failure did
-not distinguish the before-writer and waiting-writer read phases. Keep
-the continuity gate failed until the exact phase and cause are resolved;
-PostgreSQL read compatibility is not proof of provider API continuity.
-Do not extend the timeout or accept degraded provider reads merely to
-pass CI. Phase-specific diagnostics retain the existing time bounds.
+not distinguish the before-writer and waiting-writer read phases.
+Diagnostic candidate `6d40f84`
+([Developer Check 48684814511](https://github.com/OXY7O/KAORI/actions/runs/48684814511))
+isolated the failure to `fenced-with-waiting-writer`: baseline and
+pre-writer fenced reads succeeded, a provider RowExclusiveLock was
+observed waiting, and the health endpoint still reported the active
+cluster; the authenticated KV GET timed out at three seconds. Both CI
+routing contract fixes passed; focused pytest reported 8832 passed,
+23 skipped and one failed provider case. This establishes the
+availability failure, not the exact internal OpenBao lock implementation.
 
-This is provider-mechanism qualification only. Passing it will not admit a
+Retain the negative regression as
+`test_openbao_rejects_share_fence_continuity_when_writer_is_waiting`.
+It must reproduce the bounded read timeout while the original fence
+remains owned, show that direct SQL reads still work and verify recovery
+after release. An unexpected successful read requires reassessment, not
+automatic admission. A passing rejection test records a disqualified
+mechanism; the positive provider continuity gate remains unsatisfied.
+Do not extend the timeout or accept degraded reads merely to pass CI.
+
+### Successor investigation
+
+Before any online checkpoint implementation, evaluate a nonblocking
+consistent capture using PostgreSQL-native physical backup/WAL recovery
+of the common cluster, or a separately proven semantic quiescence
+boundary with consistent logical snapshots. Neither is admitted by this
+finding. A physical backup changes recovery scope to the entire database
+cluster (including roles and unrelated databases), and requires exact
+version, isolated restore, WAL completeness, access restrictions and
+cross-domain consistency evidence. Logical snapshots require proof of
+application/provider semantic consistency despite provider mutations.
+Keep the existing stopped-source checkpoint and independent operator
+custody authoritative until a successor passes the full recovery gates.
+No routine Shamir input may enter automation.
+
+This is provider-mechanism rejection evidence only. Passing it will not admit a
 live checkpoint format or establish paired backup, independent recovery,
 native deployment UAT or permission to enable automatic staging deployment.
 
