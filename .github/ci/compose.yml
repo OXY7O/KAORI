@@ -21,6 +21,39 @@ services:
       timeout: 5s
       retries: 20
 
+  checkpoint-postgres:
+    profiles: ["checkpoint"]
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: checkpoint_fixture
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+    volumes:
+      - ./checkpoint-postgres.sql:/docker-entrypoint-initdb.d/01-checkpoint.sql:ro
+    networks: [checkpoint_fixture]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres -d checkpoint_fixture"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  checkpoint-openbao:
+    profiles: ["checkpoint"]
+    image: docker.io/openbao/openbao@sha256:ba4b133eb9586630024e71a617e66f37f29cc3534cdd46a6233e098ceded8dc9
+    command: ["server"]
+    environment:
+      SKIP_CHOWN: "1"
+      BAO_PG_CONNECTION_URL: postgresql://checkpoint_provider:checkpoint_fixture@checkpoint-postgres:5432/checkpoint_fixture?sslmode=disable
+    volumes:
+      - ./checkpoint-openbao.hcl:/openbao/config/checkpoint.hcl:ro
+    networks: [checkpoint_fixture]
+    depends_on:
+      checkpoint-postgres:
+        condition: service_healthy
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: "no"
+
   ci:
     build:
       context: ../..
@@ -29,6 +62,7 @@ services:
     working_dir: /workspace
     user: "${CI_UID:-1000}:${CI_GID:-1000}"
     command: ["sleep", "infinity"]
+    networks: [default, checkpoint_fixture]
     volumes:
       - ../..:/workspace
     environment: &ci_environment
@@ -123,3 +157,7 @@ services:
     profiles: ["dast"]
     volumes:
       - ../../tmp/ci-artifacts/zap:/zap/wrk
+
+networks:
+  checkpoint_fixture:
+    internal: true
