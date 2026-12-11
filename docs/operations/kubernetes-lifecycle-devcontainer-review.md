@@ -221,6 +221,28 @@ open SSH, retrieve credentials or produce a signature. The stock
 Dev Container runServices do not start the dedicated automation worker;
 do not repurpose another queue or treat a web shell as worker attestation.
 
+### Independent runtime admission evidence (#4799)
+
+The internal admission reader verifies an independent signed decision against
+the current locked activation request, three-host preparation and exact worker
+measurement. The selector binds the existing profile and remote candidate
+pins, worker and runtime identities, maker/checker, and the preparation and
+measurement fingerprints. The admission key must be distinct from the
+measurement key and from a credential-transition key when present. The
+canonical receipt must be time-bounded by the current preparation and name
+source-acceptance and target-authority references. They are issuer assertions,
+not claims that the UI, a Draft or a successful QA run supplied approval.
+
+For offline Dev Container verification, run the existing activation,
+preparation and measurement suites plus
+`tests/integrations/test_remote_runtime_admission_4799.py`. Check that missing
+or rotated authority, changed preparation, wrong source and stale receipt
+produce no evidence. Even a valid fixture receipt cannot activate a
+connection, dispatch a worker, authorize SSH or allow mutation. Source
+acceptance, actual worker/target authority and a separately reviewed atomic
+consumer are prerequisites for real pilot access; do not seed a test signer
+or manually toggle the connection to bypass them.
+
 ### Runtime activation request boundary (#5466)
 
 The internal `request_remote_runtime_activation` service now records a
