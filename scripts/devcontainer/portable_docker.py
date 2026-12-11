@@ -531,8 +531,24 @@ def split_compose_command(args: list[str], project: str) -> tuple[list[str], lis
         'unreviewed Compose operation',
     )
     if suffix[0] == 'build':
+        editor_build = [
+            'build',
+            'workspace',
+            'inventory-worker',
+            'registry-security-worker',
+            'maintenance-worker',
+            'runtime-worker',
+            'validation-worker',
+            'analytics-worker',
+            'reports-worker',
+            'forecasting-worker',
+            'resolver-execution-worker',
+            'resolver-maintenance-worker',
+            'beat',
+        ]
         require(
-            profile == ['--profile', 'operator-bootstrap'] and suffix == ['build'], 'unreviewed portable image prebuild'
+            profile == ['--profile', 'operator-bootstrap'] and suffix in (['build'], editor_build),
+            'unreviewed portable image prebuild',
         )
     return profile, suffix
 
