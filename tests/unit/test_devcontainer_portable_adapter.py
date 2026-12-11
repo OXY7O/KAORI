@@ -527,7 +527,14 @@ def test_portable_prebuild_is_exact_and_precedes_provider_initialization():
         ('docs/notes.md', 0),
         ('tests/test_example.py', 0),
         ('.github/workflows/check.yml', 0),
+        ('app/templates/example.html', 0),
+        ('app/static/js/example.js', 0),
+        ('frontend/styles.css', 0),
+        ('app/kubernetes/example.py', 0),
+        ('app/artifact_registry/example.py', 0),
         ('app/models/example.py', 1),
+        ('app/security/example.py', 1),
+        ('requirements/base.txt', 1),
         ('migrations/versions/old.py', 1),
         ('Dockerfile', 1),
         ('.devcontainer/initialize-native.sh', 1),
@@ -581,4 +588,80 @@ def test_portable_editor_source_compatibility(tmp_path, path, expected):
     (root / 'tracked').write_text('dirty')
     assert probe() != 0
     assert git('rev-parse', 'HEAD') == current
+
+def test_portable_editor_refresh_receipt_tracks_app_changes_without_repinning_install(tmp_path):
+    root = tmp_path / 'checkout'
+    root.mkdir()
+    state = tmp_path / 'state'
+    state.mkdir()
+
+    def git(*args):
+        return subprocess.check_output(['git', '-C', str(root), *args], text=True).strip()
+
+    git('init', '-q')
+    git('config', 'user.name', 'Fixture')
+    git('config', 'user.email', 'fixture@example.invalid')
+    (root / 'app/templates').mkdir(parents=True)
+    template = root / 'app/templates/example.html'
+    template.write_text('installed')
+    git('add', '.')
+    git('commit', '-qm', 'installed')
+    installed = git('rev-parse', 'HEAD')
+    (state / 'installed-source').write_text(installed + '\n')
+    template.write_text('candidate')
+    git('add', '.')
+    git('commit', '-qm', 'candidate')
+    current = git('rev-parse', 'HEAD')
+    script = ROOT / 'scripts/devcontainer/fresh-common.sh'
+
+    def probe(operation, source=current):
+        return subprocess.run(
+            [
+                'bash',
+                '-c',
+                'source "$1"; root="$2"; state="$3"; project="$4"; "$5" "$6" "$7"',
+                'refresh-check',
+                str(script),
+                str(root),
+                str(state),
+                PROJECT,
+                operation,
+                installed,
+                source,
+            ],
+            env={**os.environ, 'KAORI_PORTABLE_PROJECT': PROJECT},
+            check=False,
+        ).returncode
+
+    assert probe('portable_editor_refresh_required') == 0
+    assert probe('record_portable_editor_source') == 0
+    assert (state / 'portable-editor-source').read_text() == f'{installed} {current}\n'
+    assert (state / 'installed-source').read_text() == installed + '\n'
+    assert probe('portable_editor_refresh_required') == 1
+    (root / 'docs').mkdir()
+    (root / 'docs/notes.md').write_text('documentation only')
+    git('add', '.')
+    git('commit', '-qm', 'docs')
+    assert probe('portable_editor_refresh_required', git('rev-parse', 'HEAD')) == 1
+    template.write_text('second candidate')
+    git('add', '.')
+    git('commit', '-qm', 'second candidate')
+    assert probe('portable_editor_refresh_required', git('rev-parse', 'HEAD')) == 0
+    (state / 'portable-editor-source').chmod(0o644)
+    assert probe('record_portable_editor_source', git('rev-parse', 'HEAD')) != 0
+    assert (state / 'installed-source').read_text() == installed + '\n'
+
+
+def test_portable_editor_refresh_uses_existing_private_start_and_worker_order():
+    initializer = (ROOT / '.devcontainer/initialize-native.sh').read_text()
+    lifecycle = (ROOT / 'scripts/devcontainer/lifecycle.sh').read_text()
+    assert 'elif portable_editor_refresh_required "$installed_sha" "$current_sha"; then' in initializer
+    refresh = lifecycle.split('elif portable_editor_refresh_required "$installed_sha" "$source_sha"; then', 1)[1]
+    refresh = refresh.split('    else', 1)[0]
+    assert refresh.index('"${queue_workers[@]}"') < refresh.index('verify_worker_replies') < refresh.index('beat')
+    assert '--no-build --pull never --force-recreate' in refresh
+    assert 'db-bootstrap' not in refresh
+    assert 'secret-store' not in refresh
+    editor = lifecycle.split('  web|editor)', 1)[1].split('  config-apply', 1)[0]
+    assert editor.index('verify_workers') < editor.index('record_portable_editor_source')
 
