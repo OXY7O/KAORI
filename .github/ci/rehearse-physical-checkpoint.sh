@@ -67,6 +67,7 @@ observed=0
 for attempt in $(seq 1 100); do
     if [ "$(source_sql -At -d checkpoint_fixture -c "SELECT count(*) FROM pg_stat_progress_basebackup WHERE phase = 'streaming database files'")" = 1 ]; then
         observed=1
+        printf 'Observed backup streaming at poll %s\n' "$attempt"
         break
     fi
     kill -0 "$backup_pid"
