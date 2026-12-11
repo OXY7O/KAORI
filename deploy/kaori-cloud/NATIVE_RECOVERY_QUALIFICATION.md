@@ -1,0 +1,62 @@
+# Native recovery qualification (#6295)
+
+**Status: preparation only.** Do not run this plan on the permanent KAORI
+Cloud target or use its backups, credentials, private keys, or unseal shares.
+Do not enable staging automation, publish an RC, or change Shared Edge.
+
+## Evidence already accepted
+
+| Evidence | What it proves | What it does not prove |
+| --- | --- | --- |
+| [#6304 Full Admission](https://github.com/OXY7O/KAORI/actions/runs/48742544839) and [source-only staging](https://github.com/OXY7O/KAORI/actions/runs/48747187850) | In disposable CI, original synthetic custody opens a recovered provider; it returns the exact KV version referenced by the restored application row and excludes a later source-only version. Fresh staging Fast Smoke ran at `6106c18edeeed3e5cb59ff5caf6a812ad669f6c2`. | Human-held quorum, the five native startup references, deployed certificates, release upgrade/rollback, or hosted UAT. |
+| Native Proxy retirement rehearsal in Developer Check | On a separate pinned, network-disabled OpenBao fixture, require positive controls, two original-leaf denials, live bearer and accessor rejection, unrelated-scope continuity, and retirement of proof-issued tokens. | Negatives against the actual restored identity or authority to start the restored application. |
+
+The Proxy rehearsal reuses the existing
+[pinned provider fixture](../../scripts/devcontainer/qualify_native_proxy.py).
+It is selected for the existing first-party Cloud rehearsal on a disposable
+GitHub-hosted validation runner. It does not contact a deployment. Both
+`DISPOSABLE_RECOVERY_NEGATIVE_PROOF=PASS 2/2` and
+`DISPOSABLE_PROXY_QUALIFICATION=PASS` must be emitted by the executed fixture;
+a skip, outage, TLS error, or naturally expired token is not evidence.
+
+## Before a native operator rehearsal
+
+| Gate | Record privately before proceeding |
+| --- | --- |
+| Authority | Separate approval for the named disposable source and virgin recovery target. Use a nonpublic, single-host Bundled qualification pair; no External DB profile, existing edge, shared volume, or live Cloud state. Record owner, disposal plan and approved test window. |
+| Exact identities | Record a real signed source SHA and immutable image digest, provenance/SBOM reference, pinned OpenBao/PostgreSQL/Redis images and observed container identities. A source-only merge with no published RC is not an installed artifact. |
+| Isolation and custody | Prove source/target names, paths, networks and volumes differ; no public listener or source read-through on target. Operator retains the original distinct test shares and independent inputs; no GitHub, chat, file attachment, shell tracing, recording or receipt may carry them. |
+| Native entry-point check | Use the existing [server lifecycle](../server/README.md#native-server-paired-recovery-candidate-5659) and [independent operator contract](../server/secret-store/INDEPENDENT_RECOVERY.md). Current source intentionally refuses restore/rollback and resume at dispatch; the continuation also refuses runtime admission. Do not edit around or call past these fences. A reviewed disposable qualification route is required first. |
+
+## Required runtime evidence after separate authorization
+
+1. Capture the **canonical quiesced paired checkpoint** on the disposable
+   source. Verify source stopped and activation fenced; require a private
+   manifest, both databases, the instance archive, and exact source, image,
+   provider UUID, and configuration binding. Do not pass the CI-only
+   physical image off as a native checkpoint.
+2. Restore only to independently prepared empty storage; never initialize
+   the restored OpenBao. After operator unseal, compare the same UUID and
+   all five exact startup selectors: `FLASK_OPENBAO_VERSION`,
+   `INTEGRATION_OPENBAO_VERSION`, `RESOLVER_OPENBAO_VERSION`,
+   `DATABASE_OPENBAO_VERSION`, and `REDIS_OPENBAO_VERSION`.
+   Require application DB permissions and an application-observed synthetic
+   reference that resolves to the recovered secret without source access.
+3. Against both actual restored auth roles, prove the **original lifetimes
+   and positive controls first**, then require provider-level old-leaf
+   denial, old witness bearer denial before expiry, old accessor invalidation,
+   and replacement login and retirement. A new login alone is not enough.
+   Use the existing protected operator path; never move real private keys
+   or tokens into CI. Recheck registration, exact startup material, and
+   the same provider after a sealed restart with original human-held shares.
+4. Only after a separately reviewed runtime gate, verify web, workers, a
+   single Beat, an actual scheduled execution, and operator login. Keep
+   source retirement and any ambiguous attempt fenced for independent
+   review; do not replay migration, restore, role replacement or unseal
+   as a repair to an unobserved failure.
+
+Use explicit `PASS`, `FAIL`, `BLOCKED` or `NOT RUN` for each gate. Report
+sanitized phase, time and evidence identifiers only; keep operational
+payloads, credentials, shares, and detailed custody records private.
+This plan neither authorizes an online checkpoint nor replaces the
+existing one-shot bounded upgrade and independent rollback contract.
