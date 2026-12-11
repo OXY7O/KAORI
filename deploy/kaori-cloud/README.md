@@ -131,6 +131,30 @@ until separately implemented and exercised. Use the existing native
 [lifecycle guidance](../server/secret-store/LIFECYCLE.md) for the isolated
 target and independent custody; never initialize a restored provider.
 
+### Disposable CI provider continuity candidate
+
+The existing Full Admission functional lane starts a pinned OpenBao 2.7.3
+server with dedicated disposable PostgreSQL storage on an internal
+Compose network. The focused Developer Check starts it for the checkpoint
+test selection. No host ports, hosted credentials, mounted application
+state, deployment workflow or production recovery inputs are used. The
+fixture explicitly opts in; a non-CI invocation skips the provider case.
+
+The synthetic fixture creates a virgin Shamir provider in memory, initializes
+one synthetic KV path using a scoped token, and checks the active cluster
+identity, authenticated read access, actual provider-side PostgreSQL write
+contention, bounded SHARE lock ownership and successful writes after release.
+The generated single-share custody and root/token material are disposable
+test-only inputs; never use real recovery material, publish tokens, or
+persist it outside the fixture. The fixture deliberately uses private
+cleartext transport and does not exercise production TLS, audit devices,
+native startup selectors or the independent operator custody workflow.
+CI teardown destroys its disposable storage.
+
+This is provider-mechanism qualification only. Passing it will not admit a
+live checkpoint format or establish paired backup, independent recovery,
+native deployment UAT or permission to enable automatic staging deployment.
+
 ## Implementation boundary
 
 This directory contains the first-party boundary and narrowly scoped legacy inspection/cleanup planning. The canonical server installer owns native installation. Subsequent issue-owned increments may add release/edge reconciliation helpers only when existing tools cannot perform those functions safely. Reuse existing CLI, server verifiers, edge tooling, and CI gates. Do not introduce a second runtime Compose model or redundant validation framework. A one-time cleanup helper is never a normal installer, CI job, or general lifecycle command.
