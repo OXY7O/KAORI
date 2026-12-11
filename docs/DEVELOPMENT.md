@@ -127,7 +127,17 @@ an installation or backup receipt. An interrupted dependency replacement
 retains its pending receipt and refuses ordinary reopen; preserve the target
 for operator investigation rather than deleting the marker or replaying.
 All other paths (including Dockerfile, model/migration, provider, startup and
-deployment changes) require a separately reviewed native transition. An already-running
+deployment changes) require a separately reviewed native transition. The
+committed `scripts/devcontainer/portable-source-transitions.tsv` permits an
+exceptional exact historical same-schema source transition for #6307, and
+ordinary descendants of its reviewed anchor only. The original installation
+receipt stays unchanged. The operator requires the local Compose, storage
+bootstrap and adapter inputs to remain identical, rebuilds the application
+images, checks the current database head and runtime role, and verifies
+registration plus protected startup material against the original provider
+before admitting workers and Beat. The transition never runs a schema upgrade
+or initializes a provider. Any interrupted rebuild remains fenced. This is a
+bounded review candidate, not arbitrary portable upgrade or recovery support. An already-running
 unqualified checkout reports `KAORI_PORTABLE_SOURCE_COMPATIBILITY=UNVERIFIED`;
 this is not upgrade admission. Backup, recovery and configuration retain exact-source
 admission. Incomplete
