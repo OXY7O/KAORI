@@ -629,7 +629,7 @@ def test_legacy_staging_dispatch_refuses_native_cloud_before_ssh() -> None:
     guard = '\n'.join(guard.splitlines()[1:])
     for root, expected in (
         ('/opt/kaori/targets/kaori-app-cloud', 1),
-        ('/opt/kaori', 0),
+        ('/opt/kaori', 1),
         ('/opt/kaori/targets/kaori-app-blue', 0),
         ('/opt/kaori/targets/kaori-app-cloud-test', 0),
     ):
