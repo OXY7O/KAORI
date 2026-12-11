@@ -1,0 +1,135 @@
+#!/bin/sh
+# PostgreSQL physical checkpoint mechanism rehearsal (#6295).
+# Run only inside the disposable checkpoint-postgres CI service as postgres.
+set -eu
+umask 077
+
+[ "${KAORI_CI_PHYSICAL_CHECKPOINT:-}" = 1 ]
+[ "${POSTGRES_DB:-}" = checkpoint_fixture ]
+[ "${POSTGRES_USER:-}" = postgres ]
+[ "$(id -un)" = postgres ]
+[ "${PGDATA:-}" = /var/lib/postgresql/data ]
+
+source_sql() {
+    PGOPTIONS='-c statement_timeout=3000 -c lock_timeout=1000' \
+        psql -X -w -h /var/run/postgresql -p 5432 -U postgres -v ON_ERROR_STOP=1 "$@"
+}
+
+[ "$(source_sql -At -d checkpoint_fixture -c 'SELECT current_database()')" = checkpoint_fixture ]
+[ "$(source_sql -At -d checkpoint_fixture -c 'SHOW server_version_num' | cut -c1-2)" = 17 ]
+[ "$(source_sql -At -d checkpoint_fixture -c 'SELECT pg_is_in_recovery()')" = f ]
+[ "$(source_sql -At -d checkpoint_fixture -c 'SELECT count(*) FROM public.openbao_kv_store')" = 0 ]
+[ "$(source_sql -At -d checkpoint_fixture -c "SELECT count(*) FROM pg_stat_progress_basebackup")" = 0 ]
+
+work="$(mktemp -d /tmp/kaori-physical-checkpoint.XXXXXX)"
+backup_pid=
+phase=setup
+cleanup() {
+    status=$?
+    if [ "$status" -ne 0 ]; then
+        printf 'FAIL: physical checkpoint phase=%s exit=%s\n' "$phase" "$status" >&2
+    fi
+    if [ -n "$backup_pid" ]; then
+        kill "$backup_pid" 2>/dev/null || true
+        wait "$backup_pid" 2>/dev/null || true
+    fi
+    if [ -f "$work/data/postmaster.pid" ]; then
+        pg_ctl -D "$work/data" -m immediate -w -t 15 stop >/dev/null 2>&1 || return 1
+    fi
+    rm -rf -- "$work"
+}
+trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
+mkdir "$work/socket" "$work/wal"
+
+# Unique synthetic databases are part of this disposable cluster only.
+# Never mutate the provider's real encrypted storage table.
+source_sql -d checkpoint_fixture <<'SQL'
+CREATE ROLE checkpoint_physical_reader LOGIN REPLICATION;
+CREATE DATABASE checkpoint_app_fixture;
+CREATE SCHEMA physical_fixture;
+CREATE TABLE physical_fixture.marker (id integer PRIMARY KEY, value integer NOT NULL);
+INSERT INTO physical_fixture.marker VALUES (1, 10);
+SQL
+source_sql -d checkpoint_app_fixture <<'SQL'
+CREATE TABLE public.marker (id integer PRIMARY KEY, value integer NOT NULL);
+INSERT INTO public.marker VALUES (1, 10);
+SQL
+
+phase=online-capture
+# Matching tools run inside the source image; rate limit makes the overlap
+# observable, not a production performance recommendation.
+timeout 90 pg_basebackup -w -h /var/run/postgresql -p 5432 -U checkpoint_physical_reader \
+    -D "$work/data" --format=plain --wal-method=stream --checkpoint=fast \
+    --manifest-checksums=SHA256 --max-rate=4M >"$work/capture.log" 2>&1 &
+backup_pid=$!
+observed=0
+for attempt in $(seq 1 100); do
+    if [ "$(source_sql -At -d checkpoint_fixture -c "SELECT count(*) FROM pg_stat_progress_basebackup WHERE phase = 'streaming database files'")" = 1 ]; then
+        observed=1
+        printf 'Observed backup streaming at poll %s\n' "$attempt"
+        break
+    fi
+    kill -0 "$backup_pid"
+    sleep 0.1
+done
+[ "$observed" = 1 ]
+source_sql -d checkpoint_app_fixture -c 'UPDATE public.marker SET value = 20 WHERE id = 1'
+source_sql -d checkpoint_fixture -c 'UPDATE physical_fixture.marker SET value = 20 WHERE id = 1'
+[ "$(source_sql -At -d checkpoint_fixture -c "SELECT count(*) FROM pg_stat_progress_basebackup WHERE phase = 'streaming database files'")" = 1 ]
+wait "$backup_pid" || { cat "$work/capture.log"; exit 1; }
+backup_pid=
+printf '%s\n' 'PASS: committed synthetic writes during online base backup'
+
+phase=manifest-and-wal
+# Verify the manifest and required WAL before ever starting the restored copy.
+timeout 45 pg_verifybackup --exit-on-error "$work/data"
+cp "$work/data/PG_VERSION" "$work/version"
+printf '\ncorrupted\n' >> "$work/data/PG_VERSION"
+if timeout 45 pg_verifybackup --exit-on-error "$work/data" >"$work/corrupt.log" 2>&1; then
+    echo 'ERROR: corrupted backup accepted' >&2
+    exit 1
+else
+    [ "$?" -eq 1 ]
+fi
+cp "$work/version" "$work/data/PG_VERSION"
+# Remove the archived WAL segments temporarily and require a genuine verifier
+# rejection, not a timeout. Restore all files before the second verification.
+for segment in "$work/data/pg_wal/"????????????????????????; do
+    [ -f "$segment" ] || continue
+    mv "$segment" "$work/wal/"
+done
+[ "$(find "$work/wal" -type f | wc -l)" -gt 0 ]
+if timeout 45 pg_verifybackup --exit-on-error "$work/data" >"$work/missing-wal.log" 2>&1; then
+    echo 'ERROR: missing WAL accepted' >&2
+    exit 1
+else
+    [ "$?" -eq 1 ]
+fi
+mv "$work/wal/"* "$work/data/pg_wal/"
+timeout 45 pg_verifybackup --exit-on-error "$work/data"
+printf '%s\n' 'PASS: manifest integrity and missing-WAL rejection'
+
+phase=restore
+# Changes after the backup end must not appear in the restored cluster.
+source_sql -d checkpoint_app_fixture -c 'UPDATE public.marker SET value = 30 WHERE id = 1'
+source_sql -d checkpoint_fixture -c 'UPDATE physical_fixture.marker SET value = 30 WHERE id = 1'
+[ ! -e "$work/data/standby.signal" ]
+[ ! -e "$work/data/recovery.signal" ]
+pg_ctl -D "$work/data" -l "$work/restore.log" -w -t 30 \
+    -o "-c listen_addresses='' -c unix_socket_directories=$work/socket -p 55432 -c archive_mode=off" start
+restore_sql() {
+    PGOPTIONS='-c statement_timeout=3000' \
+        psql -X -w -h "$work/socket" -p 55432 -U postgres -v ON_ERROR_STOP=1 "$@"
+}
+[ "$(restore_sql -At -d checkpoint_fixture -c 'SHOW listen_addresses')" = '' ]
+[ "$(restore_sql -At -d checkpoint_fixture -c 'SELECT pg_is_in_recovery()')" = f ]
+[ "$(restore_sql -At -d checkpoint_fixture -c 'SELECT system_identifier FROM pg_control_system()')" = "$(source_sql -At -d checkpoint_fixture -c 'SELECT system_identifier FROM pg_control_system()')" ]
+[ "$(restore_sql -At -d checkpoint_app_fixture -c 'SELECT value FROM public.marker WHERE id = 1')" = 20 ]
+[ "$(restore_sql -At -d checkpoint_fixture -c 'SELECT value FROM physical_fixture.marker WHERE id = 1')" = 20 ]
+[ "$(source_sql -At -d checkpoint_app_fixture -c 'SELECT value FROM public.marker WHERE id = 1')" = 30 ]
+[ "$(source_sql -At -d checkpoint_fixture -c 'SELECT value FROM physical_fixture.marker WHERE id = 1')" = 30 ]
+[ "$(restore_sql -At -d checkpoint_fixture -c "SELECT rolreplication AND NOT rolsuper FROM pg_roles WHERE rolname = 'checkpoint_physical_reader'")" = t ]
+phase=restore-cleanup
+pg_ctl -D "$work/data" -m fast -w -t 15 stop
+printf '%s\n' 'PASS: socket-only restore, WAL replay across two databases, source separation and role scope'

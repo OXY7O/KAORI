@@ -253,6 +253,16 @@ def build_plan(changed_paths: list[str]) -> ValidationPlan:
             plan.migrations = True
             plan.contracts = True
 
+        if path in {
+            '.github/ci/compose.yml',
+            '.github/ci/checkpoint-openbao.hcl',
+            '.github/ci/checkpoint-postgres.sql',
+            '.github/ci/rehearse-physical-checkpoint.sh',
+            '.github/workflows/developer-check.yml',
+            '.github/workflows/quality.yml',
+        }:
+            plan.add_test_path('tests/integrations/test_cloud_checkpoint_postgresql_6295.py')
+
         if path.endswith('.py'):
             plan.python = True
         if path.startswith('app/templates/') or (path.startswith('app/') and '/templates/' in path):

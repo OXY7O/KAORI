@@ -100,6 +100,28 @@ def test_shared_quality_authority_still_widens_contract_coverage() -> None:
     assert 'tests/migrations' in plan.normalized_test_paths()
 
 
+def test_checkpoint_fixture_changes_select_actual_provider_runtime() -> None:
+    for path in (
+        '.github/ci/compose.yml',
+        '.github/ci/checkpoint-openbao.hcl',
+        '.github/ci/checkpoint-postgres.sql',
+        '.github/ci/rehearse-physical-checkpoint.sh',
+        '.github/workflows/developer-check.yml',
+        '.github/workflows/quality.yml',
+    ):
+        plan = build_plan([path])
+        assert 'tests/integrations/test_cloud_checkpoint_postgresql_6295.py' in plan.normalized_test_paths(), path
+
+
+def test_checkpoint_fixture_selection_does_not_duplicate_integration_suite() -> None:
+    plan = build_plan(
+        ['.github/ci/rehearse-physical-checkpoint.sh', 'tests/integrations/test_cloud_checkpoint_postgresql_6295.py']
+    )
+    paths = plan.normalized_test_paths()
+    assert 'tests/integrations' in paths
+    assert 'tests/integrations/test_cloud_checkpoint_postgresql_6295.py' not in paths
+
+
 def test_release_evidence_directory_requires_real_test_modules(tmp_path: Path) -> None:
     empty = tmp_path / 'contracts'
     empty.mkdir()

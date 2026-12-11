@@ -520,6 +520,9 @@ jobs:
             case " $paths " in
               *" tests "*|*" tests/integrations "*|*" tests/integrations/test_cloud_checkpoint_postgresql_6295.py "*)
                 docker compose --file .github/ci/compose.yml up -d --wait checkpoint-openbao
+                docker compose --file .github/ci/compose.yml exec -T --user postgres \
+                  --env KAORI_CI_PHYSICAL_CHECKPOINT=1 checkpoint-postgres \
+                  sh -s < .github/ci/rehearse-physical-checkpoint.sh
                 checkpoint=1
                 ;;
             esac
