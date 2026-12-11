@@ -243,6 +243,20 @@ acceptance, actual worker/target authority and a separately reviewed atomic
 consumer are prerequisites for real pilot access; do not seed a test signer
 or manually toggle the connection to bypass them.
 
+The private one-use staging boundary locks the exact existing activation
+request in a caller-owned PostgreSQL Read Committed transaction before
+checking for an earlier audit marker. It re-reads current evidence after
+locking and again after staging the marker; a withdrawn or drifted receipt
+rolls back the savepoint. Concurrent consumers serialize on the request.
+This helper does not commit or schedule a job. Any future admitted domain
+caller must pair it atomically with the corresponding canonical worker
+attempt and preserve the audit record for the request lifetime.
+
+Run `tests/integrations/test_remote_runtime_consumption_4799.py` using a
+disposable PostgreSQL database with `KAORI_QA_POSTGRES_RUNTIME_ADMISSION=1`.
+The fixture verifies one winner under concurrent attempts, committed replay
+denial, and rollback on withdrawal. It does not contact a host.
+
 ### Runtime activation request boundary (#5466)
 
 The internal `request_remote_runtime_activation` service now records a
