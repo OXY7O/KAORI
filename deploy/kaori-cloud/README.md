@@ -49,9 +49,17 @@ alone or that network plus `edge-public` on the web service with alias
 and pending-install continuation retain strict private-only checks. The lifecycle
 does not attach, detach or recreate the shared edge. Use the existing edge
 publication authority and verify its route separately. The exact source/image
-binding remains mandatory; a merged host change is not permission to substitute
-scripts for an already installed older release. Upgrade and unattended delivery
-remain separately fenced under #6282.
+binding remains mandatory. For hosted diagnostic evidence only, an operator
+may invoke `./kaori doctor --cloud --target kaori-app-cloud --image IMAGE
+--source INSTALLED_SHA --release VERSION --to REVIEWED_HOST_SHA` from the
+exact clean reviewed descendant checkout. The host-only delta allowlist excludes
+application, migrations, Compose, infrastructure, dependencies and preflight
+changes. The existing qualification receipt, installed image, provider and
+runtime verification remain authoritative. This action can run the existing
+temporary verification proxies, but cannot start, stop, upgrade or repin the
+installed application. Only use an independently admitted host source. Upgrade,
+restart on a different source and unattended delivery remain separately fenced
+under #6282.
 
 ## Routine release checkpoint boundary (#6295)
 
