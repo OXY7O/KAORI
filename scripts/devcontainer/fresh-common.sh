@@ -29,6 +29,22 @@ check_port() {
   fi
 }
 
+# Portable editor restart may reuse an installed runtime after strictly
+# non-runtime source changes. The installed receipt is deliberately unchanged:
+# backup, recovery, configuration and upgrade retain exact-source authority.
+portable_editor_source_compatible() {
+  local installed="$1" current="$2"
+  [[ -n "${KAORI_PORTABLE_PROJECT:-}" && "$KAORI_PORTABLE_PROJECT" = "$project" &&
+     "$installed" =~ ^[a-f0-9]{40}$ && "$current" =~ ^[a-f0-9]{40}$ ]] || return 1
+  [[ "$installed" = "$current" ]] && return 0
+  git -C "$root" merge-base --is-ancestor "$installed" "$current" || return 1
+  git -C "$root" diff --quiet && git -C "$root" diff --cached --quiet || return 1
+  # Default-deny: any application, dependency, migration, Compose, bootstrap,
+  # or unclassified path needs its existing reviewed transition procedure.
+  git -C "$root" diff --quiet "$installed" "$current" -- . \
+    ':(exclude)docs/**' ':(exclude)tests/**' ':(exclude).github/**'
+}
+
 # Common read-only target identity guard. A receipt proves local target binding,
 # not runtime readiness; callers still own source, cluster and lifecycle checks.
 require_native_target() {
