@@ -233,8 +233,10 @@ def test_hosted_focused_validation_preserves_canonical_compose_and_checks() -> N
     assert 'TOOLCHAIN_IMAGE: ${{ steps.hosted-toolchain.outputs.image }}' in focused
     assert 'CI_TOOLCHAIN_IMAGE: ${{ steps.hosted-toolchain.outputs.image }}' in focused
     assert 'docker compose --file .github/ci/compose.yml up --detach --wait postgres redis' in focused
-    assert 'docker compose --file .github/ci/compose.yml run --rm --no-deps ci' in focused
-    assert 'docker compose --file .github/ci/compose.yml down --volumes --remove-orphans' in focused
+    assert 'docker compose --file .github/ci/compose.yml run --rm --no-deps' in focused
+    assert '--env "KAORI_CI_OPENBAO_CHECKPOINT=$checkpoint" ci' in focused
+    assert 'docker compose --file .github/ci/compose.yml up -d --wait checkpoint-openbao' in focused
+    assert 'docker compose --file .github/ci/compose.yml --profile checkpoint down --volumes --remove-orphans' in focused
     assert "run_toolchain 'DjLint Full Templates'" in focused
     assert "run_toolchain 'Frontend Dependencies'" in focused
     assert 'pytest -q --tb=short $paths' in focused
