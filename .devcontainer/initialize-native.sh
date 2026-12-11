@@ -170,15 +170,21 @@ else
       ready=false
     fi
   fi
+  installed_sha=$(cat "$state/installed-source")
+  current_sha=$(git -C "$root" rev-parse HEAD)
   if [[ "$ready" != true ]]; then
-    installed_sha=$(cat "$state/installed-source")
-    current_sha=$(git -C "$root" rev-parse HEAD)
     if [[ "$installed_sha" != "$current_sha" ]]; then
       portable_editor_source_compatible "$installed_sha" "$current_sha" ||
         abort 'runtime-affecting source changed; explicit native transition required; no implicit migration or reset'
-      printf 'KAORI_PORTABLE_SOURCE_COMPATIBILITY=PASS; non-runtime changes only; installed receipt retained.\n'
+      printf 'KAORI_PORTABLE_SOURCE_COMPATIBILITY=PASS; bounded source changes; installed receipt retained.\n'
     fi
     launch_private start
+  elif portable_editor_refresh_required "$installed_sha" "$current_sha"; then
+    printf 'KAORI_PORTABLE_SOURCE_REFRESH=REQUIRED; existing target, no migration or provider initialization.\n'
+    launch_private start
+  elif [[ "$installed_sha" != "$current_sha" ]] &&
+       ! portable_editor_source_compatible "$installed_sha" "$current_sha"; then
+    printf 'KAORI_PORTABLE_SOURCE_COMPATIBILITY=UNVERIFIED; running target only, no source transition admitted.\n'
   fi
 fi
 check_installed
