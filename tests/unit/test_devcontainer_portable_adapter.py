@@ -520,3 +520,65 @@ def test_portable_prebuild_is_exact_and_precedes_provider_initialization():
     assert progress.count('application-image-build') == 2
     wrapper = (ROOT / 'scripts/devcontainer/fresh-compose.sh').read_text(encoding='utf-8')
     assert 'portable image prebuild accepts no additional arguments' in wrapper
+
+@pytest.mark.parametrize(
+    ('path', 'expected'),
+    [
+        ('docs/notes.md', 0),
+        ('tests/test_example.py', 0),
+        ('.github/workflows/check.yml', 0),
+        ('app/models/example.py', 1),
+        ('migrations/versions/old.py', 1),
+        ('Dockerfile', 1),
+        ('.devcontainer/initialize-native.sh', 1),
+        ('scripts/devcontainer/fresh-common.sh', 1),
+        ('unknown-runtime-input', 1),
+    ],
+)
+def test_portable_editor_source_compatibility(tmp_path, path, expected):
+    root = tmp_path / 'checkout'
+    root.mkdir()
+    subprocess.run(['git', 'init', '-q', str(root)], check=True)
+
+    def git(*args):
+        return subprocess.check_output(['git', '-C', str(root), *args], text=True).strip()
+
+    git('config', 'user.name', 'Fixture')
+    git('config', 'user.email', 'fixture@example.invalid')
+    (root / 'tracked').write_text('original')
+    git('add', '.')
+    git('commit', '-qm', 'installed')
+    installed = git('rev-parse', 'HEAD')
+    changed = root / path
+    changed.parent.mkdir(parents=True, exist_ok=True)
+    changed.write_text('candidate')
+    git('add', '.')
+    git('commit', '-qm', 'candidate')
+    current = git('rev-parse', 'HEAD')
+    script = ROOT / 'scripts/devcontainer/fresh-common.sh'
+
+    def probe(portable_project=PROJECT, old=installed, new=current):
+        return subprocess.run(
+            [
+                'bash',
+                '-c',
+                'source "$1"; root="$2"; project="$3"; portable_editor_source_compatible "$4" "$5"',
+                'source-check',
+                str(script),
+                str(root),
+                PROJECT,
+                old,
+                new,
+            ],
+            env={**os.environ, 'KAORI_PORTABLE_PROJECT': portable_project},
+            check=False,
+        ).returncode
+
+    assert probe() == expected
+    assert probe(portable_project='') != 0
+    assert probe(portable_project='another-project') != 0
+    assert probe(old=current, new=installed) != 0
+    (root / 'tracked').write_text('dirty')
+    assert probe() != 0
+    assert git('rev-parse', 'HEAD') == current
+
