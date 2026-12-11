@@ -7,11 +7,15 @@ playbook parameters. A row staged here cannot enter the result consumer.
 
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Unpack
+from typing import Any, Unpack
 
 from app.common.job_execution_contract import REMOTE_PREFLIGHT_FACTS_OPERATION
 from app.extensions.db import db
-from app.infrastructure_automation.remote_runtime_admission import _Scope, read_current_remote_runtime_admission
+from app.infrastructure_automation.remote_runtime_admission import (
+    RemoteRuntimeAdmissionEvidence,
+    _Scope,
+    read_current_remote_runtime_admission,
+)
 from app.infrastructure_automation.remote_runtime_consumption import _stage_runtime_admission_use
 from app.infrastructure_automation.source import AutomationPilotDenied
 from app.platform_operations.jobs.service import JobCreationSpec, stage_job_execution
@@ -22,6 +26,21 @@ class StagedRemoteFactsJob:
     job_public_id: str
     expires_at: datetime
     execution_authorized: bool = False
+
+
+def _staged_parameters(scope: _Scope, evidence: RemoteRuntimeAdmissionEvidence, consumption: str) -> dict[str, Any]:
+    return {
+        'schema_version': 1,
+        'dispatch_state': 'not_dispatched',
+        'connection_id': scope['connection_id'],
+        'actor_id': scope['maker_id'],
+        'request_fingerprint': scope['request_fingerprint'],
+        'admission_fingerprint': evidence.fingerprint,
+        'preparation_fingerprint': evidence.preparation_fingerprint,
+        'consumption_fingerprint': consumption,
+        'execution_authorized': False,
+        'mutation_authorized': False,
+    }
 
 
 def _stage_remote_facts_job(**scope: Unpack[_Scope]) -> StagedRemoteFactsJob | None:
@@ -46,18 +65,7 @@ def _stage_remote_facts_job(**scope: Unpack[_Scope]) -> StagedRemoteFactsJob | N
             consumption = _stage_runtime_admission_use(expected_evidence=evidence, **scope)
             if consumption is None:
                 raise AutomationPilotDenied('Runtime admission could not be consumed')
-            parameters = {
-                'schema_version': 1,
-                'dispatch_state': 'not_dispatched',
-                'connection_id': connection_id,
-                'actor_id': scope['maker_id'],
-                'request_fingerprint': scope['request_fingerprint'],
-                'admission_fingerprint': evidence.fingerprint,
-                'preparation_fingerprint': evidence.preparation_fingerprint,
-                'consumption_fingerprint': consumption,
-                'execution_authorized': False,
-                'mutation_authorized': False,
-            }
+            parameters = _staged_parameters(scope, evidence, consumption)
             job, created = stage_job_execution(
                 JobCreationSpec(
                     job_type='infrastructure_automation',

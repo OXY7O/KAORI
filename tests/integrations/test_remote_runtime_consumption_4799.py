@@ -13,6 +13,7 @@ from sqlalchemy import select
 from app import create_app
 from app.extensions.db import db
 from app.infrastructure_automation import remote_facts_job_admission as job_service
+from app.infrastructure_automation import remote_facts_worker_claim as claim_service
 from app.infrastructure_automation import remote_runtime_consumption as service
 from app.infrastructure_automation.remote_activation_request import _ACTION, _TARGET
 from app.infrastructure_automation.remote_runtime_admission import RemoteRuntimeAdmissionEvidence
@@ -217,3 +218,91 @@ def test_parallel_job_admission_creates_one_canonical_job(prepared_use):
         assert sum(f.result(timeout=15) is not None for f in work) == 1
     with app.app_context(), db.session.begin():
         assert len(_jobs(scope)) == len(_audit(scope)) == 1
+
+
+_CLAIM = 'automation_remote_facts_worker_claim'
+
+
+def _claims(job_id):
+    return list(
+        db.session.execute(
+            select(AuditEvent).where(AuditEvent.target_type == _CLAIM, AuditEvent.target_id == job_id)
+        ).scalars()
+    )
+
+
+@pytest.fixture
+def staged_claim_job(prepared_use, monkeypatch):
+    app, scope, evidence = prepared_use
+    with app.app_context(), db.session.begin():
+        staged = job_service._stage_remote_facts_job(**scope)
+        assert staged is not None
+    monkeypatch.setattr(
+        claim_service,
+        'read_current_remote_runtime_admission',
+        lambda **claimed_scope: evidence if claimed_scope == scope else None,
+    )
+    return app, scope, evidence, staged.job_public_id
+
+
+def test_only_measured_worker_can_claim_once_without_dispatch(staged_claim_job):
+    app, scope, _, job_id = staged_claim_job
+    with app.app_context():
+        with db.session.begin():
+            wrong_scope = {**scope, 'worker_identity': 'automation@unknown'}
+            assert claim_service._stage_remote_facts_worker_claim(job_public_id=job_id, **wrong_scope) is None
+            claim = claim_service._stage_remote_facts_worker_claim(job_public_id=job_id, **scope)
+            assert claim is not None and claim.job_public_id == job_id
+            assert not claim.execution_authorized
+        with db.session.begin():
+            assert claim_service._stage_remote_facts_worker_claim(job_public_id=job_id, **scope) is None
+            (event,) = _claims(job_id)
+            (job,) = _jobs(scope)
+            assert event.metadata_json['claim_fingerprint'] == claim.fingerprint
+            assert not event.metadata_json['execution_authorized']
+            assert job.celery_task_id is None and job.status == 'queued' and job.attempt_count == 0
+
+
+@pytest.mark.parametrize('drift', ['payload', 'audit', 'status', 'expiry'])
+def test_tampered_or_expired_job_cannot_be_claimed(staged_claim_job, drift):
+    app, scope, _, job_id = staged_claim_job
+    with app.app_context():
+        with db.session.begin():
+            (job,) = _jobs(scope)
+            (event,) = _audit(scope)
+            if drift == 'payload':
+                job.payload_json = {**job.payload_json, 'dispatch_state': 'sent'}
+            if drift == 'audit':
+                event.metadata_json = {**event.metadata_json, 'admission_fingerprint': 'e' * 64}
+            if drift == 'status':
+                job.status = 'running'
+            if drift == 'expiry':
+                job.expires_at = datetime.now(UTC) - timedelta(seconds=1)
+        with db.session.begin():
+            assert claim_service._stage_remote_facts_worker_claim(job_public_id=job_id, **scope) is None
+            assert not _claims(job_id)
+
+
+def test_claim_revocation_before_commit_rolls_back_marker(staged_claim_job, monkeypatch):
+    app, scope, evidence, job_id = staged_claim_job
+    reads = iter((evidence, evidence, None))
+    monkeypatch.setattr(claim_service, 'read_current_remote_runtime_admission', lambda **_: next(reads))
+    with app.app_context(), db.session.begin():
+        assert claim_service._stage_remote_facts_worker_claim(job_public_id=job_id, **scope) is None
+        assert not _claims(job_id)
+
+
+def test_parallel_claims_have_one_winner(staged_claim_job):
+    app, scope, _, job_id = staged_claim_job
+    barrier = Barrier(2, timeout=5)
+
+    def claim():
+        with app.app_context(), db.session.begin():
+            barrier.wait()
+            return claim_service._stage_remote_facts_worker_claim(job_public_id=job_id, **scope)
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        results = [executor.submit(claim), executor.submit(claim)]
+        assert sum(f.result(timeout=15) is not None for f in results) == 1
+    with app.app_context(), db.session.begin():
+        assert len(_claims(job_id)) == 1

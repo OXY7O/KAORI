@@ -251,16 +251,22 @@ rolls back the savepoint. Concurrent consumers serialize on the request.
 The private facts job writer pairs the marker with a canonical JobExecution
 and subscriber in the same savepoint. The new row has one attempt, a
 short expiry, no Celery task ID and an explicit not-dispatched state.
-A new worker claim must establish the exact result-attempt binding
-before any transport or result intake; preserving the audit record for
-the request lifetime remains mandatory. These helpers do not commit,
-schedule a job, or enable the connection.
+The private worker claim revalidates independent evidence for the
+trusted worker/runtime identities, locks the exact job and compares
+its payload with the consumption audit. An existing claim, changed
+job or audit, expiry, or withdrawn authority denies. The job remains
+undispatched after the claim and no result can be accepted. A future
+domain owner must independently bind the exact result attempt before
+transport; these helpers do not commit, schedule a job or enable the
+connection. Retain both audit records through the request lifetime.
 
 Run `tests/integrations/test_remote_runtime_consumption_4799.py` using a
 disposable PostgreSQL database with `KAORI_QA_POSTGRES_RUNTIME_ADMISSION=1`.
 The fixture verifies one winner under concurrent attempts, committed replay
 denial, and atomic rollback of marker and job on persistence failure or
-withdrawal. It does not contact a host.
+withdrawal. It also verifies worker-identity mismatch, job and audit
+drift, expired jobs, claim withdrawal and competing claims. It does not
+contact a host.
 
 ### Runtime activation request boundary (#5466)
 
