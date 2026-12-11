@@ -23,7 +23,12 @@ source_sql() {
 
 work="$(mktemp -d /tmp/kaori-physical-checkpoint.XXXXXX)"
 backup_pid=
+phase=setup
 cleanup() {
+    status=$?
+    if [ "$status" -ne 0 ]; then
+        printf 'FAIL: physical checkpoint phase=%s exit=%s\n' "$phase" "$status" >&2
+    fi
     if [ -n "$backup_pid" ]; then
         kill "$backup_pid" 2>/dev/null || true
         wait "$backup_pid" 2>/dev/null || true
@@ -51,6 +56,7 @@ CREATE TABLE public.marker (id integer PRIMARY KEY, value integer NOT NULL);
 INSERT INTO public.marker VALUES (1, 10);
 SQL
 
+phase=online-capture
 # Matching tools run inside the source image; rate limit makes the overlap
 # observable, not a production performance recommendation.
 timeout 90 pg_basebackup -w -h /var/run/postgresql -p 5432 -U checkpoint_physical_reader \
@@ -74,6 +80,7 @@ wait "$backup_pid" || { cat "$work/capture.log"; exit 1; }
 backup_pid=
 printf '%s\n' 'PASS: committed synthetic writes during online base backup'
 
+phase=manifest-and-wal
 # Verify the manifest and required WAL before ever starting the restored copy.
 timeout 45 pg_verifybackup --exit-on-error "$work/data"
 cp "$work/data/PG_VERSION" "$work/version"
@@ -102,6 +109,7 @@ mv "$work/wal/"* "$work/data/pg_wal/"
 timeout 45 pg_verifybackup --exit-on-error "$work/data"
 printf '%s\n' 'PASS: manifest integrity and missing-WAL rejection'
 
+phase=restore
 # Changes after the backup end must not appear in the restored cluster.
 source_sql -d checkpoint_app_fixture -c 'UPDATE public.marker SET value = 30 WHERE id = 1'
 source_sql -d checkpoint_fixture -c 'UPDATE physical_fixture.marker SET value = 30 WHERE id = 1'
@@ -121,5 +129,6 @@ restore_sql() {
 [ "$(source_sql -At -d checkpoint_app_fixture -c 'SELECT value FROM public.marker WHERE id = 1')" = 30 ]
 [ "$(source_sql -At -d checkpoint_fixture -c 'SELECT value FROM physical_fixture.marker WHERE id = 1')" = 30 ]
 [ "$(restore_sql -At -d checkpoint_fixture -c "SELECT rolreplication AND NOT rolsuper FROM pg_roles WHERE rolname = 'checkpoint_physical_reader'")" = t ]
+phase=restore-cleanup
 pg_ctl -D "$work/data" -m fast -w -t 15 stop
 printf '%s\n' 'PASS: socket-only restore, WAL replay across two databases, source separation and role scope'
