@@ -728,6 +728,7 @@ def test_portable_editor_build_scope_and_pending_admission():
     pending_clear = 'rm -- "$state/portable-editor-rebuild-pending"'
     assert editor.index('record_portable_editor_source') < editor.index(pending_clear)
 
+
 def test_portable_dependency_pending_receipt_is_exclusive(tmp_path):
     script = ROOT / 'scripts/devcontainer/fresh-common.sh'
 
