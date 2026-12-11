@@ -152,6 +152,9 @@ def prepare_remote_runner_inputs(
                 'ANSIBLE_SSH_ARGS': ssh.ssh_args,
                 'ANSIBLE_SSH_COMMON_ARGS': '',
                 'ANSIBLE_SSH_EXTRA_ARGS': '',
+                # The pinned SSH plugin otherwise adds -tt to some commands,
+                # overriding RequestTTY=no and failing restricted logins.
+                'ANSIBLE_SSH_USETTY': 'False',
                 'ANSIBLE_PIPELINING': 'False',
                 'ANSIBLE_RETRY_FILES_ENABLED': 'False',
             }
