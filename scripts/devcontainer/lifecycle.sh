@@ -639,7 +639,14 @@ except Exception:
     verify_storage
     if portable_editor_rebuild_required "$installed_sha" "$source_sha"; then
       [[ -t 0 && -t 1 && -t 2 ]] || abort 'portable dependency rebuild requires private terminal'
-      confirm 'Confirm debugger stopped, queues drained and reviewed dependency rebuild'
+      printf 'Installed source: %s\nCandidate source: %s\n' "$installed_sha" "$source_sha"
+      if ! portable_editor_ordinary_diff "$installed_sha" "$source_sha"; then
+        portable_editor_transition_anchor "$installed_sha" "$source_sha" >/dev/null ||
+          abort 'unapproved historical source transition'
+        confirm 'Confirm debugger stopped, queues drained and reviewed historical same-schema transition'
+      else
+        confirm 'Confirm debugger stopped, queues drained and reviewed dependency rebuild'
+      fi
       # Build application images first. No infrastructure image is rebuilt.
       "${compose[@]}" editor-build
       require_clean
@@ -682,6 +689,12 @@ except Exception:
     queue_workers=("${workers[@]:0:${#workers[@]}-1}")
     if [[ -e "$state/portable-editor-rebuild-pending" || -L "$state/portable-editor-rebuild-pending" ]]; then
       require_portable_rebuild_pending
+      if ! portable_editor_ordinary_diff "$installed_sha" "$source_sha"; then
+        portable_editor_transition_anchor "$installed_sha" "$source_sha" >/dev/null ||
+          abort 'unapproved historical source transition'
+        qualify_native_checkpoint_material
+        echo 'PORTABLE_HISTORICAL_MATERIAL=PASS; original provider and protected versions verified'
+      fi
       "${compose[@]}" up -d --no-deps --no-build --pull never --force-recreate "${queue_workers[@]}"
       verify_worker_replies
       "${compose[@]}" up -d --no-deps --no-build --pull never --force-recreate beat
