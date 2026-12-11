@@ -298,9 +298,7 @@ def test_native_editor_handoff_reuses_admission_without_foreground_flask():
     assert 'life editor' in cli
     assert 'complete recovery admission before editor handoff' in cli
     stage = lifecycle.split('  web|editor)\n', 1)[1].split('  config-apply|config-rollback)', 1)[0]
-    editor = stage.split('if [[ "$action" = editor ]]; then', 1)[1].split(
-        '\n    fi\n    cli_evidence', 1
-    )[0]
+    editor = stage.split('if [[ "$action" = editor ]]; then', 1)[1].split('\n    fi\n    cli_evidence', 1)[0]
     assert stage.index('require_same_source') < stage.index('verify_workers') < stage.index('EDITOR_HANDOFF=PASS')
     assert 'listener.bind(("0.0.0.0", 5000))' in editor
     assert 'ps --status running -q workspace' in editor
