@@ -843,4 +843,3 @@ def test_historical_material_verification_precedes_worker_admission():
     pending = resume.split('require_portable_rebuild_pending', 1)[1].split('elif', 1)[0]
     assert pending.index('qualify_native_checkpoint_material') < pending.index('force-recreate')
     assert pending.index('PORTABLE_HISTORICAL_MATERIAL=PASS') < pending.index('verify_worker_replies')
-
