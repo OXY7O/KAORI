@@ -590,6 +590,7 @@ def test_portable_editor_source_compatibility(tmp_path, path, expected):
     assert probe() != 0
     assert git('rev-parse', 'HEAD') == current
 
+
 def test_portable_editor_refresh_receipt_tracks_app_changes_without_repinning_install(tmp_path):
     root = tmp_path / 'checkout'
     root.mkdir()
