@@ -23,6 +23,7 @@ Fresh install uses Local storage; ordinary static credentials are configured
 in KAORI UI after qualification. Database S3 cutover is not yet admitted.
 First-party Cloud: install --cloud --target kaori-app-cloud (exact artifact and bundled profile options)
                finalize-install --cloud (original identity, --to reviewed host source)
+               doctor --cloud (original identity, optional --to reviewed host source)
                Requires app.kaori.cloud and a clean checkout; no public edge mutation.
 Fresh install: install --qualification --target kaori-app-uat-NAME (same identity flags)
                --postgres-image DIGEST OR --external-postgres-input-dir ABSOLUTE_PATH
@@ -256,6 +257,14 @@ case "$command_name" in
   restore|resume|rollback)
     [[ "${options[--checkpoint]:-}" = /* && ${#options[@]} = 5 ]] || abort 'one absolute checkpoint required'
     args+=("${options[--checkpoint]}") ;;
+  doctor)
+    if [[ -v 'options[--to]' ]]; then
+      [[ "$cloud" = true && ${#options[@]} = 5 && "${options[--to]}" =~ ^[0-9a-f]{40}$ ]] ||
+        abort 'Cloud doctor requires exact reviewed host source'
+      args+=("${options[--to]}")
+    else
+      [[ ${#options[@]} = 4 ]] || abort 'unexpected doctor option'
+    fi ;;
   finalize-install)
     [[ "$cloud" = true && ${#options[@]} = 5 && "${options[--to]:-}" =~ ^[0-9a-f]{40}$ ]] ||
       abort 'Cloud finalization requires exact reviewed host source'

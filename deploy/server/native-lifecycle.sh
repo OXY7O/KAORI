@@ -15,7 +15,7 @@ if [[ "${!#}" = --authorized-install-target=* ]]; then
     { printf '%s\n' 'ABORT: private host administrator authorization required' >&2; exit 1; }
   set -- "${@:1:4}"
 fi
-[[ $# -eq 4 || ( $# -eq 5 && ( "$1" = --native-finalize-install || "$1" = --native-restore || "$1" = --native-resume || "$1" = --native-rollback || "$1" = --native-report-database-prepare || "$1" = --native-report-database-check-prepared || "$1" = --native-report-database-activate || "$1" = --native-report-database-rollback ) ) || ( $# -eq 7 && ( "$1" = --native-upgrade || "$1" = --native-resume-install ) ) ]] || { echo 'Usage: deploy.sh NATIVE_ACTION IMAGE SOURCE_SHA RELEASE_VERSION [CHECKPOINT | REPORT_DATABASE_REVISION | NEW_IMAGE NEW_SHA NEW_VERSION]' >&2; exit 1; }
+[[ $# -eq 4 || ( $# -eq 5 && ( "$1" = --native-finalize-install || "$1" = --native-doctor || "$1" = --native-restore || "$1" = --native-resume || "$1" = --native-rollback || "$1" = --native-report-database-prepare || "$1" = --native-report-database-check-prepared || "$1" = --native-report-database-activate || "$1" = --native-report-database-rollback ) ) || ( $# -eq 7 && ( "$1" = --native-upgrade || "$1" = --native-resume-install ) ) ]] || { echo 'Usage: deploy.sh NATIVE_ACTION IMAGE SOURCE_SHA RELEASE_VERSION [CHECKPOINT | REPORT_DATABASE_REVISION | NEW_IMAGE NEW_SHA NEW_VERSION]' >&2; exit 1; }
 action="$1"
 fresh_install_uat=false
 fresh_install_cloud=false
@@ -34,10 +34,18 @@ fi
 shift
 identity=("$1" "$2" "$3")
 requested_checkpoint="${4:-}"
+doctor_source=''
 case "$action" in
   --native-report-database-prepare|--native-report-database-check-prepared|--native-report-database-activate|--native-report-database-rollback) [[ $# -eq 4 && "$4" =~ ^[0-9a-f]{32}$ ]] || { echo "Exact Report database revision required" >&2; exit 1; }; report_database_revision="$4";;
   --native-restore|--native-resume|--native-rollback) [[ $# -eq 4 && -n "$requested_checkpoint" ]] || { echo "Absolute checkpoint required" >&2; exit 1; } ;;
   --native-finalize-install) [[ $# -eq 4 && "$4" =~ ^[0-9a-f]{40}$ ]] || exit 1; finalize_source="$4" ;;
+  --native-doctor)
+    if [[ $# = 4 ]]; then
+      [[ "$4" =~ ^[0-9a-f]{40}$ ]] || exit 1
+      doctor_source="$4"
+    else
+      [[ $# = 3 ]] || exit 1
+    fi ;;
   --native-upgrade|--native-resume-install) [[ $# -eq 6 ]] || exit 1; next_identity=("$4" "$5" "$6") ;;
   *) [[ $# -eq 3 ]] || exit 1 ;;
 esac
@@ -82,7 +90,35 @@ fi
 if [[ "$action" = --native-finalize-install ]]; then
   [[ "$project" = kaori-app-cloud && "$external_postgres" = false ]] || fail 'Cloud finalization target required'
 fi
-# Candidate scripts and exact immutable image must come from the same checkout.
+# A distinct host checkout is allowed only for explicitly reviewed Cloud
+# doctor evidence. It cannot change an installed artifact or admit a writer.
+verify_cloud_doctor_source() {
+  local installed="$1" reviewed="$2"
+  [[ "$project" = kaori-app-cloud && "$action" = --native-doctor &&
+     "$external_postgres" = false && "$installed" != "$reviewed" ]] ||
+    fail 'distinct bundled Cloud doctor host source required'
+  git -C "$ROOT_DIR" merge-base --is-ancestor "$installed" "$reviewed" ||
+    fail 'Cloud doctor host source must descend from installed artifact'
+  git -C "$ROOT_DIR" diff --quiet --no-renames "$installed" "$reviewed" -- . \
+    ':(exclude)deploy/server/native-lifecycle.sh' \
+    ':(exclude)deploy/server/native-resume-install.sh' \
+    ':(exclude)deploy/server/native-recovery.sh' \
+    ':(exclude)deploy/server/deploy.sh' \
+    ':(exclude)scripts/setup/environment.sh' \
+    ':(exclude)scripts/developer_check_plan.py' \
+    ':(exclude)deploy/server/README.md' \
+    ':(exclude)deploy/kaori-cloud/README.md' \
+    ':(exclude)deploy/kaori-cloud/NATIVE_RECOVERY_QUALIFICATION.md' \
+    ':(exclude).github/**' ':(exclude)tests/**' ||
+    fail 'Cloud doctor host source exceeds host-only diagnostic scope'
+}
+if [[ -n "$doctor_source" ]]; then
+  [[ ! -e "$ROOT_DIR/deployment-bundle.json" && ! -L "$ROOT_DIR/deployment-bundle.json" ]] ||
+    fail 'Cloud doctor host source requires a Git checkout'
+  verify_cloud_doctor_source "$sha" "$doctor_source"
+fi
+# Candidate scripts and exact immutable image must come from the same checkout
+# except the explicit bounded host-only continuation/doctor actions.
 if [[ -e "$ROOT_DIR/deployment-bundle.json" || -L "$ROOT_DIR/deployment-bundle.json" ]]; then
   [[ "$project" =~ ^kaori-app-uat-[a-z0-9]+(-[a-z0-9]+)*$ ]] ||
     fail 'deployment bundle requires isolated qualification target'
@@ -98,6 +134,7 @@ else
   expected_checkout="$sha"
   if [[ "$action" = --native-resume-install ]]; then expected_checkout="${next_identity[1]}"; fi
   if [[ "$action" = --native-finalize-install ]]; then expected_checkout="$finalize_source"; fi
+  if [[ -n "$doctor_source" ]]; then expected_checkout="$doctor_source"; fi
   [[ "$checkout_sha" = "$expected_checkout" ]] &&
     git -C "$ROOT_DIR" diff --quiet && git -C "$ROOT_DIR" diff --cached --quiet &&
     [[ -z "$(git -C "$ROOT_DIR" ls-files --others --exclude-standard)" ]] ||
@@ -1306,6 +1343,9 @@ case "$action" in
     # Doctor uses existing verification; no storage provisioning or app recreation.
     verify_container_identity
     verify_all
+    if [[ -n "$doctor_source" ]]; then
+      printf 'NATIVE_CLOUD_DOCTOR_HOST_SOURCE=PASS; installed=%s; reviewed=%s\n' "$sha" "$doctor_source"
+    fi
     cli_evidence 'Application health checks completed; scheduled execution requires verification' 'NATIVE_SERVER_DOCTOR=PASS; actual scheduled execution is separate evidence'
     echo 'CREDENTIAL_DURABILITY=NOT_ADMITTED; core readiness is not lifetime evidence'
     ;;

@@ -448,3 +448,71 @@ docker() {
         check=False,
     )
     assert result.returncode == (0 if allowed else 1), result.stderr
+
+
+@pytest.mark.parametrize(
+    ('project', 'action', 'external', 'changed_path', 'reverse', 'allowed'),
+    [
+        ('kaori-app-cloud', '--native-doctor', 'false', 'deploy/server/native-lifecycle.sh', False, True),
+        ('kaori-app-cloud', '--native-doctor', 'false', 'deploy/server/native-recovery.sh', False, True),
+        ('kaori-app-cloud', '--native-doctor', 'false', 'compose.production.yml', False, False),
+        ('kaori-app-cloud', '--native-doctor', 'false', 'app/models/example.py', False, False),
+        ('kaori-app-cloud', '--native-doctor', 'false', 'migrations/versions/example.py', False, False),
+        ('kaori-app-cloud', '--native-doctor', 'false', 'deploy/server/native-preflight.sh', False, False),
+        ('kaori-app-cloud', '--native-doctor', 'false', 'deploy/server/native-lifecycle.sh', True, False),
+        ('kaori-app-uat-test', '--native-doctor', 'false', 'deploy/server/native-lifecycle.sh', False, False),
+        ('kaori-app-cloud', '--native-start', 'false', 'deploy/server/native-lifecycle.sh', False, False),
+        ('kaori-app-cloud', '--native-doctor', 'true', 'deploy/server/native-lifecycle.sh', False, False),
+    ],
+)
+def test_cloud_doctor_host_source_scope(tmp_path, project, action, external, changed_path, reverse, allowed):
+    def git(*args):
+        return subprocess.check_output(['git', '-C', str(tmp_path), *args], text=True).strip()
+
+    git('init', '-q')
+    git('config', 'user.name', 'Test')
+    git('config', 'user.email', 'test@example.invalid')
+    (tmp_path / 'VERSION').write_text('0.3.0')
+    git('add', '.')
+    git('commit', '-qm', 'installed')
+    installed = git('rev-parse', 'HEAD')
+    changed = tmp_path / changed_path
+    changed.parent.mkdir(parents=True, exist_ok=True)
+    changed.write_text('reviewed delta')
+    git('add', '.')
+    git('commit', '-qm', 'host candidate')
+    reviewed = git('rev-parse', 'HEAD')
+    if reverse:
+        installed, reviewed = reviewed, installed
+    source = (SERVER / 'native-lifecycle.sh').read_text()
+    function = source.split('verify_cloud_doctor_source() {', 1)[1].split('\n}\n', 1)[0]
+    script = r"""
+set -Eeuo pipefail
+ROOT_DIR="$1"
+project="$2"
+action="$3"
+external_postgres="$4"
+fail() { echo "$*" >&2; exit 1; }
+"""
+    script += '\nverify_cloud_doctor_source() {' + function + '\n}\nverify_cloud_doctor_source "$5" "$6"'
+    result = subprocess.run(
+        ['bash', '-c', script, 'doctor-contract', str(tmp_path), project, action, external, installed, reviewed],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == (0 if allowed else 1), result.stderr
+
+
+def test_cloud_doctor_host_source_preserves_qualification_boundary():
+    lifecycle = (SERVER / 'native-lifecycle.sh').read_text()
+    environment = (ROOT / 'scripts/setup/environment.sh').read_text()
+    assert 'verify_cloud_doctor_source "$sha" "$doctor_source"' in lifecycle
+    assert 'expected_checkout="$doctor_source"' in lifecycle
+    assert 'git -C "$ROOT_DIR" diff --cached --quiet' in lifecycle
+    doctor = lifecycle.rsplit('  --native-doctor)', 1)[1]
+    assert doctor.index('require_qualified') < doctor.index('verify_container_identity') < doctor.index('verify_all')
+    assert doctor.index('verify_all') < doctor.index('NATIVE_CLOUD_DOCTOR_HOST_SOURCE=PASS')
+    assert 'force-recreate' not in doctor
+    assert 'record "$qualified"' not in doctor
+    assert 'Cloud doctor requires exact reviewed host source' in environment
