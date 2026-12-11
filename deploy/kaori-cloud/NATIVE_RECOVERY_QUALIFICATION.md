@@ -48,12 +48,25 @@ KAORI_DEPLOY_ENV_FILE=/etc/kaori/targets/kaori-app-uat-recovery-target-ID/deploy
 ```
 
 The command reuses the existing target/source locks, virgin checks, restore,
-material/certificate replacement, Proxy readback and sealed restart. A
-successful phase emits `NATIVE_DISPOSABLE_RESTORE_QUALIFICATION=PASS` with
-`RUNTIME=FENCED`. The source stays fenced and the destination remains pending
-with no web, workers, Beat or qualified receipt. Do not resume, replay,
-manually remove fences, or connect Shared Edge. Original certificate/token
-negative proof and independent runtime admission remain separate gates.
+material/certificate replacement, Proxy readback and sealed restart. Before
+any restore mutation, the original disposable leaf/key pairs must match the
+checkpoint and the same provider UID; both original leaves must already be
+trusted by the prepared target listener. Supply approved test TLS custody
+with distinct replacement leaves and compatible existing client trust; do not
+widen trust or change the listener to force a successful proof. The explicit
+negative-custody overlay is limited to this stopped disposable pair and the
+private interactive certificate replacement operation. Both original role
+logins must succeed before replacement, then the existing operator proves
+old-leaf, live bearer and accessor denial, replacement login and retirement
+of proof tokens and temporary root/operator credentials. The host commits a
+private receipt bound to the exact checkpoint and four fingerprints only
+after the operator exits successfully; no keys, tokens or accessors are
+recorded. A successful phase emits
+`NATIVE_DISPOSABLE_RESTORE_QUALIFICATION=PASS` with `RUNTIME=FENCED`
+after rechecking that receipt and sealed-restart continuity. The source stays
+fenced and the destination remains pending with no web, workers, Beat or
+qualified receipt. Do not resume, replay, manually remove fences, or connect
+Shared Edge. Independent runtime admission remains a separate gate.
 This route is not automatic deployment or a physical online checkpoint.
 
 ## Required runtime evidence after separate authorization
