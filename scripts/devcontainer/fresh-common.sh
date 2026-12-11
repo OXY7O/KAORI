@@ -30,9 +30,9 @@ check_port() {
 }
 
 # The portable editor may reuse native installation custody after bounded
-# source-only changes. Never change the installed receipt to hide drift.
-# The allowlist deliberately excludes migrations, dependencies, startup,
-# identity, provider, model, shared bootstrap and unclassified paths.
+# source-only or reviewed application dependency changes. Never change the
+# installed receipt to hide drift. Startup, provider, deployment, migration
+# and unclassified inputs remain outside this contract.
 portable_editor_source_compatible() {
   local installed="$1" current="$2"
   [[ -n "${KAORI_PORTABLE_PROJECT:-}" && "$KAORI_PORTABLE_PROJECT" = "$project" &&
@@ -43,13 +43,15 @@ portable_editor_source_compatible() {
   git -C "$root" diff --quiet "$installed" "$current" -- . \
     ':(exclude)docs/**' ':(exclude)tests/**' ':(exclude).github/**' \
     ':(exclude)app/templates/**' ':(exclude)app/static/js/**' ':(exclude)frontend/**' \
-    ':(exclude)app/kubernetes/**' ':(exclude)app/artifact_registry/**'
+    ':(exclude)app/kubernetes/**' ':(exclude)app/artifact_registry/**' \
+    ':(exclude)requirements/base.txt' ':(exclude)requirements/dev.txt' \
+    ':(exclude)package.json' ':(exclude)package-lock.json'
 }
 
 # Only source-refresh evidence, not a backup, migration or installation
 # receipt. Bind it to the original installation and the verified source.
-portable_editor_refresh_required() {
-  local installed="$1" current="$2" baseline="$1" recorded_installed recorded_source extra
+portable_editor_baseline() {
+  local installed="$1" current="$2" recorded_installed recorded_source extra
   local receipt="$state/portable-editor-source"
   portable_editor_source_compatible "$installed" "$current" || return 1
   if [[ -e "$receipt" || -L "$receipt" ]]; then
@@ -61,15 +63,54 @@ portable_editor_refresh_required() {
     [[ "$recorded_installed" = "$installed" && -z "$extra" ]] &&
       portable_editor_source_compatible "$installed" "$recorded_source" ||
       abort 'portable editor source receipt differs from installed authority'
-    baseline="$recorded_source"
+    printf '%s\n' "$recorded_source"
+  else
+    printf '%s\n' "$installed"
   fi
-  if git -C "$root" diff --quiet "$baseline" "$current" -- \
-    app/templates app/static/js frontend app/kubernetes app/artifact_registry; then
+}
+
+portable_editor_diff_required() {
+  local installed="$1" current="$2" baseline
+  shift 2
+  portable_editor_source_compatible "$installed" "$current" || return 1
+  baseline=$(portable_editor_baseline "$installed" "$current") ||
+    abort 'portable editor source baseline unavailable'
+  if git -C "$root" diff --quiet "$baseline" "$current" -- "$@"; then
     return 1
   else
     [[ $? = 1 ]] || abort 'portable source comparison failed'
     return 0
   fi
+}
+
+portable_editor_refresh_required() {
+  portable_editor_diff_required "$@" app/templates app/static/js frontend app/kubernetes app/artifact_registry \
+    requirements/base.txt requirements/dev.txt package.json package-lock.json
+}
+
+portable_editor_rebuild_required() {
+  portable_editor_diff_required "$@" requirements/base.txt requirements/dev.txt
+}
+
+# Private, exact pending evidence prevents automatic replay of a partially
+# replaced application runtime. It is never used to admit schema changes.
+require_portable_rebuild_pending() {
+  local receipt="$state/portable-editor-rebuild-pending"
+  [[ -n "${KAORI_PORTABLE_PROJECT:-}" && "$KAORI_PORTABLE_PROJECT" = "$project" &&
+     -f "$receipt" && ! -L "$receipt" &&
+     "$(stat -c %u:%a:%h "$receipt")" = "$(id -u):600:1" ]] &&
+    cmp -s "$receipt" <(printf '%s %s\n' "$installed_sha" "$source_sha") ||
+    abort 'invalid portable dependency rebuild receipt; preserve target'
+}
+
+begin_portable_rebuild() {
+  local temporary
+  temporary=$(mktemp "$state/.portable-editor-rebuild.XXXXXXXX")
+  printf '%s %s\n' "$installed_sha" "$source_sha" > "$temporary"
+  chmod 0600 "$temporary"
+  ln -- "$temporary" "$state/portable-editor-rebuild-pending" ||
+    abort 'portable dependency rebuild already pending; preserve target'
+  rm -- "$temporary"
 }
 
 record_portable_editor_source() {
