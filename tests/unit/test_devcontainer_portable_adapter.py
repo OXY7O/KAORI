@@ -521,6 +521,7 @@ def test_portable_prebuild_is_exact_and_precedes_provider_initialization():
     wrapper = (ROOT / 'scripts/devcontainer/fresh-compose.sh').read_text(encoding='utf-8')
     assert 'portable image prebuild accepts no additional arguments' in wrapper
 
+
 @pytest.mark.parametrize(
     ('path', 'expected'),
     [
@@ -664,4 +665,3 @@ def test_portable_editor_refresh_uses_existing_private_start_and_worker_order():
     assert 'secret-store' not in refresh
     editor = lifecycle.split('  web|editor)', 1)[1].split('  config-apply', 1)[0]
     assert editor.index('verify_workers') < editor.index('record_portable_editor_source')
-
