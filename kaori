@@ -459,8 +459,13 @@ else
   check_port "$port"
 fi
 if [[ -f "$state/installed-source" ]]; then
-  [[ "$(cat "$state/installed-source")" = "$(git -C "$root" rev-parse HEAD)" ]] ||
-    abort "source changed; use the installed source"
+  installed_sha=$(cat "$state/installed-source")
+  current_sha=$(git -C "$root" rev-parse HEAD)
+  if [[ "$installed_sha" != "$current_sha" ]]; then
+    [[ "$editor" = true && ( "$command_name" = start || "$command_name" = restart ) ]] &&
+      portable_editor_source_compatible "$installed_sha" "$current_sha" ||
+      abort "source changed; use the installed source"
+  fi
 else
   [[ "$(cat "$state/prepared-source")" = "$(git -C "$root" rev-parse HEAD)" ]] ||
     abort "source changed; use the originally prepared source"
