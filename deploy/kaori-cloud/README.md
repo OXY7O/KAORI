@@ -249,6 +249,12 @@ nonempty encrypted provider storage, not the later source-only completion
 state. Original synthetic marker replay and negative integrity cases remain
 mandatory. No provider secret, token or backup bytes are published.
 
+The live provider test reads back a unique synthetic witness, records that value
+in both fixture databases before the end of the same observed backup, and checks
+that both copies recover together without their post-backup source-only updates.
+This checks replay of one linked observation, not a cross-database transaction
+or decrypted OpenBao recovery.
+
 This qualifies sampled actual-provider availability only if the tests pass.
 The backup copy is not used to start OpenBao; SQL row presence is not proof
 of secret recovery or semantic consistency. The source provider is not

@@ -863,3 +863,15 @@ def test_main_promotion_required_ci_admission_fails_closed_before_checkout() -> 
     # A rejected route cannot checkout untrusted code or start privileged validation:
     # profile-gated downstream work remains conditional on a successful route.
     assert "needs.validation-profile.outputs.execution == 'full'" in workflow['jobs']['full-admission-gates']['if']
+
+
+def test_checkpoint_rehearsal_requires_correlated_application_and_provider_witness() -> None:
+    worker = read(ROOT / '.github/ci/rehearse-physical-checkpoint.sh')
+    observed = worker.split('phase=provider-observation', 1)[1].split('phase=manifest-and-wal', 1)[0]
+    restored = worker.split('phase=restore\n', 1)[1]
+    assert 'application_witness="$(source_sql' in observed
+    assert '[ "$application_witness" = "$provider_witness" ]' in observed
+    assert 'provider_observation WHERE id = 1' in restored
+    assert 'SELECT witness FROM physical_fixture.continuity WHERE id = 1' in restored
+    assert restored.count('= "$provider_witness" ]') == 2
+    assert restored.count('= source-only ]') == 2

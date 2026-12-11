@@ -55,12 +55,14 @@ CREATE DATABASE checkpoint_app_fixture;
 CREATE SCHEMA physical_fixture;
 CREATE TABLE physical_fixture.marker (id integer PRIMARY KEY, value integer NOT NULL);
 INSERT INTO physical_fixture.marker VALUES (1, 10);
-CREATE TABLE physical_fixture.continuity (id integer PRIMARY KEY, state text NOT NULL);
-INSERT INTO physical_fixture.continuity VALUES (1, 'idle');
+CREATE TABLE physical_fixture.continuity (id integer PRIMARY KEY, state text NOT NULL, witness text);
+INSERT INTO physical_fixture.continuity (id, state) VALUES (1, 'idle');
 SQL
 source_sql -d checkpoint_app_fixture <<'SQL'
 CREATE TABLE public.marker (id integer PRIMARY KEY, value integer NOT NULL);
 INSERT INTO public.marker VALUES (1, 10);
+CREATE TABLE public.provider_observation (id integer PRIMARY KEY, witness text);
+INSERT INTO public.provider_observation (id) VALUES (1);
 SQL
 else
     # Wait for the opt-in pytest case to initialize and authenticate the actual
@@ -104,6 +106,10 @@ else
         kill -0 "$backup_pid"
         sleep 0.1
     done
+    provider_witness="$(source_sql -At -d checkpoint_fixture -c 'SELECT witness FROM physical_fixture.continuity WHERE id = 1')"
+    application_witness="$(source_sql -At -d checkpoint_app_fixture -c 'SELECT witness FROM public.provider_observation WHERE id = 1')"
+    printf '%s\n' "$provider_witness" | grep -Eq '^[a-f0-9]{32}-2$'
+    [ "$application_witness" = "$provider_witness" ]
 fi
 [ "$(source_sql -At -d checkpoint_fixture -c "SELECT count(*) FROM pg_stat_progress_basebackup WHERE phase = 'streaming database files'")" = 1 ]
 wait "$backup_pid" || { cat "$work/capture.log"; exit 1; }
@@ -149,7 +155,8 @@ if [ "$mode" = 1 ]; then
     source_sql -d checkpoint_app_fixture -c 'UPDATE public.marker SET value = 30 WHERE id = 1'
     source_sql -d checkpoint_fixture -c 'UPDATE physical_fixture.marker SET value = 30 WHERE id = 1'
 else
-    source_sql -d checkpoint_fixture -c "UPDATE physical_fixture.continuity SET state = 'captured' WHERE id = 1 AND state = 'observed'"
+    source_sql -d checkpoint_app_fixture -c "UPDATE public.provider_observation SET witness = 'source-only' WHERE id = 1"
+    source_sql -d checkpoint_fixture -c "UPDATE physical_fixture.continuity SET state = 'captured', witness = 'source-only' WHERE id = 1 AND state = 'observed'"
 fi
 [ ! -e "$work/data/standby.signal" ]
 [ ! -e "$work/data/recovery.signal" ]
@@ -167,6 +174,11 @@ if [ "$mode" = 1 ]; then
     [ "$(restore_sql -At -d checkpoint_fixture -c 'SELECT value FROM physical_fixture.marker WHERE id = 1')" = 20 ]
 else
     [ "$(restore_sql -At -d checkpoint_fixture -c 'SELECT state FROM physical_fixture.continuity WHERE id = 1')" = observed ]
+    [ "$(restore_sql -At -d checkpoint_app_fixture -c 'SELECT witness FROM public.provider_observation WHERE id = 1')" = "$provider_witness" ]
+    [ "$(restore_sql -At -d checkpoint_fixture -c 'SELECT witness FROM physical_fixture.continuity WHERE id = 1')" = "$provider_witness" ]
+    [ "$(source_sql -At -d checkpoint_app_fixture -c 'SELECT witness FROM public.provider_observation WHERE id = 1')" = source-only ]
+    [ "$(source_sql -At -d checkpoint_fixture -c 'SELECT witness FROM physical_fixture.continuity WHERE id = 1')" = source-only ]
+    printf '%s\n' 'PASS: correlated application and provider observations replayed from the same capture'
     [ "$(restore_sql -At -d checkpoint_fixture -c 'SELECT count(*) FROM public.openbao_kv_store')" -gt 0 ]
     [ "$(restore_sql -At -d checkpoint_app_fixture -c 'SELECT value FROM public.marker WHERE id = 1')" = 30 ]
     [ "$(restore_sql -At -d checkpoint_fixture -c 'SELECT value FROM physical_fixture.marker WHERE id = 1')" = 30 ]
