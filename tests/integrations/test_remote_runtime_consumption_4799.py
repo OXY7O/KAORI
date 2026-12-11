@@ -12,10 +12,13 @@ from sqlalchemy import select
 
 from app import create_app
 from app.extensions.db import db
+from app.infrastructure_automation import remote_facts_job_admission as job_service
 from app.infrastructure_automation import remote_runtime_consumption as service
 from app.infrastructure_automation.remote_activation_request import _ACTION, _TARGET
 from app.infrastructure_automation.remote_runtime_admission import RemoteRuntimeAdmissionEvidence
 from app.models.audit import AuditEvent
+from app.models.integration import IntegrationInstance
+from app.models.job import JobExecution
 from app.models.user import User
 
 _USE = 'automation_remote_runtime_admission_use'
@@ -33,10 +36,17 @@ def prepared_use(monkeypatch):
         with db.session.begin():
             maker = User(username=f'maker-{unique}', email=f'maker-{unique}@example.invalid')
             checker = User(username=f'checker-{unique}', email=f'checker-{unique}@example.invalid')
-            db.session.add_all([maker, checker])
+            connection = IntegrationInstance(
+                integration_type='configuration_automation',
+                provider_key='ansible',
+                adapter_key='ansible',
+                name=f'qa-{unique}',
+                enabled=False,
+            )
+            db.session.add_all([maker, checker, connection])
             db.session.flush()
             scope = {
-                'connection_id': maker.id,
+                'connection_id': connection.id,
                 'maker_id': maker.id,
                 'checker_id': checker.id,
                 'request_fingerprint': fingerprint,
@@ -47,7 +57,7 @@ def prepared_use(monkeypatch):
                 AuditEvent(
                     actor_user_id=maker.id,
                     target_type=_TARGET,
-                    target_id=str(maker.id),
+                    target_id=str(connection.id),
                     action=_ACTION,
                     summary='Synthetic activation request',
                     metadata_json={'request_fingerprint': fingerprint},
@@ -55,6 +65,7 @@ def prepared_use(monkeypatch):
             )
     evidence = RemoteRuntimeAdmissionEvidence('c' * 64, 'd' * 64, datetime.now(UTC) + timedelta(seconds=45))
     monkeypatch.setattr(service, 'read_current_remote_runtime_admission', lambda **_: evidence)
+    monkeypatch.setattr(job_service, 'read_current_remote_runtime_admission', lambda **_: evidence)
     return app, scope, evidence
 
 
@@ -139,3 +150,70 @@ def test_requires_caller_owned_transaction(prepared_use):
     app, scope, _ = prepared_use
     with app.app_context():
         assert service._stage_runtime_admission_use(**scope) is None
+
+
+def _jobs(scope):
+    return list(
+        db.session.execute(
+            select(JobExecution).where(JobExecution.integration_instance_id == scope['connection_id'])
+        ).scalars()
+    )
+
+
+def test_job_and_admission_use_commit_together_without_dispatch(prepared_use):
+    app, scope, _ = prepared_use
+    with app.app_context():
+        with db.session.begin():
+            staged = job_service._stage_remote_facts_job(**scope)
+            assert staged is not None
+        with db.session.begin():
+            (job,) = _jobs(scope)
+            (event,) = _audit(scope)
+            assert job.public_id == staged.job_public_id
+            assert job.celery_task_id is None
+            assert job.operation == 'automation_remote_preflight_facts'
+            assert job.max_attempts == 1
+            assert not db.session.get(IntegrationInstance, scope['connection_id']).enabled
+            assert job.payload_json['dispatch_state'] == 'not_dispatched'
+            assert job.payload_json['consumption_fingerprint'] == event.metadata_json['consumption_fingerprint']
+            assert not job.payload_json['execution_authorized']
+            assert job_service._stage_remote_facts_job(**scope) is None
+
+
+def test_job_creation_failure_rolls_back_admission_use(prepared_use, monkeypatch):
+    app, scope, _ = prepared_use
+
+    def fail(_spec):
+        raise RuntimeError('synthetic persistence failure')
+
+    monkeypatch.setattr(job_service, 'stage_job_execution', fail)
+    with app.app_context(), db.session.begin():
+        assert job_service._stage_remote_facts_job(**scope) is None
+        assert _audit(scope) == []
+        assert _jobs(scope) == []
+
+
+def test_revocation_after_job_staging_rolls_back_both_rows(prepared_use, monkeypatch):
+    app, scope, evidence = prepared_use
+    replies = iter((evidence, None))
+    monkeypatch.setattr(job_service, 'read_current_remote_runtime_admission', lambda **_: next(replies))
+    with app.app_context(), db.session.begin():
+        assert job_service._stage_remote_facts_job(**scope) is None
+        assert _audit(scope) == []
+        assert _jobs(scope) == []
+
+
+def test_parallel_job_admission_creates_one_canonical_job(prepared_use):
+    app, scope, _ = prepared_use
+    barrier = Barrier(2, timeout=5)
+
+    def stage():
+        with app.app_context(), db.session.begin():
+            barrier.wait()
+            return job_service._stage_remote_facts_job(**scope)
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        work = [executor.submit(stage), executor.submit(stage)]
+        assert sum(f.result(timeout=15) is not None for f in work) == 1
+    with app.app_context(), db.session.begin():
+        assert len(_jobs(scope)) == len(_audit(scope)) == 1

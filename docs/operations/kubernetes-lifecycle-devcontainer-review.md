@@ -248,14 +248,19 @@ request in a caller-owned PostgreSQL Read Committed transaction before
 checking for an earlier audit marker. It re-reads current evidence after
 locking and again after staging the marker; a withdrawn or drifted receipt
 rolls back the savepoint. Concurrent consumers serialize on the request.
-This helper does not commit or schedule a job. Any future admitted domain
-caller must pair it atomically with the corresponding canonical worker
-attempt and preserve the audit record for the request lifetime.
+The private facts job writer pairs the marker with a canonical JobExecution
+and subscriber in the same savepoint. The new row has one attempt, a
+short expiry, no Celery task ID and an explicit not-dispatched state.
+A new worker claim must establish the exact result-attempt binding
+before any transport or result intake; preserving the audit record for
+the request lifetime remains mandatory. These helpers do not commit,
+schedule a job, or enable the connection.
 
 Run `tests/integrations/test_remote_runtime_consumption_4799.py` using a
 disposable PostgreSQL database with `KAORI_QA_POSTGRES_RUNTIME_ADMISSION=1`.
 The fixture verifies one winner under concurrent attempts, committed replay
-denial, and rollback on withdrawal. It does not contact a host.
+denial, and atomic rollback of marker and job on persistence failure or
+withdrawal. It does not contact a host.
 
 ### Runtime activation request boundary (#5466)
 

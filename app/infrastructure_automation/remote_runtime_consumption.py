@@ -12,6 +12,7 @@ from sqlalchemy import select, text
 from app.extensions.db import db
 from app.infrastructure_automation.remote_activation_request import _ACTION, _latest_request
 from app.infrastructure_automation.remote_runtime_admission import (
+    RemoteRuntimeAdmissionEvidence,
     _Scope,
     read_current_remote_runtime_admission,
 )
@@ -24,7 +25,9 @@ _USE_TARGET = 'automation_remote_runtime_admission_use'
 _USE_ACTION = 'automation.remote.runtime_admission_use_staged'
 
 
-def _stage_runtime_admission_use(**scope: Unpack[_Scope]) -> str | None:
+def _stage_runtime_admission_use(
+    *, expected_evidence: RemoteRuntimeAdmissionEvidence | None = None, **scope: Unpack[_Scope]
+) -> str | None:
     """Stage a non-authorizing marker at most once per canonical request.
 
     Only a future admitted domain owner may commit the marker atomically
@@ -44,7 +47,11 @@ def _stage_runtime_admission_use(**scope: Unpack[_Scope]) -> str | None:
         ):
             return None
         evidence = read_current_remote_runtime_admission(**scope)
-        if evidence is None or not _digest(evidence.fingerprint):
+        if (
+            evidence is None
+            or not _digest(evidence.fingerprint)
+            or (expected_evidence is not None and evidence != expected_evidence)
+        ):
             return None
         request = _latest_request(scope['connection_id'])
         fingerprint = scope['request_fingerprint']
