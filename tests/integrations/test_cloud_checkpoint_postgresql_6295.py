@@ -290,10 +290,8 @@ def test_openbao_runtime_preserves_health_and_reads_during_provider_fence():
                 fence.exec_driver_sql('LOCK TABLE public.openbao_kv_store IN SHARE MODE NOWAIT')
                 deadline = monotonic() + 10
                 _assert_active_provider(cluster, phase='fenced-before-writer')
-                assert (
-                    _checkpoint_api('GET', path, token=token, phase='fenced-before-writer')['data']['value']
-                    == 'before'
-                )
+                readback = _checkpoint_api('GET', path, token=token, phase='fenced-before-writer')
+                assert readback['data']['value'] == 'before'
                 writer = executor.submit(
                     _checkpoint_api, 'POST', path, token=token, payload={'value': 'after'}, expected=204, timeout=15
                 )
@@ -310,10 +308,8 @@ def test_openbao_runtime_preserves_health_and_reads_during_provider_fence():
                 else:
                     pytest.fail('Provider write did not demonstrate PostgreSQL lock contention')
                 _assert_active_provider(cluster, phase='fenced-with-waiting-writer')
-                assert (
-                    _checkpoint_api('GET', path, token=token, phase='fenced-with-waiting-writer')['data']['value']
-                    == 'before'
-                )
+                readback = _checkpoint_api('GET', path, token=token, phase='fenced-with-waiting-writer')
+                assert readback['data']['value'] == 'before'
                 assert not writer.done(), 'Provider write completed while fenced'
                 assert monotonic() < deadline
                 assert fence.exec_driver_sql(
