@@ -271,8 +271,9 @@ def _assert_active_provider(cluster=None, *, phase='setup'):
     return health['cluster_id']
 
 
-def test_openbao_rejects_share_fence_continuity_when_writer_is_waiting():
-    """Negative qualification: a healthy provider can lose authenticated read availability."""
+@pytest.fixture(scope='module')
+def checkpoint_provider_runtime():
+    """One virgin synthetic provider per isolated CI project; never retain custody."""
     if os.environ.get('KAORI_CI_OPENBAO_CHECKPOINT') != '1':
         pytest.skip('Requires explicit disposable OpenBao CI runtime.')
     assert os.environ.get('APP_ENV') == 'testing'
@@ -285,54 +286,121 @@ def test_openbao_rejects_share_fence_continuity_when_writer_is_waiting():
             assert connection.exec_driver_sql('SELECT count(*) FROM public.openbao_kv_store').scalar_one() == 0
         token = _initialize_checkpoint_provider()
         cluster = _assert_active_provider()
-        path = 'checkpoint/fixture'
-        _checkpoint_api('POST', path, token=token, payload={'value': 'before'}, expected=204)
-        assert _checkpoint_api('GET', path, token=token, phase='before-fence')['data']['value'] == 'before'
-        with ThreadPoolExecutor(max_workers=1) as executor, engine.connect() as fence:
-            transaction = fence.begin()
-            try:
-                fence.exec_driver_sql("SET LOCAL transaction_timeout = '12s'")
-                fence.exec_driver_sql("SET LOCAL idle_in_transaction_session_timeout = '12s'")
-                fence.exec_driver_sql("SET LOCAL statement_timeout = '3s'")
-                fence.exec_driver_sql('LOCK TABLE public.openbao_kv_store IN SHARE MODE NOWAIT')
-                deadline = monotonic() + 10
-                _assert_active_provider(cluster, phase='fenced-before-writer')
-                readback = _checkpoint_api('GET', path, token=token, phase='fenced-before-writer')
-                assert readback['data']['value'] == 'before'
-                writer = executor.submit(
-                    _checkpoint_api, 'POST', path, token=token, payload={'value': 'after'}, expected=204, timeout=15
-                )
-                while monotonic() < deadline:
-                    assert not writer.done(), 'Provider write completed before fence release'
-                    waiting = fence.exec_driver_sql(
-                        'SELECT EXISTS (SELECT 1 FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid '
-                        "WHERE l.relation = 'public.openbao_kv_store'::regclass AND NOT l.granted "
-                        "AND l.mode = 'RowExclusiveLock' AND a.usename = 'checkpoint_provider')"
-                    ).scalar_one()
-                    if waiting:
-                        break
-                    sleep(0.05)
-                else:
-                    pytest.fail('Provider write did not demonstrate PostgreSQL lock contention')
-                _assert_active_provider(cluster, phase='fenced-with-waiting-writer')
-                # Direct storage reads remain possible, but the actual provider
-                # cannot meet its authenticated read deadline while a write waits.
-                with engine.connect() as reader:
-                    reader.exec_driver_sql("SET LOCAL statement_timeout = '1s'")
-                    assert reader.exec_driver_sql('SELECT count(*) FROM public.openbao_kv_store').scalar_one() > 0
-                with pytest.raises(_CheckpointReadTimeout, match='fenced-with-waiting-writer'):
-                    _checkpoint_api('GET', path, token=token, phase='fenced-with-waiting-writer')
-                # A passing rejection test is not a provider continuity receipt.
-                assert not writer.done(), 'Provider write completed while fenced'
-                assert monotonic() < deadline
-                assert fence.exec_driver_sql(
-                    'SELECT EXISTS (SELECT 1 FROM pg_locks WHERE pid = pg_backend_pid() '
-                    "AND relation = 'public.openbao_kv_store'::regclass AND granted AND mode = 'ShareLock')"
-                ).scalar_one()
-            finally:
-                transaction.rollback()
-            writer.result(timeout=16)
-        _assert_active_provider(cluster, phase='after-release')
-        assert _checkpoint_api('GET', path, token=token, phase='after-release')['data']['value'] == 'after'
+        yield engine, token, cluster
     finally:
         engine.dispose()
+
+
+def test_openbao_rejects_share_fence_continuity_when_writer_is_waiting(checkpoint_provider_runtime):
+    """Negative qualification: a healthy provider can lose authenticated read availability."""
+    engine, token, cluster = checkpoint_provider_runtime
+    path = 'checkpoint/fixture'
+    _checkpoint_api('POST', path, token=token, payload={'value': 'before'}, expected=204)
+    assert _checkpoint_api('GET', path, token=token, phase='before-fence')['data']['value'] == 'before'
+    with ThreadPoolExecutor(max_workers=1) as executor, engine.connect() as fence:
+        transaction = fence.begin()
+        try:
+            fence.exec_driver_sql("SET LOCAL transaction_timeout = '12s'")
+            fence.exec_driver_sql("SET LOCAL idle_in_transaction_session_timeout = '12s'")
+            fence.exec_driver_sql("SET LOCAL statement_timeout = '3s'")
+            fence.exec_driver_sql('LOCK TABLE public.openbao_kv_store IN SHARE MODE NOWAIT')
+            deadline = monotonic() + 10
+            _assert_active_provider(cluster, phase='fenced-before-writer')
+            readback = _checkpoint_api('GET', path, token=token, phase='fenced-before-writer')
+            assert readback['data']['value'] == 'before'
+            writer = executor.submit(
+                _checkpoint_api, 'POST', path, token=token, payload={'value': 'after'}, expected=204, timeout=15
+            )
+            while monotonic() < deadline:
+                assert not writer.done(), 'Provider write completed before fence release'
+                waiting = fence.exec_driver_sql(
+                    'SELECT EXISTS (SELECT 1 FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid '
+                    "WHERE l.relation = 'public.openbao_kv_store'::regclass AND NOT l.granted "
+                    "AND l.mode = 'RowExclusiveLock' AND a.usename = 'checkpoint_provider')"
+                ).scalar_one()
+                if waiting:
+                    break
+                sleep(0.05)
+            else:
+                pytest.fail('Provider write did not demonstrate PostgreSQL lock contention')
+            _assert_active_provider(cluster, phase='fenced-with-waiting-writer')
+            # Direct storage reads remain possible, but the actual provider
+            # cannot meet its authenticated read deadline while a write waits.
+            with engine.connect() as reader:
+                reader.exec_driver_sql("SET LOCAL statement_timeout = '1s'")
+                assert reader.exec_driver_sql('SELECT count(*) FROM public.openbao_kv_store').scalar_one() > 0
+            with pytest.raises(_CheckpointReadTimeout, match='fenced-with-waiting-writer'):
+                _checkpoint_api('GET', path, token=token, phase='fenced-with-waiting-writer')
+            # A passing rejection test is not a provider continuity receipt.
+            assert not writer.done(), 'Provider write completed while fenced'
+            assert monotonic() < deadline
+            assert fence.exec_driver_sql(
+                'SELECT EXISTS (SELECT 1 FROM pg_locks WHERE pid = pg_backend_pid() '
+                "AND relation = 'public.openbao_kv_store'::regclass AND granted AND mode = 'ShareLock')"
+            ).scalar_one()
+        finally:
+            transaction.rollback()
+        writer.result(timeout=16)
+    _assert_active_provider(cluster, phase='after-release')
+    assert _checkpoint_api('GET', path, token=token, phase='after-release')['data']['value'] == 'after'
+
+
+def test_openbao_preserves_authenticated_operations_during_physical_backup(checkpoint_provider_runtime):
+    """Require successful actual provider operations inside an observed streaming interval."""
+    engine, token, cluster = checkpoint_provider_runtime
+    path = 'checkpoint/physical-continuity'
+    _checkpoint_api('POST', path, token=token, payload={'value': 'before'}, expected=204)
+    assert _checkpoint_api('GET', path, token=token, phase='before-physical-capture')['data']['value'] == 'before'
+
+    with engine.connect().execution_options(isolation_level='AUTOCOMMIT') as observer:
+        observer.exec_driver_sql("SET statement_timeout = '3s'")
+
+        def state():
+            return observer.exec_driver_sql('SELECT state FROM physical_fixture.continuity WHERE id = 1').scalar_one()
+
+        def active_backup():
+            return observer.exec_driver_sql(
+                "SELECT pid FROM pg_stat_progress_basebackup WHERE phase = 'streaming database files'"
+            ).scalar_one_or_none()
+
+        assert state() == 'idle'
+        observer.exec_driver_sql("UPDATE physical_fixture.continuity SET state = 'requested' WHERE id = 1")
+        deadline = monotonic() + 30
+        while monotonic() < deadline:
+            backup = active_backup()
+            if backup is not None:
+                break
+            sleep(0.05)
+        else:
+            pytest.fail('Actual provider physical backup did not begin streaming', pytrace=False)
+
+        for sample in range(3):
+            assert active_backup() == backup, 'Physical backup ended before provider observation'
+            _assert_active_provider(cluster, phase='physical-capture')
+            assert active_backup() == backup
+            value = f'during-{sample}'
+            _checkpoint_api('POST', path, token=token, payload={'value': value}, expected=204, phase='physical-capture')
+            assert active_backup() == backup
+            assert _checkpoint_api('GET', path, token=token, phase='physical-capture')['data']['value'] == value
+            assert active_backup() == backup, 'Physical backup ended before authenticated read completed'
+            sleep(0.1)
+
+        assert active_backup() == backup
+        observer.exec_driver_sql(
+            "UPDATE physical_fixture.continuity SET state = 'observed' WHERE id = 1 AND state = 'requested'"
+        )
+        assert active_backup() == backup
+        deadline = monotonic() + 180
+        while monotonic() < deadline:
+            _assert_active_provider(cluster, phase='physical-capture-verification')
+            readback = _checkpoint_api('GET', path, token=token, phase='physical-capture-verification')
+            assert readback['data']['value'] == value
+            if state() == 'verified':
+                break
+            sleep(0.5)
+        else:
+            pytest.fail('Actual provider physical archive verification did not complete', pytrace=False)
+
+    _assert_active_provider(cluster, phase='after-physical-capture')
+    _checkpoint_api('POST', path, token=token, payload={'value': 'after'}, expected=204, phase='after-physical-capture')
+    assert _checkpoint_api('GET', path, token=token, phase='after-physical-capture')['data']['value'] == 'after'
