@@ -350,6 +350,13 @@ jobs:
         if: ${{ matrix.gate == 'functional' }}
         run: docker compose --file .github/ci/compose.yml up -d postgres redis checkpoint-openbao
 
+      - name: Rehearse Physical Checkpoint
+        if: ${{ matrix.gate == 'functional' }}
+        run: |
+          docker compose --file .github/ci/compose.yml exec -T --user postgres \
+            --env KAORI_CI_PHYSICAL_CHECKPOINT=1 checkpoint-postgres \
+            sh -s < .github/ci/rehearse-physical-checkpoint.sh
+
       - name: Run Functional Tests
         id: functional_gate
         if: ${{ matrix.gate == 'functional' }}
