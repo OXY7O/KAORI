@@ -51,7 +51,7 @@ jobs:
           needs.staging-release-activation.outputs.enabled == 'true') ||
           (github.event_name == 'push' && github.ref == 'refs/heads/kaori/rc-request' && needs.staging-release-activation.result == 'skipped') ||
           (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/kaori/staging' && needs.staging-release-activation.result == 'skipped')) }}
-    runs-on: [self-hosted, linux, x64, platform-ci]
+    runs-on: ubuntu-24.04
     timeout-minutes: 120
     outputs:
       accepted_sha: ${{ steps.staging.outputs.accepted_sha }}
@@ -305,7 +305,7 @@ jobs:
       ${{ !cancelled() && needs.wait-for-quality.result == 'success' &&
           needs.wait-for-quality.outputs.conclusion == 'success' &&
           needs.wait-for-quality.outputs.should_publish == 'true' }}
-    runs-on: [self-hosted, linux, x64, kaori-ci]
+    runs-on: ubuntu-24.04
     environment:
       name: staging
     timeout-minutes: 180
@@ -323,6 +323,17 @@ jobs:
       COMPARE_BASE: ${{ needs.wait-for-quality.outputs.compare_base }}
       COSIGN_IMAGE: ghcr.io/sigstore/cosign/cosign:v3.1.3
     steps:
+      - name: Require Ephemeral Hosted Runner
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          [[ "${RUNNER_ENVIRONMENT:-}" == github-hosted ]] || {
+            printf 'RC publication requires a GitHub-hosted runner.\n' >&2
+            exit 1
+          }
+          docker info >/dev/null
+          df -h "$GITHUB_WORKSPACE" /var/lib/docker
+
       - name: Recheck Current Staging and Activation
         shell: bash
         env:
@@ -588,7 +599,7 @@ jobs:
                   target: "production"
                 },
                 internalParameters: {
-                  runner: "self-hosted",
+                  runner: "github-hosted",
                   platform: "linux/amd64"
                 },
                 resolvedDependencies: [

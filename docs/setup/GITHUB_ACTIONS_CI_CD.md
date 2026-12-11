@@ -208,6 +208,8 @@ A green Developer Check does not replace Full Admission. A green Full Admission 
 
 Continuous Delivery starts only from a staging SHA whose exact admitted lineage has passed CI Admission, normally through frozen-candidate evidence reuse plus fresh Fast Smoke.
 
+**RC publication runner authority (#6313).** All four jobs in `publish-staging-image.yml` use ephemeral GitHub-hosted `ubuntu-24.04`, including the staging gate and privileged RC publisher. The publisher verifies the hosted runner environment before checkout/build, builds its own canonical toolchain locally, and records `github-hosted` in the provenance. It does not restore shared unprivileged CI caches or use the KAORI Cloud host for image build, scan, runtime/DAST, signing or publication. Protected staging Environment, exact-source admission, isolated registry credentials, immutable digest and verified OIDC attestations remain mandatory. This explicit RC exception supersedes earlier self-hosted RC routing guidance only; stable publication and SSH deployment policies are unchanged. Hosted capacity or publication failure blocks the release; no automatic fallback to self-hosted runners.
+
 The release-candidate workflow:
 
 1. resolves the exact current `kaori/staging` SHA;
