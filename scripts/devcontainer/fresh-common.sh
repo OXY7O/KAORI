@@ -29,9 +29,10 @@ check_port() {
   fi
 }
 
-# Portable editor restart may reuse an installed runtime after strictly
-# non-runtime source changes. The installed receipt is deliberately unchanged:
-# backup, recovery, configuration and upgrade retain exact-source authority.
+# The portable editor may reuse native installation custody after bounded
+# source-only changes. Never change the installed receipt to hide drift.
+# The allowlist deliberately excludes migrations, dependencies, startup,
+# identity, provider, model, shared bootstrap and unclassified paths.
 portable_editor_source_compatible() {
   local installed="$1" current="$2"
   [[ -n "${KAORI_PORTABLE_PROJECT:-}" && "$KAORI_PORTABLE_PROJECT" = "$project" &&
@@ -39,10 +40,51 @@ portable_editor_source_compatible() {
   [[ "$installed" = "$current" ]] && return 0
   git -C "$root" merge-base --is-ancestor "$installed" "$current" || return 1
   git -C "$root" diff --quiet && git -C "$root" diff --cached --quiet || return 1
-  # Default-deny: any application, dependency, migration, Compose, bootstrap,
-  # or unclassified path needs its existing reviewed transition procedure.
   git -C "$root" diff --quiet "$installed" "$current" -- . \
-    ':(exclude)docs/**' ':(exclude)tests/**' ':(exclude).github/**'
+    ':(exclude)docs/**' ':(exclude)tests/**' ':(exclude).github/**' \
+    ':(exclude)app/templates/**' ':(exclude)app/static/js/**' ':(exclude)frontend/**' \
+    ':(exclude)app/kubernetes/**' ':(exclude)app/artifact_registry/**'
+}
+
+# Only source-refresh evidence, not a backup, migration or installation
+# receipt. Bind it to the original installation and the verified source.
+portable_editor_refresh_required() {
+  local installed="$1" current="$2" baseline="$1" recorded_installed recorded_source extra
+  local receipt="$state/portable-editor-source"
+  portable_editor_source_compatible "$installed" "$current" || return 1
+  if [[ -e "$receipt" || -L "$receipt" ]]; then
+    [[ -f "$receipt" && ! -L "$receipt" &&
+       "$(stat -c %u:%a:%h "$receipt")" = "$(id -u):600:1" ]] ||
+      abort 'unsafe portable editor source receipt'
+    read -r recorded_installed recorded_source extra < "$receipt" ||
+      abort 'invalid portable editor source receipt'
+    [[ "$recorded_installed" = "$installed" && -z "$extra" ]] &&
+      portable_editor_source_compatible "$installed" "$recorded_source" ||
+      abort 'portable editor source receipt differs from installed authority'
+    baseline="$recorded_source"
+  fi
+  if git -C "$root" diff --quiet "$baseline" "$current" -- \
+    app/templates app/static/js frontend app/kubernetes app/artifact_registry; then
+    return 1
+  else
+    [[ $? = 1 ]] || abort 'portable source comparison failed'
+    return 0
+  fi
+}
+
+record_portable_editor_source() {
+  local installed="$1" current="$2" temporary
+  portable_editor_source_compatible "$installed" "$current" ||
+    abort 'portable editor source is not compatible'
+  [[ "$(git -C "$root" rev-parse HEAD)" = "$current" ]] &&
+    git -C "$root" diff --quiet && git -C "$root" diff --cached --quiet ||
+    abort 'checkout changed during portable editor refresh'
+  # Validate any existing receipt before replacement.
+  if portable_editor_refresh_required "$installed" "$current"; then :; fi
+  temporary=$(mktemp "$state/.portable-editor-source.XXXXXXXX")
+  printf '%s %s\n' "$installed" "$current" > "$temporary"
+  chmod 0600 "$temporary"
+  mv -T -- "$temporary" "$state/portable-editor-source"
 }
 
 # Common read-only target identity guard. A receipt proves local target binding,
