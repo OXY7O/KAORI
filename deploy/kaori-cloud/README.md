@@ -34,7 +34,7 @@ Inventory evidence belongs in the authorized operator environment, not in this p
 
 For the unused pre-release instance, the maintainer explicitly changed the sequence on 2026-12-10: Application downtime is acceptable and the legacy Application may be discarded before its replacement is operationally ready. The operator completed that scoped cleanup; the exception does not relax shared-resource ownership, writer exclusion, or native activation requirements. See #6280 for execution evidence. Do not recreate the legacy runtime or re-enable legacy deployment automation.
 
-The legacy `deploy-staging-host.yml` adapter rejects the explicit permanent Cloud deploy root `/opt/kaori/targets/kaori-app-cloud` during deployment input validation, before SSH or artifact transfer, for manual and automatic dispatch alike. Keep the protected staging automation disabled and do not point the Environment back at the retired legacy root to evade this fence. Native upgrade dispatch requires a separately admitted adapter under #6282.
+The legacy `deploy-staging-host.yml` adapter rejects both the retired first-party root `/opt/kaori` (including its implicit default) and the permanent Cloud deploy root `/opt/kaori/targets/kaori-app-cloud` during deployment input validation, before SSH or artifact transfer, for manual and automatic dispatch alike. Distinct legacy targets retain their existing scope. Keep protected staging automation disabled until the native adapter is admitted. Native upgrade dispatch requires a separately admitted adapter under #6282.
 
 ## Permanent first-party native installation (#6281)
 
