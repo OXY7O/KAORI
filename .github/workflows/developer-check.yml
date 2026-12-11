@@ -516,7 +516,15 @@ jobs:
             # Reuse the Full Admission test service: exact-run isolated PostgreSQL/Redis.
             test_started="$(date +%s)"
             test_status=0
-            docker compose --file .github/ci/compose.yml run --rm --no-deps ci \
+            checkpoint=0
+            case " $paths " in
+              *" tests "*|*" tests/integrations "*|*" tests/integrations/test_cloud_checkpoint_postgresql_6295.py "*)
+                docker compose --file .github/ci/compose.yml up -d --wait checkpoint-openbao
+                checkpoint=1
+                ;;
+            esac
+            docker compose --file .github/ci/compose.yml run --rm --no-deps \
+              --env "KAORI_CI_OPENBAO_CHECKPOINT=$checkpoint" ci \
               bash -lc "pytest -q --tb=short $paths" || test_status=$?
             test_elapsed=$(( $(date +%s) - test_started ))
             if (( test_status != 0 )); then
@@ -539,7 +547,7 @@ jobs:
       - name: Stop Isolated Focused Test Runtime
         if: ${{ always() && steps.focused-runtime.outcome != 'skipped' }}
         shell: bash
-        run: docker compose --file .github/ci/compose.yml down --volumes --remove-orphans
+        run: docker compose --file .github/ci/compose.yml --profile checkpoint down --volumes --remove-orphans
 
       - name: Upload Browser Diagnostics
         if: ${{ failure() }}
