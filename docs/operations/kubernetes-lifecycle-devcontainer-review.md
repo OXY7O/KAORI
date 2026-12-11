@@ -897,6 +897,16 @@ at exact reviewed head `9e2ca3e636a0d088eddc195fefe8733f5eee979a`
 pending-source-review statements above. The operation manifest remains
 disabled; source acceptance is not execution authority.
 
+Operations #11 was subsequently accepted source-only at
+`db4986b20a0049c1b735669fa672c91e264b5376`, preserving the exact
+tree of Doni-reviewed head `9d038c2d86487647ea831b0a0730dc8fe42b60fe`
+and the content tested by Source QA 48776305862. The Application
+review pin now uses that merged revision and the exact new read-only
+playbook blob; the manifest, Ansible config and requirement blobs
+remain unchanged. This replaces the earlier remote revision for
+review only; evidence bound to the old remote revision must be
+re-issued. No remote operation is enabled.
+
 The rollback-only credential rehearsal at exact head
 `5b55e4d9c48cc0d3e503216831e53217108d9ac5` passed all four scoped jobs
 in run 46241015600 (Ruff/Pyright/focused contracts, isolated Linux VM,
