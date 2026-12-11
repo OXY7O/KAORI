@@ -194,6 +194,38 @@ Keep the existing stopped-source checkpoint and independent operator
 custody authoritative until a successor passes the full recovery gates.
 No routine Shamir input may enter automation.
 
+### Disposable physical checkpoint mechanism rehearsal
+
+The existing focused and Full Admission functional gates execute
+`.github/ci/rehearse-physical-checkpoint.sh` inside the dedicated
+`checkpoint-postgres` service before the actual OpenBao regression.
+Only the explicit disposable fixture is permitted; no mounted production
+storage, external database, host port or recovery credential is used.
+
+The candidate uses matching PostgreSQL 17 tools, a fixture-only
+non-superuser replication role and `pg_basebackup` with streamed WAL
+and SHA256 manifest checksums. It observes backup progress and commits
+synthetic marker changes in two databases while files are streamed.
+`pg_verifybackup` must accept the intact backup and reject both an
+altered file and missing required WAL before restoration. A second
+PostgreSQL process uses a temporary data directory and private Unix
+socket only. The restored cluster must include the during-capture changes,
+exclude later source changes, preserve cluster identity and replication
+role scope, and leave the original source running. No backup data is
+published; cleanup stops the disposable restore process and removes its
+temporary directory. This is mechanism evidence, not a durable eligible
+checkpoint or independent target restoration.
+
+The test intentionally precedes OpenBao initialization and uses synthetic
+markers, not real provider contents. Passing it establishes a PostgreSQL
+candidate mechanism, not OpenBao continuity or semantic consistency.
+A subsequent isolated rehearsal must demonstrate actual provider reads
+and writes during capture, a real app/provider consistency boundary,
+bounded resource impact, backup custody, and independently restored
+provider identity and selectors using original operator-controlled shares.
+The production replication role, network/TLS policy, storage encryption,
+WAL retention and cluster-wide data access remain unadmitted.
+
 This is provider-mechanism rejection evidence only. Passing it will not admit a
 live checkpoint format or establish paired backup, independent recovery,
 native deployment UAT or permission to enable automatic staging deployment.
