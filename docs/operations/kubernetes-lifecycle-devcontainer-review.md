@@ -260,12 +260,15 @@ the job, one-use marker, exact worker claim and pinned source. It derives
 a fresh nonce and the existing result binding from that same job, the
 ordered target set and current runtime measurement. The private state writer
 persists one selected nonce with the attempt audit, leaves the job queued
-without a task ID, and rejects replacing the attempt. The private intake
-re-derives context from the locked ledger for an independently started job;
-it stages authenticated output as **partial evidence** and rolls back on
-changed authority. These helpers do not commit, start or schedule a job,
-admit a result key, or enable the connection. Retain the audit records
-through the request lifetime.
+without a task ID, and rejects replacing the attempt. The private start
+recorder requires the independently issued result key to sign a proof
+bound to the exact job binding, trusted task ID, and key receipt. It
+records one start in the owning transaction without launching or
+dispatching anything. Result intake re-derives the locked context and
+requires the same key receipt and start record. It stages authenticated
+output as **partial evidence** and rolls back when authority changes.
+These helpers do not commit, launch a worker, issue keys, or enable the
+connection. Retain the audit records through the request lifetime.
 
 Run `tests/integrations/test_remote_runtime_consumption_4799.py` using a
 disposable PostgreSQL database with `KAORI_QA_POSTGRES_RUNTIME_ADMISSION=1`.
@@ -274,9 +277,10 @@ denial, and atomic rollback of marker and job on persistence failure or
 withdrawal. It also verifies worker-identity mismatch, job and audit
 drift, expired jobs, claim withdrawal and competing claims. It checks a
 synthetic Ed25519 result against the persisted binding and rejects a
-different job, task, attempt nonce, or revoked authority. Its started
-job and public-key receipt are fixtures, not live-worker evidence.
-It does not contact a host.
+different job, task, attempt nonce, or revoked authority. Its worker
+signs the start with an ephemeral test key, then signs the result; a
+different key or missing key receipt cannot start the job. This tests
+the database lifecycle, not a live worker or SSH connection.
 
 ### Runtime activation request boundary (#5466)
 

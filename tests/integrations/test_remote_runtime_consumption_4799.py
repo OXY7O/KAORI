@@ -462,23 +462,12 @@ def test_failed_final_receipt_revalidation_rolls_back_job_and_audit(persisted_co
         assert _attempt_audit(claim.job_public_id) == []
 
 
-@pytest.fixture
-def synthetic_started_attempt(persisted_context, monkeypatch):
-    app, scope, prepared, claim, _ = persisted_context
-    task_id = str(uuid4())
-    with app.app_context(), db.session.begin():
-        stored = _persist(scope, claim)
-        assert stored is not None
-        (job,) = _jobs(scope)
-        # The test simulates an independently started worker; the helper does not dispatch.
-        job.status = 'running'
-        job.celery_task_id = task_id
-        job.started_at = now = datetime.now(UTC)
-        job.attempt_count = 1
+def _make_start_key(monkeypatch, stored):
     root = Ed25519PrivateKey.generate()
     worker = Ed25519PrivateKey.generate()
     selector = asdict(stored.binding)
     file_name = 'result-key-' + sha256(canonical_statement(selector)).hexdigest() + '.json'
+    now = datetime.now(UTC)
     receipt = {
         'schema': 'kaori.automation.remote_result_key.v1',
         'state': 'active',
@@ -487,8 +476,78 @@ def synthetic_started_attempt(persisted_context, monkeypatch):
         'issued_at': now.isoformat(),
         'expires_at': (now + timedelta(seconds=20)).isoformat(),
     }
-    files = {'runtime-root.pub': root.public_key().public_bytes_raw().hex().encode(), file_name: _wire(root, receipt)}
+    wire = _wire(root, receipt)
+    files = {'runtime-root.pub': root.public_key().public_bytes_raw().hex().encode(), file_name: wire}
     monkeypatch.setattr(remote_result_key, 'read_authority_file', lambda _dir, name: files.get(name))
+    return worker, selector, sha256(wire).hexdigest(), files
+
+
+def _start(scope, claim, task_id, worker, selector, receipt_fingerprint, *, signed_task_id=None):
+    proof = worker.sign(
+        canonical_statement(
+            {
+                'schema': 'kaori.automation.remote_facts_start.v1',
+                'binding': selector,
+                'task_id': signed_task_id or task_id,
+                'result_key_receipt_fingerprint': receipt_fingerprint,
+            }
+        )
+    )
+    return state_service._stage_remote_facts_started(
+        job_public_id=claim.job_public_id, task_id=task_id, source_path='/synthetic', proof=proof, **scope
+    )
+
+
+@pytest.fixture
+def ready_to_start(persisted_context, monkeypatch):
+    app, scope, prepared, claim, _ = persisted_context
+    with app.app_context(), db.session.begin():
+        stored = _persist(scope, claim)
+        assert stored is not None
+    worker, selector, receipt_fingerprint, files = _make_start_key(monkeypatch, stored)
+    return app, scope, claim, worker, selector, receipt_fingerprint, files
+
+
+def test_start_requires_possession_of_exact_result_key_and_only_starts_once(ready_to_start):
+    app, scope, claim, worker, selector, receipt, _ = ready_to_start
+    task_id = str(uuid4())
+    with app.app_context():
+        with db.session.begin():
+            assert _start(scope, claim, task_id, Ed25519PrivateKey.generate(), selector, receipt) is None
+            assert _start(scope, claim, task_id, worker, selector, receipt, signed_task_id=str(uuid4())) is None
+            assert _start(scope, claim, task_id, worker, selector, receipt) is not None
+        with db.session.begin():
+            assert _start(scope, claim, task_id, worker, selector, receipt) is None
+            (job,) = _jobs(scope)
+            assert job.status == 'running' and job.celery_task_id == task_id and job.attempt_count == 1
+
+
+def test_start_denies_absent_or_revoked_result_key_without_state_change(ready_to_start):
+    app, scope, claim, worker, selector, receipt, files = ready_to_start
+    files.clear()
+    with app.app_context(), db.session.begin():
+        assert _start(scope, claim, str(uuid4()), worker, selector, receipt) is None
+        (job,) = _jobs(scope)
+        assert job.status == 'queued' and job.celery_task_id is None and job.attempt_count == 0
+
+
+def test_start_without_current_worker_authority_denies(ready_to_start):
+    app, scope, claim, worker, selector, receipt, _ = ready_to_start
+    with app.app_context(), db.session.begin():
+        assert (
+            _start({**scope, 'worker_identity': 'wrong-worker'}, claim, str(uuid4()), worker, selector, receipt) is None
+        )
+        (job,) = _jobs(scope)
+        assert job.status == 'queued' and job.celery_task_id is None
+
+
+@pytest.fixture
+def synthetic_started_attempt(ready_to_start):
+    app, scope, claim, worker, selector, receipt, _ = ready_to_start
+    task_id = str(uuid4())
+    with app.app_context(), db.session.begin():
+        assert _start(scope, claim, task_id, worker, selector, receipt) is not None
+    now = datetime.now(UTC)
     payload = {
         **_payload(),
         'binding': selector,
