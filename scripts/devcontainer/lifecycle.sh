@@ -662,6 +662,12 @@ except Exception:
       verify_worker_replies
       "${compose[@]}" up -d --no-deps --build --force-recreate beat
       rm -f -- "$state/worker-recreate-pending"
+    elif portable_editor_refresh_required "$installed_sha" "$source_sha"; then
+      # Bind-mounted application source changed; restart processes to load
+      # it without rebuilding images, running migrations or restarting providers.
+      "${compose[@]}" up -d --no-deps --no-build --pull never --force-recreate "${queue_workers[@]}"
+      verify_worker_replies
+      "${compose[@]}" up -d --no-deps --no-build --pull never --force-recreate beat
     else
       "${compose[@]}" up -d --no-deps --no-recreate "${queue_workers[@]}"
       verify_worker_replies
@@ -697,6 +703,9 @@ with socket.socket() as listener:
       [[ "$workspace_id" =~ ^[0-9a-f]{64}$ ]] || abort 'exact running workspace unavailable'
       workspace_name=$(docker_local inspect --format '{{.Name}}' "$workspace_id")
       [[ "$workspace_name" =~ ^/[a-zA-Z0-9][a-zA-Z0-9_.-]*$ ]] || abort 'workspace name unavailable'
+      if [[ -n "${KAORI_PORTABLE_PROJECT:-}" ]]; then
+        record_portable_editor_source "$installed_sha" "$source_sha"
+      fi
       echo "EDITOR_WORKSPACE=${workspace_name#/}"
       cli_evidence 'Development workspace ready; press F5 and verify application health' 'EDITOR_HANDOFF=PASS; no Flask process launched; F5 and doctor required'
       exit 0
