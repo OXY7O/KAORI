@@ -360,9 +360,22 @@ jobs:
       - name: Run Functional Tests
         id: functional_gate
         if: ${{ matrix.gate == 'functional' }}
-        run: >-
-          docker compose --file .github/ci/compose.yml run --rm --env KAORI_CI_LIVE_LOG=1
-          --env KAORI_CI_OPENBAO_CHECKPOINT=1 ci bash scripts/quality_gate.sh --tests
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          docker compose --file .github/ci/compose.yml exec -T --user postgres \
+            --env KAORI_CI_PHYSICAL_CHECKPOINT=2 checkpoint-postgres \
+            sh -s < .github/ci/rehearse-physical-checkpoint.sh &
+          capture_pid=$!
+          status=0
+          docker compose --file .github/ci/compose.yml run --rm --env KAORI_CI_LIVE_LOG=1 \
+            --env KAORI_CI_OPENBAO_CHECKPOINT=1 ci bash scripts/quality_gate.sh --tests || status=$?
+          if (( status != 0 )); then
+            kill "$capture_pid" 2>/dev/null || true
+            wait "$capture_pid" 2>/dev/null || true
+            exit "$status"
+          fi
+          wait "$capture_pid"
 
       - name: Build & Verify Frontend
         id: frontend_gate
