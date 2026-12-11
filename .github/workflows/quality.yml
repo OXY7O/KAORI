@@ -348,14 +348,14 @@ jobs:
 
       - name: Start Test Dependencies
         if: ${{ matrix.gate == 'functional' }}
-        run: docker compose --file .github/ci/compose.yml up -d postgres redis
+        run: docker compose --file .github/ci/compose.yml up -d postgres redis checkpoint-openbao
 
       - name: Run Functional Tests
         id: functional_gate
         if: ${{ matrix.gate == 'functional' }}
         run: >-
-          docker compose --file .github/ci/compose.yml run --rm --env KAORI_CI_LIVE_LOG=1 ci
-          bash scripts/quality_gate.sh --tests
+          docker compose --file .github/ci/compose.yml run --rm --env KAORI_CI_LIVE_LOG=1
+          --env KAORI_CI_OPENBAO_CHECKPOINT=1 ci bash scripts/quality_gate.sh --tests
 
       - name: Build & Verify Frontend
         id: frontend_gate
@@ -589,7 +589,7 @@ jobs:
         run: >-
           docker compose
           --project-name "kaori-ci-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-tests"
-          --file .github/ci/compose.yml
+          --file .github/ci/compose.yml --profile checkpoint
           down --volumes --remove-orphans || true
 
       - name: Cleanup Runtime Resources
