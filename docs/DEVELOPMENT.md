@@ -107,11 +107,20 @@ Reopen inspects the same target; rebuild must reuse the same database,
 provider and startup envelopes. Stopped/sealed infrastructure uses the
 existing guarded start path and original recovery shares. For an existing
 portable target, a clean descendant checkout whose net changes are limited
-to `docs/`, `tests/` and `.github/` may use that same guarded editor start
-without rewriting the installed-source receipt. Any runtime-affecting or
-unclassified change still requires a separately reviewed native transition;
-this is not portable upgrade support. Backup, recovery and configuration
-retain exact-source admission. Incomplete
+to `docs/`, `tests/`, `.github/`, `app/templates/`, `app/static/js/`,
+`frontend/`, `app/kubernetes/` and `app/artifact_registry/` may use the same
+guarded editor start without rewriting the installed-source receipt. For
+allowed application changes, the existing private startup verifies schema,
+registration and storage, prepares frontend assets, and recreates application
+workers before Beat using existing images. Stop the debugger and drain jobs
+before confirming startup. The private `portable-editor-source` receipt is
+written only after worker and editor admission; subsequent non-runtime changes
+need no worker refresh. It is not an installation or backup receipt. All other
+paths (including dependencies, model/migration, provider, startup and deployment
+changes) require a separately reviewed native transition. An already-running
+unqualified checkout reports `KAORI_PORTABLE_SOURCE_COMPATIBILITY=UNVERIFIED`;
+this is not upgrade admission. Backup, recovery and configuration retain exact-source
+admission. Incomplete
 transactions fail closed; no implicit schema upgrade or provider init.
 Actual first-run, reopen/rebuild, Fontconfig rendering and login require
 human UAT. Portable backup/restore and upgrade orchestration are not yet
