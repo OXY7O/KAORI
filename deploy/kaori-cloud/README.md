@@ -271,6 +271,16 @@ still returns that value afterward. A green SQL restore without the
 authenticated provider proof cannot complete the worker. The test never
 exports the share, token or witness in logs or artifacts.
 
+The versioned fixture stores the selected KV v2 version with the witness in
+both synthetic databases. The restore worker reads the application reference
+back from the quarantined PostgreSQL copy, verifies it against the captured
+provider observation, and relays only the synthetic version number to the
+test. The recovered provider must read that exact version and reject the
+newer version that was successfully written and read on the source after
+capture; a current-value read alone is not sufficient. This does not test the
+real native startup selectors or production application write ordering.
+
+
 A pass would prove recovery of one correlated synthetic witness and
 sampled availability during capture. It would not establish general
 cross-database atomicity, operational recovery from independent operator

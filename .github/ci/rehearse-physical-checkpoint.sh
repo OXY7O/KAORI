@@ -55,13 +55,13 @@ CREATE DATABASE checkpoint_app_fixture;
 CREATE SCHEMA physical_fixture;
 CREATE TABLE physical_fixture.marker (id integer PRIMARY KEY, value integer NOT NULL);
 INSERT INTO physical_fixture.marker VALUES (1, 10);
-CREATE TABLE physical_fixture.continuity (id integer PRIMARY KEY, state text NOT NULL, witness text);
+CREATE TABLE physical_fixture.continuity (id integer PRIMARY KEY, state text NOT NULL, witness text, provider_version integer CHECK (provider_version > 0));
 INSERT INTO physical_fixture.continuity (id, state) VALUES (1, 'idle');
 SQL
 source_sql -d checkpoint_app_fixture <<'SQL'
 CREATE TABLE public.marker (id integer PRIMARY KEY, value integer NOT NULL);
 INSERT INTO public.marker VALUES (1, 10);
-CREATE TABLE public.provider_observation (id integer PRIMARY KEY, witness text);
+CREATE TABLE public.provider_observation (id integer PRIMARY KEY, witness text, provider_version integer CHECK (provider_version > 0));
 INSERT INTO public.provider_observation (id) VALUES (1);
 SQL
 else
@@ -110,6 +110,10 @@ else
     application_witness="$(source_sql -At -d checkpoint_app_fixture -c 'SELECT witness FROM public.provider_observation WHERE id = 1')"
     printf '%s\n' "$provider_witness" | grep -Eq '^[a-f0-9]{32}-2$'
     [ "$application_witness" = "$provider_witness" ]
+    provider_version="$(source_sql -At -d checkpoint_fixture -c 'SELECT provider_version FROM physical_fixture.continuity WHERE id = 1')"
+    application_version="$(source_sql -At -d checkpoint_app_fixture -c 'SELECT provider_version FROM public.provider_observation WHERE id = 1')"
+    printf '%s\n' "$provider_version" | grep -Eq '^[1-9][0-9]*$'
+    [ "$application_version" = "$provider_version" ]
 fi
 [ "$(source_sql -At -d checkpoint_fixture -c "SELECT count(*) FROM pg_stat_progress_basebackup WHERE phase = 'streaming database files'")" = 1 ]
 wait "$backup_pid" || { cat "$work/capture.log"; exit 1; }
@@ -155,8 +159,8 @@ if [ "$mode" = 1 ]; then
     source_sql -d checkpoint_app_fixture -c 'UPDATE public.marker SET value = 30 WHERE id = 1'
     source_sql -d checkpoint_fixture -c 'UPDATE physical_fixture.marker SET value = 30 WHERE id = 1'
 else
-    source_sql -d checkpoint_app_fixture -c "UPDATE public.provider_observation SET witness = 'source-only' WHERE id = 1"
-    source_sql -d checkpoint_fixture -c "UPDATE physical_fixture.continuity SET state = 'captured', witness = 'source-only' WHERE id = 1 AND state = 'observed'"
+    source_sql -d checkpoint_app_fixture -c "UPDATE public.provider_observation SET witness = 'source-only', provider_version = NULL WHERE id = 1"
+    source_sql -d checkpoint_fixture -c "UPDATE physical_fixture.continuity SET state = 'captured', witness = 'source-only', provider_version = NULL WHERE id = 1 AND state = 'observed'"
 fi
 [ ! -e "$work/data/standby.signal" ]
 [ ! -e "$work/data/recovery.signal" ]
@@ -186,6 +190,9 @@ else
     [ "$(restore_sql -At -d checkpoint_fixture -c 'SELECT state FROM physical_fixture.continuity WHERE id = 1')" = observed ]
     [ "$(restore_sql -At -d checkpoint_app_fixture -c 'SELECT witness FROM public.provider_observation WHERE id = 1')" = "$provider_witness" ]
     [ "$(restore_sql -At -d checkpoint_fixture -c 'SELECT witness FROM physical_fixture.continuity WHERE id = 1')" = "$provider_witness" ]
+    restore_application_version="$(restore_sql -At -d checkpoint_app_fixture -c 'SELECT provider_version FROM public.provider_observation WHERE id = 1')"
+    [ "$restore_application_version" = "$provider_version" ]
+    [ "$(restore_sql -At -d checkpoint_fixture -c 'SELECT provider_version FROM physical_fixture.continuity WHERE id = 1')" = "$provider_version" ]
     [ "$(source_sql -At -d checkpoint_app_fixture -c 'SELECT witness FROM public.provider_observation WHERE id = 1')" = source-only ]
     [ "$(source_sql -At -d checkpoint_fixture -c 'SELECT witness FROM physical_fixture.continuity WHERE id = 1')" = source-only ]
     printf '%s\n' 'PASS: correlated application and provider observations replayed from the same capture'
@@ -198,13 +205,14 @@ fi
 [ "$(restore_sql -At -d checkpoint_fixture -c "SELECT rolreplication AND NOT rolsuper FROM pg_roles WHERE rolname = 'checkpoint_physical_reader'")" = t ]
 if [ "$mode" = 2 ]; then
     phase=provider-restore-proof
-    [ "$(source_sql -qAt -d checkpoint_fixture -c "UPDATE physical_fixture.continuity SET state = 'restore-ready' WHERE id = 1 AND state = 'captured' RETURNING state")" = restore-ready ]
+    [ "$(source_sql -qAt -d checkpoint_fixture -c "UPDATE physical_fixture.continuity SET state = 'restore-ready', provider_version = $restore_application_version WHERE id = 1 AND state = 'captured' RETURNING state")" = restore-ready ]
     deadline=$(( $(date +%s) + 75 ))
     until [ "$(source_sql -At -d checkpoint_fixture -c 'SELECT state FROM physical_fixture.continuity WHERE id = 1')" = restored-proven ]; do
         [ "$(date +%s)" -lt "$deadline" ]
         sleep 0.1
     done
     printf '%s\n' 'PASS: isolated OpenBao unsealed with original synthetic custody and authenticated the captured witness'
+    printf '%s\n' 'PASS: captured KV version matched the restored application reference; newer source version was absent'
 fi
 phase=restore-cleanup
 pg_ctl -D "$work/data" -m fast -w -t 15 stop
