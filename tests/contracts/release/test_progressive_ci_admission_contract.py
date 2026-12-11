@@ -875,3 +875,26 @@ def test_checkpoint_rehearsal_requires_correlated_application_and_provider_witne
     assert 'SELECT witness FROM physical_fixture.continuity WHERE id = 1' in restored
     assert restored.count('= "$provider_witness" ]') == 2
     assert restored.count('= source-only ]') == 2
+
+
+def test_checkpoint_restored_openbao_uses_only_quarantined_postgresql() -> None:
+    compose = yaml.safe_load(read(ROOT / '.github/ci/compose.yml'))
+    source = compose['services']['checkpoint-openbao']
+    restore = compose['services']['checkpoint-openbao-restore']
+    assert restore['image'] == source['image']
+    assert restore['networks'] == ['checkpoint_restore']
+    assert 'checkpoint_restore' not in source['networks']
+    assert compose['networks']['checkpoint_restore']['internal'] is True
+    assert not {'ports', 'privileged', 'network_mode'} & restore.keys()
+    assert restore['cap_drop'] == ['ALL']
+    dsn = dict(part.split('=', 1) for part in restore['environment']['BAO_PG_CONNECTION_URL'].split())
+    assert dsn['host'] == '/checkpoint-restore/socket'
+    assert dsn['port'] == '55432'
+    assert dsn['user'] == 'checkpoint_provider'
+    assert 'checkpoint-restore-socket:/checkpoint-restore:ro' in restore['volumes']
+    worker = read(ROOT / '.github/ci/rehearse-physical-checkpoint.sh')
+    assert 'listen_addresses=\x27\x27' in worker
+    assert 'local checkpoint_fixture checkpoint_provider scram-sha-256' in worker
+    assert "state = 'restore-ready'" in worker
+    assert '= restored-proven' in worker
+    assert worker.index('= restored-proven') < worker.index('phase=restore-cleanup')

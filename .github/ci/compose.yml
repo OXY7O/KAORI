@@ -21,6 +21,16 @@ services:
       timeout: 5s
       retries: 20
 
+  checkpoint-restore-volume-init:
+    profiles: ["checkpoint"]
+    image: postgres:17-alpine
+    network_mode: none
+    entrypoint: ["/bin/sh", "-ec"]
+    command: ["install -o postgres -g postgres -m 0755 -d /checkpoint-restore/socket"]
+    volumes:
+      - checkpoint-restore-socket:/checkpoint-restore
+    restart: "no"
+
   checkpoint-postgres:
     profiles: ["checkpoint"]
     image: postgres:17-alpine
@@ -30,12 +40,43 @@ services:
       POSTGRES_PASSWORD: postgres
     volumes:
       - ./checkpoint-postgres.sql:/docker-entrypoint-initdb.d/01-checkpoint.sql:ro
+      - checkpoint-restore-socket:/checkpoint-restore
+    depends_on:
+      checkpoint-restore-volume-init:
+        condition: service_completed_successfully
     networks: [checkpoint_fixture]
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U postgres -d checkpoint_fixture"]
       interval: 2s
       timeout: 3s
       retries: 30
+
+  checkpoint-openbao-restore:
+    profiles: ["checkpoint"]
+    image: docker.io/openbao/openbao@sha256:ba4b133eb9586630024e71a617e66f37f29cc3534cdd46a6233e098ceded8dc9
+    user: "1000:1000"
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        for attempt in $(seq 1 1800); do
+          if [ -S /checkpoint-restore/socket/.s.PGSQL.55432 ]; then
+            exec bao server -config=/openbao/config/checkpoint-restore.hcl
+          fi
+          sleep 1
+        done
+        exit 1
+    environment:
+      BAO_PG_CONNECTION_URL: "host=/checkpoint-restore/socket port=55432 user=checkpoint_provider password=checkpoint_fixture dbname=checkpoint_fixture sslmode=disable"
+    volumes:
+      - ./checkpoint-openbao-restore.hcl:/openbao/config/checkpoint-restore.hcl:ro
+      - checkpoint-restore-socket:/checkpoint-restore:ro
+    networks: [checkpoint_restore]
+    depends_on:
+      checkpoint-restore-volume-init:
+        condition: service_completed_successfully
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: "no"
 
   checkpoint-openbao:
     profiles: ["checkpoint"]
@@ -50,6 +91,8 @@ services:
     depends_on:
       checkpoint-postgres:
         condition: service_healthy
+      checkpoint-openbao-restore:
+        condition: service_started
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
     restart: "no"
@@ -62,7 +105,7 @@ services:
     working_dir: /workspace
     user: "${CI_UID:-1000}:${CI_GID:-1000}"
     command: ["sleep", "infinity"]
-    networks: [default, checkpoint_fixture]
+    networks: [default, checkpoint_fixture, checkpoint_restore]
     volumes:
       - ../..:/workspace
     environment: &ci_environment
@@ -161,3 +204,8 @@ services:
 networks:
   checkpoint_fixture:
     internal: true
+  checkpoint_restore:
+    internal: true
+
+volumes:
+  checkpoint-restore-socket:

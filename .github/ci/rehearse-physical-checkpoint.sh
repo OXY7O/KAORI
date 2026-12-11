@@ -160,11 +160,21 @@ else
 fi
 [ ! -e "$work/data/standby.signal" ]
 [ ! -e "$work/data/recovery.signal" ]
+restore_socket="$work/socket"
+if [ "$mode" = 2 ]; then
+    restore_socket=/checkpoint-restore/socket
+    [ -d "$restore_socket" ]
+    [ ! -e "$restore_socket/.s.PGSQL.55432" ]
+fi
+cat >"$work/restore-pg_hba.conf" <<'HBA'
+local all postgres peer
+local checkpoint_fixture checkpoint_provider scram-sha-256
+HBA
 pg_ctl -D "$work/data" -l "$work/restore.log" -w -t 30 \
-    -o "-c listen_addresses='' -c unix_socket_directories=$work/socket -p 55432 -c archive_mode=off" start
+    -o "-c listen_addresses='' -c unix_socket_directories=$restore_socket -c hba_file=$work/restore-pg_hba.conf -p 55432 -c archive_mode=off" start
 restore_sql() {
     PGOPTIONS='-c statement_timeout=3000' \
-        psql -X -w -h "$work/socket" -p 55432 -U postgres -v ON_ERROR_STOP=1 "$@"
+        psql -X -w -h "$restore_socket" -p 55432 -U postgres -v ON_ERROR_STOP=1 "$@"
 }
 [ "$(restore_sql -At -d checkpoint_fixture -c 'SHOW listen_addresses')" = '' ]
 [ "$(restore_sql -At -d checkpoint_fixture -c 'SELECT pg_is_in_recovery()')" = f ]
@@ -186,10 +196,20 @@ fi
 [ "$(source_sql -At -d checkpoint_app_fixture -c 'SELECT value FROM public.marker WHERE id = 1')" = 30 ]
 [ "$(source_sql -At -d checkpoint_fixture -c 'SELECT value FROM physical_fixture.marker WHERE id = 1')" = 30 ]
 [ "$(restore_sql -At -d checkpoint_fixture -c "SELECT rolreplication AND NOT rolsuper FROM pg_roles WHERE rolname = 'checkpoint_physical_reader'")" = t ]
+if [ "$mode" = 2 ]; then
+    phase=provider-restore-proof
+    [ "$(source_sql -qAt -d checkpoint_fixture -c "UPDATE physical_fixture.continuity SET state = 'restore-ready' WHERE id = 1 AND state = 'captured' RETURNING state")" = restore-ready ]
+    deadline=$(( $(date +%s) + 75 ))
+    until [ "$(source_sql -At -d checkpoint_fixture -c 'SELECT state FROM physical_fixture.continuity WHERE id = 1')" = restored-proven ]; do
+        [ "$(date +%s)" -lt "$deadline" ]
+        sleep 0.1
+    done
+    printf '%s\n' 'PASS: isolated OpenBao unsealed with original synthetic custody and authenticated the captured witness'
+fi
 phase=restore-cleanup
 pg_ctl -D "$work/data" -m fast -w -t 15 stop
 printf '%s\n' 'PASS: socket-only restore, WAL replay across two databases, source separation and role scope'
 if [ "$mode" = 2 ]; then
-    source_sql -d checkpoint_fixture -c "UPDATE physical_fixture.continuity SET state = 'verified' WHERE id = 1 AND state = 'captured'"
+    source_sql -d checkpoint_fixture -c "UPDATE physical_fixture.continuity SET state = 'verified' WHERE id = 1 AND state = 'restored-proven'"
     printf '%s\n' 'PASS: actual-provider physical archive verified and socket-only PostgreSQL restore completed'
 fi
