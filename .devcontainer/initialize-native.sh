@@ -171,8 +171,13 @@ else
     fi
   fi
   if [[ "$ready" != true ]]; then
-    [[ "$(cat "$state/installed-source")" = "$(git -C "$root" rev-parse HEAD)" ]] ||
-      abort 'stopped runtime requires its installed source; no implicit migration'
+    installed_sha=$(cat "$state/installed-source")
+    current_sha=$(git -C "$root" rev-parse HEAD)
+    if [[ "$installed_sha" != "$current_sha" ]]; then
+      portable_editor_source_compatible "$installed_sha" "$current_sha" ||
+        abort 'runtime-affecting source changed; explicit native transition required; no implicit migration or reset'
+      printf 'KAORI_PORTABLE_SOURCE_COMPATIBILITY=PASS; non-runtime changes only; installed receipt retained.\n'
+    fi
     launch_private start
   fi
 fi
