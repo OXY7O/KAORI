@@ -29,10 +29,59 @@ check_port() {
   fi
 }
 
-# The portable editor may reuse native installation custody after bounded
-# source-only or reviewed application dependency changes. Never change the
-# installed receipt to hide drift. Startup, provider, deployment, migration
-# and unclassified inputs remain outside this contract.
+# Ordinary source refreshes are limited to reviewed application paths.
+# An exceptional historical transition must have a committed exact anchor
+# and unchanged local infrastructure contracts. It grants no migration,
+# provider initialization, backup or configuration authority.
+portable_editor_ordinary_diff() {
+  git -C "$root" diff --quiet "$1" "$2" -- . \
+    ':(exclude)docs/**' ':(exclude)tests/**' ':(exclude).github/**' \
+    ':(exclude)app/templates/**' ':(exclude)app/static/js/**' ':(exclude)frontend/**' \
+    ':(exclude)app/kubernetes/**' ':(exclude)app/artifact_registry/**' \
+    ':(exclude)requirements/base.txt' ':(exclude)requirements/dev.txt' \
+    ':(exclude)package.json' ':(exclude)package-lock.json'
+}
+
+portable_editor_transition_anchor() {
+  local installed="$1" current="$2" policy from to extra anchor=''
+  policy=$(git -C "$root" show "$current:scripts/devcontainer/portable-source-transitions.tsv" 2>/dev/null) ||
+    return 1
+  while read -r from to extra; do
+    [[ -z "$from" || "$from" = \#* ]] && continue
+    [[ "$from" =~ ^[a-f0-9]{40}$ && "$to" =~ ^[a-f0-9]{40}$ && -z "$extra" ]] || return 1
+    if [[ "$from" = "$installed" ]]; then
+      [[ -z "$anchor" ]] || return 1
+      anchor="$to"
+    fi
+  done <<< "$policy"
+  [[ -n "$anchor" && "$anchor" != "$installed" ]] || return 1
+  git -C "$root" merge-base --is-ancestor "$installed" "$anchor" &&
+    git -C "$root" merge-base --is-ancestor "$anchor" "$current" || return 1
+  # Only the policy itself may be added after the reviewed implementation
+  # anchor, along with the ordinary source-refresh paths.
+  git -C "$root" diff --quiet "$anchor" "$current" -- . \
+    ':(exclude)scripts/devcontainer/portable-source-transitions.tsv' \
+    ':(exclude)docs/**' ':(exclude)tests/**' ':(exclude).github/**' \
+    ':(exclude)app/templates/**' ':(exclude)app/static/js/**' ':(exclude)frontend/**' \
+    ':(exclude)app/kubernetes/**' ':(exclude)app/artifact_registry/**' \
+    ':(exclude)requirements/base.txt' ':(exclude)requirements/dev.txt' \
+    ':(exclude)package.json' ':(exclude)package-lock.json' || return 1
+  # Compare immutable local storage/provider/adapter inputs, including
+  # PostgreSQL assets copied into the already-installed database image.
+  git -C "$root" diff --quiet "$installed" "$current" -- \
+    compose.yml '.devcontainer/compose*.yml' .devcontainer/Dockerfile.postgres \
+    .devcontainer/postgres-init .devcontainer/postgres-ready.sh \
+    .devcontainer/devcontainer.json .devcontainer/portable-operator.sh \
+    .devcontainer/initialize-portable.py .env.example docker/entrypoint.sh \
+    scripts/devcontainer/fresh-install.sh scripts/devcontainer/bootstrap-db.sh \
+    scripts/devcontainer/grant_postgres_runtime.sql scripts/init_db.sh \
+    deploy/server/secret-store/prepare-storage-database.sql \
+    deploy/server/secret-store/provision-storage-schema.sql \
+    deploy/server/secret-store/verify-storage-schema.sql \
+    deploy/server/secret-store/verify-storage-transport.sql || return 1
+  printf '%s\n' "$anchor"
+}
+
 portable_editor_source_compatible() {
   local installed="$1" current="$2"
   [[ -n "${KAORI_PORTABLE_PROJECT:-}" && "$KAORI_PORTABLE_PROJECT" = "$project" &&
@@ -40,12 +89,8 @@ portable_editor_source_compatible() {
   [[ "$installed" = "$current" ]] && return 0
   git -C "$root" merge-base --is-ancestor "$installed" "$current" || return 1
   git -C "$root" diff --quiet && git -C "$root" diff --cached --quiet || return 1
-  git -C "$root" diff --quiet "$installed" "$current" -- . \
-    ':(exclude)docs/**' ':(exclude)tests/**' ':(exclude).github/**' \
-    ':(exclude)app/templates/**' ':(exclude)app/static/js/**' ':(exclude)frontend/**' \
-    ':(exclude)app/kubernetes/**' ':(exclude)app/artifact_registry/**' \
-    ':(exclude)requirements/base.txt' ':(exclude)requirements/dev.txt' \
-    ':(exclude)package.json' ':(exclude)package-lock.json'
+  portable_editor_ordinary_diff "$installed" "$current" ||
+    portable_editor_transition_anchor "$installed" "$current" >/dev/null
 }
 
 # Only source-refresh evidence, not a backup, migration or installation
@@ -75,6 +120,14 @@ portable_editor_diff_required() {
   portable_editor_source_compatible "$installed" "$current" || return 1
   baseline=$(portable_editor_baseline "$installed" "$current") ||
     abort 'portable editor source baseline unavailable'
+  # A historical transition always rebuilds the application once. Only
+  # its admitted editor receipt may suppress subsequent refreshes.
+  if [[ "$baseline" = "$installed" ]] &&
+     ! portable_editor_ordinary_diff "$installed" "$current"; then
+    portable_editor_transition_anchor "$installed" "$current" >/dev/null ||
+      abort 'historical source transition is not approved'
+    return 0
+  fi
   if git -C "$root" diff --quiet "$baseline" "$current" -- "$@"; then
     return 1
   else
