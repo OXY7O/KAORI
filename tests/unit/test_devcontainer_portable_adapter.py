@@ -535,7 +535,11 @@ def test_portable_prebuild_is_exact_and_precedes_provider_initialization():
         ('app/artifact_registry/example.py', 0),
         ('app/models/example.py', 1),
         ('app/security/example.py', 1),
-        ('requirements/base.txt', 1),
+        ('requirements/base.txt', 0),
+        ('requirements/dev.txt', 0),
+        ('requirements/automation-worker.txt', 1),
+        ('package.json', 0),
+        ('package-lock.json', 0),
         ('migrations/versions/old.py', 1),
         ('Dockerfile', 1),
         ('.devcontainer/initialize-native.sh', 1),
@@ -649,6 +653,22 @@ def test_portable_editor_refresh_receipt_tracks_app_changes_without_repinning_in
     git('add', '.')
     git('commit', '-qm', 'second candidate')
     assert probe('portable_editor_refresh_required', git('rev-parse', 'HEAD')) == 0
+    assert probe('record_portable_editor_source', git('rev-parse', 'HEAD')) == 0
+    (root / 'requirements').mkdir()
+    (root / 'requirements/base.txt').write_text('example==1.0')
+    git('add', '.')
+    git('commit', '-qm', 'dependency update')
+    dependency = git('rev-parse', 'HEAD')
+    assert probe('portable_editor_refresh_required', dependency) == 0
+    assert probe('portable_editor_rebuild_required', dependency) == 0
+    assert probe('record_portable_editor_source', dependency) == 0
+    assert probe('portable_editor_rebuild_required', dependency) == 1
+    (root / 'package-lock.json').write_text('{}')
+    git('add', '.')
+    git('commit', '-qm', 'frontend dependency update')
+    frontend = git('rev-parse', 'HEAD')
+    assert probe('portable_editor_refresh_required', frontend) == 0
+    assert probe('portable_editor_rebuild_required', frontend) == 1
     (state / 'portable-editor-source').chmod(0o644)
     assert probe('record_portable_editor_source', git('rev-parse', 'HEAD')) != 0
     assert (state / 'installed-source').read_text() == installed + '\n'
@@ -666,3 +686,43 @@ def test_portable_editor_refresh_uses_existing_private_start_and_worker_order():
     assert 'secret-store' not in refresh
     editor = lifecycle.split('  web|editor)', 1)[1].split('  config-apply', 1)[0]
     assert editor.index('verify_workers') < editor.index('record_portable_editor_source')
+
+
+def test_portable_editor_build_scope_and_pending_admission():
+    services = [
+        'workspace',
+        'inventory-worker',
+        'registry-security-worker',
+        'maintenance-worker',
+        'runtime-worker',
+        'validation-worker',
+        'analytics-worker',
+        'reports-worker',
+        'forecasting-worker',
+        'resolver-execution-worker',
+        'resolver-maintenance-worker',
+        'beat',
+    ]
+    prefix = [*TRANSPORT['compose_prefix'](PROJECT), '--profile', 'operator-bootstrap']
+    build = ['build', *services]
+    assert TRANSPORT['split_compose_command']([*prefix, *build], PROJECT) == (
+        ['--profile', 'operator-bootstrap'],
+        build,
+    )
+    for invalid in (['build', 'db'], [*build, 'secret-store'], [*build, '--no-cache'], build[:-1]):
+        with pytest.raises(ValueError, match='prebuild'):
+            TRANSPORT['split_compose_command']([*prefix, *invalid], PROJECT)
+
+    lifecycle = (ROOT / 'scripts/devcontainer/lifecycle.sh').read_text()
+    initializer = (ROOT / '.devcontainer/initialize-native.sh').read_text()
+    start = lifecycle.split('  start)\n', 1)[1].split('  resume)\n', 1)[0]
+    assert start.index('editor-build') < start.index('begin_portable_rebuild') < start.index('stop beat')
+    assert start.index('stop beat') < start.index('--force-recreate workspace') < start.index('python -m pip check')
+    assert 'portable-editor-rebuild-pending' in initializer
+    resume = lifecycle.split('  resume)\n', 1)[1].split('  web|editor)', 1)[0]
+    rebuild = resume.split('require_portable_rebuild_pending', 1)[1].split('elif', 1)[0]
+    assert rebuild.index('"${queue_workers[@]}"') < rebuild.index('verify_worker_replies') < rebuild.index('beat')
+    assert 'db-bootstrap' not in rebuild
+    editor = lifecycle.split('  web|editor)', 1)[1].split('  config-apply', 1)[0]
+    assert editor.index('verify_workers') < editor.index('record_portable_editor_source')
+    assert editor.index('record_portable_editor_source') < editor.index('rm -- "$state/portable-editor-rebuild-pending"')
