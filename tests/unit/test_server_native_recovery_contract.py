@@ -108,3 +108,63 @@ docker() {
         check=False,
     )
     assert result.returncode == (0 if allowed else 1), result.stderr
+
+
+@pytest.mark.parametrize(
+    ('source_name', 'target_name', 'action', 'external', 'local_port', 'allowed'),
+    [
+        ('source-a', 'target-a', '--native-restore-qualification', 'false', '', True),
+        ('source-a', 'target-b', '--native-restore-qualification', 'false', '', False),
+        ('source-a', 'target-a', '--native-restore', 'false', '', False),
+        ('source-a', 'target-a', '--native-restore-qualification', 'true', '', False),
+        ('source-a', 'target-a', '--native-restore-qualification', 'false', '5500', False),
+        ('cloud', 'target-a', '--native-restore-qualification', 'false', '', False),
+        ('source-a', 'cloud', '--native-restore-qualification', 'false', '', False),
+    ],
+)
+def test_disposable_restore_pair_scope(tmp_path, source_name, target_name, action, external, local_port, allowed):
+    def project_name(name):
+        return 'kaori-app-cloud' if name == 'cloud' else f'kaori-app-uat-recovery-{name}'
+
+    source_name = project_name(source_name)
+    target_name = project_name(target_name)
+    app_env = tmp_path / 'app.env'
+    app_env.write_text(f'KAORI_PUBLIC_BASE_URL=https://{source_name}.invalid\n')
+    source = (SERVER / 'native-recovery.sh').read_text()
+    function = source.split('require_disposable_restore_pair() {', 1)[1].split('\n}\n', 1)[0]
+    script = r"""
+set -Eeuo pipefail
+project="$2"
+action="$3"
+external_postgres="$4"
+KAORI_LOCAL_WEB_PORT="$5"
+KAORI_APP_ENV_FILE="$6"
+KAORI_NETWORK_NAME="$project"
+KAORI_COMPOSE_PROJECT="$project"
+report_active=false
+archive_active=false
+fail() { echo "$*" >&2; exit 1; }
+"""
+    script += '\nrequire_disposable_restore_pair() {' + function + '\n}\nrequire_disposable_restore_pair "$1" "$2"'
+    result = subprocess.run(
+        ['bash', '-c', script, 'restore-pair', source_name, target_name, action, external, local_port, str(app_env)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == (0 if allowed else 1), result.stderr
+
+
+def test_disposable_restore_admission_retains_runtime_fence():
+    source = (SERVER / 'native-recovery.sh').read_text()
+    validate = source.split('validate_native_checkpoint() {', 1)[1].split('restore_native_checkpoint() {', 1)[0]
+    assert validate.index('require_disposable_restore_pair') < validate.index('exec 9<>')
+    restore = source.split('restore_native_checkpoint() {', 1)[1].split('resume_native_checkpoint() {', 1)[0]
+    assert restore.index('validate_native_checkpoint') < restore.index('> "$source_state/native-recovery-fence"')
+    assert restore.index('private terminal and disposable restore target required') < restore.index('check_virgin')
+    finish = source.split('finish_native_recovery() {', 1)[1]
+    marker = 'NATIVE_DISPOSABLE_RESTORE_QUALIFICATION=PASS'
+    assert finish.index('independent_restore_continuity_candidate') < finish.index(marker)
+    assert finish.index('NATIVE_DISPOSABLE_RESTORE_QUALIFICATION=PASS') < finish.index('return 0')
+    assert finish.index('return 0') < finish.index('restore runtime admission fenced')
+    assert finish.index('restore runtime admission fenced') < finish.index('up -d --no-deps --pull never --wait web')
