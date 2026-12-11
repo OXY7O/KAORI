@@ -356,9 +356,7 @@ def test_openbao_preserves_authenticated_operations_during_physical_backup(check
         observer.exec_driver_sql("SET statement_timeout = '3s'")
 
         def state():
-            return observer.exec_driver_sql(
-                'SELECT state FROM physical_fixture.continuity WHERE id = 1'
-            ).scalar_one()
+            return observer.exec_driver_sql('SELECT state FROM physical_fixture.continuity WHERE id = 1').scalar_one()
 
         def active_backup():
             return observer.exec_driver_sql(
@@ -381,9 +379,7 @@ def test_openbao_preserves_authenticated_operations_during_physical_backup(check
             _assert_active_provider(cluster, phase='physical-capture')
             assert active_backup() == backup
             value = f'during-{sample}'
-            _checkpoint_api(
-                'POST', path, token=token, payload={'value': value}, expected=204, phase='physical-capture'
-            )
+            _checkpoint_api('POST', path, token=token, payload={'value': value}, expected=204, phase='physical-capture')
             assert active_backup() == backup
             assert _checkpoint_api('GET', path, token=token, phase='physical-capture')['data']['value'] == value
             assert active_backup() == backup, 'Physical backup ended before authenticated read completed'
@@ -397,9 +393,8 @@ def test_openbao_preserves_authenticated_operations_during_physical_backup(check
         deadline = monotonic() + 180
         while monotonic() < deadline:
             _assert_active_provider(cluster, phase='physical-capture-verification')
-            assert _checkpoint_api('GET', path, token=token, phase='physical-capture-verification')['data'][
-                'value'
-            ] == value
+            readback = _checkpoint_api('GET', path, token=token, phase='physical-capture-verification')
+            assert readback['data']['value'] == value
             if state() == 'verified':
                 break
             sleep(0.5)
