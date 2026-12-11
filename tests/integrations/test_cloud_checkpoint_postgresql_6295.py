@@ -177,6 +177,7 @@ def test_provider_fence_loss_releases_writer_and_invalidates_owner(checkpoint_da
 
 
 CHECKPOINT_PROVIDER_URL = 'http://checkpoint-openbao:8200/v1'
+CHECKPOINT_RESTORE_URL = 'http://checkpoint-openbao-restore:8200/v1'
 CHECKPOINT_PROVIDER_DSN = 'postgresql://postgres:postgres@checkpoint-postgres:5432/checkpoint_fixture'
 
 
@@ -184,7 +185,8 @@ class _CheckpointReadTimeout(RuntimeError):
     """Sanitized read-timeout evidence from the disposable provider."""
 
 
-def _checkpoint_api(method, path, *, token=None, payload=None, expected=200, timeout=3, phase='setup'):
+def _checkpoint_api(method, path, *, token=None, payload=None, expected=200, timeout=3, phase='setup', restored=False):
+    url = CHECKPOINT_RESTORE_URL if restored else CHECKPOINT_PROVIDER_URL
     # Never include response bodies, tokens or init/unseal material in test failures.
     try:
         with requests.Session() as session:
@@ -192,7 +194,7 @@ def _checkpoint_api(method, path, *, token=None, payload=None, expected=200, tim
             headers = {'X-Vault-Token': token} if token else {}
             response = session.request(
                 method,
-                f'{CHECKPOINT_PROVIDER_URL}/{path}',
+                f'{url}/{path}',
                 headers=headers,
                 json=payload,
                 timeout=timeout,
@@ -206,7 +208,7 @@ def _checkpoint_api(method, path, *, token=None, payload=None, expected=200, tim
         pytest.fail(f'Disposable OpenBao {phase}: {method} {path} transport failure', pytrace=False)
     if response.status_code != expected:
         pytest.fail(f'Disposable OpenBao {phase}: {method} {path}: HTTP {response.status_code}', pytrace=False)
-    return response.json() if expected == 200 else None
+    return response.json() if expected in (200, 503) else None
 
 
 def _wait_for_virgin_provider():
@@ -237,8 +239,15 @@ def _initialize_checkpoint_provider():
     _wait_for_virgin_provider()
     material = _checkpoint_api('PUT', 'sys/init', payload={'secret_shares': 1, 'secret_threshold': 1})
     root = material['root_token']
+    share = material['keys_base64'][0]
+
+    def unseal_restore():
+        return _checkpoint_api(
+            'PUT', 'sys/unseal', payload={'key': share}, restored=True, phase='original-synthetic-custody'
+        )
+
     try:
-        unsealed = _checkpoint_api('PUT', 'sys/unseal', payload={'key': material['keys_base64'][0]})
+        unsealed = _checkpoint_api('PUT', 'sys/unseal', payload={'key': share})
         if unsealed.get('sealed') is not False:
             pytest.fail('Disposable OpenBao did not unseal', pytrace=False)
         _checkpoint_api('POST', 'sys/mounts/checkpoint', token=root, payload={'type': 'kv'}, expected=204)
@@ -255,13 +264,13 @@ def _initialize_checkpoint_provider():
             token=root,
             payload={'policies': ['checkpoint-fixture'], 'no_default_policy': True, 'ttl': '5m'},
         )
-        return scoped['auth']['client_token']
+        return scoped['auth']['client_token'], unseal_restore
     finally:
         material.clear()
 
 
-def _assert_active_provider(cluster=None, *, phase='setup'):
-    health = _checkpoint_api('GET', 'sys/health', phase=phase)
+def _assert_active_provider(cluster=None, *, phase='setup', restored=False):
+    health = _checkpoint_api('GET', 'sys/health', phase=phase, restored=restored)
     assert health['initialized'] is True
     assert health['sealed'] is False
     assert health['version'] == '2.7.3'
@@ -284,16 +293,16 @@ def checkpoint_provider_runtime():
         with engine.connect() as connection:
             assert connection.exec_driver_sql('SELECT current_database()').scalar_one() == 'checkpoint_fixture'
             assert connection.exec_driver_sql('SELECT count(*) FROM public.openbao_kv_store').scalar_one() == 0
-        token = _initialize_checkpoint_provider()
+        token, unseal_restore = _initialize_checkpoint_provider()
         cluster = _assert_active_provider()
-        yield engine, token, cluster
+        yield engine, token, cluster, unseal_restore
     finally:
         engine.dispose()
 
 
 def test_openbao_rejects_share_fence_continuity_when_writer_is_waiting(checkpoint_provider_runtime):
     """Negative qualification: a healthy provider can lose authenticated read availability."""
-    engine, token, cluster = checkpoint_provider_runtime
+    engine, token, cluster, _ = checkpoint_provider_runtime
     path = 'checkpoint/fixture'
     _checkpoint_api('POST', path, token=token, payload={'value': 'before'}, expected=204)
     assert _checkpoint_api('GET', path, token=token, phase='before-fence')['data']['value'] == 'before'
@@ -347,7 +356,7 @@ def test_openbao_rejects_share_fence_continuity_when_writer_is_waiting(checkpoin
 
 def test_openbao_preserves_authenticated_operations_during_physical_backup(checkpoint_provider_runtime):
     """Require successful actual provider operations inside an observed streaming interval."""
-    engine, token, cluster = checkpoint_provider_runtime
+    engine, token, cluster, unseal_restore = checkpoint_provider_runtime
     path = 'checkpoint/physical-continuity'
     witness = uuid4().hex
     application = create_engine(
@@ -358,16 +367,15 @@ def test_openbao_preserves_authenticated_operations_during_physical_backup(check
     assert _checkpoint_api('GET', path, token=token, phase='before-physical-capture')['data']['value'] == 'before'
 
     try:
-        _assert_physical_capture_witness(engine, application, token, cluster, path, witness)
+        _assert_physical_capture_witness(engine, application, token, cluster, path, witness, unseal_restore)
     finally:
         application.dispose()
 
     _assert_active_provider(cluster, phase='after-physical-capture')
-    _checkpoint_api('POST', path, token=token, payload={'value': 'after'}, expected=204, phase='after-physical-capture')
     assert _checkpoint_api('GET', path, token=token, phase='after-physical-capture')['data']['value'] == 'after'
 
 
-def _assert_physical_capture_witness(engine, application, token, cluster, path, witness):
+def _assert_physical_capture_witness(engine, application, token, cluster, path, witness, unseal_restore):
     with engine.connect().execution_options(isolation_level='AUTOCOMMIT') as observer:
         observer.exec_driver_sql("SET statement_timeout = '3s'")
 
@@ -426,8 +434,54 @@ def _assert_physical_capture_witness(engine, application, token, cluster, path, 
             _assert_active_provider(cluster, phase='physical-capture-verification')
             readback = _checkpoint_api('GET', path, token=token, phase='physical-capture-verification')
             assert readback['data']['value'] == value
-            if state() == 'verified':
+            if state() == 'restore-ready':
                 break
             sleep(0.5)
         else:
             pytest.fail('Actual provider physical archive verification did not complete', pytrace=False)
+
+        _prove_restored_provider(token, cluster, path, value, unseal_restore)
+        assert (
+            observer.exec_driver_sql(
+                "UPDATE physical_fixture.continuity SET state = 'restored-proven' "
+                "WHERE id = 1 AND state = 'restore-ready'"
+            ).rowcount
+            == 1
+        )
+        deadline = monotonic() + 30
+        while monotonic() < deadline:
+            if state() == 'verified':
+                return
+            sleep(0.1)
+        pytest.fail('Restore worker did not verify cleanup', pytrace=False)
+
+
+def _wait_for_sealed_restore():
+    deadline = monotonic() + 30
+    with requests.Session() as session:
+        session.trust_env = False
+        while monotonic() < deadline:
+            try:
+                response = session.get(f'{CHECKPOINT_RESTORE_URL}/sys/health', timeout=2, allow_redirects=False)
+            except requests.RequestException:
+                sleep(0.25)
+                continue
+            if response.status_code != 503:
+                pytest.fail(f'Restored provider must start initialized and sealed (HTTP {response.status_code})')
+            health = response.json()
+            assert health.get('initialized') is True
+            assert health.get('sealed') is True
+            return
+    pytest.fail('Restored provider did not reach sealed readiness', pytrace=False)
+
+
+def _prove_restored_provider(token, cluster, path, value, unseal_restore):
+    _wait_for_sealed_restore()
+    _checkpoint_api('POST', path, token=token, payload={'value': 'after'}, expected=204, phase='source-only')
+    assert _checkpoint_api('GET', path, token=token, phase='source-only')['data']['value'] == 'after'
+    assert unseal_restore().get('sealed') is False, 'Restored provider did not unseal with original synthetic custody'
+    _assert_active_provider(cluster, phase='recovered-identity', restored=True)
+    _checkpoint_api('GET', path, expected=403, phase='recovered-no-token', restored=True)
+    recovered = _checkpoint_api('GET', path, token=token, phase='recovered-scoped-read', restored=True)
+    assert recovered['data']['value'] == value, 'Restored provider did not return the captured witness'
+    assert _checkpoint_api('GET', path, token=token, phase='source-still-diverged')['data']['value'] == 'after'

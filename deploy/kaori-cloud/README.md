@@ -255,13 +255,28 @@ that both copies recover together without their post-backup source-only updates.
 This checks replay of one linked observation, not a cross-database transaction
 or decrypted OpenBao recovery.
 
-This qualifies sampled actual-provider availability only if the tests pass.
-The backup copy is not used to start OpenBao; SQL row presence is not proof
-of secret recovery or semantic consistency. The source provider is not
-stopped, sealed or restarted by the rehearsal. The same-container
-socket-only restore is not independent operator recovery. Production TLS,
-audit, resource impact, secure replication/custody, application/provider
-consistency and independent original-share restoration remain required.
+The disposable restore now starts a separate instance of the same pinned
+OpenBao image. Its internal-only listener is reachable by the test client,
+not by the source provider, and its sole PostgreSQL route is a shared Unix
+socket backed by the quarantined copy. That socket accepts the fixture's
+scoped provider role with password authentication; it does not expose the
+source socket or the backup directory.
+
+The restored provider must already be initialized and sealed. The test
+unseals it with the original synthetic share held only in the test process,
+checks the expected cluster identity, rejects an unauthenticated read,
+and uses the original scoped token to read the captured witness. The
+source writes and returns a different value before the restored read and
+still returns that value afterward. A green SQL restore without the
+authenticated provider proof cannot complete the worker. The test never
+exports the share, token or witness in logs or artifacts.
+
+A pass would prove recovery of one correlated synthetic witness and
+sampled availability during capture. It would not establish general
+cross-database atomicity, operational recovery from independent operator
+custody, a real hosted restore, production TLS/audit/resource impact or
+permission to migrate. The source provider is not stopped, sealed or
+restarted by the rehearsal.
 
 Neither this candidate nor the earlier negative evidence admits a live
 checkpoint format, migration dispatch, hosted UAT or automatic staging
