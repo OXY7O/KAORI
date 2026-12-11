@@ -349,9 +349,25 @@ def test_openbao_preserves_authenticated_operations_during_physical_backup(check
     """Require successful actual provider operations inside an observed streaming interval."""
     engine, token, cluster = checkpoint_provider_runtime
     path = 'checkpoint/physical-continuity'
+    witness = uuid4().hex
+    application = create_engine(
+        CHECKPOINT_PROVIDER_DSN.replace('/checkpoint_fixture', '/checkpoint_app_fixture'),
+        connect_args={'connect_timeout': 5},
+    )
     _checkpoint_api('POST', path, token=token, payload={'value': 'before'}, expected=204)
     assert _checkpoint_api('GET', path, token=token, phase='before-physical-capture')['data']['value'] == 'before'
 
+    try:
+        _assert_physical_capture_witness(engine, application, token, cluster, path, witness)
+    finally:
+        application.dispose()
+
+    _assert_active_provider(cluster, phase='after-physical-capture')
+    _checkpoint_api('POST', path, token=token, payload={'value': 'after'}, expected=204, phase='after-physical-capture')
+    assert _checkpoint_api('GET', path, token=token, phase='after-physical-capture')['data']['value'] == 'after'
+
+
+def _assert_physical_capture_witness(engine, application, token, cluster, path, witness):
     with engine.connect().execution_options(isolation_level='AUTOCOMMIT') as observer:
         observer.exec_driver_sql("SET statement_timeout = '3s'")
 
@@ -378,7 +394,7 @@ def test_openbao_preserves_authenticated_operations_during_physical_backup(check
             assert active_backup() == backup, 'Physical backup ended before provider observation'
             _assert_active_provider(cluster, phase='physical-capture')
             assert active_backup() == backup
-            value = f'during-{sample}'
+            value = f'{witness}-{sample}'
             _checkpoint_api('POST', path, token=token, payload={'value': value}, expected=204, phase='physical-capture')
             assert active_backup() == backup
             assert _checkpoint_api('GET', path, token=token, phase='physical-capture')['data']['value'] == value
@@ -386,8 +402,23 @@ def test_openbao_preserves_authenticated_operations_during_physical_backup(check
             sleep(0.1)
 
         assert active_backup() == backup
-        observer.exec_driver_sql(
-            "UPDATE physical_fixture.continuity SET state = 'observed' WHERE id = 1 AND state = 'requested'"
+        with application.begin() as connection:
+            connection.exec_driver_sql("SET LOCAL statement_timeout = '3s'")
+            assert (
+                connection.exec_driver_sql(
+                    'UPDATE public.provider_observation SET witness = %s WHERE id = 1',
+                    (value,),
+                ).rowcount
+                == 1
+            )
+        assert active_backup() == backup
+        assert (
+            observer.exec_driver_sql(
+                "UPDATE physical_fixture.continuity SET state = 'observed', witness = %s "
+                "WHERE id = 1 AND state = 'requested'",
+                (value,),
+            ).rowcount
+            == 1
         )
         assert active_backup() == backup
         deadline = monotonic() + 180
@@ -400,7 +431,3 @@ def test_openbao_preserves_authenticated_operations_during_physical_backup(check
             sleep(0.5)
         else:
             pytest.fail('Actual provider physical archive verification did not complete', pytrace=False)
-
-    _assert_active_provider(cluster, phase='after-physical-capture')
-    _checkpoint_api('POST', path, token=token, payload={'value': 'after'}, expected=204, phase='after-physical-capture')
-    assert _checkpoint_api('GET', path, token=token, phase='after-physical-capture')['data']['value'] == 'after'
