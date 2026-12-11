@@ -898,3 +898,16 @@ def test_checkpoint_restored_openbao_uses_only_quarantined_postgresql() -> None:
     assert "state = 'restore-ready'" in worker
     assert '= restored-proven' in worker
     assert worker.index('= restored-proven') < worker.index('phase=restore-cleanup')
+
+
+def test_checkpoint_recovery_binds_an_exact_provider_version_to_the_application() -> None:
+    worker = read(ROOT / '.github/ci/rehearse-physical-checkpoint.sh')
+    provider = read(ROOT / 'tests/integrations/test_cloud_checkpoint_postgresql_6295.py')
+    assert 'provider_version integer CHECK (provider_version > 0)' in worker
+    assert 'restore_application_version="$(restore_sql' in worker
+    assert '[ "$restore_application_version" = "$provider_version" ]' in worker
+    assert "state = 'restore-ready', provider_version = $restore_application_version" in worker
+    assert 'checkpoint-versioned/data/physical-continuity' in provider
+    assert 'assert restored_version == version' in provider
+    assert "'GET', f'{path}?version={future}', token=token, expected=404" in provider
+    assert "selected['metadata']['version'] == version" in provider

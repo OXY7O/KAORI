@@ -252,10 +252,22 @@ def _initialize_checkpoint_provider():
             pytest.fail('Disposable OpenBao did not unseal', pytrace=False)
         _checkpoint_api('POST', 'sys/mounts/checkpoint', token=root, payload={'type': 'kv'}, expected=204)
         _checkpoint_api(
+            'POST',
+            'sys/mounts/checkpoint-versioned',
+            token=root,
+            payload={'type': 'kv', 'options': {'version': '2'}},
+            expected=204,
+        )
+        _checkpoint_api(
             'PUT',
             'sys/policies/acl/checkpoint-fixture',
             token=root,
-            payload={'policy': 'path "checkpoint/*" { capabilities = ["create", "read", "update"] }'},
+            payload={
+                'policy': (
+                    'path "checkpoint/*" { capabilities = ["create", "read", "update"] }\n'
+                    'path "checkpoint-versioned/data/physical-continuity" { capabilities = ["create", "read", "update"] }'
+                )
+            },
             expected=204,
         )
         scoped = _checkpoint_api(
@@ -357,14 +369,15 @@ def test_openbao_rejects_share_fence_continuity_when_writer_is_waiting(checkpoin
 def test_openbao_preserves_authenticated_operations_during_physical_backup(checkpoint_provider_runtime):
     """Require successful actual provider operations inside an observed streaming interval."""
     engine, token, cluster, unseal_restore = checkpoint_provider_runtime
-    path = 'checkpoint/physical-continuity'
+    path = 'checkpoint-versioned/data/physical-continuity'
     witness = uuid4().hex
     application = create_engine(
         CHECKPOINT_PROVIDER_DSN.replace('/checkpoint_fixture', '/checkpoint_app_fixture'),
         connect_args={'connect_timeout': 5},
     )
-    _checkpoint_api('POST', path, token=token, payload={'value': 'before'}, expected=204)
-    assert _checkpoint_api('GET', path, token=token, phase='before-physical-capture')['data']['value'] == 'before'
+    initial_version = _write_checkpoint_version(path, token, 'before', phase='before-physical-capture')
+    assert initial_version == 1
+    _assert_checkpoint_version(path, token, initial_version, 'before', phase='before-physical-capture')
 
     try:
         _assert_physical_capture_witness(engine, application, token, cluster, path, witness, unseal_restore)
@@ -372,7 +385,6 @@ def test_openbao_preserves_authenticated_operations_during_physical_backup(check
         application.dispose()
 
     _assert_active_provider(cluster, phase='after-physical-capture')
-    assert _checkpoint_api('GET', path, token=token, phase='after-physical-capture')['data']['value'] == 'after'
 
 
 def _assert_physical_capture_witness(engine, application, token, cluster, path, witness, unseal_restore):
@@ -403,9 +415,10 @@ def _assert_physical_capture_witness(engine, application, token, cluster, path, 
             _assert_active_provider(cluster, phase='physical-capture')
             assert active_backup() == backup
             value = f'{witness}-{sample}'
-            _checkpoint_api('POST', path, token=token, payload={'value': value}, expected=204, phase='physical-capture')
+            version = _write_checkpoint_version(path, token, value, phase='physical-capture')
+            assert version == sample + 2
             assert active_backup() == backup
-            assert _checkpoint_api('GET', path, token=token, phase='physical-capture')['data']['value'] == value
+            _assert_checkpoint_version(path, token, version, value, phase='physical-capture')
             assert active_backup() == backup, 'Physical backup ended before authenticated read completed'
             sleep(0.1)
 
@@ -414,17 +427,17 @@ def _assert_physical_capture_witness(engine, application, token, cluster, path, 
             connection.exec_driver_sql("SET LOCAL statement_timeout = '3s'")
             assert (
                 connection.exec_driver_sql(
-                    'UPDATE public.provider_observation SET witness = %s WHERE id = 1',
-                    (value,),
+                    'UPDATE public.provider_observation SET witness = %s, provider_version = %s WHERE id = 1',
+                    (value, version),
                 ).rowcount
                 == 1
             )
         assert active_backup() == backup
         assert (
             observer.exec_driver_sql(
-                "UPDATE physical_fixture.continuity SET state = 'observed', witness = %s "
+                "UPDATE physical_fixture.continuity SET state = 'observed', witness = %s, provider_version = %s "
                 "WHERE id = 1 AND state = 'requested'",
-                (value,),
+                (value, version),
             ).rowcount
             == 1
         )
@@ -432,15 +445,18 @@ def _assert_physical_capture_witness(engine, application, token, cluster, path, 
         deadline = monotonic() + 180
         while monotonic() < deadline:
             _assert_active_provider(cluster, phase='physical-capture-verification')
-            readback = _checkpoint_api('GET', path, token=token, phase='physical-capture-verification')
-            assert readback['data']['value'] == value
+            _assert_checkpoint_version(path, token, version, value, phase='physical-capture-verification')
             if state() == 'restore-ready':
                 break
             sleep(0.5)
         else:
             pytest.fail('Actual provider physical archive verification did not complete', pytrace=False)
 
-        _prove_restored_provider(token, cluster, path, value, unseal_restore)
+        restored_version = observer.exec_driver_sql(
+            'SELECT provider_version FROM physical_fixture.continuity WHERE id = 1'
+        ).scalar_one()
+        assert restored_version == version
+        _prove_restored_provider(token, cluster, path, restored_version, value, unseal_restore)
         assert (
             observer.exec_driver_sql(
                 "UPDATE physical_fixture.continuity SET state = 'restored-proven' "
@@ -475,13 +491,29 @@ def _wait_for_sealed_restore():
     pytest.fail('Restored provider did not reach sealed readiness', pytrace=False)
 
 
-def _prove_restored_provider(token, cluster, path, value, unseal_restore):
+def _write_checkpoint_version(path, token, value, *, phase):
+    written = _checkpoint_api('POST', path, token=token, payload={'data': {'value': value}}, phase=phase)
+    version = written['data']['version']
+    assert type(version) is int and version > 0
+    return version
+
+
+def _assert_checkpoint_version(path, token, version, value, *, phase, restored=False):
+    selected = _checkpoint_api('GET', f'{path}?version={version}', token=token, phase=phase, restored=restored)['data']
+    assert selected['metadata']['version'] == version, 'Provider did not return the selected fixture version'
+    assert selected['data']['value'] == value, 'Provider did not return the selected fixture witness'
+
+
+def _prove_restored_provider(token, cluster, path, version, value, unseal_restore):
     _wait_for_sealed_restore()
-    _checkpoint_api('POST', path, token=token, payload={'value': 'after'}, expected=204, phase='source-only')
-    assert _checkpoint_api('GET', path, token=token, phase='source-only')['data']['value'] == 'after'
+    future = _write_checkpoint_version(path, token, 'after', phase='source-only')
+    assert future == version + 1
+    _assert_checkpoint_version(path, token, future, 'after', phase='source-only')
     assert unseal_restore().get('sealed') is False, 'Restored provider did not unseal with original synthetic custody'
     _assert_active_provider(cluster, phase='recovered-identity', restored=True)
     _checkpoint_api('GET', path, expected=403, phase='recovered-no-token', restored=True)
-    recovered = _checkpoint_api('GET', path, token=token, phase='recovered-scoped-read', restored=True)
-    assert recovered['data']['value'] == value, 'Restored provider did not return the captured witness'
-    assert _checkpoint_api('GET', path, token=token, phase='source-still-diverged')['data']['value'] == 'after'
+    _assert_checkpoint_version(path, token, version, value, phase='recovered-exact-version', restored=True)
+    _checkpoint_api(
+        'GET', f'{path}?version={future}', token=token, expected=404, phase='recovered-future-absent', restored=True
+    )
+    _assert_checkpoint_version(path, token, future, 'after', phase='source-still-diverged')
