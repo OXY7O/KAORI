@@ -736,8 +736,7 @@ def test_portable_dependency_pending_receipt_is_exclusive(tmp_path):
             [
                 'bash',
                 '-c',
-                'set -eu; umask 077; source "$1"; state="$2"; project="$3"; '
-                'installed_sha="$4"; source_sha="$5"; "$6"',
+                'set -eu; umask 077; source "$1"; state="$2"; project="$3"; installed_sha="$4"; source_sha="$5"; "$6"',
                 'pending-check',
                 str(script),
                 str(tmp_path),
