@@ -236,6 +236,8 @@ def test_hosted_focused_validation_preserves_canonical_compose_and_checks() -> N
     assert 'docker compose --file .github/ci/compose.yml run --rm --no-deps' in focused
     assert '--env "KAORI_CI_OPENBAO_CHECKPOINT=$checkpoint" ci' in focused
     assert 'docker compose --file .github/ci/compose.yml up -d --wait checkpoint-openbao' in focused
+    assert '--env KAORI_CI_PHYSICAL_CHECKPOINT=1 checkpoint-postgres' in focused
+    assert 'sh -s < .github/ci/rehearse-physical-checkpoint.sh' in focused
     assert (
         'docker compose --file .github/ci/compose.yml --profile checkpoint down --volumes --remove-orphans' in focused
     )
@@ -274,6 +276,10 @@ def test_hosted_admission_profile_matrix_and_smoke_preserve_exact_source_authori
     assert 'strategy:' in matrix and 'fail-fast: true' in matrix
     assert 'Run Security Gate' in matrix
     assert 'Run Functional Tests' in matrix
+    assert 'Rehearse Physical Checkpoint' in matrix
+    assert '--env KAORI_CI_PHYSICAL_CHECKPOINT=1 checkpoint-postgres' in matrix
+    assert 'sh -s < .github/ci/rehearse-physical-checkpoint.sh' in matrix
+    assert matrix.index('Rehearse Physical Checkpoint') < matrix.index('Run Functional Tests')
     assert 'Run Static & Governance' in matrix
     assert 'Validate Runtime & DAST' in matrix
     assert 'docker compose --file .github/ci/compose.yml down --volumes --remove-orphans' in smoke
