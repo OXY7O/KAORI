@@ -108,16 +108,26 @@ provider and startup envelopes. Stopped/sealed infrastructure uses the
 existing guarded start path and original recovery shares. For an existing
 portable target, a clean descendant checkout whose net changes are limited
 to `docs/`, `tests/`, `.github/`, `app/templates/`, `app/static/js/`,
-`frontend/`, `app/kubernetes/` and `app/artifact_registry/` may use the same
-guarded editor start without rewriting the installed-source receipt. For
-allowed application changes, the existing private startup verifies schema,
-registration and storage, prepares frontend assets, and recreates application
-workers before Beat using existing images. Stop the debugger and drain jobs
-before confirming startup. The private `portable-editor-source` receipt is
-written only after worker and editor admission; subsequent non-runtime changes
-need no worker refresh. It is not an installation or backup receipt. All other
-paths (including dependencies, model/migration, provider, startup and deployment
-changes) require a separately reviewed native transition. An already-running
+`frontend/`, `app/kubernetes/`, `app/artifact_registry/`,
+`requirements/base.txt`, `requirements/dev.txt`, `package.json` and
+`package-lock.json` may use the same guarded editor start without rewriting
+the installed-source receipt. For allowed application changes, the existing
+private startup verifies schema, registration and storage, prepares frontend
+assets, and recreates application workers before Beat using existing images.
+For Python lock updates, the operator first builds only workspace, ten workers
+and Beat, then records `portable-editor-rebuild-pending` before stopping Beat
+and the application processes. The workspace is recreated and `pip check`
+passes before worker and editor admission. Infrastructure containers and
+persistent volumes are retained. Frontend lock updates use the existing
+frontend asset builder and do not trigger Python image rebuilds. Stop the
+debugger and drain jobs before confirming startup. The private
+`portable-editor-source` receipt is written only after worker and editor
+admission; subsequent non-runtime changes need no worker refresh. It is not
+an installation or backup receipt. An interrupted dependency replacement
+retains its pending receipt and refuses ordinary reopen; preserve the target
+for operator investigation rather than deleting the marker or replaying.
+All other paths (including Dockerfile, model/migration, provider, startup and
+deployment changes) require a separately reviewed native transition. An already-running
 unqualified checkout reports `KAORI_PORTABLE_SOURCE_COMPATIBILITY=UNVERIFIED`;
 this is not upgrade admission. Backup, recovery and configuration retain exact-source
 admission. Incomplete
