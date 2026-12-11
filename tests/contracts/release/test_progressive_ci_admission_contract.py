@@ -911,3 +911,19 @@ def test_checkpoint_recovery_binds_an_exact_provider_version_to_the_application(
     assert 'assert restored_version == version' in provider
     assert "'GET', f'{path}?version={future}', token=token, expected=404" in provider
     assert "selected['metadata']['version'] == version" in provider
+
+
+def test_cloud_native_credential_rehearsal_runs_only_on_disposable_hosted_validation() -> None:
+    workflow = yaml.safe_load(read(ROOT / '.github/workflows/developer-check.yml'))
+    lane = workflow['jobs']['validation-check']
+    assert lane['runs-on'] == 'ubuntu-24.04'
+    step = next(step for step in lane['steps'] if step.get('id') == 'native-proxy-rehearsal')
+    assert step['if'] == "${{ needs.route.outputs.cloud_rehearsal == 'true' }}"
+    assert step['timeout-minutes'] <= 6
+    assert 'env' not in step and not step.get('continue-on-error')
+    script = step['run']
+    assert 'pull checkpoint-openbao' in script
+    assert 'python3 -m scripts.devcontainer.qualify_native_proxy' in script
+    assert 'DISPOSABLE_RECOVERY_NEGATIVE_PROOF=PASS 2/2' in script
+    assert 'DISPOSABLE_PROXY_QUALIFICATION=PASS' in script
+    assert 'pull_request_target' not in read(ROOT / '.github/workflows/developer-check.yml')

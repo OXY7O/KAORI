@@ -391,6 +391,21 @@ jobs:
           printf 'Legacy Docker rehearsal · exit %s · %ss\n' "$status" "$elapsed" >> "$GITHUB_STEP_SUMMARY"
           exit "$status"
 
+      - name: Rehearse native Proxy credential retirement on a disposable hosted runner
+        id: native-proxy-rehearsal
+        if: ${{ needs.route.outputs.cloud_rehearsal == 'true' }}
+        timeout-minutes: 5
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          proof="$(mktemp)"
+          trap 'rm -f -- "$proof"' EXIT
+          docker compose --file .github/ci/compose.yml pull checkpoint-openbao
+          python3 -m scripts.devcontainer.qualify_native_proxy | tee "$proof"
+          [[ "$(grep -Fxc 'DISPOSABLE_RECOVERY_NEGATIVE_PROOF=PASS 2/2' "$proof")" == 1 ]]
+          [[ "$(grep -Fxc 'DISPOSABLE_PROXY_QUALIFICATION=PASS' "$proof")" == 1 ]]
+          printf '%s\n' 'Disposable native Proxy qualification only; no restored-target or host receipt.' >> "$GITHUB_STEP_SUMMARY"
+
       - name: Prepare Isolated Focused Test Runtime
         id: focused-runtime
         if: ${{ needs.route.outputs.test_paths != '' || needs.route.outputs.contracts == 'true' }}

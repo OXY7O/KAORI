@@ -292,6 +292,13 @@ Neither this candidate nor the earlier negative evidence admits a live
 checkpoint format, migration dispatch, hosted UAT or automatic staging
 deployment. The existing offline recovery authority remains unchanged.
 
+### Native operator qualification handoff
+
+Use the [native recovery qualification plan](NATIVE_RECOVERY_QUALIFICATION.md)
+to separate CI mechanism evidence, bounded disposable native recovery and
+an independently accepted hosted rollout. Public restore dispatch and
+runtime admission remain fenced.
+
 ## Implementation boundary
 
 This directory contains the first-party boundary and narrowly scoped legacy inspection/cleanup planning. The canonical server installer owns native installation. Subsequent issue-owned increments may add release/edge reconciliation helpers only when existing tools cannot perform those functions safely. Reuse existing CLI, server verifiers, edge tooling, and CI gates. Do not introduce a second runtime Compose model or redundant validation framework. A one-time cleanup helper is never a normal installer, CI job, or general lifecycle command.
