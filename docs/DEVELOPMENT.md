@@ -105,7 +105,13 @@ or historical fixed-project Compose commands against these targets.
 
 Reopen inspects the same target; rebuild must reuse the same database,
 provider and startup envelopes. Stopped/sealed infrastructure uses the
-existing guarded start path and original recovery shares. Incomplete
+existing guarded start path and original recovery shares. For an existing
+portable target, a clean descendant checkout whose net changes are limited
+to `docs/`, `tests/` and `.github/` may use that same guarded editor start
+without rewriting the installed-source receipt. Any runtime-affecting or
+unclassified change still requires a separately reviewed native transition;
+this is not portable upgrade support. Backup, recovery and configuration
+retain exact-source admission. Incomplete
 transactions fail closed; no implicit schema upgrade or provider init.
 Actual first-run, reopen/rebuild, Fontconfig rendering and login require
 human UAT. Portable backup/restore and upgrade orchestration are not yet
