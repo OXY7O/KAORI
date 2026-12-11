@@ -218,6 +218,14 @@ native_restore_certificate_plan() {
     require_disposable_restore_pair "$source_project" "$project"
     [[ "$(native_proxy_fingerprints "/etc/kaori/targets/$source_project" "$KAORI_NATIVE_PROVIDER_USER")" = "$previous" ]] ||
       fail 'original disposable certificate custody differs from checkpoint'
+    # Original login must be a genuine positive control on the restored
+    # listener, not an unrelated TLS rejection after role replacement.
+    local old_scope old_leaf restored_ca="/etc/kaori/targets/$project/secret-store/tls/client-ca.crt"
+    for old_scope in checkpoint registration; do
+      old_leaf="/etc/kaori/targets/$source_project/proxy-identities/$old_scope/client.crt"
+      openssl verify -purpose sslclient -CAfile "$restored_ca" -no-CApath -no-CAstore "$old_leaf" >/dev/null 2>&1 ||
+        fail 'original disposable leaf is not trusted by restored listener'
+    done
   fi
   replacement=$(native_proxy_fingerprints "/etc/kaori/targets/$project" "$KAORI_NATIVE_PROVIDER_USER") ||
     fail 'replacement certificate custody not qualified'
