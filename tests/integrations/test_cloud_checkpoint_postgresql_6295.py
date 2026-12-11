@@ -294,7 +294,7 @@ def test_openbao_runtime_preserves_health_and_reads_during_provider_fence():
                 while monotonic() < deadline:
                     assert not writer.done(), 'Provider write completed before fence release'
                     waiting = fence.exec_driver_sql(
-                        "SELECT EXISTS (SELECT 1 FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid "
+                        'SELECT EXISTS (SELECT 1 FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid '
                         "WHERE l.relation = 'public.openbao_kv_store'::regclass AND NOT l.granted "
                         "AND l.mode = 'RowExclusiveLock' AND a.usename = 'checkpoint_provider')"
                     ).scalar_one()
@@ -308,7 +308,7 @@ def test_openbao_runtime_preserves_health_and_reads_during_provider_fence():
                 assert not writer.done(), 'Provider write completed while fenced'
                 assert monotonic() < deadline
                 assert fence.exec_driver_sql(
-                    "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE pid = pg_backend_pid() "
+                    'SELECT EXISTS (SELECT 1 FROM pg_locks WHERE pid = pg_backend_pid() '
                     "AND relation = 'public.openbao_kv_store'::regclass AND granted AND mode = 'ShareLock')"
                 ).scalar_one()
             finally:
