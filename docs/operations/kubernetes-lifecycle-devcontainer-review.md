@@ -255,9 +255,13 @@ The private worker claim revalidates independent evidence for the
 trusted worker/runtime identities, locks the exact job and compares
 its payload with the consumption audit. An existing claim, changed
 job or audit, expiry, or withdrawn authority denies. The job remains
-undispatched after the claim and no result can be accepted. A future
-domain owner must independently bind the exact result attempt before
-transport; these helpers do not commit, schedule a job or enable the
+undispatched after the claim. The private attempt preparation revalidates
+the job, one-use marker, exact worker claim and pinned source. It derives
+a fresh nonce and the existing result binding from that same job, the
+ordered target set and current runtime measurement. This is an in-memory
+descriptor only; the future admitted domain owner must persist one exact
+attempt and separately admit its result key before any execution. These
+helpers do not commit, accept results, schedule a job or enable the
 connection. Retain both audit records through the request lifetime.
 
 Run `tests/integrations/test_remote_runtime_consumption_4799.py` using a
@@ -265,8 +269,9 @@ disposable PostgreSQL database with `KAORI_QA_POSTGRES_RUNTIME_ADMISSION=1`.
 The fixture verifies one winner under concurrent attempts, committed replay
 denial, and atomic rollback of marker and job on persistence failure or
 withdrawal. It also verifies worker-identity mismatch, job and audit
-drift, expired jobs, claim withdrawal and competing claims. It does not
-contact a host.
+drift, expired jobs, claim withdrawal and competing claims. It checks a
+synthetic Ed25519 result against the derived binding and rejects a different
+job or attempt nonce. It does not contact a host.
 
 ### Runtime activation request boundary (#5466)
 

@@ -2,25 +2,33 @@
 
 import os
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import replace
+from dataclasses import asdict, replace
 from datetime import UTC, datetime, timedelta
 from threading import Barrier
 from uuid import uuid4
 
 import pytest
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from sqlalchemy import select
 
 from app import create_app
 from app.extensions.db import db
+from app.infrastructure_automation import remote_facts_attempt_binding as binding_service
 from app.infrastructure_automation import remote_facts_job_admission as job_service
 from app.infrastructure_automation import remote_facts_worker_claim as claim_service
 from app.infrastructure_automation import remote_runtime_consumption as service
 from app.infrastructure_automation.remote_activation_request import _ACTION, _TARGET
+from app.infrastructure_automation.remote_preflight_source import REMOTE_CANDIDATE_SHA, RemoteSourceReview
+from app.infrastructure_automation.remote_result_handoff import verify_remote_result_handoff
 from app.infrastructure_automation.remote_runtime_admission import RemoteRuntimeAdmissionEvidence
+from app.infrastructure_automation.remote_runtime_measurement import RuntimeMeasurementEvidence
+from app.infrastructure_automation.remote_runtime_preparation import RemoteRuntimePreparation
+from app.infrastructure_automation.source import AutomationPilotDenied
 from app.models.audit import AuditEvent
 from app.models.integration import IntegrationInstance
 from app.models.job import JobExecution
 from app.models.user import User
+from tests.integrations.test_remote_result_handoff_5555 import _TARGETS, _payload, _wire
 
 _USE = 'automation_remote_runtime_admission_use'
 
@@ -306,3 +314,89 @@ def test_parallel_claims_have_one_winner(staged_claim_job):
         assert sum(f.result(timeout=15) is not None for f in results) == 1
     with app.app_context(), db.session.begin():
         assert len(_claims(job_id)) == 1
+
+
+@pytest.fixture
+def claimed_binding_job(staged_claim_job, monkeypatch):
+    app, scope, evidence, job_id = staged_claim_job
+    with app.app_context(), db.session.begin():
+        claim = claim_service._stage_remote_facts_worker_claim(job_public_id=job_id, **scope)
+        assert claim is not None
+    now = datetime.now(UTC)
+    measurement = RuntimeMeasurementEvidence('1' * 64, now - timedelta(seconds=1), evidence.expires_at)
+    prepared = RemoteRuntimePreparation(evidence.preparation_fingerprint, _TARGETS, measurement, evidence.expires_at)
+    source = RemoteSourceReview(REMOTE_CANDIDATE_SHA, '2' * 64)
+    monkeypatch.setattr(
+        binding_service,
+        'resolve_current_runtime_preparation',
+        lambda **received: prepared if received == scope else None,
+    )
+    monkeypatch.setattr(binding_service, 'review_remote_source_candidate', lambda _: source)
+    monkeypatch.setattr(
+        binding_service,
+        'read_current_remote_runtime_admission',
+        lambda **received: evidence if received == scope else None,
+    )
+    return app, scope, prepared, claim, source
+
+
+def _prepare_attempt(scope, claim):
+    return binding_service._prepare_remote_facts_attempt(
+        job_public_id=claim.job_public_id, claim_fingerprint=claim.fingerprint, source_path='/synthetic-source', **scope
+    )
+
+
+def test_exact_claim_prepares_result_binding_and_rejects_foreign_job_or_nonce(claimed_binding_job):
+    app, scope, prepared, claim, source = claimed_binding_job
+    with app.app_context(), db.session.begin():
+        bound = _prepare_attempt(scope, claim)
+        assert bound is not None
+        assert bound.binding.job_public_id == claim.job_public_id
+        assert bound.binding.source_review_fingerprint == source.fingerprint
+        assert bound.binding.worker_review_fingerprint == claim.fingerprint
+        assert bound.binding.target_review_fingerprint == prepared.fingerprint
+        assert bound.binding.runtime_evidence_fingerprint == prepared.measurement.fingerprint
+        assert bound.targets == _TARGETS
+        key = Ed25519PrivateKey.generate()
+        now = datetime.now(UTC)
+        payload = _payload()
+        payload.update(
+            binding=asdict(bound.binding),
+            issued_at=now.isoformat(),
+            expires_at=(now + timedelta(seconds=15)).isoformat(),
+        )
+        kwargs = {
+            'targets': bound.targets,
+            'verification_key': key.public_key(),
+            'not_before': now,
+            'not_after': bound.expires_at,
+            'now': now,
+        }
+        wire = _wire(key, payload)
+        assert not verify_remote_result_handoff(wire, binding=bound.binding, **kwargs).execution_authorized
+        for foreign in (
+            replace(bound.binding, job_public_id=str(uuid4())),
+            replace(bound.binding, attempt_nonce='e' * 64),
+        ):
+            with pytest.raises(AutomationPilotDenied):
+                verify_remote_result_handoff(wire, binding=foreign, **kwargs)
+        (job,) = _jobs(scope)
+        assert job.status == 'queued' and job.celery_task_id is None
+
+
+@pytest.mark.parametrize('drift', ['claim', 'job', 'source', 'preparation'])
+def test_changed_authority_cannot_prepare_an_attempt(claimed_binding_job, monkeypatch, drift):
+    app, scope, prepared, claim, source = claimed_binding_job
+    if drift == 'claim':
+        claim = replace(claim, fingerprint='f' * 64)
+    if drift == 'job':
+        claim = replace(claim, job_public_id=str(uuid4()))
+    if drift == 'source':
+        monkeypatch.setattr(
+            binding_service, 'review_remote_source_candidate', lambda _: replace(source, revision='0' * 40)
+        )
+    if drift == 'preparation':
+        states = iter((prepared, replace(prepared, fingerprint='f' * 64)))
+        monkeypatch.setattr(binding_service, 'resolve_current_runtime_preparation', lambda **_: next(states))
+    with app.app_context(), db.session.begin():
+        assert _prepare_attempt(scope, claim) is None
