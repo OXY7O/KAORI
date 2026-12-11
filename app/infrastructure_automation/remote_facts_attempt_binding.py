@@ -42,6 +42,7 @@ class PreparedRemoteFactsAttempt:
     targets: tuple[RemoteFactsTarget, ...]
     measurement: RuntimeMeasurementEvidence
     expires_at: datetime
+    admission_fingerprint: str
     execution_authorized: bool = False
 
 
@@ -176,6 +177,8 @@ def _prepare_remote_facts_attempt(
             or datetime.now(UTC) >= evidence.expires_at
         ):
             return None
-        return PreparedRemoteFactsAttempt(attempt, binding, targets, preparation.measurement, evidence.expires_at)
+        return PreparedRemoteFactsAttempt(
+            attempt, binding, targets, preparation.measurement, evidence.expires_at, evidence.fingerprint
+        )
     except Exception:
         return None

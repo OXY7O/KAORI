@@ -4,6 +4,7 @@ import os
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, replace
 from datetime import UTC, datetime, timedelta
+from hashlib import sha256
 from threading import Barrier
 from uuid import uuid4
 
@@ -12,10 +13,13 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from sqlalchemy import select
 
 from app import create_app
+from app.common.credential_version_proof import canonical_statement
 from app.extensions.db import db
 from app.infrastructure_automation import remote_facts_attempt_binding as binding_service
+from app.infrastructure_automation import remote_facts_attempt_state as state_service
 from app.infrastructure_automation import remote_facts_job_admission as job_service
 from app.infrastructure_automation import remote_facts_worker_claim as claim_service
+from app.infrastructure_automation import remote_result_key
 from app.infrastructure_automation import remote_runtime_consumption as service
 from app.infrastructure_automation.remote_activation_request import _ACTION, _TARGET
 from app.infrastructure_automation.remote_preflight_source import REMOTE_CANDIDATE_SHA, RemoteSourceReview
@@ -400,3 +404,147 @@ def test_changed_authority_cannot_prepare_an_attempt(claimed_binding_job, monkey
         monkeypatch.setattr(binding_service, 'resolve_current_runtime_preparation', lambda **_: next(states))
     with app.app_context(), db.session.begin():
         assert _prepare_attempt(scope, claim) is None
+
+
+_ATTEMPT = 'automation_remote_facts_attempt_prepared'
+
+
+@pytest.fixture
+def persisted_context(claimed_binding_job, monkeypatch):
+    app, scope, prepared, claim, source = claimed_binding_job
+    monkeypatch.setattr(
+        state_service, 'resolve_current_runtime_preparation', binding_service.resolve_current_runtime_preparation
+    )
+    monkeypatch.setattr(state_service, 'review_remote_source_candidate', binding_service.review_remote_source_candidate)
+    monkeypatch.setattr(
+        state_service, 'read_current_remote_runtime_admission', binding_service.read_current_remote_runtime_admission
+    )
+    return app, scope, prepared, claim, source
+
+
+def _persist(scope, claim):
+    return state_service._stage_remote_facts_attempt(
+        job_public_id=claim.job_public_id, claim_fingerprint=claim.fingerprint, source_path='/synthetic', **scope
+    )
+
+
+def _attempt_audit(job_id):
+    return list(
+        db.session.execute(
+            select(AuditEvent).where(AuditEvent.target_type == _ATTEMPT, AuditEvent.target_id == job_id)
+        ).scalars()
+    )
+
+
+def test_persisted_attempt_is_exact_one_time_and_does_not_start_job(persisted_context):
+    app, scope, _, claim, _ = persisted_context
+    with app.app_context():
+        with db.session.begin():
+            stored = _persist(scope, claim)
+            assert stored is not None
+        with db.session.begin():
+            assert _persist(scope, claim) is None
+            (job,) = _jobs(scope)
+            (audit,) = _attempt_audit(claim.job_public_id)
+            assert job.payload_json == stored.attempt.parameters()
+            assert job.parameter_fingerprint == stored.binding.parameter_fingerprint
+            assert audit.metadata_json['claim_fingerprint'] == claim.fingerprint
+            assert job.status == 'queued' and job.celery_task_id is None and job.attempt_count == 0
+
+
+def test_failed_final_receipt_revalidation_rolls_back_job_and_audit(persisted_context, monkeypatch):
+    app, scope, _, claim, _ = persisted_context
+    monkeypatch.setattr(state_service, 'read_current_remote_runtime_admission', lambda **_: None)
+    with app.app_context(), db.session.begin():
+        assert _persist(scope, claim) is None
+        (job,) = _jobs(scope)
+        assert job.payload_json['dispatch_state'] == 'not_dispatched'
+        assert _attempt_audit(claim.job_public_id) == []
+
+
+@pytest.fixture
+def synthetic_started_attempt(persisted_context, monkeypatch):
+    app, scope, prepared, claim, _ = persisted_context
+    task_id = str(uuid4())
+    with app.app_context(), db.session.begin():
+        stored = _persist(scope, claim)
+        assert stored is not None
+        (job,) = _jobs(scope)
+        # The test simulates an independently started worker; the helper does not dispatch.
+        job.status = 'running'
+        job.celery_task_id = task_id
+        job.started_at = now = datetime.now(UTC)
+        job.attempt_count = 1
+    root = Ed25519PrivateKey.generate()
+    worker = Ed25519PrivateKey.generate()
+    selector = asdict(stored.binding)
+    file_name = 'result-key-' + sha256(canonical_statement(selector)).hexdigest() + '.json'
+    receipt = {
+        'schema': 'kaori.automation.remote_result_key.v1',
+        'state': 'active',
+        'binding': selector,
+        'public_key': worker.public_key().public_bytes_raw().hex(),
+        'issued_at': now.isoformat(),
+        'expires_at': (now + timedelta(seconds=20)).isoformat(),
+    }
+    files = {'runtime-root.pub': root.public_key().public_bytes_raw().hex().encode(), file_name: _wire(root, receipt)}
+    monkeypatch.setattr(remote_result_key, 'read_authority_file', lambda _dir, name: files.get(name))
+    payload = {
+        **_payload(),
+        'binding': selector,
+        'issued_at': now.isoformat(),
+        'expires_at': (now + timedelta(seconds=10)).isoformat(),
+    }
+    return app, scope, claim, task_id, worker, payload
+
+
+def _intake(scope, claim, task_id, wire):
+    return state_service._stage_claimed_remote_facts_result(
+        job_public_id=claim.job_public_id, task_id=task_id, source_path='/synthetic', wire=wire, **scope
+    )
+
+
+def test_persisted_worker_result_can_be_consumed_once_as_partial_evidence(synthetic_started_attempt):
+    app, scope, claim, task_id, worker, payload = synthetic_started_attempt
+    wire = _wire(worker, payload)
+    with app.app_context():
+        with db.session.begin():
+            assert _intake(scope, claim, task_id, wire)
+        with db.session.begin():
+            assert _intake(scope, claim, task_id, wire) is None
+            (job,) = _jobs(scope)
+            assert job.status == 'partially_succeeded'
+            assert job.result_summary_json['full_preflight_verified'] is False
+            assert job.result_summary_json['execution_authorized'] is False
+
+
+@pytest.mark.parametrize('drift', ['foreign-job', 'nonce', 'task-id', 'source', 'revoked'])
+def test_result_intake_drift_leaves_running_job_unchanged(synthetic_started_attempt, monkeypatch, drift):
+    app, scope, claim, task_id, worker, payload = synthetic_started_attempt
+    if drift == 'foreign-job':
+        payload['binding']['job_public_id'] = str(uuid4())
+    if drift == 'nonce':
+        payload['binding']['attempt_nonce'] = '0' * 64
+    if drift == 'task-id':
+        task_id = str(uuid4())
+    if drift == 'source':
+        monkeypatch.setattr(
+            state_service, 'review_remote_source_candidate', lambda _: RemoteSourceReview('0' * 40, 'e' * 64)
+        )
+    if drift == 'revoked':
+        monkeypatch.setattr(state_service, 'read_current_remote_runtime_admission', lambda **_: None)
+    with app.app_context(), db.session.begin():
+        assert _intake(scope, claim, task_id, _wire(worker, payload)) is None
+        (job,) = _jobs(scope)
+        assert job.status == 'running' and job.result_summary_json is None
+
+
+def test_revocation_after_result_staging_rolls_back_partial_result(synthetic_started_attempt, monkeypatch):
+    app, scope, claim, task_id, worker, payload = synthetic_started_attempt
+    original = state_service.read_current_remote_runtime_admission
+    reads = iter((original(**scope), None))
+    monkeypatch.setattr(state_service, 'read_current_remote_runtime_admission', lambda **_: next(reads))
+    with app.app_context(), db.session.begin():
+        assert _intake(scope, claim, task_id, _wire(worker, payload)) is None
+        (job,) = _jobs(scope)
+        assert job.status == 'running' and job.result_summary_json is None
