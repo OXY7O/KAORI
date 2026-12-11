@@ -1,14 +1,17 @@
 """Real PostgreSQL qualification of the proposed Cloud paired-checkpoint fence (#6295).
 
-No live OpenBao, production database, recovery receipt or lifecycle mutation.
+Synthetic PostgreSQL and optional isolated OpenBao only; no production or recovery receipt.
 """
 
 from __future__ import annotations
 
 import os
+from concurrent.futures import ThreadPoolExecutor
+from time import monotonic, sleep
 from uuid import uuid4
 
 import pytest
+import requests
 from sqlalchemy import create_engine
 from sqlalchemy.exc import DBAPIError
 
@@ -171,3 +174,147 @@ def test_provider_fence_loss_releases_writer_and_invalidates_owner(checkpoint_da
             assert error.value.connection_invalidated
         finally:
             transaction.rollback()
+
+
+CHECKPOINT_PROVIDER_URL = 'http://checkpoint-openbao:8200/v1'
+CHECKPOINT_PROVIDER_DSN = 'postgresql://postgres:postgres@checkpoint-postgres:5432/checkpoint_fixture'
+
+
+def _checkpoint_api(method, path, *, token=None, payload=None, expected=200, timeout=3):
+    # Never include response bodies, tokens or init/unseal material in test failures.
+    try:
+        with requests.Session() as session:
+            session.trust_env = False
+            headers = {'X-Vault-Token': token} if token else {}
+            response = session.request(
+                method,
+                f'{CHECKPOINT_PROVIDER_URL}/{path}',
+                headers=headers,
+                json=payload,
+                timeout=timeout,
+                allow_redirects=False,
+            )
+    except requests.RequestException:
+        pytest.fail(f'Disposable OpenBao request failed: {method} {path}', pytrace=False)
+    if response.status_code != expected:
+        pytest.fail(f'Disposable OpenBao {method} {path}: unexpected HTTP {response.status_code}', pytrace=False)
+    return response.json() if expected == 200 else None
+
+
+def _wait_for_virgin_provider():
+    deadline = monotonic() + 45
+    while monotonic() < deadline:
+        try:
+            with requests.Session() as session:
+                session.trust_env = False
+                response = session.get(
+                    f'{CHECKPOINT_PROVIDER_URL}/sys/health',
+                    timeout=2,
+                    allow_redirects=False,
+                )
+        except requests.RequestException:
+            sleep(0.5)
+            continue
+        if response.status_code == 501:
+            if response.json().get('initialized') is not False:
+                pytest.fail('Disposable provider is not virgin', pytrace=False)
+            return
+        if response.status_code in (200, 429, 472, 473, 503):
+            pytest.fail('Refusing an already initialized provider fixture', pytrace=False)
+        sleep(0.5)
+    pytest.fail('Disposable OpenBao did not reach virgin readiness', pytrace=False)
+
+
+def _initialize_checkpoint_provider():
+    _wait_for_virgin_provider()
+    material = _checkpoint_api('PUT', 'sys/init', payload={'secret_shares': 1, 'secret_threshold': 1})
+    root = material['root_token']
+    try:
+        unsealed = _checkpoint_api('PUT', 'sys/unseal', payload={'key': material['keys_base64'][0]})
+        if unsealed.get('sealed') is not False:
+            pytest.fail('Disposable OpenBao did not unseal', pytrace=False)
+        _checkpoint_api('POST', 'sys/mounts/checkpoint', token=root, payload={'type': 'kv'}, expected=204)
+        _checkpoint_api(
+            'PUT',
+            'sys/policies/acl/checkpoint-fixture',
+            token=root,
+            payload={'policy': 'path "checkpoint/*" { capabilities = ["create", "read", "update"] }'},
+            expected=204,
+        )
+        scoped = _checkpoint_api(
+            'POST',
+            'auth/token/create',
+            token=root,
+            payload={'policies': ['checkpoint-fixture'], 'no_default_policy': True, 'ttl': '5m'},
+        )
+        return scoped['auth']['client_token']
+    finally:
+        material.clear()
+
+
+def _assert_active_provider(cluster=None):
+    health = _checkpoint_api('GET', 'sys/health')
+    assert health['initialized'] is True
+    assert health['sealed'] is False
+    assert health['version'] == '2.7.3'
+    assert health['cluster_id']
+    if cluster is not None:
+        assert health['cluster_id'] == cluster
+    return health['cluster_id']
+
+
+def test_openbao_runtime_preserves_health_and_reads_during_provider_fence():
+    if os.environ.get('KAORI_CI_OPENBAO_CHECKPOINT') != '1':
+        pytest.skip('Requires explicit disposable OpenBao CI runtime.')
+    assert os.environ.get('APP_ENV') == 'testing'
+    assert os.environ.get('TEST_DATABASE_URL') == CI_DSN
+    assert os.environ.get('DATABASE_URL') == CI_DSN
+    engine = create_engine(CHECKPOINT_PROVIDER_DSN, connect_args={'connect_timeout': 5})
+    try:
+        with engine.connect() as connection:
+            assert connection.exec_driver_sql('SELECT current_database()').scalar_one() == 'checkpoint_fixture'
+            assert connection.exec_driver_sql('SELECT count(*) FROM public.openbao_kv_store').scalar_one() == 0
+        token = _initialize_checkpoint_provider()
+        cluster = _assert_active_provider()
+        path = 'checkpoint/fixture'
+        _checkpoint_api('POST', path, token=token, payload={'value': 'before'}, expected=204)
+        with ThreadPoolExecutor(max_workers=1) as executor, engine.connect() as fence:
+            transaction = fence.begin()
+            try:
+                fence.exec_driver_sql("SET LOCAL transaction_timeout = '12s'")
+                fence.exec_driver_sql("SET LOCAL idle_in_transaction_session_timeout = '12s'")
+                fence.exec_driver_sql("SET LOCAL statement_timeout = '3s'")
+                fence.exec_driver_sql('LOCK TABLE public.openbao_kv_store IN SHARE MODE NOWAIT')
+                deadline = monotonic() + 10
+                _assert_active_provider(cluster)
+                assert _checkpoint_api('GET', path, token=token)['data']['value'] == 'before'
+                writer = executor.submit(
+                    _checkpoint_api, 'POST', path, token=token, payload={'value': 'after'}, expected=204, timeout=15
+                )
+                while monotonic() < deadline:
+                    assert not writer.done(), 'Provider write completed before fence release'
+                    waiting = fence.exec_driver_sql(
+                        "SELECT EXISTS (SELECT 1 FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid "
+                        "WHERE l.relation = 'public.openbao_kv_store'::regclass AND NOT l.granted "
+                        "AND l.mode = 'RowExclusiveLock' AND a.usename = 'checkpoint_provider')"
+                    ).scalar_one()
+                    if waiting:
+                        break
+                    sleep(0.05)
+                else:
+                    pytest.fail('Provider write did not demonstrate PostgreSQL lock contention')
+                _assert_active_provider(cluster)
+                assert _checkpoint_api('GET', path, token=token)['data']['value'] == 'before'
+                assert not writer.done(), 'Provider write completed while fenced'
+                assert monotonic() < deadline
+                assert fence.exec_driver_sql(
+                    "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE pid = pg_backend_pid() "
+                    "AND relation = 'public.openbao_kv_store'::regclass AND granted AND mode = 'ShareLock')"
+                ).scalar_one()
+            finally:
+                transaction.rollback()
+            writer.result(timeout=16)
+        _assert_active_provider(cluster)
+        assert _checkpoint_api('GET', path, token=token)['data']['value'] == 'after'
+    finally:
+        engine.dispose()
