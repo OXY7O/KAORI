@@ -180,7 +180,7 @@ CHECKPOINT_PROVIDER_URL = 'http://checkpoint-openbao:8200/v1'
 CHECKPOINT_PROVIDER_DSN = 'postgresql://postgres:postgres@checkpoint-postgres:5432/checkpoint_fixture'
 
 
-def _checkpoint_api(method, path, *, token=None, payload=None, expected=200, timeout=3):
+def _checkpoint_api(method, path, *, token=None, payload=None, expected=200, timeout=3, phase='setup'):
     # Never include response bodies, tokens or init/unseal material in test failures.
     try:
         with requests.Session() as session:
@@ -194,10 +194,12 @@ def _checkpoint_api(method, path, *, token=None, payload=None, expected=200, tim
                 timeout=timeout,
                 allow_redirects=False,
             )
+    except requests.Timeout:
+        pytest.fail(f'Disposable OpenBao {phase}: {method} {path} timed out ({timeout}s)', pytrace=False)
     except requests.RequestException:
-        pytest.fail(f'Disposable OpenBao request failed: {method} {path}', pytrace=False)
+        pytest.fail(f'Disposable OpenBao {phase}: {method} {path} transport failure', pytrace=False)
     if response.status_code != expected:
-        pytest.fail(f'Disposable OpenBao {method} {path}: unexpected HTTP {response.status_code}', pytrace=False)
+        pytest.fail(f'Disposable OpenBao {phase}: {method} {path}: HTTP {response.status_code}', pytrace=False)
     return response.json() if expected == 200 else None
 
 
@@ -252,8 +254,8 @@ def _initialize_checkpoint_provider():
         material.clear()
 
 
-def _assert_active_provider(cluster=None):
-    health = _checkpoint_api('GET', 'sys/health')
+def _assert_active_provider(cluster=None, *, phase='setup'):
+    health = _checkpoint_api('GET', 'sys/health', phase=phase)
     assert health['initialized'] is True
     assert health['sealed'] is False
     assert health['version'] == '2.7.3'
@@ -278,6 +280,7 @@ def test_openbao_runtime_preserves_health_and_reads_during_provider_fence():
         cluster = _assert_active_provider()
         path = 'checkpoint/fixture'
         _checkpoint_api('POST', path, token=token, payload={'value': 'before'}, expected=204)
+        assert _checkpoint_api('GET', path, token=token, phase='before-fence')['data']['value'] == 'before'
         with ThreadPoolExecutor(max_workers=1) as executor, engine.connect() as fence:
             transaction = fence.begin()
             try:
@@ -286,8 +289,11 @@ def test_openbao_runtime_preserves_health_and_reads_during_provider_fence():
                 fence.exec_driver_sql("SET LOCAL statement_timeout = '3s'")
                 fence.exec_driver_sql('LOCK TABLE public.openbao_kv_store IN SHARE MODE NOWAIT')
                 deadline = monotonic() + 10
-                _assert_active_provider(cluster)
-                assert _checkpoint_api('GET', path, token=token)['data']['value'] == 'before'
+                _assert_active_provider(cluster, phase='fenced-before-writer')
+                assert (
+                    _checkpoint_api('GET', path, token=token, phase='fenced-before-writer')['data']['value']
+                    == 'before'
+                )
                 writer = executor.submit(
                     _checkpoint_api, 'POST', path, token=token, payload={'value': 'after'}, expected=204, timeout=15
                 )
@@ -303,8 +309,11 @@ def test_openbao_runtime_preserves_health_and_reads_during_provider_fence():
                     sleep(0.05)
                 else:
                     pytest.fail('Provider write did not demonstrate PostgreSQL lock contention')
-                _assert_active_provider(cluster)
-                assert _checkpoint_api('GET', path, token=token)['data']['value'] == 'before'
+                _assert_active_provider(cluster, phase='fenced-with-waiting-writer')
+                assert (
+                    _checkpoint_api('GET', path, token=token, phase='fenced-with-waiting-writer')['data']['value']
+                    == 'before'
+                )
                 assert not writer.done(), 'Provider write completed while fenced'
                 assert monotonic() < deadline
                 assert fence.exec_driver_sql(
@@ -314,7 +323,7 @@ def test_openbao_runtime_preserves_health_and_reads_during_provider_fence():
             finally:
                 transaction.rollback()
             writer.result(timeout=16)
-        _assert_active_provider(cluster)
-        assert _checkpoint_api('GET', path, token=token)['data']['value'] == 'after'
+        _assert_active_provider(cluster, phase='after-release')
+        assert _checkpoint_api('GET', path, token=token, phase='after-release')['data']['value'] == 'after'
     finally:
         engine.dispose()
