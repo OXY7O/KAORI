@@ -10,7 +10,10 @@ EXPECTED_RUNNERS = {
         'validation-check': 'runs-on: ubuntu-24.04',
     },
     '.github/workflows/publish-staging-image.yml': {
-        'wait-for-quality': 'runs-on: [self-hosted, linux, x64, platform-ci]',
+        'staging-release-activation': 'runs-on: ubuntu-24.04',
+        'wait-for-quality': 'runs-on: ubuntu-24.04',
+        'publish': 'runs-on: ubuntu-24.04',
+        'request-auto-deployment': 'runs-on: ubuntu-24.04',
     },
     '.github/workflows/deploy-staging-host.yml': {
         'admission': 'runs-on: [self-hosted, linux, x64, platform-ci]',
