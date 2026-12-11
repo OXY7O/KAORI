@@ -180,6 +180,10 @@ CHECKPOINT_PROVIDER_URL = 'http://checkpoint-openbao:8200/v1'
 CHECKPOINT_PROVIDER_DSN = 'postgresql://postgres:postgres@checkpoint-postgres:5432/checkpoint_fixture'
 
 
+class _CheckpointReadTimeout(RuntimeError):
+    """Sanitized read-timeout evidence from the disposable provider."""
+
+
 def _checkpoint_api(method, path, *, token=None, payload=None, expected=200, timeout=3, phase='setup'):
     # Never include response bodies, tokens or init/unseal material in test failures.
     try:
@@ -194,6 +198,8 @@ def _checkpoint_api(method, path, *, token=None, payload=None, expected=200, tim
                 timeout=timeout,
                 allow_redirects=False,
             )
+    except requests.ReadTimeout:
+        raise _CheckpointReadTimeout(f'Disposable OpenBao {phase}: {method} {path} timed out ({timeout}s)') from None
     except requests.Timeout:
         pytest.fail(f'Disposable OpenBao {phase}: {method} {path} timed out ({timeout}s)', pytrace=False)
     except requests.RequestException:
@@ -265,7 +271,8 @@ def _assert_active_provider(cluster=None, *, phase='setup'):
     return health['cluster_id']
 
 
-def test_openbao_runtime_preserves_health_and_reads_during_provider_fence():
+def test_openbao_rejects_share_fence_continuity_when_writer_is_waiting():
+    """Negative qualification: a healthy provider can lose authenticated read availability."""
     if os.environ.get('KAORI_CI_OPENBAO_CHECKPOINT') != '1':
         pytest.skip('Requires explicit disposable OpenBao CI runtime.')
     assert os.environ.get('APP_ENV') == 'testing'
@@ -308,8 +315,14 @@ def test_openbao_runtime_preserves_health_and_reads_during_provider_fence():
                 else:
                     pytest.fail('Provider write did not demonstrate PostgreSQL lock contention')
                 _assert_active_provider(cluster, phase='fenced-with-waiting-writer')
-                readback = _checkpoint_api('GET', path, token=token, phase='fenced-with-waiting-writer')
-                assert readback['data']['value'] == 'before'
+                # Direct storage reads remain possible, but the actual provider
+                # cannot meet its authenticated read deadline while a write waits.
+                with engine.connect() as reader:
+                    reader.exec_driver_sql("SET LOCAL statement_timeout = '1s'")
+                    assert reader.exec_driver_sql('SELECT count(*) FROM public.openbao_kv_store').scalar_one() > 0
+                with pytest.raises(_CheckpointReadTimeout, match='fenced-with-waiting-writer'):
+                    _checkpoint_api('GET', path, token=token, phase='fenced-with-waiting-writer')
+                # A passing rejection test is not a provider continuity receipt.
                 assert not writer.done(), 'Provider write completed while fenced'
                 assert monotonic() < deadline
                 assert fence.exec_driver_sql(
