@@ -517,18 +517,31 @@ jobs:
             test_started="$(date +%s)"
             test_status=0
             checkpoint=0
+            capture_pid=''
             case " $paths " in
               *" tests "*|*" tests/integrations "*|*" tests/integrations/test_cloud_checkpoint_postgresql_6295.py "*)
                 docker compose --file .github/ci/compose.yml up -d --wait checkpoint-openbao
                 docker compose --file .github/ci/compose.yml exec -T --user postgres \
                   --env KAORI_CI_PHYSICAL_CHECKPOINT=1 checkpoint-postgres \
                   sh -s < .github/ci/rehearse-physical-checkpoint.sh
+                docker compose --file .github/ci/compose.yml exec -T --user postgres \
+                  --env KAORI_CI_PHYSICAL_CHECKPOINT=2 checkpoint-postgres \
+                  sh -s < .github/ci/rehearse-physical-checkpoint.sh &
+                capture_pid=$!
                 checkpoint=1
                 ;;
             esac
             docker compose --file .github/ci/compose.yml run --rm --no-deps \
               --env "KAORI_CI_OPENBAO_CHECKPOINT=$checkpoint" ci \
               bash -lc "pytest -q --tb=short $paths" || test_status=$?
+            if [[ -n "$capture_pid" ]]; then
+              if (( test_status == 0 )); then
+                wait "$capture_pid" || test_status=$?
+              else
+                kill "$capture_pid" 2>/dev/null || true
+                wait "$capture_pid" 2>/dev/null || true
+              fi
+            fi
             test_elapsed=$(( $(date +%s) - test_started ))
             if (( test_status != 0 )); then
               printf "| Focused pytest | \`pytest -q --tb=short %s\` | FAIL (exit %d) | %dm %02ds |\n" \
