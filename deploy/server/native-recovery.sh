@@ -214,6 +214,11 @@ native_restore_certificate_plan() {
   local previous replacement old_checkpoint old_registration new_checkpoint new_registration
   previous=$(native_checkpoint_certificate_evidence "$source_state/native-checkpoint-certificates-$checkpoint_hash" \
     "$source_project" "$cluster" "$checkpoint_hash") || fail 'original certificate custody evidence required'
+  if [[ "${action:-}" = --native-restore-qualification ]]; then
+    require_disposable_restore_pair "$source_project" "$project"
+    [[ "$(native_proxy_fingerprints "/etc/kaori/targets/$source_project" "$KAORI_NATIVE_PROVIDER_USER")" = "$previous" ]] ||
+      fail 'original disposable certificate custody differs from checkpoint'
+  fi
   replacement=$(native_proxy_fingerprints "/etc/kaori/targets/$project" "$KAORI_NATIVE_PROVIDER_USER") ||
     fail 'replacement certificate custody not qualified'
   read -r old_checkpoint old_registration <<< "$previous"
@@ -258,6 +263,14 @@ independent_recover_certificates_candidate() (
   previous="$old_checkpoint $old_registration"
   replacement="$new_checkpoint $new_registration"
   recovery_operator+=(-f "$SCRIPT_DIR/secret-store/compose.native-recovery-certificates.yml")
+  if [[ "${action:-}" = --native-restore-qualification ]]; then
+    require_disposable_restore_pair "$source_project" "$project"
+    [[ ! -e "$KAORI_STATE_DIR/native-restore-credential-negative-verified" &&
+       ! -L "$KAORI_STATE_DIR/native-restore-credential-negative-verified" ]] ||
+      fail 'restore credential negative proof already recorded'
+    export KAORI_NEGATIVE_SOURCE_PROJECT="$source_project"
+    recovery_operator+=(-f "$SCRIPT_DIR/secret-store/compose.native-recovery-negative.yml")
+  fi
   "${recovery_operator[@]}" config --quiet || fail 'certificate recovery operator model not qualified'
   local services volumes
   services=$("${recovery_operator[@]}" config --services) &&
@@ -266,12 +279,25 @@ independent_recover_certificates_candidate() (
   [[ "$services" = native-recovery-operator && -z "$volumes" ]] || fail 'certificate recovery operator model differs'
   confirm 'Replace both native proxy identities; preserve original checkpoint and independent custody'
   record "$KAORI_STATE_DIR/native-restore-certificates-attempted" "$recovery_binding $previous $replacement"
-  "${recovery_operator[@]}" run --rm --no-deps --pull never native-recovery-operator \
-    recover-certificates "$cluster" "$old_checkpoint" "$old_registration" "$new_checkpoint" "$new_registration" ||
-    fail 'certificate replacement incomplete; no automatic replay'
+  if [[ "${action:-}" = --native-restore-qualification ]]; then
+    # Keep the original leaf login, replacement, rejection, token retirement
+    # and root/operator retirement in one private TTY process. Never capture
+    # its output or export a credential into the host environment.
+    "${recovery_operator[@]}" run --rm --no-deps --pull never native-recovery-operator \
+      recover-certificates-negative "$cluster" "$old_checkpoint" "$old_registration" "$new_checkpoint" "$new_registration" ||
+      fail 'credential retirement proof incomplete; no automatic replay'
+  else
+    "${recovery_operator[@]}" run --rm --no-deps --pull never native-recovery-operator \
+      recover-certificates "$cluster" "$old_checkpoint" "$old_registration" "$new_checkpoint" "$new_registration" ||
+      fail 'certificate replacement incomplete; no automatic replay'
+  fi
   [[ "$(native_proxy_fingerprints "/etc/kaori/targets/$project" "$KAORI_NATIVE_PROVIDER_USER")" = "$replacement" ]] ||
     fail 'replacement certificate custody changed during recovery'
   record "$KAORI_STATE_DIR/native-restore-certificates-replaced" "$recovery_binding $previous $replacement"
+  if [[ "${action:-}" = --native-restore-qualification ]]; then
+    [[ "$(native_restore_certificate_plan)" = "$plan" ]] || fail 'credential proof custody changed'
+    record "$KAORI_STATE_DIR/native-restore-credential-negative-verified" "$recovery_binding $plan"
+  fi
 )
 # Ordered candidate only. Existing finish_native_recovery owns this continuation;
 # public restore dispatch remains fenced until integrated qualification.
@@ -738,7 +764,13 @@ finish_native_recovery() {
     require_disposable_restore_pair "$source_project" "$project"
     assert_no_writers
     [[ ! -e "$qualified" && ! -L "$qualified" ]] || fail 'unexpected runtime qualification'
-    echo 'NATIVE_DISPOSABLE_RESTORE_QUALIFICATION=PASS; positive material and continuity only; RUNTIME=FENCED'
+    local final_plan
+    final_plan=$(native_restore_certificate_plan) || fail 'final credential proof plan unavailable'
+    private_checkpoint_file "$KAORI_STATE_DIR/native-restore-credential-negative-verified"
+    printf '%s\n' "$recovery_binding $final_plan" |
+      cmp -s - "$KAORI_STATE_DIR/native-restore-credential-negative-verified" ||
+      fail 'credential negative proof binding differs'
+    echo 'NATIVE_DISPOSABLE_RESTORE_QUALIFICATION=PASS; material, credential negatives and continuity verified; RUNTIME=FENCED'
     return 0
   fi
   fail 'restore runtime admission fenced pending old-credential denial and continuity qualification'
