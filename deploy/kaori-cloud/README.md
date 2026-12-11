@@ -151,6 +151,16 @@ cleartext transport and does not exercise production TLS, audit devices,
 native startup selectors or the independent operator custody workflow.
 CI teardown destroys its disposable storage.
 
+Initial actual CI execution (#6299, candidate `7a5a2a8`,
+[Developer Check 48678485448](https://github.com/OXY7O/KAORI/actions/runs/48678485448))
+started the pinned provider and reached the authenticated KV read, but
+the GET exceeded the three-second read budget. The original failure did
+not distinguish the before-writer and waiting-writer read phases. Keep
+the continuity gate failed until the exact phase and cause are resolved;
+PostgreSQL read compatibility is not proof of provider API continuity.
+Do not extend the timeout or accept degraded provider reads merely to
+pass CI. Phase-specific diagnostics retain the existing time bounds.
+
 This is provider-mechanism qualification only. Passing it will not admit a
 live checkpoint format or establish paired backup, independent recovery,
 native deployment UAT or permission to enable automatic staging deployment.
