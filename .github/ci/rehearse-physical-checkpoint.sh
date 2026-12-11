@@ -4,7 +4,11 @@
 set -eu
 umask 077
 
-[ "${KAORI_CI_PHYSICAL_CHECKPOINT:-}" = 1 ]
+mode="${KAORI_CI_PHYSICAL_CHECKPOINT:-}"
+case "$mode" in
+    1|2) ;;
+    *) exit 1 ;;
+esac
 [ "${POSTGRES_DB:-}" = checkpoint_fixture ]
 [ "${POSTGRES_USER:-}" = postgres ]
 [ "$(id -un)" = postgres ]
@@ -18,7 +22,6 @@ source_sql() {
 [ "$(source_sql -At -d checkpoint_fixture -c 'SELECT current_database()')" = checkpoint_fixture ]
 [ "$(source_sql -At -d checkpoint_fixture -c 'SHOW server_version_num' | cut -c1-2)" = 17 ]
 [ "$(source_sql -At -d checkpoint_fixture -c 'SELECT pg_is_in_recovery()')" = f ]
-[ "$(source_sql -At -d checkpoint_fixture -c 'SELECT count(*) FROM public.openbao_kv_store')" = 0 ]
 [ "$(source_sql -At -d checkpoint_fixture -c "SELECT count(*) FROM pg_stat_progress_basebackup")" = 0 ]
 
 work="$(mktemp -d /tmp/kaori-physical-checkpoint.XXXXXX)"
@@ -42,6 +45,8 @@ trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
 mkdir "$work/socket" "$work/wal"
 
+if [ "$mode" = 1 ]; then
+[ "$(source_sql -At -d checkpoint_fixture -c 'SELECT count(*) FROM public.openbao_kv_store')" = 0 ]
 # Unique synthetic databases are part of this disposable cluster only.
 # Never mutate the provider's real encrypted storage table.
 source_sql -d checkpoint_fixture <<'SQL'
@@ -50,11 +55,24 @@ CREATE DATABASE checkpoint_app_fixture;
 CREATE SCHEMA physical_fixture;
 CREATE TABLE physical_fixture.marker (id integer PRIMARY KEY, value integer NOT NULL);
 INSERT INTO physical_fixture.marker VALUES (1, 10);
+CREATE TABLE physical_fixture.continuity (id integer PRIMARY KEY, state text NOT NULL);
+INSERT INTO physical_fixture.continuity VALUES (1, 'idle');
 SQL
 source_sql -d checkpoint_app_fixture <<'SQL'
 CREATE TABLE public.marker (id integer PRIMARY KEY, value integer NOT NULL);
 INSERT INTO public.marker VALUES (1, 10);
 SQL
+else
+    # Wait for the opt-in pytest case to initialize and authenticate the actual
+    # disposable provider. The worker cannot authorize or initialize OpenBao.
+    phase=provider-request
+    deadline=$(( $(date +%s) + 1200 ))
+    until [ "$(source_sql -At -d checkpoint_fixture -c 'SELECT state FROM physical_fixture.continuity WHERE id = 1')" = requested ]; do
+        [ "$(date +%s)" -lt "$deadline" ]
+        sleep 1
+    done
+    [ "$(source_sql -At -d checkpoint_fixture -c 'SELECT count(*) FROM public.openbao_kv_store')" -gt 0 ]
+fi
 
 phase=online-capture
 # Matching tools run inside the source image; rate limit makes the overlap
@@ -74,12 +92,27 @@ for attempt in $(seq 1 100); do
     sleep 0.1
 done
 [ "$observed" = 1 ]
-source_sql -d checkpoint_app_fixture -c 'UPDATE public.marker SET value = 20 WHERE id = 1'
-source_sql -d checkpoint_fixture -c 'UPDATE physical_fixture.marker SET value = 20 WHERE id = 1'
+if [ "$mode" = 1 ]; then
+    source_sql -d checkpoint_app_fixture -c 'UPDATE public.marker SET value = 20 WHERE id = 1'
+    source_sql -d checkpoint_fixture -c 'UPDATE physical_fixture.marker SET value = 20 WHERE id = 1'
+else
+    phase=provider-observation
+    # Require the test's committed observation while the backup is still active.
+    deadline=$(( $(date +%s) + 30 ))
+    until [ "$(source_sql -At -d checkpoint_fixture -c 'SELECT state FROM physical_fixture.continuity WHERE id = 1')" = observed ]; do
+        [ "$(date +%s)" -lt "$deadline" ]
+        kill -0 "$backup_pid"
+        sleep 0.1
+    done
+fi
 [ "$(source_sql -At -d checkpoint_fixture -c "SELECT count(*) FROM pg_stat_progress_basebackup WHERE phase = 'streaming database files'")" = 1 ]
 wait "$backup_pid" || { cat "$work/capture.log"; exit 1; }
 backup_pid=
-printf '%s\n' 'PASS: committed synthetic writes during online base backup'
+if [ "$mode" = 1 ]; then
+    printf '%s\n' 'PASS: committed synthetic writes during online base backup'
+else
+    printf '%s\n' 'PASS: actual provider observation committed during physical capture'
+fi
 
 phase=manifest-and-wal
 # Verify the manifest and required WAL before ever starting the restored copy.
@@ -112,8 +145,12 @@ printf '%s\n' 'PASS: manifest integrity and missing-WAL rejection'
 
 phase=restore
 # Changes after the backup end must not appear in the restored cluster.
-source_sql -d checkpoint_app_fixture -c 'UPDATE public.marker SET value = 30 WHERE id = 1'
-source_sql -d checkpoint_fixture -c 'UPDATE physical_fixture.marker SET value = 30 WHERE id = 1'
+if [ "$mode" = 1 ]; then
+    source_sql -d checkpoint_app_fixture -c 'UPDATE public.marker SET value = 30 WHERE id = 1'
+    source_sql -d checkpoint_fixture -c 'UPDATE physical_fixture.marker SET value = 30 WHERE id = 1'
+else
+    source_sql -d checkpoint_fixture -c "UPDATE physical_fixture.continuity SET state = 'captured' WHERE id = 1 AND state = 'observed'"
+fi
 [ ! -e "$work/data/standby.signal" ]
 [ ! -e "$work/data/recovery.signal" ]
 pg_ctl -D "$work/data" -l "$work/restore.log" -w -t 30 \
@@ -125,11 +162,22 @@ restore_sql() {
 [ "$(restore_sql -At -d checkpoint_fixture -c 'SHOW listen_addresses')" = '' ]
 [ "$(restore_sql -At -d checkpoint_fixture -c 'SELECT pg_is_in_recovery()')" = f ]
 [ "$(restore_sql -At -d checkpoint_fixture -c 'SELECT system_identifier FROM pg_control_system()')" = "$(source_sql -At -d checkpoint_fixture -c 'SELECT system_identifier FROM pg_control_system()')" ]
-[ "$(restore_sql -At -d checkpoint_app_fixture -c 'SELECT value FROM public.marker WHERE id = 1')" = 20 ]
-[ "$(restore_sql -At -d checkpoint_fixture -c 'SELECT value FROM physical_fixture.marker WHERE id = 1')" = 20 ]
+if [ "$mode" = 1 ]; then
+    [ "$(restore_sql -At -d checkpoint_app_fixture -c 'SELECT value FROM public.marker WHERE id = 1')" = 20 ]
+    [ "$(restore_sql -At -d checkpoint_fixture -c 'SELECT value FROM physical_fixture.marker WHERE id = 1')" = 20 ]
+else
+    [ "$(restore_sql -At -d checkpoint_fixture -c 'SELECT state FROM physical_fixture.continuity WHERE id = 1')" = observed ]
+    [ "$(restore_sql -At -d checkpoint_fixture -c 'SELECT count(*) FROM public.openbao_kv_store')" -gt 0 ]
+    [ "$(restore_sql -At -d checkpoint_app_fixture -c 'SELECT value FROM public.marker WHERE id = 1')" = 30 ]
+    [ "$(restore_sql -At -d checkpoint_fixture -c 'SELECT value FROM physical_fixture.marker WHERE id = 1')" = 30 ]
+fi
 [ "$(source_sql -At -d checkpoint_app_fixture -c 'SELECT value FROM public.marker WHERE id = 1')" = 30 ]
 [ "$(source_sql -At -d checkpoint_fixture -c 'SELECT value FROM physical_fixture.marker WHERE id = 1')" = 30 ]
 [ "$(restore_sql -At -d checkpoint_fixture -c "SELECT rolreplication AND NOT rolsuper FROM pg_roles WHERE rolname = 'checkpoint_physical_reader'")" = t ]
 phase=restore-cleanup
 pg_ctl -D "$work/data" -m fast -w -t 15 stop
 printf '%s\n' 'PASS: socket-only restore, WAL replay across two databases, source separation and role scope'
+if [ "$mode" = 2 ]; then
+    source_sql -d checkpoint_fixture -c "UPDATE physical_fixture.continuity SET state = 'verified' WHERE id = 1 AND state = 'captured'"
+    printf '%s\n' 'PASS: actual-provider physical archive verified and socket-only PostgreSQL restore completed'
+fi
