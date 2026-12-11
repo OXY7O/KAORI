@@ -311,10 +311,11 @@ jobs:
           root="${KAORI_HOST_DEPLOY_ROOT:-/opt/kaori}"
           [[ "$root" =~ ^/[A-Za-z0-9_-]+(/[A-Za-z0-9._-]+)*$ ]] || exit 1
           [[ ! "$root" =~ (^|/)\.\.?(/|$) ]] || exit 1
-          # The permanent native Cloud target is not a legacy deployment target.
-          # Reject both manual and automatic dispatch before SSH or file transfer.
-          if [[ "$root" == /opt/kaori/targets/kaori-app-cloud ]]; then
-            printf 'Native Cloud target requires an admitted native deployment adapter (#6282).\n' >&2
+          # The permanent native Cloud target and its retired first-party
+          # legacy root are not valid legacy deployment targets. Reject both
+          # manual and automatic dispatch before SSH or file transfer.
+          if [[ "$root" == /opt/kaori || "$root" == /opt/kaori/targets/kaori-app-cloud ]]; then
+            printf 'Native Cloud target requires an admitted native deployment adapter (#6282); retired legacy root is fenced.\n' >&2
             exit 1
           fi
           # VM-local deploy.env stays authoritative. The existing deploy-root
