@@ -20,7 +20,9 @@ def test_ui_browser_changes_prepare_frontend_assets_before_tests() -> None:
 
     # Real browser tests use canonical isolated PostgreSQL/Redis services.
     assert 'docker compose --file .github/ci/compose.yml up --detach --wait postgres redis' in workflow
-    assert 'docker compose --file .github/ci/compose.yml --profile checkpoint down --volumes --remove-orphans' in workflow
+    assert (
+        'docker compose --file .github/ci/compose.yml --profile checkpoint down --volumes --remove-orphans' in workflow
+    )
     assert 'COMPOSE_PROJECT_NAME=' in workflow
     test_service = workflow.index('docker compose --file .github/ci/compose.yml run --rm --no-deps')
     assert '--env "KAORI_CI_OPENBAO_CHECKPOINT=$checkpoint" ci' in workflow
