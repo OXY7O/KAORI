@@ -120,7 +120,14 @@ require_installed() {
 require_same_source() {
   require_installed
   require_clean
-  [[ "$source_sha" = "$installed_sha" ]] || abort 'source changed; use explicit upgrade or exact recovery source'
+  if [[ "$source_sha" != "$installed_sha" ]]; then
+    case "$action" in
+      start|stop|resume|editor)
+        portable_editor_source_compatible "$installed_sha" "$source_sha" ||
+          abort 'source changed; use explicit upgrade or exact recovery source' ;;
+      *) abort 'source changed; use explicit upgrade or exact recovery source' ;;
+    esac
+  fi
 }
 
 query() {
