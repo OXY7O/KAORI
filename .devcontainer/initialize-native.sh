@@ -131,7 +131,7 @@ check_installed() {
   [[ "$(cat "$state/installed-source")" =~ ^[0-9a-f]{40}$ &&
      "$(cat "$state/cluster-id")" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] ||
     abort 'invalid installed source or cluster receipt'
-  for pending in upgrade-pending native-restore-pending config-pending worker-recreate-pending; do
+  for pending in upgrade-pending native-restore-pending config-pending worker-recreate-pending portable-editor-rebuild-pending; do
     [[ ! -e "$state/$pending" && ! -L "$state/$pending" ]] || abort 'pending native transaction; inspect before reopening'
   done
 }
