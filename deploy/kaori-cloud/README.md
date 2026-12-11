@@ -226,9 +226,40 @@ provider identity and selectors using original operator-controlled shares.
 The production replication role, network/TLS policy, storage encryption,
 WAL retention and cluster-wide data access remain unadmitted.
 
-This is provider-mechanism rejection evidence only. Passing it will not admit a
-live checkpoint format or establish paired backup, independent recovery,
-native deployment UAT or permission to enable automatic staging deployment.
+### Actual OpenBao physical-capture continuity candidate
+
+After the synthetic mechanism rehearsal, the existing CI PostgreSQL service
+runs the same backup/verification script in explicit provider-observation
+mode. The opt-in pytest module initializes one virgin pinned OpenBao
+2.7.3 fixture, sharing a scoped synthetic token between the existing
+SHARE-fence rejection and the new continuity case. The two cases use
+distinct KV paths. The worker waits for the committed synthetic request
+in the fixture-only coordination table, not a production signal or
+credential. Both CI lanes require the worker exit status as well as
+pytest success; missing observations, timeout or incomplete verification
+fail the gate.
+
+The new case requires three successful active-health, authenticated KV
+write and read-back cycles bracketed by the same PostgreSQL base-backup
+streaming PID, using the existing three-second request timeouts. It
+continues health/read probes while manifest/WAL verification and socket-only
+restoration finish, then requires successful post-capture write/read.
+The restored PostgreSQL copy must contain the committed observation and
+nonempty encrypted provider storage, not the later source-only completion
+state. Original synthetic marker replay and negative integrity cases remain
+mandatory. No provider secret, token or backup bytes are published.
+
+This qualifies sampled actual-provider availability only if the tests pass.
+The backup copy is not used to start OpenBao; SQL row presence is not proof
+of secret recovery or semantic consistency. The source provider is not
+stopped, sealed or restarted by the rehearsal. The same-container
+socket-only restore is not independent operator recovery. Production TLS,
+audit, resource impact, secure replication/custody, application/provider
+consistency and independent original-share restoration remain required.
+
+Neither this candidate nor the earlier negative evidence admits a live
+checkpoint format, migration dispatch, hosted UAT or automatic staging
+deployment. The existing offline recovery authority remains unchanged.
 
 ## Implementation boundary
 
