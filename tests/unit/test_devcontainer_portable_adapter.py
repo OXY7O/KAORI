@@ -759,3 +759,88 @@ def test_portable_dependency_pending_receipt_is_exclusive(tmp_path):
     assert probe('require_portable_rebuild_pending', 'c' * 40) != 0
     assert probe('begin_portable_rebuild', 'c' * 40) != 0
     assert receipt.read_text() == f'{"a" * 40} {"b" * 40}\n'
+
+
+@pytest.mark.parametrize('storage_drift', [False, True])
+def test_historical_portable_transition_requires_exact_reviewed_anchor(tmp_path, storage_drift):
+    root = tmp_path / 'checkout'
+    root.mkdir()
+    state = tmp_path / 'state'
+    state.mkdir()
+
+    def git(*args):
+        return subprocess.check_output(['git', '-C', str(root), *args], text=True).strip()
+
+    def commit(message):
+        git('add', '.')
+        git('commit', '-qm', message)
+        return git('rev-parse', 'HEAD')
+
+    git('init', '-q')
+    git('config', 'user.name', 'Fixture')
+    git('config', 'user.email', 'fixture@example.invalid')
+    compose = root / 'compose.yml'
+    compose.write_text('installed storage')
+    (root / 'Dockerfile').write_text('installed app image')
+    installed = commit('installed')
+    (root / 'Dockerfile').write_text('reviewed app image')
+    if storage_drift:
+        compose.write_text('changed storage')
+    anchor = commit('reviewed anchor')
+    policy = root / 'scripts/devcontainer/portable-source-transitions.tsv'
+    policy.parent.mkdir(parents=True)
+    policy.write_text(f'{installed} {anchor}\n')
+    current = commit('exact transition policy')
+    script = ROOT / 'scripts/devcontainer/fresh-common.sh'
+
+    def probe(operation, source=current):
+        return subprocess.run(
+            [
+                'bash',
+                '-c',
+                'source "$1"; root="$2"; state="$3"; project="$4"; "$5" "$6" "$7"',
+                'historical-check',
+                str(script),
+                str(root),
+                str(state),
+                PROJECT,
+                operation,
+                installed,
+                source,
+            ],
+            env={**os.environ, 'KAORI_PORTABLE_PROJECT': PROJECT},
+            capture_output=True,
+            check=False,
+        ).returncode
+
+    if storage_drift:
+        assert probe('portable_editor_source_compatible') != 0
+        return
+
+    assert probe('portable_editor_source_compatible') == 0
+    assert probe('portable_editor_source_compatible', anchor) != 0
+    assert probe('portable_editor_refresh_required') == 0
+    assert probe('portable_editor_rebuild_required') == 0
+    assert probe('record_portable_editor_source') == 0
+    assert probe('portable_editor_rebuild_required') == 1
+    (root / 'docs').mkdir()
+    (root / 'docs/note.md').write_text('follow-up')
+    followup = commit('ordinary descendant')
+    assert probe('portable_editor_source_compatible', followup) == 0
+    assert probe('portable_editor_refresh_required', followup) == 1
+    (root / 'Dockerfile').write_text('unreviewed app image')
+    unsupported = commit('unreviewed descendant')
+    assert probe('portable_editor_source_compatible', unsupported) != 0
+    assert probe('record_portable_editor_source', unsupported) != 0
+    assert (state / 'portable-editor-source').read_text() == f'{installed} {current}\n'
+
+
+def test_historical_material_verification_precedes_worker_admission():
+    lifecycle = (ROOT / 'scripts/devcontainer/lifecycle.sh').read_text()
+    resume = lifecycle.split('  resume)\n', 1)[1].split('  web|editor)', 1)[0]
+    assert resume.index('verify_app') < resume.index('qualify_native_checkpoint_material')
+    assert resume.index('verify_registration') < resume.index('qualify_native_checkpoint_material')
+    pending = resume.split('require_portable_rebuild_pending', 1)[1].split('elif', 1)[0]
+    assert pending.index('qualify_native_checkpoint_material') < pending.index('force-recreate')
+    assert pending.index('PORTABLE_HISTORICAL_MATERIAL=PASS') < pending.index('verify_worker_replies')
+
