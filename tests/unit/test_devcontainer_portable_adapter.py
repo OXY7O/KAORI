@@ -725,4 +725,37 @@ def test_portable_editor_build_scope_and_pending_admission():
     assert 'db-bootstrap' not in rebuild
     editor = lifecycle.split('  web|editor)', 1)[1].split('  config-apply', 1)[0]
     assert editor.index('verify_workers') < editor.index('record_portable_editor_source')
-    assert editor.index('record_portable_editor_source') < editor.index('rm -- "$state/portable-editor-rebuild-pending"')
+    pending_clear = 'rm -- "$state/portable-editor-rebuild-pending"'
+    assert editor.index('record_portable_editor_source') < editor.index(pending_clear)
+
+def test_portable_dependency_pending_receipt_is_exclusive(tmp_path):
+    script = ROOT / 'scripts/devcontainer/fresh-common.sh'
+
+    def probe(operation, current='b' * 40):
+        return subprocess.run(
+            [
+                'bash',
+                '-c',
+                'set -eu; umask 077; source "$1"; state="$2"; project="$3"; '
+                'installed_sha="$4"; source_sha="$5"; "$6"',
+                'pending-check',
+                str(script),
+                str(tmp_path),
+                PROJECT,
+                'a' * 40,
+                current,
+                operation,
+            ],
+            env={**os.environ, 'KAORI_PORTABLE_PROJECT': PROJECT},
+            capture_output=True,
+            check=False,
+        ).returncode
+
+    assert probe('begin_portable_rebuild') == 0
+    receipt = tmp_path / 'portable-editor-rebuild-pending'
+    assert receipt.read_text() == f'{"a" * 40} {"b" * 40}\n'
+    assert receipt.stat().st_mode & 0o777 == 0o600
+    assert probe('require_portable_rebuild_pending') == 0
+    assert probe('require_portable_rebuild_pending', 'c' * 40) != 0
+    assert probe('begin_portable_rebuild', 'c' * 40) != 0
+    assert receipt.read_text() == f'{"a" * 40} {"b" * 40}\n'
