@@ -48,11 +48,11 @@ def test_setup_reference_uses_shared_native_dialog_and_local_navigation(provider
     for panel in controls:
         assert f'id="{panel}"' in rendered
     assert rendered.count('data-kaori-provider-setup-example') == len(controls)
-    examples = re.findall(r'<code x-ref="example">([\\s\\S]*?)</code>', rendered)
+    examples = re.findall(r'<code x-ref="example">(.*?)</code>', rendered, re.DOTALL)
     assert len(examples) == len(controls)
     assert all(unescape(example).strip() for example in examples)
     # Literal YAML/JSON/checklist examples retain their exact copy content after rendering.
-    literals = re.findall(r'{% set example_value -%}([\\s\\S]*?){%- endset %}', source)
+    literals = re.findall(r'{% set example_value -%}(.*?){%- endset %}', source, re.DOTALL)
     if literals:
         assert [unescape(example).strip() for example in examples] == [
             unescape(literal).strip() for literal in literals
