@@ -56,6 +56,8 @@ def test_provider_editable_configuration_keeps_existing_link_and_default_copy() 
     assert 'Canonical identity, endpoint trust, access boundaries' in result
     assert 'Effective endpoint, transport trust, credential mode' in result
     assert 'Open guide: Example Connection Contract' in result
+    assert 'lg:grid-cols-[minmax(20rem,1.4fr)_repeat(3,minmax(12rem,0.75fr))]' in result
+    assert 'lg:grid-cols-4' not in result
 
 
 def test_source_only_configuration_uses_same_contract_without_fake_edit_action() -> None:

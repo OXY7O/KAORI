@@ -1460,3 +1460,5 @@ readiness. Ansible source-only Configuration has no setup modal; remote
 access prerequisites are governed at the relevant operational step.
 Other record-detail dialogs and page-level tab styles remain unchanged.
 Validate all six guides in desktop/mobile, light/dark and keyboard UAT.
+
+**Ansible Configuration evidence width (#4834).** The four evidence cells use the shared contract's opt-in balanced desktop grid to allocate more width to immutable Git commit/tree identifiers; full SHA values remain rendered and selectable, with natural wrapping when necessary. Shorten Ansible authority and lifecycle helper sentences at source, not through CSS truncation. Other provider layouts and copy remain unchanged. Visual acceptance requires both sidebar states.
