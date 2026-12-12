@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+from html import escape
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from flask import url_for
+from jinja2 import ChoiceLoader, DictLoader
 
 from app import create_app
 from app.infrastructure_automation.host_enrollment import (
@@ -14,6 +17,7 @@ from app.infrastructure_automation.host_enrollment import (
     retire_host_for_connection,
     update_host_for_connection,
 )
+from app.infrastructure_automation.host_forms import AutomationHostEnrollmentForm
 from app.infrastructure_automation.host_registry import AutomationHostIntent, AutomationInventoryDenied
 from app.infrastructure_automation.workspace import project_host_assets
 
@@ -147,3 +151,55 @@ def test_edit_and_retire_http_routes_are_permission_guarded_and_retire_is_post_o
     assert 'retirement_form.confirm_name' in edit_template
     assert 'form.expected_revision' in edit_template
     assert 'password' not in edit_template and 'private_key' not in edit_template
+
+
+@pytest.mark.parametrize('invalid_port', [False, True])
+def test_host_registration_form_renders_scoped_context_and_accessible_feedback(invalid_port):
+    app = create_app('testing')
+    connection = _connection(name='Kubespray <Fixture>', environment='development')
+    path = '/platform-operations/infrastructure-automation/hosts/17/new'
+    with app.test_request_context(
+        path,
+        method='POST' if invalid_port else 'GET',
+        data={'name': 'control-01', 'address': '10.11.12.13', 'ssh_port': '0', 'role': 'worker'}
+        if invalid_port
+        else None,
+    ):
+        form = AutomationHostEnrollmentForm()
+        if invalid_port:
+            assert not form.validate()
+            assert form.ssh_port.errors
+        loader = app.jinja_env.loader
+        assert loader is not None
+        # Exercise the real form and shared macros without loading unrelated shell state.
+        environment = app.jinja_env.overlay(
+            loader=ChoiceLoader([DictLoader({'layouts/app.html': '{% block dashboard_content %}{% endblock %}'}), loader])
+        )
+        rendered = environment.get_template('infrastructure_automation/host_enrollment.html').render(
+            connection=connection,
+            form=form,
+            error='Review the required host fields.' if invalid_port else None,
+        )
+        return_url = url_for(
+            'platform_operations.infrastructure_automation.index', tab='inventory', connection_id=connection.id
+        )
+
+    assert 'xl:col-span-8' in rendered and 'xl:col-span-4' in rendered
+    assert 'Kubespray &lt;Fixture&gt;' in rendered and 'Development' in rendered
+    assert 'Kubernetes Role Guide' in rendered
+    assert 'Registration Boundary' in rendered
+    assert 'does not establish SSH trust or enable Provision/Run' in rendered
+    assert 'data-operation-submit' in rendered
+    assert 'data-loading-label="Registering Host"' in rendered
+    assert f'href="{escape(return_url)}"' in rendered
+    assert 'aria-describedby="ssh_port-help"' in rendered
+    assert rendered.count('type="submit"') == 1
+    assert ('Registration Unsuccessful' in rendered) is invalid_port
+    if invalid_port:
+        assert 'role="alert"' in rendered
+        assert 'aria-invalid="true"' in rendered
+        assert 'value="control-01"' in rendered
+        assert 'value="10.11.12.13"' in rendered
+        assert 'value="0"' in rendered
+        assert 'selected value="worker"' in rendered
+        assert str(form.ssh_port.errors[0]) in rendered
