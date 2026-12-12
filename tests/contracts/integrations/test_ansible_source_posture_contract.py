@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -552,3 +553,17 @@ def test_detached_review_plan_preserves_all_submit_gates(preflight_ready, enable
     assert 'csrf_token' in rendered
     assert ('disabled aria-disabled="true"' not in rendered) is allowed
     assert rendered.count('data-kaori-ansible-compact-plan') == 1
+
+
+def test_review_plan_reuses_compact_operational_disclosure() -> None:
+    root = Path(__file__).resolve().parents[3]
+    source = (root / 'app/templates' / _PARTIAL.replace('_detail_validation.html', '_review_plan.html')).read_text(
+        encoding='utf-8'
+    )
+    assert 'operational_section_card.shell_classes()' in source
+    assert '<details class="group" data-kaori-ansible-plan-disclosure>' in source
+    assert 'Show Details' in source
+    assert 'Hide Details' in source
+    assert source.index('id="ansible-review-plan-requirement"') < source.index('<details')
+    assert source.count('id="ansible-review-plan-requirement"') == 1
+    assert 'plan_qualification.state == \'qualified_for_review\'' in source

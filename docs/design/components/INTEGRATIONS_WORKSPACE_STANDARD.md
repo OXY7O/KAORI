@@ -1537,5 +1537,8 @@ Provider scope remains explicit in the title, description and Guide. Real
 worker state owns polling and task identity; Ansible uses the same status strip
 with request-owned progress, no invented task ID. OpenBao retains its existing
 native observation flow. Registration checks and binding/runtime actions remain
-separate operations. Review-Only Plan uses an independent three-column evidence,
-review-gate and generation-readiness surface. No execution policy is changed.
+separate operations. Review-Only Plan uses an independent compact operational section with the
+Capsule RBAC Bootstrap disclosure pattern. Show committed status, connection,
+blocked reason and guarded action in the header; the collapsed summary shows
+review coverage and generation eligibility, with three-column evidence and
+currentness details on demand. Use the existing four-unit workspace gap. No execution policy is changed.
