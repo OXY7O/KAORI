@@ -237,6 +237,7 @@ def test_rendered_validation_status_tracks_committed_evidence(state):
     assert 'data-kaori-ansible-capability-registry' in rendered
     assert rendered.count('data-kaori-capability-record>') == 5
     assert 'View More' in rendered
+    assert 'name="capability_q"' in rendered
     assert 'capability_per_page' in rendered
     assert 'Kubespray Preflight &amp; Plan Readiness' in rendered
     assert 'Review Evidence' in rendered

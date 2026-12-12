@@ -27,7 +27,13 @@
             page_param='capability_page', per_page_param='capability_per_page',
             path_params=path_params, aria_label='Filter Ansible Capabilities') %}
             <input type="hidden" name="tab" value="validation">
-            {{ table_ui.search_field('Search Capability', registry.query, 'Search capability or evidence...', id='ansible-capability-search') }}
+            <label class="block min-w-0">
+                <span class="{{ integration_ui.control_label_classes() }}">Search Capability</span>
+                {{ table_ui.search_field('capability_q', registry.query, 'Search capability or evidence...', id='ansible-capability-search') }}
+            </label>
+            <noscript>
+                <button type="submit" class="{{ table_ui.action_classes() }}">Search</button>
+            </noscript>
             {% if registry.query %}
                 {{ registry_ui.clear_filters_link(endpoint, registry_id, loading_id, pagination.per_page,
                     table_ui.action_classes(), query_params={'instance_id': connection.id, 'tab': 'validation'},
