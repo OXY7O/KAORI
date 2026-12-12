@@ -58,3 +58,30 @@ def test_all_provider_capability_registry_headers_lead_with_canonical_clear_filt
         assert 'hx-get=' in source, path
         assert 'hx-target=' in source, path
         assert 'hx-indicator=' in source, path
+
+
+def test_provider_capability_registry_guides_are_title_adjacent_and_unique() -> None:
+    registry_root = ROOT / 'app/templates/integrations'
+    paths = (
+        'observability/alert_source/providers/alertmanager/partials/_capability_registry.html',
+        'observability/metrics_source/partials/_capability_registry.html',
+        'orchestration/container_orchestrator/providers/kubernetes/partials/_capability_registry.html',
+        'registry/providers/harbor/partials/_capability_registry.html',
+        'secrets_management/vault/partials/_capability_registry.html',
+        'source_control/github/partials/_capability_registry.html',
+        'storage/object_storage/providers/minio/partials/_capability_registry.html',
+    )
+    for path in paths:
+        source = (registry_root / path).read_text(encoding='utf-8')
+        header = source.split('<header', 1)[1].split('</header>', 1)[0]
+        assert 'components/info_tip.html' in source, path
+        assert header.count('info_tip.render(') == 1, path
+        assert header.index('Capability Registry</h3>') < header.index('info_tip.render('), path
+        assert header.index('info_tip.render(') < header.index('registry_ui.clear_filters_action('), path
+        assert "placement='right', variant='guide'" in header, path
+
+    openbao = (registry_root / 'secrets_management/openbao/detail.html').read_text(encoding='utf-8')
+    header = openbao.split('<header', 1)[1].split('</header>', 1)[0]
+    assert header.count('info_tip.render(') == 1
+    assert header.index('Connection and Readiness</h2>') < header.index('info_tip.render(')
+    assert "placement='right', variant='guide'" in header

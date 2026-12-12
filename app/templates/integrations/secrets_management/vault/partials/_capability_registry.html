@@ -1,4 +1,5 @@
 {% import "components/table.html" as table_ui %}
+{% import "components/info_tip.html" as info_tip %}
 {% import "components/pagination.html" as pagination_ui %}
 {% import "components/table_registry.html" as registry_ui %}
 {% import "components/loading_bar.html" as loading_bar %}
@@ -91,8 +92,14 @@
             <div class="flex min-w-0 items-start gap-3">
                 {{ integration_ui.palette_icon('blocks', 'info', size='md') }}
                 <div class="min-w-0">
-                    <h3 id="vault-capability-registry-title"
-                        class="text-base font-semibold text-content-primary">Capability Registry</h3>
+                    <div class="flex flex-wrap items-center gap-2">
+                        <h3 id="vault-capability-registry-title"
+                            class="text-base font-semibold text-content-primary">Capability Registry</h3>
+                        {{ info_tip.render('vault-capability-registry-guide', 'Capability Registry',
+                            'Review required Vault APIs, optional discovery and committed validation evidence.',
+                            items=['Use View More for capability contracts. Provider readiness does not authorize secret reads or independent PKI operations.'],
+                            placement='right', variant='guide') }}
+                    </div>
                     <p class="mt-1 text-sm leading-6 text-content-secondary">Review required Vault APIs, optional discovery, and committed validation state. Inspect evidence through View More.</p>
                 </div>
             </div>
