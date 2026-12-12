@@ -11,6 +11,8 @@ from flask import url_for
 from jinja2 import ChoiceLoader, DictLoader
 
 from app import create_app
+from app.common.navigation import build_navigation_breadcrumb
+from app.common.workspace_navigation import build_sidebar_navigation
 from app.infrastructure_automation.host_enrollment import (
     enroll_host_for_connection,
     host_revision,
@@ -173,7 +175,9 @@ def test_host_registration_form_renders_scoped_context_and_accessible_feedback(i
         assert loader is not None
         # Exercise the real form and shared macros without loading unrelated shell state.
         environment = app.jinja_env.overlay(
-            loader=ChoiceLoader([DictLoader({'layouts/app.html': '{% block dashboard_content %}{% endblock %}'}), loader])
+            loader=ChoiceLoader(
+                [DictLoader({'layouts/app.html': '{% block dashboard_content %}{% endblock %}'}), loader]
+            )
         )
         rendered = environment.get_template('infrastructure_automation/host_enrollment.html').render(
             connection=connection,
@@ -187,7 +191,13 @@ def test_host_registration_form_renders_scoped_context_and_accessible_feedback(i
     assert 'xl:col-span-8' in rendered and 'xl:col-span-4' in rendered
     assert 'Kubespray &lt;Fixture&gt;' in rendered and 'Development' in rendered
     assert 'Kubernetes Role Guide' in rendered
-    assert 'Registration Boundary' in rendered
+    assert 'Host Registration Scope' in rendered
+    assert 'Host Registration Flow' in rendered
+    assert 'Open Ansible Connection' in rendered
+    assert 'Host Configuration' in rendered
+    assert 'Back to Inventory' in rendered
+    assert 'data-kaori-related-workspace-card' in rendered
+    assert 'aria-label="Host Registration Actions"' in rendered
     assert 'does not establish SSH trust or enable Provision/Run' in rendered
     assert 'data-operation-submit' in rendered
     assert 'data-loading-label="Registering Host"' in rendered
@@ -203,3 +213,26 @@ def test_host_registration_form_renders_scoped_context_and_accessible_feedback(i
         assert 'value="0"' in rendered
         assert 'selected value="worker"' in rendered
         assert str(form.ssh_port.errors[0]) in rendered
+
+
+def test_host_registration_navigation_stays_in_infrastructure_automation():
+    app = create_app('testing')
+    endpoint = 'platform_operations.infrastructure_automation_hosts.new'
+    principal = SimpleNamespace(
+        is_authenticated=True,
+        has_permission=lambda permission: permission in {'integrations.manage', 'inventory.view'},
+    )
+    with app.test_request_context('/platform-operations/infrastructure-automation/hosts/17/new'):
+        sections = build_sidebar_navigation(endpoint, principal)
+    operations = next(item for section in sections for item in section['items'] if item['key'] == 'operations_center')
+    assert operations['active']
+    assert any(
+        capability['key'] == 'infrastructure_automation' and capability['active']
+        for capability in operations['children']
+    )
+    breadcrumb = build_navigation_breadcrumb(endpoint)
+    assert [item['label'] for item in breadcrumb] == [
+        'Operations Center',
+        'Infrastructure Automation',
+        'Register Linux Host',
+    ]
