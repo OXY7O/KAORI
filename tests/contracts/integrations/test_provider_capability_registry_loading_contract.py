@@ -110,3 +110,21 @@ def test_equivalent_provider_validation_actions_share_button_contract() -> None:
     assert 'connection_validation_header.render(' in ansible
     assert 'provider_job_status.render_request(' in ansible
     assert 'data-kaori-request-status="ansible-validation-request-status"' in ansible
+
+
+def test_shared_validation_button_preserves_worker_and_disabled_states() -> None:
+    from jinja2 import Environment, FileSystemLoader
+
+    env = Environment(loader=FileSystemLoader(ROOT / 'app/templates'), autoescape=True)
+    button = env.get_template('components/action_button.html').module
+    idle = button.validation_submit()
+    running = button.validation_submit(active=True)
+    disabled = button.validation_submit(disabled=True)
+    assert 'Run Full Validation' in idle
+    assert 'disabled:opacity-70' in idle
+    assert 'aria-busy="true"' not in idle
+    assert 'aria-busy="true"' in running
+    assert 'Validation Running' in running
+    assert 'disabled:opacity-70' in running
+    assert 'aria-busy="true"' not in disabled
+    assert 'disabled:cursor-not-allowed' in disabled
