@@ -285,9 +285,7 @@ def test_host_mutation_queues_one_committed_activity_receipt(monkeypatch, action
         response = handler(17) if action == 'new' else handler(17, host.id)
         feedback = pop_operational_feedback()
         assert pop_operational_feedback() is None
-        expected_url = url_for(
-            'platform_operations.infrastructure_automation.index', tab='inventory', connection_id=17
-        )
+        expected_url = url_for('platform_operations.infrastructure_automation.index', tab='inventory', connection_id=17)
 
     assert response.status_code == 302
     assert response.location == expected_url
