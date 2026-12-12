@@ -123,8 +123,8 @@ def test_rendered_ansible_validation_explains_distinct_compatibility_boundary():
     from flask import render_template
 
     from app import create_app
-    from app.infrastructure_automation.kubernetes.committed_preflight import build_kubespray_preflight
     from app.common.kubespray_contracts import KubesprayReviewContext
+    from app.infrastructure_automation.kubernetes.committed_preflight import build_kubespray_preflight
     from app.integrations.orchestration.configuration_automation.providers.ansible.service import (
         build_operation_registry,
         build_qualification_registry,

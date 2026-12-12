@@ -247,7 +247,13 @@ const finishRequestSubmit = (event) => {
     requestSubmitByRequest.delete(request)
 }
 
-for (const eventName of ['htmx:afterRequest', 'htmx:responseError', 'htmx:sendError', 'htmx:timeout', 'htmx:sendAbort']) {
+for (const eventName of [
+    'htmx:afterRequest',
+    'htmx:responseError',
+    'htmx:sendError',
+    'htmx:timeout',
+    'htmx:sendAbort',
+]) {
     document.addEventListener(eventName, finishRequestSubmit)
 }
 
