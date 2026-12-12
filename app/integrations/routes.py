@@ -501,7 +501,9 @@ def _render_ansible_connection_detail(
         else 'integrations/orchestration/configuration_automation/providers/ansible/detail.html'
     )
     if is_htmx_request() and htmx_target() == 'ansible-validation-content':
-        template = 'integrations/orchestration/configuration_automation/providers/ansible/_detail_validation.html'
+        template = (
+            'integrations/orchestration/configuration_automation/providers/ansible/_validation_content_response.html'
+        )
     return render_template(
         template,
         validation_view=args.get('validation_view', 'capabilities'),

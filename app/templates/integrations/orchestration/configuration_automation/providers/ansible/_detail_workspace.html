@@ -48,4 +48,9 @@
             </div>
         </div>
     </section>
+    <div id="ansible-review-plan"
+         x-show="activeTab === 'validation'"
+         x-cloak>
+        {% include "integrations/orchestration/configuration_automation/providers/ansible/_review_plan.html" %}
+    </div>
 </div>

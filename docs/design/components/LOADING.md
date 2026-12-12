@@ -36,3 +36,10 @@ Rules:
 - Under `prefers-reduced-motion: reduce`, the shared indeterminate loading segment expands to a stable full-width Violet state and pulse/spin animation is suppressed. Loading visibility and `aria` semantics remain unchanged.
 
 This contract applies to Cluster Health Summary, Jobs & Executions, Endpoint & Access, Compatibility & Capability Matrix, Runtime Health & Diagnostics, Recent Runtime Observations, and equivalent operational blocks.
+
+For synchronous HTMX validation, `action_button.request_submit` uses the
+existing application-shell request lifecycle to switch to the same spinner
+and running label as worker-backed validation. HTMX retains disabled-state
+ownership and the shared header indicator. Reset the presentation on request
+completion, error, timeout or abort; never synthesize a background job or
+worker progress.

@@ -286,6 +286,7 @@ def test_choose_validate_save_manage_with_canonical_database(app):
     )
     assert re.search(rb'id="ansible-detail-hero"[^>]*hx-swap-oob="outerHTML"', partial_recheck.data)
     assert b'id="ansible-panel-configuration" hx-swap-oob="innerHTML"' in partial_recheck.data
+    assert b'id="ansible-review-plan" hx-swap-oob="innerHTML"' in partial_recheck.data
     assert partial_recheck.data.count(b'hx-swap-oob="beforeend:#operational-toast-stack"') == 1
     assert b'hx-swap-oob="beforeend:#operational-toast-stack"' in partial_recheck.data
     assert re.search(rb'id="ansible-validation-nav-preflight"[^>]*aria-current="page"', partial_recheck.data)
@@ -297,6 +298,8 @@ def test_choose_validate_save_manage_with_canonical_database(app):
     )
     assert view.status_code == 200
     assert re.search(rb'id="ansible-validation-nav-compatibility"[^>]*aria-current="page"', view.data)
+    assert b'id="ansible-review-plan" hx-swap-oob="innerHTML"' in view.data
+    assert b'data-kaori-tab-variant="content-tabs-server"' in view.data
     assert b'<html' not in view.data
     for qualification_view in ('preflight', 'compatibility'):
         target = f'ansible-{qualification_view}-registry'

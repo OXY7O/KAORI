@@ -58,6 +58,7 @@ document.body.addEventListener('htmx:afterSwap', (event) => {
 const localOperationalActivities = new Map()
 const operationalActivityByRequest = new WeakMap()
 const operationalRefreshInFlight = new Map()
+const requestSubmitByRequest = new WeakMap()
 
 const buildLocalActivityNode = (activity) => {
     const card = document.createElement('article')
@@ -213,6 +214,47 @@ window.refreshOperationalTable = async (url) => {
             operationalRefreshInFlight.delete(targetSelector)
         }
     }
+}
+
+const setRequestSubmitBusy = (button, busy) => {
+    const idle = button.querySelector('[data-kaori-request-idle]')
+    const running = button.querySelector('[data-kaori-request-busy]')
+    if (!idle || !running) return
+
+    idle.classList.toggle('hidden', busy)
+    idle.classList.toggle('inline-flex', !busy)
+    running.classList.toggle('hidden', !busy)
+    running.classList.toggle('inline-flex', busy)
+    button.setAttribute('aria-busy', String(busy))
+}
+
+document.addEventListener('htmx:beforeSend', (event) => {
+    const request = event.detail?.xhr
+    const form = event.detail?.elt?.closest?.('form')
+    const button = form?.querySelector('[data-kaori-request-submit]')
+    if (!request || !button) return
+
+    requestSubmitByRequest.set(request, button)
+    setRequestSubmitBusy(button, true)
+})
+
+const finishRequestSubmit = (event) => {
+    const request = event.detail?.xhr
+    const button = request && requestSubmitByRequest.get(request)
+    if (!button) return
+
+    setRequestSubmitBusy(button, false)
+    requestSubmitByRequest.delete(request)
+}
+
+for (const eventName of [
+    'htmx:afterRequest',
+    'htmx:responseError',
+    'htmx:sendError',
+    'htmx:timeout',
+    'htmx:sendAbort',
+]) {
+    document.addEventListener(eventName, finishRequestSubmit)
 }
 
 document.addEventListener('htmx:beforeRequest', (event) => {

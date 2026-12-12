@@ -1481,10 +1481,10 @@ registered release, policy and operation qualification. Do not manufacture
 permission or ready states for unimplemented operation admission. This is
 provider validation and review, not an execution workspace.
 
-**Ansible validation Access parity (#4842).** Supersedes the Content Tabs
-presentation above: use shared Framed Workspace Tabs server navigation, as
-Access Permission Catalog does, with independent `validation_view` and HTMX
-workspace selection. Run Source Validation uses the existing CSRF-protected POST,
+**Ansible validation Access parity (#4842).** The primary detail frame uses
+Framed Workspace Tabs; its secondary validation views use shared Content Tabs
+server navigation with independent `validation_view` and HTMX workspace
+selection. Run Source Validation uses the existing CSRF-protected POST,
 shared loading bar, disabled submit and operational-feedback OOB response.
 Replace only the Validation workspace; update the committed source badge,
 Hero and Configuration through scoped OOB fragments. Preserve the primary tab
@@ -1517,9 +1517,16 @@ independent Review-Only Plan section and its existing authorization checks.
 **Ansible validation surface consolidation (#4842).** The primary detail
 frame and individual registries own their visible surfaces; the validation
 workspace and nested server-tab content are unframed HTMX boundaries. The
-shared readiness summary contains the exact unmet requirement in Operational
-Gate and a concise next action, without a duplicate explanation card or
-repeated gate badges. Review-Only Plan remains a compact, unframed section
-with committed status/currentness, the existing guarded submit and disabled
-reason. Its operation does not grant execution or replace Infrastructure
+shared readiness summary contains a concise gate-specific prerequisite and
+next action, without a duplicate explanation card or repeated gate badges.
+Full reasons remain in the committed registry evidence. Review-Only Plan is
+an independent shared section outside the primary tab frame, visible only
+when Validation is selected, with committed status/currentness, guarded
+submit and disabled reason. Its OOB innerHTML refresh follows source
+validation and secondary-tab navigation without replacing the tab controller. Its operation does not grant execution or replace Infrastructure
 Automation ownership. No global component geometry is changed.
+
+The synchronous source validation request uses the shared request-submit
+running state and header loading bar; it does not fabricate a worker job or
+poller. The spinner and Validation Running label reset on completion or
+transport failure. Secondary Content Tabs retain real URL/HTMX navigation.

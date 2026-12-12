@@ -1,0 +1,67 @@
+{% import "components/action_button.html" as action_button %}
+{% import "components/info_tip.html" as info_tip %}
+{% import "integrations/components/_workspace.html" as integration_ui %}
+{% from "integrations/components/_semantic_status.html" import integration_status %}
+{% set current_plan = kubespray_plan_currentness if kubespray_plan_currentness is defined else none %}
+{% set plan_qualification = kubespray_execution_compatibility.operations|selectattr('operation', 'equalto', 'plan_review')|first|default(none) if kubespray_execution_compatibility is defined and kubespray_execution_compatibility else none %}
+{% set plan_review_allowed = kubespray_preflight.state == 'ready_for_review' and can_generate_review_plan and plan_qualification and plan_qualification.state == 'qualified_for_review' %}
+{% set plan_actions %}
+    <form method="post"
+          action="{{ url_for('integrations.ansible_plan_review', instance_id=connection.id) }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <button type="submit"
+                class="{{ action_button.classes('primary') }}"
+                {% if not plan_review_allowed %}disabled aria-disabled="true" aria-describedby="ansible-review-plan-requirement"{% endif %}>
+            <i data-lucide="clipboard-list" class="h-4 w-4" aria-hidden="true"></i>
+            Generate Review-Only Plan
+        </button>
+    </form>
+{% endset %}
+{% set plan_guide %}
+    {{ info_tip.render('ansible-review-plan-guide', 'Review-Only Plan',
+        'Generate an immutable provisioning review artifact from qualified host and inventory evidence.',
+        items=['A Plan is not execution approval.', 'Plan jobs and evidence remain in Jobs & Executions.'],
+        placement='right', variant='guide') }}
+{% endset %}
+<section class="{{ integration_ui.section_shell_classes() }}"
+         aria-label="Review-only Plan Evidence"
+         data-kaori-ansible-compact-plan>
+    {{ integration_ui.section_header('clipboard-list', 'Review-Only Plan', 'Generate and inspect the immutable provisioning review artifact.', action_html=plan_actions, title_extra=plan_guide) }}
+    <div class="p-4 sm:p-5" data-kaori-kubespray-plan-currentness>
+        <div class="flex flex-wrap items-center gap-2">
+            <h3 class="text-sm font-semibold text-content-primary">Review-Only Plan Evidence</h3>
+            {% if current_plan and current_plan.state == 'current_for_review' %}
+                {{ integration_status("pending", "Current for Review", display="text") }}
+            {% elif current_plan and current_plan.state == 'expired' %}
+                {{ integration_status("blocked", "Expired", display="text") }}
+            {% elif current_plan and current_plan.state == 'not_generated' %}
+                {{ integration_status("pending", "Not Generated", display="text") }}
+            {% else %}
+                {{ integration_status("blocked", "Not Admitted", display="text") }}
+            {% endif %}
+        </div>
+        <p class="mt-1 text-xs leading-5 text-content-secondary">
+            {{ current_plan.description if current_plan else "No approved Kubespray Plan exists. Execution remains blocked." }}
+        </p>
+        {% if current_plan and current_plan.state == 'current_for_review' %}
+            <p class="mt-2 break-all text-xs text-content-muted">
+                Plan SHA-256: <code class="font-mono">{{ current_plan.plan_fingerprint }}</code>
+                · Expires: {{ current_plan.expires_at }}
+            </p>
+        {% endif %}
+        <p id="ansible-review-plan-requirement"
+           class="mt-2 text-xs leading-5 text-content-secondary">
+            {% if kubespray_preflight.state != 'ready_for_review' %}
+                Requires current, qualified remote-host evidence. No operation can be queued yet.
+            {% elif not connection.enabled %}
+                Source-only registration is not yet admitted for review operations.
+            {% elif not can_generate_review_plan %}
+                Jobs execution permission is required to queue this non-mutating Plan.
+            {% elif not plan_qualification or plan_qualification.state != 'qualified_for_review' %}
+                {{ plan_qualification.reason if plan_qualification else 'Current operation qualification is required.' }}
+            {% else %}
+                Creates only committed Plan evidence in Jobs &amp; Executions; independent approval is still required.
+            {% endif %}
+        </p>
+    </div>
+</section>

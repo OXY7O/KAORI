@@ -123,8 +123,11 @@ def test_rendered_ansible_validation_explains_distinct_compatibility_boundary():
     from flask import render_template
 
     from app import create_app
+    from app.common.kubespray_contracts import KubesprayReviewContext
     from app.infrastructure_automation.kubernetes.committed_preflight import build_kubespray_preflight
     from app.integrations.orchestration.configuration_automation.providers.ansible.service import (
+        build_operation_registry,
+        build_qualification_registry,
         source_validation_posture,
     )
 
@@ -134,18 +137,28 @@ def test_rendered_ansible_validation_explains_distinct_compatibility_boundary():
     conn.enabled = False
     preflight = build_kubespray_preflight(conn)
     policy = assess_kubespray_execution_compatibility(conn, preflight)
+    review_context: KubesprayReviewContext = {
+        'kubespray_preflight': preflight.presentation(),
+        'kubespray_execution_compatibility': policy.presentation(),
+        'kubespray_plan_currentness': {},
+    }
+    posture = source_validation_posture(conn)
     app = create_app('testing')
     with app.test_request_context('/integrations/ansible/connections/12'):
         html = render_template(
-            'integrations/orchestration/configuration_automation/providers/ansible/_detail_validation.html',
+            'integrations/orchestration/configuration_automation/providers/ansible/_validation_content_response.html',
             connection=conn,
-            source_posture=source_validation_posture(conn),
-            kubespray_preflight=preflight.presentation(),
-            kubespray_execution_compatibility=policy.presentation(),
+            source=conn.metadata_json,
+            source_posture=posture,
+            operation_registry=build_operation_registry(posture, review_context=review_context),
+            preflight_registry=build_qualification_registry(review_context, view='preflight'),
+            compatibility_registry=build_qualification_registry(review_context, view='compatibility'),
+            **review_context,
         )
     assert 'Lifecycle Execution Compatibility' in html
     assert '2021–2026' in html
     assert 'Review-Only Plan' in html
     assert 'Execution Blocked' in html
     assert 'No operation can be queued yet.' in html
+    assert 'id="ansible-review-plan" hx-swap-oob="innerHTML"' in html
     assert 'Operation Eligibility' in html
