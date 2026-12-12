@@ -1,25 +1,10 @@
 {% import "components/action_button.html" as action_button %}
 {% import "components/form_field.html" as form_field %}
-{% import "integrations/components/_workspace.html" as integration_ui %}
-<section class="{{ integration_ui.section_shell_classes() }}"
-         aria-label="Host Lifecycle">
-    {{ integration_ui.section_header('archive', 'Host Lifecycle', 'Retire the inventory membership without changing the remote machine.') }}
-    <div class="flex flex-wrap items-center justify-between gap-3 px-5 py-4 sm:px-6">
-        <p class="text-sm text-content-secondary">Retirement disables this membership and preserves audit history.</p>
-        <button type="button"
-                class="{{ action_button.classes('critical') }}"
-                data-kaori-dialog-open
-                data-dialog-target="automation-host-retirement">
-            <i data-lucide="archive-x" class="h-4 w-4" aria-hidden="true"></i>
-            Retire Host
-        </button>
-    </div>
-</section>
-<dialog id="automation-host-retirement"
+<dialog id="automation-host-retirement-{{ host.id }}"
         data-kaori-native-dialog
         data-kaori-dialog-reset-forms
-        aria-labelledby="automation-host-retirement-title"
-        aria-describedby="automation-host-retirement-description"
+        aria-labelledby="automation-host-retirement-title-{{ host.id }}"
+        aria-describedby="automation-host-retirement-description-{{ host.id }}"
         class="kaori-native-dialog m-auto w-[calc(100vw-1.5rem)] max-w-xl overflow-hidden rounded-2xl border border-outline-default bg-surface-card p-0 shadow-2xl sm:w-[calc(100vw-3rem)]">
     <section class="flex max-h-[calc(100dvh-2rem)] min-h-0 flex-col overflow-hidden">
         <header class="shrink-0 border-b border-outline-subtle bg-surface-card px-5 py-4 sm:px-6">
@@ -30,11 +15,11 @@
                         <i data-lucide="archive-x" class="h-5 w-5"></i>
                     </span>
                     <div class="min-w-0">
-                        <h2 id="automation-host-retirement-title"
+                        <h2 id="automation-host-retirement-title-{{ host.id }}"
                             tabindex="-1"
                             autofocus
                             class="text-lg font-semibold leading-6 text-content-primary">Retire Host?</h2>
-                        <p id="automation-host-retirement-description"
+                        <p id="automation-host-retirement-description-{{ host.id }}"
                            class="mt-1 break-words text-sm leading-6 text-content-secondary">{{ host.name }} · {{ connection.name }}</p>
                     </div>
                 </div>
@@ -50,19 +35,25 @@
               action="{{ url_for('platform_operations.infrastructure_automation_hosts.retire', connection_id=connection.id, host_id=host.id) }}"
               class="flex min-h-0 flex-1 flex-col"
               autocomplete="off">
-            {{ retirement_form.csrf_token(id='retire-csrf-token') }}
-            {{ retirement_form.expected_revision(id='retire-expected-revision') }}
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <input type="hidden"
+                   name="expected_revision"
+                   value="{{ host.revision }}">
             <div class="min-h-0 flex-1 space-y-4 overflow-y-auto bg-surface-page p-5">
                 <div class="rounded-xl border border-outline-default bg-surface-card p-4">
                     <h3 class="text-sm font-semibold text-content-primary">Retirement Impact</h3>
                     <dl class="mt-3 grid gap-3 sm:grid-cols-2">
                         <div>
                             <dt class="text-xs text-content-muted">Management Endpoint</dt>
-                            <dd class="mt-1 font-mono text-sm text-content-primary">{{ host.address }}:{{ host.ssh_port }}</dd>
+                            <dd class="mt-1 font-mono text-sm text-content-primary">
+                                {{ host.address }}:{{ host.ssh_port }}
+                            </dd>
                         </div>
                         <div>
                             <dt class="text-xs text-content-muted">Environment / Role</dt>
-                            <dd class="mt-1 text-sm text-content-primary">{{ connection.environment | environment_name }} · {{ committed_role|replace('_', ' ') |title }}</dd>
+                            <dd class="mt-1 text-sm text-content-primary">
+                                {{ connection.environment | environment_name }} · {{ host.role|replace('_', ' ') |title }}
+                            </dd>
                         </div>
                     </dl>
                     <ul class="mt-3 list-disc space-y-1.5 pl-5 text-xs leading-5 text-content-secondary">
@@ -72,9 +63,18 @@
                     </ul>
                 </div>
                 <div>
-                    <label for="retire-confirm-name" class="block">{{ form_field.label_row(retirement_form.confirm_name.label.text) }}</label>
-                    {{ retirement_form.confirm_name(id='retire-confirm-name', class=form_field.input_classes() , placeholder=host.name, pattern=host.name, required=true, aria_describedby='retire-confirm-help') }}
-                    <p id="retire-confirm-help" class="mt-1 text-xs text-content-muted">Type the exact committed host name to confirm retirement.</p>
+                    <label for="retire-confirm-name-{{ host.id }}"
+                           class="block">{{ form_field.label_row('Confirm Host Name') }}</label>
+                    <input type="text"
+                           id="retire-confirm-name-{{ host.id }}"
+                           name="confirm_name"
+                           class="{{ form_field.input_classes() }}"
+                           placeholder="{{ host.name }}"
+                           pattern="{{ host.name }}"
+                           required
+                           aria-describedby="retire-confirm-help-{{ host.id }}">
+                    <p id="retire-confirm-help-{{ host.id }}"
+                       class="mt-1 text-xs text-content-muted">Type the exact committed host name to confirm retirement.</p>
                 </div>
             </div>
             <footer class="flex shrink-0 flex-wrap items-center justify-end gap-3 border-t border-outline-subtle bg-surface-card px-5 py-4 sm:px-6"

@@ -243,8 +243,6 @@ def edit(connection_id: int, host_id) -> ResponseReturnValue:
         connection=connection,
         host=host,
         form=form,
-        committed_role=assignment.role,
-        retirement_form=AutomationHostRetirementForm(formdata=None, data={'expected_revision': revision}),
         error=error,
     )
 

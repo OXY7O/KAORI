@@ -23,7 +23,7 @@ from app.infrastructure_automation.host_enrollment import (
     retire_host_for_connection,
     update_host_for_connection,
 )
-from app.infrastructure_automation.host_forms import AutomationHostEditForm, AutomationHostEnrollmentForm, AutomationHostRetirementForm
+from app.infrastructure_automation.host_forms import AutomationHostEditForm, AutomationHostEnrollmentForm
 from app.infrastructure_automation.host_registry import AutomationHostIntent, AutomationInventoryDenied
 from app.infrastructure_automation.workspace import project_host_assets
 from app.platform_operations.notifications import service as notification_service
@@ -161,12 +161,12 @@ def test_edit_and_retire_http_routes_are_permission_guarded_and_retire_is_post_o
     assert 'extends "infrastructure_automation/host_enrollment.html"' in edit_template
     assert 'form.csrf_token' in shared
     assert 'form.expected_revision' in shared
-    assert 'retirement_form.csrf_token' in retirement
-    assert 'retirement_form.expected_revision' in retirement
-    assert 'retirement_form.confirm_name' in retirement
+    assert 'csrf_token()' in retirement
+    assert 'name="expected_revision"' in retirement
+    assert 'name="confirm_name"' in retirement
     assert 'data-kaori-native-dialog' in retirement
     assert 'data-kaori-dialog-close' in retirement
-    assert 'pattern=host.name' in retirement
+    assert 'pattern="{{ host.name }}"' in retirement
     assert "action_button.classes('critical')" in retirement
     assert 'password' not in shared + retirement and 'private_key' not in shared + retirement
 
@@ -206,7 +206,8 @@ def test_host_registration_form_renders_scoped_context_and_accessible_feedback(i
 
     assert 'xl:col-span-8' in rendered and 'xl:col-span-4' in rendered
     assert 'Kubespray &lt;Fixture&gt;' in rendered and 'Development' in rendered
-    assert 'Kubernetes Role Guide' in rendered
+    assert 'Host Configuration' in rendered
+    assert 'automation-host-configuration-guide' in rendered
     assert 'Host Registration Scope' in rendered
     assert 'Host Registration Flow' in rendered
     assert 'Open Ansible Connection' in rendered
@@ -336,7 +337,7 @@ def _assert_same_url(actual, expected):
     )
 
 
-def test_edit_host_reuses_registration_form_and_renders_separate_retirement_dialog():
+def test_edit_host_reuses_registration_form_without_retirement_dialog():
     app = create_app('testing')
     connection = _connection()
     assignment = _assignment()
@@ -352,7 +353,6 @@ def test_edit_host_reuses_registration_form_and_renders_separate_retirement_dial
                 'expected_revision': 'revision',
             }
         )
-        retirement = AutomationHostRetirementForm(data={'expected_revision': 'revision'})
         loader = app.jinja_env.loader
         assert loader is not None
         environment = app.jinja_env.overlay(
@@ -364,20 +364,35 @@ def test_edit_host_reuses_registration_form_and_renders_separate_retirement_dial
             connection=connection,
             host=host,
             form=form,
-            retirement_form=retirement,
-            committed_role=assignment.role,
             error=None,
         )
     assert 'Edit Linux Host' in rendered
     assert 'Save Host Changes' in rendered
     assert 'Host Update Flow' in rendered
     assert 'xl:col-span-8' in rendered and 'xl:col-span-4' in rendered
-    assert 'data-dialog-target="automation-host-retirement"' in rendered
+    assert 'data-kaori-native-dialog' not in rendered
+    assert 'Retire Host' not in rendered
+    assert 'automation-host-configuration-guide' in rendered
+    assert rendered.count('type="submit"') == 1
+
+
+
+def test_registry_retirement_dialog_renders_committed_target_and_revision():
+    app = create_app('testing')
+    connection = _connection()
+    host = _assignment().host
+    host.id = '60d2fc37-aa5e-4518-bb6e-524fbc2c075d'
+    host.role = 'control_plane'
+    host.revision = 'committed-revision'
+    with app.test_request_context('/'):
+        rendered = app.jinja_env.get_template('infrastructure_automation/_host_retirement.html').render(
+            connection=connection, host=host, csrf_token=lambda: 'test-csrf'
+        )
+    assert f'id="automation-host-retirement-{host.id}"' in rendered
     assert 'data-kaori-native-dialog' in rendered
     assert 'pattern="control-01"' in rendered
-    assert 'name="confirm_name"' in rendered
-    assert 'id="retire-expected-revision"' in rendered
-    assert rendered.count('type="submit"') == 2
+    assert 'name="csrf_token" value="test-csrf"' in rendered
+    assert 'name="expected_revision"' in rendered and 'value="committed-revision"' in rendered
     assert 'Does not modify or delete the remote machine.' in rendered
 
 

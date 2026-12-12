@@ -14,6 +14,7 @@ from sqlalchemy.orm import joinedload
 
 from app.common.pagination import paginate_query, paginate_sequence
 from app.extensions.db import db
+from app.infrastructure_automation.host_enrollment import host_revision
 from app.infrastructure_automation.host_registry import preview_inventory_intent
 from app.infrastructure_automation.kubernetes.committed_preflight import committed_kubespray_preflight
 from app.infrastructure_automation.kubernetes.inventory_receipt import committed_inventory_receipt_review
@@ -185,7 +186,7 @@ def _committed_host_assets(
         .limit(_ASSET_LIMIT + 1)
         .all()
     )
-    return project_host_assets(
+    projection = project_host_assets(
         connection,
         assignments,
         page=page,
@@ -194,6 +195,16 @@ def _committed_host_assets(
         role_filter=role_filter,
         ssh_filter=ssh_filter,
     )
+    # Only visible, qualified rows receive a committed optimistic revision.
+    visible_ids = {row['id'] for row in projection['rows']}
+    revisions = {
+        assignment.host.id: host_revision(assignment)
+        for assignment in assignments
+        if assignment.host is not None and assignment.host.id in visible_ids
+    }
+    for row in projection['rows']:
+        row['revision'] = revisions[row['id']]
+    return projection
 
 
 def build_automation_workspace(

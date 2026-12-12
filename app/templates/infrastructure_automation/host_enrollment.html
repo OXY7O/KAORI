@@ -14,7 +14,8 @@
     {% set edit_mode = host is defined %}
     {% set inventory_url = url_for('platform_operations.infrastructure_automation.index', tab='inventory', connection_id=connection.id) %}
     {% set environment_label = connection.environment | environment_name %}
-    <div class="space-y-6" {% if edit_mode %}data-kaori-automation-host-edit{% else %}data-kaori-automation-host-enrollment{% endif %}>
+    <div class="space-y-6"
+         {% if edit_mode %}data-kaori-automation-host-edit{% else %}data-kaori-automation-host-enrollment{% endif %}>
         <section class="{{ page_hero.shell_classes() }}">
             <div class="{{ page_hero.layout_classes() }}">
                 <div class="{{ page_hero.content_classes() }}">
@@ -40,7 +41,10 @@
             {% if edit_mode %}{{ form.expected_revision }}{% endif %}
             <section class="{{ integration_ui.section_shell_classes() }} {{ form_context.main_classes() }}"
                      aria-label="Host Configuration">
-                {{ integration_ui.section_header('settings-2', 'Host Configuration', 'Update the committed host identity and Kubernetes role.' if edit_mode else 'Define the host identity and Kubernetes role for the selected inventory.') }}
+                {% set configuration_guide %}
+                    {{ info_tip.render('automation-host-configuration-guide', 'Host Configuration', 'Maintain a unique host within the selected environment.', ['Use a canonical lowercase DNS label and an approved RFC1918 private IPv4 address.', 'Control Plane manages cluster state; Worker runs application workloads.', 'SSH trust and execution admission are separate lifecycle gates.'], placement='right', variant='guide') }}
+                {% endset %}
+                {{ integration_ui.section_header('settings-2', 'Host Configuration', 'Update the committed host identity and Kubernetes role.' if edit_mode else 'Define the host identity and Kubernetes role for the selected inventory.', title_extra=configuration_guide) }}
                 <div class="space-y-6 p-5 sm:p-6">
                     {% if error %}
                         <div role="alert">
@@ -54,7 +58,6 @@
                                 <div class="flex flex-wrap items-center gap-2">
                                     <h3 id="automation-host-identity-heading"
                                         class="text-sm font-semibold text-content-primary">Host Identity</h3>
-                                    {{ info_tip.render('automation-host-identity-guide', 'Host Identity', 'Maintain a unique host within the selected environment.', ['Use a canonical lowercase DNS label.', 'Only RFC1918 private IPv4 addresses are accepted.'], placement='right', variant='guide') }}
                                 </div>
                                 <p class="mt-1 break-words text-xs leading-5 text-content-muted">Connection {{ connection.name }} · Environment {{ environment_label }}</p>
                             </div>
@@ -82,7 +85,6 @@
                                 <div class="flex flex-wrap items-center gap-2">
                                     <h3 id="automation-host-role-heading"
                                         class="text-sm font-semibold text-content-primary">Access &amp; Inventory Role</h3>
-                                    {{ info_tip.render('automation-host-role-guide', 'Kubernetes Role Guide', 'Select the intended cluster topology role.', ['Control Plane: manages Kubernetes cluster state and control components.', 'Worker: runs application workloads.'], placement='right', variant='guide') }}
                                 </div>
                                 <p class="mt-1 text-xs leading-5 text-content-muted">Record the SSH endpoint port and intended Kubernetes membership.</p>
                             </div>
@@ -134,6 +136,5 @@
                 {{ related_page_card.render('Ansible Connection', 'Review the automation source and its configuration.', url_for('integrations.ansible_connection_detail', instance_id=connection.id) , 'Open Ansible Connection', icon='waypoints', eyebrow='Related Operational Workspace', boundary='Git defines the source; Ansible executes when separately authorized. KAORI governs registration, correlation and evidence.') }}
             </aside>
         </form>
-        {% if edit_mode %}{% include "infrastructure_automation/_host_retirement.html" %}{% endif %}
     </div>
 {% endblock dashboard_content %}
