@@ -77,6 +77,8 @@ def project_host_assets(
     page: int = 1,
     per_page: int = _ASSET_PAGE_SIZE,
     query: str = '',
+    role_filter: str = '',
+    ssh_filter: str = '',
 ) -> dict[str, Any]:
     """Project only qualified committed inventory, never SSH or Run readiness.
 
@@ -85,6 +87,8 @@ def project_host_assets(
     closed without disclosing any endpoint in an unqualified scope.
     """
     search = _bounded_query(query)
+    if role_filter not in {'', 'control_plane', 'worker'} or ssh_filter not in {'', 'default', 'custom'}:
+        raise ValueError('Unsupported host registry filter.')
     empty_rows, empty_pagination = paginate_sequence([], page=page, per_page=per_page)
     if len(assignments) > _ASSET_LIMIT:
         return {
@@ -94,6 +98,8 @@ def project_host_assets(
             'fingerprint': None,
             'rows': empty_rows,
             'query': search,
+            'role_filter': role_filter,
+            'ssh_filter': ssh_filter,
             'pagination': empty_pagination,
             'execution_authorized': False,
         }
@@ -106,6 +112,8 @@ def project_host_assets(
             'fingerprint': None,
             'rows': empty_rows,
             'query': search,
+            'role_filter': role_filter,
+            'ssh_filter': ssh_filter,
             'pagination': empty_pagination,
             'execution_authorized': False,
         }
@@ -126,13 +134,17 @@ def project_host_assets(
     matching = [
         record
         for record in records
-        if not needle
-        or any(
-            needle in value.casefold()
-            for value in (
-                str(record['name']),
-                str(record['role']).replace('_', ' '),
-                f"{record['address']}:{record['ssh_port']}",
+        if (not role_filter or record['role'] == role_filter)
+        and (not ssh_filter or (record['ssh_port'] == 22) == (ssh_filter == 'default'))
+        and (
+            not needle
+            or any(
+                needle in value.casefold()
+                for value in (
+                    str(record['name']),
+                    str(record['role']).replace('_', ' '),
+                    f'{record["address"]}:{record["ssh_port"]}',
+                )
             )
         )
     ]
@@ -144,6 +156,8 @@ def project_host_assets(
         'fingerprint': review.inventory_fingerprint,
         'registered_count': len(records),
         'query': search,
+        'role_filter': role_filter,
+        'ssh_filter': ssh_filter,
         'role_counts': {
             'control_plane': sum(record['role'] == 'control_plane' for record in records),
             'worker': sum(record['role'] == 'worker' for record in records),
@@ -160,6 +174,8 @@ def _committed_host_assets(
     page: int = 1,
     per_page: int = _ASSET_PAGE_SIZE,
     query: str = '',
+    role_filter: str = '',
+    ssh_filter: str = '',
 ) -> dict[str, Any]:
     """Bound all-member qualification to the chosen Ansible instance."""
     assignments = (
@@ -169,7 +185,9 @@ def _committed_host_assets(
         .limit(_ASSET_LIMIT + 1)
         .all()
     )
-    return project_host_assets(connection, assignments, page=page, per_page=per_page, query=query)
+    return project_host_assets(
+        connection, assignments, page=page, per_page=per_page, query=query, role_filter=role_filter, ssh_filter=ssh_filter
+    )
 
 
 def build_automation_workspace(
@@ -181,6 +199,8 @@ def build_automation_workspace(
     asset_page: int = 1,
     asset_per_page: int = _ASSET_PAGE_SIZE,
     asset_query: str = '',
+    asset_role: str = '',
+    asset_ssh: str = '',
     can_jobs: bool = False,
     can_inventory: bool = False,
 ) -> dict[str, Any]:
@@ -233,7 +253,14 @@ def build_automation_workspace(
             'job_total': scoped_jobs.count() if can_jobs else None,
             'remote_review': committed_remote_review_posture(selected).presentation() if can_jobs else None,
             'cluster_bindings': _cluster_bindings(selected) if can_inventory else [],
-            'assets': _committed_host_assets(selected, page=asset_page, per_page=asset_per_page, query=asset_query)
+            'assets': _committed_host_assets(
+                selected,
+                page=asset_page,
+                per_page=asset_per_page,
+                query=asset_query,
+                role_filter=asset_role,
+                ssh_filter=asset_ssh,
+            )
             if can_inventory
             else None,
             'inventory_store': committed_inventory_receipt_review(selected).presentation() if can_inventory else None,

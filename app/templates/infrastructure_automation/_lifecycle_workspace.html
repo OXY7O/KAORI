@@ -197,7 +197,7 @@
                                     <h2 class="text-base font-semibold text-content-primary">{{ details.connection.name }}</h2>
                                     {% if active_tab == 'inventory' %}
                                         {{ integration_status("normal" if details.source_state == 'checked' else "warning",
-                                                                "Source Checked" if details.source_state == 'checked' else "Validation Required", display="text") }}
+                                                                                "Source Checked" if details.source_state == 'checked' else "Validation Required", display="text") }}
                                     {% endif %}
                                 </div>
                                 <p class="mt-1 break-words text-xs text-content-secondary">
@@ -373,8 +373,17 @@
                     <section id="infrastructure-automation-assets"
                              class="{{ table_ui.block_classes() }}"
                              aria-label="Host Registry">
+                        {% set asset_query = details.assets.query|default('') if details.can_inventory else '' %}
+                        {% set asset_role = details.assets.role_filter|default('') if details.can_inventory else '' %}
+                        {% set asset_ssh = details.assets.ssh_filter|default('') if details.can_inventory else '' %}
                         {% set host_actions %}
                             {% if details.can_inventory %}
+                                {% if (details.assets.is_empty or details.assets.state != 'blocked') and (asset_query or asset_role or asset_ssh) %}
+                                    {% set clear_query = {'tab': 'inventory', 'connection_id': selected_connection_id, 'q': selected_query, 'page': pagination.page, 'per_page': pagination.per_page} %}
+                                    {{ registry_ui.clear_filters_link(endpoint, 'infrastructure-automation-results', 'infrastructure-automation-assets-loading',
+                                                                        details.assets.pagination.per_page, table_ui.action_classes() ,
+                                    query_params=clear_query, page_param='asset_page', per_page_param='asset_per_page') }}
+                                {% endif %}
                                 {% if not details.assets.is_empty and details.assets.state != 'blocked' %}
                                     {{ integration_status("pending", "SSH Trust Required", display="text") }}
                                 {% endif %}
@@ -386,7 +395,6 @@
                             {% endif %}
                         {% endset %}
                         {% set host_count = details.assets.pagination.total_items if details.can_inventory and (details.assets.is_empty or details.assets.state != 'blocked') else none %}
-                        {% set asset_query = details.assets.query|default('') if details.can_inventory else '' %}
                         {{ table_ui.inventory_block_header('server', 'Host Registry', 'Manage registered Linux hosts and their scoped inventory roles.',
                                                 'infrastructure-automation-assets-loading', 'Loading registered hosts', none, header_actions=host_actions,
                                                 result_count=host_count,
@@ -407,20 +415,43 @@
                                 {% call registry_ui.filter_form(endpoint, 'infrastructure-automation-results', 'infrastructure-automation-assets-loading',
                                     details.assets.pagination.per_page, page_param='asset_page', per_page_param='asset_per_page', aria_label='Filter registered hosts') %}
                                     <input type="hidden" name="tab" value="inventory">
-                                    <input type="hidden" name="connection_id" value="{{ selected_connection_id }}">
+                                    <input type="hidden"
+                                           name="connection_id"
+                                           value="{{ selected_connection_id }}">
                                     <input type="hidden" name="q" value="{{ selected_query }}">
                                     <input type="hidden" name="page" value="{{ pagination.page }}">
                                     <input type="hidden" name="per_page" value="{{ pagination.per_page }}">
-                                    <div class="min-w-0 flex-1">
-                                        <label for="automation-host-search" class="{{ table_ui.filter_label_classes() }}">Search Host</label>
+                                    <div>
+                                        <label for="automation-host-role"
+                                               class="{{ table_ui.filter_label_classes() }}">Role</label>
+                                        <select id="automation-host-role"
+                                                name="asset_role"
+                                                class="{{ table_ui.filter_select_classes() }}">
+                                            <option value="" {% if not asset_role %}selected{% endif %}>All Roles</option>
+                                            <option value="control_plane"
+                                                    {% if asset_role == 'control_plane' %}selected{% endif %}>Control Plane</option>
+                                            <option value="worker"
+                                                    {% if asset_role == 'worker' %}selected{% endif %}>Worker</option>
+                                        </select>
+                                    </div>
+                                    <div>
+                                        <label for="automation-host-ssh"
+                                               class="{{ table_ui.filter_label_classes() }}">SSH Port</label>
+                                        <select id="automation-host-ssh"
+                                                name="asset_ssh"
+                                                class="{{ table_ui.filter_select_classes() }}">
+                                            <option value="" {% if not asset_ssh %}selected{% endif %}>All SSH Ports</option>
+                                            <option value="default"
+                                                    {% if asset_ssh == 'default' %}selected{% endif %}>Default (22)</option>
+                                            <option value="custom"
+                                                    {% if asset_ssh == 'custom' %}selected{% endif %}>Custom Port</option>
+                                        </select>
+                                    </div>
+                                    <div>
+                                        <label for="automation-host-search"
+                                               class="{{ table_ui.filter_label_classes() }}">Search Host</label>
                                         {{ table_ui.search_field('asset_q', asset_query, 'Search host, role or endpoint...', id='automation-host-search') }}
                                     </div>
-                                    {% if asset_query %}
-                                        {{ registry_ui.clear_filters_link(endpoint, 'infrastructure-automation-results', 'infrastructure-automation-assets-loading',
-                                            details.assets.pagination.per_page, action_button.classes('secondary'),
-                                            query_params={'tab': 'inventory', 'connection_id': selected_connection_id, 'q': selected_query, 'page': pagination.page, 'per_page': pagination.per_page},
-                                            page_param='asset_page', per_page_param='asset_per_page') }}
-                                    {% endif %}
                                 {% endcall %}
                             </div>
                             {% if details.assets.fingerprint %}
@@ -442,7 +473,7 @@
                                         {% for host in details.assets.rows %}
                                             <tr class="{{ table_ui.row_classes() }}">
                                                 <th scope="row" class="{{ table_ui.cell_classes() }}">
-                                                    {{ table_ui.title_cell(host.name, host.environment|default('')|replace('_', ' ') |title, 'server') }}
+                                                    {{ table_ui.title_cell(host.name, host.environment|default('') |replace('_', ' ') |title, 'server') }}
                                                 </th>
                                                 <td class="{{ table_ui.cell_classes() }}">{{ host.role|replace('_', ' ') |title }}</td>
                                                 <td class="{{ table_ui.cell_classes() }}">
@@ -459,7 +490,7 @@
                                                     {% with empty_state_icon='server' if details.assets.is_empty else 'search',
                                                         empty_state_label='Setup Required' if details.assets.is_empty else 'No Results',
                                                         empty_state_title='No Registered Hosts' if details.assets.is_empty else 'No Matching Hosts',
-                                                        empty_state_description='Register existing non-production Linux hosts and assign their inventory roles.' if details.assets.is_empty else 'Change or clear the host search to find matching inventory records.' %}
+                                                        empty_state_description='Register existing non-production Linux hosts and assign their inventory roles.' if details.assets.is_empty else 'Change or clear filters to find matching inventory records.' %}
                                                         {% include "components/states/_empty_state.html" %}
                                                     {% endwith %}
                                                 </td>
@@ -473,7 +504,7 @@
                                                         'infrastructure-automation-assets-loading',
                                                         details.assets.pagination,
                                                         {'tab': 'inventory', 'q': selected_query, 'connection_id': selected_connection_id,
-                                                        'page': pagination.page, 'per_page': pagination.per_page, 'asset_q': asset_query},
+                                                        'page': pagination.page, 'per_page': pagination.per_page, 'asset_q': asset_query, 'asset_role': asset_role, 'asset_ssh': asset_ssh},
                                                         details.assets.pagination.allowed_per_page,
                                                         resource_label='Hosts',
                                                         rows_aria_label='Hosts per page',
