@@ -156,8 +156,17 @@ def test_frontpage_choose_form_and_four_tab_detail_render_with_violet_components
     assert 'aria-controls="ansible-setup-panel-source"' in allowed_configuration
     assert 'aria-controls="ansible-setup-panel-execution"' in allowed_configuration
     guide = allowed_configuration.split('id="ansible-minimum-validation-setup-dialog"', 1)[1].split('</dialog>', 1)[0]
-    assert guide.count('data-kaori-provider-capability-technical-check') == 1
+    assert guide.count('data-kaori-provider-capability-technical-check') == 2
     assert guide.count('Registered Source Evidence') == 1
+    assert 'data-kaori-provider-setup-reference="ansible"' in allowed_configuration
+    assert 'data-kaori-ansible-source-validation-boundary' in guide
+    assert 'data-kaori-ansible-execution-boundary' in guide
+    assert 'Execution Preparation Checklist' in guide
+    assert 'Copy Checklist' in guide
+    assert 'Do not bypass runtime admission' in guide
+    assert 'Git Commit SHA: ' in guide
+    assert 'Git Tree SHA: ' in guide
+    assert 'Execution Environment: ' not in guide
     assert 'x-show="activeTab === \'source\'"' in guide
     assert 'x-show="activeTab === \'execution\'"' in guide
     assert 'Source &amp; Versions' not in detail
