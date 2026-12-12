@@ -158,9 +158,7 @@ def test_cloud_admission_identity_executes_both_digest_pipelines(tmp_path):
     configs = [tmp_path / name for name in ('deploy.env', 'app.env', 'native-startup.env')]
     for path in configs:
         path.write_text(f'fixture={path.name}\n')
-    configuration_input = ''.join(
-        f'{hashlib.sha256(path.read_bytes()).hexdigest()}  {path}\n' for path in configs
-    )
+    configuration_input = ''.join(f'{hashlib.sha256(path.read_bytes()).hexdigest()}  {path}\n' for path in configs)
     implementation = hashlib.sha256(b'reviewed tree\n').hexdigest()
     expected = f'{implementation} {hashlib.sha256(configuration_input.encode()).hexdigest()} cluster-fixture'
     script = r"""
