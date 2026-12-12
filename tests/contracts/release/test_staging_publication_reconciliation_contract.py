@@ -237,3 +237,25 @@ def test_native_publication_reuses_locked_qualified_identity_before_mutation() -
     assert source.index('flock -n 8') < source.index('native qualified release identity verified')
     assert source.index('Native web image identity mismatch') < source.index('bash "$edge_publish"')
     assert source.index('Existing Cloud edge registration differs') < source.index('bash "$edge_publish"')
+
+
+def test_native_publication_network_inventory_normalizes_only_empty_records() -> None:
+    source = _publication_source()
+    guard = source.split('networks="$(docker inspect', 1)[1].split('\nregistration=', 1)[0]
+    guard = 'networks="$(docker inspect' + guard
+    for output, expected in (
+        ('kaori-app-cloud\n\n', 0),
+        ('kaori-app-cloud\nedge-public\n\n', 0),
+        ('kaori-app-cloud\nforeign\n\n', 1),
+        ('edge-public\n\n', 1),
+        ('\n', 1),
+    ):
+        result = subprocess.run(
+            ['bash', '-c', 'set -Eeuo pipefail\nKAORI_WEB=test\ndocker() { printf "%s" "$NETWORK_OUTPUT"; }\n' + guard],
+            env={**os.environ, 'NETWORK_OUTPUT': output},
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=5,
+        )
+        assert result.returncode == expected, (output, result.stderr)

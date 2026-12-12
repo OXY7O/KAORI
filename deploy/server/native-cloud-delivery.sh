@@ -279,7 +279,8 @@ fi
   printf 'Native web image identity mismatch.\n' >&2
   exit 1
 }
-networks="$(docker inspect --format '{{range $name, $_ := .NetworkSettings.Networks}}{{println $name}}{{end}}' "$KAORI_WEB" | sort)"
+# Docker adds a record terminator after the template's println output.
+networks="$(docker inspect --format '{{range $name, $_ := .NetworkSettings.Networks}}{{println $name}}{{end}}' "$KAORI_WEB" | sed '/^$/d' | LC_ALL=C sort)"
 [[ "$networks" = kaori-app-cloud || "$networks" = "$(printf 'edge-public\nkaori-app-cloud')" ]] || exit 1
 registration=/opt/shared-edge/config/sites/kaori.env
 [[ -f "$registration" && ! -L "$registration" &&
