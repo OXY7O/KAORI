@@ -163,6 +163,9 @@ for receipt in "$KAORI_ACTIVE_RELEASE_ENV_FILE" "$KAORI_STATE_DIR/current-image"
 done
 pending="$KAORI_STATE_DIR/native-install-pending"
 qualified="$KAORI_STATE_DIR/native-qualified"
+# Physical capture is a separate, non-replayable qualification attempt.
+[[ ! -e "$KAORI_STATE_DIR/native-physical-checkpoint-pending" && ! -L "$KAORI_STATE_DIR/native-physical-checkpoint-pending" ]] ||
+  fail 'physical checkpoint attempt retained; independent disposition required'
 # A checkpoint attempt is a durable stop/reconciliation boundary. No
 # ordinary lifecycle action can resume it or start the source.
 if [[ "${external_postgres:-false}" = true ]]; then
@@ -1163,6 +1166,7 @@ recover_external_continuity_candidate() (
   fail 'External recovery runtime fenced pending final runtime admission and integrated qualification'
 )
 
+source "$SCRIPT_DIR/native-physical-checkpoint.sh"
 source "$SCRIPT_DIR/native-upgrade.sh"
 source "$SCRIPT_DIR/native-resume-install.sh"
 # Database-selected candidate is intentionally one bounded trial. Do not
@@ -1206,6 +1210,7 @@ case "$action" in
   --native-ldap-publish) run_native_ldap_candidate publish ;;
   --native-ldap-verify) run_native_ldap_candidate verify-candidate ;;
   --native-backup) capture_native_checkpoint ;;
+  --native-physical-checkpoint-qualification) capture_native_physical_checkpoint_candidate ;;
   --native-restore|--native-restore-qualification) restore_native_checkpoint ;;
   --native-resume) resume_native_checkpoint ;;
   --native-upgrade) upgrade_native_candidate ;;
