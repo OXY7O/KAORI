@@ -198,7 +198,7 @@ def test_choose_validate_save_manage_with_canonical_database(app):
     )
     assert capability_page.status_code == 200
     assert b'data-kaori-ansible-capability-registry' in capability_page.data
-    assert capability_page.data.count(b'data-kaori-capability-record>') == 4
+    assert capability_page.data.count(b'data-kaori-capability-record>') == 5
     assert b'ansible-validation-workspace' not in capability_page.data
     filtered = client.get(
         capability_url,
@@ -209,6 +209,17 @@ def test_choose_validate_save_manage_with_canonical_database(app):
     assert filtered.data.count(b'data-kaori-capability-record>') == 1
     assert b'ansible-capability-preflight' in filtered.data
     assert b'Clear Filters' in filtered.data
+    for view in ('capabilities', 'preflight', 'compatibility'):
+        validation = client.get(capability_url, query_string={'tab': 'validation', 'validation_view': view})
+        assert validation.status_code == 200
+        assert f'id="ansible-validation-panel-{view}"'.encode() in validation.data
+    source_detail = client.get(
+        capability_url,
+        query_string={'tab': 'validation', 'capability_q': 'Source Validation'},
+        headers={'HX-Request': 'true', 'HX-Target': 'ansible-operation-registry'},
+    )
+    assert source_detail.status_code == 200
+    assert b'data-kaori-ansible-source-verification-evidence' in source_detail.data
     configure_url = f'/integrations/ansible/connections/{identity}/configure'
     assert configure_url.encode() in detail.data
     assert b'ansible-configure-connection-dialog' not in detail.data

@@ -11,7 +11,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 
-from app.common.kubespray_contracts import committed_source_state, connection_resource
+from app.common.kubespray_contracts import KubesprayReviewContext, committed_source_state, connection_resource
 from app.common.pagination import paginate_query, paginate_sequence
 from app.extensions.db import db
 from app.integrations.orchestration.configuration_automation.providers.ansible.contract import (
@@ -368,22 +368,73 @@ def source_validation_posture(connection: IntegrationInstance) -> dict[str, Any]
 
 
 def build_operation_registry(
-    posture: dict[str, Any], *, query: str = '', page: int = 1, per_page: int = 5
+    posture: dict[str, Any],
+    *,
+    review_context: KubesprayReviewContext | None = None,
+    query: str = '',
+    page: int = 1,
+    per_page: int = 5,
 ) -> dict[str, Any]:
-    """Filter and paginate the source-only operation eligibility projection."""
+    """Project committed validation and review qualification, never Run authority."""
     query = query.strip()[:200]
     needle = query.casefold()
     rows = [
-        {'key': label.lower().replace(' ', '-'), 'label': label, 'reason': reason, 'status': 'blocked'}
-        for label, reason in posture['capabilities']
-        if not needle or needle in f'{label} {reason}'.casefold()
+        {
+            'key': 'source-validation',
+            'label': 'Source Validation',
+            'scope': 'Git Source',
+            'reason': posture['source_description'],
+            'status': 'ready' if posture['source_checked'] else posture['source_tone'],
+            'status_label': posture['source_label'],
+            'execution_authorized': False,
+        }
     ]
-    paged_rows, pagination = paginate_sequence(rows, page=page, per_page=per_page)
+    preflight = review_context['kubespray_preflight'] if review_context else {}
+    compatibility = review_context['kubespray_execution_compatibility'] if review_context else {}
+    plan = review_context['kubespray_plan_currentness'] if review_context else {}
+    for label, reason in posture['capabilities']:
+        key = label.lower().replace(' ', '-')
+        status, status_label = 'blocked', 'Blocked'
+        if key == 'preflight' and posture['source_checked']:
+            if preflight.get('state') == 'ready_for_review' and preflight.get('facts_job_public_id'):
+                status, status_label = 'pending', 'Review Qualified'
+                reason = 'Current remote-host evidence qualifies review only.'
+            elif preflight.get('next_review_requirement'):
+                # Keep the source-only search contract while exposing the actual blocker.
+                reason = f"{reason}. {preflight['next_review_requirement']}"
+        if key == 'plan' and posture['source_checked']:
+            operation = next(
+                (item for item in compatibility.get('operations', []) if item['operation'] == 'plan_review'),
+                None,
+            )
+            if operation and operation['state'] == 'qualified_for_review':
+                status, status_label = 'pending', 'Review Only'
+                reason = operation['reason']
+                if plan.get('state') == 'current_for_review':
+                    status_label = 'Current for Review'
+                    reason = plan['description']
+            elif operation:
+                reason = operation['reason']
+        rows.append(
+            {
+                'key': key,
+                'label': label,
+                'scope': 'Kubernetes Lifecycle',
+                'reason': reason,
+                'status': status,
+                'status_label': status_label,
+                'execution_authorized': False,
+            }
+        )
+    matched = [
+        row for row in rows if not needle or needle in f"{row['label']} {row['reason']}".casefold()
+    ]
+    paged_rows, pagination = paginate_sequence(matched, page=page, per_page=per_page)
     return {
         'query': query,
         'rows': paged_rows,
         'pagination': pagination,
-        'total_contracts': len(posture['capabilities']),
+        'total_contracts': len(rows),
     }
 
 
