@@ -150,9 +150,9 @@ native_cloud_upgrade_admission_identity() {
   local implementation configuration
   implementation=$(git -C "$ROOT_DIR" ls-tree -r "$next_sha" -- deploy/server compose.production.yml \
     Dockerfile docker scripts/setup scripts/verify_environment_contract.py scripts/server_database_boundary.py |
-    sha256sum | cut -d ' ' -f1') || fail 'upgrade implementation identity unavailable'
+    sha256sum | cut -d ' ' -f1) || fail 'upgrade implementation identity unavailable'
   configuration=$(sha256sum "$KAORI_DEPLOY_ENV_FILE" "$KAORI_APP_ENV_FILE" "$KAORI_NATIVE_STARTUP_ENV_FILE" |
-    sha256sum | cut -d ' ' -f1') || fail 'upgrade configuration identity unavailable'
+    sha256sum | cut -d ' ' -f1) || fail 'upgrade configuration identity unavailable'
   [[ "$implementation" =~ ^[0-9a-f]{64}$ && "$configuration" =~ ^[0-9a-f]{64}$ ]] ||
     fail 'invalid Cloud upgrade admission identity'
   printf '%s %s %s\n' "$implementation" "$configuration" "$cluster"

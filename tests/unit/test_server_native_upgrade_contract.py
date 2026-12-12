@@ -1,5 +1,6 @@
 """Source contracts for bounded native server upgrade and independent rollback."""
 
+import hashlib
 import subprocess
 from pathlib import Path
 
@@ -151,3 +152,45 @@ def test_cloud_execution_preserves_infrastructure_and_recovery_history():
     assert 'private_checkpoint_file "$approval"' in policy
     assert 'native_cloud_upgrade_admission_identity' in policy
     assert 'issuecomment-' in policy
+
+
+def test_cloud_admission_identity_executes_both_digest_pipelines(tmp_path):
+    configs = [tmp_path / name for name in ('deploy.env', 'app.env', 'native-startup.env')]
+    for path in configs:
+        path.write_text(f'fixture={path.name}\n')
+    configuration_input = ''.join(f'{hashlib.sha256(path.read_bytes()).hexdigest()}  {path}\n' for path in configs)
+    implementation = hashlib.sha256(b'reviewed tree\n').hexdigest()
+    expected = f'{implementation} {hashlib.sha256(configuration_input.encode()).hexdigest()} cluster-fixture'
+    script = r"""
+set -Eeuo pipefail
+source "$1"
+ROOT_DIR="$2"
+next_sha=reviewed
+cluster=cluster-fixture
+KAORI_DEPLOY_ENV_FILE="$3"
+KAORI_APP_ENV_FILE="$4"
+KAORI_NATIVE_STARTUP_ENV_FILE="$5"
+fail() { echo "$*" >&2; exit 1; }
+git() {
+  [[ "$1 $2 $3 $4 $5" = "-C $ROOT_DIR ls-tree -r $next_sha" ]] || return 99
+  printf 'reviewed tree\n'
+}
+native_cloud_upgrade_admission_identity
+"""
+    result = subprocess.run(
+        [
+            'bash',
+            '-c',
+            script,
+            'admission-digest',
+            str(SERVER / 'native-upgrade.sh'),
+            str(tmp_path),
+            *(str(path) for path in configs),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=5,
+    )
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == expected
