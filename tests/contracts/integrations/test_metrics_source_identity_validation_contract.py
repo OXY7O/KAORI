@@ -19,12 +19,20 @@ def test_minimum_metrics_validation_follows_the_existing_modal_tab_pattern() -> 
 
     assert 'Minimum Metrics Validation Example' in source
     assert 'Open Metrics Examples' in source
-    assert 'components/workspace_tabs.html' in source
+    setup = read('app/templates/integrations/components/_provider_setup_reference.html')
+    dialog = read('app/templates/integrations/components/_record_detail_modal.html')
+    controller = read('app/static/js/native_dialogs.js')
+
+    assert 'components/workspace_tabs.html' in setup
+    assert 'setup_reference.navigation(' in source
+    assert 'modal=true' in setup
     assert "('identity', 'Prometheus / Thanos Identity', 'fingerprint')" in source
     assert "('filesystem', 'Node Filesystem Relabel', 'hard-drive')" in source
-    assert 'role="dialog"' in source
-    assert 'aria-modal="true"' in source
-    assert 'x-teleport="body"' in source
+    assert 'record_modal.render(' in source
+    assert '<dialog id="{{ modal_id }}"' in dialog
+    assert 'aria-labelledby="{{ modal_id }}-title"' in dialog
+    assert 'dialog.showModal()' in controller
+    assert 'x-teleport="body"' not in source
     assert 'externalLabels:' in source
     assert 'targetLabel: cluster' in source
     assert 'replacement: k8s-production' in source
