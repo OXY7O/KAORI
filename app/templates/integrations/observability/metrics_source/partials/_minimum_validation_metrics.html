@@ -1,36 +1,15 @@
 {% import "integrations/components/_record_detail_modal.html" as record_modal %}
 {% import "integrations/components/_provider_setup_reference.html" as setup_reference %}
 <section class="overflow-hidden rounded-xl border border-outline-default bg-surface-card"
-         x-data="{ activeTab: 'identity', copied: '', setTab(tab) { this.activeTab = tab; }, moveTab(currentTab, direction, prefix) { const tabs = ['identity', 'filesystem']; const currentIndex = tabs.indexOf(currentTab); let nextIndex = currentIndex; if (direction === 'home') nextIndex = 0; else if (direction === 'end') nextIndex = tabs.length - 1; else nextIndex = (currentIndex + direction + tabs.length) % tabs.length; this.activeTab = tabs[nextIndex]; this.$nextTick(() => document.getElementById(`${prefix}-tab-${tabs[nextIndex]}`)?.focus()); }, copyText(target, label) { const node = this.$refs[target]; if (!node) return; navigator.clipboard?.writeText(node.textContent.trim()).then(() => { this.copied = label; window.setTimeout(() => { if (this.copied === label) this.copied = ''; }, 1800); }); } }"
+         data-kaori-provider-setup-reference="metrics-source"
+         x-data="{ activeTab: 'identity', setTab(tab) { this.activeTab = tab; }, moveTab(currentTab, direction, prefix) { const tabs = ['identity', 'filesystem']; const currentIndex = tabs.indexOf(currentTab); let nextIndex = currentIndex; if (direction === 'home') nextIndex = 0; else if (direction === 'end') nextIndex = tabs.length - 1; else nextIndex = (currentIndex + direction + tabs.length) % tabs.length; this.activeTab = tabs[nextIndex]; this.$nextTick(() => document.getElementById(`${prefix}-tab-${tabs[nextIndex]}`)?.focus()); } }"
          data-kaori-minimum-metrics-validation>
-    <header class="flex flex-col gap-3 border-b border-outline-subtle bg-surface-hover px-4 py-3 sm:flex-row sm:items-start sm:justify-between">
-        <div class="flex min-w-0 items-start gap-3">
-            <span class="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-brand-outline bg-kaori-soft text-kaori-primary dark:text-kaori-accent"
-                  aria-hidden="true">
-                <i data-lucide="tags" class="h-4 w-4"></i>
-            </span>
-            <div class="min-w-0">
-                <p class="text-sm font-semibold text-content-primary">Minimum Metrics Validation Example</p>
-                <p class="mt-1 text-xs leading-5 text-content-secondary">Keep cluster source identity and node filesystem identity explicit so Prometheus and Thanos bindings remain deterministic.</p>
-            </div>
-        </div>
-        <button type="button"
-                data-kaori-dialog-open data-dialog-target="minimum-metrics-setup-dialog"
-                class="inline-flex h-9 shrink-0 items-center justify-center gap-2 rounded-lg border border-outline-default bg-surface-card px-3 text-xs font-semibold text-content-secondary transition hover:border-outline-focus hover:bg-kaori-soft hover:text-kaori-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-outline-focus">
-            <i data-lucide="panel-top-open" class="h-3.5 w-3.5" aria-hidden="true"></i>
-            Open Metrics Examples
-        </button>
-    </header>
-    <div class="grid gap-px bg-outline-subtle sm:grid-cols-2">
-        <div class="bg-surface-card px-4 py-3">
-            <p class="text-xs font-semibold text-content-primary">Source Identity</p>
-            <p class="mt-1 text-xs leading-5 text-content-secondary"><code>cluster</code> must be query-visible on Kubernetes metrics and match the Metrics Source binding selector.</p>
-        </div>
-        <div class="bg-surface-card px-4 py-3">
-            <p class="text-xs font-semibold text-content-primary">Node Filesystem Identity</p>
-            <p class="mt-1 text-xs leading-5 text-content-secondary"><code>node</code> must carry Kubernetes <code>Node.name</code> on filesystem series; <code>instance</code> is endpoint identity only.</p>
-        </div>
-    </div>
+    {{ setup_reference.summary("tags", "Minimum Metrics Validation Example",
+        "Keep cluster source identity and node filesystem identity explicit so Prometheus and Thanos bindings remain deterministic.",
+        "Open Metrics Examples", [
+        ("Source Identity", "<code>cluster</code> must be query-visible on Kubernetes metrics and match the Metrics Source binding selector."|safe) ,
+    ("Node Filesystem Identity", "<code>node</code> must carry Kubernetes <code>Node.name</code> on filesystem series; <code>instance</code> is endpoint identity only."|safe)
+    ], dialog_id='minimum-metrics-setup-dialog') }}
     {% set setup_navigation %}
         <div data-kaori-metrics-validation-modal-tabs>
             {{ setup_reference.navigation([
@@ -47,44 +26,11 @@
         <div class="space-y-4" data-kaori-metrics-validation-modal-tab-panels>
             <section id="minimum-metrics-panel-identity"
                      aria-labelledby="minimum-metrics-tab-identity"
-                     class="overflow-hidden rounded-xl border border-outline-default bg-surface-card"
                      x-show="activeTab === 'identity'"
                      x-cloak
                      role="tabpanel">
-                <header class="flex flex-col gap-3 border-b border-outline-subtle px-4 py-4 sm:flex-row sm:items-start sm:justify-between">
-                    <div class="flex min-w-0 items-start gap-3">
-                        <span class="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-brand-outline bg-kaori-soft text-kaori-primary dark:text-kaori-accent"
-                              aria-hidden="true">
-                            <i data-lucide="fingerprint" class="h-4 w-4"></i>
-                        </span>
-                        <div class="min-w-0">
-                            <p class="text-sm font-semibold text-content-primary">Canonical Cluster Source Identity</p>
-                            <p class="mt-1 text-xs leading-5 text-content-secondary">Expose one stable, query-visible <code>cluster</code> label on Kubernetes metrics. When Thanos is used, preserve the same identity with Prometheus external labels.</p>
-                        </div>
-                    </div>
-                    <button type="button"
-                            @click="copyText('metricsIdentity', 'identity')"
-                            class="inline-flex h-9 shrink-0 items-center justify-center gap-2 rounded-lg border border-outline-default bg-surface-card px-3 text-xs font-semibold text-content-secondary transition hover:border-brand-outline hover:bg-kaori-soft hover:text-kaori-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-outline-focus">
-                        <i data-lucide="copy" class="h-3.5 w-3.5" aria-hidden="true"></i>
-                        <span x-text="copied === 'identity' ? 'Copied' : 'Copy Helm Values'">Copy Helm Values</span>
-                    </button>
-                </header>
-                <div class="grid gap-px bg-outline-subtle sm:grid-cols-3">
-                    <div class="bg-surface-card px-4 py-3">
-                        <p class="text-xs font-semibold text-content-muted">Query Label</p>
-                        <p class="mt-1 text-xs font-medium text-content-primary">cluster = stable cluster name</p>
-                    </div>
-                    <div class="bg-surface-card px-4 py-3">
-                        <p class="text-xs font-semibold text-content-muted">Direct Prometheus</p>
-                        <p class="mt-1 text-xs font-medium text-content-primary">Scrape target label required</p>
-                    </div>
-                    <div class="bg-surface-card px-4 py-3">
-                        <p class="text-xs font-semibold text-content-muted">Thanos</p>
-                        <p class="mt-1 text-xs font-medium text-content-primary">External label preserved</p>
-                    </div>
-                </div>
-                <div class="max-h-[24rem] overflow-auto bg-kaori-primary-dark p-4">
-                    <pre x-ref="metricsIdentity" class="min-w-max whitespace-pre text-xs leading-5 text-brand-foreground"><code># kube-prometheus-stack values.yaml
+                {% set example_value -%}
+# kube-prometheus-stack values.yaml
 # A. Direct Prometheus: make cluster query-visible on Kubernetes metrics.
 kube-state-metrics:
   prometheus:
@@ -113,9 +59,16 @@ prometheus-node-exporter:
 prometheus:
   prometheusSpec:
     externalLabels:
-      cluster: k8s-production</code></pre>
-                </div>
-                <div class="border-t border-outline-subtle bg-surface-subtle px-4 py-3">
+      cluster: k8s-production
+                {%- endset %}
+                {% call setup_reference.example("Canonical Cluster Source Identity",
+                    "Expose one stable, query-visible <code>cluster</code> label on Kubernetes metrics. When Thanos is used, preserve the same identity with Prometheus external labels."|safe,
+                    value=example_value, copy_label="Copy Helm Values", icon="fingerprint", facts=[
+                    ("Query Label", "cluster = stable cluster name"),
+                    ("Direct Prometheus", "Scrape target label required"),
+                    ("Thanos", "External label preserved")
+                ]) %}
+                    <div class="border-t border-outline-subtle bg-surface-subtle px-4 py-3">
                     <div class="flex items-start gap-3">
                         <i data-lucide="info"
                            class="mt-0.5 h-4 w-4 shrink-0 text-kaori-primary dark:text-kaori-accent"
@@ -126,47 +79,15 @@ prometheus:
                         </div>
                     </div>
                 </div>
+                {% endcall %}
             </section>
             <section id="minimum-metrics-panel-filesystem"
                      aria-labelledby="minimum-metrics-tab-filesystem"
-                     class="overflow-hidden rounded-xl border border-outline-default bg-surface-card"
                      x-show="activeTab === 'filesystem'"
                      x-cloak
                      role="tabpanel">
-                <header class="flex flex-col gap-3 border-b border-outline-subtle px-4 py-4 sm:flex-row sm:items-start sm:justify-between">
-                    <div class="flex min-w-0 items-start gap-3">
-                        <span class="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-brand-outline bg-kaori-soft text-kaori-primary dark:text-kaori-accent"
-                              aria-hidden="true">
-                            <i data-lucide="hard-drive" class="h-4 w-4"></i>
-                        </span>
-                        <div class="min-w-0">
-                            <p class="text-sm font-semibold text-content-primary">Canonical Node Filesystem Relabel</p>
-                            <p class="mt-1 text-xs leading-5 text-content-secondary">Relabel node-exporter targets so filesystem metrics carry the exact Kubernetes <code>Node.name</code> in the <code>node</code> label.</p>
-                        </div>
-                    </div>
-                    <button type="button"
-                            @click="copyText('filesystemRelabel', 'filesystem')"
-                            class="inline-flex h-9 shrink-0 items-center justify-center gap-2 rounded-lg border border-outline-default bg-surface-card px-3 text-xs font-semibold text-content-secondary transition hover:border-brand-outline hover:bg-kaori-soft hover:text-kaori-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-outline-focus">
-                        <i data-lucide="copy" class="h-3.5 w-3.5" aria-hidden="true"></i>
-                        <span x-text="copied === 'filesystem' ? 'Copied' : 'Copy Relabel Example'">Copy Relabel Example</span>
-                    </button>
-                </header>
-                <div class="grid gap-px bg-outline-subtle sm:grid-cols-3">
-                    <div class="bg-surface-card px-4 py-3">
-                        <p class="text-xs font-semibold text-content-muted">Required Label</p>
-                        <p class="mt-1 text-xs font-medium text-content-primary">node = Kubernetes Node.name</p>
-                    </div>
-                    <div class="bg-surface-card px-4 py-3">
-                        <p class="text-xs font-semibold text-content-muted">Required Pair</p>
-                        <p class="mt-1 text-xs font-medium text-content-primary">size + avail on same node/mountpoint</p>
-                    </div>
-                    <div class="bg-surface-card px-4 py-3">
-                        <p class="text-xs font-semibold text-content-muted">Mount Preference</p>
-                        <p class="mt-1 text-xs font-medium text-content-primary">/var, fallback /</p>
-                    </div>
-                </div>
-                <div class="max-h-[24rem] overflow-auto bg-kaori-primary-dark p-4">
-                    <pre x-ref="filesystemRelabel" class="min-w-max whitespace-pre text-xs leading-5 text-brand-foreground"><code># kube-prometheus-stack values.yaml
+                {% set example_value -%}
+# kube-prometheus-stack values.yaml
 prometheus-node-exporter:
   prometheus:
     monitor:
@@ -181,9 +102,16 @@ prometheus-node-exporter:
 
 # The same cluster label must also be query-visible on kube-state-metrics
 # and kubelet/cAdvisor scrape targets. The node-exporter ServiceMonitor discovers the DaemonSet pod node and copies
-# that Kubernetes node name into the canonical node label.</code></pre>
-                </div>
-                <div class="border-t border-outline-subtle bg-surface-subtle px-4 py-3">
+# that Kubernetes node name into the canonical node label.
+                {%- endset %}
+                {% call setup_reference.example("Canonical Node Filesystem Relabel",
+                    "Relabel node-exporter targets so filesystem metrics carry the exact Kubernetes <code>Node.name</code> in the <code>node</code> label."|safe,
+                    value=example_value, copy_label="Copy Relabel Example", icon="hard-drive", facts=[
+                    ("Required Label", "node = Kubernetes Node.name"),
+                    ("Required Pair", "size + avail on same node/mountpoint"),
+                    ("Mount Preference", "/var, fallback /")
+                ]) %}
+                    <div class="border-t border-outline-subtle bg-surface-subtle px-4 py-3">
                     <div class="flex items-start gap-3">
                         <i data-lucide="info"
                            class="mt-0.5 h-4 w-4 shrink-0 text-kaori-primary dark:text-kaori-accent"
@@ -194,6 +122,7 @@ prometheus-node-exporter:
                         </div>
                     </div>
                 </div>
+                {% endcall %}
             </section>
         </div>
     {% endcall %}

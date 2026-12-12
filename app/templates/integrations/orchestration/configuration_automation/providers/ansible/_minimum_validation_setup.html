@@ -1,5 +1,4 @@
 {% import "integrations/components/_record_detail_modal.html" as record_modal %}
-{% import "integrations/components/_provider_capability_detail.html" as capability_detail %}
 {% import "integrations/components/_provider_setup_reference.html" as setup_reference %}
 {% import "components/section_link_button.html" as section_link_button %}
 {% set setup_tabs = [('source', 'Baseline Source Access', 'git-commit'), ('execution', 'Remote Execution Access', 'lock-keyhole')] %}
@@ -54,10 +53,10 @@
                      aria-labelledby="ansible-setup-tab-source"
                      x-show="activeTab === 'source'"
                      class="space-y-4">
-                {{ capability_detail.verification_panel('Baseline · Source Validation',
+                {{ setup_reference.example('Baseline · Source Validation',
                                 'Register and validate the reviewed public source without external credentials or host privileges.',
                                 value=source_access|trim, copy_label='Copy Access Checklist',
-                                metadata=['Required · Source validation', 'Access · Public Git read-only']) }}
+                                facts=[("Required", "Source validation"), ("Access", "Public Git read-only")], wrap=true) }}
                 <div class="rounded-lg border border-outline-subtle bg-surface-subtle px-4 py-3"
                      data-kaori-ansible-source-validation-boundary>
                     <p class="text-xs font-semibold text-content-primary">Source Validation Procedure</p>
@@ -75,10 +74,10 @@
                      x-show="activeTab === 'execution'"
                      x-cloak
                      class="space-y-4">
-                {{ capability_detail.verification_panel('Remote Execution · Minimum Access Checklist',
+                {{ setup_reference.example('Remote Execution · Minimum Access Checklist',
                                 'Use the existing Kubernetes Lifecycle workspace for this connection. Source validation alone does not qualify any execution prerequisite.',
                                 value=execution_checklist|trim, copy_label='Copy Access Checklist',
-                                metadata=['Target · Non-production', 'Worker · Isolated automation', 'Admission · Independent']) }}
+                                facts=[("Target", "Non-production"), ("Worker", "Isolated automation"), ("Admission", "Independent")], wrap=true) }}
                 {% if setup_reference_context.workspace_url %}
                     <div class="flex justify-end" data-kaori-ansible-setup-workspace-action>
                         {{ section_link_button.render(setup_reference_context.workspace_url, 'Open Infrastructure Automation', icon='arrow-right') }}

@@ -154,7 +154,7 @@ def test_frontpage_choose_form_and_four_tab_detail_render_with_violet_components
     assert 'aria-controls="ansible-setup-panel-source"' in allowed_configuration
     assert 'aria-controls="ansible-setup-panel-execution"' in allowed_configuration
     guide = allowed_configuration.split('id="ansible-minimum-validation-setup-dialog"', 1)[1].split('</dialog>', 1)[0]
-    assert guide.count('data-kaori-provider-capability-technical-check') == 2
+    assert guide.count('data-kaori-provider-setup-example') == 2
     assert 'Registered Source Evidence' not in guide
     assert 'Baseline · Source Validation' in guide
     assert 'data-kaori-tab-variant="compact-segmented"' in guide

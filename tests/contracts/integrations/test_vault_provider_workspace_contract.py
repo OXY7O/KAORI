@@ -468,7 +468,7 @@ def test_vault_policy_guide_and_capability_explorer_reuse_shared_kaori_contracts
     assert 'setup_reference.summary(' in policy
     assert 'setup_reference.navigation(' in policy
     assert 'navigation_html=policy_navigation' in policy
-    assert policy.count('capability_detail.verification_panel(') == 3
+    assert policy.count('setup_reference.example(') == 3
     for tab in ('baseline', 'mounts', 'metadata'):
         assert f'id="vault-policy-panel-{tab}"' in policy
         assert f'aria-labelledby="vault-policy-tab-{tab}"' in policy

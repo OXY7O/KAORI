@@ -1461,3 +1461,9 @@ remote access; registered Git evidence belongs to Configuration, not the
 permission guide. No guide creates a grant or attests execution readiness.
 Validate seven existing provider guides in desktop/mobile, light/dark and
 keyboard UAT. Other record-detail dialogs and page-level tabs are unchanged.
+All seven references use the same setup-specific summary, navigation and
+example macros in `_provider_setup_reference.html`. The example owns the
+header, scope facts, bounded code surface and clipboard feedback (including
+unavailable clipboard). Provider-specific boundaries and literal examples
+remain in their provider templates. Capability evidence dialogs retain their
+separate verification-panel implementation; setup guides are not evidence.

@@ -1,36 +1,15 @@
 {% import "integrations/components/_record_detail_modal.html" as record_modal %}
 {% import "integrations/components/_provider_setup_reference.html" as setup_reference %}
 <section class="overflow-hidden rounded-xl border border-outline-default bg-surface-card"
+         data-kaori-provider-setup-reference="github"
          data-kaori-github-minimum-validation-permissions
-         x-data="{ activeTab: 'baseline', copied: '', setTab(tab) { this.activeTab = tab; }, moveTab(currentTab, direction, prefix) { const tabs = ['baseline', 'governance']; const currentIndex = tabs.indexOf(currentTab); let nextIndex = currentIndex; if (direction === 'home') nextIndex = 0; else if (direction === 'end') nextIndex = tabs.length - 1; else nextIndex = (currentIndex + direction + tabs.length) % tabs.length; this.activeTab = tabs[nextIndex]; this.$nextTick(() => document.getElementById(prefix + '-tab-' + tabs[nextIndex])?.focus()); }, copyText(target, label) { const node = this.$refs[target]; if (!node) return; navigator.clipboard?.writeText(node.textContent.trim()).then(() => { this.copied = label; window.setTimeout(() => { if (this.copied === label) this.copied = ''; }, 1800); }); } }">
-    <header class="flex flex-col gap-3 border-b border-outline-subtle bg-surface-hover px-4 py-3 sm:flex-row sm:items-start sm:justify-between">
-        <div class="flex min-w-0 items-start gap-3">
-            <span class="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-brand-outline bg-kaori-soft text-kaori-primary dark:text-kaori-accent"
-                  aria-hidden="true">
-                <i data-lucide="shield-check" class="h-4 w-4"></i>
-            </span>
-            <div class="min-w-0">
-                <p class="text-sm font-semibold text-content-primary">Minimum Validation GitHub Permission Example</p>
-                <p class="mt-1 text-xs leading-5 text-content-secondary">Keep baseline installation validation permissions separate from optional capability and governance grants.</p>
-            </div>
-        </div>
-        <button type="button"
-                data-kaori-dialog-open data-dialog-target="github-minimum-permissions-setup-dialog"
-                class="inline-flex h-9 shrink-0 items-center justify-center gap-2 rounded-lg border border-outline-default bg-surface-card px-3 text-xs font-semibold text-content-secondary transition hover:border-outline-focus hover:bg-kaori-soft hover:text-kaori-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-outline-focus">
-            <i data-lucide="panel-top-open" class="h-3.5 w-3.5" aria-hidden="true"></i>
-            Open Permission Examples
-        </button>
-    </header>
-    <div class="grid gap-px bg-outline-subtle sm:grid-cols-2">
-        <div class="bg-surface-card px-4 py-3">
-            <p class="text-xs font-semibold text-content-primary">Baseline Validation Permissions</p>
-            <p class="mt-1 text-xs leading-5 text-content-secondary">Metadata and Contents read access support installation validation and exact source revision evidence. No write permission is required.</p>
-        </div>
-        <div class="bg-surface-card px-4 py-3">
-            <p class="text-xs font-semibold text-content-primary">Optional Governance Permissions</p>
-            <p class="mt-1 text-xs leading-5 text-content-secondary">Additional read-only scopes depend on enabled capabilities. Privileged changes require separate explicit approval on GitHub.</p>
-        </div>
-    </div>
+         x-data="{ activeTab: 'baseline', setTab(tab) { this.activeTab = tab; }, moveTab(currentTab, direction, prefix) { const tabs = ['baseline', 'governance']; const currentIndex = tabs.indexOf(currentTab); let nextIndex = currentIndex; if (direction === 'home') nextIndex = 0; else if (direction === 'end') nextIndex = tabs.length - 1; else nextIndex = (currentIndex + direction + tabs.length) % tabs.length; this.activeTab = tabs[nextIndex]; this.$nextTick(() => document.getElementById(prefix + '-tab-' + tabs[nextIndex])?.focus()); } }">
+    {{ setup_reference.summary("shield-check", "Minimum Validation GitHub Permission Example",
+        "Keep baseline installation validation permissions separate from optional capability and governance grants.",
+        "Open Permission Examples", [
+        ("Baseline Validation Permissions", "Metadata and Contents read access support installation validation and exact source revision evidence. No write permission is required.") ,
+    ("Optional Governance Permissions", "Additional read-only scopes depend on enabled capabilities. Privileged changes require separate explicit approval on GitHub.")
+    ], dialog_id='github-minimum-permissions-setup-dialog') }}
     {% set setup_navigation %}
         <div data-kaori-github-permission-tabs>
             {{ setup_reference.navigation([
@@ -47,97 +26,32 @@
         <div class="space-y-4" data-kaori-github-permission-panels>
             <section id="github-minimum-permissions-panel-baseline"
                      aria-labelledby="github-minimum-permissions-tab-baseline"
-                     class="overflow-hidden rounded-xl border border-outline-default bg-surface-card"
                      x-show="activeTab === 'baseline'"
                      x-cloak
                      role="tabpanel">
-                <header class="flex flex-col gap-3 border-b border-outline-subtle px-4 py-4 sm:flex-row sm:items-start sm:justify-between">
-                    <div class="flex min-w-0 items-start gap-3">
-                        <span class="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-brand-outline bg-kaori-soft text-kaori-primary dark:text-kaori-accent"
-                              aria-hidden="true">
-                            <i data-lucide="shield-check" class="h-4 w-4"></i>
-                        </span>
-                        <div class="min-w-0">
-                            <div class="flex flex-wrap items-center gap-2">
-                                <p class="text-sm font-semibold text-content-primary">Baseline Validation Permissions</p>
-                                <span class="inline-flex min-h-6 items-center rounded-md border border-outline-subtle bg-status-normal-soft px-2 text-xs font-semibold text-status-normal-text">Recommended Baseline</span>
-                            </div>
-                            <p class="mt-1 text-xs leading-5 text-content-secondary">Metadata and Contents: read required; inventory needs synchronization.</p>
-                        </div>
-                    </div>
-                    <button type="button"
-                            @click="copyText('baselinePermissions', 'baseline')"
-                            class="inline-flex h-9 shrink-0 items-center justify-center gap-2 rounded-lg border border-outline-default bg-surface-card px-3 text-xs font-semibold text-content-secondary transition hover:border-brand-outline hover:bg-kaori-soft hover:text-kaori-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-outline-focus">
-                        <i data-lucide="copy" class="h-3.5 w-3.5" aria-hidden="true"></i>
-                        <span x-text="copied === 'baseline' ? 'Copied' : 'Copy Baseline JSON'">Copy Baseline JSON</span>
-                    </button>
-                </header>
-                <div class="grid gap-px bg-outline-subtle sm:grid-cols-3">
-                    <div class="bg-surface-card px-4 py-3">
-                        <p class="text-xs font-semibold text-content-muted">Scope</p>
-                        <p class="mt-1 text-xs font-medium text-content-primary">Repositories granted to the installation</p>
-                    </div>
-                    <div class="bg-surface-card px-4 py-3">
-                        <p class="text-xs font-semibold text-content-muted">Permission Model</p>
-                        <p class="mt-1 text-xs font-medium text-content-primary">Metadata + Contents (read-only)</p>
-                    </div>
-                    <div class="bg-surface-card px-4 py-3">
-                        <p class="text-xs font-semibold text-content-muted">Sensitive Access</p>
-                        <p class="mt-1 text-xs font-medium text-content-primary">Secrets, administration and write grants excluded</p>
-                    </div>
-                </div>
-                <div class="max-h-[26rem] overflow-auto bg-kaori-primary-dark p-4">
-                    <pre x-ref="baselinePermissions" class="min-w-max whitespace-pre text-xs leading-5 text-brand-foreground"><code>{
+                {% set example_value -%}
+{
   "permissions": {
     "metadata": "read",
     "contents": "read"
   }
-}</code></pre>
-                </div>
+}
+                {%- endset %}
+                {{ setup_reference.example("Baseline Validation Permissions",
+                    "Metadata and Contents: read required; inventory needs synchronization.",
+                    value=example_value, copy_label="Copy Baseline JSON", icon="shield-check", classification="Recommended Baseline", facts=[
+                    ("Scope", "Repositories granted to the installation"),
+                    ("Permission Model", "Metadata + Contents (read-only)"),
+                    ("Sensitive Access", "Secrets, administration and write grants excluded")
+                ]) }}
             </section>
             <section id="github-minimum-permissions-panel-governance"
                      aria-labelledby="github-minimum-permissions-tab-governance"
-                     class="overflow-hidden rounded-xl border border-outline-default bg-surface-card"
                      x-show="activeTab === 'governance'"
                      x-cloak
                      role="tabpanel">
-                <header class="flex flex-col gap-3 border-b border-outline-subtle px-4 py-4 sm:flex-row sm:items-start sm:justify-between">
-                    <div class="flex min-w-0 items-start gap-3">
-                        <span class="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-status-warning/20 bg-status-warning-soft text-status-warning-text"
-                              aria-hidden="true">
-                            <i data-lucide="key-round" class="h-4 w-4"></i>
-                        </span>
-                        <div class="min-w-0">
-                            <div class="flex flex-wrap items-center gap-2">
-                                <p class="text-sm font-semibold text-content-primary">Optional Governance Permissions</p>
-                                <span class="inline-flex min-h-6 items-center rounded-md border border-status-warning/20 bg-status-warning-soft px-2 text-xs font-semibold text-status-warning-text">Capability Dependent</span>
-                            </div>
-                            <p class="mt-1 text-xs leading-5 text-content-secondary">Optional capabilities use approved read scopes; no write access.</p>
-                        </div>
-                    </div>
-                    <button type="button"
-                            @click="copyText('governancePermissions', 'governance')"
-                            class="inline-flex h-9 shrink-0 items-center justify-center gap-2 rounded-lg border border-outline-default bg-surface-card px-3 text-xs font-semibold text-content-secondary transition hover:border-brand-outline hover:bg-kaori-soft hover:text-kaori-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-outline-focus">
-                        <i data-lucide="copy" class="h-3.5 w-3.5" aria-hidden="true"></i>
-                        <span x-text="copied === 'governance' ? 'Copied' : 'Copy Optional JSON'">Copy Optional JSON</span>
-                    </button>
-                </header>
-                <div class="grid gap-px bg-outline-subtle sm:grid-cols-3">
-                    <div class="bg-surface-card px-4 py-3">
-                        <p class="text-xs font-semibold text-content-muted">Scope</p>
-                        <p class="mt-1 text-xs font-medium text-content-primary">Approved installation and capabilities</p>
-                    </div>
-                    <div class="bg-surface-card px-4 py-3">
-                        <p class="text-xs font-semibold text-content-muted">Permission Model</p>
-                        <p class="mt-1 text-xs font-medium text-content-primary">PRs, Actions, Checks, Deployments · read</p>
-                    </div>
-                    <div class="bg-surface-card px-4 py-3">
-                        <p class="text-xs font-semibold text-content-muted">Approval Boundary</p>
-                        <p class="mt-1 text-xs font-medium text-content-primary">Privileged access requires separate approval</p>
-                    </div>
-                </div>
-                <div class="max-h-[22rem] overflow-auto bg-kaori-primary-dark p-4">
-                    <pre x-ref="governancePermissions" class="min-w-max whitespace-pre text-xs leading-5 text-brand-foreground"><code>{
+                {% set example_value -%}
+{
   "permissions": {
     "metadata": "read",
     "contents": "read",
@@ -146,9 +60,16 @@
     "checks": "read",
     "deployments": "read"
   }
-}</code></pre>
-                </div>
-                <div class="border-t border-outline-subtle bg-status-warning-soft px-4 py-3">
+}
+                {%- endset %}
+                {% call setup_reference.example("Optional Governance Permissions",
+                    "Optional capabilities use approved read scopes; no write access.",
+                    value=example_value, copy_label="Copy Optional JSON", icon="key-round", classification="Capability Dependent", facts=[
+                    ("Scope", "Approved installation and capabilities"),
+                    ("Permission Model", "PRs, Actions, Checks, Deployments · read"),
+                    ("Approval Boundary", "Privileged access requires separate approval")
+                ]) %}
+                    <div class="border-t border-outline-subtle bg-status-warning-soft px-4 py-3">
                     <div class="flex items-start gap-3">
                         <i data-lucide="triangle-alert"
                            class="mt-0.5 h-4 w-4 shrink-0 text-status-warning-text"
@@ -159,6 +80,7 @@
                         </div>
                     </div>
                 </div>
+                {% endcall %}
             </section>
         </div>
     {% endcall %}
