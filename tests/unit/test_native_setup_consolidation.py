@@ -418,6 +418,8 @@ def test_post_beat_cloud_finalize_preserves_original_identity():
         ('kaori-app-cloud', 'web', '--native-upgrade', 'private\nedge-public', 'kaori-web', False),
         ('kaori-app-cloud', 'web', '--native-cloud-upgrade-preflight', 'private\nedge-public', 'kaori-web', True),
         ('kaori-app-cloud', 'worker', '--native-cloud-upgrade-preflight', 'private\nedge-public', 'kaori-web', False),
+        ('kaori-app-cloud', 'web', '--native-cloud-upgrade', 'private\nedge-public', 'kaori-web', True),
+        ('kaori-app-cloud', 'worker', '--native-cloud-upgrade', 'private\nedge-public', 'kaori-web', False),
     ],
 )
 def test_native_service_network_identity(project, service, action, networks, aliases, allowed):

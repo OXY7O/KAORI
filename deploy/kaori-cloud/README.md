@@ -90,6 +90,26 @@ migrations or activate a release. Its success marker explicitly states
 requires unchanged deployment authority. The first actual Cloud upgrade and
 unattended delivery remain fenced pending #6295/#6282 acceptance.
 
+## Native Cloud upgrade execution candidate (#6295)
+
+The integrated lower-level `--native-cloud-upgrade` action is a candidate,
+not an operationally admitted deployment. It reuses candidate preflight,
+physical capture and isolated replay, then repins only the application
+release, runs the existing migration/validation path, starts web and ten
+workers before Beat, and commits exact new qualification. Infrastructure
+container identities, startup selectors and provider UUID/seal are preserved.
+Every previous qualification, physical-derived archive and transition remains
+in private per-checkpoint history; failure retains the global fences.
+
+An independent reviewed recovery admission is required before this action
+can enter writer drain. The root-owned `native-cloud-upgrade-admission`
+policy is bound to the implementation tree, unchanged configuration and
+provider UUID, and the reviewed #6295 evidence comment. It is an operator
+approval policy, not a recovery proof or a CI-generated receipt. **Keep it
+absent until independent physical recovery and permanent-source recovery
+handling are accepted.** Do not configure automatic staging yet. The
+existing isolated one-shot upgrade and offline restore are unchanged.
+
 ## Routine release checkpoint boundary (#6295)
 
 The existing paired checkpoint remains a quiesced application/provider backup.
