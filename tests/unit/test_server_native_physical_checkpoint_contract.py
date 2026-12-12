@@ -21,7 +21,8 @@ SERVER = ROOT / 'deploy/server'
         ('kaori-app-uat-recovery-source-a', 'false', 'false', 'false', '5001', False),
     ],
 )
-def test_physical_checkpoint_source_scope(tmp_path, project, external, report, archive, port, allowed):
+@pytest.mark.parametrize('action', ['--native-physical-checkpoint-qualification', '--native-physical-restore-proof'])
+def test_physical_checkpoint_source_scope(tmp_path, project, external, report, archive, port, allowed, action):
     app = tmp_path / 'app.env'
     app.write_text(f'KAORI_PUBLIC_BASE_URL=https://{project}.invalid\n')
     source = SERVER / 'native-physical-checkpoint.sh'
@@ -35,14 +36,14 @@ archive_active="$5"
 KAORI_LOCAL_WEB_PORT="$6"
 KAORI_APP_ENV_FILE="$7"
 report_database_profile=false
-action=--native-physical-checkpoint-qualification
+action="$8"
 KAORI_NETWORK_NAME="$project"
 KAORI_COMPOSE_PROJECT="$project"
 fail() { echo "$*" >&2; exit 1; }
 require_native_physical_source
 """
     result = subprocess.run(
-        ['bash', '-c', command, 'physical', str(source), project, external, report, archive, port, str(app)],
+        ['bash', '-c', command, 'physical', str(source), project, external, report, archive, port, str(app), action],
         capture_output=True,
         text=True,
         check=False,
