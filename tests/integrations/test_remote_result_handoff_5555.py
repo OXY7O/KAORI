@@ -9,7 +9,12 @@ import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from app.common.credential_version_proof import canonical_statement
-from app.infrastructure_automation.remote_preflight_facts import RemoteFactsReview, RemoteFactsTarget, RemoteLinuxFacts
+from app.infrastructure_automation.remote_preflight_facts import (
+    RemoteFactsReview,
+    RemoteFactsStream,
+    RemoteFactsTarget,
+    RemoteLinuxFacts,
+)
 from app.infrastructure_automation.remote_result_handoff import (
     RemoteResultBinding,
     verify_remote_result_handoff,
@@ -142,6 +147,8 @@ def test_signature_time_size_and_authority_denials():
         ('CentOSStream', '9', 'dnf', False),
         ('CentOS', '10', 'dnf', False),
         ('CentOSStream', '10', 'apt', False),
+        ('CentOSStream', '10', 'yum', False),
+        ('OracleLinux', '9', 'yum', True),
     ],
 )
 def test_signed_centos_stream_support_is_recomputed(distribution, release, manager, expected):
@@ -156,3 +163,71 @@ def test_signed_centos_stream_support_is_recomputed(distribution, release, manag
     payload['facts']['hosts'][0]['os_supported'] = not expected
     with pytest.raises(AutomationPilotDenied):
         _verify(key, _wire(key, payload))
+
+
+@pytest.mark.parametrize(
+    ('stream_release', 'worker_memory_mib', 'worker_os_supported', 'worker_capacity_sufficient'),
+    [
+        ('Stream', 4096, True, True),
+        (None, 4096, False, True),
+        ('Stream', 4095, True, False),
+        ('Stream', 3622, True, False),
+    ],
+    ids=['all-evidence-exact', 'missing-worker-release', 'worker-below-floor', 'earlier-pilot-memory'],
+)
+def test_centos_stream_pilot_round_trips_through_signed_handoff(
+    stream_release, worker_memory_mib, worker_os_supported, worker_capacity_sufficient
+):
+    stream = RemoteFactsStream(_TARGETS)
+    for target in _TARGETS:
+        affected_worker = target == _TARGETS[-1]
+        facts = {
+            'ansible_distribution': 'CentOS',
+            'ansible_distribution_version': '10',
+            'ansible_distribution_major_version': '10',
+            'ansible_kernel': '6.12.0',
+            'ansible_architecture': 'x86_64',
+            'ansible_pkg_mgr': 'dnf',
+            'ansible_python_version': '3.12.0',
+            'ansible_processor_vcpus': 2,
+            'ansible_memtotal_mb': worker_memory_mib if affected_worker else 4096,
+            'ansible_effective_user_id': 1000,
+            'ansible_mounts': [{'mount': '/', 'size_total': 40 * 1024**3, 'size_available': 20 * 1024**3}],
+        }
+        release = stream_release if affected_worker else 'Stream'
+        if release is not None:
+            facts['ansible_distribution_release'] = release
+        assert (
+            stream.event_handler(
+                {
+                    'event': 'runner_on_ok',
+                    'event_data': {
+                        'host': target.alias,
+                        'task_action': 'ansible.builtin.setup',
+                        'res': {'changed': False, 'ansible_facts': facts},
+                    },
+                }
+            )
+            is False
+        )
+    assert (
+        stream.event_handler(
+            {
+                'event': 'playbook_on_stats',
+                'event_data': {'ok': {target.alias: 1 for target in _TARGETS}, 'changed': {}},
+            }
+        )
+        is False
+    )
+    observed = stream.finish(status='successful', rc=0)
+    key = Ed25519PrivateKey.generate()
+    payload = {**_payload(), 'facts': observed.committed_summary()}
+    result = _verify(key, _wire(key, payload))
+    assert result.facts == observed
+    assert all(host.os_distribution == 'CentOSStream' for host in result.facts.hosts[:-1])
+    worker = result.facts.hosts[-1]
+    assert worker.os_distribution == ('CentOSStream' if worker_os_supported else 'CentOS')
+    assert worker.os_supported is worker_os_supported
+    assert worker.capacity_sufficient is worker_capacity_sufficient
+    assert result.facts.committed_summary()['full_preflight_verified'] is False
+    assert result.execution_authorized is False

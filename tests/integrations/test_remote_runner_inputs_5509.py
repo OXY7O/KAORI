@@ -63,6 +63,7 @@ def test_fixed_inputs_without_environment_inheritance(artifacts, monkeypatch):
     snapshot, ssh = artifacts
     monkeypatch.setenv('ANSIBLE_CONFIG', '/foreign')
     monkeypatch.setenv('ANSIBLE_SSH_ARGS', 'foreign')
+    monkeypatch.setenv('ANSIBLE_SSH_USETTY', 'True')
     monkeypatch.setenv('FIXTURE_TOKEN', 'secret')
     with service.prepare_remote_runner_inputs(snapshot, ssh, _TARGETS) as result:
         root = result.private_data_dir
@@ -75,6 +76,7 @@ def test_fixed_inputs_without_environment_inheritance(artifacts, monkeypatch):
         assert root.parent == ssh.config.parent.parent
         assert env['ANSIBLE_CONFIG'] == str(snapshot.root / 'ansible/ansible.cfg')
         assert env['ANSIBLE_SSH_ARGS'] == ssh.ssh_args
+        assert env['ANSIBLE_SSH_USETTY'] == 'False'
         assert env['ANSIBLE_HOST_KEY_CHECKING'] == 'True'
         assert env['ANSIBLE_SSH_COMMON_ARGS'] == env['ANSIBLE_SSH_EXTRA_ARGS'] == ''
         assert 'FIXTURE_TOKEN' not in env

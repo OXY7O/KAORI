@@ -221,6 +221,67 @@ open SSH, retrieve credentials or produce a signature. The stock
 Dev Container runServices do not start the dedicated automation worker;
 do not repurpose another queue or treat a web shell as worker attestation.
 
+### Independent runtime admission evidence (#4799)
+
+The internal admission reader verifies an independent signed decision against
+the current locked activation request, three-host preparation and exact worker
+measurement. The selector binds the existing profile and remote candidate
+pins, worker and runtime identities, maker/checker, and the preparation and
+measurement fingerprints. The admission key must be distinct from the
+measurement key and from a credential-transition key when present. The
+canonical receipt must be time-bounded by the current preparation and name
+source-acceptance and target-authority references. They are issuer assertions,
+not claims that the UI, a Draft or a successful QA run supplied approval.
+
+For offline Dev Container verification, run the existing activation,
+preparation and measurement suites plus
+`tests/integrations/test_remote_runtime_admission_4799.py`. Check that missing
+or rotated authority, changed preparation, wrong source and stale receipt
+produce no evidence. Even a valid fixture receipt cannot activate a
+connection, dispatch a worker, authorize SSH or allow mutation. Source
+acceptance, actual worker/target authority and a separately reviewed atomic
+consumer are prerequisites for real pilot access; do not seed a test signer
+or manually toggle the connection to bypass them.
+
+The private one-use staging boundary locks the exact existing activation
+request in a caller-owned PostgreSQL Read Committed transaction before
+checking for an earlier audit marker. It re-reads current evidence after
+locking and again after staging the marker; a withdrawn or drifted receipt
+rolls back the savepoint. Concurrent consumers serialize on the request.
+The private facts job writer pairs the marker with a canonical JobExecution
+and subscriber in the same savepoint. The new row has one attempt, a
+short expiry, no Celery task ID and an explicit not-dispatched state.
+The private worker claim revalidates independent evidence for the
+trusted worker/runtime identities, locks the exact job and compares
+its payload with the consumption audit. An existing claim, changed
+job or audit, expiry, or withdrawn authority denies. The job remains
+undispatched after the claim. The private attempt preparation revalidates
+the job, one-use marker, exact worker claim and pinned source. It derives
+a fresh nonce and the existing result binding from that same job, the
+ordered target set and current runtime measurement. The private state writer
+persists one selected nonce with the attempt audit, leaves the job queued
+without a task ID, and rejects replacing the attempt. The private start
+recorder requires the independently issued result key to sign a proof
+bound to the exact job binding, trusted task ID, and key receipt. It
+records one start in the owning transaction without launching or
+dispatching anything. Result intake re-derives the locked context and
+requires the same key receipt and start record. It stages authenticated
+output as **partial evidence** and rolls back when authority changes.
+These helpers do not commit, launch a worker, issue keys, or enable the
+connection. Retain the audit records through the request lifetime.
+
+Run `tests/integrations/test_remote_runtime_consumption_4799.py` using a
+disposable PostgreSQL database with `KAORI_QA_POSTGRES_RUNTIME_ADMISSION=1`.
+The fixture verifies one winner under concurrent attempts, committed replay
+denial, and atomic rollback of marker and job on persistence failure or
+withdrawal. It also verifies worker-identity mismatch, job and audit
+drift, expired jobs, claim withdrawal and competing claims. It checks a
+synthetic Ed25519 result against the persisted binding and rejects a
+different job, task, attempt nonce, or revoked authority. Its worker
+signs the start with an ephemeral test key, then signs the result; a
+different key or missing key receipt cannot start the job. This tests
+the database lifecycle, not a live worker or SSH connection.
+
 ### Runtime activation request boundary (#5466)
 
 The internal `request_remote_runtime_activation` service now records a
@@ -874,6 +935,16 @@ at exact reviewed head `9e2ca3e636a0d088eddc195fefe8733f5eee979a`
 `2159f02f5d73daeb38843bd3435984486225fae6`. This supersedes the older
 pending-source-review statements above. The operation manifest remains
 disabled; source acceptance is not execution authority.
+
+Operations #11 was subsequently accepted source-only at
+`db4986b20a0049c1b735669fa672c91e264b5376`, preserving the exact
+tree of Doni-reviewed head `9d038c2d86487647ea831b0a0730dc8fe42b60fe`
+and the content tested by Source QA 48776305862. The Application
+review pin now uses that merged revision and the exact new read-only
+playbook blob; the manifest, Ansible config and requirement blobs
+remain unchanged. This replaces the earlier remote revision for
+review only; evidence bound to the old remote revision must be
+re-issued. No remote operation is enabled.
 
 The rollback-only credential rehearsal at exact head
 `5b55e4d9c48cc0d3e503216831e53217108d9ac5` passed all four scoped jobs
