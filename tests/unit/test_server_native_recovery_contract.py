@@ -168,3 +168,65 @@ def test_disposable_restore_admission_retains_runtime_fence():
     assert finish.index('NATIVE_DISPOSABLE_RESTORE_QUALIFICATION=PASS') < finish.index('return 0')
     assert finish.index('return 0') < finish.index('restore runtime admission fenced')
     assert finish.index('restore runtime admission fenced') < finish.index('up -d --no-deps --pull never --wait web')
+
+
+@pytest.mark.parametrize('scenario', ['valid', 'old-drift', 'untrusted-old', 'reuse'])
+def test_disposable_restore_original_certificate_preflight(scenario):
+    source = (SERVER / 'native-recovery.sh').read_text()
+    function = source.split('native_restore_certificate_plan() {', 1)[1].split('\n}\n', 1)[0]
+    script = r"""
+set -Eeuo pipefail
+scenario="$1"
+action=--native-restore-qualification
+source_project=kaori-app-uat-recovery-source-a
+project=kaori-app-uat-recovery-target-a
+source_state=/source
+checkpoint_hash=hash
+cluster=cluster
+KAORI_NATIVE_PROVIDER_USER=100:100
+fail() { echo "$*" >&2; exit 1; }
+require_disposable_restore_pair() { [[ "$1" = "$source_project" && "$2" = "$project" ]]; }
+native_checkpoint_certificate_evidence() { echo 'old-checkpoint old-registration'; }
+native_proxy_fingerprints() {
+  if [[ "$1" = "/etc/kaori/targets/$source_project" ]]; then
+    if [[ "$scenario" = old-drift ]]; then echo 'other old-registration'; else echo 'old-checkpoint old-registration'; fi
+  elif [[ "$scenario" = reuse ]]; then
+    echo 'old-checkpoint new-registration'
+  else
+    echo 'new-checkpoint new-registration'
+  fi
+}
+openssl() {
+  [[ "$1" = verify && "$*" = *"/etc/kaori/targets/$project/secret-store/tls/client-ca.crt"* ]] || exit 99
+  [[ "$scenario" != untrusted-old ]]
+}
+"""
+    script += '\nnative_restore_certificate_plan() {' + function + '\n}\nnative_restore_certificate_plan'
+    result = subprocess.run(
+        ['bash', '-c', script, 'certificate-plan', scenario],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == (0 if scenario == 'valid' else 1), result.stderr
+    if scenario == 'valid':
+        assert result.stdout.strip() == 'old-checkpoint old-registration new-checkpoint new-registration'
+
+
+def test_disposable_restore_negative_proof_is_bound_before_qualification():
+    source = (SERVER / 'native-recovery.sh').read_text()
+    helper = source.split('independent_recover_certificates_candidate() (', 1)[1].split(
+        'independent_restore_material_and_certificates_candidate() (', 1
+    )[0]
+    proof = 'recover-certificates-negative "$cluster" "$old_checkpoint" "$old_registration"'
+    receipt = 'record "$KAORI_STATE_DIR/native-restore-credential-negative-verified"'
+    assert helper.index('require_disposable_restore_pair') < helper.index('compose.native-recovery-negative.yml')
+    assert helper.index('export KAORI_NEGATIVE_SOURCE_PROJECT="$source_project"') < helper.index(proof)
+    assert helper.index('native-restore-certificates-attempted') < helper.index(proof) < helper.index(receipt)
+    assert helper.index('credential proof custody changed') < helper.index(receipt)
+    finish = source.split('finish_native_recovery() {', 1)[1]
+    mismatch = 'credential negative proof binding differs'
+    marker = 'NATIVE_DISPOSABLE_RESTORE_QUALIFICATION=PASS'
+    assert finish.index('independent_restore_continuity_candidate') < finish.index(mismatch)
+    assert finish.index(mismatch) < finish.index(marker)
+    assert finish.index('return 0') < finish.index('restore runtime admission fenced')

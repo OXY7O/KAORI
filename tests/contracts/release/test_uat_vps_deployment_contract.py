@@ -616,6 +616,9 @@ def test_staging_environment_selects_configured_target_and_owns_edge_boundary() 
     assert 'KAORI_DEPLOY_ENV_FILE="$deploy_env" KAORI_DEPLOY_ROOT="$deploy_root"' in deploy
     assert 'Distinct Application target requires separate operator-approved ingress.' in publish
     assert 'Refusing canonical public-edge mutation for a distinct Compose runtime.' in publish
+    assert 'KAORI_HOST_DEPLOY_ROOT: ${{ vars.KAORI_HOST_DEPLOY_ROOT }}' in publish
+    assert 'KAORI_HOST_DEPLOY_ENV_FILE' not in publish
+    assert 'native-qualified' in publish
 
 
 def test_legacy_staging_dispatch_refuses_native_cloud_before_ssh() -> None:

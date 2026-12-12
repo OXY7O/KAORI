@@ -172,8 +172,10 @@ For a normal post-migration publication, locate the already-healthy KAORI web co
 
 ```bash
 KAORI_WEB="$(docker ps -q \
-  --filter label=com.docker.compose.project=kaori-production \
-  --filter label=com.docker.compose.service=web | head -n1)"
+  --filter label=com.docker.compose.project=kaori-app-cloud \
+  --filter label=com.docker.compose.service=web)"
+[[ -n "$KAORI_WEB" && "$KAORI_WEB" != *$'\n'* ]] || exit 1
+[[ "$(docker inspect --format '{{.State.Health.Status}}' "$KAORI_WEB")" = healthy ]] || exit 1
 
 bash ./publish-container.sh \
   --site-id kaori \
@@ -193,17 +195,18 @@ The repository file `sites/kaori.env.example` documents the resulting registrati
 
 The repository keeps KAORI application deployment and public publication as separate operations.
 
-For staging/UAT, `.github/workflows/reconcile-staging-publication.yml` is the publication authority. It is triggered by the same governed `kaori/uat-request` source update used for staging deployment, but it does **not** participate in the KAORI application deployment transaction.
+For staging/UAT, `.github/workflows/reconcile-staging-publication.yml` is the publication authority. It is called after the existing protected staging deployment job succeeds, with its accepted source and immutable image. Manual dispatch is limited to the current qualified native runtime on protected `kaori/staging`.
 
 The reconciliation workflow:
 
-1. waits for the exact-SHA `KAORI Staging Deployment` run to complete successfully;
-2. opens the existing pinned-SSH trust boundary only after that deployment is GREEN;
-3. locates the current `kaori-production` / `web` container;
-4. requires that container to be both `running` and `healthy`;
-5. invokes the existing `/opt/shared-edge/runtime/publish-container.sh` authority;
-6. invokes `/opt/shared-edge/runtime/apply.sh`, which performs the existing shared-edge verification;
-7. reports public publication success separately from KAORI application release-state success.
+1. requires the staging Environment to select `/opt/kaori/targets/kaori-app-cloud`; obsolete and distinct targets are refused before SSH;
+2. opens the existing pinned-SSH trust boundary; the host identity must already have access to the native root-owned qualification and lifecycle lock without exporting custody to CI;
+3. holds the existing native lifecycle lock and verifies the current qualification, profile, release identity and absence of pending native transitions;
+4. locates exactly one healthy `kaori-app-cloud` / `web` container with the qualified immutable image and source, and verifies the existing `app.kaori.cloud` registration;
+5. invokes `/opt/shared-edge/runtime/publish-container.sh` and `/opt/shared-edge/runtime/apply.sh`, which perform the existing independent Shared Edge verification;
+6. reports publication success separately from application release state and human UAT.
+
+This is publication-only; it does not admit the native upgrade or activate automatic staging under #6282.
 
 This separation is intentional. A successful application deployment remains valid even if independent public publication fails. Publication failure must be visible and repairable, but it must not rewrite KAORI release state or trigger an image/database rollback by itself.
 
@@ -217,8 +220,10 @@ If an operator needs to recover publication directly on the VPS, use the same do
 cd /opt/shared-edge/runtime
 
 KAORI_WEB="$(docker ps -q \
-  --filter label=com.docker.compose.project=kaori-production \
-  --filter label=com.docker.compose.service=web | head -n1)"
+  --filter label=com.docker.compose.project=kaori-app-cloud \
+  --filter label=com.docker.compose.service=web)"
+[[ -n "$KAORI_WEB" && "$KAORI_WEB" != *$'\n'* ]] || exit 1
+[[ "$(docker inspect --format '{{.State.Health.Status}}' "$KAORI_WEB")" = healthy ]] || exit 1
 
 bash ./publish-container.sh \
   --site-id kaori \

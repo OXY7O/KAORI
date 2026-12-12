@@ -1,4 +1,5 @@
 """Provider-preserving physical capture remains isolated and fenced."""
+
 import subprocess
 from pathlib import Path
 

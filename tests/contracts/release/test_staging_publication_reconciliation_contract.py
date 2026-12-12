@@ -1,3 +1,5 @@
+import os
+import subprocess
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -25,7 +27,7 @@ def test_staging_publication_is_a_separate_post_deploy_operation() -> None:
     assert 'workflow_run:' not in source
 
     assert 'publication-reconciliation:' in deployment
-    assert 'needs: deploy' in deployment
+    assert 'needs: [admission, deploy]' in deployment
     assert 'uses: ./.github/workflows/reconcile-staging-publication.yml' in deployment
     assert 'secrets: inherit' not in deployment
     for secret_name in (
@@ -51,7 +53,7 @@ def test_post_deploy_reconciliation_has_no_runner_polling_cycle() -> None:
     assert 'actions/workflows/deploy-staging-host.yml/runs' not in source
 
     call_job = deployment.split('  publication-reconciliation:', 1)[1]
-    assert 'needs: deploy' in call_job
+    assert 'needs: [admission, deploy]' in call_job
     assert 'uses: ./.github/workflows/reconcile-staging-publication.yml' in call_job
 
 
@@ -60,7 +62,7 @@ def test_reconciliation_reuses_existing_shared_edge_authorities() -> None:
 
     assert '/opt/shared-edge/runtime/publish-container.sh' in source
     assert '/opt/shared-edge/runtime/apply.sh' in source
-    assert 'com.docker.compose.project=kaori-production' in source
+    assert 'com.docker.compose.project=kaori-app-cloud' in source
     assert 'com.docker.compose.service=web' in source
     assert '--alias kaori-web' in source
     assert '--port 5000' in source
@@ -75,7 +77,7 @@ def test_reconciliation_reuses_existing_shared_edge_authorities() -> None:
 def test_reconciliation_uses_portable_application_hostname_authority() -> None:
     source = _read(WORKFLOW)
 
-    assert '/etc/kaori/app.env' in source
+    assert '/etc/kaori/targets/kaori-app-cloud/app.env' in source
     assert 'KAORI_PUBLIC_BASE_URL' in source
     assert 'TRUSTED_HOSTS' in source
     assert "parsed.scheme != 'https'" in source
@@ -141,7 +143,7 @@ def test_reconciliation_runs_only_after_successful_deploy_job() -> None:
     assert deploy_index < publication_index
 
     call_job = deployment[publication_index:]
-    assert 'needs: deploy' in call_job
+    assert 'needs: [admission, deploy]' in call_job
     assert 'uses: ./.github/workflows/reconcile-staging-publication.yml' in call_job
     assert 'secrets: inherit' not in call_job
     for secret_name in (
@@ -176,3 +178,57 @@ def test_expanded_publication_step_reports_only_independently_executed_phases() 
     assert 'cat "$key_file"' not in workflow
     assert 'bash "$edge_publish"' in workflow
     assert 'bash "$edge_apply"' in workflow
+
+
+def test_native_publication_requires_exact_protected_target_and_complete_identity() -> None:
+    source = _read(WORKFLOW)
+    guard = source.split('          # First-party publication target', 1)[1].split(
+        "          printf '✅ Public-edge admission", 1
+    )[0]
+    guard = '\n'.join(guard.splitlines()[2:])
+    for root, sha, image, expected in (
+        ('/opt/kaori/targets/kaori-app-cloud', '', '', 0),
+        ('/opt/kaori/targets/kaori-app-cloud', 'a' * 40, 'ghcr.io/oxy7o/kaori@sha256:' + 'b' * 64, 0),
+        ('/opt/kaori/targets/kaori-app-cloud', 'a' * 40, '', 1),
+        ('/opt/kaori/targets/kaori-app-cloud', 'a' * 40, 'ghcr.io/other/kaori@sha256:' + 'b' * 64, 1),
+        ('/opt/kaori', '', '', 1),
+        ('/opt/kaori/targets/kaori-app-cloud-test', '', '', 1),
+        ('', '', '', 1),
+    ):
+        result = subprocess.run(
+            ['bash', '-c', 'set -Eeuo pipefail\n' + guard],
+            env={
+                **os.environ,
+                'KAORI_HOST_DEPLOY_ROOT': root,
+                'EXPECTED_SOURCE': sha,
+                'EXPECTED_IMAGE': image,
+                'GITHUB_REF': 'refs/heads/kaori/staging',
+                'GITHUB_REF_PROTECTED': 'true',
+            },
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=5,
+        )
+        assert result.returncode == expected, (root, sha, image, result.stderr)
+
+
+def test_native_publication_reuses_locked_qualified_identity_before_mutation() -> None:
+    source = _read(WORKFLOW)
+    caller = _read(UAT_WORKFLOW)
+    assert 'accepted_sha: ${{ needs.admission.outputs.accepted_sha }}' in caller
+    assert 'image_ref: ${{ needs.admission.outputs.image_ref }}' in caller
+    assert 'head -n1' not in source
+    assert 'kaori-production' not in source
+    assert 'source /etc/kaori/deploy.env' not in source
+    assert 'docker network connect' not in source
+    assert 'native-qualified' in source
+    assert 'native-lifecycle.lock' in source
+    assert 'native-upgrade-pending' in source
+    assert 'native-recovery-fence' in source
+    assert 'qualified_profile" = "$profile' in source
+    assert 'qualified_sha" = "$expected_source' in source
+    assert 'qualified_image" = "$expected_image' in source
+    assert source.index('flock -n 8') < source.index('native qualified release identity verified')
+    assert source.index('Native web image identity mismatch') < source.index('bash "$edge_publish"')
+    assert source.index('Existing Cloud edge registration differs') < source.index('bash "$edge_publish"')
