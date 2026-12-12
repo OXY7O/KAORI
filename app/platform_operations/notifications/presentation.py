@@ -175,7 +175,7 @@ def _activity_detail_evidence(
             'tone': 'slate',
         },
     ]
-    trace_keys = _ACTIVITY_TRACE_REFERENCE_KEYS
+    trace_keys: tuple[str, ...] = _ACTIVITY_TRACE_REFERENCE_KEYS
     if notification.event_type.startswith('automation_host_'):
         trace_keys += ('host_id', 'connection_id')
     elif notification.event_type.startswith('kubernetes_capability_validation_'):

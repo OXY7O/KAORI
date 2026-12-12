@@ -442,7 +442,10 @@ def build_event_context(
             event_icon='server',
             event_tone='violet',
         )
-    elif event_type in {'container_orchestrator_full_validation_completed', 'container_orchestrator_full_validation_failed'}:
+    elif event_type in {
+        'container_orchestrator_full_validation_completed',
+        'container_orchestrator_full_validation_failed',
+    }:
         context.update(
             module_label='Integrations',
             target_type='Kubernetes Connection',
