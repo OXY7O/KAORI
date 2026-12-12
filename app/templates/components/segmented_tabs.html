@@ -4,7 +4,7 @@
   Use for two or three mutually exclusive local views inside a single card,
   inspector, drawer, or visualization toolbar. State is owned by the caller.
 #}
-{% macro render(tabs, prefix='segmented', active_key=None, aria_label='View Options', fill=false, alpine=false) -%}
+{% macro render(tabs, prefix='segmented', active_key=None, aria_label='View Options', fill=false) -%}
     {% set selected_key = active_key or (tabs[0][0] if tabs else '') %}
     <div class="{{ 'flex w-full' if fill else 'inline-flex' }} min-h-9 items-center rounded-lg border border-outline-subtle bg-surface-hover p-1"
          role="tablist"
@@ -20,19 +20,9 @@
                     aria-controls="{{ prefix }}-panel-{{ tab_key }}"
                     aria-selected="{{ 'true' if tab_key == selected_key else 'false' }}"
                     tabindex="{{ '0' if tab_key == selected_key else '-1' }}"
-                    {% if alpine %}
-                        :aria-selected="activeTab === '{{ tab_key }}' ? 'true' : 'false'"
-                        :tabindex="activeTab === '{{ tab_key }}' ? '0' : '-1'"
-                        :class="activeTab === '{{ tab_key }}' ? 'bg-surface-card text-kaori-primary shadow-sm' : 'text-content-muted hover:text-content-primary'"
-                        @click="setTab('{{ tab_key }}')"
-                        @keydown.arrow-right.prevent="moveTab('{{ tab_key }}', 1, '{{ prefix }}')"
-                        @keydown.arrow-left.prevent="moveTab('{{ tab_key }}', -1, '{{ prefix }}')"
-                        @keydown.home.prevent="moveTab('{{ tab_key }}', 'home', '{{ prefix }}')"
-                        @keydown.end.prevent="moveTab('{{ tab_key }}', 'end', '{{ prefix }}')"
-                    {% endif %}
                     data-kaori-segmented-group="{{ prefix }}"
                     data-kaori-segmented-tab="{{ tab_key }}"
-                    class="inline-flex min-h-7 {{ 'min-w-0 flex-1' if fill else '' }} items-center justify-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold transition {{ 'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-outline-focus' if alpine else ('bg-surface-card text-kaori-primary shadow-sm' if tab_key == selected_key else 'text-content-muted hover:text-content-primary') }}">
+                    class="inline-flex min-h-7 {{ 'min-w-0 flex-1' if fill else '' }} items-center justify-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold transition {{ 'bg-surface-card text-kaori-primary shadow-sm' if tab_key == selected_key else 'text-content-muted hover:text-content-primary' }}">
                 {% if tab_icon %}<i data-lucide="{{ tab_icon }}" class="h-3.5 w-3.5" aria-hidden="true"></i>{% endif %}
                 <span>{{ tab_label }}</span>
             </button>

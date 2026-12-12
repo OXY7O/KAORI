@@ -1426,44 +1426,34 @@ Integration provider registry, detail, edit, registration, domain and portfolio 
 **Ansible provider detail visual parity (#5427).** The canonical provider-detail Hero uses a compact committed Git source-state helper; full source diagnostics remain in Validation & Capabilities. Execution remains independently blocked regardless of the Git source check. The Hero transitions directly into the shared four-tab framed connection workspace, matching the post-Hero rule (#4835/#4839). The exact-connection Open Infrastructure Automation link belongs to the Inventory & Lifecycle section header and is shown only with the destination permission. Configuration retains the shared provider configuration contract and operational context macros, with compact evidence helpers and complete immutable values; no local alternate design or additional action strip.
 
 
-**Ansible immutable configuration and setup reference (#5431).** The existing shared Configuration Contract optionally renders compact immutable identifiers, rendering complete committed values with width-driven single-line truncation and a copy-capable shared verification panel in the setup reference dialog. The Ansible Minimum Validation & Execution Prerequisites reference occupies the canonical setup slot after Operational Context and before the footer. Authorized Configure Connection opens the full-page shared connection form. #5448/#5449 allows a validated update for unused source-only records; dependent records stay read-only with a replacement path. No transfer of old operational evidence. Other providers keep their existing editable connection action and evidence presentation unless they explicitly opt in. Source-only validation requires no Kubernetes RBAC or GitHub credentials; worker, inventory, SSH, credentials and approval remain independent.
+**Ansible immutable configuration (#5431, #6330).** The shared Configuration Contract renders full immutable source identifiers with responsive monospace wrapping. Authorized Configure Connection opens the full-page shared connection form. #5448/#5449 allows a validated update for unused source-only records; dependent records stay read-only with a replacement path. No transfer of old operational evidence. Source-only validation requires no Kubernetes RBAC, GitHub credentials or SSH credentials; worker, inventory, SSH, credentials and approval belong to the governed Infrastructure Automation workspace. No redundant setup-reference modal.
 
 
-**Setup Reference visual parity (#5434).** The compact reference summary uses the existing Kubernetes/Harbor geometry: neutral border without a section-card shadow, subtle header, compact icon and secondary action, and two equal summary cells. The shared `integrations/components/_provider_setup_reference.html::summary` owns this geometry for Harbor and Ansible. Ansible's Setup Guide uses the shared native dialog with its optional integrated navigation slot and `components/workspace_tabs.html`: Source Validation and Execution Admission are separate panels, not a stacked record-detail layout. Registered source identifiers are grouped into one copyable shared verification panel within Source Validation. Full immutable values remain available; the guide does not grant permissions or execution admission. Existing provider-specific guide contents and non-tabbed native dialogs remain unchanged.
+**Setup Reference visual parity (#5434, #6330).** The Kubernetes RBAC reference is the canonical visual reference: compact shared summary, standard native dialog, integrated workspace tabs (when multiple distinct policy/configuration examples exist), one selected example with scope facts, copy action, bounded code viewport and concise provider-owned boundary. Do not use a setup modal for source evidence, plain-text workflow instructions or duplicate prerequisites.
 
 
-**Configuration badge and compact evidence parity (#5438).** Ansible's Configuration tab uses the connection environment, consistent with Kubernetes, Harbor and Metrics Source. Opt-in compact evidence fields render the complete committed value in a one-line CSS truncation container; never impose a fixed character preview or add a field-level Info Tip. Full values are available in the existing copyable Setup Guide evidence panel. Other provider defaults remain unchanged.
+**Configuration badge and immutable evidence parity (#5438, #6330).** Ansible's Configuration tab uses the connection environment, consistent with Kubernetes, Harbor and Metrics Source. Complete immutable Git commit/tree and execution image references remain directly readable and selectable in Configuration with responsive wrapping; no dependence on a setup-guide dialog. Other provider defaults remain unchanged.
 
 
 **Provider configuration revision parity (#5446/#5449).** Configure Connection follows the same full-page Add/Edit navigation and shared form/context rail as other Integration providers. Eligible Ansible source-only connections use the shared Edit Hero, Validate Source and Save Changes with exact current policy and a connection/state-bound proof. Dependent connections retain immutable-source posture and a separate replacement path. Both methods use existing destination permission; no automatic operational evidence or binding transfer.
 
-**Ansible setup-reference parity (#4834):** the connection Configuration
-setup guide uses the same native record-detail dialog, integrated workspace
-tabs and copyable verification panels as the Vault policy examples. The source
-panel copies registered Git commit/tree identifiers only and presents the
-validation procedure separately. The execution panel provides a copyable
-operator checklist for the existing Kubernetes Lifecycle workspace; it does
-not conflate an image reference, registered Git source or a checklist with
-runtime admission. Missing source identifiers are explicitly unavailable.
-Verify both tabs, copy actions, keyboard and responsive light/dark rendering
-in local Dev Container UAT.
-
-**Minimum-access setup reference convergence (#6330).** Supersedes the
-setup-reference integrated-workspace tab choice in #5434 and earlier
-provider-local overlay examples. This is a local two/three-view guide, not
-page navigation: use registered Tab Style 3 (Compact Segmented Tabs) with
-the shared setup-reference navigation and native record-detail dialog in
-standard size. Keep provider-specific RBAC YAML, access-policy JSON, HCL,
-metric relabel examples and read-scope checklists unchanged; native focus,
-Escape and bounded scrolling are shared. Each view owns its copy action.
-Ansible's guide describes minimum public-source and independently admitted
-remote access; registered Git evidence belongs to Configuration, not the
-permission guide. No guide creates a grant or attests execution readiness.
-Validate seven existing provider guides in desktop/mobile, light/dark and
-keyboard UAT. Other record-detail dialogs and page-level tabs are unchanged.
-All seven references use the same setup-specific summary, navigation and
-example macros in `_provider_setup_reference.html`. The example owns the
-header, scope facts, bounded code surface and clipboard feedback (including
-unavailable clipboard). Provider-specific boundaries and literal examples
-remain in their provider templates. Capability evidence dialogs retain their
-separate verification-panel implementation; setup guides are not evidence.
+**Minimum-access setup reference standard (#6330).** Setup references are
+conditional, not a required section for every integration. Render one only
+when an administrator must prepare a concrete external permission, access
+policy, role or provider configuration to use an integration capability.
+Use Kubernetes RBAC as the canonical visual reference. The six existing
+reference providers (Kubernetes, Metrics Source, Harbor, MinIO, GitHub,
+Vault) use the shared setup-specific summary, standard native dialog,
+integrated workspace navigation and example macros. For multiple distinct
+examples, keep tabs compact and content-width, with one selected example.
+A single example does not require tabs. Each example contains a concise
+purpose, baseline/optional scope and access facts, a copyable provider
+policy/configuration or exact permission specification, and an access
+boundary when applicable. Preserve provider-owned policy semantics and
+literal example bytes. Code surfaces are for technical artifacts, never
+general workflow prose. Do not duplicate persisted evidence, validation
+results or operational steps. No guide creates a grant or attests execution
+readiness. Ansible source-only Configuration has no setup modal; remote
+access prerequisites are governed at the relevant operational step.
+Other record-detail dialogs and page-level tab styles remain unchanged.
+Validate all six guides in desktop/mobile, light/dark and keyboard UAT.

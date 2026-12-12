@@ -38,9 +38,3 @@ Do not create another tab style for color, radius, icon, spacing, or equal-width
 ### Controller Hook Ownership
 
 `components/segmented_tabs.html` is the only owner of segmented-tab DOM hooks. The component renders `data-kaori-segmented-group="<prefix>"` and `data-kaori-segmented-tab="<key>"` on every segment. Consumer JavaScript may bind behavior to those stable hooks, but must not require dynamically generated attribute names such as `data-topology-node-tab` or `data-topology-view-tab`. This keeps the contract formatter-safe and prevents a valid visual tab from becoming inert when template formatting changes.
-
-Setup-reference dialogs use the existing shared segmented geometry with
-`fill=true, alpine=true`. The opt-in Alpine owner uses the existing
-`activeTab`, `setTab` and `moveTab` interface; other segmented consumers
-retain their existing controller and classes. Modal tab state is local and
-must not rewrite the owning provider page URL.

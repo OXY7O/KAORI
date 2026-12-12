@@ -99,7 +99,6 @@ def test_existing_editable_providers_retain_canonical_configure_route(provider_t
         'integrations/secrets_management/vault/partials/_detail_configuration.html',
         'integrations/registry/providers/harbor/partials/_detail_configuration.html',
         'integrations/observability/metrics_source/partials/_detail_configuration.html',
-        'integrations/orchestration/configuration_automation/providers/ansible/_detail_configuration.html',
     ],
 )
 def test_setup_references_use_contract_slot_before_footer(provider_template: str) -> None:
