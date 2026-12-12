@@ -608,6 +608,7 @@ def test_runtime_target_rejects_foreign_projects_and_conflicts() -> None:
 def test_staging_environment_selects_configured_target_and_owns_edge_boundary() -> None:
     deploy = _read(WORKFLOW)
     publish = _read(ROOT / '.github/workflows/reconcile-staging-publication.yml')
+    publication = _read(ROOT / 'deploy/server/native-cloud-delivery.sh').split('native_publish() {', 1)[1]
     assert 'environment:\n      name: staging' in deploy
     assert 'KAORI_HOST_DEPLOY_ENV_FILE' not in deploy
     assert 'KAORI_RESOLVED_DEPLOY_ENV_FILE' in deploy
@@ -615,40 +616,66 @@ def test_staging_environment_selects_configured_target_and_owns_edge_boundary() 
     assert 'deploy_env="/etc/kaori/targets/$project/deploy.env"' in deploy
     assert 'KAORI_DEPLOY_ENV_FILE="$deploy_env" KAORI_DEPLOY_ROOT="$deploy_root"' in deploy
     assert 'Distinct Application target requires separate operator-approved ingress.' in publish
-    assert 'Refusing canonical public-edge mutation for a distinct Compose runtime.' in publish
+    assert 'Refusing canonical public-edge mutation for a distinct Compose runtime.' in publication
     assert 'KAORI_HOST_DEPLOY_ROOT: ${{ vars.KAORI_HOST_DEPLOY_ROOT }}' in publish
     assert 'KAORI_HOST_DEPLOY_ENV_FILE' not in publish
-    assert 'native-qualified' in publish
+    assert 'native-qualified' in publication
 
 
-def test_legacy_staging_dispatch_refuses_native_cloud_before_ssh() -> None:
+def test_staging_dispatch_routes_native_cloud_without_legacy_fallback() -> None:
     workflow = _read(WORKFLOW)
     validation = workflow.split('      - name: Validate Deployment Inputs\n', 1)[1].split(
         '      - name: Deploy to Host\n', 1
     )[0]
-    guard = validation.split('          # The permanent native Cloud target', 1)[1].split(
+    guard = validation.split('          # The retired first-party legacy root', 1)[1].split(
         '          # VM-local deploy.env', 1
     )[0]
-    guard = '\n'.join(guard.splitlines()[1:])
-    for root, expected in (
-        ('/opt/kaori/targets/kaori-app-cloud', 1),
-        ('/opt/kaori', 1),
-        ('/opt/kaori/targets/kaori-app-blue', 0),
-        ('/opt/kaori/targets/kaori-app-cloud-test', 0),
+    guard = '\n'.join(guard.splitlines()[2:])
+    for root, protected, expected in (
+        ('/opt/kaori/targets/kaori-app-cloud', 'true', 0),
+        ('/opt/kaori/targets/kaori-app-cloud', 'false', 1),
+        ('/opt/kaori', 'true', 1),
+        ('/opt/kaori/targets/kaori-app-blue', 'true', 0),
+        ('/opt/kaori/targets/kaori-app-cloud-test', 'true', 0),
     ):
         result = subprocess.run(
             ['bash', '-c', 'set -Eeuo pipefail\n' + guard],
-            env={**os.environ, 'root': root},
+            env={
+                **os.environ,
+                'root': root,
+                'GITHUB_REF_PROTECTED': protected,
+                'GITHUB_REF': 'refs/heads/kaori/staging',
+                'REGISTRY_IMAGE': 'ghcr.io/oxy7o/kaori',
+                'REQUESTED_IMAGE': 'ghcr.io/oxy7o/kaori@sha256:' + 'a' * 64,
+                'REQUESTED_SHA': 'b' * 40,
+            },
             capture_output=True,
             text=True,
             check=False,
             timeout=5,
         )
         assert result.returncode == expected, root
-        if expected:
-            assert 'Native Cloud target requires an admitted native deployment adapter' in result.stderr
+    dispatcher = _read(ROOT / 'deploy/server/native-cloud-delivery.sh')
+    native = dispatcher.split('native_deploy() {', 1)[1].split('native_publish() {', 1)[0]
+    assert native.index('native-cloud-upgrade-admission') < native.index('docker pull')
+    assert native.index('native-cloud-upgrade-admission') < native.index('docker pull "$cosign_image"')
+    assert native.index('verify_rc_attestation --certificate-identity') < native.index('docker pull "$requested_image"')
+    assert 'ghcr.io/sigstore/cosign/cosign:v3.1.3' in native
+    assert 'docker run --rm --pull never --user 0:0 --cap-drop ALL' in native
+    assert 'for tool in git jq docker;' in native
+    assert native.index('refs/tags/$requested_version') < native.index('docker pull "$requested_image"')
+    assert '--native-cloud-upgrade' in native
+    assert '--native-doctor' in native
+    assert 'registry_password' not in native
+    assert 'sudo ' not in native
+    assert 'native-physical-checkpoint-pending' in native
+    assert workflow.index('sudo -n -- /usr/local/sbin/kaori-cloud-delivery') < workflow.index('REMOTE_PREPARE')
+    assert "printf '%s\\n' deploy" in workflow
+    assert '[[ $# -eq 0 && "$EUID" -eq 0 ]]' in dispatcher
+    assert 'Unexpected delivery request data.' in dispatcher
+    assert 'eval ' not in dispatcher
+    assert '            exit 0\n          fi' in workflow
     assert 'KAORI_RESOLVED_DEPLOY_ENV_FILE' in validation
-    assert workflow.index('Native Cloud target requires') < workflow.index('Deploy to Host')
 
 
 def test_automatic_staging_rc_uses_existing_publisher_and_deploy_authority() -> None:

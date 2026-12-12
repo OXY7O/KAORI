@@ -15,7 +15,7 @@ if [[ "${!#}" = --authorized-install-target=* ]]; then
     { printf '%s\n' 'ABORT: private host administrator authorization required' >&2; exit 1; }
   set -- "${@:1:4}"
 fi
-[[ $# -eq 4 || ( $# -eq 5 && ( "$1" = --native-finalize-install || "$1" = --native-doctor || "$1" = --native-restore || "$1" = --native-restore-qualification || "$1" = --native-resume || "$1" = --native-rollback || "$1" = --native-report-database-prepare || "$1" = --native-report-database-check-prepared || "$1" = --native-report-database-activate || "$1" = --native-report-database-rollback ) ) || ( $# -eq 7 && ( "$1" = --native-upgrade || "$1" = --native-resume-install ) ) ]] || { echo 'Usage: deploy.sh NATIVE_ACTION IMAGE SOURCE_SHA RELEASE_VERSION [CHECKPOINT | REPORT_DATABASE_REVISION | NEW_IMAGE NEW_SHA NEW_VERSION]' >&2; exit 1; }
+[[ $# -eq 4 || ( $# -eq 5 && ( "$1" = --native-finalize-install || "$1" = --native-doctor || "$1" = --native-restore || "$1" = --native-restore-qualification || "$1" = --native-resume || "$1" = --native-rollback || "$1" = --native-report-database-prepare || "$1" = --native-report-database-check-prepared || "$1" = --native-report-database-activate || "$1" = --native-report-database-rollback ) ) || ( $# -eq 7 && ( "$1" = --native-upgrade || "$1" = --native-resume-install || "$1" = --native-cloud-upgrade-preflight || "$1" = --native-cloud-upgrade ) ) ]] || { echo 'Usage: deploy.sh NATIVE_ACTION IMAGE SOURCE_SHA RELEASE_VERSION [CHECKPOINT | REPORT_DATABASE_REVISION | NEW_IMAGE NEW_SHA NEW_VERSION]' >&2; exit 1; }
 action="$1"
 fresh_install_uat=false
 fresh_install_cloud=false
@@ -46,7 +46,7 @@ case "$action" in
     else
       [[ $# = 3 ]] || exit 1
     fi ;;
-  --native-upgrade|--native-resume-install) [[ $# -eq 6 ]] || exit 1; next_identity=("$4" "$5" "$6") ;;
+  --native-upgrade|--native-resume-install|--native-cloud-upgrade-preflight|--native-cloud-upgrade) [[ $# -eq 6 ]] || exit 1; next_identity=("$4" "$5" "$6") ;;
   *) [[ $# -eq 3 ]] || exit 1 ;;
 esac
 preflight_identity=("${identity[@]}")
@@ -72,7 +72,7 @@ if [[ -n "$authorized_install_target" ]]; then
   fresh_install_authorized=true
 fi
 # First-party Cloud is a permanent bundled target, not an alias of UAT.
-# Only initial private installation and existing start/stop/doctor are admitted.
+# Upgrade execution remains conditional on independently reviewed host admission.
 if [[ "$fresh_install_cloud" = true || "$project" = kaori-app-cloud ]]; then
   [[ "$project" = kaori-app-cloud && "$external_postgres" = false &&
      "$image" = ghcr.io/oxy7o/kaori@sha256:* && -z "${KAORI_LOCAL_WEB_PORT:-}" &&
@@ -81,12 +81,16 @@ if [[ "$fresh_install_cloud" = true || "$project" = kaori-app-cloud ]]; then
     fail 'Cloud target, profile or artifact differs'
   case "$action" in
     --native-install) [[ "$fresh_install_cloud" = true && "$fresh_install_authorized" = true ]] || fail 'explicit Cloud installation required' ;;
-    --native-start|--native-stop|--native-doctor|--native-finalize-install) [[ "$fresh_install_cloud" = false ]] || fail 'invalid Cloud action' ;;
+    --native-start|--native-stop|--native-doctor|--native-finalize-install|--native-cloud-upgrade-preflight|--native-cloud-upgrade) [[ "$fresh_install_cloud" = false ]] || fail 'invalid Cloud action' ;;
     *) fail 'Cloud lifecycle action not admitted' ;;
   esac
 fi
 # Finalization uses a narrowly scoped reviewed host-only descendant; the
 # installed candidate image and its original source identity do not change.
+if [[ "$action" = --native-cloud-upgrade-preflight || "$action" = --native-cloud-upgrade ]]; then
+  [[ "$project" = kaori-app-cloud && "$external_postgres" = false && -z "${KAORI_LOCAL_WEB_PORT:-}" ]] ||
+    fail 'Cloud upgrade preflight requires the permanent bundled target'
+fi
 if [[ "$action" = --native-finalize-install ]]; then
   [[ "$project" = kaori-app-cloud && "$external_postgres" = false ]] || fail 'Cloud finalization target required'
 fi
@@ -132,7 +136,7 @@ if [[ -e "$ROOT_DIR/deployment-bundle.json" || -L "$ROOT_DIR/deployment-bundle.j
 else
   checkout_sha="$(git -C "$ROOT_DIR" rev-parse HEAD)"
   expected_checkout="$sha"
-  if [[ "$action" = --native-resume-install ]]; then expected_checkout="${next_identity[1]}"; fi
+  if [[ "$action" = --native-resume-install || "$action" = --native-cloud-upgrade-preflight || "$action" = --native-cloud-upgrade ]]; then expected_checkout="${next_identity[1]}"; fi
   if [[ "$action" = --native-finalize-install ]]; then expected_checkout="$finalize_source"; fi
   if [[ -n "$doctor_source" ]]; then expected_checkout="$doctor_source"; fi
   [[ "$checkout_sha" = "$expected_checkout" ]] &&
@@ -142,7 +146,10 @@ else
 fi
 lock="$KAORI_STATE_DIR/native-lifecycle.lock"
 [[ ! -L "$lock" ]] || fail 'unsafe lifecycle lock'
-if [[ ! -e "$lock" ]]; then (set -o noclobber; : > "$lock") 2>/dev/null || true; fi
+if [[ ! -e "$lock" ]]; then
+  [[ "$action" != --native-cloud-upgrade-preflight && "$action" != --native-cloud-upgrade ]] || fail 'existing lifecycle lock required for Cloud upgrade preflight'
+  (set -o noclobber; : > "$lock") 2>/dev/null || true
+fi
 [[ -f "$lock" && ! -L "$lock" && "$(stat -c %u:%a:%h "$lock")" = 0:600:1 ]] || fail 'unsafe lifecycle lock'
 exec 8<>"$lock"
 flock -n 8 || fail 'another qualification lifecycle action is active'
@@ -164,8 +171,10 @@ done
 pending="$KAORI_STATE_DIR/native-install-pending"
 qualified="$KAORI_STATE_DIR/native-qualified"
 # Physical capture is a separate, non-replayable qualification attempt.
-[[ ! -e "$KAORI_STATE_DIR/native-physical-checkpoint-pending" && ! -L "$KAORI_STATE_DIR/native-physical-checkpoint-pending" ]] ||
-  fail 'physical checkpoint attempt retained; independent disposition required'
+if [[ "$action" != --native-physical-restore-proof ]]; then
+  [[ ! -e "$KAORI_STATE_DIR/native-physical-checkpoint-pending" && ! -L "$KAORI_STATE_DIR/native-physical-checkpoint-pending" ]] ||
+    fail 'physical checkpoint attempt retained; independent disposition required'
+fi
 # A checkpoint attempt is a durable stop/reconciliation boundary. No
 # ordinary lifecycle action can resume it or start the source.
 if [[ "${external_postgres:-false}" = true ]]; then
@@ -628,7 +637,7 @@ verify_service_network_identity() {
   [[ "$network" = "$KAORI_NETWORK_NAME" ]] && return 0
   if [[ "$project" = kaori-app-cloud && "$service" = web && "$KAORI_NETWORK_NAME" != edge-public ]]; then
     case "$action" in
-      --native-start|--native-stop|--native-doctor)
+      --native-start|--native-stop|--native-doctor|--native-cloud-upgrade-preflight|--native-cloud-upgrade)
         expected_networks="$(printf '%s\n' "$KAORI_NETWORK_NAME" edge-public | LC_ALL=C sort)"
         if [[ "$(printf '%s\n' "$network" | LC_ALL=C sort)" = "$expected_networks" ]]; then
           aliases="$(docker inspect --format '{{range (index .NetworkSettings.Networks "edge-public").Aliases}}{{println .}}{{end}}' "$cid")" ||
@@ -1211,8 +1220,11 @@ case "$action" in
   --native-ldap-verify) run_native_ldap_candidate verify-candidate ;;
   --native-backup) capture_native_checkpoint ;;
   --native-physical-checkpoint-qualification) capture_native_physical_checkpoint_candidate ;;
+  --native-physical-restore-proof) verify_native_physical_restore_candidate ;;
   --native-restore|--native-restore-qualification) restore_native_checkpoint ;;
   --native-resume) resume_native_checkpoint ;;
+  --native-cloud-upgrade-preflight) preflight_native_cloud_upgrade ;;
+  --native-cloud-upgrade) upgrade_native_cloud_candidate ;;
   --native-upgrade) upgrade_native_candidate ;;
   --native-rollback) restore_native_checkpoint ;;
   --native-stop-failed-upgrade) stop_failed_native_upgrade ;;

@@ -9,12 +9,8 @@ invalidate_latest_checkpoint() {
     rm -- "$pointer"
   fi
 }
-upgrade_native_candidate() {
-  require_qualified
-  verify_container_identity
-  [[ ! -e "$KAORI_STATE_DIR/native-upgrade-transition" && ! -L "$KAORI_STATE_DIR/native-upgrade-transition" ]] ||
-    fail 'one bounded upgrade per target; retain prior rollback authority'
-  local next_image="${next_identity[0]}" next_sha="${next_identity[1]}" next_version="${next_identity[2]}" next_date old_cluster old_ids before_heads
+# Caller holds the existing target lock; no checkpoint, receipt or migration.
+verify_native_upgrade_candidate() {
   [[ "$next_image" =~ @sha256:[0-9a-f]{64}$ && "$next_image" == */* &&
      "$next_sha" =~ ^[0-9a-f]{40}$ && "$next_sha" != "$sha" &&
      "$next_image" != "$image" &&
@@ -26,12 +22,39 @@ upgrade_native_candidate() {
   if git -C "$ROOT_DIR" symbolic-ref -q HEAD >/dev/null; then fail 'upgrade requires isolated detached checkout'; fi
   git -C "$ROOT_DIR" cat-file -e "$next_sha^{commit}" &&
     git -C "$ROOT_DIR" merge-base --is-ancestor "$sha" "$next_sha" || fail 'upgrade source must descend from admitted source'
-  # Restrict this increment to app/schema changes; keep infrastructure and
-  # release authority exactly unchanged. Reject any modified/deleted old migration.
-  git -C "$ROOT_DIR" diff --quiet "$sha" "$next_sha" -- deploy Dockerfile docker .dockerignore compose.yml compose.production.yml \
-    .devcontainer scripts requirements requirements.txt requirements-dev.txt pyproject.toml kaori app/config app/security app/__init__.py \
-    app/integrations/secrets_management/secrets_pki/providers/openbao ||
-    fail 'deployment or startup authority changed; separate admission required'
+  # The Cloud transition may inspect a reviewed host-only delta. The
+  # existing isolated upgrade keeps its original strict gate.
+  if [[ "$action" = --native-cloud-upgrade-preflight || "$action" = --native-cloud-upgrade ]]; then
+    [[ "$project" = kaori-app-cloud &&
+       "$next_image" =~ ^ghcr\.io/oxy7o/kaori@sha256:[0-9a-f]{64}$ &&
+       "$next_version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-rc\.[0-9]+$ &&
+       "$(git -C "$ROOT_DIR" rev-parse --verify "refs/tags/$next_version^{commit}")" = "$next_sha" &&
+       "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.version"}}' "$next_image")" = "$next_version" &&
+       "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.source"}}' "$next_image")" = https://github.com/OXY7O/KAORI &&
+       "$(docker image inspect --format '{{.Config.User}} {{.Os}} {{.Architecture}}' "$next_image")" = "$(docker image inspect --format '{{.Config.User}} {{.Os}} {{.Architecture}}' "$image")" ]] ||
+      fail 'Cloud candidate release tag, OCI identity or runtime user/platform differs'
+    git -C "$ROOT_DIR" diff --quiet --no-renames "$sha" "$next_sha" -- \
+      deploy Dockerfile docker .dockerignore compose.yml compose.production.yml \
+      .devcontainer scripts requirements requirements.txt requirements-dev.txt pyproject.toml kaori app/config app/security app/__init__.py \
+      app/integrations/secrets_management/secrets_pki/providers/openbao \
+      ':(exclude)deploy/server/deploy.sh' \
+      ':(exclude)deploy/server/native-lifecycle.sh' \
+      ':(exclude)deploy/server/native-recovery.sh' \
+      ':(exclude)deploy/server/native-physical-checkpoint.sh' \
+      ':(exclude)deploy/server/native-upgrade.sh' \
+      ':(exclude)deploy/server/native-cloud-delivery.sh' \
+      ':(exclude)deploy/server/prepare-native-host.py' \
+      ':(exclude)deploy/kaori-cloud/README.md' \
+      ':(exclude)deploy/kaori-cloud/NATIVE_RECOVERY_QUALIFICATION.md' ||
+      fail 'Cloud candidate changes startup or infrastructure authority; separate admission required'
+  else
+    # Restrict this increment to app/schema changes; keep infrastructure and
+    # release authority exactly unchanged. Reject any modified/deleted old migration.
+    git -C "$ROOT_DIR" diff --quiet "$sha" "$next_sha" -- deploy Dockerfile docker .dockerignore compose.yml compose.production.yml \
+      .devcontainer scripts requirements requirements.txt requirements-dev.txt pyproject.toml kaori app/config app/security app/__init__.py \
+      app/integrations/secrets_management/secrets_pki/providers/openbao ||
+      fail 'deployment or startup authority changed; separate admission required'
+  fi
   git -C "$ROOT_DIR" diff --quiet --diff-filter=DMRTUXB "$sha" "$next_sha" -- migrations ||
     fail 'existing migration history changed'
   before_heads="$(query_db kaori 'SELECT string_agg(version_num, chr(44) ORDER BY version_num) FROM public.alembic_version')"
@@ -48,6 +71,33 @@ heads=graph.get_heads()
 assert len(heads)==1 and set(sys.argv[1].split(",")) <= {r.revision for r in graph.walk_revisions()}
 print("NATIVE_SERVER_MIGRATION_GRAPH=PASS")
 ' "$before_heads" || fail 'candidate Alembic ancestry is not admitted'
+}
+
+preflight_native_cloud_upgrade() {
+  [[ "$project" = kaori-app-cloud && "$external_postgres" = false &&
+     "$report_active" = false && "$archive_active" = false &&
+     "$report_database_profile" = false ]] || fail 'bundled Local Cloud upgrade preflight required'
+  require_qualified
+  verify_container_identity
+  local next_image="${next_identity[0]}" next_sha="${next_identity[1]}" next_version="${next_identity[2]}" next_date before_heads
+  [[ "$(git -C "$ROOT_DIR" rev-parse HEAD)" = "$next_sha" ]] ||
+    fail 'exact reviewed candidate host checkout required'
+  [[ "$(printf '%s\n' "$version" "$next_version" | sort -V | tail -n1)" = "$next_version" &&
+     "$version" != "$next_version" ]] || fail 'Cloud candidate must advance the release'
+  observe || fail 'provider unavailable'
+  [[ "$initialized" = true && "$sealed" = false && "$observed_cluster" = "$cluster" ]] ||
+    fail 'installed provider identity or seal differs'
+  verify_native_upgrade_candidate
+  printf 'NATIVE_CLOUD_UPGRADE_PREFLIGHT=PASS; installed=%s; candidate=%s; MUTATION=NONE; UPGRADE_ELIGIBILITY=NOT_ADMITTED\n' "$sha" "$next_sha"
+}
+
+upgrade_native_candidate() {
+  require_qualified
+  verify_container_identity
+  [[ ! -e "$KAORI_STATE_DIR/native-upgrade-transition" && ! -L "$KAORI_STATE_DIR/native-upgrade-transition" ]] ||
+    fail 'one bounded upgrade per target; retain prior rollback authority'
+  local next_image="${next_identity[0]}" next_sha="${next_identity[1]}" next_version="${next_identity[2]}" next_date old_cluster old_ids before_heads
+  verify_native_upgrade_candidate
   old_cluster="$cluster"
   old_ids="$(for service in "${infrastructure[@]}"; do "${compose[@]}" ps -a -q "$service"; done)"
   confirm 'Upgrade isolated candidate; paired checkpoint and independent rollback required'
@@ -94,6 +144,119 @@ print("NATIVE_SERVER_MIGRATION_GRAPH=PASS")
   rm -- "$KAORI_STATE_DIR/native-upgrade-pending"
   echo 'NATIVE_SERVER_UPGRADE=PASS; independent rollback checkpoint retained; human acceptance pending'
 }
+# Authorization is distinct from actual recovery evidence. Bind the root
+# operator's admission to the exact reviewed implementation and profile.
+native_cloud_upgrade_admission_identity() {
+  local implementation configuration
+  implementation=$(git -C "$ROOT_DIR" ls-tree -r "$next_sha" -- deploy/server compose.production.yml \
+    Dockerfile docker scripts/setup scripts/verify_environment_contract.py scripts/server_database_boundary.py |
+    sha256sum | cut -d ' ' -f1') || fail 'upgrade implementation identity unavailable'
+  configuration=$(sha256sum "$KAORI_DEPLOY_ENV_FILE" "$KAORI_APP_ENV_FILE" "$KAORI_NATIVE_STARTUP_ENV_FILE" |
+    sha256sum | cut -d ' ' -f1') || fail 'upgrade configuration identity unavailable'
+  [[ "$implementation" =~ ^[0-9a-f]{64}$ && "$configuration" =~ ^[0-9a-f]{64}$ ]] ||
+    fail 'invalid Cloud upgrade admission identity'
+  printf '%s %s %s\n' "$implementation" "$configuration" "$cluster"
+}
+
+require_native_cloud_upgrade_admission() {
+  local approval="/etc/kaori/targets/kaori-app-cloud/native-cloud-upgrade-admission"
+  local admitted_implementation admitted_configuration admitted_cluster evidence extra
+  private_checkpoint_file "$approval"
+  [[ "$(readlink -f -- "$approval")" = "$approval" ]] || fail 'canonical upgrade admission policy required'
+  read -r admitted_implementation admitted_configuration admitted_cluster evidence extra < "$approval"
+  [[ -z "$extra" && "$evidence" =~ ^https://github\.com/OXY7O/KAORI/issues/6295#issuecomment-[0-9]+$ &&
+     "$admitted_implementation $admitted_configuration $admitted_cluster" = "$(native_cloud_upgrade_admission_identity)" ]] ||
+    fail 'independent reviewed recovery admission required for this exact implementation and profile'
+  # Never generate this policy in the upgrade action or its CI caller.
+  cloud_upgrade_authorized=true
+}
+
+upgrade_native_cloud_candidate() {
+  local cloud_upgrade_authorized=false
+  local next_image="${next_identity[0]}" next_sha="${next_identity[1]}" next_version="${next_identity[2]}"
+  local next_date old_cluster old_infra history derived derived_hash receipt marker
+  preflight_native_cloud_upgrade
+  require_native_cloud_upgrade_admission
+  [[ ! -e "$KAORI_STATE_DIR/native-upgrade-transition" && ! -L "$KAORI_STATE_DIR/native-upgrade-transition" ]] ||
+    fail 'unresolved earlier transition'
+  old_cluster="$cluster"
+  old_infra=$(physical_infrastructure_identity) || fail 'infrastructure identity unavailable'
+  next_date=$(docker image inspect --format '{{.Created}}' "$next_image")
+  [[ -n "$next_date" ]] || fail 'candidate image timestamp unavailable'
+  # Capture fences the source before drain. Keep all infrastructure alive.
+  capture_native_physical_checkpoint_candidate
+  verify_native_physical_restore_candidate
+  private_checkpoint_file "$KAORI_STATE_DIR/native-physical-recovery-pointer"
+  derived=$(cat "$KAORI_STATE_DIR/native-physical-recovery-pointer")
+  private_checkpoint_file "$derived/SHA256SUMS"
+  derived_hash=$(sha256sum "$derived/SHA256SUMS" | cut -d ' ' -f1)
+  [[ "$derived_hash" =~ ^[0-9a-f]{64}$ &&
+     "$(physical_infrastructure_identity)" = "$old_infra" ]] || fail 'checkpoint or infrastructure continuity differs'
+  history="$KAORI_STATE_DIR/native-cloud-upgrade-history-$derived_hash"
+  mkdir -m 700 -- "$history" || fail 'checkpoint transition already exists'
+  record "$history/previous-qualification" "$(cat "$qualified")"
+  record "$history/previous-release.env" "$(cat "$KAORI_RELEASE_ENV_FILE")"
+  record "$history/transition" "$sha $image $next_sha $next_image $old_cluster"
+  record "$KAORI_STATE_DIR/native-upgrade-transition" "$sha $image $next_sha $next_image $old_cluster"
+  record "$KAORI_STATE_DIR/native-upgrade-pending" "$next_sha $next_image $old_cluster"
+  local -a markers=(native-physical-checkpoint-pending native-physical-checkpoint-captured
+    native-physical-restore-proof-attempted native-physical-restore-proof-verified
+    native-physical-recovery-pointer native-physical-recovery-lineage)
+  for marker in "${markers[@]}"; do
+    private_checkpoint_file "$KAORI_STATE_DIR/$marker"
+    record "$history/$marker" "$(cat "$KAORI_STATE_DIR/$marker")"
+  done
+  invalidate_latest_checkpoint
+  trap 'echo "Native Cloud upgrade incomplete; preserve physical checkpoint and transition. Never replay migration or downgrade in place." >&2' ERR
+  receipt=$(mktemp "$KAORI_STATE_DIR/.candidate-release.XXXXXX")
+  printf 'KAORI_IMAGE=%s\nAPP_VERSION=%s\nAPP_BUILD_SHA=%s\nAPP_BUILD_DATE=%s\n' \
+    "$next_image" "${next_version#v}" "$next_sha" "$next_date" > "$receipt"
+  chmod 600 "$receipt"
+  mv -T -- "$receipt" "$KAORI_RELEASE_ENV_FILE"
+  identity=("${next_identity[@]}")
+  source "$SCRIPT_DIR/native-preflight.sh" "${identity[@]}"
+  profile=$(sha256sum "$KAORI_DEPLOY_ENV_FILE" "$KAORI_APP_ENV_FILE" "$KAORI_NATIVE_STARTUP_ENV_FILE" "$KAORI_RELEASE_ENV_FILE" |
+    sha256sum | cut -d ' ' -f1)
+  binding="$project $sha $image $profile"
+  cluster="$old_cluster"
+  [[ "$(physical_infrastructure_identity)" = "$old_infra" ]] || fail 'infrastructure changed before migration'
+  observe || fail 'provider unavailable before migration'
+  [[ "$initialized" = true && "$sealed" = false && "$observed_cluster" = "$cluster" ]] || fail 'provider continuity differs'
+  assert_native_physical_storage_only
+  verify_registration
+  version_refs
+  compare_startup_material
+  "${compose[@]}" run --rm --no-deps --pull never -T native-storage verify
+  "${compose[@]}" run --rm --no-deps --pull never -T validate
+  "${compose[@]}" run --rm --no-deps --pull never -T migrate
+  "${compose[@]}" run --rm --no-deps --pull never -T db-verify
+  verify_registration
+  "${compose[@]}" up -d --no-deps --pull never --force-recreate --wait web "${workers[@]}"
+  verify_before_beat
+  "${compose[@]}" up -d --no-deps --pull never --force-recreate beat
+  verify_container_identity
+  observe || fail 'provider unavailable after upgrade'
+  [[ "$(physical_infrastructure_identity)" = "$old_infra" ]] || fail 'infrastructure container identity changed'
+  verify_all
+  record "$history/new-qualification" "$binding $cluster"
+  receipt=$(mktemp "$KAORI_STATE_DIR/.native-qualified.XXXXXX")
+  printf '%s\n' "$binding $cluster" > "$receipt"
+  chmod 600 "$receipt"
+  mv -T -- "$receipt" "$qualified"
+  # Keep every prior identity and proof. Release the global fence last.
+  for marker in "${markers[@]}"; do
+    private_checkpoint_file "$KAORI_STATE_DIR/$marker"
+    [[ "$(cat "$KAORI_STATE_DIR/$marker")" = "$(cat "$history/$marker")" ]] || fail 'transition evidence differs'
+    rm -- "$KAORI_STATE_DIR/$marker"
+  done
+  private_checkpoint_file "$KAORI_STATE_DIR/native-upgrade-transition"
+  [[ "$(cat "$KAORI_STATE_DIR/native-upgrade-transition")" = "$(cat "$history/transition")" ]] || fail 'transition identity differs'
+  rm -- "$KAORI_STATE_DIR/native-upgrade-transition"
+  record "$history/completed" "$binding $cluster"
+  mv -T -- "$KAORI_STATE_DIR/native-upgrade-pending" "$history/native-upgrade-pending"
+  echo 'NATIVE_CLOUD_UPGRADE=PASS; infrastructure preserved; public publication and human UAT separate'
+}
+
 stop_failed_native_upgrade() {
   private_checkpoint_file "$KAORI_STATE_DIR/native-upgrade-pending"
   private_checkpoint_file "$KAORI_STATE_DIR/native-upgrade-transition"

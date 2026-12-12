@@ -63,6 +63,76 @@ installed application. Only use an independently admitted host source. Upgrade,
 restart on a different source and unattended delivery remain separately fenced
 under #6282.
 
+## Cloud release upgrade preflight (#6295)
+
+After exact source admission and signed RC publication, use the reviewed,
+clean detached **candidate** Git checkout containing this action. The original
+installed source/image and its private qualification remain authoritative.
+The candidate tag must already resolve locally to the candidate source; the
+operator must independently verify its signed immutable GHCR artifact before
+pulling it. No Git fetch, pull, signature verification or credential input is
+performed by this command.
+
+```bash
+KAORI_DEPLOY_ENV_FILE=/etc/kaori/targets/kaori-app-cloud/deploy.env \
+  bash deploy/server/deploy.sh --native-cloud-upgrade-preflight \
+  INSTALLED_IMAGE INSTALLED_SHA INSTALLED_RC CANDIDATE_IMAGE CANDIDATE_SHA CANDIDATE_RC
+```
+
+The existing lifecycle lock, qualified installed identity, frontend network
+exception and provider UUID/seal are checked. The shared native upgrade guard
+checks immutable image metadata, exact tag and ancestry, reviewed host-only
+changes, unchanged infrastructure/startup authority, unchanged old migration
+history and the candidate Alembic graph offline. This bounded Local Cloud
+preflight does not stop services, capture a checkpoint, repin receipts, run
+migrations or activate a release. Its success marker explicitly states
+`UPGRADE_ELIGIBILITY=NOT_ADMITTED`. The existing isolated upgrade still
+requires unchanged deployment authority. The first actual Cloud upgrade and
+unattended delivery remain fenced pending #6295/#6282 acceptance.
+
+## Native Cloud upgrade execution candidate (#6295)
+
+The integrated lower-level `--native-cloud-upgrade` action is a candidate,
+not an operationally admitted deployment. It reuses candidate preflight,
+physical capture and isolated replay, then repins only the application
+release, runs the existing migration/validation path, starts web and ten
+workers before Beat, and commits exact new qualification. Infrastructure
+container identities, startup selectors and provider UUID/seal are preserved.
+Every previous qualification, physical-derived archive and transition remains
+in private per-checkpoint history; failure retains the global fences.
+
+An independent reviewed recovery admission is required before this action
+can enter writer drain. The root-owned `native-cloud-upgrade-admission`
+policy is bound to the implementation tree, unchanged configuration and
+provider UUID, and the reviewed #6295 evidence comment. It is an operator
+approval policy, not a recovery proof or a CI-generated receipt. **Keep it
+absent until independent physical recovery and permanent-source recovery
+handling are accepted.** Do not configure automatic staging yet. The
+existing isolated one-shot upgrade and offline restore are unchanged.
+
+## Native delivery host delegation (#6282)
+
+Keep the existing non-root `kaori-deploy` SSH identity. After review and
+source admission, the host administrator installs the exact approved
+`deploy/server/native-cloud-delivery.sh` as
+`/usr/local/sbin/kaori-cloud-delivery` (root:root, 0755). The host's
+sudoers policy must allow only the fixed command with no command arguments:
+
+```sudoers
+kaori-deploy ALL=(root) NOPASSWD: /usr/local/sbin/kaori-cloud-delivery ""
+```
+
+Validate the policy with `visudo` before activation. The workflow sends four
+newline-separated identity fields, never a shell program or an unseal share.
+Do not grant root SSH or generic passwordless Bash. Do not change existing
+private native configuration/state ownership to the deployment user. The
+dispatcher rejects stale staging, wrong artifact provenance, unsafe checkout
+ownership, an unreviewed dispatcher update and pending lifecycle transitions.
+Shared Edge scripts/configuration must already be root-trusted; no automatic
+permission changes. Keep the upgrade admission policy absent until recovery
+and controlled upgrade are admitted. This host-side installation is separate
+from application release activation.
+
 ## Routine release checkpoint boundary (#6295)
 
 The existing paired checkpoint remains a quiesced application/provider backup.
@@ -345,6 +415,36 @@ failure; no automatic retry, restart, in-place restore or manual fence
 deletion. Independent physical restore, original operator custody,
 actual hosted evidence and explicit repeatable release integration remain
 required under #6295. Never run this against permanent Cloud.
+
+### Physical archive replay proof (#6295)
+
+On the same exact disposable source, after the capture receipt exists, run
+the explicit proof action in the private operator terminal:
+
+```bash
+KAORI_DEPLOY_ENV_FILE=/etc/kaori/targets/kaori-app-uat-recovery-source-ID/deploy.env \
+  bash deploy/server/deploy.sh --native-physical-restore-proof \
+  IMAGE@sha256:DIGEST SOURCE_SHA RELEASE_VERSION
+```
+
+This revalidates the captured manifest and source binding and replays the
+archive using the pinned PostgreSQL image with an anonymous disposable
+volume and network disabled. It checks required WAL, original system
+identifier, application migration metadata, bundled provider registration
+and presence of encrypted storage. No original volume is mounted and no
+OpenBao, web, workers or Beat are started in the proof container. Both
+attempt and verified evidence are bound to the captured manifest. Do not
+retry a failed proof automatically. The sensitive archive stays private;
+the proof container is removed at exit.
+
+The isolated replay exports both logical database payloads from one recovered
+cluster. After proof, it stops only the disposable source and publishes a
+private physical-derived manifest bound to the original parent digest and
+source certificate evidence. Reuse the existing independent recovery host
+preparation and restore qualification with the printed derived path, not the
+raw physical tar. The offline format and pointer remain unchanged.
+PostgreSQL replay alone grants no production upgrade or rollback eligibility.
+See [native recovery qualification](NATIVE_RECOVERY_QUALIFICATION.md).
 
 ## Implementation boundary
 

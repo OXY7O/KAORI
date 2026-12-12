@@ -311,12 +311,18 @@ jobs:
           root="${KAORI_HOST_DEPLOY_ROOT:-/opt/kaori}"
           [[ "$root" =~ ^/[A-Za-z0-9_-]+(/[A-Za-z0-9._-]+)*$ ]] || exit 1
           [[ ! "$root" =~ (^|/)\.\.?(/|$) ]] || exit 1
-          # The permanent native Cloud target and its retired first-party
-          # legacy root are not valid legacy deployment targets. Reject both
-          # manual and automatic dispatch before SSH or file transfer.
-          if [[ "$root" == /opt/kaori || "$root" == /opt/kaori/targets/kaori-app-cloud ]]; then
-            printf 'Native Cloud target requires an admitted native deployment adapter (#6282); retired legacy root is fenced.\n' >&2
+          # The retired first-party legacy root remains fenced. Cloud uses
+          # only the native branch; it never enters legacy file transfer.
+          if [[ "$root" == /opt/kaori ]]; then
+            printf 'Retired legacy root is fenced (#6282).\n' >&2
             exit 1
+          fi
+          if [[ "$root" == /opt/kaori/targets/kaori-app-cloud ]]; then
+            [[ "${GITHUB_REF_PROTECTED:-}" = true && "${GITHUB_REF:-}" = refs/heads/kaori/staging &&
+               "${REGISTRY_IMAGE:-}" = ghcr.io/oxy7o/kaori &&
+               "${REQUESTED_IMAGE:-}" =~ ^ghcr\.io/oxy7o/kaori@sha256:[0-9a-f]{64}$ &&
+               "${REQUESTED_SHA:-}" =~ ^[0-9a-f]{40}$ ]] ||
+              { printf 'Native Cloud requires protected staging and immutable GHCR evidence.\n' >&2; exit 1; }
           fi
           # VM-local deploy.env stays authoritative. The existing deploy-root
           # variable alone identifies any explicitly provisioned App project.
@@ -374,6 +380,14 @@ jobs:
           run_remote_script() {
             ssh "${ssh_opts[@]}" "$target" 'bash -s'
           }
+
+          if [[ "$deploy_root" = /opt/kaori/targets/kaori-app-cloud ]]; then
+            # Fixed root-owned host command; the SSH identity stays non-root.
+            printf '%s\n' deploy "$REQUESTED_SHA" "$REQUESTED_IMAGE" "$REQUESTED_VERSION" |
+              ssh "${ssh_opts[@]}" "$target" 'sudo -n -- /usr/local/sbin/kaori-cloud-delivery'
+            printf '✅ UAT host · native lifecycle completed; public reconciliation remains separate\n'
+            exit 0
+          fi
 
           {
             printf 'set -Eeuo pipefail\n'

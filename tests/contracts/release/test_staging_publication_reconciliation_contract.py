@@ -14,6 +14,10 @@ def _read(path: Path) -> str:
     return path.read_text(encoding='utf-8')
 
 
+def _publication_source() -> str:
+    return _read(ROOT / 'deploy/server/native-cloud-delivery.sh').split('native_publish() {', 1)[1]
+
+
 def test_staging_publication_is_a_separate_post_deploy_operation() -> None:
     assert WORKFLOW.is_file()
     source = _read(WORKFLOW)
@@ -58,7 +62,7 @@ def test_post_deploy_reconciliation_has_no_runner_polling_cycle() -> None:
 
 
 def test_reconciliation_reuses_existing_shared_edge_authorities() -> None:
-    source = _read(WORKFLOW)
+    source = _publication_source()
 
     assert '/opt/shared-edge/runtime/publish-container.sh' in source
     assert '/opt/shared-edge/runtime/apply.sh' in source
@@ -75,7 +79,7 @@ def test_reconciliation_reuses_existing_shared_edge_authorities() -> None:
 
 
 def test_reconciliation_uses_portable_application_hostname_authority() -> None:
-    source = _read(WORKFLOW)
+    source = _publication_source()
 
     assert '/etc/kaori/targets/kaori-app-cloud/app.env' in source
     assert 'KAORI_PUBLIC_BASE_URL' in source
@@ -92,7 +96,7 @@ def test_reconciliation_uses_portable_application_hostname_authority() -> None:
 
 
 def test_reconciliation_requires_current_healthy_frontend_only() -> None:
-    source = _read(WORKFLOW)
+    source = _publication_source()
 
     assert '{{.State.Status}}' in source
     assert '{{if .State.Health}}{{.State.Health.Status}}{{end}}' in source
@@ -105,7 +109,7 @@ def test_reconciliation_requires_current_healthy_frontend_only() -> None:
 
 
 def test_publication_failure_cannot_rewrite_application_release_state() -> None:
-    source = _read(WORKFLOW)
+    source = _publication_source()
 
     for forbidden in (
         'release-state.sh',
@@ -155,7 +159,7 @@ def test_reconciliation_runs_only_after_successful_deploy_job() -> None:
 
 
 def test_expanded_publication_step_reports_only_independently_executed_phases() -> None:
-    workflow = _read(WORKFLOW)
+    workflow = _read(WORKFLOW) + _publication_source()
     for marker in (
         'Public-edge admission · validating SSH target and credential presence',
         'Public-edge · preparing ephemeral SSH identity',
@@ -178,6 +182,7 @@ def test_expanded_publication_step_reports_only_independently_executed_phases() 
     assert 'cat "$key_file"' not in workflow
     assert 'bash "$edge_publish"' in workflow
     assert 'bash "$edge_apply"' in workflow
+    assert 'sudo -n -- /usr/local/sbin/kaori-cloud-delivery' in _read(WORKFLOW)
 
 
 def test_native_publication_requires_exact_protected_target_and_complete_identity() -> None:
@@ -214,7 +219,7 @@ def test_native_publication_requires_exact_protected_target_and_complete_identit
 
 
 def test_native_publication_reuses_locked_qualified_identity_before_mutation() -> None:
-    source = _read(WORKFLOW)
+    source = _publication_source()
     caller = _read(UAT_WORKFLOW)
     assert 'accepted_sha: ${{ needs.admission.outputs.accepted_sha }}' in caller
     assert 'image_ref: ${{ needs.admission.outputs.image_ref }}' in caller

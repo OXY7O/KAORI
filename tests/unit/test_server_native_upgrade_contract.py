@@ -1,6 +1,9 @@
 """Source contracts for bounded native server upgrade and independent rollback."""
 
+import subprocess
 from pathlib import Path
+
+import pytest
 
 SERVER = Path(__file__).resolve().parents[2] / 'deploy/server'
 
@@ -8,6 +11,8 @@ SERVER = Path(__file__).resolve().parents[2] / 'deploy/server'
 def test_upgrade_checkpoints_before_schema_and_retains_prior_identity():
     source = (SERVER / 'native-upgrade.sh').read_text()
     assert source.index('NATIVE_SERVER_MIGRATION_GRAPH=PASS') < source.index('capture_native_checkpoint')
+    upgrade = source.split('upgrade_native_candidate() {', 1)[1]
+    assert upgrade.index('verify_native_upgrade_candidate') < upgrade.index('capture_native_checkpoint')
     assert source.index('capture_native_checkpoint') < source.index('record "$KAORI_STATE_DIR/native-upgrade-pending"')
     assert source.index('native-upgrade-pending') < source.index('run --rm --no-deps --pull never -T migrate')
     assert 'native-upgrade-previous' in source
@@ -26,3 +31,123 @@ def test_rollback_is_independent_and_pending_fences_ordinary_actions():
     assert 'check_virgin' in recovery
     start = lifecycle.split('  --native-start)', 1)[1].split('  --native-stop)', 1)[0]
     assert start.index('invalidate_latest_checkpoint') < start.index('start postgres redis')
+
+
+def test_cloud_upgrade_preflight_reuses_guard_without_deployment_authority():
+    source = (SERVER / 'native-upgrade.sh').read_text()
+    preflight = source.split('preflight_native_cloud_upgrade() {', 1)[1].split('\n}\n', 1)[0]
+    assert preflight.index('require_qualified') < preflight.index('verify_native_upgrade_candidate')
+    assert preflight.index('verify_container_identity') < preflight.index('verify_native_upgrade_candidate')
+    assert 'UPGRADE_ELIGIBILITY=NOT_ADMITTED' in preflight
+    for forbidden in ('capture_native_checkpoint', 'record ', 'git -C "$ROOT_DIR" switch', ' migrate', ' unseal'):
+        assert forbidden not in preflight
+    guard = source.split('verify_native_upgrade_candidate() {', 1)[1].split('\n}\n', 1)[0]
+    assert 'refs/tags/$next_version^{commit}' in guard
+    assert 'org.opencontainers.image.version' in guard
+    assert 'candidate changes startup or infrastructure authority' in guard
+    assert 'existing migration history changed' in guard
+    assert 'docker run --rm --pull never --network none' in guard
+    lifecycle = (SERVER / 'native-lifecycle.sh').read_text()
+    assert '--native-cloud-upgrade-preflight) preflight_native_cloud_upgrade' in lifecycle
+    assert 'existing lifecycle lock required for Cloud upgrade preflight' in lifecycle
+    cloud = lifecycle.split('# First-party Cloud is a permanent bundled target', 1)[1].split('# Finalization', 1)[0]
+    assert '--native-cloud-upgrade-preflight' in cloud
+    assert '--native-upgrade)' not in cloud
+
+
+@pytest.mark.parametrize(
+    'case',
+    ['valid', 'wrong-tag', 'wrong-version', 'wrong-registry', 'wrong-user', 'not-descendant', 'authority', 'migration'],
+)
+def test_cloud_candidate_guard_refuses_unadmitted_identity(case):
+    script = r"""
+set -Eeuo pipefail
+source "$1"
+case_name="$2"
+action=--native-cloud-upgrade-preflight
+project=kaori-app-cloud
+ROOT_DIR=/candidate
+sha=$(printf 'a%.0s' {1..40})
+next_sha=$(printf 'b%.0s' {1..40})
+image=ghcr.io/oxy7o/kaori@sha256:$(printf 'a%.0s' {1..64})
+next_image=ghcr.io/oxy7o/kaori@sha256:$(printf 'b%.0s' {1..64})
+next_version=v0.3.0-rc.24
+if [[ "$case_name" = wrong-registry ]]; then
+  next_image="ghcr.io/foreign/kaori@sha256:$(printf 'b%.0s' {1..64})"
+fi
+fail() { echo "$*" >&2; exit 1; }
+git() {
+  shift 2
+  case "$1" in
+    symbolic-ref) return 1 ;;
+    cat-file) return 0 ;;
+    merge-base) [[ "$case_name" != not-descendant ]] ;;
+    rev-parse)
+      if [[ "$case_name" = wrong-tag ]]; then printf '%s\n' "$sha"; else printf '%s\n' "$next_sha"; fi ;;
+    diff)
+      if [[ "$*" = *--diff-filter=* ]]; then
+        [[ "$case_name" != migration ]]
+      else
+        [[ "$case_name" != authority ]]
+      fi ;;
+    *) return 99 ;;
+  esac
+}
+docker() {
+  case "$1 $2" in
+    'image inspect')
+      case "$4" in
+        *image.revision*) printf '%s\n' "$next_sha" ;;
+        *image.version*)
+          if [[ "$case_name" = wrong-version ]]; then echo v0.3.0-rc.25; else echo "$next_version"; fi ;;
+        *image.source*) echo https://github.com/OXY7O/KAORI ;;
+        *Config.User*)
+          if [[ "$case_name" = wrong-user && "$5" = "$next_image" ]]; then
+            echo '0 linux amd64'
+          else
+            echo '1000 linux amd64'
+          fi ;;
+        *Created*) echo '2026-12-12T00:00:00Z' ;;
+        *) return 99 ;;
+      esac ;;
+    'run --rm') echo NATIVE_SERVER_MIGRATION_GRAPH=PASS ;;
+    *) return 99 ;;
+  esac
+}
+query_db() { echo abc123; }
+verify_native_upgrade_candidate
+"""
+    result = subprocess.run(
+        ['bash', '-c', script, 'upgrade-guard', str(SERVER / 'native-upgrade.sh'), case],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=5,
+    )
+    assert result.returncode == (0 if case == 'valid' else 1), result.stderr
+    assert ('NATIVE_SERVER_MIGRATION_GRAPH=PASS' in result.stdout) == (case == 'valid')
+
+
+def test_cloud_execution_preserves_infrastructure_and_recovery_history():
+    source = (SERVER / 'native-upgrade.sh').read_text()
+    upgrade = source.split('upgrade_native_cloud_candidate() {', 1)[1].split('\n}\n', 1)[0]
+    assert upgrade.index('require_native_cloud_upgrade_admission') < upgrade.index(
+        'capture_native_physical_checkpoint_candidate'
+    )
+    assert upgrade.index('capture_native_physical_checkpoint_candidate') < upgrade.index(
+        'verify_native_physical_restore_candidate'
+    )
+    assert upgrade.index('verify_native_physical_restore_candidate') < upgrade.index('native-upgrade-pending')
+    assert upgrade.index('native-upgrade-pending') < upgrade.index('run --rm --no-deps --pull never -T migrate')
+    assert upgrade.index('verify_before_beat') < upgrade.index('--force-recreate beat')
+    assert upgrade.index('new-qualification') < upgrade.index('record "$history/completed"')
+    assert upgrade.index('record "$history/completed"') < upgrade.index(
+        'mv -T -- "$KAORI_STATE_DIR/native-upgrade-pending"'
+    )
+    assert 'physical_infrastructure_identity' in upgrade
+    for forbidden in ('start secret-store', 'stop secret-store', ' unseal', 'down ', 'docker volume rm'):
+        assert forbidden not in upgrade
+    policy = source.split('require_native_cloud_upgrade_admission() {', 1)[1].split('\n}\n', 1)[0]
+    assert 'private_checkpoint_file "$approval"' in policy
+    assert 'native_cloud_upgrade_admission_identity' in policy
+    assert 'issuecomment-' in policy
