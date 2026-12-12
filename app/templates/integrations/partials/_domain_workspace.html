@@ -129,7 +129,7 @@
                     </p>
                 </div>
             </div>
-            {{ provider_workspaces.render(domain, integration_types, openbao_local_enabled|default(false)) }}
+            {{ provider_workspaces.render(domain, integration_types, openbao_local_enabled|default(false) ) }}
         </div>
         {{ loading_bar.render("integration-domain-workspace-loading", label="Switching domain workspace") }}
     </header>

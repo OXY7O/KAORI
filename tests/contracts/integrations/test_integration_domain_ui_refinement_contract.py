@@ -520,6 +520,7 @@ def test_provider_workspace_dialog_renders_one_launcher_and_preserves_all_domain
             assert 'x-model="query"' in rendered
             assert 'No Matching Workspaces' in rendered
             assert 'data-kaori-provider-workspace-row="openbao"' not in rendered
+            assert rendered.count('data-kaori-provider-workspace-description') == len(rows)
             for row in rows:
                 assert f'data-kaori-provider-workspace-row="{row["key"]}"' in rendered
                 assert f'href="{url_for(row["workspace_endpoint"])}"' in rendered
@@ -529,8 +530,8 @@ def test_provider_workspace_dialog_renders_one_launcher_and_preserves_all_domain
 
 def test_provider_workspace_dialog_scales_and_preserves_conditional_openbao() -> None:
     env = Environment(loader=FileSystemLoader(ROOT / 'app/templates'), autoescape=True)
-    env.globals['url_for'] = lambda endpoint, **params: '/' + endpoint + (
-        '/' + params['integration_type'] if 'integration_type' in params else ''
+    env.globals['url_for'] = lambda endpoint, **params: (
+        '/' + endpoint + ('/' + params['integration_type'] if 'integration_type' in params else '')
     )
     render = env.get_template('integrations/components/_provider_workspace_actions.html').module.render
     domain = {'key': 'secrets_management', 'label': 'Secrets Management'}
@@ -556,3 +557,32 @@ def test_provider_workspace_dialog_scales_and_preserves_conditional_openbao() ->
     assert enabled.count('href="/openbao.index"') == 1
     assert enabled.count('href="/integrations.choose_integration_provider/') == 20
     assert not str(render(domain, [], True)).strip()
+
+
+def test_provider_workspace_dialog_copy_is_compact_and_preserves_natural_wrapping() -> None:
+    env = Environment(loader=FileSystemLoader(ROOT / 'app/templates'), autoescape=True)
+    component = env.get_template('integrations/components/_provider_workspace_actions.html').module
+    keys = (
+        'container_orchestrator',
+        'configuration_automation',
+        'metrics_source',
+        'alert_source',
+        'object_storage',
+        'registry',
+        'secrets_pki',
+        'source_control',
+        'openbao',
+        'future_provider',
+    )
+    for key in keys:
+        description = str(component.workspace_description(key)).strip()
+        assert len(description) <= 50, key
+        assert description.endswith('.'), key
+        assert '\n' not in description
+    assert str(component.workspace_description('container_orchestrator')).strip() == (
+        'Cluster API access and runtime evidence.'
+    )
+    source = read('app/templates/integrations/components/_provider_workspace_actions.html')
+    assert '{{ item.description }}' not in source
+    assert 'truncate' not in source
+    assert 'whitespace-nowrap' not in source
