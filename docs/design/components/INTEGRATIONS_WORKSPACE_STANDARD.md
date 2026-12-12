@@ -1445,7 +1445,9 @@ Use Kubernetes RBAC as the canonical visual reference. The six existing
 reference providers (Kubernetes, Metrics Source, Harbor, MinIO, GitHub,
 Vault) use the shared setup-specific summary, standard native dialog,
 integrated workspace navigation and example macros. For multiple distinct
-examples, keep tabs compact and content-width, with one selected example.
+examples, use shared Flat Modal Tabs (`workspace_tabs.render(..., modal=true)`):
+content-width square controls, neutral background, Violet active text and
+bottom underline; no rounded top corners or filled selected surface.
 A single example does not require tabs. Each example contains a concise
 purpose, baseline/optional scope and access facts, a copyable provider
 policy/configuration or exact permission specification, and an access

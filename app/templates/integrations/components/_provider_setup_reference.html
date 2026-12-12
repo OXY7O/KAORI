@@ -30,9 +30,7 @@
     </div>
 {%- endmacro %}
 {% macro navigation(tabs, prefix, aria_label) -%}
-    <div data-kaori-provider-setup-navigation>
-        {{ workspace_tabs.render(tabs, prefix=prefix, aria_label=aria_label) }}
-    </div>
+    <div data-kaori-provider-setup-navigation>{{ workspace_tabs.render(tabs, prefix=prefix, aria_label=aria_label, modal=true) }}</div>
 {%- endmacro %}
 {# One copyable setup example. Provider-owned policy and configuration remain literal guidance. #}
 {% macro example(title, description, value, copy_label='Copy Example', icon='shield-check', classification='', facts=(), wrap=false) -%}
