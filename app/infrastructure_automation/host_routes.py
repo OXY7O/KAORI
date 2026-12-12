@@ -32,6 +32,33 @@ from app.platform_operations.notifications.service import queue_transient_feedba
 bp = Blueprint('infrastructure_automation_hosts', __name__)
 
 
+def _record_host_failure(
+    connection_id: int, environment: str, operation: str, status: str, message: str, *, host_id: str | None = None
+) -> None:
+    """Record a scoped failure without claiming a successful inventory change."""
+    metadata: dict[str, object] = {
+        'connection_id': connection_id,
+        'environment': environment,
+        'provider': 'ansible',
+        'feedback_delivery': 'toast',
+    }
+    if host_id is not None:
+        metadata['host_id'] = host_id
+    outcome = 'rejected' if status == 'warning' else 'failed'
+    record_operational_activity(
+        user_id=int(current_user.id),
+        event_type=f'automation_host_{operation}_{outcome}',
+        status=status,
+        title=f'Host {operation} {outcome}',
+        message=message,
+        action_url=url_for(
+            'platform_operations.infrastructure_automation.index', tab='inventory', connection_id=connection_id
+        ),
+        metadata=metadata,
+        queue_feedback=True,
+    )
+
+
 @bp.route('/<int:connection_id>/new', methods=['GET', 'POST'])
 @permission_required('integrations.manage')
 @permission_required('inventory.view')
@@ -69,12 +96,12 @@ def new(connection_id: int) -> ResponseReturnValue:
             except AutomationInventoryDenied as exc:
                 db.session.rollback()
                 error = str(exc)
-                queue_transient_feedback(status='warning', title='Host operation rejected', message=error)
+                _record_host_failure(connection_id, environment, 'registration', 'warning', error)
             except SQLAlchemyError:
                 current_app.logger.exception('Host enrollment failed for connection %s.', connection_id)
                 db.session.rollback()
                 error = 'Unable to save the host. Review the scoped inventory and retry.'
-                queue_transient_feedback(status='error', title='Host registration failed', message=error)
+                _record_host_failure(connection_id, environment, 'registration', 'error', error)
             else:
                 record_operational_activity(
                     user_id=int(current_user.id),
@@ -169,12 +196,14 @@ def edit(connection_id: int, host_id) -> ResponseReturnValue:
                     expected_revision=str(form.expected_revision.data or ''),
                 )
             except AutomationInventoryDenied as exc:
+                db.session.rollback()
                 error = str(exc)
+                _record_host_failure(connection_id, environment, 'update', 'warning', error, host_id=str(host_id))
             except SQLAlchemyError:
                 current_app.logger.exception('Host edit failed for connection %s.', connection_id)
                 db.session.rollback()
                 error = 'Unable to update the scoped host inventory.'
-                queue_transient_feedback(status='error', title='Host update failed', message=error)
+                _record_host_failure(connection_id, environment, 'update', 'error', error, host_id=str(host_id))
             else:
                 record_operational_activity(
                     user_id=int(current_user.id),
@@ -239,6 +268,8 @@ def retire(connection_id: int, host_id) -> ResponseReturnValue:
         'platform_operations.infrastructure_automation.index', tab='inventory', connection_id=connection_id
     )
     if not form.validate_on_submit():
+        if form.csrf_token.errors:
+            abort(400)
         queue_transient_feedback(
             status='warning', title='Host retirement rejected', message='Review the host and confirm its exact name.'
         )
@@ -253,13 +284,18 @@ def retire(connection_id: int, host_id) -> ResponseReturnValue:
     except AutomationInventoryDenied as exc:
         current_app.logger.info('Host retirement denied for connection %s: %s', connection_id, type(exc).__name__)
         db.session.rollback()
-        queue_transient_feedback(status='warning', title='Host retirement rejected', message=str(exc))
+        _record_host_failure(connection_id, environment, 'retirement', 'warning', str(exc), host_id=str(host_id))
         return redirect(inventory_url)
     except SQLAlchemyError:
         current_app.logger.exception('Host retirement failed for connection %s.', connection_id)
         db.session.rollback()
-        queue_transient_feedback(
-            status='error', title='Host retirement failed', message='Unable to retire the scoped host. Review and retry.'
+        _record_host_failure(
+            connection_id,
+            environment,
+            'retirement',
+            'error',
+            'Unable to retire the scoped host. Review and retry.',
+            host_id=str(host_id),
         )
         return redirect(inventory_url)
     record_operational_activity(

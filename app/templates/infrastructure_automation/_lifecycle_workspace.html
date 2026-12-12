@@ -471,7 +471,7 @@
                                         {% for host in details.assets.rows %}
                                             <tr class="{{ table_ui.row_classes() }}">
                                                 <th scope="row" class="{{ table_ui.cell_classes() }}">
-                                                    {{ table_ui.title_cell(host.name, host.environment | environment_name, 'server') }}
+                                                    {{ table_ui.title_cell(host.name, (host.environment | environment_name) ~ ' · ' ~ (host.lifecycle_status | title) , 'server') }}
                                                 </th>
                                                 <td class="{{ table_ui.cell_classes() }}">
                                                     {{ table_label.metadata_label(host.role|replace('_', ' ') |title, 'network' if host.role == 'control_plane' else 'server') }}

@@ -11,6 +11,7 @@ from urllib.parse import parse_qsl, urlsplit
 import pytest
 from flask import url_for
 from jinja2 import ChoiceLoader, DictLoader
+from sqlalchemy.exc import SQLAlchemyError
 
 from app import create_app
 from app.common.navigation import build_navigation_breadcrumb
@@ -360,8 +361,12 @@ def test_edit_host_reuses_registration_form_and_renders_separate_retirement_dial
             )
         )
         rendered = environment.get_template('infrastructure_automation/host_edit.html').render(
-            connection=connection, host=host, form=form, retirement_form=retirement,
-            committed_role=assignment.role, error=None,
+            connection=connection,
+            host=host,
+            form=form,
+            retirement_form=retirement,
+            committed_role=assignment.role,
+            error=None,
         )
     assert 'Edit Linux Host' in rendered
     assert 'Save Host Changes' in rendered
@@ -374,3 +379,82 @@ def test_edit_host_reuses_registration_form_and_renders_separate_retirement_dial
     assert 'id="retire-expected-revision"' in rendered
     assert rendered.count('type="submit"') == 2
     assert 'Does not modify or delete the remote machine.' in rendered
+
+
+@pytest.mark.parametrize(
+    ('action', 'operation', 'service_name'),
+    [
+        ('new', 'registration', 'enroll_host_for_connection'),
+        ('edit', 'update', 'update_host_for_connection'),
+        ('retire', 'retirement', 'retire_host_for_connection'),
+    ],
+)
+@pytest.mark.parametrize('failure', ['rejected', 'failed'])
+def test_host_service_failure_records_no_success_and_queues_canonical_feedback(
+    monkeypatch, action, operation, service_name, failure
+):
+    app = create_app('testing')
+    connection = _connection()
+    assignment = _assignment()
+    host = assignment.host
+    captured = []
+    rollbacks = []
+    form = SimpleNamespace(
+        validate_on_submit=lambda: True,
+        name=SimpleNamespace(data=host.name),
+        address=SimpleNamespace(data=host.address),
+        ssh_port=SimpleNamespace(data=host.ssh_port),
+        role=SimpleNamespace(data=assignment.role),
+        expected_revision=SimpleNamespace(data='revision'),
+        confirm_name=SimpleNamespace(data='wrong-host'),
+    )
+
+    def fail(*args, **kwargs):
+        if failure == 'rejected':
+            raise AutomationInventoryDenied('Host operation was rejected.')
+        raise SQLAlchemyError('private database diagnostic')
+
+    monkeypatch.setattr(host_routes, 'current_user', SimpleNamespace(id=42))
+    monkeypatch.setattr(host_routes, 'get_enrollment_connection', lambda connection_id: connection)
+    monkeypatch.setattr(host_routes, 'get_scoped_host_assignment', lambda *args, **kwargs: assignment)
+    monkeypatch.setattr(host_routes, 'host_revision', lambda assignment: 'revision')
+    monkeypatch.setattr(host_routes, 'AutomationHostEnrollmentForm', lambda **kwargs: form)
+    monkeypatch.setattr(host_routes, 'AutomationHostEditForm', lambda **kwargs: form)
+    monkeypatch.setattr(host_routes, 'AutomationHostRetirementForm', lambda **kwargs: form)
+    monkeypatch.setattr(host_routes, service_name, fail)
+    monkeypatch.setattr(host_routes.db.session, 'rollback', lambda: rollbacks.append(True))
+    monkeypatch.setattr(host_routes, 'render_template', lambda template, **kwargs: kwargs)
+    monkeypatch.setattr(notification_service, 'resolve_operational_actor', lambda **kwargs: system_actor_snapshot())
+    monkeypatch.setattr(notification_service, 'persist_notification', lambda **kwargs: captured.append(kwargs))
+
+    with app.test_request_context('/platform-operations/infrastructure-automation/hosts/17/new', method='POST'):
+        handler = unwrap(getattr(host_routes, action))
+        response = handler(17) if action == 'new' else handler(17, host.id)
+        feedback = pop_operational_feedback()
+        assert pop_operational_feedback() is None
+
+    assert rollbacks == [True]
+    assert len(captured) == 1
+    event = captured[0]
+    assert event['event_type'] == f'automation_host_{operation}_{failure}'
+    assert event['status'] == ('warning' if failure == 'rejected' else 'error')
+    assert event['deck_visible'] is True
+    assert feedback is not None
+    assert feedback['status'] == event['status']
+    assert feedback['delivery'] == 'toast'
+    assert 'private database diagnostic' not in repr(feedback)
+    assert 'private database diagnostic' not in repr(event)
+    if action == 'retire':
+        assert response.status_code == 302
+    else:
+        assert response['error']
+
+
+def test_host_registry_uses_shared_identity_role_and_action_presentation():
+    template = (ROOT / 'app/templates/infrastructure_automation/_lifecycle_workspace.html').read_text()
+    assert 'table_ui.title_cell(host.name' in template
+    assert 'host.lifecycle_status | title' in template
+    assert 'table_label.metadata_label(host.role' in template
+    assert 'Private IPv4' in template
+    assert 'table_ui.action_classes()' in template
+    assert 'registry_ui.footer(' in template
