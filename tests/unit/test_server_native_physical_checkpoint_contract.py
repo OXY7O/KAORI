@@ -105,7 +105,10 @@ def test_physical_replay_reuses_independent_recovery_without_legacy_pointer():
     assert proof.index('pg_dump') < proof.index('native-server-physical-derived-v1')
     assert proof.index('native-physical-restore-proof-verified') < proof.index('stop secret-store postgres redis')
     assert proof.index('stop secret-store postgres redis') < proof.index('native-physical-recovery-pointer')
-    assert 'if [[ "$action" != --native-cloud-upgrade ]]; then\n    "${compose[@]}" stop secret-store postgres redis' in proof
+    assert (
+        'if [[ "$action" != --native-cloud-upgrade ]]; then\n    "${compose[@]}" stop secret-store postgres redis'
+        in proof
+    )
     assert 'latest-native-checkpoint' not in proof
     recovery = (SERVER / 'native-recovery.sh').read_text()
     assert 'physical-derived recovery limited to disposable qualification' in recovery

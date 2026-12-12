@@ -131,13 +131,19 @@ verify_native_upgrade_candidate
 def test_cloud_execution_preserves_infrastructure_and_recovery_history():
     source = (SERVER / 'native-upgrade.sh').read_text()
     upgrade = source.split('upgrade_native_cloud_candidate() {', 1)[1].split('\n}\n', 1)[0]
-    assert upgrade.index('require_native_cloud_upgrade_admission') < upgrade.index('capture_native_physical_checkpoint_candidate')
-    assert upgrade.index('capture_native_physical_checkpoint_candidate') < upgrade.index('verify_native_physical_restore_candidate')
+    assert upgrade.index('require_native_cloud_upgrade_admission') < upgrade.index(
+        'capture_native_physical_checkpoint_candidate'
+    )
+    assert upgrade.index('capture_native_physical_checkpoint_candidate') < upgrade.index(
+        'verify_native_physical_restore_candidate'
+    )
     assert upgrade.index('verify_native_physical_restore_candidate') < upgrade.index('native-upgrade-pending')
     assert upgrade.index('native-upgrade-pending') < upgrade.index('run --rm --no-deps --pull never -T migrate')
     assert upgrade.index('verify_before_beat') < upgrade.index('--force-recreate beat')
     assert upgrade.index('new-qualification') < upgrade.index('record "$history/completed"')
-    assert upgrade.index('record "$history/completed"') < upgrade.index('mv -T -- "$KAORI_STATE_DIR/native-upgrade-pending"')
+    assert upgrade.index('record "$history/completed"') < upgrade.index(
+        'mv -T -- "$KAORI_STATE_DIR/native-upgrade-pending"'
+    )
     assert 'physical_infrastructure_identity' in upgrade
     for forbidden in ('start secret-store', 'stop secret-store', ' unseal', 'down ', 'docker volume rm'):
         assert forbidden not in upgrade

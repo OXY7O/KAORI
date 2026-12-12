@@ -311,12 +311,18 @@ jobs:
           root="${KAORI_HOST_DEPLOY_ROOT:-/opt/kaori}"
           [[ "$root" =~ ^/[A-Za-z0-9_-]+(/[A-Za-z0-9._-]+)*$ ]] || exit 1
           [[ ! "$root" =~ (^|/)\.\.?(/|$) ]] || exit 1
-          # The permanent native Cloud target and its retired first-party
-          # legacy root are not valid legacy deployment targets. Reject both
-          # manual and automatic dispatch before SSH or file transfer.
-          if [[ "$root" == /opt/kaori || "$root" == /opt/kaori/targets/kaori-app-cloud ]]; then
-            printf 'Native Cloud target requires an admitted native deployment adapter (#6282); retired legacy root is fenced.\n' >&2
+          # The retired first-party legacy root remains fenced. Cloud uses
+          # only the native branch; it never enters legacy file transfer.
+          if [[ "$root" == /opt/kaori ]]; then
+            printf 'Retired legacy root is fenced (#6282).\n' >&2
             exit 1
+          fi
+          if [[ "$root" == /opt/kaori/targets/kaori-app-cloud ]]; then
+            [[ "${GITHUB_REF_PROTECTED:-}" = true && "${GITHUB_REF:-}" = refs/heads/kaori/staging &&
+               "${REGISTRY_IMAGE:-}" = ghcr.io/oxy7o/kaori &&
+               "${REQUESTED_IMAGE:-}" =~ ^ghcr\.io/oxy7o/kaori@sha256:[0-9a-f]{64}$ &&
+               "${REQUESTED_SHA:-}" =~ ^[0-9a-f]{40}$ ]] ||
+              { printf 'Native Cloud requires protected staging and immutable GHCR evidence.\n' >&2; exit 1; }
           fi
           # VM-local deploy.env stays authoritative. The existing deploy-root
           # variable alone identifies any explicitly provisioned App project.
@@ -374,6 +380,104 @@ jobs:
           run_remote_script() {
             ssh "${ssh_opts[@]}" "$target" 'bash -s'
           }
+
+          if [[ "$deploy_root" = /opt/kaori/targets/kaori-app-cloud ]]; then
+            {
+              printf 'requested_image=%q\n' "$REQUESTED_IMAGE"
+              printf 'requested_sha=%q\n' "$REQUESTED_SHA"
+              printf 'requested_version=%q\n' "$REQUESTED_VERSION"
+              cat <<'REMOTE_NATIVE'
+          set -Eeuo pipefail
+          umask 077
+          [[ "$(id -u)" = 0 ]] || { echo 'Existing root-authorized native operator SSH identity required.' >&2; exit 1; }
+          config=/etc/kaori/targets/kaori-app-cloud
+          state=/var/lib/kaori/targets/kaori-app-cloud/deploy-state
+          root=/opt/kaori/targets/kaori-app-cloud
+          for parent in /etc /etc/kaori /etc/kaori/targets "$config" \
+            /var/lib /var/lib/kaori /var/lib/kaori/targets /var/lib/kaori/targets/kaori-app-cloud "$state" \
+            /opt /opt/kaori /opt/kaori/targets "$root"; do
+            [[ -d "$parent" && ! -L "$parent" && "$(stat -c %u "$parent")" = 0 ]] || exit 1
+            permissions="$(stat -c %a "$parent")"
+            (( (8#$permissions & 022) == 0 )) || exit 1
+          done
+          private_file() {
+            [[ -f "$1" && ! -L "$1" && "$(readlink -f -- "$1")" = "$1" &&
+               "$(stat -c %u:%a:%h "$1")" = 0:600:1 && -s "$1" ]]
+          }
+          for file in "$config/deploy.env" "$config/native-cloud-upgrade-admission" \
+            "$state/candidate-release.env" "$state/native-qualified"; do
+            private_file "$file" || { echo 'Native recovery/upgrade admission or installed receipt missing.' >&2; exit 1; }
+          done
+          for marker in native-install-pending native-upgrade-pending native-recovery-fence \
+            native-physical-checkpoint-pending native-upgrade-transition archive-activation-pending report-activation-pending; do
+            [[ ! -e "$state/$marker" && ! -L "$state/$marker" ]] || { echo 'Incomplete native transition; independent disposition required.' >&2; exit 1; }
+          done
+          [[ "$requested_sha" =~ ^[0-9a-f]{40}$ &&
+             "$requested_image" =~ ^ghcr\.io/oxy7o/kaori@sha256:[0-9a-f]{64}$ &&
+             "$requested_version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-rc\.[0-9]+$ ]] || exit 1
+          read_receipt() {
+            local key="$1" line
+            [[ "$(grep -c "^$key=" "$state/candidate-release.env")" = 1 ]] || exit 1
+            line=$(grep "^$key=" "$state/candidate-release.env")
+            printf '%s\n' "${line#*=}"
+          }
+          installed_image=$(read_receipt KAORI_IMAGE)
+          installed_sha=$(read_receipt APP_BUILD_SHA)
+          installed_version="v$(read_receipt APP_VERSION)"
+          [[ "$installed_image" =~ ^ghcr\.io/oxy7o/kaori@sha256:[0-9a-f]{64}$ &&
+             "$installed_sha" =~ ^[0-9a-f]{40}$ &&
+             "$installed_version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-rc\.[0-9]+$ ]] || exit 1
+          # Use the existing host's approved cosign executable; never install
+          # tools or transfer a registry credential or recovery share here.
+          for tool in git cosign jq docker; do command -v "$tool" >/dev/null || exit 1; done
+          identity=https://github.com/OXY7O/KAORI/.github/workflows/publish-staging-image.yml@refs/heads/kaori/staging
+          cosign verify-attestation --certificate-identity "$identity" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com --type spdxjson \
+            "$requested_image" >/dev/null
+          cosign verify-attestation --certificate-identity "$identity" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com --type slsaprovenance1 \
+            "$requested_image" |
+            jq -r '.payload' |
+            while IFS= read -r payload; do printf '%s' "$payload" | base64 -d; printf '\n'; done |
+            jq -s -e --arg sha "$requested_sha" --arg tag "$requested_version" '
+              any(.[]; .predicateType == "https://slsa.dev/provenance/v1"
+                and .predicate.buildDefinition.externalParameters.candidateTag == $tag
+                and any(.predicate.buildDefinition.resolvedDependencies[]?; .digest.gitCommit == $sha))
+            ' >/dev/null
+          releases="$root/releases"
+          if [[ ! -e "$releases" && ! -L "$releases" ]]; then mkdir -m 700 -- "$releases"; fi
+          [[ -d "$releases" && ! -L "$releases" && "$(stat -c %u:%a "$releases")" = 0:700 ]] || exit 1
+          release="$releases/$requested_sha"
+          if [[ ! -e "$release" && ! -L "$release" ]]; then
+            scratch=$(mktemp -d "$releases/.checkout.XXXXXXXX")
+            trap 'rm -rf -- "$scratch"' EXIT
+            git -C "$scratch" init -q
+            git -C "$scratch" fetch --no-tags https://github.com/OXY7O/KAORI.git \
+              "refs/tags/$requested_version:refs/tags/$requested_version"
+            [[ "$(git -C "$scratch" rev-parse "refs/tags/$requested_version^{commit}")" = "$requested_sha" ]] || exit 1
+            git -C "$scratch" -c core.hooksPath=/dev/null checkout --detach "$requested_sha"
+            mv -T -- "$scratch" "$release"
+            trap - EXIT
+          fi
+          [[ -d "$release" && ! -L "$release" && "$(stat -c %u:%a "$release")" = 0:700 &&
+             "$(git -C "$release" rev-parse HEAD)" = "$requested_sha" &&
+             "$(git -C "$release" rev-parse "refs/tags/$requested_version^{commit}")" = "$requested_sha" &&
+             -z "$(git -C "$release" status --porcelain --untracked-files=all)" ]] || exit 1
+          docker pull "$requested_image"
+          export KAORI_DEPLOY_ENV_FILE="$config/deploy.env"
+          if [[ "$installed_sha $installed_image $installed_version" = "$requested_sha $requested_image $requested_version" ]]; then
+            bash "$release/deploy/server/deploy.sh" --native-doctor \
+              "$installed_image" "$installed_sha" "$installed_version"
+          else
+            bash "$release/deploy/server/deploy.sh" --native-cloud-upgrade \
+              "$installed_image" "$installed_sha" "$installed_version" \
+              "$requested_image" "$requested_sha" "$requested_version"
+          fi
+          REMOTE_NATIVE
+            } | run_remote_script
+            printf '✅ UAT host · native lifecycle completed; public reconciliation remains separate\n'
+            exit 0
+          fi
 
           {
             printf 'set -Eeuo pipefail\n'

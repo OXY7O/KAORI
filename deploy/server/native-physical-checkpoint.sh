@@ -106,7 +106,9 @@ with tarfile.open(sys.argv[1], "r:") as archive:
     if not {pathlib.PurePosixPath(x) for x in ("PG_VERSION", "backup_manifest", "pg_wal")} <= seen:
         raise SystemExit("ABORT: incomplete physical archive")
 PY
-  [[ "$POSTGRES_USER" =~ ^[a-z_][a-z0-9_]{0,62}$ ]] || fail 'unexpected database administrator identity'
+  local db_admin
+  db_admin=$("${compose[@]}" exec -T postgres sh -ec 'printf "%s" "$POSTGRES_USER"')
+  [[ "$db_admin" =~ ^[a-z_][a-z0-9_]{0,62}$ ]] || fail 'unexpected database administrator identity'
   bytes=$(stat -c %s "$physical/postgres-cluster.tar")
   local docker_root
   docker_root=$(docker info --format '{{.DockerRootDir}}') || fail 'Docker storage location unavailable'
@@ -171,7 +173,7 @@ PY
       pg_ctl -D "$work/data" -m fast -w -t 15 stop >/dev/null 2>&1
       printf "%s\n" NATIVE_PHYSICAL_WAL_REPLAY=PASS > "$work/export/replay-result"
       timeout -k 10 120 tar -C "$work/export" -cf - kaori.dump openbao.dump replay-result
-    ' proof "$POSTGRES_USER" "$original_system" "$cluster" \
+    ' proof "$db_admin" "$original_system" "$cluster" \
     < "$physical/postgres-cluster.tar" > "$derived/replay-export.tar" 2>/dev/null ||
     fail 'isolated PostgreSQL restore proof failed; preserve attempt and archive'
   python3 - "$derived" <<'PY'

@@ -222,6 +222,8 @@ upgrade_native_cloud_candidate() {
   observe || fail 'provider unavailable before migration'
   [[ "$initialized" = true && "$sealed" = false && "$observed_cluster" = "$cluster" ]] || fail 'provider continuity differs'
   assert_native_physical_storage_only
+  verify_registration
+  version_refs
   compare_startup_material
   "${compose[@]}" run --rm --no-deps --pull never -T native-storage verify
   "${compose[@]}" run --rm --no-deps --pull never -T validate

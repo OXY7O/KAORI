@@ -134,6 +134,7 @@ jobs:
           exec 8<>"$lock"
           flock -n 8 || { printf 'Native lifecycle is active; publication blocked.\n' >&2; exit 1; }
           for marker in native-install-pending native-upgrade-pending native-recovery-fence \
+            native-physical-checkpoint-pending native-upgrade-transition \
             archive-activation-pending report-activation-pending; do
             [[ ! -e "$state_root/$marker" && ! -L "$state_root/$marker" ]] || exit 1
           done

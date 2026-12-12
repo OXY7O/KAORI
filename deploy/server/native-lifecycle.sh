@@ -72,7 +72,7 @@ if [[ -n "$authorized_install_target" ]]; then
   fresh_install_authorized=true
 fi
 # First-party Cloud is a permanent bundled target, not an alias of UAT.
-# Only initial installation, ordinary lifecycle and read-only upgrade preflight are admitted.
+# Upgrade execution remains conditional on independently reviewed host admission.
 if [[ "$fresh_install_cloud" = true || "$project" = kaori-app-cloud ]]; then
   [[ "$project" = kaori-app-cloud && "$external_postgres" = false &&
      "$image" = ghcr.io/oxy7o/kaori@sha256:* && -z "${KAORI_LOCAL_WEB_PORT:-}" &&
