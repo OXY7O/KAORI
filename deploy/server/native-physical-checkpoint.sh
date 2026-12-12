@@ -23,12 +23,17 @@ physical_infrastructure_identity() {
 }
 
 assert_native_physical_storage_only() {
-  local inventory
+  local inventory endpoints expected_endpoints
   inventory=$(docker ps --filter "label=com.docker.compose.project=$project" \
     --format '{{.Label "com.docker.compose.service"}}' | LC_ALL=C sort) ||
     fail 'physical checkpoint storage inventory unavailable'
   [[ "$inventory" = "$(printf '%s\n' postgres redis secret-store)" ]] ||
     fail 'physical checkpoint requires only PostgreSQL, Redis and OpenBao running'
+  endpoints=$(docker network inspect --format '{{range $id, $_ := .Containers}}{{println $id}}{{end}}' "$KAORI_NETWORK_NAME" | LC_ALL=C sort) ||
+    fail 'physical checkpoint network inventory unavailable'
+  expected_endpoints=$(physical_infrastructure_identity | awk '{print $1}' | LC_ALL=C sort) ||
+    fail 'physical checkpoint endpoint identity unavailable'
+  [[ "$endpoints" = "$expected_endpoints" ]] || fail 'unexpected physical checkpoint network endpoint'
   [[ "$(query_db postgres "SELECT count(*) FROM pg_stat_activity WHERE backend_type='client backend' AND pid<>pg_backend_pid() AND (datname IS DISTINCT FROM 'kaori_secret_store' OR usename IS DISTINCT FROM 'kaori_secret_store')")" = 0 ]] ||
     fail 'unexpected PostgreSQL client during physical checkpoint'
 }
