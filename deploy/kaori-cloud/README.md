@@ -128,6 +128,10 @@ Do not grant root SSH or generic passwordless Bash. Do not change existing
 private native configuration/state ownership to the deployment user. The
 dispatcher rejects stale staging, wrong artifact provenance, unsafe checkout
 ownership, an unreviewed dispatcher update and pending lifecycle transitions.
+The staging mutation job has a 60-minute deadline to accommodate physical
+capture, WAL replay and per-service verification. Cancellation after migration
+is not permission to rerun migration or remove a fence; reconcile the installed
+candidate and retained transition evidence under the host lifecycle lock.
 Shared Edge scripts/configuration must already be root-trusted; no automatic
 permission changes. Keep the upgrade admission policy absent until recovery
 and controlled upgrade are admitted. This host-side installation is separate
