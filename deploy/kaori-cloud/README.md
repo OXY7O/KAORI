@@ -63,6 +63,33 @@ installed application. Only use an independently admitted host source. Upgrade,
 restart on a different source and unattended delivery remain separately fenced
 under #6282.
 
+## Cloud release upgrade preflight (#6295)
+
+After exact source admission and signed RC publication, use the reviewed,
+clean detached **candidate** Git checkout containing this action. The original
+installed source/image and its private qualification remain authoritative.
+The candidate tag must already resolve locally to the candidate source; the
+operator must independently verify its signed immutable GHCR artifact before
+pulling it. No Git fetch, pull, signature verification or credential input is
+performed by this command.
+
+```bash
+KAORI_DEPLOY_ENV_FILE=/etc/kaori/targets/kaori-app-cloud/deploy.env \
+  bash deploy/server/deploy.sh --native-cloud-upgrade-preflight \
+  INSTALLED_IMAGE INSTALLED_SHA INSTALLED_RC CANDIDATE_IMAGE CANDIDATE_SHA CANDIDATE_RC
+```
+
+The existing lifecycle lock, qualified installed identity, frontend network
+exception and provider UUID/seal are checked. The shared native upgrade guard
+checks immutable image metadata, exact tag and ancestry, reviewed host-only
+changes, unchanged infrastructure/startup authority, unchanged old migration
+history and the candidate Alembic graph offline. This bounded Local Cloud
+preflight does not stop services, capture a checkpoint, repin receipts, run
+migrations or activate a release. Its success marker explicitly states
+`UPGRADE_ELIGIBILITY=NOT_ADMITTED`. The existing isolated upgrade still
+requires unchanged deployment authority. The first actual Cloud upgrade and
+unattended delivery remain fenced pending #6295/#6282 acceptance.
+
 ## Routine release checkpoint boundary (#6295)
 
 The existing paired checkpoint remains a quiesced application/provider backup.
