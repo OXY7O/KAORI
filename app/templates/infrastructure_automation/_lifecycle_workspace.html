@@ -42,10 +42,10 @@
     </div>
     {% include "infrastructure_automation/_hero.html" %}
     <div class="space-y-5" data-kaori-automation-tab="{{ active_tab }}">
-        {% if total_connections == 0 and active_tab not in ['profiles', 'patching', 'schedules', 'compliance'] %}
+        {% if total_connections == 0 %}
             {% with provider_prerequisite_icon='plug-zap',
                 provider_prerequisite_title='Connect Your First Ansible Source',
-                provider_prerequisite_description='Register a governed Ansible source for Kubernetes Lifecycle (Kubespray) before reviewing hosts, Plans or committed execution evidence. Source registration does not authorize execution.',
+                provider_prerequisite_description='Register an Ansible source for Kubernetes Lifecycle (Kubespray) to get started.',
                 provider_prerequisite_steps=['Open Ansible Integrations', 'Choose Kubernetes Lifecycle', 'Validate and Register Source'],
                 provider_prerequisite_action_url=url_for('integrations.ansible'),
                 provider_prerequisite_action_label='Open Ansible Integrations',

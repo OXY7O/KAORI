@@ -48,10 +48,14 @@ def test_zero_connections_keep_navigation_and_hero_but_block_operational_content
     with app.test_request_context('/platform-operations/infrastructure-automation/'):
         for tab, active_key in (
             ('overview', 'overview'),
-            ('connections', 'profiles'),
             ('inventory', 'inventory'),
+            ('profiles', 'profiles'),
+            ('connections', 'profiles'),
+            ('patching', 'patching'),
             ('lifecycle', 'plans'),
             ('executions', 'runs-evidence'),
+            ('schedules', 'schedules'),
+            ('compliance', 'compliance'),
         ):
             rendered = render_template(
                 PARTIAL,
@@ -70,11 +74,14 @@ def test_zero_connections_keep_navigation_and_hero_but_block_operational_content
             assert 'Setup Required' in rendered
             assert 'href="/integrations/ansible"' in rendered
             assert 'Choose Kubernetes Lifecycle' in rendered
-            assert 'Source registration does not authorize execution.' in rendered
+            assert 'Register an Ansible source for Kubernetes Lifecycle (Kubespray) to get started.' in rendered
+            assert 'Not Admitted' in rendered
             for prohibited in (
                 'Automation Estate',
                 'Operational Oversight',
                 'No Automation Executions',
+                'data-kaori-automation-profiles',
+                'data-kaori-automation-planned',
                 'data-kaori-canonical-registry-filter',
                 'data-kaori-canonical-registry-footer',
                 'data-kaori-infrastructure-automation-detail',
@@ -305,7 +312,7 @@ def test_profile_catalog_distinguishes_available_and_planned_workspaces():
         rendered = render_template(
             PARTIAL,
             active_tab='profiles',
-            total_connections=0,
+            total_connections=1,
             selected_connection_id=None,
             details=None,
         )
@@ -362,7 +369,7 @@ def test_primary_navigation_precedes_hero_and_covers_foundation_surfaces():
     assert '_profiles.html' not in overview
 
 
-def test_planned_capabilities_are_read_only_and_do_not_require_a_connection():
+def test_planned_capabilities_remain_read_only_after_source_registration():
     app = create_app('testing')
     with app.test_request_context('/platform-operations/infrastructure-automation/'):
         for tab, label in (
@@ -371,7 +378,7 @@ def test_planned_capabilities_are_read_only_and_do_not_require_a_connection():
             ('compliance', 'Baseline Evaluation'),
         ):
             rendered = render_template(
-                PARTIAL, active_tab=tab, total_connections=0, selected_connection_id=None, details=None
+                PARTIAL, active_tab=tab, total_connections=1, selected_connection_id=None, details=None
             )
             assert f'data-kaori-automation-planned="{tab}"' in rendered
             assert label in rendered

@@ -105,12 +105,12 @@ insert synthetic proofs into the running application database.
 ## 3. Inspect the real committed setup
 
 Before registration, review Operations Center → Infrastructure Automation.
-The canonical level-3 navigation and Hero remain visible. Overview, the
-Kubernetes Lifecycle connection workspace, Hosts & Inventories, Plans and
-Runs & Evidence show only the shared provider setup blocker when no Ansible
-source connection is registered. The blocker links to Ansible Integrations;
-source registration does not authorize execution. The profile catalog and
-planned capability descriptions remain discoverable without a connection.
+The canonical level-3 navigation and Hero remain visible. All eight tabs
+and the Kubernetes Lifecycle connection subview show only the shared
+provider setup blocker when no Ansible source connection is registered.
+The blocker links to Ansible Integrations; source registration does not
+authorize execution. The profile catalog and planned capability descriptions
+become visible after source registration.
 After registration, committed operational content replaces the setup blocker;
 execution admission remains independent. Review light/dark and responsive
 navigation and confirm no operational controls appear before setup.
@@ -917,8 +917,9 @@ and Compliance. Hosts and Inventories are grouped; Runs includes evidence.
 Existing connection registry stays under Profiles; legacy lifecycle and
 executions URLs remain valid. Patching (IA-10/#4802), Schedules (IA-11)
 and Compliance (IA-12) are explicitly read-only roadmap pages, not empty
-operational registries or execution admission. Profile catalog remains
-separate from Overview, with current Kubespray review and planned Linux
+operational registries or execution admission. Before source registration,
+all tabs retain navigation and Hero but show the same prerequisite blocker.
+After registration, the profile catalog remains separate from Overview, with current Kubespray review and planned Linux
 Hosts, Middleware & Database and Network profiles. Source registration
 remains in Integrations. No new operation, provider or mutation authority.
 
@@ -930,7 +931,7 @@ Infrastructure Automation uses the canonical execution-boundary status badge
 metrics. A registered source never grants execution authority. With an existing
 connection, the Hero opens the exact Ansible registry using the shared
 `Open Ansible Integrations` navigation action. Without a registered source,
-the Overview/Connections setup state owns registration; the Hero explains the
+the shared setup state on every tab owns registration; the Hero explains the
 prerequisite. Check both states, keyboard focus, light/dark and phone layout
 in DevContainer before protected admission.
 
