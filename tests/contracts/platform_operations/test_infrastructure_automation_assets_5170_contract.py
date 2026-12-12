@@ -163,3 +163,27 @@ def test_host_search_preserves_all_member_qualification_and_totals():
     assert blocked['rows'] == []
     assert 'registered_count' not in blocked
     assert 'role_counts' not in blocked
+
+
+def test_host_filters_compose_before_pagination_without_changing_inventory_authority():
+    assignments = [_assignment(i, role='control_plane' if i == 1 else 'worker') for i in range(1, 8)]
+    assignments[2].host.ssh_port = 2222
+    full = project_host_assets(_connection(), assignments)
+    workers = project_host_assets(_connection(), assignments, role_filter='worker', page=2)
+    assert workers['pagination']['total_items'] == 6
+    assert len(workers['rows']) == 1
+    custom = project_host_assets(_connection(), assignments, role_filter='worker', ssh_filter='custom', query='lab')
+    assert [row['name'] for row in custom['rows']] == ['lab-03']
+    default = project_host_assets(_connection(), assignments, ssh_filter='default')
+    assert default['pagination']['total_items'] == 6
+    for view in (workers, custom, default):
+        assert view['registered_count'] == 7
+        assert view['role_counts'] == full['role_counts']
+        assert view['fingerprint'] == full['fingerprint']
+        assert view['execution_authorized'] is False
+    missing = project_host_assets(_connection(), assignments, role_filter='control_plane', ssh_filter='custom')
+    assert missing['rows'] == []
+    assert not missing['is_empty']
+    blocked = project_host_assets(_connection(), assignments + [_assignment(8, connection_id=18)], role_filter='worker')
+    assert blocked['rows'] == []
+    assert 'role_counts' not in blocked

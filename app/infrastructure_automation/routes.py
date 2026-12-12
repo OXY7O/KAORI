@@ -24,7 +24,7 @@ def index() -> ResponseReturnValue:
     tab = request.args.get('tab')
     if tab is None:
         # Preserve old inventory pagination and connection deep links.
-        if 'asset_page' in request.args or 'asset_per_page' in request.args or 'asset_q' in request.args:
+        if any(key in request.args for key in ('asset_page', 'asset_per_page', 'asset_q', 'asset_role', 'asset_ssh')):
             tab = 'inventory'
         elif 'connection_id' in request.args:
             tab = 'lifecycle'
@@ -59,6 +59,8 @@ def index() -> ResponseReturnValue:
                 asset_page=request.args.get('asset_page', 1, type=int) or 1,
                 asset_per_page=request.args.get('asset_per_page', 5, type=int) or 5,
                 asset_query=request.args.get('asset_q', '').strip(),
+                asset_role=request.args.get('asset_role', ''),
+                asset_ssh=request.args.get('asset_ssh', ''),
                 can_jobs=can_jobs,
                 can_inventory=can_inventory,
             )

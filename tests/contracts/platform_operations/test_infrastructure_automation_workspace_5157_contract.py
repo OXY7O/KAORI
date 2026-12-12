@@ -331,6 +331,9 @@ def test_tabs_preserve_scope_and_isolate_inventory_from_execution_history():
     assert 'data-kaori-canonical-registry-filter' in inventory
     assert 'data-kaori-canonical-registry-footer' in inventory
     assert 'name="asset_q"' in inventory
+    assert 'name="asset_role"' in inventory
+    assert 'name="asset_ssh"' in inventory
+    assert 'Clear Filters' not in inventory
     assert 'Management Endpoint' in inventory
     assert 'Inventory Evidence' in inventory
     assert 'No Automation Executions' not in inventory
@@ -531,6 +534,8 @@ def test_host_registry_keeps_actions_and_endpoint_evidence_permission_scoped() -
         details['assets'].update(
             registered_count=1,
             query='missing',
+            role_filter='worker',
+            ssh_filter='custom',
             rows=[],
             pagination=pagination_payload(build_pagination_window(total_items=0)),
         )
@@ -553,6 +558,12 @@ def test_host_registry_keeps_actions_and_endpoint_evidence_permission_scoped() -
     assert 'No Matching Hosts' in filtered
     assert 'No Registered Hosts' not in filtered
     assert 'Clear Filters' in filtered
+    header = filtered.split('data-kaori-table-header-actions', 1)[1].split('</header>', 1)[0]
+    assert header.index('Clear Filters') < header.index('Register Host &amp; Role')
+    assert 'name="asset_role" value="worker"' in filtered
+    assert 'name="asset_ssh" value="custom"' in filtered
+    assert 'Clear Filters' not in restricted
+    assert 'Clear Filters' not in blocked
     assert 'name="asset_q" value="missing"' in filtered
     assert 'data-kaori-canonical-registry-footer' in filtered
     assert 'Registered Hosts' in filtered
