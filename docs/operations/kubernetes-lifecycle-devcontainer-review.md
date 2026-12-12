@@ -108,8 +108,10 @@ Before registration, review Operations Center → Infrastructure Automation.
 The canonical level-3 navigation and Hero remain visible. All eight tabs
 and the Kubernetes Lifecycle connection subview show only the shared
 provider setup blocker when no Ansible source connection is registered.
-The blocker links to Ansible Integrations; source registration does not
-authorize execution. The profile catalog and planned capability descriptions
+The capability-level blocker uses profile-neutral setup guidance and links
+to Ansible Integrations, the currently supported provider. Kubespray-specific
+guidance belongs to the Kubernetes Lifecycle profile. Source registration does
+not authorize execution. The profile catalog and planned capability descriptions
 become visible after source registration.
 After registration, committed operational content replaces the setup blocker;
 execution admission remains independent. Review light/dark and responsive
