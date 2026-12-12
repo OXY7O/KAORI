@@ -237,9 +237,9 @@ def test_rendered_validation_status_tracks_committed_evidence(state):
     assert 'data-kaori-readiness-explanation' in rendered
     assert 'Source and host checks.' in rendered
     assert 'Execution approval.' in rendered
-    assert 'Git validation verifies source; host qualification and execution approval require separate evidence.' in rendered
+    assert 'Git validation verifies source integrity. Host facts and execution approval remain separate.' in rendered
     if state == 'source_checked':
-        assert 'Register and qualify existing non-production Linux hosts before collecting remote facts.' in rendered
+        assert 'Register existing non-production Linux hosts and qualify access before remote preflight.' in rendered
         assert 'Only existing, non-production self-managed Linux hosts may be qualified.' in rendered
     else:
         assert 'Revalidate the approved Git source.' in rendered

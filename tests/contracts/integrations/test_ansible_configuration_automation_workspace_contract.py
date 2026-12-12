@@ -287,15 +287,15 @@ def test_frontpage_choose_form_and_four_tab_detail_render_with_violet_components
     assert 'data-kaori-authority-boundary-metadata' in configuration
     assert 'Execution · Blocked' in configuration
     assert 'Source validation does not authorize SSH or Kubernetes mutation.' in configuration
-    assert 'Stable identity for audit and binding' in configuration
-    assert 'Environment coverage and policy context' in configuration
+    assert 'Stable identity for audit and resource binding' in configuration
+    assert 'Environment scope for coverage and policy' in configuration
     assert 'Canonical identity, source trust, access boundaries, and operational ownership' in configuration
     assert 'Git defines; Ansible executes; KAORI governs evidence and audit.' in configuration
-    assert 'Set identity, source, and toolchain pins.' in configuration
-    assert 'Verify Git objects and version policy.' in configuration
-    assert 'Qualify runtime, access and approvals.' in configuration
-    assert 'Record execution and lifecycle evidence.' in configuration
-    assert 'Image reference requires runtime qualification.' in configuration
+    assert 'Set identity, Git source, and toolchain pins.' in configuration
+    assert 'Verify Git objects, versions, and source policy.' in configuration
+    assert 'Qualify runtime, host access, and approvals.' in configuration
+    assert 'Record execution history and lifecycle evidence.' in configuration
+    assert 'Image reference; qualify runtime separately.' in configuration
     assert 'Kubespray Preflight &amp; Plan Readiness' in detail
     assert '10 Gates' in detail
     assert 'Review-Only Plan Evidence' in detail

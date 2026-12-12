@@ -1,3 +1,4 @@
+from typing import Any
 from urllib.parse import parse_qsl, urlsplit
 
 from flask import abort, current_app, redirect, render_template, request, url_for
@@ -407,14 +408,16 @@ def ansible_connection_detail(instance_id: int) -> ResponseReturnValue:
     return _render_ansible_connection_detail(instance_id)
 
 
-def _render_ansible_connection_detail(instance_id: int, *, operation_feedback=None) -> ResponseReturnValue:
+def _render_ansible_connection_detail(
+    instance_id: int, *, operation_feedback: dict[str, Any] | None = None
+) -> ResponseReturnValue:
     """Render committed detail or HTMX workspace without a second source check."""
     refresh = request.method == 'POST' and is_htmx_request()
     args = request.args
     if refresh:
         # Only reuse local display filters; never navigate to the supplied URL.
         try:
-            args = MultiDict(parse_qsl(urlsplit(request.headers.get('HX-Current-URL', '')).query))
+            args = MultiDict(parse_qsl(urlsplit(request.headers.get('HX-Current-URL', '')).query, max_num_fields=100))
         except ValueError:
             args = MultiDict()
     connection = get_connection(instance_id)
@@ -460,7 +463,7 @@ def _render_ansible_connection_detail(instance_id: int, *, operation_feedback=No
         template,
         validation_view=args.get('validation_view', 'capabilities'),
         operation_feedback=operation_feedback,
-        notification_context=get_navigation_notification_context(user_id=int(current_user.id)) if refresh else None,
+        **({'notification_context': get_navigation_notification_context(user_id=int(current_user.id))} if refresh else {}),
         connection=connection,
         source=connection.metadata_json or {},
         source_posture=source_posture,

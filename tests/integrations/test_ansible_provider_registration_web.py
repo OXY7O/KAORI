@@ -277,8 +277,16 @@ def test_choose_validate_save_manage_with_canonical_database(app):
     assert partial_recheck.status_code == 200
     assert b'id="ansible-connection-workspace"' in partial_recheck.data
     assert b'hx-swap-oob="beforeend:#operational-toast-stack"' in partial_recheck.data
-    assert b'aria-current="page"' in partial_recheck.data
+    assert re.search(rb'id="ansible-validation-nav-preflight"[^>]*aria-current="page"', partial_recheck.data)
     assert b'<html' not in partial_recheck.data
+    view = client.get(
+        capability_url,
+        query_string={'tab': 'validation', 'validation_view': 'compatibility'},
+        headers={'HX-Request': 'true', 'HX-Target': 'ansible-validation-content'},
+    )
+    assert view.status_code == 200
+    assert re.search(rb'id="ansible-validation-nav-compatibility"[^>]*aria-current="page"', view.data)
+    assert b'<html' not in view.data
     # Reuse the existing provider-neutral navigation and detail resolver.
     orchestration = client.get('/integrations/orchestration')
     assert orchestration.status_code == 200
