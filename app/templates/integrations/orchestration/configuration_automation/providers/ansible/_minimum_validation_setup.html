@@ -1,76 +1,90 @@
 {% import "integrations/components/_record_detail_modal.html" as record_modal %}
 {% import "integrations/components/_provider_capability_detail.html" as capability_detail %}
 {% import "integrations/components/_provider_setup_reference.html" as setup_reference %}
-{% import "integrations/components/_workspace.html" as integration_ui %}
 {% import "components/workspace_tabs.html" as workspace_tabs %}
+{% import "components/section_link_button.html" as section_link_button %}
 {% set setup_tabs = [('source', 'Source Validation', 'git-commit'), ('execution', 'Execution Admission', 'lock-keyhole')] %}
 <div x-data="{ activeTab: 'source', setTab(tab) { this.activeTab = tab; }, moveTab(currentTab, direction, prefix) { const tabs = ['source', 'execution']; const currentIndex = tabs.indexOf(currentTab); const nextIndex = direction === 'home' ? 0 : (direction === 'end' ? tabs.length - 1 : (currentIndex + direction + tabs.length) % tabs.length); this.activeTab = tabs[nextIndex]; this.$nextTick(() => document.getElementById(prefix + '-tab-' + tabs[nextIndex])?.focus()); } }">
     <section class="overflow-hidden rounded-xl border border-outline-default bg-surface-card"
-             data-kaori-ansible-minimum-validation-setup>
+             data-kaori-ansible-minimum-validation-setup
+             data-kaori-provider-setup-reference="ansible">
         {{ setup_reference.summary('shield-check', 'Minimum Validation & Execution Prerequisites',
-                'Source validation and runtime admission are separate contracts.', 'Open Setup Guide', [
-                ('Source Validation', 'Public Git read-only checks; reviewed revision and version pins.') ,
-        ('Execution Admission', 'Independent worker, inventory, SSH trust and approval gates.')
+                'Verify the registered source and prepare the separately governed runtime prerequisites.', 'Open Setup Guide', [
+                ('Source Validation', 'Registered Git identity and committed validation evidence.') ,
+        ('Execution Admission', 'Prepare approved hosts, inventory, credentials and the isolated worker before remote preflight.')
         ], dialog_id='ansible-minimum-validation-setup-dialog') }}
     </section>
     {% set setup_navigation %}
         {{ workspace_tabs.render(setup_tabs, prefix='ansible-setup', aria_label='Ansible Setup Guide Sections') }}
     {% endset %}
-    {% call record_modal.render('ansible-minimum-validation-setup-dialog', 'ansible-minimum-validation-setup', 'Ansible Integration', 'Minimum Validation & Execution Prerequisites', 'Review source registration and independent runtime requirements.', icon='shield-check', footer_text='Guidance only. No credentials, access grants or execution admission are created.', size='standard', navigation_html=setup_navigation) %}
-        <section id="ansible-setup-panel-source"
-                 role="tabpanel"
-                 aria-labelledby="ansible-setup-tab-source"
-                 x-show="activeTab === 'source'"
-                 class="space-y-4">
-            <section class="overflow-hidden rounded-xl border border-outline-default bg-surface-card">
-                {{ integration_ui.section_header('git-commit', 'Source Validation', 'Read-only public Git verification; no GitHub token or Kubernetes RBAC is required.') }}
-                <div class="grid gap-px bg-outline-subtle sm:grid-cols-3">
-                    {% for label, value in [('Access Model', 'Public Git read-only'), ('Source Policy', 'Exact reviewed revision'), ('Runtime Authority', 'Not granted')] %}
-                        <div class="bg-surface-card px-4 py-3">
-                            <p class="text-xs font-semibold text-content-muted">{{ label }}</p>
-                            <p class="mt-1 text-xs font-medium text-content-primary">{{ value }}</p>
-                        </div>
-                    {% endfor %}
+    {% set source_evidence -%}
+        {%- for icon, tone, label, value, helper in evidence_items if label in ('Git Commit SHA', 'Git Tree SHA') and value|string|length == 40 -%}
+            {{ label }}: {{ value }}{{ '\n' if not loop.last else '' }}
+        {%- endfor -%}
+    {%- endset %}
+    {% set execution_checklist -%}
+        1. Open Operations Center → Infrastructure Automation → Profiles → Kubernetes Lifecycle.
+        2. Select this registered Ansible connection.
+        3. Enroll the approved non-production hosts and assign 1 control-plane and 2 worker roles.
+        4. Prepare the committed inventory, approved secret references and independently verified SSH host keys.
+        5. Qualify the immutable execution environment and dedicated automation worker.
+        6. Obtain independent runtime admission before read-only remote facts.
+        7. Complete preflight, immutable Plan approval and the authorized change window before provisioning.
+    {%- endset %}
+    {% call record_modal.render(
+        'ansible-minimum-validation-setup-dialog',
+        'ansible-minimum-validation-setup',
+        'Ansible Integration',
+        'Minimum Validation & Execution Prerequisites',
+        'Review the registered Git identity and prepare independently authorized execution.',
+        icon='shield-check',
+        footer_text='Git defines; Ansible executes; KAORI governs. This guide does not grant access or start execution.',
+        size='standard',
+        navigation_html=setup_navigation
+        ) %}
+        <div class="space-y-4" data-kaori-ansible-setup-reference-panels>
+            <section id="ansible-setup-panel-source"
+                     role="tabpanel"
+                     aria-labelledby="ansible-setup-tab-source"
+                     x-show="activeTab === 'source'"
+                     class="space-y-4">
+                {{ capability_detail.verification_panel('Registered Source Evidence',
+                                'Registered identifiers are not runtime attestation. Review the committed source validation status before using these references.',
+                                value=source_evidence|trim, copy_label='Copy Evidence',
+                                metadata=['Access · Public Git read-only', 'Policy · Exact reviewed revision', 'Git Source · ' ~ setup_reference_context.source_label],
+                                unavailable='No registered Git commit or tree identifier is available. Configure the connection and validate its source first.') }}
+                <div class="rounded-lg border border-outline-subtle bg-surface-subtle px-4 py-3"
+                     data-kaori-ansible-source-validation-boundary>
+                    <p class="text-xs font-semibold text-content-primary">Source Validation Procedure</p>
+                    <ol class="mt-2 list-decimal space-y-1 pl-4 text-xs leading-5 text-content-secondary">
+                        <li>Use Configure Connection to register the approved Git repository, exact revision and toolchain pins.</li>
+                        <li>Run Validate Source before saving; no GitHub token or Kubernetes RBAC is required.</li>
+                        <li>Use Revalidate Source in Validation &amp; Capabilities to check the registered pin again.</li>
+                        <li>For a superseded pin, update an eligible unused connection; dependent records require governed migration or replacement.</li>
+                    </ol>
                 </div>
-                <ol class="list-decimal space-y-2 border-t border-outline-subtle px-5 py-4 pl-9 text-sm text-content-secondary">
-                    <li>Use the approved repository, exact Git revision and version pins from the registration form.</li>
-                    <li>Validate Source checks reviewed Git objects and immutable version policy. Save requires current signed form proof.</li>
-                    <li>Revalidate checks the existing pin only. For a superseded pin, use Edit Connection when eligible; dependent records require governed migration or replacement.</li>
-                </ol>
             </section>
-            {% set source_evidence -%}
-                {%- for icon, tone, label, value, helper in evidence_items if label in compact_evidence_labels and value|string|length > 16 -%}
-                    {{ label }}: {{ value }}{{ '\n' if not loop.last else '' }}
-                {%- endfor -%}
-            {%- endset %}
-            {% if source_evidence|trim %}
-                {{ capability_detail.verification_panel('Registered Source Evidence', 'Committed identifiers for this connection; not execution admission.', value=source_evidence|trim, copy_label='Copy Evidence') }}
-            {% endif %}
-        </section>
-        <section id="ansible-setup-panel-execution"
-                 role="tabpanel"
-                 aria-labelledby="ansible-setup-tab-execution"
-                 x-show="activeTab === 'execution'"
-                 x-cloak
-                 class="overflow-hidden rounded-xl border border-outline-default bg-surface-card">
-            {{ integration_ui.section_header('lock-keyhole', 'Independent Execution Requirements', 'Source validation grants none of these prerequisites.') }}
-            <dl class="grid gap-px bg-outline-subtle sm:grid-cols-2">
-                {% for label, helper in [
-                    ('Execution Environment', 'Qualify immutable image digest and signed provenance. A registered digest is reference only.'),
-                    ('Automation Worker', 'Verify isolated worker identity and admitted runtime.'),
-                    ('Target Inventory', 'Enroll approved non-production host identities and exact inventory scope.'),
-                    ('SSH & Credential Authority', 'Qualify provider-owned references, host-key trust and least privilege; no blanket sudo or material disclosure.'),
-                    ('Plan & Approval', 'Review immutable Plan, target locks, independent approval and change window.'),
-                    ('Kubernetes Evidence', 'Use separately authorized Kubernetes Integration API evidence for cluster verification.')
-                    ] %}
-                    <div class="bg-surface-card px-4 py-3">
-                        <dt class="text-xs font-semibold text-content-primary">{{ label }}</dt>
-                        <dd class="mt-1 text-xs leading-5 text-content-secondary">
-                            {{ helper }}
-                        </dd>
+            <section id="ansible-setup-panel-execution"
+                     role="tabpanel"
+                     aria-labelledby="ansible-setup-tab-execution"
+                     x-show="activeTab === 'execution'"
+                     x-cloak
+                     class="space-y-4">
+                {{ capability_detail.verification_panel('Execution Preparation Checklist',
+                                'Use the existing Kubernetes Lifecycle workspace for this connection. Source validation alone does not qualify any execution prerequisite.',
+                                value=execution_checklist|trim, copy_label='Copy Checklist',
+                                metadata=['Target · Non-production', 'Worker · Isolated automation', 'Admission · Independent']) }}
+                {% if setup_reference_context.workspace_url %}
+                    <div class="flex justify-end" data-kaori-ansible-setup-workspace-action>
+                        {{ section_link_button.render(setup_reference_context.workspace_url, 'Open Infrastructure Automation', icon='arrow-right') }}
                     </div>
-                {% endfor %}
-            </dl>
-        </section>
+                {% endif %}
+                <div class="rounded-lg border border-outline-subtle bg-surface-subtle px-4 py-3"
+                     data-kaori-ansible-execution-boundary>
+                    <p class="text-xs font-semibold text-content-primary">Execution Authority Boundary</p>
+                    <p class="mt-1 text-xs leading-5 text-content-secondary">A registered image digest is a reference, not signed runtime evidence. Keep private keys in the approved provider, verify SSH host identities independently, and use committed Plan and approval evidence. Do not bypass runtime admission, manually enable the connection or execute arbitrary playbooks. Cluster verification requires separately authorized Kubernetes API evidence.</p>
+                </div>
+            </section>
+        </div>
     {% endcall %}
 </div>

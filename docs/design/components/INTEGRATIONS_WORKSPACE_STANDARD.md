@@ -1436,3 +1436,14 @@ Integration provider registry, detail, edit, registration, domain and portfolio 
 
 
 **Provider configuration revision parity (#5446/#5449).** Configure Connection follows the same full-page Add/Edit navigation and shared form/context rail as other Integration providers. Eligible Ansible source-only connections use the shared Edit Hero, Validate Source and Save Changes with exact current policy and a connection/state-bound proof. Dependent connections retain immutable-source posture and a separate replacement path. Both methods use existing destination permission; no automatic operational evidence or binding transfer.
+
+**Ansible setup-reference parity (#4834):** the connection Configuration
+setup guide uses the same native record-detail dialog, integrated workspace
+tabs and copyable verification panels as the Vault policy examples. The source
+panel copies registered Git commit/tree identifiers only and presents the
+validation procedure separately. The execution panel provides a copyable
+operator checklist for the existing Kubernetes Lifecycle workspace; it does
+not conflate an image reference, registered Git source or a checklist with
+runtime admission. Missing source identifiers are explicitly unavailable.
+Verify both tabs, copy actions, keyboard and responsive light/dark rendering
+in local Dev Container UAT.
