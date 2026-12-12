@@ -309,7 +309,10 @@ def test_frontpage_choose_form_and_four_tab_detail_render_with_violet_components
     assert 'Kubespray Preflight &amp; Plan Readiness' in detail
     assert 'id="ansible-validation-nav-preflight-badge"' in detail
     assert re.search(r'Showing 1–5 of 10\s+Gates', detail)
-    assert 'data-kaori-ansible-compact-plan' in detail
+    assert detail.count('data-kaori-ansible-compact-plan') == 1
+    assert 'id="ansible-review-plan"' in detail
+    assert detail.index('id="ansible-panel-inventory"') < detail.index('id="ansible-review-plan"')
+    assert 'data-kaori-tab-variant="content-tabs-server"' in detail
     assert 'data-kaori-readiness-explanation' not in detail
     assert 'Review-Only Plan Evidence' in detail
     assert 'No approved Kubespray Plan exists. Execution remains blocked.' in detail

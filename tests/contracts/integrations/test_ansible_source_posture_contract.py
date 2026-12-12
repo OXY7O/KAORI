@@ -247,13 +247,14 @@ def test_rendered_validation_status_tracks_committed_evidence(state):
     assert 'Independent execution approval.' in rendered
     assert 'Git validation verifies source integrity. Host facts and execution approval remain separate.' in rendered
     if state == 'source_checked':
-        assert 'Register existing non-production Linux hosts and qualify access before remote preflight.' in rendered
+        assert 'Register eligible self-managed Linux hosts.' in rendered
+        assert 'Existing non-production Linux hosts only.' in rendered
         assert 'Only existing, non-production self-managed Linux hosts may be qualified.' in rendered
     else:
         assert 'Revalidate the approved Git source.' in rendered
     assert 'data-kaori-ansible-capability-registry' in rendered
     assert 'data-kaori-ansible-validation-content' in rendered
-    assert 'data-kaori-tab-variant="framed-workspace-v2-server"' in rendered
+    assert 'data-kaori-tab-variant="content-tabs-server"' in rendered
     assert 'validation_view=preflight' in rendered
     assert 'validation_view=compatibility' in rendered
     assert 'ansible-capability-source-validation' in rendered
@@ -285,7 +286,10 @@ def test_rendered_validation_status_tracks_committed_evidence(state):
     assert 'hx-disabled-elt="button"' in rendered
     assert 'hx-post=' in rendered
     assert 'csrf_token' in rendered
-    assert 'No approved' in rendered
+    assert 'data-kaori-request-submit' in rendered
+    assert 'data-kaori-request-busy' in rendered
+    assert 'Validation Running' in rendered
+    assert 'data-kaori-ansible-compact-plan' not in rendered
     if state != 'source_checked':
         assert status['checked_files'] == 0
         assert 'data-kaori-ansible-verified-files' in rendered
@@ -456,6 +460,8 @@ def test_revalidation_response_updates_external_state_without_replacing_tab_cont
     assert 'id="ansible-validation-workspace"' in rendered
     assert 'id="ansible-validation-tab-badge" hx-swap-oob="innerHTML" class="hidden">' + label in rendered
     assert 'id="ansible-panel-configuration" hx-swap-oob="innerHTML"' in rendered
+    assert 'id="ansible-review-plan" hx-swap-oob="innerHTML"' in rendered
+    assert rendered.count('data-kaori-ansible-compact-plan') == 1
     assert 'id="ansible-detail-hero"' in rendered
     assert 'hx-swap-oob="outerHTML"' in rendered
     assert 'id="ansible-validation-nav-preflight"' in rendered

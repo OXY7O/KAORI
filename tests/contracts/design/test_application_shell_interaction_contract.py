@@ -346,3 +346,17 @@ if (unrelated.disabled || state.added !== 1) process.exit(15)
         check=False,
     )
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_request_submit_presentation_uses_shared_htmx_lifecycle() -> None:
+    component = read('app/templates/components/action_button.html')
+    runtime = read('app/static/js/application_shell.js')
+    assert 'macro request_submit(' in component
+    assert 'data-kaori-request-idle' in component
+    assert 'data-kaori-request-busy' in component
+    assert 'data-lucide="loader-circle"' in component
+    assert "document.addEventListener('htmx:beforeSend'" in runtime
+    assert 'requestSubmitByRequest.delete(request)' in runtime
+    for event in ('afterRequest', 'responseError', 'sendError', 'timeout', 'sendAbort'):
+        assert f"'htmx:{event}'" in runtime
+    assert "button.setAttribute('aria-busy', String(busy))" in runtime
