@@ -85,8 +85,14 @@ def new(connection_id: int) -> ResponseReturnValue:
                     metadata={
                         'connection_id': connection.id,
                         'host_id': host.id,
+                        'host_name': host.name,
+                        'environment': environment,
+                        'connection_name': connection.name,
+                        'provider': 'ansible',
+                        'role': str(form.role.data or ''),
                         'feedback_delivery': 'toast',
                     },
+                    queue_feedback=True,
                 )
                 return redirect(
                     url_for(
@@ -173,7 +179,17 @@ def edit(connection_id: int, host_id) -> ResponseReturnValue:
                         tab='inventory',
                         connection_id=connection_id,
                     ),
-                    metadata={'connection_id': connection_id, 'host_id': host.id, 'feedback_delivery': 'toast'},
+                    metadata={
+                        'connection_id': connection_id,
+                        'host_id': host.id,
+                        'host_name': host.name,
+                        'environment': environment,
+                        'connection_name': connection.name,
+                        'provider': 'ansible',
+                        'role': assignment.role,
+                        'feedback_delivery': 'toast',
+                    },
+                    queue_feedback=True,
                 )
                 return redirect(
                     url_for(
@@ -233,7 +249,17 @@ def retire(connection_id: int, host_id) -> ResponseReturnValue:
         action_url=url_for(
             'platform_operations.infrastructure_automation.index', tab='inventory', connection_id=connection_id
         ),
-        metadata={'connection_id': connection_id, 'host_id': host.id, 'feedback_delivery': 'toast'},
+        metadata={
+            'connection_id': connection_id,
+            'host_id': host.id,
+            'host_name': host.name,
+            'environment': environment,
+            'connection_name': connection.name,
+            'provider': 'ansible',
+            'role': assignment.role,
+            'feedback_delivery': 'toast',
+        },
+        queue_feedback=True,
     )
     return redirect(
         url_for('platform_operations.infrastructure_automation.index', tab='inventory', connection_id=connection_id)

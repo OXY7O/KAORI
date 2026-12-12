@@ -420,6 +420,16 @@ def build_event_context(
             source_label='Credential owner',
             source_detail=_string_metadata(metadata, 'credential_owner') or 'KAORI account',
         )
+    elif event_type.startswith('automation_host_'):
+        context.update(
+            module_label='Platform Operations',
+            target_type='Linux Host',
+            target_name=_string_metadata(metadata, 'host_name', 'host_id') or 'Host inventory',
+            event_icon='server',
+            event_tone='violet',
+            source_label='Infrastructure Automation',
+            source_detail='KAORI committed inventory',
+        )
     elif event_type.startswith('operational_activity_'):
         context.update(
             module_label='Platform Operations',

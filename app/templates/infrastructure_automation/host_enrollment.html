@@ -61,7 +61,7 @@
                             {% for field in [form.name, form.address] %}
                                 <div class="min-w-0">
                                     <label for="{{ field.id }}" class="block">{{ form_field.label_row(field.label.text) }}</label>
-                                    {{ field(class=form_field.input_classes(), aria_invalid="true" if field.errors else "false", aria_describedby=field.id ~ '-help') }}
+                                    {{ field(class=form_field.input_classes() , aria_invalid="true" if field.errors else "false", aria_describedby=field.id ~ '-help') }}
                                     <div id="{{ field.id }}-help">
                                         {{ form_field.help('Use a unique lowercase DNS label.' if field.name == 'name' else 'Use a unique RFC1918 private IPv4 address.') }}
                                         {% for field_error in field.errors %}
@@ -118,7 +118,7 @@
                    aria-label="Host Registration Guidance">
                 {% set registration_steps = [('Define Host Identity', 'Enter the host name and private IPv4 address.'), ('Assign Inventory Role', 'Specify the SSH port and intended Kubernetes role.'), ('Register Host', 'Save the identity and membership to the selected inventory.')] %}
                 {{ info_flow.render('Host Registration Flow', 'Register a host before separate trust admission.', registration_steps, icon='workflow', note='Registration does not authorize SSH or infrastructure execution.', note_icon='shield-check', open_by_default=true) }}
-                {{ related_page_card.render('Ansible Connection', 'Review the automation source and its configuration.', url_for('integrations.ansible_connection_detail', instance_id=connection.id), 'Open Ansible Connection', icon='waypoints', eyebrow='Related Operational Workspace', boundary='Git defines the source; Ansible executes when separately authorized. KAORI governs registration, correlation and evidence.') }}
+                {{ related_page_card.render('Ansible Connection', 'Review the automation source and its configuration.', url_for('integrations.ansible_connection_detail', instance_id=connection.id) , 'Open Ansible Connection', icon='waypoints', eyebrow='Related Operational Workspace', boundary='Git defines the source; Ansible executes when separately authorized. KAORI governs registration, correlation and evidence.') }}
             </aside>
         </form>
     </div>
