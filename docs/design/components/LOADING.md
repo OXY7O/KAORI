@@ -43,3 +43,9 @@ and running label as worker-backed validation. HTMX retains disabled-state
 ownership and the shared header indicator. Reset the presentation on request
 completion, error, timeout or abort; never synthesize a background job or
 worker progress.
+
+Provider detail validation uses the shared `action_button.validation_submit`
+with the Kubernetes reference Violet running style, spinner and canonical
+Run Full Validation / Validation Running copy. The shared provider status strip
+uses actual worker task details or actual in-flight request details; no task ID
+is rendered for synchronous source validation.

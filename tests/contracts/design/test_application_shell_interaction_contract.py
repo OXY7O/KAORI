@@ -371,7 +371,11 @@ const handlers = new Map()
 const listen = (name, callback) => {
     handlers.set(name, [...(handlers.get(name) || []), callback])
 }
-const document = {addEventListener: listen, body: {addEventListener: listen}}
+const document = {
+    addEventListener: listen,
+    body: {addEventListener: listen},
+    getElementById: (id) => id === 'validation-status' ? status : null,
+}
 const window = {}
 vm.runInNewContext(fs.readFileSync(process.argv[1], 'utf8'), {document, window, console})
 const makeSpan = (...initial) => {
@@ -380,17 +384,21 @@ const makeSpan = (...initial) => {
         classes,
         classList: {
             toggle: (name, force) => force ? classes.add(name) : classes.delete(name),
+            add: (name) => classes.add(name),
+            remove: (name) => classes.delete(name),
         },
     }
 }
 const idle = makeSpan('inline-flex')
 const busy = makeSpan('hidden')
+const status = makeSpan('hidden')
 const attributes = new Map()
 const button = {
     querySelector: (selector) => selector.includes('idle') ? idle : busy,
     setAttribute: (name, value) => attributes.set(name, value),
 }
 const form = {
+    dataset: {kaoriRequestStatus: 'validation-status'},
     querySelector: () => button,
     closest: (selector) => selector === 'form' ? form : null,
 }
@@ -403,10 +411,14 @@ for (const terminal of ['afterRequest', 'responseError', 'sendError', 'timeout',
     assert.equal(attributes.get('aria-busy'), 'true')
     assert(idle.classes.has('hidden'))
     assert(busy.classes.has('inline-flex'))
+    assert(status.classes.has('flex'))
+    assert(!status.classes.has('hidden'))
     fire('htmx:' + terminal, request)
     assert.equal(attributes.get('aria-busy'), 'false')
     assert(idle.classes.has('inline-flex'))
     assert(busy.classes.has('hidden'))
+    assert(status.classes.has('hidden'))
+    assert(!status.classes.has('flex'))
 }
 """
     result = subprocess.run(

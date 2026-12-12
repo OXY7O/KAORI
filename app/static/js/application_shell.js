@@ -234,16 +234,22 @@ document.addEventListener('htmx:beforeSend', (event) => {
     const button = form?.querySelector('[data-kaori-request-submit]')
     if (!request || !button) return
 
-    requestSubmitByRequest.set(request, button)
+    const statusId = form.dataset?.kaoriRequestStatus
+    const status = statusId ? document.getElementById(statusId) : null
+    requestSubmitByRequest.set(request, { button, status })
     setRequestSubmitBusy(button, true)
+    status?.classList.remove('hidden')
+    status?.classList.add('flex')
 })
 
 const finishRequestSubmit = (event) => {
     const request = event.detail?.xhr
-    const button = request && requestSubmitByRequest.get(request)
-    if (!button) return
+    const presentation = request && requestSubmitByRequest.get(request)
+    if (!presentation) return
 
-    setRequestSubmitBusy(button, false)
+    setRequestSubmitBusy(presentation.button, false)
+    presentation.status?.classList.add('hidden')
+    presentation.status?.classList.remove('flex')
     requestSubmitByRequest.delete(request)
 }
 

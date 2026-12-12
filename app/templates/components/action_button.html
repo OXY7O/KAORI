@@ -1,6 +1,8 @@
 {% macro classes(variant='secondary', full=false) -%}
     {% if variant == 'primary' %}
         inline-flex h-10 {{ 'w-full' if full else '' }} cursor-pointer items-center justify-center gap-2 rounded-lg border border-transparent bg-kaori-primary px-4 text-sm font-semibold text-white transition-colors hover:bg-kaori-primary-hover active:bg-kaori-primary-dark focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-outline-focus disabled:cursor-not-allowed disabled:border-status-disabled-border disabled:bg-status-disabled-soft disabled:text-status-disabled-text disabled:shadow-none
+    {% elif variant == 'validation' %}
+        inline-flex h-10 cursor-pointer items-center justify-center gap-2 rounded-lg border border-transparent bg-kaori-primary px-4 text-sm font-semibold text-white transition-colors hover:bg-kaori-primary-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-outline-focus disabled:cursor-wait disabled:opacity-70
     {% elif variant == 'critical' %}
         inline-flex h-10 {{ 'w-full' if full else '' }} cursor-pointer items-center justify-center gap-2 rounded-lg border border-transparent bg-status-critical px-4 text-sm font-semibold text-white transition-colors hover:opacity-90 active:opacity-80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-outline-focus disabled:cursor-not-allowed disabled:border-status-disabled-border disabled:bg-status-disabled-soft disabled:text-status-disabled-text disabled:shadow-none
     {% elif variant == 'soft' %}
@@ -13,19 +15,27 @@
         inline-flex h-10 {{ 'w-full' if full else '' }} cursor-pointer items-center justify-center gap-2 rounded-lg border border-outline-default bg-surface-card px-4 text-sm font-semibold text-content-secondary transition-colors hover:border-kaori-primary hover:bg-kaori-primary hover:text-white active:bg-kaori-primary-dark active:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-outline-focus disabled:cursor-not-allowed disabled:border-status-disabled-border disabled:bg-status-disabled-soft disabled:text-status-disabled-text
     {% endif %}
 {%- endmacro %}
-
 {# Request-scoped submit presentation; HTMX owns actual disabled state. #}
-{% macro request_submit(label, busy_label, icon='scan-line', variant='primary') -%}
+{% macro request_submit(label, busy_label, icon='scan-line', variant='primary', active=false, disabled=false) -%}
     <button type="submit"
             class="{{ classes(variant) }}"
+            {% if active or disabled %}disabled{% endif %}
+            {% if active %}aria-busy="true"{% endif %}
             data-kaori-request-submit>
-        <span class="inline-flex items-center gap-2" data-kaori-request-idle>
+        <span class="{{ 'hidden' if active else 'inline-flex' }} items-center gap-2"
+              data-kaori-request-idle>
             <i data-lucide="{{ icon }}" class="h-4 w-4" aria-hidden="true"></i>
             {{ label }}
         </span>
-        <span class="hidden items-center gap-2" data-kaori-request-busy>
-            <i data-lucide="loader-circle" class="h-4 w-4 animate-spin" aria-hidden="true"></i>
+        <span class="{{ 'inline-flex' if active else 'hidden' }} items-center gap-2"
+              data-kaori-request-busy>
+            <i data-lucide="loader-circle"
+               class="h-4 w-4 animate-spin"
+               aria-hidden="true"></i>
             {{ busy_label }}
         </span>
     </button>
+{%- endmacro %}
+{% macro validation_submit(active=false, disabled=false) -%}
+    {{ request_submit('Run Full Validation', 'Validation Running', variant='primary' if disabled and not active else 'validation', active=active, disabled=disabled) }}
 {%- endmacro %}

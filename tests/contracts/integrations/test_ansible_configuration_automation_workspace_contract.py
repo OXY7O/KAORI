@@ -307,7 +307,7 @@ def test_frontpage_choose_form_and_four_tab_detail_render_with_violet_components
     assert 'Record execution history and lifecycle evidence.' in configuration
     assert 'Image reference; qualify runtime separately.' in configuration
     assert 'Kubespray Preflight &amp; Plan Readiness' in detail
-    assert 'id="ansible-validation-nav-preflight-badge"' in detail
+    assert 'id="ansible-validation-preflight-nav-badge"' in detail
     assert re.search(r'Showing 1–5 of 10\s+Gates', detail)
     assert detail.count('data-kaori-ansible-compact-plan') == 1
     assert 'id="ansible-review-plan"' in detail
