@@ -30,3 +30,7 @@ The 2026 five-year policy #473 governs **API visibility**, not all Kubespray ope
 ## QA
 
 Use canonical Ruff, Ruff Format, djLint, Pyright, pytest, `verify_ui_reuse` and `verify_ui_style`, CI Developer Check and five Full Admission lanes on the exact issue head. On hosted staging, inspect light/dark and mobile/desktop, keyboard Guide, empty/query pagination/HTMX fallback, wrong identity/permission, stale preflight and Plan, and Jobs/inventory RBAC. Human Visual UAT and real non-production provider verification are separate from CI.
+
+## Hosts & Inventories presentation
+
+The selected connection uses the shared operational section shell and retains Change Connection / Manage Connection. The Host Registry uses the canonical inventory table header, actual visible scope count, a title Guide and a single Register Host & Role action in the same header position for empty and populated states. Only independently permitted, qualified committed assignment rows are displayed; blocked and restricted states never expose host endpoints or imply an empty scope. The provider KV v2 receipt and Kubernetes associations are compact independent evidence sections, without stretching empty panels. Host enrollment remains registration intent only (#5168); credential trust, preflight and execution are separate gates.
