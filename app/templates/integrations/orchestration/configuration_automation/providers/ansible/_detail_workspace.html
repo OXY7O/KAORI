@@ -2,7 +2,7 @@
 {% import "integrations/components/_workspace.html" as integration_ui %}
 {% set evidence = source.source_validation or {} %}
 <div id="ansible-connection-workspace"
-     class="kaori-integration-semantic space-y-6"
+     class="kaori-integration-semantic space-y-4"
      data-kaori-ansible-connection-detail="{{ connection.id }}"
      x-data="integrationWorkspaceTabs(['configuration', 'validation', 'runtime', 'inventory'], 'configuration', 'ansible-detail-tabs')"
      x-on:hashchange.window="syncTab()"
