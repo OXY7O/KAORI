@@ -383,7 +383,7 @@ def build_operation_registry(
             'key': 'source-validation',
             'label': 'Source Validation',
             'scope': 'Git Source',
-            'reason': posture['source_description'],
+            'reason': 'Reviewed Git objects and version pins match.' if posture['source_checked'] else 'Source validation required.',
             'status': 'ready' if posture['source_checked'] else posture['source_tone'],
             'status_label': posture['source_label'],
             'execution_authorized': False,
@@ -394,14 +394,14 @@ def build_operation_registry(
     plan = review_context['kubespray_plan_currentness'] if review_context else {}
     for label, reason in posture['capabilities']:
         key = label.lower().replace(' ', '-')
+        search_terms = reason
         status, status_label = 'blocked', 'Blocked'
         if key == 'preflight' and posture['source_checked']:
             if preflight.get('state') == 'ready_for_review' and preflight.get('facts_job_public_id'):
                 status, status_label = 'pending', 'Review Qualified'
                 reason = 'Current remote-host evidence qualifies review only.'
             elif preflight.get('next_review_requirement'):
-                # Keep the source-only search contract while exposing the actual blocker.
-                reason = f"{reason}. {preflight['next_review_requirement']}"
+                reason = preflight['next_review_requirement']
         if key == 'plan' and posture['source_checked']:
             operation = next(
                 (item for item in compatibility.get('operations', []) if item['operation'] == 'plan_review'),
@@ -424,10 +424,13 @@ def build_operation_registry(
                 'status': status,
                 'status_label': status_label,
                 'execution_authorized': False,
+                'search_terms': search_terms,
             }
         )
     matched = [
-        row for row in rows if not needle or needle in f"{row['label']} {row['reason']}".casefold()
+        row
+        for row in rows
+        if not needle or needle in f"{row['label']} {row['reason']} {row.get('search_terms', '')}".casefold()
     ]
     paged_rows, pagination = paginate_sequence(matched, page=page, per_page=per_page)
     return {

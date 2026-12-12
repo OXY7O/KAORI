@@ -9,6 +9,7 @@ from flask import render_template
 from sqlalchemy.exc import SQLAlchemyError
 
 from app import create_app
+from app.common.kubespray_contracts import KubesprayReviewContext
 from app.infrastructure_automation.kubernetes import committed_preflight
 from app.infrastructure_automation.kubernetes.committed_preflight import build_kubespray_preflight
 from app.integrations.orchestration.configuration_automation.providers.ansible import preflight as automation_port
@@ -350,7 +351,7 @@ def test_operation_registry_filters_and_paginates_committed_eligibility() -> Non
 
 def test_registry_projects_review_qualification_without_granting_execution() -> None:
     posture = source_validation_posture(_connection())
-    context = {
+    context: KubesprayReviewContext = {
         'kubespray_preflight': {'state': 'ready_for_review', 'facts_job_public_id': 'verified-facts'},
         'kubespray_execution_compatibility': {
             'operations': [{'operation': 'plan_review', 'state': 'qualified_for_review', 'reason': 'Review only'}],

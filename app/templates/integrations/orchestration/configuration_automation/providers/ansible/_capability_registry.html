@@ -1,4 +1,5 @@
 {% import "components/table.html" as table_ui %}
+{% import "components/section_link_button.html" as section_link_button %}
 {% import "components/table_registry.html" as registry_ui %}
 {% import "components/loading_bar.html" as loading_bar %}
 {% import "components/table_label.html" as table_label %}
@@ -116,6 +117,11 @@
                             Review the corresponding qualification gate in Preflight &amp; Plan and prepare required evidence in Infrastructure Automation.
                         {% endcall %}
                     {% endcall %}
+                    {% if current_user.is_authenticated and current_user.has_permission('integrations.manage') %}
+                        <div class="flex justify-end">
+                            {{ section_link_button.render(url_for('platform_operations.infrastructure_automation.index', connection_id=connection.id), 'Open Infrastructure Automation', icon='arrow-right') }}
+                        </div>
+                    {% endif %}
                 {% endif %}
                 {{ capability_detail.boundary("Git source validation does not authorize SSH or Kubernetes mutation.") }}
             </div>
