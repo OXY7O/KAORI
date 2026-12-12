@@ -416,6 +416,14 @@ Operational semantics are explicit:
 
 Top-level workspace switching uses `framed_workspace_tabs.render_navigation(...)` with URL/HTMX ownership. Client-hidden copies of all three deep workspaces are prohibited.
 
+Human UAT #6356: the Portfolio Snapshot leads into an icon-free shared
+`section_intro` titled **Integration Workspace**, with concise supporting copy
+outside the framed-tab HTMX replacement boundary. The single administrative
+**Origin Approvals** section link belongs on the right of that introduction,
+not as a loose control below Hero. Render it only with both `integrations.manage`
+and `system.manage`; the existing independent exact-origin decision route,
+network admission, audit and provider-specific qualification remain unchanged.
+
 Integration Overview reads committed, canonical state with **SQL-first
 portfolio aggregation** across registered provider types and a scoped Runtime
 candidate/observation projection. The initial Catalog or Domain Coverage

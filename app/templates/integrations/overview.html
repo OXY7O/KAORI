@@ -4,6 +4,8 @@
 {% import "integrations/components/_workspace.html" as integration_ui %}
 {% import "components/table_label.html" as table_label %}
 {% import "components/info_tip.html" as info_tip %}
+{% import "components/section_intro.html" as section_intro %}
+{% import "components/section_link_button.html" as section_link_button %}
 {% from "integrations/components/_semantic_status.html" import integration_status %}
 {% block title %}Integrations · KAORI{% endblock %}
 {% block dashboard_content %}
@@ -18,10 +20,6 @@
         {% set title = "Overview" %}
         {% set description = "Connect providers through governed runtime and binding contracts." %}
         {% include 'integrations/partials/_hero.html' %}
-        {% if current_user.has_permission('system.manage') %}
-            <a class="inline-flex rounded-lg border border-outline-default bg-surface-card px-4 py-2 text-sm font-semibold text-content-primary"
-               href="{{ url_for('integrations.origin_approvals') }}">Manage Origin Approvals</a>
-        {% endif %}
         <section class="{{ integration_ui.section_shell_classes() }}"
                  aria-labelledby="integration-portfolio-title">
             <header class="border-b border-outline-subtle px-5 py-4 sm:px-6">
@@ -53,6 +51,13 @@
                 {{ integration_ui.metric_card('Not Configured', stats.not_configured, 'Connection setup incomplete or unusable.', 'circle-dashed', 'brand') }}
             </div>
         </section>
+        <div class="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between"
+             data-kaori-integration-overview-intro>
+            {{ section_intro.render('Integration Workspace', 'Review providers, runtime readiness, and domain coverage.') }}
+            {% if current_user.has_permission('integrations.manage') and current_user.has_permission('system.manage') %}
+                {{ section_link_button.render(url_for('integrations.origin_approvals') , 'Origin Approvals', icon='shield-check') }}
+            {% endif %}
+        </div>
         <section id="integration-workspace"
                  class="scroll-mt-4 {{ integration_ui.section_shell_classes() }}">
             {{ framed_workspace_tabs.render_navigation(integration_tabs,
