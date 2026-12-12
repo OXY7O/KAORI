@@ -29,7 +29,12 @@
                  aria-labelledby="ansible-tab-validation"
                  x-show="activeTab === 'validation'"
                  x-cloak>
-                {% include "integrations/orchestration/configuration_automation/providers/ansible/_detail_validation.html" %}
+                <div id="ansible-review-plan" class="mt-5">
+                    {% include "integrations/orchestration/configuration_automation/providers/ansible/_review_plan.html" %}
+                </div>
+                <div class="mt-5">
+                    {% include "integrations/orchestration/configuration_automation/providers/ansible/_detail_validation.html" %}
+                </div>
             </div>
             <div id="ansible-panel-runtime"
                  role="tabpanel"
@@ -48,7 +53,4 @@
             </div>
         </div>
     </section>
-    <div id="ansible-review-plan" x-show="activeTab === 'validation'" x-cloak>
-        {% include "integrations/orchestration/configuration_automation/providers/ansible/_review_plan.html" %}
-    </div>
 </div>

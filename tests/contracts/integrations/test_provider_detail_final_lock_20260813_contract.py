@@ -49,7 +49,7 @@ def test_provider_validation_workspaces_use_full_validation_and_shared_readiness
 
     for provider, source in validation.items():
         assert f'{provider} Full Validation' in source, provider
-        assert 'Run Full Validation' in source, provider
+        assert 'action_button.validation_submit(' in source, provider
         assert 'capability_readiness.render(' in source, provider
 
     assert 'Metrics Source Core Validation' not in validation['Metrics Source']

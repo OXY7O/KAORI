@@ -94,11 +94,11 @@
             <div class="grid gap-px bg-outline-subtle lg:grid-cols-3"
                  data-kaori-kubespray-plan-currentness>
                 {{ integration_ui.metric_card('Review-Only Plan Evidence', evidence_label,
-                    current_plan.description if current_plan else 'No approved Kubespray Plan exists. Execution remains blocked.',
-                    icon='file-check-2', tone=evidence_tone) }}
+                                current_plan.description if current_plan else 'No approved Kubespray Plan exists. Execution remains blocked.',
+                                icon='file-check-2', tone=evidence_tone) }}
                 {{ integration_ui.metric_card('Review Gates',
-                    (kubespray_preflight.review_verified_gates ~ ' / ' ~ kubespray_preflight.review_required_gates) if kubespray_preflight.review_required_gates is defined else ('Ready' if kubespray_preflight.state == 'ready_for_review' else 'Blocked'),
-                    'Source, target, runtime and observed host evidence.', icon='clipboard-check', tone='normal' if kubespray_preflight.state == 'ready_for_review' else 'warning') }}
+                                (kubespray_preflight.review_verified_gates ~ ' / ' ~ kubespray_preflight.review_required_gates) if kubespray_preflight.review_required_gates is defined else ('Ready' if kubespray_preflight.state == 'ready_for_review' else 'Blocked'),
+                'Source, target, runtime and observed host evidence.', icon='clipboard-check', tone='normal' if kubespray_preflight.state == 'ready_for_review' else 'warning') }}
                 <article class="bg-surface-card p-4">
                     <div class="flex items-start justify-between gap-3">
                         <div class="min-w-0">
