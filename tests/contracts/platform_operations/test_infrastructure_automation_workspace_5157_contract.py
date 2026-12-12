@@ -474,7 +474,13 @@ def test_host_registry_keeps_actions_and_endpoint_evidence_permission_scoped() -
             'fingerprint': 'a' * 64,
             'pagination': pagination_payload(build_pagination_window(total_items=1)),
             'rows': [
-                {'id': 'host-1', 'name': 'control-01', 'role': 'control_plane', 'address': '10.1.2.3', 'ssh_port': 22}
+                {
+                    'id': '11111111-1111-4111-8111-111111111111',
+                    'name': 'control-01',
+                    'role': 'control_plane',
+                    'address': '10.1.2.3',
+                    'ssh_port': 22,
+                }
             ],
         },
         'inventory_store': {'state': 'not_recorded', 'description': 'No provider receipt.', 'fingerprint': None},

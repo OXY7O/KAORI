@@ -311,6 +311,7 @@ def test_frontpage_choose_form_and_four_tab_detail_render_with_violet_components
     assert re.search(r'Showing 1–5 of 10\s+Gates', detail)
     assert detail.count('data-kaori-ansible-compact-plan') == 1
     assert 'id="ansible-review-plan"' in detail
+    assert 'id="ansible-review-plan" class="mt-5"' not in detail
     assert (
         detail.index('id="ansible-panel-validation"')
         < detail.index('id="ansible-review-plan"')
@@ -322,7 +323,7 @@ def test_frontpage_choose_form_and_four_tab_detail_render_with_violet_components
     assert 'Review-Only Plan Evidence' in detail
     assert 'No approved Kubespray Plan exists. Execution remains blocked.' in detail
     assert 'Generate Review-Only Plan' in detail
-    assert 'No operation can be queued yet.' in detail
+    assert 'Current, qualified remote-host evidence required.' in detail
     assert 'ansible_plan_review' not in detail  # Rendered URL, never a Python endpoint label.
     assert '/plan-review' in detail
     assert 'disabled aria-disabled="true"' in detail
