@@ -1,0 +1,70 @@
+"""Provider-preserving physical capture remains isolated and fenced."""
+import subprocess
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[2]
+SERVER = ROOT / 'deploy/server'
+
+
+@pytest.mark.parametrize(
+    ('project', 'external', 'report', 'archive', 'port', 'allowed'),
+    [
+        ('kaori-app-uat-recovery-source-a', 'false', 'false', 'false', '', True),
+        ('kaori-app-cloud', 'false', 'false', 'false', '', False),
+        ('kaori-app-uat-recovery-target-a', 'false', 'false', 'false', '', False),
+        ('kaori-app-uat-recovery-source-a', 'true', 'false', 'false', '', False),
+        ('kaori-app-uat-recovery-source-a', 'false', 'true', 'false', '', False),
+        ('kaori-app-uat-recovery-source-a', 'false', 'false', 'true', '', False),
+        ('kaori-app-uat-recovery-source-a', 'false', 'false', 'false', '5001', False),
+    ],
+)
+def test_physical_checkpoint_source_scope(tmp_path, project, external, report, archive, port, allowed):
+    app = tmp_path / 'app.env'
+    app.write_text(f'KAORI_PUBLIC_BASE_URL=https://{project}.invalid\n')
+    source = SERVER / 'native-physical-checkpoint.sh'
+    command = r"""
+set -Eeuo pipefail
+source "$1"
+project="$2"
+external_postgres="$3"
+report_active="$4"
+archive_active="$5"
+KAORI_LOCAL_WEB_PORT="$6"
+KAORI_APP_ENV_FILE="$7"
+report_database_profile=false
+action=--native-physical-checkpoint-qualification
+KAORI_NETWORK_NAME="$project"
+KAORI_COMPOSE_PROJECT="$project"
+fail() { echo "$*" >&2; exit 1; }
+require_native_physical_source
+"""
+    result = subprocess.run(
+        ['bash', '-c', command, 'physical', str(source), project, external, report, archive, port, str(app)],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=5,
+    )
+    assert result.returncode == (0 if allowed else 1), result.stderr
+
+
+def test_physical_capture_is_distinct_from_eligible_offline_checkpoint():
+    source = (SERVER / 'native-physical-checkpoint.sh').read_text()
+    capture = source.split('capture_native_physical_checkpoint_candidate() {', 1)[1]
+    assert capture.index('require_native_physical_source') < capture.index('require_qualified')
+    assert capture.index('assert_native_physical_cluster') < capture.index('confirm ')
+    assert capture.index('native-physical-checkpoint-pending') < capture.index('\n  drain\n')
+    assert capture.index('\n  drain\n') < capture.index('pg_basebackup')
+    assert capture.index('pg_basebackup') < capture.index('pg_verifybackup')
+    assert capture.index('pg_verifybackup') < capture.index('postgres-cluster.tar')
+    assert capture.index('sha256sum -c --status SHA256SUMS') < capture.index('native-physical-checkpoint-captured')
+    assert 'RECOVERY_ELIGIBILITY=NOT_ADMITTED' in capture
+    for forbidden in ('stop secret-store', 'stop postgres', ' unseal', ' migrate', 'latest-native-checkpoint', 'up -d'):
+        assert forbidden not in capture
+    lifecycle = (SERVER / 'native-lifecycle.sh').read_text()
+    assert 'physical checkpoint attempt retained; independent disposition required' in lifecycle
+    cloud = lifecycle.split('# First-party Cloud is a permanent bundled target', 1)[1].split('# Finalization', 1)[0]
+    assert '--native-physical-checkpoint-qualification' not in cloud
+    assert '--native-physical-checkpoint-qualification) capture_native_physical_checkpoint_candidate' in lifecycle

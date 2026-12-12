@@ -309,6 +309,43 @@ to separate CI mechanism evidence, bounded disposable native recovery and
 an independently accepted hosted rollout. Public restore dispatch and
 runtime admission remain fenced.
 
+## Native physical checkpoint capture candidate (#6317)
+
+The explicit lower-level `--native-physical-checkpoint-qualification` action is
+limited to the already qualified nonpublic bundled Local
+`kaori-app-uat-recovery-source-ID` target. It is not a second installer or
+ordinary Cloud backup. Use the exact clean admitted signed release checkout,
+matching image and a private root terminal, independent disposable shares,
+approved sensitive archive storage and a maintenance window:
+
+```bash
+KAORI_DEPLOY_ENV_FILE=/etc/kaori/targets/kaori-app-uat-recovery-source-ID/deploy.env \
+  bash deploy/server/deploy.sh --native-physical-checkpoint-qualification \
+  IMAGE@sha256:DIGEST SOURCE_SHA RELEASE_VERSION
+```
+
+The target-specific lifecycle lock and durable attempt fence precede writer
+drain. Verify the dedicated PostgreSQL 17 database/tablespace inventory and
+disk budget. Reuse the existing local DBA connection and matching
+`pg_basebackup` with streamed WAL, `pg_verifybackup`, protected startup
+material checks and instance archive. PostgreSQL, Redis and OpenBao remain
+running; compare container identity/start times/restart counts and provider
+UUID/seal/material before and after capture. This is not a continuous
+latency or external writer-exclusion guarantee. The operator must exclude
+external writers before confirming.
+
+The private `physical-candidate.*` archive includes the full cluster,
+including role verifiers and PostgreSQL TLS private material. Do not export
+it to CI, chat or an unapproved storage destination. The archive is not
+`native-server-v2`, does not update the logical checkpoint pointer and
+cannot authorize restore or migration. A successful capture emits
+`NATIVE_PHYSICAL_CHECKPOINT_CAPTURE=PASS; RUNTIME=FENCED; RECOVERY_ELIGIBILITY=NOT_ADMITTED`.
+The application remains stopped and the durable fence retained even on
+failure; no automatic retry, restart, in-place restore or manual fence
+deletion. Independent physical restore, original operator custody,
+actual hosted evidence and explicit repeatable release integration remain
+required under #6295. Never run this against permanent Cloud.
+
 ## Implementation boundary
 
 This directory contains the first-party boundary and narrowly scoped legacy inspection/cleanup planning. The canonical server installer owns native installation. Subsequent issue-owned increments may add release/edge reconciliation helpers only when existing tools cannot perform those functions safely. Reuse existing CLI, server verifiers, edge tooling, and CI gates. Do not introduce a second runtime Compose model or redundant validation framework. A one-time cleanup helper is never a normal installer, CI job, or general lifecycle command.
