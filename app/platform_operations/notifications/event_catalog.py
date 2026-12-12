@@ -275,7 +275,7 @@ def _build_event_context_items(
             }
         )
 
-    if cluster_name and context['target_type'] != 'Cluster':
+    if cluster_name and context['target_type'] not in {'Cluster', 'Kubernetes Cluster'}:
         context_items.append(
             {
                 'label': 'Cluster',
@@ -291,8 +291,22 @@ def build_event_context(
     event_type: str,
     metadata: dict[str, Any],
     title: str,
+    *,
+    recorded_message: str = '',
 ) -> dict[str, Any]:
     cluster_name = _string_metadata(metadata, 'cluster_name', 'submitted_name')
+    # Older queue receipts recorded the name in a fixed producer sentence,
+    # not structured metadata. Extract only those exact event/sentence pairs.
+    if not cluster_name:
+        prefix = {
+            'kubernetes_capability_validation_queued': 'KAORI queued full capability validation for ',
+            'kubernetes_capability_validation_already_running': 'A Kubernetes validation job is already running for ',
+            'kubernetes_capability_validation_enqueue_failed': 'KAORI could not queue capability validation for ',
+        }.get(event_type)
+        if prefix and recorded_message.startswith(prefix) and recorded_message.endswith('.'):
+            candidate = recorded_message[len(prefix) : -1].strip()
+            if candidate and len(candidate) <= 255 and '[REDACTED]' not in candidate:
+                cluster_name = candidate
     environment = _string_metadata(metadata, 'environment', 'submitted_environment')
     endpoint = _string_metadata(metadata, 'endpoint', 'endpoint_host', 'server')
     instance_name = _string_metadata(metadata, 'instance_name', 'submitted_name')
@@ -420,11 +434,30 @@ def build_event_context(
             source_label='Credential owner',
             source_detail=_string_metadata(metadata, 'credential_owner') or 'KAORI account',
         )
+    elif event_type.startswith('kubernetes_capability_validation_'):
+        context.update(
+            module_label='Integrations',
+            target_type='Kubernetes Cluster',
+            target_name=cluster_name or 'Cluster name not recorded',
+            event_icon='server',
+            event_tone='violet',
+        )
+    elif event_type in {
+        'container_orchestrator_full_validation_completed',
+        'container_orchestrator_full_validation_failed',
+    }:
+        context.update(
+            module_label='Integrations',
+            target_type='Kubernetes Connection',
+            target_name=instance_name or cluster_name or 'Connection name not recorded',
+            event_icon='server',
+            event_tone='violet',
+        )
     elif event_type.startswith('automation_host_'):
         context.update(
             module_label='Platform Operations',
             target_type='Linux Host',
-            target_name=_string_metadata(metadata, 'host_name', 'host_id') or 'Host inventory',
+            target_name=_string_metadata(metadata, 'host_name') or 'Host name not recorded',
             event_icon='server',
             event_tone='violet',
             source_label='Infrastructure Automation',

@@ -328,6 +328,7 @@ def kubernetes_capability_validate(cluster_id: str) -> ResponseReturnValue:
             metadata={
                 'task_id': validation_job.get('task_id'),
                 'cluster_id': cluster_id,
+                'cluster_name': connection.cluster.name,
                 'connection_id': connection.id,
                 'queue': current_app.config.get('INTEGRATION_VALIDATION_CELERY_QUEUE', 'integration-validation'),
             },
@@ -345,7 +346,12 @@ def kubernetes_capability_validate(cluster_id: str) -> ResponseReturnValue:
             action_url=url_for('integrations.kubernetes_detail', cluster_id=cluster_id) + '#validation',
             action_label='Review capability validation',
             action_icon='scan-search',
-            metadata={'cluster_id': cluster_id, 'connection_id': connection.id, 'reason': type(exc).__name__},
+            metadata={
+                'cluster_id': cluster_id,
+                'cluster_name': connection.cluster.name,
+                'connection_id': connection.id,
+                'reason': type(exc).__name__,
+            },
             queue_feedback=not is_htmx,
         )
     if is_htmx:

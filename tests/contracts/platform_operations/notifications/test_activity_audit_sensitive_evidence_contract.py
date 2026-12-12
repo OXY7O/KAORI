@@ -125,3 +125,11 @@ def test_redactor_handles_url_userinfo_delimiters_without_regex_ambiguity() -> N
     )
     malformed = 'https://' + 'a:' * 2048 + 'missing-userinfo-terminator'
     assert len(redact_operational_text(malformed, limit=512)) <= 512
+
+
+def test_feedback_delivery_is_internal_display_metadata_only() -> None:
+    metadata = {'feedback_delivery': 'toast', 'host_id': 'host-17', 'connection_id': 2}
+    items = metadata_items(metadata, event_type='automation_host_registered')
+    assert {item['key'] for item in items} == {'event_key', 'host_id', 'connection_id'}
+    assert metadata['feedback_delivery'] == 'toast'
+    assert redact_operational_metadata(metadata) == metadata
