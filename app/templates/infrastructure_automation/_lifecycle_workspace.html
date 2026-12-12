@@ -5,6 +5,8 @@
 {% import "components/table_registry.html" as registry_ui %}
 {% import "integrations/components/_workspace.html" as integration_ui %}
 {% import "components/operational_section_card.html" as section_card %}
+{% import "components/resource_posture_grid.html" as resource_posture_grid %}
+{% import "components/table_label.html" as table_label %}
 {% import "components/section_intro.html" as section_intro %}
 {% from "integrations/components/_semantic_status.html" import integration_status %}
 {% import "components/workspace_tabs.html" as workspace_tabs %}
@@ -183,38 +185,82 @@
             </div>
         {% elif details %}
             <div class="space-y-4" data-kaori-infrastructure-automation-detail>
-                <header class="flex flex-wrap items-center justify-between gap-3 {{ section_card.shell_classes() }} px-5 py-4"
-                        data-kaori-automation-selected-scope>
-                    <div class="flex min-w-0 items-center gap-3">
-                        <span class="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-kaori-soft text-kaori-primary"
-                              aria-hidden="true">
-                            <i data-lucide="server-cog" class="h-5 w-5"></i>
-                        </span>
-                        <div class="min-w-0">
-                            <h2 class="text-base font-semibold text-content-primary">{{ details.connection.name }}</h2>
-                            <p class="mt-1 break-words text-xs text-content-secondary">Kubernetes Lifecycle · {{ details.repository or 'Source Not Provided' }}</p>
+                <section class="{{ section_card.shell_classes() }}"
+                         data-kaori-automation-selected-scope>
+                    <header class="flex flex-wrap items-center justify-between gap-3 px-5 py-4">
+                        <div class="flex min-w-0 items-center gap-3">
+                            <span class="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-kaori-soft text-kaori-primary"
+                                  aria-hidden="true">
+                                <i data-lucide="server-cog" class="h-5 w-5"></i>
+                            </span>
+                            <div class="min-w-0">
+                                <h2 class="text-base font-semibold text-content-primary">{{ details.connection.name }}</h2>
+                                <p class="mt-1 break-words text-xs text-content-secondary">Kubernetes Lifecycle · {{ details.repository or 'Source Not Provided' }}</p>
+                            </div>
                         </div>
-                    </div>
-                    <div class="flex flex-wrap items-center gap-2">
-                        {% set scope_href = url_for(endpoint, tab='connections', connection_id=selected_connection_id) %}
-                        <a href="{{ scope_href }}"
-                           hx-get="{{ scope_href }}"
-                           hx-target="#infrastructure-automation-results"
-                           hx-select="#infrastructure-automation-results"
-                           hx-swap="outerHTML"
-                           hx-push-url="true"
-                           hx-indicator="#infrastructure-automation-loading"
-                           class="{{ action_button.classes('secondary') }}">
-                            <i data-lucide="refresh-cw" class="h-4 w-4" aria-hidden="true"></i>
-                            Change Connection
-                        </a>
-                        <a href="{{ url_for('integrations.ansible_connection_detail', instance_id=details.connection.id) }}#validation"
-                           class="{{ action_button.classes('secondary') }}">
-                            <i data-lucide="settings-2" class="h-4 w-4" aria-hidden="true"></i>
-                            Manage Connection
-                        </a>
-                    </div>
-                </header>
+                        <div class="flex flex-wrap items-center gap-2">
+                            {% set scope_href = url_for(endpoint, tab='connections', connection_id=selected_connection_id) %}
+                            <a href="{{ scope_href }}"
+                               hx-get="{{ scope_href }}"
+                               hx-target="#infrastructure-automation-results"
+                               hx-select="#infrastructure-automation-results"
+                               hx-swap="outerHTML"
+                               hx-push-url="true"
+                               hx-indicator="#infrastructure-automation-loading"
+                               class="{{ action_button.classes('secondary') }}">
+                                <i data-lucide="refresh-cw" class="h-4 w-4" aria-hidden="true"></i>
+                                Change Connection
+                            </a>
+                            <a href="{{ url_for('integrations.ansible_connection_detail', instance_id=details.connection.id) }}#validation"
+                               class="{{ action_button.classes('secondary') }}">
+                                <i data-lucide="settings-2" class="h-4 w-4" aria-hidden="true"></i>
+                                Manage Connection
+                            </a>
+                        </div>
+                    </header>
+                    {% if active_tab == 'inventory' %}
+                        {% set inventory_visible = details.can_inventory and details.assets %}
+                        {% set count_known = inventory_visible and (details.assets.is_empty or details.assets.state != 'blocked') %}
+                        {% set registered_count = (0 if details.assets.is_empty else details.assets.pagination.total_items) if count_known else ('Restricted' if not details.can_inventory else 'Not Qualified') %}
+                        {% set role_counts = details.assets.role_counts|default({}) if count_known else {} %}
+                        {% set cp_count = (0 if details.assets.is_empty else role_counts.get('control_plane', 'Not Recorded')) if count_known else registered_count %}
+                        {% set worker_count = (0 if details.assets.is_empty else role_counts.get('worker', 'Not Recorded')) if count_known else registered_count %}
+                        {% set review = details.preflight|default(none) %}
+                        {% set review_known = details.can_inventory and review and review.review_required_gates is defined and review.review_required_gates %}
+                        {% set review_value = (review.review_verified_gates ~ ' / ' ~ review.review_required_gates) if review_known else ('Restricted' if not details.can_inventory else 'Not Recorded') %}
+                        {% set inventory_metrics = [
+                            ('server', 'Registered Hosts', registered_count, 'Scoped registration records', 'info' if count_known else 'unknown'),
+                            ('network', 'Control Plane', cp_count, 'Intended control-plane roles', 'info' if count_known else 'unknown'),
+                            ('cpu', 'Workers', worker_count, 'Intended worker roles', 'info' if count_known else 'unknown'),
+                            ('clipboard-check', 'Review Gates', review_value, 'Committed preflight evidence', ('normal' if review.state == 'ready_for_review' else 'warning') if review_known else 'unknown')
+                        ] %}
+                        <div class="border-t border-outline-subtle" data-kaori-automation-inventory-posture>
+                            {{ resource_posture_grid.render(inventory_metrics, columns=4) }}
+                        </div>
+                        {% if details.can_inventory %}
+                            <div class="flex flex-wrap items-center justify-between gap-3 border-t border-outline-subtle bg-surface-subtle px-5 py-3">
+                                <div class="flex min-w-0 items-start gap-3">
+                                    {{ integration_ui.palette_icon('target', 'brand', size='sm') }}
+                                    <div class="min-w-0">
+                                        <p class="text-xs font-semibold uppercase tracking-wide text-content-muted">Next Operational Action</p>
+                                        <p class="mt-1 text-sm font-medium text-content-primary">
+                                            {% if details.assets.is_empty %}
+                                                Register existing Linux hosts and assign their inventory roles.
+                                            {% elif details.assets.state == 'blocked' %}
+                                                Review the inventory qualification blocker.
+                                            {% elif review_known and review.state == 'ready_for_review' %}
+                                                Review current Plan eligibility.
+                                            {% else %}
+                                                {{ review.next_review_requirement|default('Review credential, SSH trust and preflight requirements.', true) if review else 'Review credential, SSH trust and preflight requirements.' }}
+                                            {% endif %}
+                                        </p>
+                                    </div>
+                                </div>
+                                {{ section_link_button.render(url_for(endpoint, tab='lifecycle', connection_id=details.connection.id), 'Review Readiness', icon='arrow-right') }}
+                            </div>
+                        {% endif %}
+                    {% endif %}
+                </section>
                 {% if active_tab == 'lifecycle' %}
                     <article class="{{ section_card.shell_classes() }}"
                              data-kaori-automation-lifecycle-posture>
@@ -331,22 +377,45 @@
                         {% endset %}
                         {% set host_count = (0 if details.assets.is_empty else (details.assets.pagination.total_items if details.assets.state != 'blocked' else none)) if details.can_inventory else none %}
                         {{ table_ui.inventory_block_header('server', 'Host Registry', 'Manage registered Linux hosts and their scoped inventory roles.',
-                                                        'infrastructure-automation-assets-loading', 'Loading registered hosts', none, header_actions=host_actions,
-                                                        result_count=host_count,
-                                                        guide=info_tip.render('automation-host-registry-guide', 'Host Registration & Inventory',
-                                                        'Registration records describe intended host identities and roles, not observed host facts.',
-                                                        ['Credential admission, trusted SSH verification and remote preflight are independent gates.', 'No executable inventory is generated by this registry.'], placement='right', variant='guide')) }}
+                                                'infrastructure-automation-assets-loading', 'Loading registered hosts', none, header_actions=host_actions,
+                                                result_count=host_count,
+                                                guide=info_tip.render('automation-host-registry-guide', 'Host Registration & Inventory',
+                                                'Registration records describe intended host identities and roles, not observed host facts.',
+                                                ['Credential admission, trusted SSH verification and remote preflight are independent gates.', 'No executable inventory is generated by this registry.'], placement='right', variant='guide') ) }}
                         {% if not details.can_inventory %}
                             <div class="px-5 py-4">
                                 <p class="text-sm text-content-secondary">Inventory view permission is required to inspect host identities and endpoints.</p>
                             </div>
                         {% elif details.assets.is_empty %}
-                            {% with empty_state_icon='server', empty_state_label='Setup Required',
-                                empty_state_title='No Registered Hosts',
-                                empty_state_description='Register existing non-production Linux hosts and assign control-plane or worker roles.',
-                                empty_state_min_height='min-h-0' %}
-                                {% include "components/states/_empty_state.html" %}
-                            {% endwith %}
+                            <div class="grid gap-px bg-outline-subtle lg:grid-cols-2" data-kaori-host-registration-onboarding>
+                                <div class="bg-surface-card">
+                                    {% with empty_state_icon='server', empty_state_label='Setup Required',
+                                        empty_state_title='No Registered Hosts',
+                                        empty_state_description='Build the intended inventory of existing non-production Linux hosts for this connection.',
+                                        empty_state_min_height='min-h-0' %}
+                                        {% include "components/states/_empty_state.html" %}
+                                    {% endwith %}
+                                </div>
+                                <div class="bg-surface-subtle p-5 sm:p-6">
+                                    <h3 class="text-sm font-semibold text-content-primary">Before You Register</h3>
+                                    <p class="mt-1 text-xs leading-5 text-content-secondary">Prepare the identity and intended role of each existing host.</p>
+                                    <ol class="mt-4 space-y-3">
+                                        {% for icon, title, description in [
+                                            ('server', 'Host Identity', 'Use a unique name and approved private IPv4 address.'),
+                                            ('network', 'Management Access', 'Specify the SSH port; trust is qualified separately.'),
+                                            ('layers-3', 'Inventory Role', 'Assign Control Plane or Worker according to the approved topology.')
+                                        ] %}
+                                            <li class="flex items-start gap-3">
+                                                {{ integration_ui.palette_icon(icon, 'brand', size='sm') }}
+                                                <div class="min-w-0">
+                                                    <p class="text-xs font-semibold text-content-primary">{{ title }}</p>
+                                                    <p class="mt-1 text-xs leading-5 text-content-secondary">{{ description }}</p>
+                                                </div>
+                                            </li>
+                                        {% endfor %}
+                                    </ol>
+                                </div>
+                            </div>
                         {% elif details.assets.state == 'blocked' %}
                             <div class="px-5 py-4">
                                 {{ integration_status("blocked", "Inventory Not Qualified", display="text") }}
@@ -397,72 +466,75 @@
                                                         per_page_param='asset_per_page') }}
                         {% endif %}
                     </section>
-                    <div class="grid min-w-0 items-start gap-4 xl:grid-cols-2">
-                        <section class="{{ section_card.shell_classes('min-w-0') }}"
-                                 data-kaori-inventory-store-evidence>
-                            {% set inventory_store_status %}
-                                {% if not details.can_inventory %}
-                                    {{ integration_status("blocked", "Inventory Permission Required", display="text") }}
-                                {% elif details.inventory_store is not defined or not details.inventory_store %}
-                                    {{ integration_status("blocked", "Not Recorded", display="text") }}
-                                {% else %}
-                                    {{ integration_status("pending" if details.inventory_store.state == 'historical_aligned' else ("unknown" if details.inventory_store.state == 'not_recorded' else "warning") ,
-                                    "Historical Source Aligned" if details.inventory_store.state == 'historical_aligned' else ("Not Recorded" if details.inventory_store.state == 'not_recorded' else "Review Required"),
-                                    display="text") }}
-                                {% endif %}
-                            {% endset %}
-                            {{ integration_ui.section_header('database', 'Provider KV v2 Inventory Evidence', 'Committed provider readback and parser evidence.', action_html=inventory_store_status) }}
-                            <div class="px-5 py-4">
-                                {% if not details.can_inventory %}
-                                    <p class="text-xs text-content-secondary">Inventory view permission is required to review provider evidence.</p>
-                                {% elif details.inventory_store is defined and details.inventory_store %}
-                                    <p class="text-xs text-content-secondary">{{ details.inventory_store.description }}</p>
-                                    {% if details.inventory_store.fingerprint %}
-                                        <p class="mt-1 text-xs text-content-muted">
-                                            {{ details.inventory_store.provider_label }} · Readback SHA256
-                                            <span class="font-mono">{{ details.inventory_store.fingerprint[:12] }}…</span>
-                                            · Ansible parser {{ 'verified' if details.inventory_store.parser_verified else 'not checked' }}
-                                        </p>
-                                        <p class="mt-1 text-xs text-content-muted">Observed {{ details.inventory_store.observed_at }} · Historical receipt only</p>
+                    {% call section_card.render('Inventory Evidence', 'Committed provider readback and independent Kubernetes associations.', 'file-check-2',
+                        body_classes='p-0', aria_label='Inventory Evidence') %}
+                        <div class="grid gap-px bg-outline-subtle lg:grid-cols-2">
+                            <section class="min-w-0 bg-surface-card"
+                                     data-kaori-inventory-store-evidence>
+                                {% set inventory_store_status %}
+                                    {% if not details.can_inventory %}
+                                        {{ integration_status("blocked", "Inventory Permission Required", display="text") }}
+                                    {% elif details.inventory_store is not defined or not details.inventory_store %}
+                                        {{ integration_status("blocked", "Not Recorded", display="text") }}
+                                    {% else %}
+                                        {{ integration_status("pending" if details.inventory_store.state == 'historical_aligned' else ("unknown" if details.inventory_store.state == 'not_recorded' else "warning") ,
+                                        "Historical Source Aligned" if details.inventory_store.state == 'historical_aligned' else ("Not Recorded" if details.inventory_store.state == 'not_recorded' else "Review Required"),
+                                        display="text") }}
                                     {% endif %}
-                                {% else %}
-                                    <p class="text-xs text-content-secondary">No independently qualified provider KV v2 readback is recorded.</p>
-                                {% endif %}
-                                <p class="mt-2 text-xs text-content-muted">Provider entries are not read on page load. This evidence does not establish credential access, SSH trust, Plan approval or a Kubernetes Run.</p>
-                            </div>
-                        </section>
-                        <section class="{{ section_card.shell_classes('min-w-0') }}"
-                                 aria-label="Kubernetes Cluster Associations">
-                            {% set association_status %}
-                                {% if not details.can_inventory %}
-                                    {{ integration_status("blocked", "Inventory Permission Required", display="text") }}
-                                {% elif details.cluster_bindings %}
-                                    {{ integration_status("pending", "Recorded", display="text") }}
-                                {% else %}
-                                    {{ integration_status("unknown", "Not Recorded", display="text") }}
-                                {% endif %}
-                            {% endset %}
-                            {{ integration_ui.section_header('boxes', 'Kubernetes Cluster Associations', 'Committed canonical cluster bindings.', action_html=association_status) }}
-                            <div class="px-5 py-4">
-                                {% if not details.can_inventory %}
-                                    <p class="text-xs text-content-secondary">Inventory view permission is required to read bound Kubernetes cluster identities.</p>
-                                {% elif details.cluster_bindings %}
-                                    <ul class="space-y-2">
-                                        {% for target in details.cluster_bindings %}
-                                            <li class="rounded-lg border border-outline-subtle p-3">
-                                                <p class="text-xs font-semibold text-content-primary">{{ target.cluster_name }}</p>
-                                                <p class="mt-1 text-xs text-content-secondary">Environment: {{ target.environment or 'Unknown' }} · Committed Nodes: {{ target.node_count if target.node_count is not none else 'Unknown' }}</p>
-                                                <p class="mt-1 text-xs text-content-muted">Binding {{ 'Recorded' if target.binding_enabled else 'Disabled' }} · Execution Blocked · Kubernetes API remains authoritative.</p>
-                                            </li>
-                                        {% endfor %}
-                                    </ul>
-                                {% else %}
-                                    <p class="text-sm font-semibold text-content-primary">No Cluster Associations</p>
-                                    <p class="mt-1 text-xs leading-5 text-content-secondary">Verified Kubernetes clusters appear here after canonical binding is recorded.</p>
-                                {% endif %}
-                            </div>
-                        </section>
-                    </div>
+                                {% endset %}
+                                {{ integration_ui.section_header('database', 'Provider KV v2 Inventory Evidence', 'Committed provider readback and parser evidence.', action_html=inventory_store_status) }}
+                                <div class="px-5 py-4">
+                                    {% if not details.can_inventory %}
+                                        <p class="text-xs text-content-secondary">Inventory view permission is required to review provider evidence.</p>
+                                    {% elif details.inventory_store is defined and details.inventory_store %}
+                                        <p class="text-xs text-content-secondary">{{ details.inventory_store.description }}</p>
+                                        {% if details.inventory_store.fingerprint %}
+                                            <p class="mt-1 text-xs text-content-muted">
+                                                {{ details.inventory_store.provider_label }} · Readback SHA256
+                                                <span class="font-mono">{{ details.inventory_store.fingerprint[:12] }}…</span>
+                                                · Ansible parser {{ 'verified' if details.inventory_store.parser_verified else 'not checked' }}
+                                            </p>
+                                            <p class="mt-1 text-xs text-content-muted">Observed {{ details.inventory_store.observed_at }} · Historical receipt only</p>
+                                        {% endif %}
+                                    {% else %}
+                                        <p class="text-xs text-content-secondary">No independently qualified provider KV v2 readback is recorded.</p>
+                                    {% endif %}
+                                    <p class="mt-2 text-xs text-content-muted">Provider entries are not read on page load. This evidence does not establish credential access, SSH trust, Plan approval or a Kubernetes Run.</p>
+                                </div>
+                            </section>
+                            <section class="min-w-0 bg-surface-card"
+                                     aria-label="Kubernetes Cluster Associations">
+                                {% set association_status %}
+                                    {% if not details.can_inventory %}
+                                        {{ integration_status("blocked", "Inventory Permission Required", display="text") }}
+                                    {% elif details.cluster_bindings %}
+                                        {{ integration_status("pending", "Recorded", display="text") }}
+                                    {% else %}
+                                        {{ integration_status("unknown", "Not Recorded", display="text") }}
+                                    {% endif %}
+                                {% endset %}
+                                {{ integration_ui.section_header('boxes', 'Kubernetes Cluster Associations', 'Committed canonical cluster bindings.', action_html=association_status) }}
+                                <div class="px-5 py-4">
+                                    {% if not details.can_inventory %}
+                                        <p class="text-xs text-content-secondary">Inventory view permission is required to read bound Kubernetes cluster identities.</p>
+                                    {% elif details.cluster_bindings %}
+                                        <ul class="space-y-2">
+                                            {% for target in details.cluster_bindings %}
+                                                <li class="rounded-lg border border-outline-subtle p-3">
+                                                    <p class="text-xs font-semibold text-content-primary">{{ target.cluster_name }}</p>
+                                                    <p class="mt-1 text-xs text-content-secondary">Environment: {{ target.environment or 'Unknown' }} · Committed Nodes: {{ target.node_count if target.node_count is not none else 'Unknown' }}</p>
+                                                    <p class="mt-1 text-xs text-content-muted">Binding {{ 'Recorded' if target.binding_enabled else 'Disabled' }} · Execution Blocked · Kubernetes API remains authoritative.</p>
+                                                </li>
+                                            {% endfor %}
+                                        </ul>
+                                    {% else %}
+                                        <p class="text-sm font-semibold text-content-primary">No Cluster Associations</p>
+                                        <p class="mt-1 text-xs leading-5 text-content-secondary">Verified Kubernetes clusters appear here after canonical binding is recorded.</p>
+                                    {% endif %}
+                                </div>
+                            </section>
+                        </div>
+                    {% endcall %}
                 {% elif active_tab == 'executions' %}
                     <div class="flex flex-wrap items-center justify-between gap-3">
                         {{ section_intro.render('Runs & Evidence', 'Canonical JobExecution records for the selected connection.') }}

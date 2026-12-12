@@ -304,6 +304,10 @@ def test_tabs_preserve_scope_and_isolate_inventory_from_execution_history():
     assert inventory.count('Register Host &amp; Role') == 1
     assert 'data-kaori-table-header-actions' in inventory
     assert 'automation-host-registry-guide' in inventory
+    assert 'data-kaori-automation-inventory-posture' in inventory
+    assert 'data-kaori-host-registration-onboarding' in inventory
+    assert 'Before You Register' in inventory
+    assert 'Inventory Evidence' in inventory
     assert 'No Automation Executions' not in inventory
     assert 'No Automation Executions' in executions
     assert 'No Registered Hosts' not in executions
@@ -472,6 +476,7 @@ def test_host_registry_keeps_actions_and_endpoint_evidence_permission_scoped() -
             'is_empty': False,
             'state': 'requires_trust_admission',
             'fingerprint': 'a' * 64,
+            'role_counts': {'control_plane': 1, 'worker': 0},
             'pagination': pagination_payload(build_pagination_window(total_items=1)),
             'rows': [
                 {
@@ -513,3 +518,7 @@ def test_host_registry_keeps_actions_and_endpoint_evidence_permission_scoped() -
     assert 'SSH Trust Required' in populated
     assert 'data-kaori-canonical-registry-footer' in populated
     assert 'Run Kubespray' not in populated
+    assert 'data-kaori-host-registration-onboarding' not in populated
+    assert 'data-kaori-host-registration-onboarding' not in blocked
+    assert 'Not Qualified' in blocked
+    assert 'Restricted' in restricted

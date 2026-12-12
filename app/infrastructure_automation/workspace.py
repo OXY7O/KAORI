@@ -124,6 +124,10 @@ def project_host_assets(
         'state': review.state,
         'reason': review.reason,
         'fingerprint': review.inventory_fingerprint,
+        'role_counts': {
+            'control_plane': sum(record['role'] == 'control_plane' for record in records),
+            'worker': sum(record['role'] == 'worker' for record in records),
+        },
         'rows': rows,
         'pagination': pagination,
         'execution_authorized': False,
