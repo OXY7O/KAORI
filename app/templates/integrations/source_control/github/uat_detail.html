@@ -117,8 +117,7 @@
                                                 title="{{ value }}">
                                                 {{ value }}
                                             </dd>
-                                            <p class="mt-1 text-xs leading-5 text-content-secondary lg:truncate"
-                                               title="{{ helper }}">{{ helper }}</p>
+                                            <p class="mt-1 text-xs leading-5 text-content-secondary">{{ helper }}</p>
                                         </div>
                                     {% endfor %}
                                 </dl>
@@ -145,10 +144,8 @@
                                                 GitHub Host
                                             </dt>
                                             <dd class="mt-2">
-                                                <p class="break-all text-sm font-semibold leading-6 text-content-primary lg:truncate"
-                                                   title="{{ installation.host_key }}">{{ installation.host_key }}</p>
-                                                <p class="mt-1 text-xs leading-5 text-content-secondary lg:truncate"
-                                                   title="GitHub owns repositories and native permission grants.">GitHub owns repositories and native permission grants.</p>
+                                                <p class="break-all text-sm font-semibold leading-6 text-content-primary">{{ installation.host_key }}</p>
+                                                <p class="mt-1 text-xs leading-5 text-content-secondary">GitHub owns repositories and native permission grants.</p>
                                             </dd>
                                         </div>
                                         <div class="min-w-0 p-4 sm:p-5">
@@ -158,8 +155,7 @@
                                             </dt>
                                             <dd class="mt-2">
                                                 {{ integration_status(readiness, display='indicator') }}
-                                                <p class="mt-2 text-xs leading-5 text-content-secondary lg:truncate"
-                                                   title="Registration is not Full Validation.">Registration is not Full Validation.</p>
+                                                <p class="mt-2 text-xs leading-5 text-content-secondary">Registration is not Full Validation.</p>
                                             </dd>
                                         </div>
                                         <div class="min-w-0 p-4 sm:p-5">
@@ -168,10 +164,8 @@
                                                 Access Contract
                                             </dt>
                                             <dd class="mt-2">
-                                                <p class="text-sm font-semibold text-content-primary lg:truncate"
-                                                   title="{{ installation.repository_scope|title }} Repositories">{{ installation.repository_scope|title }} Repositories</p>
-                                                <p class="mt-1 text-xs leading-5 text-content-secondary lg:truncate"
-                                                   title="GitHub App installation grants determine accessible repositories.">GitHub App installation grants determine accessible repositories.</p>
+                                                <p class="text-sm font-semibold text-content-primary">{{ installation.repository_scope|title }} Repositories</p>
+                                                <p class="mt-1 text-xs leading-5 text-content-secondary">GitHub App installation grants determine accessible repositories.</p>
                                             </dd>
                                         </div>
                                         <div class="min-w-0 p-4 sm:p-5">
@@ -180,10 +174,8 @@
                                                 Inventory Authority
                                             </dt>
                                             <dd class="mt-2">
-                                                <p class="text-sm font-semibold text-content-primary lg:truncate"
-                                                   title="{{ 'Committed' if inventory.total is not none else 'Not Observed' }}">{{ 'Committed' if inventory.total is not none else 'Not Observed' }}</p>
-                                                <p class="mt-1 text-xs leading-5 text-content-secondary lg:truncate"
-                                                   title="KAORI records verified, effective-dated grants only after repository collection.">KAORI records verified, effective-dated grants only after repository collection.</p>
+                                                <p class="text-sm font-semibold text-content-primary">{{ 'Committed' if inventory.total is not none else 'Not Observed' }}</p>
+                                                <p class="mt-1 text-xs leading-5 text-content-secondary">KAORI records verified, effective-dated grants only after repository collection.</p>
                                             </dd>
                                         </div>
                                     </dl>

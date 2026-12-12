@@ -2,14 +2,14 @@
 {% set readiness = instance.readiness_status or "validation_required" %}
 {% set compatibility_label = instance.compatibility_profile or compatibility_policy.profile_label %}
 {% set summary_items = [
-    ("Canonical Identity", "#" ~ canonical.id ~ " · " ~ asset.name, "Stable audit and binding identity"),
-    ("Environment", instance.environment|default("")|title, "Coverage and policy context"),
-    ("Detected Product", compatibility_policy.product_label, "Resolved by Full Validation"),
+    ("Canonical Identity", "#" ~ canonical.id ~ " · " ~ asset.name, "Persistent provider, asset, validation, binding, and audit identity."),
+    ("Environment", instance.environment|default("")|title, "Environment context for coverage, policy, ownership, and consumer resolution."),
+    ("Detected Product", compatibility_policy.product_label, "Product family resolved by Full Validation for compatibility and capability selection."),
     ("Compatibility", compatibility_label, "Supported Range · " ~ compatibility_policy.supported_range)
 ] %}
 {% set evidence_items = [
-    ("server", "brand", "MinIO S3 API Endpoint", instance.endpoint, "S3 API endpoint for validation and inventory."),
-    ("shield-check", "success" if instance.verify_ssl else "warning", "TLS Verification", "Enabled" if instance.verify_ssl else "Disabled", "TLS certificate validation policy."),
+    ("server", "brand", "MinIO S3 API Endpoint", instance.endpoint, "Canonical S3-compatible API base endpoint KAORI uses for identity checks, governed provider discovery, validation, capability probing, and subsequent inventory access."),
+    ("shield-check", "success" if instance.verify_ssl else "warning", "TLS Verification", "Enabled" if instance.verify_ssl else "Disabled", "TLS certificate validation policy applied to the configured MinIO API endpoint."),
     ("key-round", "info", "Access Contract", instance.access_key, "Secrets stay encrypted; S3 discovery is governed."),
     ("database", "success", "Storage Authority", "Object Storage System", "MinIO owns S3 state; observability sources remain independent consumers.")
 ] %}
