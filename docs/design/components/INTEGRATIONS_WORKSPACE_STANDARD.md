@@ -1553,3 +1553,5 @@ blocked reason and guarded action in the header; the collapsed summary shows
 review coverage and generation eligibility, with three-column evidence and
 currentness details on demand. Match the Kubernetes reference five-unit gap
 between the compact operational card and Full Validation. No execution policy is changed.
+
+Ansible's first Review-Only Plan card uses only the primary tab content padding; no additional top margin is added. The five-unit gap applies only between the Plan and Full Validation. Compact Plan generation copy remains gate-specific without truncation.

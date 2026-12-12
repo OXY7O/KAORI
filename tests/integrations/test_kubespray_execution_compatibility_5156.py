@@ -159,6 +159,6 @@ def test_rendered_ansible_validation_explains_distinct_compatibility_boundary():
     assert '2021–2026' in html
     assert 'Review-Only Plan' in html
     assert 'Execution Blocked' in html
-    assert 'No operation can be queued yet.' in html
+    assert 'Current, qualified remote-host evidence required.' in html
     assert 'id="ansible-review-plan" hx-swap-oob="innerHTML"' in html
     assert 'Operation Eligibility' in html

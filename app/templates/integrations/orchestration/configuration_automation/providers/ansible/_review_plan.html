@@ -29,7 +29,7 @@
 {% set evidence_tone = 'normal' if plan_state == 'current_for_review' else ('warning' if plan_state == 'not_generated' else 'critical') %}
 {% set requirement %}
     {% if kubespray_preflight.state != 'ready_for_review' %}
-        Requires current, qualified remote-host evidence. No operation can be queued yet.
+        Current, qualified remote-host evidence required.
     {% elif not connection.enabled %}
         Source-only registration is not yet admitted for review operations.
     {% elif not can_generate_review_plan %}

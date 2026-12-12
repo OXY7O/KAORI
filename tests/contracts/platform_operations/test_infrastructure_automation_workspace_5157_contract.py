@@ -300,6 +300,10 @@ def test_tabs_preserve_scope_and_isolate_inventory_from_execution_history():
         executions = render_template(PARTIAL, active_tab='executions', **context)
     assert 'No Registered Hosts' in inventory
     assert 'No Cluster Associations' in inventory
+    assert 'Host Registry' in inventory
+    assert inventory.count('Register Host &amp; Role') == 1
+    assert 'data-kaori-table-header-actions' in inventory
+    assert 'automation-host-registry-guide' in inventory
     assert 'No Automation Executions' not in inventory
     assert 'No Automation Executions' in executions
     assert 'No Registered Hosts' not in executions
@@ -455,3 +459,51 @@ def test_automation_hero_keeps_registration_and_execution_admission_independent(
     assert 'Register a source connection to begin.' in empty
     assert 'Open Ansible Integrations' not in empty
     assert 'data-kaori-hero-cta="integration-navigation"' not in empty
+
+
+def test_host_registry_keeps_actions_and_endpoint_evidence_permission_scoped() -> None:
+    app = create_app('testing')
+    connection = SimpleNamespace(id=11, name='Kubespray Fixture', environment='development')
+    details = {
+        'connection': connection,
+        'repository': 'OXY7O/kaori-operations',
+        'can_inventory': False,
+        'assets': {
+            'is_empty': False,
+            'state': 'requires_trust_admission',
+            'fingerprint': 'a' * 64,
+            'pagination': pagination_payload(build_pagination_window(total_items=1)),
+            'rows': [
+                {'id': 'host-1', 'name': 'control-01', 'role': 'control_plane', 'address': '10.1.2.3', 'ssh_port': 22}
+            ],
+        },
+        'inventory_store': {'state': 'not_recorded', 'description': 'No provider receipt.', 'fingerprint': None},
+        'cluster_bindings': [],
+        'can_jobs': False,
+    }
+    with app.test_request_context('/platform-operations/infrastructure-automation/'):
+        context = {
+            'total_connections': 1,
+            'selected_connection_id': 11,
+            'details': details,
+            'pagination': pagination_payload(build_pagination_window(total_items=1)),
+            'selected_query': '',
+        }
+        restricted = render_template(PARTIAL, active_tab='inventory', **context)
+        details['can_inventory'] = True
+        populated = render_template(PARTIAL, active_tab='inventory', **context)
+        details['assets']['state'] = 'blocked'
+        details['assets']['reason'] = 'Inventory is not qualified.'
+        blocked = render_template(PARTIAL, active_tab='inventory', **context)
+    assert 'Inventory view permission is required' in restricted
+    for rendered in (restricted, blocked):
+        assert '10.1.2.3' not in rendered
+        assert 'control-01' not in rendered
+    assert 'Register Host &amp; Role' not in restricted
+    assert 'Inventory Not Qualified' in blocked
+    assert populated.count('Register Host &amp; Role') == 1
+    assert 'control-01' in populated
+    assert '10.1.2.3:22' in populated
+    assert 'SSH Trust Required' in populated
+    assert 'data-kaori-canonical-registry-footer' in populated
+    assert 'Run Kubespray' not in populated
