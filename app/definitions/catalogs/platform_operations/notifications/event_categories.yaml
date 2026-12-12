@@ -38,6 +38,7 @@ routes:
       - kubernetes_secret_reveal_cluster_readiness_
       - kubernetes_secret_reveal_namespace_policy_
       - data_lifecycle_
+      - automation_host_
       - job_
       - report_
       - generated_report_

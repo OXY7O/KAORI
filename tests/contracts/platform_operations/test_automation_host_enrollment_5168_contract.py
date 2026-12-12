@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from html import escape
+from inspect import unwrap
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -13,6 +14,7 @@ from jinja2 import ChoiceLoader, DictLoader
 from app import create_app
 from app.common.navigation import build_navigation_breadcrumb
 from app.common.workspace_navigation import build_sidebar_navigation
+from app.infrastructure_automation import host_routes
 from app.infrastructure_automation.host_enrollment import (
     enroll_host_for_connection,
     host_revision,
@@ -22,6 +24,10 @@ from app.infrastructure_automation.host_enrollment import (
 from app.infrastructure_automation.host_forms import AutomationHostEnrollmentForm
 from app.infrastructure_automation.host_registry import AutomationHostIntent, AutomationInventoryDenied
 from app.infrastructure_automation.workspace import project_host_assets
+from app.platform_operations.notifications import service as notification_service
+from app.platform_operations.notifications.actors import system_actor_snapshot
+from app.platform_operations.notifications.event_catalog import build_event_context, event_category_key
+from app.platform_operations.notifications.feedback import pop_operational_feedback
 
 ROOT = Path(__file__).resolve().parents[3]
 
@@ -236,3 +242,76 @@ def test_host_registration_navigation_stays_in_infrastructure_automation():
         'Infrastructure Automation',
         'Register Linux Host',
     ]
+
+
+@pytest.mark.parametrize(
+    ('action', 'event_type'),
+    [
+        ('new', 'automation_host_registered'),
+        ('edit', 'automation_host_updated'),
+        ('retire', 'automation_host_retired'),
+    ],
+)
+def test_host_mutation_queues_one_committed_activity_receipt(monkeypatch, action, event_type):
+    app = create_app('testing')
+    connection = _connection()
+    assignment = _assignment()
+    host = assignment.host
+    captured = []
+    form = SimpleNamespace(
+        validate_on_submit=lambda: True,
+        name=SimpleNamespace(data=host.name),
+        address=SimpleNamespace(data=host.address),
+        ssh_port=SimpleNamespace(data=host.ssh_port),
+        role=SimpleNamespace(data=assignment.role),
+        expected_revision=SimpleNamespace(data='revision'),
+        confirm_name=SimpleNamespace(data=host.name),
+    )
+    monkeypatch.setattr(host_routes, 'current_user', SimpleNamespace(id=42))
+    monkeypatch.setattr(host_routes, 'get_enrollment_connection', lambda connection_id: connection)
+    monkeypatch.setattr(host_routes, 'get_scoped_host_assignment', lambda *args, **kwargs: assignment)
+    monkeypatch.setattr(host_routes, 'host_revision', lambda assignment: 'revision')
+    monkeypatch.setattr(host_routes, 'AutomationHostEnrollmentForm', lambda: form)
+    monkeypatch.setattr(host_routes, 'AutomationHostEditForm', lambda: form)
+    monkeypatch.setattr(host_routes, 'AutomationHostRetirementForm', lambda: form)
+    monkeypatch.setattr(host_routes, 'enroll_host_for_connection', lambda *args, **kwargs: host)
+    monkeypatch.setattr(host_routes, 'update_host_for_connection', lambda *args, **kwargs: host)
+    monkeypatch.setattr(host_routes, 'retire_host_for_connection', lambda *args, **kwargs: host)
+    monkeypatch.setattr(notification_service, 'resolve_operational_actor', lambda **kwargs: system_actor_snapshot())
+    monkeypatch.setattr(notification_service, 'persist_notification', lambda **kwargs: captured.append(kwargs))
+
+    with app.test_request_context('/platform-operations/infrastructure-automation/hosts/17/new', method='POST'):
+        handler = unwrap(getattr(host_routes, action))
+        response = handler(17) if action == 'new' else handler(17, host.id)
+        feedback = pop_operational_feedback()
+        assert pop_operational_feedback() is None
+        expected_url = url_for('platform_operations.infrastructure_automation.index', tab='inventory', connection_id=17)
+
+    assert response.status_code == 302
+    assert response.location == expected_url
+    assert len(captured) == 1
+    event = captured[0]
+    assert event['user_id'] == 42
+    assert event['event_type'] == event_type
+    assert event['status'] == 'success'
+    assert event['deck_visible'] is True
+    assert event['action_url'] == expected_url
+    metadata = event['evidence'].metadata
+    assert metadata is not None
+    assert metadata['host_id'] == host.id
+    assert metadata['host_name'] == host.name
+    assert metadata['environment'] == connection.environment
+    assert metadata['connection_id'] == connection.id
+    assert metadata['provider'] == 'ansible'
+    assert metadata['role'] == assignment.role
+    assert event_category_key(event_type) == 'platform_operations'
+    context = build_event_context(event_type, metadata, event['title'])
+    assert context['target_type'] == 'Linux Host'
+    assert context['target_name'] == host.name
+    assert context['source_label'] == 'Infrastructure Automation'
+    assert feedback is not None
+    assert feedback['status'] == 'success'
+    assert feedback['delivery'] == 'toast'
+    assert feedback['activity_audit_saved'] is True
+    assert feedback['notification_deck_visible'] is True
+    assert feedback['view_url'] == expected_url
