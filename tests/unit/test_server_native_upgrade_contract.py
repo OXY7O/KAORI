@@ -1,6 +1,9 @@
 """Source contracts for bounded native server upgrade and independent rollback."""
 
+import subprocess
 from pathlib import Path
+
+import pytest
 
 SERVER = Path(__file__).resolve().parents[2] / 'deploy/server'
 
@@ -50,3 +53,76 @@ def test_cloud_upgrade_preflight_reuses_guard_without_deployment_authority():
     cloud = lifecycle.split('# First-party Cloud is a permanent bundled target', 1)[1].split('# Finalization', 1)[0]
     assert '--native-cloud-upgrade-preflight' in cloud
     assert '--native-upgrade)' not in cloud
+
+
+@pytest.mark.parametrize(
+    'case',
+    ['valid', 'wrong-tag', 'wrong-version', 'wrong-registry', 'wrong-user', 'not-descendant', 'authority', 'migration'],
+)
+def test_cloud_candidate_guard_refuses_unadmitted_identity(case):
+    script = r"""
+set -Eeuo pipefail
+source "$1"
+case_name="$2"
+action=--native-cloud-upgrade-preflight
+project=kaori-app-cloud
+ROOT_DIR=/candidate
+sha=$(printf 'a%.0s' {1..40})
+next_sha=$(printf 'b%.0s' {1..40})
+image=ghcr.io/oxy7o/kaori@sha256:$(printf 'a%.0s' {1..64})
+next_image=ghcr.io/oxy7o/kaori@sha256:$(printf 'b%.0s' {1..64})
+next_version=v0.3.0-rc.24
+if [[ "$case_name" = wrong-registry ]]; then
+  next_image="ghcr.io/foreign/kaori@sha256:$(printf 'b%.0s' {1..64})"
+fi
+fail() { echo "$*" >&2; exit 1; }
+git() {
+  shift 2
+  case "$1" in
+    symbolic-ref) return 1 ;;
+    cat-file) return 0 ;;
+    merge-base) [[ "$case_name" != not-descendant ]] ;;
+    rev-parse)
+      if [[ "$case_name" = wrong-tag ]]; then printf '%s\n' "$sha"; else printf '%s\n' "$next_sha"; fi ;;
+    diff)
+      if [[ "$*" = *--diff-filter=* ]]; then
+        [[ "$case_name" != migration ]]
+      else
+        [[ "$case_name" != authority ]]
+      fi ;;
+    *) return 99 ;;
+  esac
+}
+docker() {
+  case "$1 $2" in
+    'image inspect')
+      case "$4" in
+        *image.revision*) printf '%s\n' "$next_sha" ;;
+        *image.version*)
+          if [[ "$case_name" = wrong-version ]]; then echo v0.3.0-rc.25; else echo "$next_version"; fi ;;
+        *image.source*) echo https://github.com/OXY7O/KAORI ;;
+        *Config.User*)
+          if [[ "$case_name" = wrong-user && "$5" = "$next_image" ]]; then
+            echo '0 linux amd64'
+          else
+            echo '1000 linux amd64'
+          fi ;;
+        *Created*) echo '2026-12-12T00:00:00Z' ;;
+        *) return 99 ;;
+      esac ;;
+    'run --rm') echo NATIVE_SERVER_MIGRATION_GRAPH=PASS ;;
+    *) return 99 ;;
+  esac
+}
+query_db() { echo abc123; }
+verify_native_upgrade_candidate
+"""
+    result = subprocess.run(
+        ['bash', '-c', script, 'upgrade-guard', str(SERVER / 'native-upgrade.sh'), case],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=5,
+    )
+    assert result.returncode == (0 if case == 'valid' else 1), result.stderr
+    assert ('NATIVE_SERVER_MIGRATION_GRAPH=PASS' in result.stdout) == (case == 'valid')
