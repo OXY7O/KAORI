@@ -1,4 +1,4 @@
 # #6307: reviewed historical local same-schema transition candidate.
 # installed-source reviewed-anchor (not a deployment, migration or backup approval)
-# Successor includes Ansible validation content tabs and committed review qualification (#4842).
-430d633ff2c472cf0132fd0468c84f6413f5fbd4	5d0766e74b5e94e616a50c522f8785787d2d16e3
+# Successor includes Ansible Access-style navigation and HTMX source revalidation (#4842).
+430d633ff2c472cf0132fd0468c84f6413f5fbd4	fd8830c26896d35752f222665f8a57ef837fcec6
