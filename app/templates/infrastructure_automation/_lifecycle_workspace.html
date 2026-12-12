@@ -44,9 +44,9 @@
     <div class="space-y-5" data-kaori-automation-tab="{{ active_tab }}">
         {% if total_connections == 0 %}
             {% with provider_prerequisite_icon='plug-zap',
-                provider_prerequisite_title='Connect Your First Ansible Source',
-                provider_prerequisite_description='Register an Ansible source for Kubernetes Lifecycle (Kubespray) to get started.',
-                provider_prerequisite_steps=['Open Ansible Integrations', 'Choose Kubernetes Lifecycle', 'Validate and Register Source'],
+                provider_prerequisite_title='Connect Your First Automation Source',
+                provider_prerequisite_description='Register an automation source to access infrastructure automation workspaces.',
+                provider_prerequisite_steps=['Open Ansible Integrations', 'Choose Automation Profile', 'Validate and Register Source'],
                 provider_prerequisite_action_url=url_for('integrations.ansible'),
                 provider_prerequisite_action_label='Open Ansible Integrations',
                 provider_prerequisite_action_icon='plug-zap',

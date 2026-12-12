@@ -70,11 +70,13 @@ def test_zero_connections_keep_navigation_and_hero_but_block_operational_content
             assert 'aria-current="page"' in rendered
             assert 'Infrastructure Automation</h1>' in rendered
             assert rendered.count('data-kaori-blocked-state') == 1
-            assert 'Connect Your First Ansible Source' in rendered
+            assert 'Connect Your First Automation Source' in rendered
             assert 'Setup Required' in rendered
             assert 'href="/integrations/ansible"' in rendered
-            assert 'Choose Kubernetes Lifecycle' in rendered
-            assert 'Register an Ansible source for Kubernetes Lifecycle (Kubespray) to get started.' in rendered
+            assert 'Choose Automation Profile' in rendered
+            assert 'Register an automation source to access infrastructure automation workspaces.' in rendered
+            assert 'Kubespray' not in rendered
+            assert 'Kubernetes Lifecycle' not in rendered
             assert 'Not Admitted' in rendered
             for prohibited in (
                 'Automation Estate',
