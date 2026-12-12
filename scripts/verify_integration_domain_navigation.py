@@ -23,7 +23,8 @@ def main() -> int:
     domain_service = read('app/integrations/domain_service.py')
     domain_page = read('app/templates/integrations/domain.html')
     domain_workspace = read('app/templates/integrations/partials/_domain_workspace.html')
-    domain_template = domain_page + '\n' + domain_workspace
+    provider_workspaces = read('app/templates/integrations/components/_provider_workspace_actions.html')
+    domain_template = domain_page + '\n' + domain_workspace + '\n' + provider_workspaces
     breadcrumbs = read('app/common/navigation.py')
     presentation = read('app/bootstrap/presentation.py')
 
@@ -138,7 +139,9 @@ def main() -> int:
         'Consumer Contract',
         'provider_registry_pagination.allowed_per_page',
         'binding_registry_pagination.allowed_per_page',
-        'Open {{ item.runtime_label }}',
+        'provider_workspaces.render(domain, integration_types',
+        'data-kaori-provider-workspaces-trigger',
+        'Open Workspace',
         'hx_target="#domain-workspace"',
         'hx_select="#domain-workspace"',
         'hx_indicator="#integration-domain-workspace-loading"',

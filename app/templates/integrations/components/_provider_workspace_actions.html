@@ -1,0 +1,105 @@
+{# Shared capability-level provider workspace navigation for every Integration domain. #}
+{% import "components/action_button.html" as action_button %}
+{% import "components/form_field.html" as form_field %}
+{% import "integrations/components/_record_detail_modal.html" as record_detail_modal %}
+{% import "integrations/components/_workspace.html" as integration_ui %}
+{% macro render(domain, integration_types, openbao_local_enabled=false) -%}
+    {% if integration_types %}
+        {% set dialog_id = 'integration-' ~ domain.key ~ '-provider-workspaces' %}
+        <button type="button"
+                class="{{ action_button.classes('secondary') }} shrink-0"
+                data-kaori-provider-workspaces-trigger
+                data-kaori-dialog-open
+                data-dialog-target="{{ dialog_id }}"
+                aria-haspopup="dialog"
+                aria-controls="{{ dialog_id }}">
+            <i data-lucide="layers-3" class="h-4 w-4" aria-hidden="true"></i>
+            Provider Workspaces
+            <i data-lucide="chevron-down" class="h-4 w-4" aria-hidden="true"></i>
+        </button>
+        {% call record_detail_modal.render(
+            dialog_id, domain.key, domain.label ~ ' Integrations',
+            'Provider Workspaces', 'Access provider workspaces and register connections.',
+            icon='layers-3', size='standard',
+            footer_text='Provider registration and validation remain in their owning workspaces.') %}
+            <div class="space-y-4" x-data="{ query: '' }">
+                <div x-cloak>
+                    <label for="{{ dialog_id }}-search"
+                           class="{{ integration_ui.control_label_classes() }}">Search Providers</label>
+                    <input id="{{ dialog_id }}-search"
+                           type="search"
+                           x-model="query"
+                           autocomplete="off"
+                           placeholder="Search providers or capabilities"
+                           class="{{ form_field.input_classes() }}">
+                </div>
+                <div class="{{ integration_ui.section_shell_classes() }} divide-y divide-outline-subtle"
+                     x-ref="providerWorkspaceRows"
+                     data-kaori-provider-workspaces-list>
+                    {% for item in integration_types %}
+                        {% set workspace_label = 'Kubernetes' if domain.key == 'orchestration' and item.key == 'container_orchestrator' else item.runtime_label %}
+                        <article class="flex min-w-0 flex-col gap-4 p-4 sm:flex-row sm:items-center sm:justify-between"
+                                 data-kaori-provider-workspace-row="{{ item.key }}"
+                                 data-search-text="{{ (workspace_label ~ ' ' ~ item.label ~ ' ' ~ item.capability_label)|lower }}"
+                                 x-show="!query.trim() || $el.dataset.searchText.includes(query.trim().toLowerCase())">
+                            <div class="flex min-w-0 items-start gap-3">
+                                {{ integration_ui.palette_icon(item.icon, 'brand', size='lg') }}
+                                <div class="min-w-0">
+                                    <p class="text-xs font-semibold uppercase tracking-wide text-content-muted">{{ item.capability_label }}</p>
+                                    <h3 class="mt-1 text-sm font-semibold text-content-primary">{{ workspace_label }}</h3>
+                                    <p class="mt-1 text-xs leading-5 text-content-secondary">{{ item.description }}</p>
+                                </div>
+                            </div>
+                            <div class="flex shrink-0 flex-wrap gap-2"
+                                 role="group"
+                                 aria-label="{{ item.runtime_label }} navigation">
+                                <a href="{{ url_for(item.workspace_endpoint) }}"
+                                   aria-label="Open {{ workspace_label }} workspace"
+                                   class="{{ action_button.classes('secondary') }}">
+                                    <i data-lucide="arrow-up-right" class="h-4 w-4" aria-hidden="true"></i>
+                                    Open Workspace
+                                </a>
+                                <a href="{{ url_for('integrations.choose_integration_provider', integration_type=item.key) }}"
+                                   aria-label="Add Connection for {{ workspace_label }}"
+                                   class="{{ action_button.classes('primary') }}">
+                                    <i data-lucide="plus" class="h-4 w-4" aria-hidden="true"></i>
+                                    Add Connection
+                                </a>
+                            </div>
+                        </article>
+                        {% if domain.key == 'secrets_management' and item.key == 'secrets_pki' and openbao_local_enabled %}
+                            <article class="flex min-w-0 flex-col gap-4 p-4 sm:flex-row sm:items-center sm:justify-between"
+                                     data-kaori-provider-workspace-row="openbao"
+                                     data-search-text="{{ ('OpenBao ' ~ item.capability_label)|lower }}"
+                                     x-show="!query.trim() || $el.dataset.searchText.includes(query.trim().toLowerCase())">
+                                <div class="flex min-w-0 items-start gap-3">
+                                    {{ integration_ui.palette_icon('key-round', 'brand', size='lg') }}
+                                    <div class="min-w-0">
+                                        <p class="text-xs font-semibold uppercase tracking-wide text-content-muted">{{ item.capability_label }}</p>
+                                        <h3 class="mt-1 text-sm font-semibold text-content-primary">OpenBao</h3>
+                                    </div>
+                                </div>
+                                <a href="{{ url_for('openbao.index') }}"
+                                   aria-label="Open OpenBao workspace"
+                                   class="{{ action_button.classes('secondary') }} shrink-0 self-start sm:self-auto">
+                                    <i data-lucide="arrow-up-right" class="h-4 w-4" aria-hidden="true"></i>
+                                    Open Workspace
+                                </a>
+                            </article>
+                        {% endif %}
+                    {% endfor %}
+                </div>
+                <div x-cloak
+                     x-show="query.trim() && !Array.from($refs.providerWorkspaceRows.children).some(row => row.dataset.searchText.includes(query.trim().toLowerCase()))"
+                     role="status">
+                    {% with empty_state_icon='search', empty_state_label='No Results',
+                        empty_state_title='No Matching Workspaces',
+                        empty_state_description='Try another provider or capability name.',
+                        empty_state_min_height='min-h-0' %}
+                        {% include "components/states/_empty_state.html" %}
+                    {% endwith %}
+                </div>
+            </div>
+        {% endcall %}
+    {% endif %}
+{%- endmacro %}
