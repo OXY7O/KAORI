@@ -2,6 +2,7 @@
 {% import "components/info_tip.html" as info_tip %}
 {% import "components/connection_validation_header.html" as connection_validation_header %}
 {% import "components/content_tabs.html" as content_tabs %}
+{% import "integrations/components/_provider_job_status.html" as provider_job_status %}
 {% import "integrations/components/_workspace.html" as integration_ui %}
 {% import "integrations/components/_capability_readiness.html" as capability_readiness %}
 {% set review_ready = kubespray_preflight.state == 'ready_for_review' %}
@@ -9,7 +10,7 @@
 {% set next_gate = kubespray_preflight.gates|selectattr('state', 'ne', 'ready')|first|default(none) %}
 {% set next_action_summary = {
     'git_source': 'Revalidate the approved Git source.',
-    'target_classification': 'Register eligible self-managed Linux hosts.',
+    'target_classification': 'Register existing self-managed non-production Linux hosts, then qualify SSH access and collect host facts.',
     'source_and_ee_admission': 'Qualify source and execution image.',
     'host_identity': 'Verify host identity and access.',
     'host_facts': 'Collect OS and capacity evidence.',
@@ -21,7 +22,7 @@
 }.get(next_gate.key, 'Review the current qualification evidence.') if next_gate else 'Review the Plan and execution approval.' %}
 {% set gate_summary = {
     'git_source': 'Approved Git source required.',
-    'target_classification': 'Existing self-managed non-prod Linux only.',
+    'target_classification': 'Existing self-managed non-production Linux hosts only.',
     'source_and_ee_admission': 'Trusted execution image required.',
     'host_identity': 'Trusted SSH and privilege required.',
     'host_facts': 'Current host facts required.',
@@ -47,7 +48,7 @@
         loading_id='ansible-validation-loading',
         loading_label='Running Ansible Source Validation',
         title_extra=info_tip.render('ansible-source-validation-guide', 'Ansible Source Validation',
-        'Run Source Validation checks approved public Git objects and version pins only.',
+        'Run Full Validation checks the complete registered Git source contract only.',
         ['Host facts, worker qualification and execution approval are governed independently.', 'Opening this workspace never executes SSH or Kubernetes operations.'],
         placement='right', variant='guide')
         ) %}
@@ -59,12 +60,14 @@
               hx-disabled-elt="button"
               hx-indicator="#ansible-validation-loading"
               hx-sync="#ansible-connection-workspace:drop"
+              data-kaori-request-status="ansible-validation-request-status"
               data-operational-progress-title="Ansible Source Validation"
               data-operational-progress-message="Verifying the registered Git source and version pins.">
             <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-            {{ action_button.request_submit('Run Source Validation', 'Validation Running', 'scan-line') }}
+            {{ action_button.validation_submit() }}
         </form>
     {% endcall %}
+    {{ provider_job_status.render_request('ansible-validation-request-status', 'Validation running', 'Git source verification · In progress') }}
     <div class="space-y-4 pt-4">
         {{ capability_readiness.render('Ansible Provider Readiness',
                 'Committed source and lifecycle qualification evidence.',
@@ -78,7 +81,7 @@
                 'Execution Blocked',
                 gate_summary,
                 'critical',
-                'Git validation verifies source integrity. Host facts and execution approval remain separate.',
+                'Git validation confirms source integrity and version pins. Runtime, host facts and execution approval require separate evidence.',
                 next_action_summary) }}
         {% set selected_view = validation_view|default(request.args.get('validation_view', 'capabilities')) %}
         {% set selected_view = selected_view if selected_view in ('capabilities', 'preflight', 'compatibility') else 'capabilities' %}

@@ -245,10 +245,10 @@ def test_rendered_validation_status_tracks_committed_evidence(state):
     assert rendered.count('data-kaori-capability-gate-decision') == 1
     assert 'Source and host evidence.' in rendered
     assert 'Independent execution approval.' in rendered
-    assert 'Git validation verifies source integrity. Host facts and execution approval remain separate.' in rendered
+    assert 'Git validation confirms source integrity and version pins. Runtime, host facts and execution approval require separate evidence.' in rendered
     if state == 'source_checked':
-        assert 'Register eligible self-managed Linux hosts.' in rendered
-        assert 'Existing self-managed non-prod Linux only.' in rendered
+        assert 'Register existing self-managed non-production Linux hosts, then qualify SSH access and collect host facts.' in rendered
+        assert 'Existing self-managed non-production Linux hosts only.' in rendered
         assert 'Only existing, non-production self-managed Linux hosts may be qualified.' in rendered
     else:
         assert 'Revalidate the approved Git source.' in rendered
@@ -279,7 +279,9 @@ def test_rendered_validation_status_tracks_committed_evidence(state):
     assert 'aria-label="Open guide: Kubespray Preflight &amp; Plan Readiness"' in rendered
     assert 'data-kaori-info-tip-variant="guide"' in rendered
     assert rendered.count('Blocked') >= 9
-    assert 'Run Source Validation' in rendered
+    assert 'Run Full Validation' in rendered
+    assert 'id="ansible-validation-request-status"' in rendered
+    assert 'Git source verification · In progress' in rendered
     assert 'hx-target="#ansible-validation-workspace"' in rendered
     assert 'hx-indicator="#ansible-validation-loading"' in rendered
     assert 'data-operational-progress-title="Ansible Source Validation"' in rendered
