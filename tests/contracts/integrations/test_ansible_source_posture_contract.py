@@ -234,6 +234,14 @@ def test_rendered_validation_status_tracks_committed_evidence(state):
     assert 'Ansible Source Validation' in rendered
     assert 'data-kaori-provider-capability-readiness' in rendered
     assert 'data-kaori-readiness-explanation' in rendered
+    assert 'Source and host checks.' in rendered
+    assert 'Execution approval.' in rendered
+    assert 'Source, host facts and approval are separate.' in rendered
+    if state == 'source_checked':
+        assert 'Qualify non-production Linux hosts.' in rendered
+        assert 'Only existing, non-production self-managed Linux hosts may be qualified.' in rendered
+    else:
+        assert 'Revalidate the approved Git source.' in rendered
     assert 'data-kaori-ansible-capability-registry' in rendered
     assert rendered.count('data-kaori-capability-record>') == 5
     assert 'View More' in rendered

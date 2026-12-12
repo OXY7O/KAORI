@@ -10,10 +10,23 @@
 {% set review_ready = kubespray_preflight.state == 'ready_for_review' %}
 {% set coverage_percent = (kubespray_preflight.verified_gates * 100 / kubespray_preflight.required_gates)|round|int if kubespray_preflight.required_gates else 0 %}
 {% set next_action = kubespray_preflight.next_review_requirement or kubespray_preflight.next_governance_requirement or 'Review the current Plan and independent execution authorization.' %}
+{% set next_gate = kubespray_preflight.gates|selectattr('state', 'ne', 'ready')|first|default(none) %}
+{% set next_action_summary = {
+    'git_source': 'Revalidate the approved Git source.',
+    'target_classification': 'Qualify non-production Linux hosts.',
+    'source_and_ee_admission': 'Qualify source and execution image.',
+    'host_identity': 'Verify host identity and access.',
+    'host_facts': 'Collect OS and capacity evidence.',
+    'network': 'Verify network and CIDR evidence.',
+    'dns_clock': 'Verify DNS and clock synchronization.',
+    'cluster_topology': 'Verify cluster topology and runtime.',
+    'execution_scope': 'Qualify worker and inventory admission.',
+    'approval': 'Review Plan, approval and change window.'
+}.get(next_gate.key, 'Review the current qualification evidence.') if next_gate else 'Review the Plan and execution approval.' %}
 {% set capability_metrics = [
     {'icon': 'git-commit', 'tone': 'normal' if source_posture.source_checked else 'critical', 'label': 'Verified Source Files', 'value': source_posture.checked_files or 0, 'description': 'Committed Git object verification.'},
-    {'icon': 'scan-search', 'tone': 'normal' if review_ready else 'warning', 'label': 'Review Gates', 'value': kubespray_preflight.review_verified_gates ~ '/' ~ kubespray_preflight.review_required_gates, 'description': 'Source and remote-host qualification.'},
-    {'icon': 'lock-keyhole', 'tone': 'normal' if kubespray_preflight.governance_verified_gates == kubespray_preflight.governance_required_gates else 'critical', 'label': 'Governance Gates', 'value': kubespray_preflight.governance_verified_gates ~ '/' ~ kubespray_preflight.governance_required_gates, 'description': 'Independent execution authorization.'}
+    {'icon': 'scan-search', 'tone': 'normal' if review_ready else 'warning', 'label': 'Review Gates', 'value': kubespray_preflight.review_verified_gates ~ '/' ~ kubespray_preflight.review_required_gates, 'description': 'Source and host checks.'},
+    {'icon': 'lock-keyhole', 'tone': 'normal' if kubespray_preflight.governance_verified_gates == kubespray_preflight.governance_required_gates else 'critical', 'label': 'Governance Gates', 'value': kubespray_preflight.governance_verified_gates ~ '/' ~ kubespray_preflight.governance_required_gates, 'description': 'Execution approval.'}
 ] %}
 <section id="ansible-validation-workspace"
          class="{{ integration_ui.section_shell_classes() }}"
@@ -50,8 +63,8 @@
                 'Execution Blocked',
                 'Source and review qualification do not grant Run authority.',
                 'critical',
-                'Git validation, remote facts and execution approval remain independent.',
-                next_action) }}
+                'Source, host facts and approval are separate.',
+                next_action_summary) }}
         {{ readiness_explanation.render('Review Qualification',
                 next_action,
                 'warning' if review_ready else 'critical',
