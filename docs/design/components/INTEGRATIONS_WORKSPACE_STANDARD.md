@@ -1463,7 +1463,7 @@ Validate all six guides in desktop/mobile, light/dark and keyboard UAT.
 
 **Ansible Configuration evidence width (#4834).** The four evidence cells use the shared contract's opt-in balanced desktop grid to allocate more width to immutable Git commit/tree identifiers; full SHA values remain rendered and selectable, with natural wrapping when necessary. Shorten Ansible authority and lifecycle helper sentences at source, not through CSS truncation. Other provider layouts and copy remain unchanged. Visual acceptance requires both sidebar states.
 
-**Ansible Validation & Capabilities parity (#4842).** Reuse the canonical connection validation header, provider capability readiness, readiness explanation, shared evidence fields, capability registry table, View More native dialog and server-filtered pagination (5/10/25/50). The primary action remains Revalidate Source, not Run Full Validation: the existing CSRF-protected Git-only action commits source evidence and returns to Validation. The capability registry reads the source-only eligibility projection, never infers execution readiness; search/pagination use the same permission-protected detail endpoint and return only the registry for HTMX. Review and governance gate tables retain their independently computed 8+2 counts, Plan currentness and approved review-only dispatch. Runtime/SSH/Kubernetes mutation stays independently governed by Infrastructure Automation. No hidden execution action or live provider request on GET.
+**Ansible Validation & Capabilities parity (#4842).** Reuse the canonical connection validation header, provider capability readiness, readiness explanation, shared evidence fields, capability registry table, View More native dialog and server-filtered pagination (5/10/25/50). The primary action is Run Source Validation, not Run Full Validation: the existing CSRF-protected Git-only action commits source evidence and returns to Validation. The capability registry reads the source-only eligibility projection, never infers execution readiness; search/pagination use the same permission-protected detail endpoint and return only the registry for HTMX. Review and governance gate tables retain their independently computed 8+2 counts, Plan currentness and approved review-only dispatch. Runtime/SSH/Kubernetes mutation stays independently governed by Infrastructure Automation. No hidden execution action or live provider request on GET.
 
 **Ansible validation content navigation (#4842).** Retain the four main
 Integration domains and use shared Tab Style 4 Content Tabs inside Validation
@@ -1484,7 +1484,7 @@ provider validation and review, not an execution workspace.
 **Ansible validation Access parity (#4842).** Supersedes the Content Tabs
 presentation above: use shared Framed Workspace Tabs server navigation, as
 Access Permission Catalog does, with independent `validation_view` and HTMX
-workspace selection. Revalidate Source uses the existing CSRF-protected POST,
+workspace selection. Run Source Validation uses the existing CSRF-protected POST,
 shared loading bar, disabled submit and operational-feedback OOB response.
 Replace only the Validation workspace; update the committed source badge,
 Hero and Configuration through scoped OOB fragments. Preserve the primary tab
@@ -1502,8 +1502,9 @@ projections; no execution authority is inferred. Default page size is five.
 
 
 **Ansible validation registry header parity (#4842, #2317).** The source-only
-action uses Run Source Validation and the shared validation-header loading
-bar; it must not imply Full Validation or worker admission. Capabilities,
+action uses Run Source Validation, the shared validation-header loading
+bar, and request-scoped Activity Center progress. It must not imply Full
+Validation or worker admission. Capabilities,
 Preflight & Plan, and Compatibility use the shared table block header,
 one title-adjacent Guide, header-owned loading indicator and conditional
 Clear Filters immediately before right-side status or metadata. The filter

@@ -49,7 +49,9 @@
               hx-swap="outerHTML"
               hx-disabled-elt="button"
               hx-indicator="#ansible-validation-loading"
-              hx-sync="#ansible-connection-workspace:drop">
+              hx-sync="#ansible-connection-workspace:drop"
+              data-operational-progress-title="Ansible Source Validation"
+              data-operational-progress-message="Verifying the registered Git source and version pins.">
             <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
             <button type="submit" class="{{ action_button.classes('primary') }}">
                 <i data-lucide="scan-line" class="h-4 w-4" aria-hidden="true"></i>

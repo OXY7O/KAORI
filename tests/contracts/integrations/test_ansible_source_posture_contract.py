@@ -276,6 +276,7 @@ def test_rendered_validation_status_tracks_committed_evidence(state):
     assert 'Run Source Validation' in rendered
     assert 'hx-target="#ansible-validation-workspace"' in rendered
     assert 'hx-indicator="#ansible-validation-loading"' in rendered
+    assert 'data-operational-progress-title="Ansible Source Validation"' in rendered
     assert 'hx-disabled-elt="button"' in rendered
     assert 'hx-post=' in rendered
     assert 'csrf_token' in rendered
