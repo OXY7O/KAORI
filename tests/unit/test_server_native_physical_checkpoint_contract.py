@@ -69,3 +69,27 @@ def test_physical_capture_is_distinct_from_eligible_offline_checkpoint():
     cloud = lifecycle.split('# First-party Cloud is a permanent bundled target', 1)[1].split('# Finalization', 1)[0]
     assert '--native-physical-checkpoint-qualification' not in cloud
     assert '--native-physical-checkpoint-qualification) capture_native_physical_checkpoint_candidate' in lifecycle
+
+
+def test_physical_restore_proof_is_socket_only_and_retains_fence():
+    source = (SERVER / 'native-physical-checkpoint.sh').read_text()
+    proof = source.split('verify_native_physical_restore_candidate() {', 1)[1].split(
+        'capture_native_physical_checkpoint_candidate() {', 1
+    )[0]
+    assert proof.index('private_checkpoint_file "$receipt"') < proof.index('docker run')
+    assert proof.index('physical archive checksum mismatch') < proof.index('docker run')
+    assert proof.index('native-physical-restore-proof-attempted') < proof.index('docker run')
+    assert '--network none --read-only --cap-drop ALL' in proof
+    assert '--mount type=volume,destination=/var/lib/postgresql/data' in proof
+    assert 'source=' not in proof
+    assert proof.index('pg_verifybackup') < proof.index('pg_ctl -D "$work/data" -l')
+    assert 'SELECT pg_is_in_recovery()' in proof
+    assert 'SELECT system_identifier FROM pg_control_system()' in proof
+    assert 'public.openbao_kv_store' in proof
+    assert proof.index('physical archive changed') < proof.index('native-physical-restore-proof-verified')
+    assert 'PROVIDER_RECOVERY=NOT_ADMITTED' in proof
+    assert 'RECOVERY_ELIGIBILITY=NOT_ADMITTED' in proof
+    assert 'RUNTIME=FENCED' in proof
+    lifecycle = (SERVER / 'native-lifecycle.sh').read_text()
+    assert '--native-physical-restore-proof) verify_native_physical_restore_candidate' in lifecycle
+    assert 'if [[ "$action" != --native-physical-restore-proof ]]; then' in lifecycle

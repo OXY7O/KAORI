@@ -4,7 +4,7 @@
 # evidence, not a portable offline checkpoint or an eligible rollback receipt.
 
 require_native_physical_source() {
-  [[ "$action" = --native-physical-checkpoint-qualification &&
+  [[ ( "$action" = --native-physical-checkpoint-qualification || "$action" = --native-physical-restore-proof ) &&
      "$project" =~ ^kaori-app-uat-recovery-source-[a-z0-9]{1,16}$ &&
      "$external_postgres" = false && "$report_active" = false && "$archive_active" = false &&
      "$report_database_profile" = false && -z "${KAORI_LOCAL_WEB_PORT:-}" &&
@@ -46,6 +46,121 @@ assert_native_physical_cluster() {
      "$(query_db postgres 'SELECT count(*) FROM pg_stat_progress_basebackup')" = 0 &&
      "$(query_db postgres 'SELECT count(*) FROM pg_replication_slots')" = 0 ]] ||
     fail 'physical checkpoint requires the dedicated PostgreSQL 17 cluster without foreign databases, tablespaces or replication'
+}
+
+# Replay the exact captured archive under the existing lifecycle lock.
+# This is only PostgreSQL recovery proof; no OpenBao or app activation.
+verify_native_physical_restore_candidate() {
+  require_native_physical_source
+  [[ -t 0 && -t 1 && -t 2 ]] || fail 'private operator terminal required'
+  require_qualified
+  assert_native_physical_storage_only
+  assert_native_physical_cluster
+  observe || fail 'provider unavailable'
+  [[ "$initialized" = true && "$sealed" = false && "$observed_cluster" = "$cluster" ]] ||
+    fail 'original provider identity or seal differs'
+  local physical digest extra original_system receipt current_infra available bytes
+  receipt="$KAORI_STATE_DIR/native-physical-checkpoint-captured"
+  private_checkpoint_file "$receipt"
+  private_checkpoint_file "$KAORI_STATE_DIR/native-physical-checkpoint-pending"
+  read -r physical digest extra < "$receipt"
+  [[ "$physical" = "$KAORI_BACKUP_DIR"/physical-candidate.* && -z "$extra" &&
+     "$digest" =~ ^[0-9a-f]{64}$ && -d "$physical" && ! -L "$physical" &&
+     "$(readlink -f -- "$physical")" = "$physical" &&
+     "$(dirname -- "$physical")" = "$KAORI_BACKUP_DIR" &&
+     "$(stat -c %u:%a "$physical")" = 0:700 ]] || fail 'private captured archive required'
+  local file
+  local -a payload=(checkpoint-format source-binding infrastructure-images startup-versions proxy-fingerprints postgres-cluster.tar archive-recovery-catalog.json instance.tar)
+  for file in "${payload[@]}" SHA256SUMS; do private_checkpoint_file "$physical/$file"; done
+  [[ "$(find "$physical" -mindepth 1 -maxdepth 1 -printf '.\n' | wc -l)" = "$((${#payload[@]}+1))" &&
+     "$(sha256sum "$physical/SHA256SUMS" | cut -d ' ' -f1)" = "$digest" ]] || fail 'physical archive inventory or receipt differs'
+  (cd "$physical"; sha256sum "${payload[@]}" | cmp -s - SHA256SUMS) || fail 'physical archive checksum mismatch'
+  original_system=$(query_db postgres 'SELECT system_identifier FROM pg_control_system()')
+  [[ "$original_system" =~ ^[0-9]+$ &&
+     "$(cat "$physical/checkpoint-format")" = native-server-physical-candidate-v1 &&
+     "$(cat "$physical/source-binding")" = "$binding $cluster $original_system" &&
+     "$(cat "$KAORI_STATE_DIR/native-physical-checkpoint-pending")" = "$binding $cluster $original_system" &&
+     "$(cat "$physical/infrastructure-images")" = "$(printf '%s\n' "$KAORI_POSTGRES_IMAGE" "$KAORI_SECRET_STORE_IMAGE" "$KAORI_REDIS_IMAGE")" ]] ||
+    fail 'physical archive source identity differs'
+  version_refs
+  [[ "$(cat "$physical/startup-versions")" = "$(printf '%s\n' "${refs[@]}")" ]] || fail 'physical archive startup selectors differ'
+  [[ "$(cat "$physical/proxy-fingerprints")" = "$(native_proxy_fingerprints "/etc/kaori/targets/$project" "$KAORI_NATIVE_PROVIDER_USER")" ]] ||
+    fail 'physical archive proxy custody differs'
+  validate_instance_archive "$physical/instance.tar"
+  python3 - "$physical/postgres-cluster.tar" <<'PY'
+import pathlib, sys, tarfile
+with tarfile.open(sys.argv[1], "r:") as archive:
+    seen = set()
+    for member in archive:
+        path = pathlib.PurePosixPath(member.name)
+        if path.is_absolute() or ".." in path.parts or path in seen or not (member.isfile() or member.isdir()):
+            raise SystemExit("ABORT: unsupported physical archive member")
+        seen.add(path)
+    if not {pathlib.PurePosixPath(x) for x in ("PG_VERSION", "backup_manifest", "pg_wal")} <= seen:
+        raise SystemExit("ABORT: incomplete physical archive")
+PY
+  [[ "$POSTGRES_USER" =~ ^[a-z_][a-z0-9_]{0,62}$ ]] || fail 'unexpected database administrator identity'
+  bytes=$(stat -c %s "$physical/postgres-cluster.tar")
+  local docker_root
+  docker_root=$(docker info --format '{{.DockerRootDir}}') || fail 'Docker storage location unavailable'
+  [[ "$docker_root" = /* && -d "$docker_root" ]] || fail 'local Docker storage required'
+  available=$(df -Pk "$docker_root" | awk 'NR==2 {print $4}')
+  [[ "$bytes" =~ ^[1-9][0-9]*$ && "$available" =~ ^[0-9]+$ ]] || fail 'restore capacity unavailable'
+  (( available > 3 * (bytes / 1024 + 1) + 1048576 )) || fail 'insufficient isolated restore storage'
+  current_infra=$(physical_infrastructure_identity) || fail 'source infrastructure identity unavailable'
+  confirm 'Replay captured PostgreSQL archive in an isolated disposable container; source remains fenced; no provider or runtime activation'
+  record "$KAORI_STATE_DIR/native-physical-restore-proof-attempted" "$digest $original_system"
+  local proof
+  # No source mount, host socket, network, published port or provider
+  # credential. All database diagnostics stay inside the disposable volume.
+  proof=$(docker run --rm -i --pull never --network none --read-only --cap-drop ALL \
+    --security-opt no-new-privileges:true --log-driver none --user postgres \
+    --mount type=volume,destination=/var/lib/postgresql/data \
+    --tmpfs /tmp:rw,noexec,nosuid,size=16m \
+    --entrypoint sh "$KAORI_POSTGRES_IMAGE" -ec '
+      set +x
+      umask 077
+      test "$PGDATA" = /var/lib/postgresql/data
+      work=$(mktemp -d "$PGDATA/restore-proof.XXXXXXXX")
+      mkdir "$work/data" "$work/socket"
+      cleanup() {
+        if test -f "$work/data/postmaster.pid"; then
+          pg_ctl -D "$work/data" -m immediate -w -t 15 stop >/dev/null 2>&1 || return 1
+        fi
+      }
+      trap cleanup EXIT
+      trap "exit 1" HUP INT TERM
+      timeout -k 10 120 tar --no-same-owner -xf - -C "$work/data"
+      timeout -k 10 120 pg_verifybackup --exit-on-error "$work/data" >"$work/verify.log" 2>&1
+      test "$(cat "$work/data/PG_VERSION")" = 17
+      test ! -e "$work/data/standby.signal"
+      test ! -e "$work/data/recovery.signal"
+      printf "local all %s trust\n" "$1" > "$work/hba"
+      pg_ctl -D "$work/data" -l "$work/restore.log" -w -t 45 \
+        -o "-c listen_addresses= -c unix_socket_directories=$work/socket -c unix_socket_permissions=0700 -c hba_file=$work/hba -c ssl=off -c archive_mode=off -c restore_command= -p 55432" start >/dev/null 2>&1
+      sql() {
+        dbuser="$1"; shift
+        PGOPTIONS="-c statement_timeout=5000 -c default_transaction_read_only=on" \
+          timeout 15 psql -X -w -h "$work/socket" -p 55432 -U "$dbuser" -At -v ON_ERROR_STOP=1 "$@"
+      }
+      test "$(sql "$1" -d postgres -c "SHOW listen_addresses")" = ""
+      test "$(sql "$1" -d postgres -c "SELECT pg_is_in_recovery()")" = f
+      test "$(sql "$1" -d postgres -c "SELECT system_identifier FROM pg_control_system()")" = "$2"
+      test "$(sql "$1" -d kaori -c "SELECT count(*) FROM public.alembic_version")" -gt 0
+      test "$(sql "$1" -d kaori -c "SELECT cluster_id FROM public.openbao_instances WHERE internal_slot=chr(98)||chr(117)||chr(110)||chr(100)||chr(108)||chr(101)||chr(100)")" = "$3"
+      test "$(sql "$1" -d kaori_secret_store -c "SELECT count(*) FROM public.openbao_kv_store")" -gt 0
+      pg_ctl -D "$work/data" -m fast -w -t 15 stop >/dev/null 2>&1
+      printf "%s\n" NATIVE_PHYSICAL_WAL_REPLAY=PASS
+    ' proof "$POSTGRES_USER" "$original_system" "$cluster" < "$physical/postgres-cluster.tar" 2>/dev/null) ||
+    fail 'isolated PostgreSQL restore proof failed; preserve attempt and archive'
+  [[ "$proof" = NATIVE_PHYSICAL_WAL_REPLAY=PASS ]] || fail 'unexpected restore evidence'
+  assert_native_physical_storage_only
+  [[ "$(physical_infrastructure_identity)" = "$current_infra" ]] || fail 'source infrastructure changed'
+  observe || fail 'source provider unavailable after proof'
+  [[ "$sealed" = false && "$observed_cluster" = "$cluster" ]] || fail 'source provider continuity differs'
+  (cd "$physical"; sha256sum "${payload[@]}" | cmp -s - SHA256SUMS) || fail 'physical archive changed'
+  record "$KAORI_STATE_DIR/native-physical-restore-proof-verified" "$digest $original_system"
+  echo 'NATIVE_PHYSICAL_WAL_REPLAY=PASS; PROVIDER_RECOVERY=NOT_ADMITTED; RUNTIME=FENCED; RECOVERY_ELIGIBILITY=NOT_ADMITTED'
 }
 
 capture_native_physical_checkpoint_candidate() {

@@ -164,8 +164,10 @@ done
 pending="$KAORI_STATE_DIR/native-install-pending"
 qualified="$KAORI_STATE_DIR/native-qualified"
 # Physical capture is a separate, non-replayable qualification attempt.
-[[ ! -e "$KAORI_STATE_DIR/native-physical-checkpoint-pending" && ! -L "$KAORI_STATE_DIR/native-physical-checkpoint-pending" ]] ||
-  fail 'physical checkpoint attempt retained; independent disposition required'
+if [[ "$action" != --native-physical-restore-proof ]]; then
+  [[ ! -e "$KAORI_STATE_DIR/native-physical-checkpoint-pending" && ! -L "$KAORI_STATE_DIR/native-physical-checkpoint-pending" ]] ||
+    fail 'physical checkpoint attempt retained; independent disposition required'
+fi
 # A checkpoint attempt is a durable stop/reconciliation boundary. No
 # ordinary lifecycle action can resume it or start the source.
 if [[ "${external_postgres:-false}" = true ]]; then
@@ -1211,6 +1213,7 @@ case "$action" in
   --native-ldap-verify) run_native_ldap_candidate verify-candidate ;;
   --native-backup) capture_native_checkpoint ;;
   --native-physical-checkpoint-qualification) capture_native_physical_checkpoint_candidate ;;
+  --native-physical-restore-proof) verify_native_physical_restore_candidate ;;
   --native-restore|--native-restore-qualification) restore_native_checkpoint ;;
   --native-resume) resume_native_checkpoint ;;
   --native-upgrade) upgrade_native_candidate ;;

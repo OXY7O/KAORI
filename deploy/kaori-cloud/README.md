@@ -346,6 +346,32 @@ deletion. Independent physical restore, original operator custody,
 actual hosted evidence and explicit repeatable release integration remain
 required under #6295. Never run this against permanent Cloud.
 
+### Physical archive replay proof (#6295)
+
+On the same exact disposable source, after the capture receipt exists, run
+the explicit proof action in the private operator terminal:
+
+```bash
+KAORI_DEPLOY_ENV_FILE=/etc/kaori/targets/kaori-app-uat-recovery-source-ID/deploy.env \
+  bash deploy/server/deploy.sh --native-physical-restore-proof \
+  IMAGE@sha256:DIGEST SOURCE_SHA RELEASE_VERSION
+```
+
+This revalidates the captured manifest and source binding and replays the
+archive using the pinned PostgreSQL image with an anonymous disposable
+volume and network disabled. It checks required WAL, original system
+identifier, application migration metadata, bundled provider registration
+and presence of encrypted storage. No original volume is mounted and no
+OpenBao, web, workers or Beat are started in the proof container. Both
+attempt and verified evidence are bound to the captured manifest. Do not
+retry a failed proof automatically. The sensitive archive stays private;
+the proof container is removed at exit.
+
+A PostgreSQL replay PASS is not independent OpenBao authentication or
+startup-material recovery, and grants no upgrade or rollback eligibility.
+The source remains fenced. Actual independent provider recovery and
+repeatable native release integration remain #6295.
+
 ## Implementation boundary
 
 This directory contains the first-party boundary and narrowly scoped legacy inspection/cleanup planning. The canonical server installer owns native installation. Subsequent issue-owned increments may add release/edge reconciliation helpers only when existing tools cannot perform those functions safely. Reuse existing CLI, server verifiers, edge tooling, and CI gates. Do not introduce a second runtime Compose model or redundant validation framework. A one-time cleanup helper is never a normal installer, CI job, or general lifecycle command.
