@@ -674,6 +674,7 @@ def test_staging_dispatch_routes_native_cloud_without_legacy_fallback() -> None:
     assert '[[ $# -eq 0 && "$EUID" -eq 0 ]]' in dispatcher
     assert 'Unexpected delivery request data.' in dispatcher
     assert 'eval ' not in dispatcher
+    assert '(umask 022; git -C "$scratch" -c core.hooksPath=/dev/null checkout --detach "$requested_sha")' in native
     assert '            exit 0\n          fi' in workflow
     assert 'KAORI_RESOLVED_DEPLOY_ENV_FILE' in validation
 

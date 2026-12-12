@@ -395,7 +395,7 @@ KAORI_DEPLOY_ENV_FILE=/etc/kaori/targets/kaori-app-uat-recovery-source-ID/deploy
 ```
 
 The target-specific lifecycle lock and durable attempt fence precede writer
-drain. Verify the dedicated PostgreSQL 17 database/tablespace inventory and
+drain. Verify the dedicated PostgreSQL 16 or 17 database/tablespace inventory and
 disk budget. Reuse the existing local DBA connection and matching
 `pg_basebackup` with streamed WAL, `pg_verifybackup`, protected startup
 material checks and instance archive. PostgreSQL, Redis and OpenBao remain
@@ -428,7 +428,7 @@ KAORI_DEPLOY_ENV_FILE=/etc/kaori/targets/kaori-app-uat-recovery-source-ID/deploy
 ```
 
 This revalidates the captured manifest and source binding and replays the
-archive using the pinned PostgreSQL image with an anonymous disposable
+archive using the same pinned PostgreSQL image and matching source major version with an anonymous disposable
 volume and network disabled. It checks required WAL, original system
 identifier, application migration metadata, bundled provider registration
 and presence of encrypted storage. No original volume is mounted and no
