@@ -267,13 +267,16 @@ def test_rendered_validation_status_tracks_committed_evidence(state):
     assert rendered.count('data-kaori-ansible-qualification-record>') == 5
     assert '1/8 Review Gates' in rendered if state == 'source_checked' else '0/8 Review Gates' in rendered
     assert '0/2 Governance Gates' in rendered
-    assert 'Next Review Requirement:' in rendered
-    assert 'Execution Blocker:' in rendered
+    assert 'Next Review Requirement:' not in rendered
+    assert 'Execution Blocker:' not in rendered
+    assert 'aria-label="Open guide: Capability Registry"' in rendered
+    assert 'aria-label="Open guide: Kubespray Preflight &amp; Plan Readiness"' in rendered
     assert 'data-kaori-info-tip-variant="guide"' in rendered
     assert rendered.count('Blocked') >= 9
-    assert 'Revalidate Source' in rendered
+    assert 'Run Source Validation' in rendered
     assert 'hx-target="#ansible-validation-workspace"' in rendered
     assert 'hx-indicator="#ansible-validation-loading"' in rendered
+    assert 'data-operational-progress-title="Ansible Source Validation"' in rendered
     assert 'hx-disabled-elt="button"' in rendered
     assert 'hx-post=' in rendered
     assert 'csrf_token' in rendered
@@ -454,3 +457,43 @@ def test_revalidation_response_updates_external_state_without_replacing_tab_cont
     assert 'aria-current="page"' in rendered
     assert rendered.count('hx-swap-oob="beforeend:#operational-toast-stack"') == 1
     assert 'Execution Blocked' in rendered
+
+
+@pytest.mark.parametrize('view', ('capabilities', 'preflight', 'compatibility'))
+@pytest.mark.parametrize('query', ('', 'source'))
+def test_ansible_registry_clear_filters_stays_in_header_with_title_guide(view, query):
+    app = create_app('testing')
+    connection = _connection()
+    posture = source_validation_posture(connection)
+    context: KubesprayReviewContext = {
+        'kubespray_preflight': build_kubespray_preflight(connection).presentation(),
+        'kubespray_execution_compatibility': {
+            'operations': [
+                {'operation': 'plan_review', 'label': 'Review-Only Plan', 'reason': 'Source required', 'state': 'blocked'}
+            ]
+        },
+        'kubespray_plan_currentness': {},
+    }
+    with app.test_request_context('/integrations/ansible/connections/12'):
+        if view == 'capabilities':
+            rendered = render_template(
+                _PARTIAL.replace('_detail_validation.html', '_capability_registry.html'),
+                connection=connection,
+                source_posture=posture,
+                operation_registry=ansible_service.build_operation_registry(posture, query=query),
+            )
+        else:
+            rendered = render_template(
+                _PARTIAL.replace('_detail_validation.html', '_qualification_registry.html'),
+                connection=connection,
+                source=connection.metadata_json,
+                registry=ansible_service.build_qualification_registry(context, view=view, query=query),
+                view=view,
+                **context,
+            )
+    header, body = rendered.split('</header>', 1)
+    assert header.count('data-kaori-info-tip-variant="guide"') == 1
+    assert 'data-kaori-table-header-actions' in header
+    assert 'htmx-indicator' in header
+    assert ('data-kaori-clear-filters' in header) is bool(query)
+    assert 'data-kaori-clear-filters' not in body

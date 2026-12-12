@@ -1,7 +1,7 @@
 {% import "components/table.html" as table_ui %}
 {% import "components/section_link_button.html" as section_link_button %}
 {% import "components/table_registry.html" as registry_ui %}
-{% import "components/loading_bar.html" as loading_bar %}
+{% import "components/info_tip.html" as info_tip %}
 {% import "components/table_label.html" as table_label %}
 {% import "integrations/components/_workspace.html" as integration_ui %}
 {% import "integrations/components/_record_actions.html" as record_actions %}
@@ -19,10 +19,21 @@
          data-kaori-ansible-capability-registry
          data-kaori-capability-table-standard>
     {% set header_actions %}
+        {% if registry.query %}
+            {{ registry_ui.clear_filters_link(endpoint, registry_id, loading_id, pagination.per_page,
+                            table_ui.action_classes() , query_params={'instance_id': connection.id, 'tab': 'validation', 'validation_view': 'capabilities'},
+            page_param='capability_page', per_page_param='capability_per_page') }}
+        {% endif %}
         {{ table_label.metadata_label(registry.total_contracts ~ ' Capability Contracts') }}
     {% endset %}
-    {{ integration_ui.section_header('blocks', 'Capability Registry', 'Operation Eligibility · Review required evidence and execution boundaries.', action_html=header_actions, tone='info') }}
-    {{ loading_bar.render(loading_id, label='Refreshing Ansible Capability Registry') }}
+    {% set header_guide = info_tip.render('ansible-capability-registry-guide', 'Capability Registry',
+        'Review committed source evidence and operation eligibility. Use View More for required evidence and the next action.',
+        items=['Source verification is not execution approval.', 'Preflight, Plan and infrastructure execution have independent qualification requirements.'],
+        placement='right', variant='guide') %}
+    {{ table_ui.inventory_block_header('blocks', 'Capability Registry',
+                'Operation Eligibility · Review required evidence and execution boundaries.',
+                loading_id, 'Refreshing Ansible Capability Registry', none,
+                header_actions=header_actions, title_extra=header_guide) }}
     <div class="{{ integration_ui.filter_region_classes() }}">
         {% call registry_ui.filter_form(endpoint, registry_id, loading_id, pagination.per_page,
             page_param='capability_page', per_page_param='capability_per_page',
@@ -36,11 +47,6 @@
             <noscript>
                 <button type="submit" class="{{ table_ui.action_classes() }}">Search</button>
             </noscript>
-            {% if registry.query %}
-                {{ registry_ui.clear_filters_link(endpoint, registry_id, loading_id, pagination.per_page,
-                                table_ui.action_classes() , query_params={'instance_id': connection.id, 'tab': 'validation', 'validation_view': 'capabilities'},
-                page_param='capability_page', per_page_param='capability_per_page') }}
-            {% endif %}
         {% endcall %}
     </div>
     <div class="overflow-x-auto" data-kaori-capability-records>
