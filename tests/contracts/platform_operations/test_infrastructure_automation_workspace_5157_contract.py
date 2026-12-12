@@ -528,6 +528,13 @@ def test_host_registry_keeps_actions_and_endpoint_evidence_permission_scoped() -
         restricted = render_template(PARTIAL, active_tab='inventory', **context)
         details['can_inventory'] = True
         populated = render_template(PARTIAL, active_tab='inventory', **context)
+        details['assets'].update(
+            registered_count=1,
+            query='missing',
+            rows=[],
+            pagination=pagination_payload(build_pagination_window(total_items=0)),
+        )
+        filtered = render_template(PARTIAL, active_tab='inventory', **context)
         details['assets']['state'] = 'blocked'
         details['assets']['reason'] = 'Inventory is not qualified.'
         blocked = render_template(PARTIAL, active_tab='inventory', **context)
@@ -543,6 +550,14 @@ def test_host_registry_keeps_actions_and_endpoint_evidence_permission_scoped() -
     assert 'SSH Trust Required' in populated
     assert 'data-kaori-canonical-registry-footer' in populated
     assert 'Run Kubespray' not in populated
+    assert 'No Matching Hosts' in filtered
+    assert 'No Registered Hosts' not in filtered
+    assert 'Clear Filters' in filtered
+    assert 'name="asset_q" value="missing"' in filtered
+    assert 'data-kaori-canonical-registry-footer' in filtered
+    assert 'Registered Hosts' in filtered
+    assert 'control-01' not in filtered
+    assert '10.1.2.3' not in filtered
     assert 'data-kaori-host-registration-onboarding' not in populated
     assert 'data-kaori-host-registration-onboarding' not in blocked
     assert 'Not Qualified' in blocked
