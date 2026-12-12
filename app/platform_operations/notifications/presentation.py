@@ -175,7 +175,14 @@ def _activity_detail_evidence(
             'tone': 'slate',
         },
     ]
-    trace_references.extend(items_by_key[key] for key in _ACTIVITY_TRACE_REFERENCE_KEYS if key in items_by_key)
+    trace_keys = _ACTIVITY_TRACE_REFERENCE_KEYS
+    if notification.event_type.startswith('automation_host_'):
+        trace_keys += ('host_id', 'connection_id')
+    elif notification.event_type.startswith('kubernetes_capability_validation_'):
+        trace_keys += ('cluster_id', 'connection_id')
+    elif notification.event_type.startswith('container_orchestrator_full_validation_'):
+        trace_keys += ('integration_instance_id',)
+    trace_references.extend(items_by_key[key] for key in trace_keys if key in items_by_key)
 
     technical_evidence = [
         {
@@ -224,7 +231,7 @@ def _activity_detail_evidence(
         'event_key',
         'reason',
         *_ACTIVITY_EXECUTION_EVIDENCE_KEYS,
-        *_ACTIVITY_TRACE_REFERENCE_KEYS,
+        *trace_keys,
         *_ACTIVITY_FAILURE_CONTEXT_KEYS,
         *_ACTIVITY_TECHNICAL_EVIDENCE_KEYS,
     }
@@ -267,6 +274,7 @@ def _serialize_notification(
         notification.event_type,
         metadata,
         notification.title,
+        recorded_message=redact_operational_text(notification.message),
     )
     persisted_category = event_category_for_key(str(notification.category_key or 'operations'))
     event_context.update(
