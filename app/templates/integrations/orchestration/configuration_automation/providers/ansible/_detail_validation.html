@@ -1,51 +1,81 @@
 {% import "components/action_button.html" as action_button %}
 {% import "components/info_tip.html" as info_tip %}
+{% import "components/connection_validation_header.html" as connection_validation_header %}
+{% import "components/table.html" as table_ui %}
 {% import "integrations/components/_workspace.html" as integration_ui %}
+{% import "integrations/components/_capability_readiness.html" as capability_readiness %}
+{% import "integrations/components/_readiness_explanation.html" as readiness_explanation %}
+{% import "integrations/components/_provider_capability_detail.html" as capability_detail %}
 {% from "integrations/components/_semantic_status.html" import integration_status %}
-<section class="{{ integration_ui.section_shell_classes() }}"
-         aria-label="Ansible validation and capabilities">
-    {{ integration_ui.section_header('scan-search', 'Validation & Capabilities', 'Git source validation is only the first gate. Operational readiness requires worker, host and Kubernetes provider evidence.') }}
-    <div class="p-5 sm:p-6">
-        <div class="grid gap-3 md:grid-cols-2">
-            {% for icon, title, state, tone, description in [
-                ("git-commit", "Immutable Git Source", source_posture.source_label, source_posture.source_tone, source_posture.source_description),
-                ("layers-3", "Toolchain Compatibility", source_posture.toolchain_label, "unknown", "Ansible Core, Runner and Kubespray pins are recorded; a verified EE image is not available."),
-                ("server-cog", "Worker & SSH Identity", source_posture.worker_label, "unknown", "No admitted SSH trust, privilege or worker digest evidence is committed."),
-                ("boxes", "Cluster Preflight", source_posture.cluster_label, "unknown", "No authoritative Kubernetes API, topology, CNI, CRI, capacity or network evidence is committed.")
-                ] %}
-                <article class="rounded-xl border border-outline-subtle bg-surface-elevated p-4">
-                    <div class="flex items-start gap-3">
-                        {{ integration_ui.palette_icon(icon, "brand", size="md") }}
-                        <div class="min-w-0 flex-1">
-                            <div class="flex flex-wrap items-center justify-between gap-2">
-                                <h3 class="text-sm font-semibold text-content-primary">{{ title }}</h3>
-                                {{ integration_status(tone, state, display="text") }}
-                            </div>
-                            <p class="mt-2 text-xs leading-5 text-content-secondary">{{ description }}</p>
-                        </div>
-                    </div>
-                </article>
-            {% endfor %}
-        </div>
-        <div class="mt-4 rounded-xl border border-outline-subtle bg-surface-hover p-4">
-            <div class="flex flex-wrap items-start justify-between gap-3">
-                <div>
-                    <h3 class="text-sm font-semibold text-content-primary">Source Verification Evidence</h3>
-                    <p class="mt-1 text-xs leading-5 text-content-secondary">Git objects, not host access. Rechecking only reads approved public repository objects.</p>
-                    <p class="mt-2 text-xs text-content-muted">Verified files: {{ source_posture.checked_files }} · Observed: {{ source_posture.observed_at or "Not recorded" }} · Status: {{ source_posture.source_label }}</p>
-                </div>
-                <form method="post"
-                      action="{{ url_for('integrations.ansible_revalidate_source', instance_id=connection.id) }}">
-                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-                    <button type="submit"
-                            class="inline-flex min-h-9 items-center gap-2 rounded-lg border border-outline-default bg-surface-card px-3 text-xs font-semibold text-content-primary">
-                        <i data-lucide="refresh-cw" class="h-4 w-4" aria-hidden="true"></i>
-                        Revalidate Source
-                    </button>
-                </form>
-            </div>
-        </div>
-        <section class="mt-4 overflow-hidden rounded-xl border border-outline-subtle"
+{% set review_ready = kubespray_preflight.state == 'ready_for_review' %}
+{% set coverage_percent = (kubespray_preflight.verified_gates * 100 / kubespray_preflight.required_gates)|round|int if kubespray_preflight.required_gates else 0 %}
+{% set next_action = kubespray_preflight.next_review_requirement or kubespray_preflight.next_governance_requirement or 'Review the current Plan and independent execution authorization.' %}
+{% set capability_metrics = [
+    {'icon': 'git-commit', 'tone': 'normal' if source_posture.source_checked else 'critical', 'label': 'Verified Source Files', 'value': source_posture.checked_files or 0, 'description': 'Committed Git object verification.'},
+    {'icon': 'scan-search', 'tone': 'normal' if review_ready else 'warning', 'label': 'Review Gates', 'value': kubespray_preflight.review_verified_gates ~ '/' ~ kubespray_preflight.review_required_gates, 'description': 'Source and remote-host qualification.'},
+    {'icon': 'lock-keyhole', 'tone': 'normal' if kubespray_preflight.governance_verified_gates == kubespray_preflight.governance_required_gates else 'critical', 'label': 'Governance Gates', 'value': kubespray_preflight.governance_verified_gates ~ '/' ~ kubespray_preflight.governance_required_gates, 'description': 'Independent execution authorization.'}
+] %}
+<section id="ansible-validation-workspace"
+         class="{{ integration_ui.section_shell_classes() }}"
+         aria-label="Ansible validation and capabilities"
+         data-kaori-provider-capability-matrix>
+    {% call connection_validation_header.render(
+        'Ansible Source Validation',
+        'Verify the registered Git source and review committed lifecycle qualification.',
+        icon='scan-search',
+        title_extra=info_tip.render('ansible-source-validation-guide', 'Ansible Source Validation',
+        'Revalidate Source checks approved public Git objects and version pins only.',
+        ['Host facts, worker qualification and execution approval are governed independently.', 'Opening this workspace never executes SSH or Kubernetes operations.'],
+        placement='right', variant='guide')
+        ) %}
+        <form method="post"
+              action="{{ url_for('integrations.ansible_revalidate_source', instance_id=connection.id) }}">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <button type="submit" class="{{ action_button.classes('primary') }}">
+                <i data-lucide="scan-line" class="h-4 w-4" aria-hidden="true"></i>
+                Revalidate Source
+            </button>
+        </form>
+    {% endcall %}
+    <div class="space-y-4 p-4 sm:p-5">
+        {{ capability_readiness.render('Ansible Provider Readiness',
+                'Committed source and lifecycle qualification evidence.',
+                'pending' if review_ready else 'blocked',
+                'Ready for Review' if review_ready else 'Blocked',
+                'Qualified Gates',
+                kubespray_preflight.verified_gates ~ ' / ' ~ kubespray_preflight.required_gates,
+                coverage_percent,
+                [source_posture.source_label, 'Execution · Blocked'],
+                capability_metrics,
+                'Execution Blocked',
+                'Source and review qualification do not grant Run authority.',
+                'critical',
+                'Git validation, remote facts and execution approval remain independent.',
+                next_action) }}
+        {{ readiness_explanation.render('Review Qualification',
+                next_action,
+                'warning' if review_ready else 'critical',
+                [kubespray_preflight.review_verified_gates ~ '/' ~ kubespray_preflight.review_required_gates ~ ' Review Gates',
+                kubespray_preflight.governance_verified_gates ~ '/' ~ kubespray_preflight.governance_required_gates ~ ' Governance Gates']) }}
+        {% call capability_detail.grouped_section('Source Verification Evidence', 'file-check-2',
+            'data-kaori-ansible-source-verification-evidence',
+            description='Registered Git objects and committed source-validation evidence.') %}
+            {% call capability_detail.field('Source Status') %}
+                {{ integration_status(source_posture.source_tone, source_posture.source_label, display='text') }}
+                <p class="mt-1 text-xs leading-5 text-content-secondary">{{ source_posture.source_description }}</p>
+            {% endcall %}
+            {% call capability_detail.field('Verified Files', 'data-kaori-ansible-verified-files') %}
+                {{ source_posture.checked_files or 0 }}
+            {% endcall %}
+            {% call capability_detail.field('Observed') %}
+                {{ source_posture.observed_at or 'Not Recorded' }}
+            {% endcall %}
+            {% call capability_detail.field('Toolchain Compatibility') %}
+                {{ source_posture.toolchain_label }}
+            {% endcall %}
+        {% endcall %}
+        {% include "integrations/orchestration/configuration_automation/providers/ansible/_capability_registry.html" %}
+        <section class="{{ integration_ui.section_shell_classes() }}"
                  aria-labelledby="ansible-kubespray-preflight-heading"
                  data-kaori-ansible-kubespray-preflight>
             <header class="flex flex-wrap items-start justify-between gap-3 border-b border-outline-subtle p-4">
@@ -78,16 +108,27 @@
                             class="text-xs font-semibold text-content-primary">{{ group_title }}</h4>
                         <span class="text-xs font-semibold text-content-secondary">{{ qualified }}/{{ required }} {{ 'Review' if group_key == 'review' else 'Governance' }} Gates</span>
                     </div>
-                    <div class="grid gap-px bg-outline-subtle md:grid-cols-2">
-                        {% for gate in group_gates %}
-                            <div class="min-w-0 bg-surface-card p-4">
-                                <div class="flex flex-wrap items-center justify-between gap-2">
-                                    <h5 class="text-xs font-semibold text-content-primary">{{ gate.title }}</h5>
-                                    {{ integration_status(gate.state, gate.state|title, display="text") }}
-                                </div>
-                                <p class="mt-2 text-xs leading-5 text-content-secondary">{{ gate.reason }}</p>
-                            </div>
-                        {% endfor %}
+                    <div class="overflow-x-auto">
+                        <table class="{{ table_ui.table_classes('min-w-[560px]') }}">
+                            <thead class="{{ table_ui.head_classes() }}">
+                                <tr>
+                                    <th scope="col" class="{{ table_ui.header_cell_classes() }}">Gate</th>
+                                    <th scope="col" class="{{ table_ui.header_cell_classes() }}">Status</th>
+                                    <th scope="col" class="{{ table_ui.header_cell_classes() }}">Evidence</th>
+                                </tr>
+                            </thead>
+                            <tbody class="{{ table_ui.body_classes() }}">
+                                {% for gate in group_gates %}
+                                    <tr class="{{ table_ui.row_classes() }}">
+                                        <th scope="row" class="{{ table_ui.cell_classes() }}">
+                                            <span class="text-sm font-semibold text-content-primary">{{ gate.title }}</span>
+                                        </th>
+                                        <td class="{{ table_ui.cell_classes() }}">{{ integration_status(gate.state, gate.state|title, display="text") }}</td>
+                                        <td class="{{ table_ui.cell_classes() }}"><span class="text-xs text-content-secondary">{{ gate.reason }}</span></td>
+                                    </tr>
+                                {% endfor %}
+                            </tbody>
+                        </table>
                     </div>
                 </section>
             {% endfor %}
@@ -156,7 +197,7 @@
             </footer>
         </section>
         {% if kubespray_execution_compatibility is defined and kubespray_execution_compatibility %}
-            <section class="mt-4 overflow-hidden rounded-xl border border-outline-subtle"
+            <section class="{{ integration_ui.section_shell_classes() }}"
                      aria-labelledby="ansible-kubespray-execution-compatibility-heading"
                      data-kaori-kubespray-execution-compatibility>
                 <header class="flex flex-wrap items-start justify-between gap-3 border-b border-outline-subtle p-4">
@@ -177,24 +218,24 @@
                     {{ integration_status("blocked", "Execution Blocked", display="text") }}
                 </header>
                 <div class="overflow-x-auto">
-                    <table class="w-full min-w-[560px] text-left text-xs">
-                        <thead class="bg-surface-hover text-content-muted">
+                    <table class="{{ table_ui.table_classes('min-w-[560px]') }}">
+                        <thead class="{{ table_ui.head_classes() }}">
                             <tr>
-                                <th scope="col" class="px-4 py-3 font-semibold">Operation Profile</th>
-                                <th scope="col" class="px-4 py-3 font-semibold">Qualification</th>
-                                <th scope="col" class="px-4 py-3 font-semibold">Required Evidence</th>
+                                <th scope="col" class="{{ table_ui.header_cell_classes() }}">Operation Profile</th>
+                                <th scope="col" class="{{ table_ui.header_cell_classes() }}">Qualification</th>
+                                <th scope="col" class="{{ table_ui.header_cell_classes() }}">Required Evidence</th>
                             </tr>
                         </thead>
-                        <tbody class="divide-y divide-outline-subtle">
+                        <tbody class="{{ table_ui.body_classes() }}">
                             {% for operation in kubespray_execution_compatibility.operations %}
-                                <tr>
-                                    <th scope="row" class="px-4 py-3 font-semibold text-content-primary">{{ operation.label }}</th>
-                                    <td class="px-4 py-3">
+                                <tr class="{{ table_ui.row_classes() }}">
+                                    <th scope="row" class="{{ table_ui.cell_classes() }}">{{ operation.label }}</th>
+                                    <td class="{{ table_ui.cell_classes() }}">
                                         {{ integration_status("pending" if operation.state == "qualified_for_review" else "blocked",
                                                                                 "Review Only" if operation.state == "qualified_for_review" else "Blocked",
                                                                                 display="text") }}
                                     </td>
-                                    <td class="px-4 py-3 text-content-secondary">{{ operation.reason }}</td>
+                                    <td class="{{ table_ui.cell_classes() }}">{{ operation.reason }}</td>
                                 </tr>
                             {% endfor %}
                         </tbody>
@@ -205,29 +246,5 @@
                 </footer>
             </section>
         {% endif %}
-        <div class="mt-4 space-y-2">
-            <h3 class="text-sm font-semibold text-content-primary">Operation Eligibility</h3>
-            <p class="text-xs leading-5 text-content-secondary">Source verification does not enable execution. Each operation requires separately admitted provider, target, policy and evidence.</p>
-            <div class="mt-3 overflow-x-auto rounded-lg border border-outline-subtle">
-                <table class="w-full min-w-[540px] text-left text-xs">
-                    <thead class="bg-surface-hover text-content-muted">
-                        <tr>
-                            <th scope="col" class="px-4 py-3 font-semibold">Operation</th>
-                            <th scope="col" class="px-4 py-3 font-semibold">Eligibility</th>
-                            <th scope="col" class="px-4 py-3 font-semibold">Required Evidence</th>
-                        </tr>
-                    </thead>
-                    <tbody class="divide-y divide-outline-subtle">
-                        {% for operation, reason in source_posture.capabilities %}
-                            <tr>
-                                <th scope="row" class="px-4 py-3 font-semibold text-content-primary">{{ operation }}</th>
-                                <td class="px-4 py-3">{{ integration_status("blocked", "Blocked", display="text") }}</td>
-                                <td class="px-4 py-3 text-content-secondary">{{ reason }}</td>
-                            </tr>
-                        {% endfor %}
-                    </tbody>
-                </table>
-            </div>
-        </div>
     </div>
 </section>

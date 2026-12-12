@@ -190,6 +190,25 @@ def test_choose_validate_save_manage_with_canonical_database(app):
         b'No committed execution history',
     ):
         assert expected in detail.data
+    capability_url = f'/integrations/ansible/connections/{identity}'
+    capability_page = client.get(
+        capability_url,
+        query_string={'tab': 'validation', 'capability_page': 2},
+        headers={'HX-Request': 'true', 'HX-Target': 'ansible-operation-registry'},
+    )
+    assert capability_page.status_code == 200
+    assert b'data-kaori-ansible-capability-registry' in capability_page.data
+    assert capability_page.data.count(b'data-kaori-capability-record>') == 4
+    assert b'ansible-validation-workspace' not in capability_page.data
+    filtered = client.get(
+        capability_url,
+        query_string={'tab': 'validation', 'capability_q': 'SSH'},
+        headers={'HX-Request': 'true', 'HX-Target': 'ansible-operation-registry'},
+    )
+    assert filtered.status_code == 200
+    assert filtered.data.count(b'data-kaori-capability-record>') == 1
+    assert b'ansible-capability-preflight' in filtered.data
+    assert b'Clear Filters' in filtered.data
     configure_url = f'/integrations/ansible/connections/{identity}/configure'
     assert configure_url.encode() in detail.data
     assert b'ansible-configure-connection-dialog' not in detail.data

@@ -37,6 +37,7 @@ from app.integrations.orchestration.configuration_automation.providers.ansible.p
 from app.integrations.orchestration.configuration_automation.providers.ansible.service import (
     SourceRevalidationDenied,
     bound_kubernetes_targets,
+    build_operation_registry,
     commit_source_revalidation,
     connection_jobs,
     get_connection,
@@ -403,6 +404,19 @@ def ansible_connection_detail(instance_id: int) -> ResponseReturnValue:
     connection = get_connection(instance_id)
     if connection is None:
         abort(404)
+    source_posture = source_validation_posture(connection)
+    operation_registry = build_operation_registry(
+        source_posture,
+        query=request.args.get('capability_q', ''),
+        page=request.args.get('capability_page', 1, type=int) or 1,
+        per_page=request.args.get('capability_per_page', 5, type=int) or 5,
+    )
+    if is_htmx_request() and htmx_target() == 'ansible-operation-registry':
+        return render_template(
+            'integrations/orchestration/configuration_automation/providers/ansible/_capability_registry.html',
+            connection=connection,
+            operation_registry=operation_registry,
+        )
     jobs, pagination = connection_jobs(
         connection,
         page=request.args.get('page', 1, type=int) or 1,
@@ -423,7 +437,8 @@ def ansible_connection_detail(instance_id: int) -> ResponseReturnValue:
         template,
         connection=connection,
         source=connection.metadata_json or {},
-        source_posture=source_validation_posture(connection),
+        source_posture=source_posture,
+        operation_registry=operation_registry,
         **review_context,
         can_generate_review_plan=bool(
             connection.enabled and getattr(current_user, 'has_permission', lambda _: False)('jobs.execute')

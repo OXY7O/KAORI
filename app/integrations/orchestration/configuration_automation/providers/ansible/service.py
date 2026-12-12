@@ -12,7 +12,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.common.kubespray_contracts import committed_source_state, connection_resource
-from app.common.pagination import paginate_query
+from app.common.pagination import paginate_query, paginate_sequence
 from app.extensions.db import db
 from app.integrations.orchestration.configuration_automation.providers.ansible.contract import (
     AnsibleConnectionInput,
@@ -364,6 +364,26 @@ def source_validation_posture(connection: IntegrationInstance) -> dict[str, Any]
         'capabilities': capabilities,
         'runtime_authorized': False,
         'mutation_authorized': False,
+    }
+
+
+def build_operation_registry(
+    posture: dict[str, Any], *, query: str = '', page: int = 1, per_page: int = 5
+) -> dict[str, Any]:
+    """Filter and paginate the source-only operation eligibility projection."""
+    query = query.strip()[:200]
+    needle = query.casefold()
+    rows = [
+        {'key': label.lower().replace(' ', '-'), 'label': label, 'reason': reason, 'status': 'blocked'}
+        for label, reason in posture['capabilities']
+        if not needle or needle in f'{label} {reason}'.casefold()
+    ]
+    paged_rows, pagination = paginate_sequence(rows, page=page, per_page=per_page)
+    return {
+        'query': query,
+        'rows': paged_rows,
+        'pagination': pagination,
+        'total_contracts': len(posture['capabilities']),
     }
 
 

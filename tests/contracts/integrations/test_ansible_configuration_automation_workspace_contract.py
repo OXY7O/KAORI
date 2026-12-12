@@ -13,7 +13,10 @@ from app.common.pagination import build_pagination_window, pagination_payload
 from app.infrastructure_automation.kubernetes.committed_preflight import build_kubespray_preflight
 from app.integrations.orchestration.configuration_automation import frontpage, integration_module
 from app.integrations.orchestration.configuration_automation.providers.ansible import provider_implementation
-from app.integrations.orchestration.configuration_automation.providers.ansible.service import source_validation_posture
+from app.integrations.orchestration.configuration_automation.providers.ansible.service import (
+    build_operation_registry,
+    source_validation_posture,
+)
 from app.integrations.provider_matrix import provider_kind
 from app.integrations.taxonomy import get_capability_definition
 
@@ -111,6 +114,7 @@ def test_frontpage_choose_form_and_four_tab_detail_render_with_violet_components
             connection=connection,
             source=connection.metadata_json,
             source_posture=source_validation_posture(connection),
+            operation_registry=build_operation_registry(source_validation_posture(connection)),
             kubespray_preflight=build_kubespray_preflight(connection).presentation(),
             inventory_targets=[],
             inventory_pagination=pagination_payload(build_pagination_window(total_items=0)),
