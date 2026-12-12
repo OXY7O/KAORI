@@ -129,12 +129,12 @@ def test_physical_cluster_major_and_inventory(major, foreign, allowed):
     command = r"""
 set -Eeuo pipefail
 source "$1"
-major="$2"
+case_major="$2"
 foreign="$3"
 fail() { echo "$*" >&2; exit 1; }
 query_db() {
   case "$2" in
-    *server_version_num*) echo "$major" ;;
+    *server_version_num*) echo "$case_major" ;;
     *pg_is_in_recovery*) echo f ;;
     *pg_database*)
       printf '%s\n' kaori kaori_secret_store postgres template0 template1
