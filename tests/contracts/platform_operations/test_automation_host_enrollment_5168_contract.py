@@ -375,7 +375,8 @@ def test_edit_host_reuses_registration_form_without_retirement_dialog():
     assert 'automation-host-configuration-guide' in rendered
     assert rendered.count('type="submit"') == 1
 
-    
+
+
 def test_registry_retirement_dialog_renders_committed_target_and_revision():
     app = create_app('testing')
     connection = _connection()
@@ -391,7 +392,7 @@ def test_registry_retirement_dialog_renders_committed_target_and_revision():
     assert 'data-kaori-native-dialog' in rendered
     assert 'pattern="control-01"' in rendered
     assert 'name="csrf_token" value="test-csrf"' in rendered
-    assert 'name="expected_revision" value="committed-revision"' in rendered
+    assert 'name="expected_revision"' in rendered and 'value="committed-revision"' in rendered
     assert 'Does not modify or delete the remote machine.' in rendered
 
 

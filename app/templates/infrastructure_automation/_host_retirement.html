@@ -36,7 +36,9 @@
               class="flex min-h-0 flex-1 flex-col"
               autocomplete="off">
             <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-            <input type="hidden" name="expected_revision" value="{{ host.revision }}">
+            <input type="hidden"
+                   name="expected_revision"
+                   value="{{ host.revision }}">
             <div class="min-h-0 flex-1 space-y-4 overflow-y-auto bg-surface-page p-5">
                 <div class="rounded-xl border border-outline-default bg-surface-card p-4">
                     <h3 class="text-sm font-semibold text-content-primary">Retirement Impact</h3>
@@ -61,7 +63,8 @@
                     </ul>
                 </div>
                 <div>
-                    <label for="retire-confirm-name-{{ host.id }}" class="block">{{ form_field.label_row('Confirm Host Name') }}</label>
+                    <label for="retire-confirm-name-{{ host.id }}"
+                           class="block">{{ form_field.label_row('Confirm Host Name') }}</label>
                     <input type="text"
                            id="retire-confirm-name-{{ host.id }}"
                            name="confirm_name"
@@ -70,7 +73,8 @@
                            pattern="{{ host.name }}"
                            required
                            aria-describedby="retire-confirm-help-{{ host.id }}">
-                    <p id="retire-confirm-help-{{ host.id }}" class="mt-1 text-xs text-content-muted">Type the exact committed host name to confirm retirement.</p>
+                    <p id="retire-confirm-help-{{ host.id }}"
+                       class="mt-1 text-xs text-content-muted">Type the exact committed host name to confirm retirement.</p>
                 </div>
             </div>
             <footer class="flex shrink-0 flex-wrap items-center justify-end gap-3 border-t border-outline-subtle bg-surface-card px-5 py-4 sm:px-6"
