@@ -42,6 +42,7 @@ verify_native_upgrade_candidate() {
       ':(exclude)deploy/server/native-recovery.sh' \
       ':(exclude)deploy/server/native-physical-checkpoint.sh' \
       ':(exclude)deploy/server/native-upgrade.sh' \
+      ':(exclude)deploy/server/native-cloud-delivery.sh' \
       ':(exclude)deploy/server/prepare-native-host.py' \
       ':(exclude)deploy/kaori-cloud/README.md' \
       ':(exclude)deploy/kaori-cloud/NATIVE_RECOVERY_QUALIFICATION.md' ||

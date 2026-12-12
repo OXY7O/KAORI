@@ -110,6 +110,29 @@ absent until independent physical recovery and permanent-source recovery
 handling are accepted.** Do not configure automatic staging yet. The
 existing isolated one-shot upgrade and offline restore are unchanged.
 
+## Native delivery host delegation (#6282)
+
+Keep the existing non-root `kaori-deploy` SSH identity. After review and
+source admission, the host administrator installs the exact approved
+`deploy/server/native-cloud-delivery.sh` as
+`/usr/local/sbin/kaori-cloud-delivery` (root:root, 0755). The host's
+sudoers policy must allow only the fixed command with no command arguments:
+
+```sudoers
+kaori-deploy ALL=(root) NOPASSWD: /usr/local/sbin/kaori-cloud-delivery ""
+```
+
+Validate the policy with `visudo` before activation. The workflow sends four
+newline-separated identity fields, never a shell program or an unseal share.
+Do not grant root SSH or generic passwordless Bash. Do not change existing
+private native configuration/state ownership to the deployment user. The
+dispatcher rejects stale staging, wrong artifact provenance, unsafe checkout
+ownership, an unreviewed dispatcher update and pending lifecycle transitions.
+Shared Edge scripts/configuration must already be root-trusted; no automatic
+permission changes. Keep the upgrade admission policy absent until recovery
+and controlled upgrade are admitted. This host-side installation is separate
+from application release activation.
+
 ## Routine release checkpoint boundary (#6295)
 
 The existing paired checkpoint remains a quiesced application/provider backup.

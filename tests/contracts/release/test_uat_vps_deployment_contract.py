@@ -608,6 +608,7 @@ def test_runtime_target_rejects_foreign_projects_and_conflicts() -> None:
 def test_staging_environment_selects_configured_target_and_owns_edge_boundary() -> None:
     deploy = _read(WORKFLOW)
     publish = _read(ROOT / '.github/workflows/reconcile-staging-publication.yml')
+    publication = _read(ROOT / 'deploy/server/native-cloud-delivery.sh').split('native_publish() {', 1)[1]
     assert 'environment:\n      name: staging' in deploy
     assert 'KAORI_HOST_DEPLOY_ENV_FILE' not in deploy
     assert 'KAORI_RESOLVED_DEPLOY_ENV_FILE' in deploy
@@ -615,10 +616,10 @@ def test_staging_environment_selects_configured_target_and_owns_edge_boundary() 
     assert 'deploy_env="/etc/kaori/targets/$project/deploy.env"' in deploy
     assert 'KAORI_DEPLOY_ENV_FILE="$deploy_env" KAORI_DEPLOY_ROOT="$deploy_root"' in deploy
     assert 'Distinct Application target requires separate operator-approved ingress.' in publish
-    assert 'Refusing canonical public-edge mutation for a distinct Compose runtime.' in publish
+    assert 'Refusing canonical public-edge mutation for a distinct Compose runtime.' in publication
     assert 'KAORI_HOST_DEPLOY_ROOT: ${{ vars.KAORI_HOST_DEPLOY_ROOT }}' in publish
     assert 'KAORI_HOST_DEPLOY_ENV_FILE' not in publish
-    assert 'native-qualified' in publish
+    assert 'native-qualified' in publication
 
 
 def test_staging_dispatch_routes_native_cloud_without_legacy_fallback() -> None:
@@ -654,7 +655,8 @@ def test_staging_dispatch_routes_native_cloud_without_legacy_fallback() -> None:
             timeout=5,
         )
         assert result.returncode == expected, root
-    native = workflow.split("cat <<'REMOTE_NATIVE'", 1)[1].split('          REMOTE_NATIVE', 1)[0]
+    dispatcher = _read(ROOT / 'deploy/server/native-cloud-delivery.sh')
+    native = dispatcher.split('native_deploy() {', 1)[1].split('native_publish() {', 1)[0]
     assert native.index('native-cloud-upgrade-admission') < native.index('docker pull')
     assert native.index('native-cloud-upgrade-admission') < native.index('docker pull "$cosign_image"')
     assert native.index('verify_rc_attestation --certificate-identity') < native.index('docker pull "$requested_image"')
@@ -667,7 +669,11 @@ def test_staging_dispatch_routes_native_cloud_without_legacy_fallback() -> None:
     assert 'registry_password' not in native
     assert 'sudo ' not in native
     assert 'native-physical-checkpoint-pending' in native
-    assert workflow.index('REMOTE_NATIVE\n') < workflow.index('REMOTE_PREPARE')
+    assert workflow.index('sudo -n -- /usr/local/sbin/kaori-cloud-delivery') < workflow.index('REMOTE_PREPARE')
+    assert "printf '%s\\n' deploy" in workflow
+    assert '[[ $# -eq 0 && "$EUID" -eq 0 ]]' in dispatcher
+    assert 'Unexpected delivery request data.' in dispatcher
+    assert 'eval ' not in dispatcher
     assert '            exit 0\n          fi' in workflow
     assert 'KAORI_RESOLVED_DEPLOY_ENV_FILE' in validation
 
