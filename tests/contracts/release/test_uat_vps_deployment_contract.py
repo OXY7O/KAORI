@@ -691,6 +691,24 @@ def test_automatic_staging_rc_uses_existing_publisher_and_deploy_authority() -> 
     assert deploy.index('Recheck Current Staging and Automatic Activation') < deploy.index('Deploy to Host')
 
 
+def test_rc_publication_uses_ephemeral_hosted_runners() -> None:
+    publisher = _read(ROOT / '.github' / 'workflows' / 'publish-staging-image.yml')
+    runner_lines = [line.strip() for line in publisher.splitlines() if line.strip().startswith('runs-on:')]
+    assert runner_lines == ['runs-on: ubuntu-24.04'] * 4
+    publish = publisher.split('  publish:\n', 1)[1].split('  request-auto-deployment:\n', 1)[0]
+    assert 'environment:\n      name: staging' in publish
+    assert 'id-token: write' in publish and 'packages: write' in publish
+    assert '[[ "${RUNNER_ENVIRONMENT:-}" == github-hosted ]]' in publish
+    assert publish.index('Require Ephemeral Hosted Runner') < publish.index('Checkout RC Source')
+    assert publish.index('Require Ephemeral Hosted Runner') < publish.index('Build RC Image')
+    assert 'runner: "github-hosted"' in publish
+    assert 'runner: "self-hosted"' not in publish
+    assert 'cache-from: type=gha' not in publish
+    assert publish.index('Scan RC Image') < publish.index('Push RC Image')
+    assert publish.index('Validate Runtime & DAST') < publish.index('Push RC Image')
+    assert publish.index('Verify RC Attestations') < publish.index('Publish RC Release')
+
+
 def test_ghcr_staging_deployment_does_not_forward_public_consumer_credentials() -> None:
     workflow = _read(WORKFLOW)
     deploy = workflow.split('  deploy:\n', 1)[1]
