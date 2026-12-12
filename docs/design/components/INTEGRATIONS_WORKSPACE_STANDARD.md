@@ -1233,6 +1233,23 @@ Before final lock, Integrations use the following canonical composition rules:
 
 ## Domain workspace visual and runtime feedback contract
 
+**Provider Workspaces header action (Human UAT #6326):** all six Integration
+domain workspaces use one `Provider Workspaces` launcher regardless of the
+number of supported integration types. The shared
+`integrations/components/_provider_workspace_actions.html` composes the
+existing native Integration record dialog, canonical buttons, form field,
+palette icon and empty-state primitives. Capability-labelled workspace rows
+expose the existing read-first workspace and provider-selection registration
+destinations; local search matches workspace and capability names without
+provider requests. Preserve the existing conditional OpenBao workspace link;
+its registration still uses the capability-owned provider chooser. The
+shared domain partial owns the launcher/dialog within its HTMX replacement
+boundary. Keep native focus/close behavior, responsive wrapping and light/dark
+parity. No per-provider header buttons, duplicate registration flow, or
+invented availability. The portfolio Overview and provider-specific
+registration/detail workspaces retain their own existing action contracts.
+
+
 Orchestration, Observability, and Storage MUST use the same domain workspace shell and interaction hierarchy. The **Provider Registry** / **Bindings** tab rail is visually separated from the registry table surface; a table header must never appear as a continuation of the active tab strip. Provider and binding rows must preserve readable identity text when the application sidebar is open: prefer wrapping with bounded minimum table width and horizontal overflow over truncating operational identity or contract text.
 
 Metrics is presented to operators through the canonical **Metrics Source** category. Product identity is shown from `provider_key` metadata (for example the currently registered provider labels), while route ownership, registry filtering, binding ownership, runtime keys, and shared workspace copy remain provider-neutral. A product label must never become a separate integration category or compatibility wrapper.

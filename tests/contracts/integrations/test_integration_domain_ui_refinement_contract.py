@@ -86,9 +86,11 @@ def test_source_control_hero_copy_uses_compact_taxonomy_text() -> None:
 
 def test_source_control_header_uses_one_canonical_provider_workspace_action() -> None:
     workspace = read('app/templates/integrations/partials/_domain_workspace.html')
+    actions = read('app/templates/integrations/components/_provider_workspace_actions.html')
     # The reviewed Registry flow uses the provider type's existing workspace link.
-    assert workspace.count('Open {{ item.runtime_label }}') == 1
-    assert "url_for('integrations.choose_integration_provider', integration_type=item.key)" in workspace
+    assert workspace.count('provider_workspaces.render(') == 1
+    assert actions.count('data-kaori-provider-workspaces-trigger') == 1
+    assert "url_for('integrations.choose_integration_provider', integration_type=item.key)" in actions
     assert 'GitHub · First Provider' not in workspace
     assert 'GitHub · Open Provider' not in workspace
     assert "domain.key == 'source_control'" in workspace
@@ -128,8 +130,9 @@ def test_source_control_action_selects_provider_before_registration() -> None:
     assert "workspace_endpoint='integrations.source_control'" not in kernel
     assert "url_prefix='/integrations/source-control/github'" in provider_routes
     assert "@github_source_bp.route('/connections/new', methods=['GET', 'POST'])" in provider_routes
-    assert "url_for('integrations.choose_integration_provider', integration_type=item.key)" in workspace
-    assert 'Open {{ item.runtime_label }}' in workspace
+    actions = read('app/templates/integrations/components/_provider_workspace_actions.html')
+    assert "url_for('integrations.choose_integration_provider', integration_type=item.key)" in actions
+    assert 'Open Workspace' in actions
     assert "'Source Control Connections' if domain.key == 'source_control'" in workspace
 
 
@@ -141,7 +144,9 @@ def test_all_integration_domains_select_provider_before_registration() -> None:
 
     assert "@integrations_bp.get('/providers/<string:integration_type>')" in routes
     assert "@permission_required('integrations.manage')" in routes
-    assert "url_for('integrations.choose_integration_provider', integration_type=item.key)" in workspace
+    actions = read('app/templates/integrations/components/_provider_workspace_actions.html')
+    assert 'provider_workspaces.render(domain, integration_types' in workspace
+    assert "url_for('integrations.choose_integration_provider', integration_type=item.key)" in actions
     assert 'provider_kinds(integration_type)' in routes
     selection = ' '.join(routes.split())
     assert 'if kind.available and (kind.integration_type, kind.key) in _PROVIDER_REGISTRATION_ENDPOINTS' in selection
@@ -486,3 +491,68 @@ def test_registry_consumer_asset_id_has_context_without_changing_other_domains()
     assert 'Asset ID:' not in storage_html
     assert storage_key in storage_html
     assert 'data-lucide="database"' in storage_html
+
+
+def test_provider_workspace_dialog_renders_one_launcher_and_preserves_all_domain_destinations() -> None:
+    from flask import render_template_string, url_for
+
+    from app import create_app
+    from app.integrations.domain_service import _integration_type_rows
+    from app.integrations.kernel.registry import registry
+    from app.integrations.taxonomy import ordered_domain_definitions
+
+    app = create_app('testing')
+    template = (
+        '{% import "integrations/components/_provider_workspace_actions.html" as actions %}'
+        '{{ actions.render(domain, rows, false) }}'
+    )
+    with app.test_request_context('/integrations/orchestration'):
+        for domain in ordered_domain_definitions():
+            modules = tuple(module for module in registry.all() if module.domain_key == domain.key)
+            rows = _integration_type_rows(modules, [], [])
+            assert rows, domain.key
+            rendered = render_template_string(template, domain=domain, rows=rows)
+            dialog_id = f'integration-{domain.key}-provider-workspaces'
+            assert rendered.count('data-kaori-provider-workspaces-trigger') == 1
+            assert rendered.count(f'id="{dialog_id}"') == 1
+            assert f'aria-controls="{dialog_id}"' in rendered
+            assert 'data-kaori-native-dialog' in rendered
+            assert 'x-model="query"' in rendered
+            assert 'No Matching Workspaces' in rendered
+            assert 'data-kaori-provider-workspace-row="openbao"' not in rendered
+            for row in rows:
+                assert f'data-kaori-provider-workspace-row="{row["key"]}"' in rendered
+                assert f'href="{url_for(row["workspace_endpoint"])}"' in rendered
+                registration = url_for('integrations.choose_integration_provider', integration_type=row['key'])
+                assert f'href="{registration}"' in rendered
+
+
+def test_provider_workspace_dialog_scales_and_preserves_conditional_openbao() -> None:
+    env = Environment(loader=FileSystemLoader(ROOT / 'app/templates'), autoescape=True)
+    env.globals['url_for'] = lambda endpoint, **params: '/' + endpoint + (
+        '/' + params['integration_type'] if 'integration_type' in params else ''
+    )
+    render = env.get_template('integrations/components/_provider_workspace_actions.html').module.render
+    domain = {'key': 'secrets_management', 'label': 'Secrets Management'}
+    rows = [
+        {
+            'key': 'secrets_pki' if index == 0 else f'provider_{index}',
+            'label': f'Provider {index}',
+            'runtime_label': f'Provider {index}',
+            'capability_label': 'Secrets & PKI',
+            'description': 'Registered provider workspace.',
+            'icon': 'key-round',
+            'workspace_endpoint': f'provider_{index}.index',
+        }
+        for index in range(20)
+    ]
+    disabled = str(render(domain, rows, False))
+    enabled = str(render(domain, rows, True))
+    assert disabled.count('data-kaori-provider-workspaces-trigger') == 1
+    assert enabled.count('data-kaori-provider-workspaces-trigger') == 1
+    assert disabled.count('data-kaori-provider-workspace-row=') == 20
+    assert enabled.count('data-kaori-provider-workspace-row=') == 21
+    assert 'href="/openbao.index"' not in disabled
+    assert enabled.count('href="/openbao.index"') == 1
+    assert enabled.count('href="/integrations.choose_integration_provider/') == 20
+    assert not str(render(domain, [], True)).strip()
