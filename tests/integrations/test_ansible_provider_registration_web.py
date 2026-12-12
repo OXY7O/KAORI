@@ -270,12 +270,20 @@ def test_choose_validate_save_manage_with_canonical_database(app):
         data={'csrf_token': source_token.group(1).decode()},
         headers={
             'HX-Request': 'true',
-            'HX-Target': 'ansible-connection-workspace',
+            'HX-Target': 'ansible-validation-workspace',
             'HX-Current-URL': f'http://localhost/integrations/ansible/connections/{identity}?tab=validation&validation_view=preflight',
         },
     )
     assert partial_recheck.status_code == 200
-    assert b'id="ansible-connection-workspace"' in partial_recheck.data
+    assert b'id="ansible-connection-workspace"' not in partial_recheck.data
+    assert b'id="ansible-validation-workspace"' in partial_recheck.data
+    assert re.search(
+        rb'id="ansible-validation-tab-badge"[^>]*hx-swap-oob="innerHTML"[^>]*>Source Checked',
+        partial_recheck.data,
+    )
+    assert re.search(rb'id="ansible-detail-hero"[^>]*hx-swap-oob="outerHTML"', partial_recheck.data)
+    assert b'id="ansible-panel-configuration" hx-swap-oob="innerHTML"' in partial_recheck.data
+    assert partial_recheck.data.count(b'hx-swap-oob="beforeend:#operational-toast-stack"') == 1
     assert b'hx-swap-oob="beforeend:#operational-toast-stack"' in partial_recheck.data
     assert re.search(rb'id="ansible-validation-nav-preflight"[^>]*aria-current="page"', partial_recheck.data)
     assert b'<html' not in partial_recheck.data
@@ -287,6 +295,19 @@ def test_choose_validate_save_manage_with_canonical_database(app):
     assert view.status_code == 200
     assert re.search(rb'id="ansible-validation-nav-compatibility"[^>]*aria-current="page"', view.data)
     assert b'<html' not in view.data
+    for qualification_view in ('preflight', 'compatibility'):
+        target = f'ansible-{qualification_view}-registry'
+        registry_response = client.get(
+            capability_url,
+            query_string={'tab': 'validation', 'validation_view': qualification_view},
+            headers={'HX-Request': 'true', 'HX-Target': target},
+        )
+        assert registry_response.status_code == 200
+        assert f'id="{target}"'.encode() in registry_response.data
+        assert b'data-kaori-canonical-registry-footer' in registry_response.data
+        assert b'data-kaori-native-dialog' in registry_response.data
+        assert b'View More' in registry_response.data
+        assert b'ansible-validation-workspace' not in registry_response.data
     # Reuse the existing provider-neutral navigation and detail resolver.
     orchestration = client.get('/integrations/orchestration')
     assert orchestration.status_code == 200

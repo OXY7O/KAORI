@@ -443,6 +443,50 @@ def build_operation_registry(
     }
 
 
+def build_qualification_registry(
+    review_context: KubesprayReviewContext,
+    *,
+    view: str,
+    query: str = '',
+    page: int = 1,
+    per_page: int = 5,
+) -> dict[str, Any]:
+    """Paginate committed gate or operation projections without changing their authority."""
+    query = query.strip()[:200]
+    needle = query.casefold()
+    rows: list[dict[str, Any]] = []
+    if view == 'preflight':
+        for index, gate in enumerate(review_context['kubespray_preflight'].get('gates', [])):
+            rows.append(
+                {
+                    'key': gate['key'],
+                    'label': gate['title'],
+                    'scope': 'Review Evidence' if index < 8 else 'Execution Governance',
+                    'reason': gate['reason'],
+                    'status': gate['state'],
+                    'status_label': gate['state'].title(),
+                }
+            )
+    elif view == 'compatibility':
+        for operation in review_context['kubespray_execution_compatibility'].get('operations', []):
+            qualified = operation['state'] == 'qualified_for_review'
+            rows.append(
+                {
+                    'key': operation['operation'],
+                    'label': operation['label'],
+                    'scope': 'Kubernetes Lifecycle',
+                    'reason': operation['reason'],
+                    'status': 'pending' if qualified else 'blocked',
+                    'status_label': 'Review Only' if qualified else 'Blocked',
+                }
+            )
+    matched = [
+        row for row in rows if not needle or needle in f'{row["label"]} {row["scope"]} {row["reason"]}'.casefold()
+    ]
+    paged_rows, pagination = paginate_sequence(matched, page=page, per_page=per_page)
+    return {'query': query, 'rows': paged_rows, 'pagination': pagination}
+
+
 def bound_kubernetes_targets(
     connection: IntegrationInstance, *, page: int = 1, per_page: int = 5
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:

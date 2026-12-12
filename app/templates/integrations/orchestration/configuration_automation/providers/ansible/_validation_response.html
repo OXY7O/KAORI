@@ -1,0 +1,10 @@
+{% import "components/framed_workspace_tabs.html" as tabs %}
+{% include "integrations/orchestration/configuration_automation/providers/ansible/_detail_validation.html" %}
+{{ tabs.badge_oob('ansible', 'validation', source_posture.source_label) }}
+{% set ansible_validation_refresh = true %}
+{% include "integrations/orchestration/configuration_automation/providers/ansible/_detail_hero.html" %}
+<div id="ansible-panel-configuration" hx-swap-oob="innerHTML">
+    {% set evidence = source.source_validation or {} %}
+    {% include "integrations/orchestration/configuration_automation/providers/ansible/_detail_configuration.html" %}
+</div>
+{% include "components/operation_feedback_oob.html" %}

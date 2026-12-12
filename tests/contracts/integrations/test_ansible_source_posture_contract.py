@@ -220,6 +220,12 @@ def test_rendered_validation_status_tracks_committed_evidence(state):
     if state == 'not_checked':
         connection.metadata_json['source_validation'] = None
     status = source_validation_posture(connection)
+    preflight = build_kubespray_preflight(connection).presentation()
+    review_context: KubesprayReviewContext = {
+        'kubespray_preflight': preflight,
+        'kubespray_execution_compatibility': {},
+        'kubespray_plan_currentness': {},
+    }
     with app.test_request_context('/integrations/ansible/connections/12'):
         rendered = render_template(
             _PARTIAL,
@@ -228,15 +234,16 @@ def test_rendered_validation_status_tracks_committed_evidence(state):
             evidence=connection.metadata_json.get('source_validation') or {},
             source_posture=status,
             operation_registry=ansible_service.build_operation_registry(status),
-            kubespray_preflight=build_kubespray_preflight(connection).presentation(),
+            kubespray_preflight=preflight,
+            preflight_registry=ansible_service.build_qualification_registry(review_context, view='preflight'),
         )
     assert status['source_label'] in rendered
     assert 'Operation Eligibility' in rendered
     assert 'Ansible Source Validation' in rendered
     assert 'data-kaori-provider-capability-readiness' in rendered
     assert 'data-kaori-readiness-explanation' in rendered
-    assert 'Source and host checks.' in rendered
-    assert 'Execution approval.' in rendered
+    assert 'Source and host evidence.' in rendered
+    assert 'Independent execution approval.' in rendered
     assert 'Git validation verifies source integrity. Host facts and execution approval remain separate.' in rendered
     if state == 'source_checked':
         assert 'Register existing non-production Linux hosts and qualify access before remote preflight.' in rendered
@@ -256,16 +263,16 @@ def test_rendered_validation_status_tracks_committed_evidence(state):
     assert 'capability_per_page' in rendered
     assert 'Kubespray Preflight &amp; Plan Readiness' in rendered
     assert 'Review Evidence' in rendered
-    assert 'Execution Governance' in rendered
+    assert 'ansible-preflight-registry' in rendered
+    assert rendered.count('data-kaori-ansible-qualification-record>') == 5
     assert '1/8 Review Gates' in rendered if state == 'source_checked' else '0/8 Review Gates' in rendered
     assert '0/2 Governance Gates' in rendered
     assert 'Next Review Requirement:' in rendered
     assert 'Execution Blocker:' in rendered
     assert 'data-kaori-info-tip-variant="guide"' in rendered
-    assert 'Plan, Approval &amp; Change Window' in rendered
     assert rendered.count('Blocked') >= 9
     assert 'Revalidate Source' in rendered
-    assert 'hx-target="#ansible-connection-workspace"' in rendered
+    assert 'hx-target="#ansible-validation-workspace"' in rendered
     assert 'hx-indicator="#ansible-validation-loading"' in rendered
     assert 'hx-disabled-elt="button"' in rendered
     assert 'hx-post=' in rendered
@@ -371,3 +378,27 @@ def test_registry_projects_review_qualification_without_granting_execution() -> 
     blocked = source_validation_posture(_connection(state='blocked'))
     stale = ansible_service.build_operation_registry(blocked, review_context=context, per_page=25)
     assert all(row['status'] == 'blocked' or row['status'] == 'critical' for row in stale['rows'])
+
+
+def test_qualification_registries_paginate_and_preserve_evidence_boundaries():
+    preflight = build_kubespray_preflight(_connection()).presentation()
+    context: KubesprayReviewContext = {
+        'kubespray_preflight': preflight,
+        'kubespray_execution_compatibility': {
+            'operations': [
+                {'operation': 'plan_review', 'label': 'Plan', 'reason': 'Review only', 'state': 'qualified_for_review'},
+                {'operation': 'provision', 'label': 'Provision', 'reason': 'Approval required', 'state': 'blocked'},
+            ]
+        },
+        'kubespray_plan_currentness': {},
+    }
+    first = ansible_service.build_qualification_registry(context, view='preflight')
+    second = ansible_service.build_qualification_registry(context, view='preflight', page=2)
+    assert first['pagination']['total_items'] == 10
+    assert len(first['rows']) == len(second['rows']) == 5
+    assert [row['scope'] for row in second['rows']][-2:] == ['Execution Governance'] * 2
+    assert all(row['status'] == 'blocked' for row in second['rows'][-2:])
+    filtered = ansible_service.build_qualification_registry(context, view='preflight', query='Execution Governance')
+    assert filtered['pagination']['total_items'] == 2
+    compatibility = ansible_service.build_qualification_registry(context, view='compatibility')
+    assert [row['status_label'] for row in compatibility['rows']] == ['Review Only', 'Blocked']
