@@ -13,9 +13,9 @@
     {% set setup_navigation %}
         <div data-kaori-metrics-validation-modal-tabs>
             {{ setup_reference.navigation([
-                                        ('identity', 'Prometheus / Thanos Identity', 'fingerprint') ,
-                    ('filesystem', 'Node Filesystem Relabel', 'hard-drive')
-                    ], prefix='minimum-metrics', aria_label='Metrics Validation Example Type') }}
+                        ('identity', 'Prometheus / Thanos Identity', 'fingerprint') ,
+            ('filesystem', 'Node Filesystem Relabel', 'hard-drive')
+            ], prefix='minimum-metrics', aria_label='Metrics Validation Example Type') }}
         </div>
     {% endset %}
     {% call record_modal.render(
@@ -69,7 +69,7 @@ prometheus:
                     ("Query Label", "cluster = stable cluster name"),
                     ("Direct Prometheus", "Scrape target label required"),
                     ("Thanos", "External label preserved")
-                ]) %}
+                    ]) %}
                     <div class="border-t border-outline-subtle bg-surface-subtle px-4 py-3">
                     <div class="flex items-start gap-3">
                         <i data-lucide="info"
@@ -114,7 +114,7 @@ prometheus-node-exporter:
                     ("Required Label", "node = Kubernetes Node.name"),
                     ("Required Pair", "size + avail on same node/mountpoint"),
                     ("Mount Preference", "/var, fallback /")
-                ]) %}
+                    ]) %}
                     <div class="border-t border-outline-subtle bg-surface-subtle px-4 py-3">
                     <div class="flex items-start gap-3">
                         <i data-lucide="info"

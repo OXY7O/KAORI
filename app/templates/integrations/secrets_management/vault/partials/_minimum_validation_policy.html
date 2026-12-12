@@ -58,7 +58,7 @@
                 {{ setup_reference.example('Baseline · Full Validation',
                                 'AppRole login is the authentication step. A self-lookup read is the required authenticated token check.',
                                 value=baseline_hcl, copy_label='Copy HCL',
-                                facts=[("Required", "Full Validation"), ("Access", "Token self-lookup")]) }}
+                                facts=[("Required", "Full Validation") , ("Access", "Token self-lookup")]) }}
             </section>
             <section id="vault-policy-panel-mounts"
                      role="tabpanel"
@@ -69,7 +69,7 @@
                 {{ setup_reference.example('Optional · Mount Discovery',
                                 'Only if approved for GET /v1/sys/mounts. A denied optional check is Limited, not a required validation failure.',
                                 value=mounts_hcl, copy_label='Copy HCL',
-                                facts=[("Optional", "Mount discovery"), ("Access", "Read only")]) }}
+                                facts=[("Optional", "Mount discovery") , ("Access", "Read only")]) }}
             </section>
             <section id="vault-policy-panel-metadata"
                      role="tabpanel"
@@ -80,7 +80,7 @@
                 {{ setup_reference.example('Optional · Approved KV v2 Metadata',
                                 'Replace the mount placeholder with a narrowly approved KV v2 mount; this is separate inventory authorization, not Full Validation.',
                                 value=metadata_hcl, copy_label='Copy HCL',
-                                facts=[("Optional", "Approved mount"), ("Access", "Metadata only")]) }}
+                                facts=[("Optional", "Approved mount") , ("Access", "Metadata only")]) }}
             </section>
             <div class="rounded-lg border border-outline-subtle bg-surface-subtle px-4 py-3"
                  data-kaori-vault-policy-boundary>
