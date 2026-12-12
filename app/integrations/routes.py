@@ -1,8 +1,11 @@
+from urllib.parse import parse_qsl, urlsplit
+
 from flask import abort, current_app, redirect, render_template, request, url_for
 from flask.typing import ResponseReturnValue
 from flask_login import current_user
 from flask_wtf.csrf import validate_csrf
 from sqlalchemy.exc import SQLAlchemyError
+from werkzeug.datastructures import MultiDict
 from wtforms.validators import ValidationError
 
 from app.access.rbac.decorators import permission_required
@@ -401,6 +404,19 @@ def _ansible_source_form(connection: IntegrationInstance | None = None) -> Respo
 @permission_required('integrations.manage')
 def ansible_connection_detail(instance_id: int) -> ResponseReturnValue:
     """Four reusable provider tabs; only committed facts, no host/provider calls."""
+    return _render_ansible_connection_detail(instance_id)
+
+
+def _render_ansible_connection_detail(instance_id: int, *, operation_feedback=None) -> ResponseReturnValue:
+    """Render committed detail or HTMX workspace without a second source check."""
+    refresh = request.method == 'POST' and is_htmx_request()
+    args = request.args
+    if refresh:
+        # Only reuse local display filters; never navigate to the supplied URL.
+        try:
+            args = MultiDict(parse_qsl(urlsplit(request.headers.get('HX-Current-URL', '')).query))
+        except ValueError:
+            args = MultiDict()
     connection = get_connection(instance_id)
     if connection is None:
         abort(404)
@@ -409,9 +425,9 @@ def ansible_connection_detail(instance_id: int) -> ResponseReturnValue:
     operation_registry = build_operation_registry(
         source_posture,
         review_context=review_context,
-        query=request.args.get('capability_q', ''),
-        page=request.args.get('capability_page', 1, type=int) or 1,
-        per_page=request.args.get('capability_per_page', 5, type=int) or 5,
+        query=args.get('capability_q', ''),
+        page=args.get('capability_page', 1, type=int) or 1,
+        per_page=args.get('capability_per_page', 5, type=int) or 5,
     )
     if is_htmx_request() and htmx_target() == 'ansible-operation-registry':
         return render_template(
@@ -423,21 +439,28 @@ def ansible_connection_detail(instance_id: int) -> ResponseReturnValue:
         )
     jobs, pagination = connection_jobs(
         connection,
-        page=request.args.get('page', 1, type=int) or 1,
-        per_page=request.args.get('per_page', 5, type=int) or 5,
+        page=args.get('page', 1, type=int) or 1,
+        per_page=args.get('per_page', 5, type=int) or 5,
     )
     inventory_targets, inventory_pagination = bound_kubernetes_targets(
         connection,
-        page=request.args.get('inventory_page', 1, type=int) or 1,
-        per_page=request.args.get('inventory_per_page', 5, type=int) or 5,
+        page=args.get('inventory_page', 1, type=int) or 1,
+        per_page=args.get('inventory_per_page', 5, type=int) or 5,
     )
     template = (
         'integrations/orchestration/configuration_automation/providers/ansible/_detail_inventory.html'
         if is_htmx_request() and htmx_target() == 'ansible-inventory-registry'
         else 'integrations/orchestration/configuration_automation/providers/ansible/detail.html'
     )
+    if refresh:
+        template = 'integrations/orchestration/configuration_automation/providers/ansible/_detail_workspace.html'
+    elif is_htmx_request() and htmx_target() == 'ansible-validation-content':
+        template = 'integrations/orchestration/configuration_automation/providers/ansible/_detail_validation.html'
     return render_template(
         template,
+        validation_view=args.get('validation_view', 'capabilities'),
+        operation_feedback=operation_feedback,
+        notification_context=get_navigation_notification_context(user_id=int(current_user.id)) if refresh else None,
         connection=connection,
         source=connection.metadata_json or {},
         source_posture=source_posture,
@@ -555,7 +578,7 @@ def ansible_revalidate_source(instance_id: int) -> ResponseReturnValue:
         state = 'warning'
         message = str(exc)
         event_type = 'ansible_source_revalidation_blocked'
-    record_operational_activity(
+    feedback = record_operational_activity(
         user_id=int(current_user.id),
         event_type=event_type,
         status=state,
@@ -565,8 +588,10 @@ def ansible_revalidate_source(instance_id: int) -> ResponseReturnValue:
         action_label='Review Validation',
         action_icon='scan-search',
         metadata={'provider': 'ansible', 'instance_id': instance_id},
-        queue_feedback=True,
+        queue_feedback=not is_htmx_request(),
     )
+    if is_htmx_request():
+        return _render_ansible_connection_detail(instance_id, operation_feedback=feedback)
     return redirect(url_for('integrations.ansible_connection_detail', instance_id=instance_id) + '#validation')
 
 

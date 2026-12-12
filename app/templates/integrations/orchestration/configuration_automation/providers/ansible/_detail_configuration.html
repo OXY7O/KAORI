@@ -2,18 +2,18 @@
 {% set can_configure = current_user.is_authenticated and current_user.has_permission("integrations.manage") %}
 {% set readiness = connection.readiness_status or "validation_required" %}
 {% set summary_items = [
-    ("Canonical Identity", "#" ~ connection.id ~ " · " ~ connection.name, "Stable audit and binding identity"),
-    ("Environment", connection.environment|replace("_", " ")|title, "Coverage and policy context"),
-    ("Ansible Core / Runner", (source.ansible_core_version or "Unknown") ~ " / " ~ (source.ansible_runner_version or "Unknown"), "Registered automation toolchain"),
-    ("Kubespray Release", source.kubespray_release or "Unknown", "Pinned Kubernetes lifecycle release")
+    ("Canonical Identity", "#" ~ connection.id ~ " · " ~ connection.name, "Stable identity for audit and binding"),
+    ("Environment", connection.environment|replace("_", " ")|title, "Environment coverage and policy context"),
+    ("Ansible Core / Runner", (source.ansible_core_version or "Unknown") ~ " / " ~ (source.ansible_runner_version or "Unknown"), "Registered Ansible execution toolchain"),
+    ("Kubespray Release", source.kubespray_release or "Unknown", "Pinned Kubespray lifecycle release")
 ] %}
 {% set evidence_items = [
-    ("git-branch", "brand", "Git Repository", source.source_repository or "Not Registered", "Git defines the automation source."),
-    ("git-commit", "brand", "Git Commit SHA", source.source_sha or "Not Registered", "Registered immutable source revision."),
-    ("git-merge", "info", "Git Tree SHA", evidence.tree_sha or "Not Checked", "Committed source validation evidence."),
-    ("container", "info", "Execution Environment", source.execution_environment_digest or "Not Provided", "Runtime qualification required.")
+    ("git-branch", "brand", "Git Repository", source.source_repository or "Not Registered", "Git defines the reviewed automation source."),
+    ("git-commit", "brand", "Git Commit SHA", source.source_sha or "Not Registered", "Immutable revision of the registered source."),
+    ("git-merge", "info", "Git Tree SHA", evidence.tree_sha or "Not Checked", "Committed Git source validation evidence."),
+    ("container", "info", "Execution Environment", source.execution_environment_digest or "Not Provided", "Image reference requires runtime qualification.")
 ] %}
-{% set flow_items = [('Configure', 'Set identity, source, and toolchain.', 'settings-2'), ('Validate', 'Verify Git source and version policy.', 'badge-check'), ('Admit', 'Qualify runtime, access, and approvals.', 'lock-keyhole'), ('Observe', 'Record execution and lifecycle evidence.', 'activity')] %}
+{% set flow_items = [('Configure', 'Set identity, source, and toolchain pins.', 'settings-2'), ('Validate', 'Verify Git objects and version policy.', 'badge-check'), ('Admit', 'Qualify runtime, access and approvals.', 'lock-keyhole'), ('Observe', 'Record execution and lifecycle evidence.', 'activity')] %}
 {% set operational_metadata = [
     "Profile · Kubernetes Lifecycle / Kubespray",
     "Worker Queue · automation",

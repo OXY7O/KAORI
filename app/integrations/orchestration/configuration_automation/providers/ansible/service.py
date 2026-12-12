@@ -383,7 +383,9 @@ def build_operation_registry(
             'key': 'source-validation',
             'label': 'Source Validation',
             'scope': 'Git Source',
-            'reason': 'Reviewed Git objects and version pins match.' if posture['source_checked'] else 'Source validation required.',
+            'reason': 'Reviewed Git objects and version pins match.'
+            if posture['source_checked']
+            else 'Source validation required.',
             'status': 'ready' if posture['source_checked'] else posture['source_tone'],
             'status_label': posture['source_label'],
             'execution_authorized': False,
@@ -430,7 +432,7 @@ def build_operation_registry(
     matched = [
         row
         for row in rows
-        if not needle or needle in f"{row['label']} {row['reason']} {row.get('search_terms', '')}".casefold()
+        if not needle or needle in f'{row["label"]} {row["reason"]} {row.get("search_terms", "")}'.casefold()
     ]
     paged_rows, pagination = paginate_sequence(matched, page=page, per_page=per_page)
     return {

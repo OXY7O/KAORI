@@ -237,15 +237,15 @@ def test_rendered_validation_status_tracks_committed_evidence(state):
     assert 'data-kaori-readiness-explanation' in rendered
     assert 'Source and host checks.' in rendered
     assert 'Execution approval.' in rendered
-    assert 'Source, host facts and approval are separate.' in rendered
+    assert 'Git validation verifies source; host qualification and execution approval require separate evidence.' in rendered
     if state == 'source_checked':
-        assert 'Qualify non-production Linux hosts.' in rendered
+        assert 'Register and qualify existing non-production Linux hosts before collecting remote facts.' in rendered
         assert 'Only existing, non-production self-managed Linux hosts may be qualified.' in rendered
     else:
         assert 'Revalidate the approved Git source.' in rendered
     assert 'data-kaori-ansible-capability-registry' in rendered
     assert 'data-kaori-ansible-validation-content' in rendered
-    assert 'data-kaori-tab-variant="content-tabs-controlled"' in rendered
+    assert 'data-kaori-tab-variant="framed-workspace-v2-server"' in rendered
     assert 'validation_view=preflight' in rendered
     assert 'validation_view=compatibility' in rendered
     assert 'ansible-capability-source-validation' in rendered
@@ -265,6 +265,10 @@ def test_rendered_validation_status_tracks_committed_evidence(state):
     assert 'Plan, Approval &amp; Change Window' in rendered
     assert rendered.count('Blocked') >= 9
     assert 'Revalidate Source' in rendered
+    assert 'hx-target="#ansible-connection-workspace"' in rendered
+    assert 'hx-indicator="#ansible-validation-loading"' in rendered
+    assert 'hx-disabled-elt="button"' in rendered
+    assert 'hx-post=' in rendered
     assert 'csrf_token' in rendered
     assert 'No approved' in rendered
     if state != 'source_checked':

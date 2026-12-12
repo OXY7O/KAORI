@@ -287,15 +287,15 @@ def test_frontpage_choose_form_and_four_tab_detail_render_with_violet_components
     assert 'data-kaori-authority-boundary-metadata' in configuration
     assert 'Execution · Blocked' in configuration
     assert 'Source validation does not authorize SSH or Kubernetes mutation.' in configuration
-    assert 'Stable audit and binding identity' in configuration
-    assert 'Coverage and policy context' in configuration
+    assert 'Stable identity for audit and binding' in configuration
+    assert 'Environment coverage and policy context' in configuration
     assert 'Canonical identity, source trust, access boundaries, and operational ownership' in configuration
     assert 'Git defines; Ansible executes; KAORI governs evidence and audit.' in configuration
-    assert 'Set identity, source, and toolchain.' in configuration
-    assert 'Verify Git source and version policy.' in configuration
-    assert 'Qualify runtime, access, and approvals.' in configuration
+    assert 'Set identity, source, and toolchain pins.' in configuration
+    assert 'Verify Git objects and version policy.' in configuration
+    assert 'Qualify runtime, access and approvals.' in configuration
     assert 'Record execution and lifecycle evidence.' in configuration
-    assert 'Runtime qualification required.' in configuration
+    assert 'Image reference requires runtime qualification.' in configuration
     assert 'Kubespray Preflight &amp; Plan Readiness' in detail
     assert '10 Gates' in detail
     assert 'Review-Only Plan Evidence' in detail
@@ -318,7 +318,7 @@ def test_registry_does_not_read_live_runner_or_fabricate_inventory() -> None:
         for banned in ('ansible_runner.run', 'requests.get(', 'subprocess.run', '.apply_async('):
             assert banned not in source
     assert 'integration_instance_id=connection.id' in service
-    detail = (ROOT / 'app/templates/' / DETAIL).read_text()
+    detail = (ROOT / 'app/templates/' / DETAIL.replace('detail.html', '_detail_workspace.html')).read_text()
     assert 'framed_workspace_tabs' in detail
     assert 'integrationWorkspaceTabs' in detail
     assert re.search(r'</section>\s*<section id="ansible-detail-tabs"', detail)

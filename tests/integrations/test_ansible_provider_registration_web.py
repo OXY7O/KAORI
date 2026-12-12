@@ -265,6 +265,20 @@ def test_choose_validate_save_manage_with_canonical_database(app):
         assert current.metadata_json['source_validation']['checked_files'] == 5
         assert current.metadata_json['execution_enabled'] is False
         assert current.metadata_json['mutation_authorized'] is False
+    partial_recheck = client.post(
+        f'/integrations/ansible/connections/{identity}/validate-source',
+        data={'csrf_token': source_token.group(1).decode()},
+        headers={
+            'HX-Request': 'true',
+            'HX-Target': 'ansible-connection-workspace',
+            'HX-Current-URL': f'http://localhost/integrations/ansible/connections/{identity}?tab=validation&validation_view=preflight',
+        },
+    )
+    assert partial_recheck.status_code == 200
+    assert b'id="ansible-connection-workspace"' in partial_recheck.data
+    assert b'hx-swap-oob="beforeend:#operational-toast-stack"' in partial_recheck.data
+    assert b'aria-current="page"' in partial_recheck.data
+    assert b'<html' not in partial_recheck.data
     # Reuse the existing provider-neutral navigation and detail resolver.
     orchestration = client.get('/integrations/orchestration')
     assert orchestration.status_code == 200
