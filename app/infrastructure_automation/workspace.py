@@ -186,7 +186,13 @@ def _committed_host_assets(
         .all()
     )
     return project_host_assets(
-        connection, assignments, page=page, per_page=per_page, query=query, role_filter=role_filter, ssh_filter=ssh_filter
+        connection,
+        assignments,
+        page=page,
+        per_page=per_page,
+        query=query,
+        role_filter=role_filter,
+        ssh_filter=ssh_filter,
     )
 
 

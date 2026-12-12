@@ -430,8 +430,7 @@
                                             <option value="" {% if not asset_role %}selected{% endif %}>All Roles</option>
                                             <option value="control_plane"
                                                     {% if asset_role == 'control_plane' %}selected{% endif %}>Control Plane</option>
-                                            <option value="worker"
-                                                    {% if asset_role == 'worker' %}selected{% endif %}>Worker</option>
+                                            <option value="worker" {% if asset_role == 'worker' %}selected{% endif %}>Worker</option>
                                         </select>
                                     </div>
                                     <div>
@@ -441,10 +440,8 @@
                                                 name="asset_ssh"
                                                 class="{{ table_ui.filter_select_classes() }}">
                                             <option value="" {% if not asset_ssh %}selected{% endif %}>All SSH Ports</option>
-                                            <option value="default"
-                                                    {% if asset_ssh == 'default' %}selected{% endif %}>Default (22)</option>
-                                            <option value="custom"
-                                                    {% if asset_ssh == 'custom' %}selected{% endif %}>Custom Port</option>
+                                            <option value="default" {% if asset_ssh == 'default' %}selected{% endif %}>Default (22)</option>
+                                            <option value="custom" {% if asset_ssh == 'custom' %}selected{% endif %}>Custom Port</option>
                                         </select>
                                     </div>
                                     <div>
