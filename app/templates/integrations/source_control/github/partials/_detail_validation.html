@@ -53,14 +53,7 @@
               hx-disabled-elt="button"
               hx-indicator="#github-validation-loading">
             {{ action_form.hidden_tag() }}
-            <button type="submit"
-                    {% if validation_job and validation_job.is_active %}disabled{% endif %}
-                    class="{{ action_button.classes('primary') }}">
-                <i data-lucide="{{ 'loader-circle' if validation_job and validation_job.is_active else 'scan-search' }}"
-                   class="h-4 w-4{% if validation_job and validation_job.is_active %} animate-spin{% endif %}"
-                   aria-hidden="true"></i>
-                {{ 'Validation Running' if validation_job and validation_job.is_active else 'Run Full Validation' }}
-            </button>
+            {{ action_button.validation_submit(active=validation_job and validation_job.is_active) }}
         </form>
     {% endcall %}
     {{ validation_poller.render(validation_job and validation_job.is_active,

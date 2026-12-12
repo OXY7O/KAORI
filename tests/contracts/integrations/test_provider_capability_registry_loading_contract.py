@@ -85,3 +85,28 @@ def test_provider_capability_registry_guides_are_title_adjacent_and_unique() -> 
     assert header.count('info_tip.render(') == 1
     assert header.index('Connection and Readiness</h2>') < header.index('info_tip.render(')
     assert "placement='right', variant='guide'" in header
+
+
+def test_equivalent_provider_validation_actions_share_button_contract() -> None:
+    root = ROOT / 'app/templates/integrations'
+    paths = (
+        'orchestration/container_orchestrator/providers/kubernetes/partials/_capability_workspace.html',
+        'observability/alert_source/providers/alertmanager/partials/_detail_validation_content.html',
+        'observability/metrics_source/partials/_detail_validation_content.html',
+        'registry/providers/harbor/partials/_detail_validation.html',
+        'secrets_management/vault/partials/_detail_validation.html',
+        'storage/object_storage/providers/minio/partials/_detail_validation.html',
+        'source_control/github/partials/_detail_validation.html',
+        'secrets_management/openbao/detail.html',
+        'orchestration/configuration_automation/providers/ansible/_detail_validation.html',
+    )
+    for path in paths:
+        source = (root / path).read_text(encoding='utf-8')
+        assert source.count('action_button.validation_submit(') == 1, path
+    button = (ROOT / 'app/templates/components/action_button.html').read_text(encoding='utf-8')
+    assert "'Run Full Validation', 'Validation Running'" in button
+    assert 'disabled:cursor-wait disabled:opacity-70' in button
+    ansible = (root / paths[-1]).read_text(encoding='utf-8')
+    assert 'connection_validation_header.render(' in ansible
+    assert 'provider_job_status.render_request(' in ansible
+    assert 'data-kaori-request-status="ansible-validation-request-status"' in ansible

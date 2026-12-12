@@ -56,13 +56,17 @@
                 {% if active.full_validation or active.runtime_refresh %}
                     <p class="text-sm text-content-secondary" role="status">Observation in progress. Refresh this page after the worker completes.</p>
                 {% endif %}
-                {% for operation, label in [("validate", "Validate Connection"), ("refresh", "Runtime Refresh")] %}
+                {% for operation, label in [("validate", "Run Full Validation"), ("refresh", "Runtime Refresh")] %}
                     <form method="post"
                           action="{{ url_for('openbao.validate_connection', instance_id=row.id, operation=operation) }}">
                         <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-                        <button type="submit"
-                                class="{{ action_button.classes('secondary') }}"
-                                {% if active.full_validation or active.runtime_refresh or not row.enabled %}disabled{% endif %}>{{ label }}</button>
+                        {% if operation == 'validate' %}
+                            {{ action_button.validation_submit(active=active.full_validation, disabled=active.runtime_refresh or not row.enabled) }}
+                        {% else %}
+                            <button type="submit"
+                                    class="{{ action_button.classes('secondary') }}"
+                                    {% if active.full_validation or active.runtime_refresh or not row.enabled %}disabled{% endif %}>{{ label }}</button>
+                        {% endif %}
                     </form>
                 {% endfor %}
             </div>
