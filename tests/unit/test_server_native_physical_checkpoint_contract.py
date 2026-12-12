@@ -169,3 +169,40 @@ def test_physical_replay_matches_observed_source_major():
     assert 'test "$(cat "$work/data/PG_VERSION")" = "$4"' in source
     assert 'proof "$db_admin" "$original_system" "$cluster" "$pg_major"' in source
     assert 'SHOW server_version_num' in source
+
+
+@pytest.mark.parametrize('case', ['exact', 'extra', 'missing'])
+def test_physical_network_inventory_ignores_only_empty_records(case):
+    command = r"""
+set -Eeuo pipefail
+source "$1"
+case_name="$2"
+project=kaori-app-cloud
+KAORI_NETWORK_NAME="$project"
+fail() { echo "$*" >&2; exit 1; }
+docker() {
+  case "$1 $2" in
+    'ps --filter') printf '%s\n' postgres redis secret-store ;;
+    'network inspect')
+      # Docker adds a newline after the Go template's final println.
+      printf '%s\n' postgres-id redis-id
+      if [[ "$case_name" != missing ]]; then echo secret-store-id; fi
+      if [[ "$case_name" = extra ]]; then echo foreign-id; fi
+      printf '\n' ;;
+    *) return 99 ;;
+  esac
+}
+physical_infrastructure_identity() {
+  printf '%s\n' 'postgres-id true started 0' 'redis-id true started 0' 'secret-store-id true started 0'
+}
+query_db() { echo 0; }
+assert_native_physical_storage_only
+"""
+    result = subprocess.run(
+        ['bash', '-c', command, 'physical-network', str(SERVER / 'native-physical-checkpoint.sh'), case],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=5,
+    )
+    assert result.returncode == (0 if case == 'exact' else 1), result.stderr
