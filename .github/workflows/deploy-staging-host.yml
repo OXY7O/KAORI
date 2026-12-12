@@ -429,8 +429,11 @@ jobs:
 
   publication-reconciliation:
     name: Reconcile Public Publication
-    needs: deploy
+    needs: [admission, deploy]
     uses: ./.github/workflows/reconcile-staging-publication.yml
+    with:
+      accepted_sha: ${{ needs.admission.outputs.accepted_sha }}
+      image_ref: ${{ needs.admission.outputs.image_ref }}
     secrets:
       KAORI_HOST_SSH_PRIVATE_KEY: ${{ secrets.KAORI_HOST_SSH_PRIVATE_KEY }}
       KAORI_HOST_SSH_PASSPHRASE: ${{ secrets.KAORI_HOST_SSH_PASSPHRASE }}

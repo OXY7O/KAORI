@@ -172,8 +172,171 @@ For a normal post-migration publication, locate the already-healthy KAORI web co
 
 ```bash
 KAORI_WEB="$(docker ps -q \
+  --filter label=com.docker.compose.project=kaori-app-cloud \
+  --filter label=com.docker.compose.service=web)"
+[[ -n "$KAORI_WEB" && "$KAORI_WEB" != *
+
+bash ./publish-container.sh \
+  --site-id kaori \
+  --domain app.kaori.cloud \
+  --container "$KAORI_WEB" \
+  --alias kaori-web \
+  --port 5000 \
+  --health-path /health/ready \
+  --tls true \
+  --websocket false \
+  --client-max-body-size 25m
+```
+
+The repository file `sites/kaori.env.example` documents the resulting registration. The apex `kaori.cloud` is reserved for the separate KAORI website; do not redirect the apex to the app. During cutover, preserve the former apex registration and its certificate-renewal path until the website is published, or explicitly retire the old lineage through a separate reviewed edge operation. The new app registration replaces site ID `kaori` only after app HTTPS readiness has been proven. After a future KAORI web-container recreation, locate the new healthy web container and rerun the same `publish-container.sh` command; KAORI deployment itself remains unaware of the public edge.
+
+## Governed staging publication reconciliation
+
+The repository keeps KAORI application deployment and public publication as separate operations.
+
+For staging/UAT, `.github/workflows/reconcile-staging-publication.yml` is the publication authority. It is called after the existing protected staging deployment job succeeds, with its accepted source and immutable image. Manual dispatch is limited to the current qualified native runtime on protected `kaori/staging`.
+
+The reconciliation workflow:
+
+1. requires the staging Environment to select `/opt/kaori/targets/kaori-app-cloud`; obsolete and distinct targets are refused before SSH;
+2. opens the existing pinned-SSH trust boundary; the host identity must already have access to the native root-owned qualification and lifecycle lock without exporting custody to CI;
+3. holds the existing native lifecycle lock and verifies the current qualification, profile, release identity and absence of pending native transitions;
+4. locates exactly one healthy `kaori-app-cloud` / `web` container with the qualified immutable image and source, and verifies the existing `app.kaori.cloud` registration;
+5. invokes `/opt/shared-edge/runtime/publish-container.sh` and `/opt/shared-edge/runtime/apply.sh`, which perform the existing independent Shared Edge verification;
+6. reports publication success separately from application release state and human UAT.
+
+This is publication-only; it does not admit the native upgrade or activate automatic staging under #6282.
+
+This separation is intentional. A successful application deployment remains valid even if independent public publication fails. Publication failure must be visible and repairable, but it must not rewrite KAORI release state or trigger an image/database rollback by itself.
+
+The workflow also supports a manual `workflow_dispatch` rerun. Use that only to reconcile the currently healthy KAORI web container after an edge/publication failure; it does not redeploy KAORI.
+
+### Manual recovery remains valid
+
+If an operator needs to recover publication directly on the VPS, use the same documented commands:
+
+```bash
+cd /opt/shared-edge/runtime
+
+KAORI_WEB="$(docker ps -q \
   --filter label=com.docker.compose.project=kaori-production \
   --filter label=com.docker.compose.service=web | head -n1)"
+
+bash ./publish-container.sh \
+  --site-id kaori \
+  --domain app.kaori.cloud \
+  --container "$KAORI_WEB" \
+  --alias kaori-web \
+  --port 5000 \
+  --health-path /health/ready \
+  --tls true \
+  --websocket false \
+  --client-max-body-size 25m
+
+bash ./apply.sh
+```
+
+The automated and manual paths deliberately call the same shared-edge authorities. Do not add `edge-public` to KAORI Compose to avoid this reconciliation step.
+
+## One-time migration from the current KAORI-owned edge
+
+The current VPS already has KAORI-owned Nginx/Certbot and an existing trusted certificate lineage.
+
+`kaori-cutover-example.sh` is intentionally KAORI-specific and exists only for this one-time migration example. It:
+
+1. verifies the current KAORI web container is healthy;
+2. preserves the existing `kaori-vps-letsencrypt` certificate lineage when available;
+3. attaches only the KAORI web frontend to `edge-public`;
+4. creates the `kaori.cloud` registration;
+5. stops only the legacy KAORI Nginx/Certbot containers;
+6. starts and verifies the standalone edge;
+7. restarts the legacy edge if the standalone cutover fails.
+
+Run this only after the new KAORI release that no longer owns public edge services is deployed and healthy.
+
+## n8n is only a second-consumer example
+
+n8n is **not part of KAORI**.
+
+The example demonstrates that an unrelated application can use the same standalone public gateway:
+
+```text
+auto.kaori.cloud
+    ↓
+standalone Nginx
+    ↓
+edge-public
+    ↓
+n8n:5678
+    ↓
+independent n8n application
+```
+
+The planned public domain is `auto.kaori.cloud`. The n8n application must be deployed and healthy independently before it is published.
+
+For a reverse-proxied HTTPS deployment, configure the n8n application itself with values appropriate to its own stack, for example:
+
+```dotenv
+N8N_HOST=auto.kaori.cloud
+N8N_PORT=5678
+N8N_PROTOCOL=https
+N8N_EDITOR_BASE_URL=https://auto.kaori.cloud
+N8N_WEBHOOK_URL=https://auto.kaori.cloud/
+N8N_PROXY_HOPS=1
+```
+
+Then publish only the n8n frontend container:
+
+```bash
+bash ./publish-container.sh \
+  --site-id n8n \
+  --domain auto.kaori.cloud \
+  --container <n8n-container> \
+  --alias n8n \
+  --port 5678 \
+  --health-path /healthz \
+  --tls true \
+  --websocket true \
+  --client-max-body-size 50m
+
+bash ./apply.sh
+```
+
+The repository file `sites/n8n.env.example` is reference documentation only. KAORI CI, deployment, runtime, and release do not depend on it.
+
+## Security properties
+
+The reference keeps the important ingress controls from the previous KAORI-owned edge:
+
+- immutable Nginx and Certbot images;
+- no Docker socket mounted into Nginx or Certbot;
+- read-only Nginx root filesystem;
+- dropped Linux capabilities with only required runtime capabilities restored;
+- unknown Host/SNI rejection;
+- unknown HTTP Host rejection;
+- unknown TLS SNI rejection;
+- TLS 1.2/1.3;
+- HSTS;
+- ACME HTTP-01;
+- certificate renewal dry-run;
+- Nginx configuration validation before reload;
+- certificate state writable only by Certbot and read-only to Nginx.
+
+## Scope rule
+
+Do not add an application to KAORI because it uses this gateway.
+
+The relationship is:
+
+```text
+KAORI ─┐
+n8n   ─┼─ optional publication → standalone public edge
+App N ─┘
+```
+
+Each application keeps its own lifecycle, data, deployment, health checks, rollback, and ownership.
+\n'* ]] || exit 1
+[[ "$(docker inspect --format '{{.State.Health.Status}}' "$KAORI_WEB")" = healthy ]] || exit 1
 
 bash ./publish-container.sh \
   --site-id kaori \
@@ -217,8 +380,125 @@ If an operator needs to recover publication directly on the VPS, use the same do
 cd /opt/shared-edge/runtime
 
 KAORI_WEB="$(docker ps -q \
-  --filter label=com.docker.compose.project=kaori-production \
-  --filter label=com.docker.compose.service=web | head -n1)"
+  --filter label=com.docker.compose.project=kaori-app-cloud \
+  --filter label=com.docker.compose.service=web)"
+[[ -n "$KAORI_WEB" && "$KAORI_WEB" != *
+
+bash ./publish-container.sh \
+  --site-id kaori \
+  --domain app.kaori.cloud \
+  --container "$KAORI_WEB" \
+  --alias kaori-web \
+  --port 5000 \
+  --health-path /health/ready \
+  --tls true \
+  --websocket false \
+  --client-max-body-size 25m
+
+bash ./apply.sh
+```
+
+The automated and manual paths deliberately call the same shared-edge authorities. Do not add `edge-public` to KAORI Compose to avoid this reconciliation step.
+
+## One-time migration from the current KAORI-owned edge
+
+The current VPS already has KAORI-owned Nginx/Certbot and an existing trusted certificate lineage.
+
+`kaori-cutover-example.sh` is intentionally KAORI-specific and exists only for this one-time migration example. It:
+
+1. verifies the current KAORI web container is healthy;
+2. preserves the existing `kaori-vps-letsencrypt` certificate lineage when available;
+3. attaches only the KAORI web frontend to `edge-public`;
+4. creates the `kaori.cloud` registration;
+5. stops only the legacy KAORI Nginx/Certbot containers;
+6. starts and verifies the standalone edge;
+7. restarts the legacy edge if the standalone cutover fails.
+
+Run this only after the new KAORI release that no longer owns public edge services is deployed and healthy.
+
+## n8n is only a second-consumer example
+
+n8n is **not part of KAORI**.
+
+The example demonstrates that an unrelated application can use the same standalone public gateway:
+
+```text
+auto.kaori.cloud
+    ↓
+standalone Nginx
+    ↓
+edge-public
+    ↓
+n8n:5678
+    ↓
+independent n8n application
+```
+
+The planned public domain is `auto.kaori.cloud`. The n8n application must be deployed and healthy independently before it is published.
+
+For a reverse-proxied HTTPS deployment, configure the n8n application itself with values appropriate to its own stack, for example:
+
+```dotenv
+N8N_HOST=auto.kaori.cloud
+N8N_PORT=5678
+N8N_PROTOCOL=https
+N8N_EDITOR_BASE_URL=https://auto.kaori.cloud
+N8N_WEBHOOK_URL=https://auto.kaori.cloud/
+N8N_PROXY_HOPS=1
+```
+
+Then publish only the n8n frontend container:
+
+```bash
+bash ./publish-container.sh \
+  --site-id n8n \
+  --domain auto.kaori.cloud \
+  --container <n8n-container> \
+  --alias n8n \
+  --port 5678 \
+  --health-path /healthz \
+  --tls true \
+  --websocket true \
+  --client-max-body-size 50m
+
+bash ./apply.sh
+```
+
+The repository file `sites/n8n.env.example` is reference documentation only. KAORI CI, deployment, runtime, and release do not depend on it.
+
+## Security properties
+
+The reference keeps the important ingress controls from the previous KAORI-owned edge:
+
+- immutable Nginx and Certbot images;
+- no Docker socket mounted into Nginx or Certbot;
+- read-only Nginx root filesystem;
+- dropped Linux capabilities with only required runtime capabilities restored;
+- unknown Host/SNI rejection;
+- unknown HTTP Host rejection;
+- unknown TLS SNI rejection;
+- TLS 1.2/1.3;
+- HSTS;
+- ACME HTTP-01;
+- certificate renewal dry-run;
+- Nginx configuration validation before reload;
+- certificate state writable only by Certbot and read-only to Nginx.
+
+## Scope rule
+
+Do not add an application to KAORI because it uses this gateway.
+
+The relationship is:
+
+```text
+KAORI ─┐
+n8n   ─┼─ optional publication → standalone public edge
+App N ─┘
+```
+
+Each application keeps its own lifecycle, data, deployment, health checks, rollback, and ownership.
+\n'* ]] || exit 1
+[[ "$(docker inspect --format '{{.State.Health.Status}}' "$KAORI_WEB")" = healthy ]] || exit 1
 
 bash ./publish-container.sh \
   --site-id kaori \
