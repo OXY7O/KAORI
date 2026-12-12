@@ -1,7 +1,6 @@
 {% import "integrations/components/_provider_setup_reference.html" as setup_reference %}
 {% import "integrations/components/_record_detail_modal.html" as record_detail_modal %}
 {% import "integrations/components/_provider_capability_detail.html" as capability_detail %}
-{% import "components/workspace_tabs.html" as workspace_tabs %}
 {% set policy_tabs = [('baseline', 'Baseline Validation', 'shield-check'), ('mounts', 'Mount Discovery', 'database'), ('metadata', 'KV v2 Metadata', 'key-round')] %}
 <div x-data="{ activeTab: 'baseline', setTab(tab) { this.activeTab = tab; }, moveTab(currentTab, direction, prefix) { const tabs = ['baseline', 'mounts', 'metadata']; const currentIndex = tabs.indexOf(currentTab); const nextIndex = direction === 'home' ? 0 : (direction === 'end' ? tabs.length - 1 : (currentIndex + direction + tabs.length) % tabs.length); this.activeTab = tabs[nextIndex]; this.$nextTick(() => document.getElementById(prefix + '-tab-' + tabs[nextIndex])?.focus()); } }">
     <section class="overflow-hidden rounded-xl border border-outline-default bg-surface-card"
@@ -15,7 +14,7 @@
         ], dialog_id='vault-policy-examples-modal') }}
     </section>
     {% set policy_navigation %}
-        {{ workspace_tabs.render(policy_tabs, prefix='vault-policy', aria_label='Vault Policy Example Sections') }}
+        {{ setup_reference.navigation(policy_tabs, prefix='vault-policy', aria_label='Vault Policy Example Sections') }}
     {% endset %}
     {% set baseline_hcl -%}
         # Attach to the approved KAORI AppRole.

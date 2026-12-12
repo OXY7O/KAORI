@@ -32,8 +32,7 @@ url_for("integrations.ansible_connection_configure", instance_id=connection.id) 
 operational_metadata=operational_metadata,
 setup_reference_template="integrations/orchestration/configuration_automation/providers/ansible/_minimum_validation_setup.html",
 setup_reference_context={
-    "source_label": source_posture.source_label,
-    "workspace_url": url_for("platform_operations.infrastructure_automation.index", connection_id=connection.id) if can_configure else none
+"workspace_url": url_for("platform_operations.infrastructure_automation.index", connection_id=connection.id) if can_configure else none
 },
 contract_description="Review registered identity and toolchain pins. No credentials or raw inventory stored.",
 evidence_description="Committed Git proof and image reference; no live provider request.",

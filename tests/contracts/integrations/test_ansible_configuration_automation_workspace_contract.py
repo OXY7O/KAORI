@@ -147,9 +147,7 @@ def test_frontpage_choose_form_and_four_tab_detail_render_with_violet_components
     assert 'truncate font-mono' in allowed_configuration
     for character in ('a', 'b'):
         assert character * 40 in allowed_configuration
-    assert allowed_configuration.count('Copy Evidence') >= 1
-    assert f'Git Commit SHA: {"a" * 40}' in allowed_configuration
-    assert f'Git Tree SHA: {"b" * 40}' in allowed_configuration
+    assert allowed_configuration.count('Copy Access Checklist') >= 2
     assert 'data-kaori-dialog-integrated-navigation' in allowed_configuration
     assert 'id="ansible-setup-tab-source"' in allowed_configuration
     assert 'id="ansible-setup-tab-execution"' in allowed_configuration
@@ -157,18 +155,19 @@ def test_frontpage_choose_form_and_four_tab_detail_render_with_violet_components
     assert 'aria-controls="ansible-setup-panel-execution"' in allowed_configuration
     guide = allowed_configuration.split('id="ansible-minimum-validation-setup-dialog"', 1)[1].split('</dialog>', 1)[0]
     assert guide.count('data-kaori-provider-capability-technical-check') == 2
-    assert guide.count('Registered Source Evidence') == 1
+    assert 'Registered Source Evidence' not in guide
+    assert 'Baseline · Source Validation' in guide
+    assert 'data-kaori-tab-variant="compact-segmented"' in guide
     assert 'data-kaori-provider-setup-reference="ansible"' in allowed_configuration
     assert 'data-kaori-ansible-source-validation-boundary' in guide
     assert 'data-kaori-ansible-execution-boundary' in guide
-    assert 'Execution Preparation Checklist' in guide
+    assert 'Remote Execution · Minimum Access Checklist' in guide
     assert 'data-kaori-ansible-setup-workspace-action' in guide
     assert 'Open Infrastructure Automation' in guide
-    assert 'Git Source · ' in guide
-    assert 'Copy Checklist' in guide
+    assert 'Copy Access Checklist' in guide
     assert 'Do not bypass runtime admission' in guide
-    assert 'Git Commit SHA: ' in guide
-    assert 'Git Tree SHA: ' in guide
+    assert 'GitHub token / GitHub App: not required.' in guide
+    assert 'Kubernetes RBAC / kubeconfig: not required.' in guide
     assert 'Execution Environment: ' not in guide
     assert 'x-show="activeTab === \'source\'"' in guide
     assert 'x-show="activeTab === \'execution\'"' in guide

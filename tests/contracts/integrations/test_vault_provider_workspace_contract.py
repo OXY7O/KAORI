@@ -466,7 +466,7 @@ def test_vault_policy_guide_and_capability_explorer_reuse_shared_kaori_contracts
     assert 'integrations/components/_record_detail_modal.html' in policy
     assert 'integrations/components/_provider_setup_reference.html' in policy
     assert 'setup_reference.summary(' in policy
-    assert 'components/workspace_tabs.html' in policy
+    assert 'setup_reference.navigation(' in policy
     assert 'navigation_html=policy_navigation' in policy
     assert policy.count('capability_detail.verification_panel(') == 3
     for tab in ('baseline', 'mounts', 'metadata'):

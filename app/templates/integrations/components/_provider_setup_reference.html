@@ -1,3 +1,4 @@
+{% import "components/segmented_tabs.html" as segmented_tabs %}
 {# Compact setup-reference summary from the existing provider reference pattern. #}
 {% macro summary(icon, title, description, action_label, summaries, dialog_id=none, open_expression=none) -%}
     <header class="flex flex-col gap-3 border-b border-outline-subtle bg-surface-hover px-4 py-3 sm:flex-row sm:items-start sm:justify-between">
@@ -25,5 +26,11 @@
                 <p class="mt-1 text-xs leading-5 text-content-secondary">{{ helper }}</p>
             </div>
         {% endfor %}
+    </div>
+{%- endmacro %}
+
+{% macro navigation(tabs, prefix, aria_label) -%}
+    <div class="py-3" data-kaori-provider-setup-navigation>
+        {{ segmented_tabs.render(tabs, prefix=prefix, aria_label=aria_label, fill=true, alpine=true) }}
     </div>
 {%- endmacro %}
