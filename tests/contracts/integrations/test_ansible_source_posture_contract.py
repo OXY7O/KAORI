@@ -402,3 +402,55 @@ def test_qualification_registries_paginate_and_preserve_evidence_boundaries():
     assert filtered['pagination']['total_items'] == 2
     compatibility = ansible_service.build_qualification_registry(context, view='compatibility')
     assert [row['status_label'] for row in compatibility['rows']] == ['Review Only', 'Blocked']
+
+
+@pytest.mark.parametrize(
+    ('state', 'label'),
+    [('source_checked', 'Source Checked'), ('blocked', 'Source Blocked'), ('not_checked', 'Not Checked')],
+)
+def test_revalidation_response_updates_external_state_without_replacing_tab_controller(state, label):
+    from app.platform_operations.notifications.service import create_transient_feedback
+
+    app = create_app('testing')
+    connection = _connection(state=state)
+    connection.name = 'Kubespray Lab'
+    connection.readiness_status = 'validation_required'
+    connection.enabled = False
+    if state == 'not_checked':
+        connection.metadata_json['source_validation'] = None
+    posture = source_validation_posture(connection)
+    context: KubesprayReviewContext = {
+        'kubespray_preflight': build_kubespray_preflight(connection).presentation(),
+        'kubespray_execution_compatibility': {},
+        'kubespray_plan_currentness': {},
+    }
+    with app.test_request_context(
+        '/integrations/ansible/connections/12/validate-source',
+        method='POST',
+        headers={'HX-Request': 'true'},
+    ):
+        rendered = render_template(
+            _PARTIAL.replace('_detail_validation.html', '_validation_response.html'),
+            connection=connection,
+            source=connection.metadata_json,
+            source_posture=posture,
+            operation_registry=ansible_service.build_operation_registry(posture),
+            preflight_registry=ansible_service.build_qualification_registry(context, view='preflight'),
+            validation_view='preflight',
+            operation_feedback=create_transient_feedback(
+                status='success' if state == 'source_checked' else 'warning',
+                title='Ansible Source Validation',
+                message='Source evidence reviewed. Execution remains blocked.',
+            ),
+            **context,
+        )
+    assert 'id="ansible-connection-workspace"' not in rendered
+    assert 'id="ansible-validation-workspace"' in rendered
+    assert 'id="ansible-validation-tab-badge" hx-swap-oob="innerHTML" class="hidden">' + label in rendered
+    assert 'id="ansible-panel-configuration" hx-swap-oob="innerHTML"' in rendered
+    assert 'id="ansible-detail-hero"' in rendered
+    assert 'hx-swap-oob="outerHTML"' in rendered
+    assert 'id="ansible-validation-nav-preflight"' in rendered
+    assert 'aria-current="page"' in rendered
+    assert rendered.count('hx-swap-oob="beforeend:#operational-toast-stack"') == 1
+    assert 'Execution Blocked' in rendered

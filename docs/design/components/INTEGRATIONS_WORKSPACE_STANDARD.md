@@ -1475,7 +1475,7 @@ verification evidence belongs to the Source Validation capability detail,
 not an additional overview card. The registry includes the actual committed
 source status and review-only qualification from canonical preflight,
 compatibility and Plan-currentness projections. It never grants execution.
-Preflight displays the fixed 8+2 gates in one shared table and a separate
+Preflight displays the fixed 8+2 gates in a paginated shared table and a separate
 review-only Plan action card. Compatibility displays target candidate,
 registered release, policy and operation qualification. Do not manufacture
 permission or ready states for unimplemented operation admission. This is

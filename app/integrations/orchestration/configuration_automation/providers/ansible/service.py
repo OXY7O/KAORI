@@ -456,12 +456,13 @@ def build_qualification_registry(
     needle = query.casefold()
     rows: list[dict[str, Any]] = []
     if view == 'preflight':
-        for index, gate in enumerate(review_context['kubespray_preflight'].get('gates', [])):
+        preflight = review_context['kubespray_preflight']
+        for index, gate in enumerate(preflight.get('gates', [])):
             rows.append(
                 {
                     'key': gate['key'],
                     'label': gate['title'],
-                    'scope': 'Review Evidence' if index < 8 else 'Execution Governance',
+                    'scope': 'Review Evidence' if index < preflight['review_required_gates'] else 'Execution Governance',
                     'reason': gate['reason'],
                     'status': gate['state'],
                     'status_label': gate['state'].title(),

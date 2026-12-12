@@ -25,7 +25,7 @@ from app.integrations.source_control.source_control.providers.github.public_auto
     PublicSourceEvidence,
 )
 from app.models.integration import IntegrationBinding, IntegrationInstance
-from app.platform_operations.notifications.service import queue_transient_feedback
+from app.platform_operations.notifications.service import create_transient_feedback
 
 pytestmark = pytest.mark.skipif(
     not os.environ.get('TEST_DATABASE_URL', '').startswith('postgresql://'),
@@ -51,12 +51,15 @@ def app(monkeypatch):
     def fake_activity(**payload):
         # Use the real toast transport while isolating Audit persistence from
         # this database-backed registration test; policy is asserted separately.
-        if payload.get('queue_feedback'):
-            queue_transient_feedback(
-                status=payload['status'],
-                title=payload['title'],
-                message=payload['message'],
-            )
+        return create_transient_feedback(
+            status=payload['status'],
+            title=payload['title'],
+            message=payload['message'],
+            action_url=payload.get('action_url'),
+            action_label=payload.get('action_label', 'View details'),
+            action_icon=payload.get('action_icon', 'arrow-up-right'),
+            queue_feedback=payload.get('queue_feedback', False),
+        )
 
     monkeypatch.setattr(routes, 'record_operational_activity', fake_activity)
     monkeypatch.setattr(
