@@ -360,3 +360,60 @@ def test_request_submit_presentation_uses_shared_htmx_lifecycle() -> None:
     for event in ('afterRequest', 'responseError', 'sendError', 'timeout', 'sendAbort'):
         assert f"'htmx:{event}'" in runtime
     assert "button.setAttribute('aria-busy', String(busy))" in runtime
+
+
+def test_request_submit_resets_after_success_and_transport_failure() -> None:
+    program = r"""
+const assert = require('node:assert/strict')
+const fs = require('node:fs')
+const vm = require('node:vm')
+const handlers = new Map()
+const listen = (name, callback) => {
+    handlers.set(name, [...(handlers.get(name) || []), callback])
+}
+const document = {addEventListener: listen, body: {addEventListener: listen}}
+const window = {}
+vm.runInNewContext(fs.readFileSync(process.argv[1], 'utf8'), {document, window, console})
+const makeSpan = (...initial) => {
+    const classes = new Set(initial)
+    return {
+        classes,
+        classList: {
+            toggle: (name, force) => force ? classes.add(name) : classes.delete(name),
+        },
+    }
+}
+const idle = makeSpan('inline-flex')
+const busy = makeSpan('hidden')
+const attributes = new Map()
+const button = {
+    querySelector: (selector) => selector.includes('idle') ? idle : busy,
+    setAttribute: (name, value) => attributes.set(name, value),
+}
+const form = {
+    querySelector: () => button,
+    closest: (selector) => selector === 'form' ? form : null,
+}
+const fire = (name, xhr) => {
+    for (const callback of handlers.get(name) || []) callback({detail: {elt: form, xhr}})
+}
+for (const terminal of ['afterRequest', 'responseError', 'sendError', 'timeout', 'sendAbort']) {
+    const request = {}
+    fire('htmx:beforeSend', request)
+    assert.equal(attributes.get('aria-busy'), 'true')
+    assert(idle.classes.has('hidden'))
+    assert(busy.classes.has('inline-flex'))
+    fire('htmx:' + terminal, request)
+    assert.equal(attributes.get('aria-busy'), 'false')
+    assert(idle.classes.has('inline-flex'))
+    assert(busy.classes.has('hidden'))
+}
+"""
+    result = subprocess.run(
+        ['node', '-e', program, str(ROOT / 'app/static/js/application_shell.js')],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr

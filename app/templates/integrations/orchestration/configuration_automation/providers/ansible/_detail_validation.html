@@ -21,7 +21,7 @@
 }.get(next_gate.key, 'Review the current qualification evidence.') if next_gate else 'Review the Plan and execution approval.' %}
 {% set gate_summary = {
     'git_source': 'Approved Git source required.',
-    'target_classification': 'Existing non-production Linux hosts only.',
+    'target_classification': 'Existing self-managed non-prod Linux only.',
     'source_and_ee_admission': 'Trusted execution image required.',
     'host_identity': 'Trusted SSH and privilege required.',
     'host_facts': 'Current host facts required.',

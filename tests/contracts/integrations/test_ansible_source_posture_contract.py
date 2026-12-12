@@ -248,7 +248,7 @@ def test_rendered_validation_status_tracks_committed_evidence(state):
     assert 'Git validation verifies source integrity. Host facts and execution approval remain separate.' in rendered
     if state == 'source_checked':
         assert 'Register eligible self-managed Linux hosts.' in rendered
-        assert 'Existing non-production Linux hosts only.' in rendered
+        assert 'Existing self-managed non-prod Linux only.' in rendered
         assert 'Only existing, non-production self-managed Linux hosts may be qualified.' in rendered
     else:
         assert 'Revalidate the approved Git source.' in rendered
@@ -513,3 +513,40 @@ def test_ansible_registry_clear_filters_stays_in_header_with_title_guide(view, q
     assert 'htmx-indicator' in header
     assert ('data-kaori-clear-filters' in header) is bool(query)
     assert 'data-kaori-clear-filters' not in body
+
+
+@pytest.mark.parametrize(
+    'preflight_ready,enabled,permission,qualified,allowed',
+    [
+        (False, True, True, True, False),
+        (True, False, True, True, False),
+        (True, True, False, True, False),
+        (True, True, True, False, False),
+        (True, True, True, True, True),
+    ],
+)
+def test_detached_review_plan_preserves_all_submit_gates(preflight_ready, enabled, permission, qualified, allowed):
+    app = create_app('testing')
+    connection = _connection()
+    connection.enabled = enabled
+    with app.test_request_context('/integrations/ansible/connections/12'):
+        rendered = render_template(
+            _PARTIAL.replace('_detail_validation.html', '_review_plan.html'),
+            connection=connection,
+            kubespray_preflight={'state': 'ready_for_review' if preflight_ready else 'blocked'},
+            kubespray_execution_compatibility={
+                'operations': [
+                    {
+                        'operation': 'plan_review',
+                        'state': 'qualified_for_review' if qualified else 'blocked',
+                        'reason': 'Qualification required.',
+                    }
+                ]
+            },
+            kubespray_plan_currentness={},
+            can_generate_review_plan=permission and enabled,
+        )
+    assert '/plan-review' in rendered
+    assert 'csrf_token' in rendered
+    assert ('disabled aria-disabled="true"' not in rendered) is allowed
+    assert rendered.count('data-kaori-ansible-compact-plan') == 1
