@@ -104,6 +104,17 @@ insert synthetic proofs into the running application database.
 
 ## 3. Inspect the real committed setup
 
+Before registration, review Operations Center → Infrastructure Automation.
+The canonical level-3 navigation and Hero remain visible. Overview, the
+Kubernetes Lifecycle connection workspace, Hosts & Inventories, Plans and
+Runs & Evidence show only the shared provider setup blocker when no Ansible
+source connection is registered. The blocker links to Ansible Integrations;
+source registration does not authorize execution. The profile catalog and
+planned capability descriptions remain discoverable without a connection.
+After registration, committed operational content replaces the setup blocker;
+execution admission remains independent. Review light/dark and responsive
+navigation and confirm no operational controls appear before setup.
+
 Start at Integrations → Orchestration → Ansible. Register or update the
 existing eligible source-only connection using Validate Source and Save
 Changes. Approved repository and candidate pins are authoritative in
