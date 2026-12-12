@@ -281,6 +281,15 @@ def test_frontpage_choose_form_and_four_tab_detail_render_with_violet_components
     assert 'data-kaori-authority-boundary-metadata' in configuration
     assert 'Execution · Blocked' in configuration
     assert 'Source validation does not authorize SSH or Kubernetes mutation.' in configuration
+    assert 'Stable audit and binding identity' in configuration
+    assert 'Coverage and policy context' in configuration
+    assert 'Canonical identity, source trust, access boundaries, and operational ownership' in configuration
+    assert 'KAORI adds controlled access, history, correlation, reporting, and Activity Audit.' in configuration
+    assert 'Set identity, environment, Git source, and toolchain pins.' in configuration
+    assert 'Verify Git objects, source compatibility, and version policy.' in configuration
+    assert 'Qualify execution environment, inventory, credentials, and approvals.' in configuration
+    assert 'Persist execution history, diagnostics, and lifecycle evidence.' in configuration
+    assert 'Registered image reference; runtime qualification is separate.' in configuration
     assert 'Kubespray Preflight &amp; Plan Readiness' in detail
     assert '10 Gates' in detail
     assert 'Review-Only Plan Evidence' in detail

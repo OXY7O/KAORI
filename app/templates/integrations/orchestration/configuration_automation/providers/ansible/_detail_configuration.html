@@ -2,18 +2,18 @@
 {% set can_configure = current_user.is_authenticated and current_user.has_permission("integrations.manage") %}
 {% set readiness = connection.readiness_status or "validation_required" %}
 {% set summary_items = [
-    ("Canonical Identity", "#" ~ connection.id ~ " · " ~ connection.name, "Stable connection and audit identity."),
-    ("Environment", connection.environment|replace("_", " ")|title, "Non-production scope; not execution admission."),
-    ("Ansible Core / Runner", (source.ansible_core_version or "Unknown") ~ " / " ~ (source.ansible_runner_version or "Unknown"), "Candidate pins; worker not verified."),
-    ("Kubespray Release", source.kubespray_release or "Unknown", "Reviewed release; not a provisioned cluster.")
+    ("Canonical Identity", "#" ~ connection.id ~ " · " ~ connection.name, "Stable audit and binding identity"),
+    ("Environment", connection.environment|replace("_", " ")|title, "Coverage and policy context"),
+    ("Ansible Core / Runner", (source.ansible_core_version or "Unknown") ~ " / " ~ (source.ansible_runner_version or "Unknown"), "Registered automation toolchain"),
+    ("Kubespray Release", source.kubespray_release or "Unknown", "Pinned Kubernetes lifecycle release")
 ] %}
 {% set evidence_items = [
-    ("git-branch", "brand", "Git Repository", source.source_repository or "Not Registered", "Approved source; no live Git read."),
-    ("git-commit", "brand", "Git Commit SHA", source.source_sha or "Not Registered", "Pinned revision; profile review required."),
-    ("git-merge", "info", "Git Tree SHA", evidence.tree_sha or "Not Checked", "Git proof, not worker evidence."),
-    ("container", "warning", "Execution Environment", source.execution_environment_digest or "Not Provided", "Reference only; admission separate.")
+    ("git-branch", "brand", "Git Repository", source.source_repository or "Not Registered", "Git defines the automation source; KAORI retains normalized evidence and history."),
+    ("git-commit", "brand", "Git Commit SHA", source.source_sha or "Not Registered", "Registered immutable source revision."),
+    ("git-merge", "info", "Git Tree SHA", evidence.tree_sha or "Not Checked", "Committed source validation evidence."),
+    ("container", "info", "Execution Environment", source.execution_environment_digest or "Not Provided", "Registered image reference; runtime qualification is separate.")
 ] %}
-{% set flow_items = [('Register', 'Register reviewed Git source and toolchain pins.', 'git-commit'), ('Validate', 'Check Git objects and versions, not runtime.', 'shield-check'), ('Admit', 'Independent admission required.', 'lock-keyhole'), ('Observe', 'Correlate authorized evidence.', 'activity')] %}
+{% set flow_items = [('Configure', 'Set identity, environment, Git source, and toolchain pins.', 'settings-2'), ('Validate', 'Verify Git objects, source compatibility, and version policy.', 'badge-check'), ('Admit', 'Qualify execution environment, inventory, credentials, and approvals.', 'lock-keyhole'), ('Observe', 'Persist execution history, diagnostics, and lifecycle evidence.', 'activity')] %}
 {% set operational_metadata = [
     "Profile · Kubernetes Lifecycle / Kubespray",
     "Worker Queue · automation",
@@ -25,17 +25,17 @@
 readiness,
 summary_items,
 evidence_items,
-"Git defines; Ansible executes; KAORI governs evidence. Source validation does not authorize SSH or Kubernetes mutation.",
+"Git remains the source of truth for automation definitions; Ansible owns execution. KAORI adds controlled access, history, correlation, reporting, and Activity Audit.",
 flow_items,
-"Source changes need profile review; execution environment qualification is independent. Host and Kubernetes operations are not admitted.",
+"Configuration changes require source revalidation. Source validation does not authorize SSH or Kubernetes mutation.",
 url_for("integrations.ansible_connection_configure", instance_id=connection.id) if can_configure else none,
 operational_metadata=operational_metadata,
-contract_description="Review registered identity and toolchain pins. No credentials or raw inventory stored.",
-evidence_description="Committed Git proof and image reference; no live provider request.",
-guide_description="Inspect registered source and execution boundaries without inferring runtime readiness.",
+contract_description="Canonical identity, source trust, access boundaries, and operational ownership for this Ansible connection.",
+evidence_description="Registered Git source, immutable revision, validation evidence, and execution environment reference currently recorded in KAORI.",
+guide_description="Review the registered Ansible identity, source trust and access contract used by KAORI.",
 guide_items=[
 "Source Checked confirms reviewed public Git objects and version policy only; no GitHub token, SSH credential or Kubernetes RBAC is required for source validation.",
-"Runtime access requires independently qualified image provenance, worker, inventory and approvals.",
+"Connection registration does not replace independent runtime qualification, inventory and execution approval.",
 "Configure Connection supports validated updates for unused source-only records; dependent evidence requires governed migration."
 ],
 read_only_label="Immutable Source",
