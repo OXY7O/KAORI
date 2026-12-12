@@ -216,7 +216,12 @@ def test_selected_source_only_connection_renders_lifecycle_only():
         },
         'plan': {'state': 'not_generated', 'description': 'No review-only Plan.'},
         'can_inventory': True,
-        'assets': {'is_empty': True, 'state': 'blocked'},
+        'assets': {
+            'is_empty': True,
+            'state': 'blocked',
+            'rows': [],
+            'pagination': pagination_payload(build_pagination_window(total_items=0)),
+        },
         'inventory_store': {'state': 'not_recorded', 'description': 'No provider receipt.', 'fingerprint': None},
         'cluster_bindings': [],
         'can_jobs': True,
@@ -288,14 +293,26 @@ def test_tabs_preserve_scope_and_isolate_inventory_from_execution_history():
         'connection': connection,
         'repository': 'OXY7O/kaori-operations',
         'can_inventory': True,
-        'assets': {'is_empty': True, 'state': 'blocked'},
+        'assets': {
+            'is_empty': True,
+            'state': 'blocked',
+            'rows': [],
+            'pagination': pagination_payload(build_pagination_window(total_items=0)),
+        },
         'inventory_store': {'state': 'not_recorded', 'description': 'No provider receipt.', 'fingerprint': None},
         'cluster_bindings': [],
         'can_jobs': True,
         'jobs': [],
     }
     with app.test_request_context('/platform-operations/infrastructure-automation/'):
-        context = dict(total_connections=1, selected_connection_id=11, details=details)
+        details['source_state'] = 'checked'
+        context = dict(
+            total_connections=1,
+            selected_connection_id=11,
+            details=details,
+            pagination=pagination_payload(build_pagination_window(total_items=1)),
+            selected_query='',
+        )
         inventory = render_template(PARTIAL, active_tab='inventory', **context)
         executions = render_template(PARTIAL, active_tab='executions', **context)
     assert 'No Registered Hosts' in inventory
@@ -305,8 +322,16 @@ def test_tabs_preserve_scope_and_isolate_inventory_from_execution_history():
     assert 'data-kaori-table-header-actions' in inventory
     assert 'automation-host-registry-guide' in inventory
     assert 'data-kaori-automation-inventory-posture' in inventory
-    assert 'data-kaori-host-registration-onboarding' in inventory
-    assert 'Before You Register' in inventory
+    assert 'data-kaori-host-registration-onboarding' not in inventory
+    assert 'Before You Register' not in inventory
+    assert 'automation-hosts-heading' in inventory
+    assert 'automation-inventory-evidence-heading' in inventory
+    assert 'Source Checked' in inventory
+    assert 'No Provider Inventory Receipt' in inventory
+    assert 'data-kaori-canonical-registry-filter' in inventory
+    assert 'data-kaori-canonical-registry-footer' in inventory
+    assert 'name="asset_q"' in inventory
+    assert 'Management Endpoint' in inventory
     assert 'Inventory Evidence' in inventory
     assert 'No Automation Executions' not in inventory
     assert 'No Automation Executions' in executions
@@ -503,6 +528,13 @@ def test_host_registry_keeps_actions_and_endpoint_evidence_permission_scoped() -
         restricted = render_template(PARTIAL, active_tab='inventory', **context)
         details['can_inventory'] = True
         populated = render_template(PARTIAL, active_tab='inventory', **context)
+        details['assets'].update(
+            registered_count=1,
+            query='missing',
+            rows=[],
+            pagination=pagination_payload(build_pagination_window(total_items=0)),
+        )
+        filtered = render_template(PARTIAL, active_tab='inventory', **context)
         details['assets']['state'] = 'blocked'
         details['assets']['reason'] = 'Inventory is not qualified.'
         blocked = render_template(PARTIAL, active_tab='inventory', **context)
@@ -518,6 +550,14 @@ def test_host_registry_keeps_actions_and_endpoint_evidence_permission_scoped() -
     assert 'SSH Trust Required' in populated
     assert 'data-kaori-canonical-registry-footer' in populated
     assert 'Run Kubespray' not in populated
+    assert 'No Matching Hosts' in filtered
+    assert 'No Registered Hosts' not in filtered
+    assert 'Clear Filters' in filtered
+    assert 'name="asset_q" value="missing"' in filtered
+    assert 'data-kaori-canonical-registry-footer' in filtered
+    assert 'Registered Hosts' in filtered
+    assert 'control-01' not in filtered
+    assert '10.1.2.3' not in filtered
     assert 'data-kaori-host-registration-onboarding' not in populated
     assert 'data-kaori-host-registration-onboarding' not in blocked
     assert 'Not Qualified' in blocked

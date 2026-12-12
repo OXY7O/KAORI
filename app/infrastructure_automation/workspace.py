@@ -76,6 +76,7 @@ def project_host_assets(
     *,
     page: int = 1,
     per_page: int = _ASSET_PAGE_SIZE,
+    query: str = '',
 ) -> dict[str, Any]:
     """Project only qualified committed inventory, never SSH or Run readiness.
 
@@ -83,6 +84,7 @@ def project_host_assets(
     Missing, inconsistent, cross-scope, inactive and excessive membership fails
     closed without disclosing any endpoint in an unqualified scope.
     """
+    search = _bounded_query(query)
     empty_rows, empty_pagination = paginate_sequence([], page=page, per_page=per_page)
     if len(assignments) > _ASSET_LIMIT:
         return {
@@ -91,6 +93,7 @@ def project_host_assets(
             'reason': 'Inventory exceeds the approved review limit.',
             'fingerprint': None,
             'rows': empty_rows,
+            'query': search,
             'pagination': empty_pagination,
             'execution_authorized': False,
         }
@@ -102,6 +105,7 @@ def project_host_assets(
             'reason': review.reason,
             'fingerprint': None,
             'rows': empty_rows,
+            'query': search,
             'pagination': empty_pagination,
             'execution_authorized': False,
         }
@@ -118,12 +122,28 @@ def project_host_assets(
         }
         for assignment in ordered
     ]
-    rows, pagination = paginate_sequence(records, page=page, per_page=per_page)
+    needle = search.casefold()
+    matching = [
+        record
+        for record in records
+        if not needle
+        or any(
+            needle in value.casefold()
+            for value in (
+                str(record['name']),
+                str(record['role']).replace('_', ' '),
+                f"{record['address']}:{record['ssh_port']}",
+            )
+        )
+    ]
+    rows, pagination = paginate_sequence(matching, page=page, per_page=per_page)
     return {
         'is_empty': False,
         'state': review.state,
         'reason': review.reason,
         'fingerprint': review.inventory_fingerprint,
+        'registered_count': len(records),
+        'query': search,
         'role_counts': {
             'control_plane': sum(record['role'] == 'control_plane' for record in records),
             'worker': sum(record['role'] == 'worker' for record in records),
@@ -139,6 +159,7 @@ def _committed_host_assets(
     *,
     page: int = 1,
     per_page: int = _ASSET_PAGE_SIZE,
+    query: str = '',
 ) -> dict[str, Any]:
     """Bound all-member qualification to the chosen Ansible instance."""
     assignments = (
@@ -148,7 +169,7 @@ def _committed_host_assets(
         .limit(_ASSET_LIMIT + 1)
         .all()
     )
-    return project_host_assets(connection, assignments, page=page, per_page=per_page)
+    return project_host_assets(connection, assignments, page=page, per_page=per_page, query=query)
 
 
 def build_automation_workspace(
@@ -159,6 +180,7 @@ def build_automation_workspace(
     connection_id: int | None = None,
     asset_page: int = 1,
     asset_per_page: int = _ASSET_PAGE_SIZE,
+    asset_query: str = '',
     can_jobs: bool = False,
     can_inventory: bool = False,
 ) -> dict[str, Any]:
@@ -211,7 +233,7 @@ def build_automation_workspace(
             'job_total': scoped_jobs.count() if can_jobs else None,
             'remote_review': committed_remote_review_posture(selected).presentation() if can_jobs else None,
             'cluster_bindings': _cluster_bindings(selected) if can_inventory else [],
-            'assets': _committed_host_assets(selected, page=asset_page, per_page=asset_per_page)
+            'assets': _committed_host_assets(selected, page=asset_page, per_page=asset_per_page, query=asset_query)
             if can_inventory
             else None,
             'inventory_store': committed_inventory_receipt_review(selected).presentation() if can_inventory else None,
