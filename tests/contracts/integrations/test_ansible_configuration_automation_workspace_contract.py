@@ -162,6 +162,9 @@ def test_frontpage_choose_form_and_four_tab_detail_render_with_violet_components
     assert 'data-kaori-ansible-source-validation-boundary' in guide
     assert 'data-kaori-ansible-execution-boundary' in guide
     assert 'Execution Preparation Checklist' in guide
+    assert 'data-kaori-ansible-setup-workspace-action' in guide
+    assert 'Open Infrastructure Automation' in guide
+    assert 'Git Source · ' in guide
     assert 'Copy Checklist' in guide
     assert 'Do not bypass runtime admission' in guide
     assert 'Git Commit SHA: ' in guide

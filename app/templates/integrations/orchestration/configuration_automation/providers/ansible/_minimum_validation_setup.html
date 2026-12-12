@@ -2,6 +2,7 @@
 {% import "integrations/components/_provider_capability_detail.html" as capability_detail %}
 {% import "integrations/components/_provider_setup_reference.html" as setup_reference %}
 {% import "components/workspace_tabs.html" as workspace_tabs %}
+{% import "components/section_link_button.html" as section_link_button %}
 {% set setup_tabs = [('source', 'Source Validation', 'git-commit'), ('execution', 'Execution Admission', 'lock-keyhole')] %}
 <div x-data="{ activeTab: 'source', setTab(tab) { this.activeTab = tab; }, moveTab(currentTab, direction, prefix) { const tabs = ['source', 'execution']; const currentIndex = tabs.indexOf(currentTab); const nextIndex = direction === 'home' ? 0 : (direction === 'end' ? tabs.length - 1 : (currentIndex + direction + tabs.length) % tabs.length); this.activeTab = tabs[nextIndex]; this.$nextTick(() => document.getElementById(prefix + '-tab-' + tabs[nextIndex])?.focus()); } }">
     <section class="overflow-hidden rounded-xl border border-outline-default bg-surface-card"
@@ -50,7 +51,7 @@
                 {{ capability_detail.verification_panel('Registered Source Evidence',
                                 'Registered identifiers are not runtime attestation. Review the committed source validation status before using these references.',
                                 value=source_evidence|trim, copy_label='Copy Evidence',
-                                metadata=['Access · Public Git read-only', 'Policy · Exact reviewed revision'],
+                                metadata=['Access · Public Git read-only', 'Policy · Exact reviewed revision', 'Git Source · ' ~ setup_reference_context.source_label],
                                 unavailable='No registered Git commit or tree identifier is available. Configure the connection and validate its source first.') }}
                 <div class="rounded-lg border border-outline-subtle bg-surface-subtle px-4 py-3"
                      data-kaori-ansible-source-validation-boundary>
@@ -73,6 +74,11 @@
                                 'Use the existing Kubernetes Lifecycle workspace for this connection. Source validation alone does not qualify any execution prerequisite.',
                                 value=execution_checklist|trim, copy_label='Copy Checklist',
                                 metadata=['Target · Non-production', 'Worker · Isolated automation', 'Admission · Independent']) }}
+                {% if setup_reference_context.workspace_url %}
+                    <div class="flex justify-end" data-kaori-ansible-setup-workspace-action>
+                        {{ section_link_button.render(setup_reference_context.workspace_url, 'Open Infrastructure Automation', icon='arrow-right') }}
+                    </div>
+                {% endif %}
                 <div class="rounded-lg border border-outline-subtle bg-surface-subtle px-4 py-3"
                      data-kaori-ansible-execution-boundary>
                     <p class="text-xs font-semibold text-content-primary">Execution Authority Boundary</p>
