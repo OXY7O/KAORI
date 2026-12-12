@@ -1,7 +1,6 @@
 {% import "components/action_button.html" as action_button %}
 {% import "components/info_tip.html" as info_tip %}
 {% import "components/connection_validation_header.html" as connection_validation_header %}
-{% import "components/table.html" as table_ui %}
 {% import "components/framed_workspace_tabs.html" as framed_tabs %}
 {% import "integrations/components/_workspace.html" as integration_ui %}
 {% import "integrations/components/_capability_readiness.html" as capability_readiness %}
@@ -25,8 +24,8 @@
 }.get(next_gate.key, 'Review the current qualification evidence.') if next_gate else 'Review the Plan and execution approval.' %}
 {% set capability_metrics = [
     {'icon': 'git-commit', 'tone': 'normal' if source_posture.source_checked else 'critical', 'label': 'Verified Source Files', 'value': source_posture.checked_files or 0, 'description': 'Committed Git object verification.'},
-    {'icon': 'scan-search', 'tone': 'normal' if review_ready else 'warning', 'label': 'Review Gates', 'value': kubespray_preflight.review_verified_gates ~ '/' ~ kubespray_preflight.review_required_gates, 'description': 'Source and host checks.'},
-    {'icon': 'lock-keyhole', 'tone': 'normal' if kubespray_preflight.governance_verified_gates == kubespray_preflight.governance_required_gates else 'critical', 'label': 'Governance Gates', 'value': kubespray_preflight.governance_verified_gates ~ '/' ~ kubespray_preflight.governance_required_gates, 'description': 'Execution approval.'}
+    {'icon': 'scan-search', 'tone': 'normal' if review_ready else 'warning', 'label': 'Review Gates', 'value': kubespray_preflight.review_verified_gates ~ '/' ~ kubespray_preflight.review_required_gates, 'description': 'Source and host evidence.'},
+    {'icon': 'lock-keyhole', 'tone': 'normal' if kubespray_preflight.governance_verified_gates == kubespray_preflight.governance_required_gates else 'critical', 'label': 'Governance Gates', 'value': kubespray_preflight.governance_verified_gates ~ '/' ~ kubespray_preflight.governance_required_gates, 'description': 'Independent execution approval.'}
 ] %}
 <section id="ansible-validation-workspace"
          class="{{ integration_ui.section_shell_classes() }}"
@@ -46,7 +45,7 @@
         <form method="post"
               action="{{ url_for('integrations.ansible_revalidate_source', instance_id=connection.id) }}"
               hx-post="{{ url_for('integrations.ansible_revalidate_source', instance_id=connection.id) }}"
-              hx-target="#ansible-connection-workspace"
+              hx-target="#ansible-validation-workspace"
               hx-swap="outerHTML"
               hx-disabled-elt="button"
               hx-indicator="#ansible-validation-loading"
@@ -86,17 +85,17 @@
                  class="{{ integration_ui.section_shell_classes() }}"
                  data-kaori-ansible-validation-content>
             {% set validation_tabs = [
-                ('capabilities', 'Capabilities', 'blocks', url_for('integrations.ansible_connection_detail', instance_id=connection.id, tab='validation', validation_view='capabilities'), operation_registry.total_contracts),
-                ('preflight', 'Preflight & Plan', 'clipboard-check', url_for('integrations.ansible_connection_detail', instance_id=connection.id, tab='validation', validation_view='preflight'), kubespray_preflight.verified_gates ~ '/' ~ kubespray_preflight.required_gates),
-                ('compatibility', 'Compatibility', 'layers-3', url_for('integrations.ansible_connection_detail', instance_id=connection.id, tab='validation', validation_view='compatibility'))
-                ] %}
+                            ('capabilities, 'Capabilities', 'blocks', url_for('integrations.ansible_connection_detail', instance_id=connection.id, tab='validation', validation_view='capabilities'), operation_registry.total_contracts),
+                            ('preflight, 'Preflight & Plan', 'clipboard-check', url_for('integrations.ansible_connection_detail', instance_id=connection.id, tab='validation', validation_view='preflight'), kubespray_preflight.verified_gates ~ '/' ~ kubespray_preflight.required_gates),
+                            ('compatibility, 'Compatibility', 'layers-3', url_for('integrations.ansible_connection_detail', instance_id=connection.id, tab='validation', validation_view='compatibility'))
+                        ] %}
             {{ framed_tabs.render_navigation(validation_tabs,
-                selected_view,
-                prefix='ansible-validation',
-                aria_label='Ansible Validation Views',
-                hx_target='#ansible-validation-content',
-                hx_select='#ansible-validation-content',
-                hx_sync='#ansible-connection-workspace:drop') }}
+                        selected_view,
+                        prefix='ansible-validation',
+                        aria_label='Ansible Validation Views',
+                        hx_target='#ansible-validation-content',
+                        hx_select='#ansible-validation-content',
+                        hx_sync='#ansible-connection-workspace:drop') }}
             <div class="p-4 sm:p-5">
                 <div id="ansible-validation-panel-capabilities"
                      {% if selected_view != 'capabilities' %}hidden{% endif %}>
@@ -110,56 +109,22 @@
                         {% set preflight_actions %}
                             <div class="flex flex-wrap items-center gap-2">
                                 {{ info_tip.render('ansible-kubespray-readiness-guide', 'Kubespray Gate Ownership',
-                                                            'Review evidence is separate from infrastructure mutation authority.',
-                                                            items=[
-                                                            'Eight review gates qualify source, target and observed host evidence. They do not authorize a Run.',
-                                                            'Two execution governance gates require independent KAORI worker, inventory, approval and change-window authority.',
-                                                            'A current review-only Plan is an immutable evidence record, not an approval or a Kubernetes API verification.'
-                                                            ], variant='guide', placement='left') }}
+                                                                'Review evidence is separate from infrastructure mutation authority.',
+                                                                items=[
+                                                                'Eight review gates qualify source, target and observed host evidence. They do not authorize a Run.',
+                                                                'Two execution governance gates require independent KAORI worker, inventory, approval and change-window authority.',
+                                                                'A current review-only Plan is an immutable evidence record, not an approval or a Kubernetes API verification.'
+                                                                ], variant='guide', placement='left') }}
                                 {{ integration_status("blocked" if kubespray_preflight.state == "blocked" else "pending",
-                                                            "Blocked" if kubespray_preflight.state == "blocked" else "Ready for Review",
-                                                            display="text") }}
+                                                                "Blocked" if kubespray_preflight.state == "blocked" else "Ready for Review",
+                                                                display="text") }}
                                 <span class="text-xs text-content-muted">{{ kubespray_preflight.verified_gates }}/{{ kubespray_preflight.required_gates }} Gates</span>
                             </div>
                         {% endset %}
                         {{ integration_ui.section_header('clipboard-check', 'Kubespray Preflight & Plan Readiness', 'Review committed qualification and independent execution governance.', action_html=preflight_actions) }}
-                        <div class="overflow-x-auto">
-                            <table class="{{ table_ui.table_classes('min-w-[560px]') }}">
-                                <thead class="{{ table_ui.head_classes() }}">
-                                    <tr>
-                                        <th scope="col" class="{{ table_ui.header_cell_classes() }}">Gate</th>
-                                        <th scope="col" class="{{ table_ui.header_cell_classes() }}">Status</th>
-                                        <th scope="col" class="{{ table_ui.header_cell_classes() }}">Evidence</th>
-                                    </tr>
-                                </thead>
-                                {% for group_key, group_title, group_gates, qualified, required in [
-                                    ('review', 'Review Evidence', kubespray_preflight.gates[:8], kubespray_preflight.review_verified_gates, kubespray_preflight.review_required_gates),
-                                    ('governance', 'Execution Governance', kubespray_preflight.gates[8:], kubespray_preflight.governance_verified_gates, kubespray_preflight.governance_required_gates)
-                                    ] %}
-                                    <tbody class="{{ table_ui.body_classes() }}">
-                                        <tr class="bg-surface-subtle">
-                                            <th scope="rowgroup"
-                                                colspan="3"
-                                                class="{{ table_ui.header_cell_classes() }}">
-                                                <div class="flex flex-wrap items-center justify-between gap-2">
-                                                    <span>{{ group_title }}</span>
-                                                    <span>{{ qualified }}/{{ required }} {{ 'Review' if group_key == 'review' else 'Governance' }} Gates</span>
-                                                </div>
-                                            </th>
-                                        </tr>
-                                        {% for gate in group_gates %}
-                                            <tr class="{{ table_ui.row_classes() }}">
-                                                <th scope="row" class="{{ table_ui.cell_classes() }}">
-                                                    <span class="text-sm font-semibold text-content-primary">{{ gate.title }}</span>
-                                                </th>
-                                                <td class="{{ table_ui.cell_classes() }}">{{ integration_status(gate.state, gate.state|title, display="text") }}</td>
-                                                <td class="{{ table_ui.cell_classes() }}"><span class="text-xs text-content-secondary">{{ gate.reason }}</span></td>
-                                            </tr>
-                                        {% endfor %}
-                                    </tbody>
-                                {% endfor %}
-                            </table>
-                        </div>
+                        {% with registry=preflight_registry, view='preflight' %}
+                            {% include "integrations/orchestration/configuration_automation/providers/ansible/_qualification_registry.html" %}
+                        {% endwith %}
                         <footer class="border-t border-outline-subtle bg-surface-subtle px-4 py-3">
                             <p class="text-xs leading-5 text-content-secondary">An approved Plan, execution image, trusted host facts, maker/checker decision and current change window are mandatory before dispatch. This is a readiness projection, not executable authorization.</p>
                             {% if kubespray_preflight.next_review_requirement %}
@@ -243,38 +208,9 @@
                                 {{ integration_status("blocked", "Execution Blocked", display="text") }}
                             {% endset %}
                             {{ integration_ui.section_header('layers-3', 'Lifecycle Execution Compatibility', 'Review version support and operation qualification.', action_html=compatibility_actions) }}
-                            <div class="{{ integration_ui.metric_grid_classes(3) }} border-b border-outline-subtle">
-                                {{ integration_ui.metric_card('Target Candidate', 'v' ~ kubespray_execution_compatibility.target_minor, 'Pinned Kubernetes minor', 'boxes') }}
-                                {{ integration_ui.metric_card('Kubespray Release', source.kubespray_release or 'Unknown', 'Registered lifecycle source', 'git-commit') }}
-                                {{ integration_ui.metric_card('API Support', kubespray_execution_compatibility.api_support_posture|replace('_', ' ') |title, 'Policy window ' ~ kubespray_execution_compatibility.policy_window, 'shield-check') }}
-                            </div>
-                            <div class="border-b border-outline-subtle px-5 py-3 text-xs text-content-secondary">
-                                Policy {{ kubespray_execution_compatibility.policy_key }} · API support is not execution qualification.
-                            </div>
-                            <div class="overflow-x-auto">
-                                <table class="{{ table_ui.table_classes('min-w-[560px]') }}">
-                                    <thead class="{{ table_ui.head_classes() }}">
-                                        <tr>
-                                            <th scope="col" class="{{ table_ui.header_cell_classes() }}">Operation Profile</th>
-                                            <th scope="col" class="{{ table_ui.header_cell_classes() }}">Qualification</th>
-                                            <th scope="col" class="{{ table_ui.header_cell_classes() }}">Required Evidence</th>
-                                        </tr>
-                                    </thead>
-                                    <tbody class="{{ table_ui.body_classes() }}">
-                                        {% for operation in kubespray_execution_compatibility.operations %}
-                                            <tr class="{{ table_ui.row_classes() }}">
-                                                <th scope="row" class="{{ table_ui.cell_classes() }}">{{ operation.label }}</th>
-                                                <td class="{{ table_ui.cell_classes() }}">
-                                                    {{ integration_status("pending" if operation.state == "qualified_for_review" else "blocked",
-                                                                                                    "Review Only" if operation.state == "qualified_for_review" else "Blocked",
-                                                                                                    display="text") }}
-                                                </td>
-                                                <td class="{{ table_ui.cell_classes() }}">{{ operation.reason }}</td>
-                                            </tr>
-                                        {% endfor %}
-                                    </tbody>
-                                </table>
-                            </div>
+                            {% with registry=compatibility_registry, view='compatibility' %}
+                                {% include "integrations/orchestration/configuration_automation/providers/ansible/_qualification_registry.html" %}
+                            {% endwith %}
                             <footer class="border-t border-outline-subtle bg-surface-subtle px-4 py-3">
                                 <p class="text-xs leading-5 text-content-secondary">This compatibility projection never authorizes SSH, Kubernetes provisioning, cluster scaling, upgrades or recovery. Independent approval, change window and Kubernetes API postconditions remain mandatory.</p>
                             </footer>

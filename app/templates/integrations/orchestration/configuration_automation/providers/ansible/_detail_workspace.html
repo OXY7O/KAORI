@@ -1,52 +1,19 @@
-{% import "components/page_hero.html" as page_hero %}
 {% import "components/framed_workspace_tabs.html" as tabs %}
 {% import "integrations/components/_workspace.html" as integration_ui %}
-{% import "integrations/components/_provider_detail_posture.html" as posture %}
 {% set evidence = source.source_validation or {} %}
-{% set source_hero_helper = {
-        'checked': 'Reviewed Git objects and version pins',
-        'blocked': 'Source qualification requires review',
-        'not_checked': 'Committed validation required'
-    }.get(source_posture.source_state, 'Committed validation required') %}
 <div id="ansible-connection-workspace"
      class="kaori-integration-semantic space-y-6"
      data-kaori-ansible-connection-detail="{{ connection.id }}"
      x-data="integrationWorkspaceTabs(['configuration', 'validation', 'runtime', 'inventory'], 'configuration', 'ansible-detail-tabs')"
      x-on:hashchange.window="syncTab()"
      x-on:popstate.window="syncTab()">
-    <section class="{{ page_hero.shell_classes() }}">
-        <div class="{{ page_hero.layout_classes() }}">
-            <div class="{{ page_hero.content_classes() }}">
-                {% call page_hero.intro("workflow", "Ansible / Kubernetes Lifecycle", "boxes") %}
-                    <h1 class="{{ page_hero.title_classes() }}">{{ connection.name }}</h1>
-                    <p class="mt-2 {{ page_hero.description_classes() }}">Review Kubespray source, policy, and committed execution evidence.</p>
-                    {{ page_hero.persistent_metadata([
-                                            ('shield-alert', 'Validation Required') ,
-                    ('git-commit', 'Immutable Source'),
-                    ('server-cog', connection.environment|replace('_', ' ')|title)
-                    ]) }}
-                {% endcall %}
-            </div>
-            {{ posture.render("Ansible connection readiness",
-                            "Source & Execution Boundary",
-                            "Attention",
-                            "shield-check",
-                            "Git Source",
-                            source_posture.source_label,
-                            source_hero_helper,
-                            "lock-keyhole",
-                            "Operations",
-                            "Blocked",
-                            "Independent execution approval required",
-                            url_for("integrations.ansible") , posture_key="ansible") }}
-        </div>
-    </section>
+    {% include "integrations/orchestration/configuration_automation/providers/ansible/_detail_hero.html" %}
     <section id="ansible-detail-tabs"
              class="{{ integration_ui.section_shell_classes() }}"
              data-kaori-ansible-framed-detail>
         {{ tabs.render([
-                    ("configuration", "Configuration", "settings-2", connection.environment|replace("_", " ") |title) ,
-        ("validation", "Validation & Capabilities", "scan-search", "Required"),
+                ("configuration", "Configuration", "settings-2", connection.environment|replace("_", " ") |title) ,
+        ("validation", "Validation & Capabilities", "scan-search", source_posture.source_label),
         ("runtime", "Runtime & History", "activity", pagination.total_items),
         ("inventory", "Inventory & Lifecycle", "boxes", inventory_pagination.total_items)
         ], prefix="ansible", aria_label="Ansible Connection Domains") }}
@@ -82,4 +49,3 @@
         </div>
     </section>
 </div>
-{% include 'components/operation_feedback_oob.html' %}

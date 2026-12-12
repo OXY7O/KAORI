@@ -15,6 +15,7 @@ from app.integrations.orchestration.configuration_automation import frontpage, i
 from app.integrations.orchestration.configuration_automation.providers.ansible import provider_implementation
 from app.integrations.orchestration.configuration_automation.providers.ansible.service import (
     build_operation_registry,
+    build_qualification_registry,
     source_validation_posture,
 )
 from app.integrations.provider_matrix import provider_kind
@@ -109,13 +110,22 @@ def test_frontpage_choose_form_and_four_tab_detail_render_with_violet_components
     # A detail page requires a path-bound canonical instance ID for the
     # shared pagination component to construct its full/HTMX navigation URLs.
     with app.test_request_context('/integrations/ansible/connections/1'):
+        preflight = build_kubespray_preflight(connection).presentation()
         detail = render_template(
             DETAIL,
             connection=connection,
             source=connection.metadata_json,
             source_posture=source_validation_posture(connection),
             operation_registry=build_operation_registry(source_validation_posture(connection)),
-            kubespray_preflight=build_kubespray_preflight(connection).presentation(),
+            kubespray_preflight=preflight,
+            preflight_registry=build_qualification_registry(
+                {
+                    'kubespray_preflight': preflight,
+                    'kubespray_execution_compatibility': {},
+                    'kubespray_plan_currentness': {},
+                },
+                view='preflight',
+            ),
             inventory_targets=[],
             inventory_pagination=pagination_payload(build_pagination_window(total_items=0)),
             jobs=[],
@@ -321,5 +331,5 @@ def test_registry_does_not_read_live_runner_or_fabricate_inventory() -> None:
     detail = (ROOT / 'app/templates/' / DETAIL.replace('detail.html', '_detail_workspace.html')).read_text()
     assert 'framed_workspace_tabs' in detail
     assert 'integrationWorkspaceTabs' in detail
-    assert re.search(r'</section>\s*<section id="ansible-detail-tabs"', detail)
+    assert re.search(r'_detail_hero.html" %}\s*<section id="ansible-detail-tabs"', detail)
     assert 'Open Infrastructure Automation' not in detail

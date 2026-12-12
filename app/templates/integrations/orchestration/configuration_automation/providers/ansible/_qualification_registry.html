@@ -1,0 +1,120 @@
+{% import "components/table.html" as table_ui %}
+{% import "components/table_registry.html" as registry_ui %}
+{% import "components/loading_bar.html" as loading_bar %}
+{% import "integrations/components/_workspace.html" as integration_ui %}
+{% import "integrations/components/_record_actions.html" as record_actions %}
+{% import "integrations/components/_record_detail_modal.html" as record_detail_modal %}
+{% import "integrations/components/_provider_capability_detail.html" as capability_detail %}
+{% from "integrations/components/_semantic_status.html" import integration_status %}
+{% set is_preflight = view == 'preflight' %}
+{% set registry_id = 'ansible-' ~ view ~ '-registry' %}
+{% set loading_id = registry_id ~ '-loading' %}
+{% set endpoint = 'integrations.ansible_connection_detail' %}
+{% set path_params = {'instance_id': connection.id} %}
+{% set query_param = view ~ '_q' %}
+{% set page_param = view ~ '_page' %}
+{% set per_page_param = view ~ '_per_page' %}
+{% set query_params = {'instance_id': connection.id, 'tab': 'validation', 'validation_view': view} %}
+{% set pagination = registry.pagination %}
+<section id="{{ registry_id }}"
+         aria-label="{{ 'Qualification Gates' if is_preflight else 'Operation Compatibility' }}">
+    {{ loading_bar.render(loading_id, label='Refreshing qualification registry') }}
+    <div class="{{ integration_ui.filter_region_classes() }}">
+        {% call registry_ui.filter_form(endpoint, registry_id, loading_id, pagination.per_page,
+            page_param=page_param, per_page_param=per_page_param,
+            path_params=path_params, aria_label='Filter Qualification Records') %}
+            <input type="hidden" name="tab" value="validation">
+            <input type="hidden" name="validation_view" value="{{ view }}">
+            <label class="block min-w-0">
+                <span class="{{ integration_ui.control_label_classes() }}">{{ 'Search Gate' if is_preflight else 'Search Operation' }}</span>
+                {{ table_ui.search_field(query_param, registry.query, 'Search qualification or evidence...', id=registry_id ~ '-search') }}
+            </label>
+            <noscript>
+                <button type="submit" class="{{ table_ui.action_classes() }}">Search</button>
+            </noscript>
+            {% if registry.query %}
+                {{ registry_ui.clear_filters_link(endpoint, registry_id, loading_id, pagination.per_page,
+                    table_ui.action_classes(), query_params=query_params,
+                    page_param=page_param, per_page_param=per_page_param) }}
+            {% endif %}
+        {% endcall %}
+    </div>
+    <div class="overflow-x-auto">
+        <table class="{{ table_ui.table_classes('min-w-[560px]') }}">
+            <thead class="{{ table_ui.head_classes() }}">
+                <tr>
+                    <th scope="col" class="{{ table_ui.header_cell_classes() }}">{{ 'Gate' if is_preflight else 'Operation Profile' }}</th>
+                    <th scope="col" class="{{ table_ui.header_cell_classes() }}">Required Evidence</th>
+                    <th scope="col" class="{{ table_ui.header_cell_classes() }}">Status</th>
+                    <th scope="col" class="{{ table_ui.header_cell_classes(action=true) }}">Details</th>
+                </tr>
+            </thead>
+            <tbody class="{{ table_ui.body_classes() }}">
+                {% for row in registry.rows %}
+                    <tr class="{{ table_ui.row_classes() }}" data-kaori-ansible-qualification-record>
+                        <td class="{{ table_ui.cell_classes() }}">{{ table_ui.title_cell(row.label, row.scope, icon='clipboard-check' if is_preflight else 'layers-3') }}</td>
+                        <td class="{{ table_ui.cell_classes() }}"><span class="text-xs text-content-secondary">{{ row.reason }}</span></td>
+                        <td class="{{ table_ui.cell_classes() }}">{{ integration_status(row.status, row.status_label, display='text') }}</td>
+                        <td class="{{ table_ui.cell_classes(action=true) }}">{{ record_actions.view_more(registry_id ~ '-' ~ row.key) }}</td>
+                    </tr>
+                {% else %}
+                    <tr>
+                        <td colspan="4" class="px-5 py-12 text-center">
+                            <p class="text-sm font-semibold text-content-primary">No matching qualification records</p>
+                            <p class="mt-2 text-xs text-content-secondary">Change the search or clear filters.</p>
+                        </td>
+                    </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    {% set _ = query_params.update({query_param: registry.query}) %}
+    {{ registry_ui.footer(endpoint, registry_id, loading_id, pagination, query_params,
+        pagination.allowed_per_page, resource_label='Gates' if is_preflight else 'Operations',
+        control_name=registry_id, page_param=page_param, per_page_param=per_page_param,
+        path_params=path_params, noscript_submit=true) }}
+    {% for row in registry.rows %}
+        {% call record_detail_modal.render(registry_id ~ '-' ~ row.key, row.key,
+            'Ansible Qualification Evidence', row.label, row.scope,
+            icon='clipboard-check' if is_preflight else 'layers-3', size='standard',
+            footer_text='Qualification evidence does not grant infrastructure execution authority.') %}
+            <div class="space-y-4">
+                {{ capability_detail.contract([('Provider', 'Ansible / Kubespray', ''), ('Scope', row.scope, ''),
+                    ('Qualification', row.status_label, ''), ('Execution Authority', 'Not Granted', '')],
+                    row.status, row.status_label, 'normal' if row.status == 'ready' else ('warning' if row.status == 'pending' else 'critical'),
+                    decision_title='Qualification Evidence', decision_message=row.reason,
+                    icon='clipboard-check' if is_preflight else 'layers-3') }}
+                {% call capability_detail.grouped_section('Committed Qualification', 'file-check-2',
+                    'data-kaori-ansible-qualification-evidence') %}
+                    {% call capability_detail.field('Required Evidence') %}
+                        {{ row.reason }}
+                    {% endcall %}
+                    {% if is_preflight %}
+                        {% call capability_detail.field('Source Revision') %}
+                            {{ kubespray_preflight.source_revision }}
+                        {% endcall %}
+                        {% if kubespray_preflight.facts_job_public_id %}
+                            {% call capability_detail.field('Latest Qualifying JobExecution') %}
+                                {{ kubespray_preflight.facts_job_public_id }}
+                            {% endcall %}
+                        {% endif %}
+                    {% else %}
+                        {% call capability_detail.field('Target Candidate') %}
+                            v{{ kubespray_execution_compatibility.target_minor }}
+                        {% endcall %}
+                        {% call capability_detail.field('Kubespray Release') %}
+                            {{ source.kubespray_release or 'Unknown' }}
+                        {% endcall %}
+                        {% call capability_detail.field('API Support') %}
+                            {{ kubespray_execution_compatibility.api_support_posture|replace('_', ' ')|title }}
+                        {% endcall %}
+                        {% call capability_detail.field('Compatibility Policy') %}
+                            {{ kubespray_execution_compatibility.policy_key }} · {{ kubespray_execution_compatibility.policy_window }}
+                        {% endcall %}
+                    {% endif %}
+                {% endcall %}
+                {{ capability_detail.boundary('Independent worker, inventory, approval and change-window authority remain required. This view never authorizes SSH or Kubernetes mutation.') }}
+            </div>
+        {% endcall %}
+    {% endfor %}
+</section>

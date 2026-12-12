@@ -1475,7 +1475,7 @@ verification evidence belongs to the Source Validation capability detail,
 not an additional overview card. The registry includes the actual committed
 source status and review-only qualification from canonical preflight,
 compatibility and Plan-currentness projections. It never grants execution.
-Preflight displays the fixed 8+2 gates in one shared table and a separate
+Preflight displays the fixed 8+2 gates in a paginated shared table and a separate
 review-only Plan action card. Compatibility displays target candidate,
 registered release, policy and operation qualification. Do not manufacture
 permission or ready states for unimplemented operation admission. This is
@@ -1486,7 +1486,16 @@ presentation above: use shared Framed Workspace Tabs server navigation, as
 Access Permission Catalog does, with independent `validation_view` and HTMX
 workspace selection. Revalidate Source uses the existing CSRF-protected POST,
 shared loading bar, disabled submit and operational-feedback OOB response.
-Refresh the provider workspace (Hero, Configuration and Validation together)
-without reloading the page shell; retain local display query state. Plain POST
+Replace only the Validation workspace; update the committed source badge,
+Hero and Configuration through scoped OOB fragments. Preserve the primary tab
+controller and active validation view, filters and pagination. Plain POST
 retains the existing redirect fallback. Shorten or expand marked helper copy
 within its available space; no CSS clipping or permanent SHA abbreviation.
+
+**Ansible qualification registry parity (#4842).** Capabilities, Preflight &
+Plan, and Compatibility use the canonical table/filter/loading/pagination
+and View More native record-detail dialog contracts. Preflight retains the
+8 review + 2 governance gate counts and separately governed review-only Plan
+action. Compatibility exposes target, release, API support and policy in
+operation detail dialogs. Status and evidence are read from committed
+projections; no execution authority is inferred. Default page size is five.

@@ -42,6 +42,7 @@ from app.integrations.orchestration.configuration_automation.providers.ansible.s
     SourceRevalidationDenied,
     bound_kubernetes_targets,
     build_operation_registry,
+    build_qualification_registry,
     commit_source_revalidation,
     connection_jobs,
     get_connection,
@@ -432,13 +433,52 @@ def _render_ansible_connection_detail(
         page=args.get('capability_page', 1, type=int) or 1,
         per_page=args.get('capability_per_page', 5, type=int) or 5,
     )
-    if is_htmx_request() and htmx_target() == 'ansible-operation-registry':
+    if not refresh and is_htmx_request() and htmx_target() == 'ansible-operation-registry':
         return render_template(
             'integrations/orchestration/configuration_automation/providers/ansible/_capability_registry.html',
             connection=connection,
             source_posture=source_posture,
             **review_context,
             operation_registry=operation_registry,
+        )
+    qualification_registries = {
+        f'{view}_registry': build_qualification_registry(
+            review_context,
+            view=view,
+            query=args.get(f'{view}_q', ''),
+            page=args.get(f'{view}_page', 1, type=int) or 1,
+            per_page=args.get(f'{view}_per_page', 5, type=int) or 5,
+        )
+        for view in ('preflight', 'compatibility')
+    }
+    if not refresh and is_htmx_request() and htmx_target() in (
+        'ansible-preflight-registry',
+        'ansible-compatibility-registry',
+    ):
+        view = 'preflight' if htmx_target() == 'ansible-preflight-registry' else 'compatibility'
+        return render_template(
+            'integrations/orchestration/configuration_automation/providers/ansible/_qualification_registry.html',
+            view=view,
+            registry=qualification_registries[f'{view}_registry'],
+            connection=connection,
+            source=connection.metadata_json or {},
+            **review_context,
+        )
+    if refresh:
+        return render_template(
+            'integrations/orchestration/configuration_automation/providers/ansible/_validation_response.html',
+            validation_view=args.get('validation_view', 'capabilities'),
+            operation_feedback=operation_feedback,
+            notification_context=get_navigation_notification_context(user_id=int(current_user.id)),
+            connection=connection,
+            source=connection.metadata_json or {},
+            source_posture=source_posture,
+            operation_registry=operation_registry,
+            **qualification_registries,
+            **review_context,
+            can_generate_review_plan=bool(
+                connection.enabled and getattr(current_user, 'has_permission', lambda _: False)('jobs.execute')
+            ),
         )
     jobs, pagination = connection_jobs(
         connection,
@@ -455,19 +495,17 @@ def _render_ansible_connection_detail(
         if is_htmx_request() and htmx_target() == 'ansible-inventory-registry'
         else 'integrations/orchestration/configuration_automation/providers/ansible/detail.html'
     )
-    if refresh:
-        template = 'integrations/orchestration/configuration_automation/providers/ansible/_detail_workspace.html'
-    elif is_htmx_request() and htmx_target() == 'ansible-validation-content':
+    if is_htmx_request() and htmx_target() == 'ansible-validation-content':
         template = 'integrations/orchestration/configuration_automation/providers/ansible/_detail_validation.html'
     return render_template(
         template,
         validation_view=args.get('validation_view', 'capabilities'),
         operation_feedback=operation_feedback,
-        **({'notification_context': get_navigation_notification_context(user_id=int(current_user.id))} if refresh else {}),
         connection=connection,
         source=connection.metadata_json or {},
         source_posture=source_posture,
         operation_registry=operation_registry,
+        **qualification_registries,
         **review_context,
         can_generate_review_plan=bool(
             connection.enabled and getattr(current_user, 'has_permission', lambda _: False)('jobs.execute')
