@@ -72,7 +72,11 @@ def test_source_only_configuration_uses_same_contract_without_fake_edit_action()
     assert 'href="None"' not in result
     assert 'Immutable reviewed Git source; no credentials requested.' in result
     assert 'Committed Git tree and version policy only.' in result
-    assert 'font-mono text-xs break-all' in result
+    assert 'font-mono text-xs break-all select-all' in result
+    assert 'lg:truncate' in result
+    assert f'title="{"a" * 40}"' in result
+    assert 'title="External execution remains provider-owned."' in result
+    assert 'title="Track a reviewed source."' in result
 
 
 @pytest.mark.parametrize(
@@ -108,3 +112,28 @@ def test_setup_references_use_contract_slot_before_footer(provider_template: str
     assert contract.index('operational_context.render(') < contract.index('{% include setup_reference_template %}')
     assert contract.index('{% include setup_reference_template %}') < contract.index('<footer')
     assert '{% include "' not in source or '_minimum_validation' not in source.split('{% include "')[-1]
+
+
+@pytest.mark.parametrize(
+    'provider_template',
+    [
+        'integrations/components/_provider_configuration_contract.html',
+        'integrations/orchestration/container_orchestrator/providers/kubernetes/partials/_connection_contract.html',
+        'integrations/source_control/github/uat_detail.html',
+    ],
+)
+def test_configuration_evidence_paths_share_responsive_single_line_helpers(provider_template: str) -> None:
+    source = (ROOT / 'app/templates' / provider_template).read_text()
+    assert 'lg:truncate' in source
+    assert 'title="{{ helper }}"' in source
+    assert 'title="{{ value }}"' in source
+    assert 'operational_context.render(' in source
+
+
+def test_operational_context_reserves_width_and_preserves_full_copy() -> None:
+    source = (ROOT / 'app/templates/integrations/components/_provider_operational_context.html').read_text()
+    assert 'min-w-0 flex-1' in source
+    assert 'shrink-0 flex-wrap gap-2 lg:max-w-[42%]' in source
+    assert source.count('lg:truncate') == 2
+    assert 'title="{{ boundary_description }}"' in source
+    assert 'title="{{ detail }}"' in source

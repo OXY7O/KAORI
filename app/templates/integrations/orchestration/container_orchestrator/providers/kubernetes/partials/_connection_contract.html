@@ -53,7 +53,8 @@
                             title="{{ value }}">
                             {{ value }}
                         </dd>
-                        <p class="mt-1 text-xs leading-5 text-content-secondary">{{ helper }}</p>
+                        <p class="mt-1 text-xs leading-5 text-content-secondary lg:truncate"
+                           title="{{ helper }}">{{ helper }}</p>
                     </div>
                 {% endfor %}
             </dl>
@@ -88,8 +89,10 @@
                             Kubernetes API Endpoint
                         </dt>
                         <dd class="mt-2">
-                            <p class="break-all text-sm font-semibold leading-6 text-content-primary">{{ connection.server }}</p>
-                            <p class="mt-1 text-xs leading-5 text-content-secondary">Kubernetes owns live objects; KAORI retains normalized evidence and history.</p>
+                            <p class="break-all text-sm font-semibold leading-6 text-content-primary lg:truncate"
+                               title="{{ connection.server }}">{{ connection.server }}</p>
+                            <p class="mt-1 text-xs leading-5 text-content-secondary lg:truncate"
+                               title="Kubernetes owns live objects; KAORI retains normalized evidence and history.">Kubernetes owns live objects; KAORI retains normalized evidence and history.</p>
                         </dd>
                     </div>
                     <div class="min-w-0 p-4 sm:p-5">
@@ -103,7 +106,8 @@
                         </dt>
                         <dd class="mt-2 space-y-2">
                             {{ integration_status('ready' if connection.verify_ssl else 'degraded', 'Verification Enabled' if connection.verify_ssl else 'Verification Disabled', icon='shield-check' if connection.verify_ssl else 'shield-alert', display='special') }}
-                            <p class="text-xs leading-5 text-content-secondary">{{ 'Legacy TLS exception allowed.' if connection.allow_weak_tls else 'No legacy TLS exception.' }}</p>
+                            <p class="text-xs leading-5 text-content-secondary lg:truncate"
+                               title="{{ 'Legacy TLS exception allowed.' if connection.allow_weak_tls else 'No legacy TLS exception.' }}">{{ 'Legacy TLS exception allowed.' if connection.allow_weak_tls else 'No legacy TLS exception.' }}</p>
                         </dd>
                     </div>
                     <div class="min-w-0 p-4 sm:p-5">
@@ -116,8 +120,10 @@
                             Access Contract
                         </dt>
                         <dd class="mt-2">
-                            <p class="text-sm font-semibold text-content-primary">Least-Privilege Kubeconfig</p>
-                            <p class="mt-1 text-xs leading-5 text-content-secondary">Separates API, resource, and RBAC gaps; write access stays separately governed.</p>
+                            <p class="text-sm font-semibold text-content-primary lg:truncate"
+                               title="Least-Privilege Kubeconfig">Least-Privilege Kubeconfig</p>
+                            <p class="mt-1 text-xs leading-5 text-content-secondary lg:truncate"
+                               title="Separates API, resource, and RBAC gaps; write access stays separately governed.">Separates API, resource, and RBAC gaps; write access stays separately governed.</p>
                         </dd>
                     </div>
                     <div class="min-w-0 p-4 sm:p-5">
@@ -130,8 +136,10 @@
                             Inventory Authority
                         </dt>
                         <dd class="mt-2">
-                            <p class="text-sm font-semibold text-content-primary">Kubernetes Live API</p>
-                            <p class="mt-1 text-xs leading-5 text-content-secondary">Committed inventory, relationships, runtime evidence, reports, and audit stay traceable.</p>
+                            <p class="text-sm font-semibold text-content-primary lg:truncate"
+                               title="Kubernetes Live API">Kubernetes Live API</p>
+                            <p class="mt-1 text-xs leading-5 text-content-secondary lg:truncate"
+                               title="Committed inventory, relationships, runtime evidence, reports, and audit stay traceable.">Committed inventory, relationships, runtime evidence, reports, and audit stay traceable.</p>
                         </dd>
                     </div>
                 </dl>
