@@ -1,4 +1,4 @@
 # #6307: reviewed historical local same-schema transition candidate.
 # installed-source reviewed-anchor (not a deployment, migration or backup approval)
-# Successor includes the Ansible validation capability registry read model and UI (#4842).
-430d633ff2c472cf0132fd0468c84f6413f5fbd4	147edc8f8cc988d0e0a5fc087226f6a2eff18af2
+# Successor includes Ansible validation content tabs and committed review qualification (#4842).
+430d633ff2c472cf0132fd0468c84f6413f5fbd4	5d0766e74b5e94e616a50c522f8785787d2d16e3

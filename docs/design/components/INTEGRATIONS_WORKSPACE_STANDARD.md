@@ -1464,3 +1464,19 @@ Validate all six guides in desktop/mobile, light/dark and keyboard UAT.
 **Ansible Configuration evidence width (#4834).** The four evidence cells use the shared contract's opt-in balanced desktop grid to allocate more width to immutable Git commit/tree identifiers; full SHA values remain rendered and selectable, with natural wrapping when necessary. Shorten Ansible authority and lifecycle helper sentences at source, not through CSS truncation. Other provider layouts and copy remain unchanged. Visual acceptance requires both sidebar states.
 
 **Ansible Validation & Capabilities parity (#4842).** Reuse the canonical connection validation header, provider capability readiness, readiness explanation, shared evidence fields, capability registry table, View More native dialog and server-filtered pagination (5/10/25/50). The primary action remains Revalidate Source, not Run Full Validation: the existing CSRF-protected Git-only action commits source evidence and returns to Validation. The capability registry reads the source-only eligibility projection, never infers execution readiness; search/pagination use the same permission-protected detail endpoint and return only the registry for HTMX. Review and governance gate tables retain their independently computed 8+2 counts, Plan currentness and approved review-only dispatch. Runtime/SSH/Kubernetes mutation stays independently governed by Infrastructure Automation. No hidden execution action or live provider request on GET.
+
+**Ansible validation content navigation (#4842).** Retain the four main
+Integration domains and use shared Tab Style 4 Content Tabs inside Validation
+with independent URL key `validation_view` (Capabilities, Preflight & Plan,
+Compatibility). Preserve the existing local workspace controller, keyboard
+navigation, browser history restoration and registry HTMX search/pagination.
+The conditional attention panel follows Kubernetes validation; source
+verification evidence belongs to the Source Validation capability detail,
+not an additional overview card. The registry includes the actual committed
+source status and review-only qualification from canonical preflight,
+compatibility and Plan-currentness projections. It never grants execution.
+Preflight displays the fixed 8+2 gates in one shared table and a separate
+review-only Plan action card. Compatibility displays target candidate,
+registered release, policy and operation qualification. Do not manufacture
+permission or ready states for unimplemented operation admission. This is
+provider validation and review, not an execution workspace.

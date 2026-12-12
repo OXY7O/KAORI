@@ -9,6 +9,7 @@ from flask import render_template
 from sqlalchemy.exc import SQLAlchemyError
 
 from app import create_app
+from app.common.kubespray_contracts import KubesprayReviewContext
 from app.infrastructure_automation.kubernetes import committed_preflight
 from app.infrastructure_automation.kubernetes.committed_preflight import build_kubespray_preflight
 from app.integrations.orchestration.configuration_automation.providers.ansible import preflight as automation_port
@@ -243,6 +244,12 @@ def test_rendered_validation_status_tracks_committed_evidence(state):
     else:
         assert 'Revalidate the approved Git source.' in rendered
     assert 'data-kaori-ansible-capability-registry' in rendered
+    assert 'data-kaori-ansible-validation-content' in rendered
+    assert 'data-kaori-tab-variant="content-tabs-controlled"' in rendered
+    assert 'validation_view=preflight' in rendered
+    assert 'validation_view=compatibility' in rendered
+    assert 'ansible-capability-source-validation' in rendered
+    assert rendered.count('data-kaori-ansible-source-verification-evidence') == 1
     assert rendered.count('data-kaori-capability-record>') == 5
     assert 'View More' in rendered
     assert 'name="capability_q"' in rendered
@@ -326,15 +333,37 @@ def test_automation_review_port_is_composed_and_fails_closed():
 def test_operation_registry_filters_and_paginates_committed_eligibility() -> None:
     posture = source_validation_posture(_connection())
     first = ansible_service.build_operation_registry(posture)
-    assert first['total_contracts'] == 9
+    assert first['total_contracts'] == 10
     assert first['pagination']['per_page'] == 5
     assert len(first['rows']) == 5
     second = ansible_service.build_operation_registry(posture, page=2)
-    assert len(second['rows']) == 4
-    assert all(row['status'] == 'blocked' for row in first['rows'] + second['rows'])
+    assert len(second['rows']) == 5
+    assert first['rows'][0]['status_label'] == 'Source Checked'
+    assert all(row['status'] == 'blocked' for row in first['rows'][1:] + second['rows'])
+    assert not any(row['execution_authorized'] for row in first['rows'] + second['rows'])
     filtered = ansible_service.build_operation_registry(posture, query='  SSH ', page=99, per_page=999)
     assert filtered['query'] == 'SSH'
     assert filtered['pagination']['page'] == 1
     assert filtered['pagination']['per_page'] == 5
     assert [row['label'] for row in filtered['rows']] == ['Preflight']
     assert ansible_service.build_operation_registry(posture, query='no such capability')['rows'] == []
+
+
+def test_registry_projects_review_qualification_without_granting_execution() -> None:
+    posture = source_validation_posture(_connection())
+    context: KubesprayReviewContext = {
+        'kubespray_preflight': {'state': 'ready_for_review', 'facts_job_public_id': 'verified-facts'},
+        'kubespray_execution_compatibility': {
+            'operations': [{'operation': 'plan_review', 'state': 'qualified_for_review', 'reason': 'Review only'}],
+        },
+        'kubespray_plan_currentness': {'state': 'current_for_review', 'description': 'Current immutable Plan'},
+    }
+    registry = ansible_service.build_operation_registry(posture, review_context=context, per_page=25)
+    rows = {row['key']: row for row in registry['rows']}
+    assert rows['preflight']['status_label'] == 'Review Qualified'
+    assert rows['plan']['status_label'] == 'Current for Review'
+    assert rows['provision']['status'] == 'blocked'
+    assert not any(row['execution_authorized'] for row in rows.values())
+    blocked = source_validation_posture(_connection(state='blocked'))
+    stale = ansible_service.build_operation_registry(blocked, review_context=context, per_page=25)
+    assert all(row['status'] == 'blocked' or row['status'] == 'critical' for row in stale['rows'])

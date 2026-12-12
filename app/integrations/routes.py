@@ -405,8 +405,10 @@ def ansible_connection_detail(instance_id: int) -> ResponseReturnValue:
     if connection is None:
         abort(404)
     source_posture = source_validation_posture(connection)
+    review_context = committed_automation_review_context(connection)
     operation_registry = build_operation_registry(
         source_posture,
+        review_context=review_context,
         query=request.args.get('capability_q', ''),
         page=request.args.get('capability_page', 1, type=int) or 1,
         per_page=request.args.get('capability_per_page', 5, type=int) or 5,
@@ -415,6 +417,8 @@ def ansible_connection_detail(instance_id: int) -> ResponseReturnValue:
         return render_template(
             'integrations/orchestration/configuration_automation/providers/ansible/_capability_registry.html',
             connection=connection,
+            source_posture=source_posture,
+            **review_context,
             operation_registry=operation_registry,
         )
     jobs, pagination = connection_jobs(
@@ -432,7 +436,6 @@ def ansible_connection_detail(instance_id: int) -> ResponseReturnValue:
         if is_htmx_request() and htmx_target() == 'ansible-inventory-registry'
         else 'integrations/orchestration/configuration_automation/providers/ansible/detail.html'
     )
-    review_context = committed_automation_review_context(connection)
     return render_template(
         template,
         connection=connection,
@@ -504,7 +507,15 @@ def ansible_plan_review(instance_id: int) -> ResponseReturnValue:
         queue_feedback=True,
         delivery_policy=OperationalDeliveryPolicy.AUDIT_ONLY,
     )
-    return redirect(url_for('integrations.ansible_connection_detail', instance_id=connection.id) + '#validation')
+    return redirect(
+        url_for(
+            'integrations.ansible_connection_detail',
+            instance_id=connection.id,
+            tab='validation',
+            validation_view='preflight',
+        )
+        + '#validation'
+    )
 
 
 @integrations_bp.post('/ansible/connections/<int:instance_id>/validate-source')
