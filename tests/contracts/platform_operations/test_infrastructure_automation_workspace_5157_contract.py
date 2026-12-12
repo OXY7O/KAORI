@@ -42,35 +42,46 @@ def test_automation_workspace_is_an_operations_center_capability():
     )
 
 
-def test_workspace_empty_state_renders_canonical_ui_without_provision_actions():
+def test_zero_connections_keep_navigation_and_hero_but_block_operational_content():
     app = create_app('testing')
+    principal = _principal()
     with app.test_request_context('/platform-operations/infrastructure-automation/'):
-        rendered = render_template(
-            PARTIAL,
-            active_tab='connections',
-            connections=[],
-            pagination=pagination_payload(build_pagination_window(total_items=0)),
-            selected_query='',
-            selected_connection_id=None,
-            total_connections=0,
-            details=None,
-            can_jobs=False,
-            can_inventory=False,
-        )
-    assert 'Ansible Connections' in rendered
-    assert 'No Ansible Connections' in rendered
-    assert 'data-kaori-canonical-registry-filter' in rendered
-    assert 'data-kaori-canonical-registry-footer' in rendered
-    assert 'data-kaori-info-tip-variant="guide"' in rendered
-    assert 'Setup Required' in rendered
-    assert 'Register Connection' in rendered
-    assert 'data-kaori-empty-state' in rendered
-    assert 'Cluster Mutation Not Admitted' not in rendered
-    assert 'data-kaori-infrastructure-automation-detail' not in rendered
-    assert 'name="per_page"' in rendered
-    assert 'value="5"' in rendered
-    assert '<form method="POST"' not in rendered
-    assert 'Run Kubespray' not in rendered
+        for tab, active_key in (
+            ('overview', 'overview'),
+            ('connections', 'profiles'),
+            ('inventory', 'inventory'),
+            ('lifecycle', 'plans'),
+            ('executions', 'runs-evidence'),
+        ):
+            rendered = render_template(
+                PARTIAL,
+                active_tab=tab,
+                total_connections=0,
+                selected_connection_id=None,
+                details=None,
+                current_user=principal,
+            )
+            assert 'data-kaori-page-navigation-header' in rendered
+            assert f'id="infrastructure-automation-nav-{active_key}"' in rendered
+            assert 'aria-current="page"' in rendered
+            assert 'Infrastructure Automation</h1>' in rendered
+            assert rendered.count('data-kaori-blocked-state') == 1
+            assert 'Connect Your First Ansible Source' in rendered
+            assert 'Setup Required' in rendered
+            assert 'href="/integrations/ansible"' in rendered
+            assert 'Choose Kubernetes Lifecycle' in rendered
+            assert 'Source registration does not authorize execution.' in rendered
+            for prohibited in (
+                'Automation Estate',
+                'Operational Oversight',
+                'No Automation Executions',
+                'data-kaori-canonical-registry-filter',
+                'data-kaori-canonical-registry-footer',
+                'data-kaori-infrastructure-automation-detail',
+                'Run Kubespray',
+                '<form method="POST"',
+            ):
+                assert prohibited not in rendered
 
 
 def test_domain_read_model_preserves_provider_boundary_and_execution_denial():
@@ -151,6 +162,10 @@ def test_filtered_connections_are_not_initial_setup():
             can_inventory=False,
         )
     assert 'No Matching Connections' in rendered
+    assert 'data-kaori-canonical-registry-filter' in rendered
+    assert 'data-kaori-canonical-registry-footer' in rendered
+    assert 'value="5"' in rendered
+    assert 'data-kaori-blocked-state' not in rendered
     assert 'No Results' in rendered
     assert 'Clear Filters' in rendered
     assert 'No Ansible Connections' not in rendered
@@ -324,6 +339,9 @@ def test_primary_navigation_precedes_hero_and_covers_foundation_surfaces():
     )
     assert 'class="min-w-0 space-y-6"' in workspace
     assert 'data-kaori-automation-navigation' in workspace
+    assert 'workspace_tabs.header_band_classes()' in workspace
+    assert 'data-kaori-page-navigation-header' in workspace
+    assert 'header=true' in workspace
     assert 'class="pointer-events-none absolute inset-x-0 top-full"' in workspace
     navigation_index = workspace.index('data-kaori-automation-navigation')
     loading_index = workspace.index("loading_bar.render('infrastructure-automation-loading'")

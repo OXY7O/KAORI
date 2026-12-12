@@ -26,32 +26,44 @@
          class="min-w-0 space-y-6"
          aria-label="Infrastructure automation workspaces"
          data-kaori-infrastructure-automation-results>
-    <div class="relative min-w-0" data-kaori-automation-navigation>
+    <div class="{{ workspace_tabs.header_band_classes() }} relative"
+         data-kaori-page-navigation-header
+         data-kaori-automation-navigation>
         {{ workspace_tabs.render_navigation(top_tabs, active_workspace,
                 prefix='infrastructure-automation',
                 aria_label='Infrastructure Automation Workspaces',
                 hx_target='#infrastructure-automation-results',
                 hx_select='#infrastructure-automation-results',
-                hx_indicator='#infrastructure-automation-loading') }}
+                hx_indicator='#infrastructure-automation-loading',
+                header=true) }}
         <div class="pointer-events-none absolute inset-x-0 top-full">
             {{ loading_bar.render('infrastructure-automation-loading', label='Loading committed automation evidence') }}
         </div>
     </div>
     {% include "infrastructure_automation/_hero.html" %}
     <div class="space-y-5" data-kaori-automation-tab="{{ active_tab }}">
-        {% if active_tab == 'connections' %}
-            <div class="flex flex-wrap items-center justify-between gap-3">
-                {{ section_intro.render('Kubernetes Lifecycle', 'Kubespray · Ansible execution provider') }}
-                {{ section_link_button.render(url_for(endpoint, tab='profiles') , 'All Profiles', icon='arrow-left') }}
-            </div>
-        {% endif %}
-        {% if active_tab == 'overview' %}
+        {% if total_connections == 0 and active_tab not in ['profiles', 'patching', 'schedules', 'compliance'] %}
+            {% with provider_prerequisite_icon='plug-zap',
+                provider_prerequisite_title='Connect Your First Ansible Source',
+                provider_prerequisite_description='Register a governed Ansible source for Kubernetes Lifecycle (Kubespray) before reviewing hosts, Plans or committed execution evidence. Source registration does not authorize execution.',
+                provider_prerequisite_steps=['Open Ansible Integrations', 'Choose Kubernetes Lifecycle', 'Validate and Register Source'],
+                provider_prerequisite_action_url=url_for('integrations.ansible'),
+                provider_prerequisite_action_label='Open Ansible Integrations',
+                provider_prerequisite_action_icon='plug-zap',
+                provider_prerequisite_permission='integrations.manage' %}
+                {% include "components/provider_prerequisite/_setup_blocker.html" %}
+            {% endwith %}
+        {% elif active_tab == 'overview' %}
             {% include "infrastructure_automation/_overview.html" %}
         {% elif active_tab == 'profiles' %}
             {% include "infrastructure_automation/_profiles.html" %}
         {% elif active_tab in ['patching', 'schedules', 'compliance'] %}
             {% include "infrastructure_automation/_planned_workspace.html" %}
         {% elif active_tab == 'connections' %}
+            <div class="flex flex-wrap items-center justify-between gap-3">
+                {{ section_intro.render('Kubernetes Lifecycle', 'Kubespray · Ansible execution provider') }}
+                {{ section_link_button.render(url_for(endpoint, tab='profiles') , 'All Profiles', icon='arrow-left') }}
+            </div>
             <div class="{{ section_card.shell_classes() }}"
                  data-kaori-automation-connection-registry>
                 <header class="flex flex-wrap items-start justify-between gap-3 border-b border-outline-subtle p-4 sm:p-5">
@@ -70,15 +82,11 @@
                             Select an Ansible connection to review its Kubespray inventory, readiness and execution evidence.
                         </p>
                     </div>
-                    {% if total_connections == 0 %}
-                        {{ integration_status("warning", "Setup Required", display="text") }}
-                    {% else %}
-                        <a href="{{ url_for('integrations.ansible_new_connection') }}"
-                           class="{{ action_button.classes('secondary') }}">
-                            <i data-lucide="plus" class="h-4 w-4" aria-hidden="true"></i>
-                            Add Connection
-                        </a>
-                    {% endif %}
+                    <a href="{{ url_for('integrations.ansible_new_connection') }}"
+                       class="{{ action_button.classes('secondary') }}">
+                        <i data-lucide="plus" class="h-4 w-4" aria-hidden="true"></i>
+                        Add Connection
+                    </a>
                 </header>
                 <div class="border-b border-outline-subtle p-4 sm:p-5">
                     {% call registry_ui.filter_form(
@@ -114,65 +122,54 @@
                     {% endcall %}
                 </div>
                 <div class="overflow-x-auto">
-                    {% if total_connections == 0 %}
-                        {% with empty_state_icon='plug', empty_state_label='Setup Required',
-                            empty_state_title='No Ansible Connections',
-                            empty_state_description='Register an Ansible connection so KAORI can review its source, inventory and lifecycle evidence.',
-                            empty_state_action_url=url_for('integrations.ansible_new_connection'),
-                            empty_state_action_label='Register Connection', empty_state_action_icon='plus',
-                            empty_state_permission_granted=true %}
-                            {% include "components/states/_empty_state.html" %}
-                        {% endwith %}
-                    {% else %}
-                        <table class="{{ table_ui.table_classes('min-w-[660px]') }}">
-                            <thead class="{{ table_ui.head_classes() }}">
-                                <tr>
-                                    <th scope="col" class="{{ table_ui.header_cell_classes() }}">Ansible Connection</th>
-                                    <th scope="col" class="{{ table_ui.header_cell_classes() }}">Environment</th>
-                                    <th scope="col" class="{{ table_ui.header_cell_classes() }}">Profile</th>
-                                    <th scope="col" class="{{ table_ui.header_cell_classes() }}">Runtime</th>
-                                    <th scope="col" class="{{ table_ui.header_cell_classes(true) }}">Review</th>
+                    <table class="{{ table_ui.table_classes('min-w-[660px]') }}">
+                        <thead class="{{ table_ui.head_classes() }}">
+                            <tr>
+                                <th scope="col" class="{{ table_ui.header_cell_classes() }}">Ansible Connection</th>
+                                <th scope="col" class="{{ table_ui.header_cell_classes() }}">Environment</th>
+                                <th scope="col" class="{{ table_ui.header_cell_classes() }}">Profile</th>
+                                <th scope="col" class="{{ table_ui.header_cell_classes() }}">Runtime</th>
+                                <th scope="col" class="{{ table_ui.header_cell_classes(true) }}">Review</th>
+                            </tr>
+                        </thead>
+                        <tbody class="{{ table_ui.body_classes() }}">
+                            {% for connection in connections %}
+                                <tr class="{{ table_ui.row_classes() }} {{ 'bg-kaori-soft' if selected_connection_id == connection.id else '' }}">
+                                    <th scope="row" class="{{ table_ui.cell_classes() }}">
+                                        <span class="font-semibold text-content-primary">{{ connection.name }}</span>
+                                        <span class="mt-1 block text-xs text-content-muted">KAORI Connection · {{ connection.id }}</span>
+                                    </th>
+                                    <td class="{{ table_ui.cell_classes() }}">{{ connection.environment|replace('_', ' ') |title if connection.environment else 'Unknown' }}</td>
+                                    <td class="{{ table_ui.cell_classes() }}">Kubernetes Lifecycle / Kubespray</td>
+                                    <td class="{{ table_ui.cell_classes() }}">{{ integration_status("unknown", "Not Admitted", display="text") }}</td>
+                                    <td class="{{ table_ui.cell_classes(true) }}">
+                                        {% set href = url_for('platform_operations.infrastructure_automation.index', tab='lifecycle', connection_id=connection.id, q=selected_query, page=pagination.page, per_page=pagination.per_page) %}
+                                        <a href="{{ href }}"
+                                           hx-get="{{ href }}"
+                                           hx-target="#infrastructure-automation-results"
+                                           hx-select="#infrastructure-automation-results"
+                                           hx-swap="outerHTML"
+                                           hx-push-url="true"
+                                           hx-indicator="#infrastructure-automation-loading"
+                                           class="{{ action_button.classes('soft') }}">
+                                            <i data-lucide="scan-search" class="h-4 w-4" aria-hidden="true"></i>
+                                            Review
+                                        </a>
+                                    </td>
                                 </tr>
-                            </thead>
-                            <tbody class="{{ table_ui.body_classes() }}">
-                                {% for connection in connections %}
-                                    <tr class="{{ table_ui.row_classes() }} {{ 'bg-kaori-soft' if selected_connection_id == connection.id else '' }}">
-                                        <th scope="row" class="{{ table_ui.cell_classes() }}">
-                                            <span class="font-semibold text-content-primary">{{ connection.name }}</span>
-                                            <span class="mt-1 block text-xs text-content-muted">KAORI Connection · {{ connection.id }}</span>
-                                        </th>
-                                        <td class="{{ table_ui.cell_classes() }}">{{ connection.environment|replace('_', ' ') |title if connection.environment else 'Unknown' }}</td>
-                                        <td class="{{ table_ui.cell_classes() }}">Kubernetes Lifecycle / Kubespray</td>
-                                        <td class="{{ table_ui.cell_classes() }}">{{ integration_status("unknown", "Not Admitted", display="text") }}</td>
-                                        <td class="{{ table_ui.cell_classes(true) }}">
-                                            {% set href = url_for('platform_operations.infrastructure_automation.index', tab='lifecycle', connection_id=connection.id, q=selected_query, page=pagination.page, per_page=pagination.per_page) %}
-                                            <a href="{{ href }}"
-                                               hx-get="{{ href }}"
-                                               hx-target="#infrastructure-automation-results"
-                                               hx-select="#infrastructure-automation-results"
-                                               hx-swap="outerHTML"
-                                               hx-push-url="true"
-                                               hx-indicator="#infrastructure-automation-loading"
-                                               class="{{ action_button.classes('soft') }}">
-                                                <i data-lucide="scan-search" class="h-4 w-4" aria-hidden="true"></i>
-                                                Review
-                                            </a>
-                                        </td>
-                                    </tr>
-                                {% else %}
-                                    <tr>
-                                        <td colspan="5" class="p-0">
-                                            {% with empty_state_icon='search', empty_state_label='No Results',
-                                                empty_state_title='No Matching Connections',
-                                                empty_state_description='Change or clear the connection search to find registered Ansible connections.' %}
-                                                {% include "components/states/_empty_state.html" %}
-                                            {% endwith %}
-                                        </td>
-                                    </tr>
-                                {% endfor %}
-                            </tbody>
-                        </table>
-                    {% endif %}
+                            {% else %}
+                                <tr>
+                                    <td colspan="5" class="p-0">
+                                        {% with empty_state_icon='search', empty_state_label='No Results',
+                                            empty_state_title='No Matching Connections',
+                                            empty_state_description='Change or clear the connection search to find registered Ansible connections.' %}
+                                            {% include "components/states/_empty_state.html" %}
+                                        {% endwith %}
+                                    </td>
+                                </tr>
+                            {% endfor %}
+                        </tbody>
+                    </table>
                 </div>
                 {{ registry_ui.footer('platform_operations.infrastructure_automation.index',
                                 'infrastructure-automation-results',
