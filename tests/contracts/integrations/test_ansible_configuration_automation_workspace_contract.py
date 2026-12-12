@@ -144,7 +144,9 @@ def test_frontpage_choose_form_and_four_tab_detail_render_with_violet_components
     assert 'data-kaori-provider-setup-reference' not in allowed_configuration
     assert 'data-kaori-compact-evidence-value' not in allowed_configuration
     assert 'font-mono text-xs break-all' in allowed_configuration
-    assert 'no GitHub token, SSH credential or Kubernetes RBAC is required for source validation' in allowed_configuration
+    assert (
+        'no GitHub token, SSH credential or Kubernetes RBAC is required for source validation' in allowed_configuration
+    )
     for character in ('a', 'b'):
         assert character * 40 in allowed_configuration
     assert 'Source &amp; Versions' not in detail
