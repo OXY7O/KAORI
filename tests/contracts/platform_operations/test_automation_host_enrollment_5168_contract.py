@@ -6,10 +6,12 @@ from html import escape
 from inspect import unwrap
 from pathlib import Path
 from types import SimpleNamespace
+from urllib.parse import parse_qsl, urlsplit
 
 import pytest
 from flask import url_for
 from jinja2 import ChoiceLoader, DictLoader
+from sqlalchemy.exc import SQLAlchemyError
 
 from app import create_app
 from app.common.navigation import build_navigation_breadcrumb
@@ -21,7 +23,7 @@ from app.infrastructure_automation.host_enrollment import (
     retire_host_for_connection,
     update_host_for_connection,
 )
-from app.infrastructure_automation.host_forms import AutomationHostEnrollmentForm
+from app.infrastructure_automation.host_forms import AutomationHostEditForm, AutomationHostEnrollmentForm, AutomationHostRetirementForm
 from app.infrastructure_automation.host_registry import AutomationHostIntent, AutomationInventoryDenied
 from app.infrastructure_automation.workspace import project_host_assets
 from app.platform_operations.notifications import service as notification_service
@@ -154,11 +156,19 @@ def test_edit_and_retire_http_routes_are_permission_guarded_and_retire_is_post_o
     assert source.count("@permission_required('integrations.manage')") == 3
     assert source.count("@permission_required('inventory.view')") == 3
     edit_template = (ROOT / 'app/templates/infrastructure_automation/host_edit.html').read_text()
-    assert 'form.csrf_token' in edit_template
-    assert 'retirement_form.csrf_token' in edit_template
-    assert 'retirement_form.confirm_name' in edit_template
-    assert 'form.expected_revision' in edit_template
-    assert 'password' not in edit_template and 'private_key' not in edit_template
+    shared = (ROOT / 'app/templates/infrastructure_automation/host_enrollment.html').read_text()
+    retirement = (ROOT / 'app/templates/infrastructure_automation/_host_retirement.html').read_text()
+    assert 'extends "infrastructure_automation/host_enrollment.html"' in edit_template
+    assert 'form.csrf_token' in shared
+    assert 'form.expected_revision' in shared
+    assert 'retirement_form.csrf_token' in retirement
+    assert 'retirement_form.expected_revision' in retirement
+    assert 'retirement_form.confirm_name' in retirement
+    assert 'data-kaori-native-dialog' in retirement
+    assert 'data-kaori-dialog-close' in retirement
+    assert 'pattern=host.name' in retirement
+    assert "action_button.classes('critical')" in retirement
+    assert 'password' not in shared + retirement and 'private_key' not in shared + retirement
 
 
 @pytest.mark.parametrize('invalid_port', [False, True])
@@ -288,14 +298,14 @@ def test_host_mutation_queues_one_committed_activity_receipt(monkeypatch, action
         expected_url = url_for('platform_operations.infrastructure_automation.index', tab='inventory', connection_id=17)
 
     assert response.status_code == 302
-    assert response.location == expected_url
+    _assert_same_url(response.location, expected_url)
     assert len(captured) == 1
     event = captured[0]
     assert event['user_id'] == 42
     assert event['event_type'] == event_type
     assert event['status'] == 'success'
     assert event['deck_visible'] is True
-    assert event['action_url'] == expected_url
+    _assert_same_url(event['action_url'], expected_url)
     metadata = event['evidence'].metadata
     assert metadata is not None
     assert metadata['host_id'] == host.id
@@ -314,4 +324,137 @@ def test_host_mutation_queues_one_committed_activity_receipt(monkeypatch, action
     assert feedback['delivery'] == 'toast'
     assert feedback['activity_audit_saved'] is True
     assert feedback['notification_deck_visible'] is True
-    assert feedback['view_url'] == expected_url
+    _assert_same_url(feedback['view_url'], expected_url)
+
+
+def _assert_same_url(actual, expected):
+    actual_parts = urlsplit(actual)
+    expected_parts = urlsplit(expected)
+    assert actual_parts._replace(query='') == expected_parts._replace(query='')
+    assert sorted(parse_qsl(actual_parts.query, keep_blank_values=True)) == sorted(
+        parse_qsl(expected_parts.query, keep_blank_values=True)
+    )
+
+
+def test_edit_host_reuses_registration_form_and_renders_separate_retirement_dialog():
+    app = create_app('testing')
+    connection = _connection()
+    assignment = _assignment()
+    host = assignment.host
+    host.id = '60d2fc37-aa5e-4518-bb6e-524fbc2c075d'
+    with app.test_request_context('/platform-operations/infrastructure-automation/hosts/17/edit'):
+        form = AutomationHostEditForm(
+            data={
+                'name': host.name,
+                'address': host.address,
+                'ssh_port': host.ssh_port,
+                'role': assignment.role,
+                'expected_revision': 'revision',
+            }
+        )
+        retirement = AutomationHostRetirementForm(data={'expected_revision': 'revision'})
+        loader = app.jinja_env.loader
+        assert loader is not None
+        environment = app.jinja_env.overlay(
+            loader=ChoiceLoader(
+                [DictLoader({'layouts/app.html': '{% block dashboard_content %}{% endblock %}'}), loader]
+            )
+        )
+        rendered = environment.get_template('infrastructure_automation/host_edit.html').render(
+            connection=connection,
+            host=host,
+            form=form,
+            retirement_form=retirement,
+            committed_role=assignment.role,
+            error=None,
+        )
+    assert 'Edit Linux Host' in rendered
+    assert 'Save Host Changes' in rendered
+    assert 'Host Update Flow' in rendered
+    assert 'xl:col-span-8' in rendered and 'xl:col-span-4' in rendered
+    assert 'data-dialog-target="automation-host-retirement"' in rendered
+    assert 'data-kaori-native-dialog' in rendered
+    assert 'pattern="control-01"' in rendered
+    assert 'name="confirm_name"' in rendered
+    assert 'id="retire-expected-revision"' in rendered
+    assert rendered.count('type="submit"') == 2
+    assert 'Does not modify or delete the remote machine.' in rendered
+
+
+@pytest.mark.parametrize(
+    ('action', 'operation', 'service_name'),
+    [
+        ('new', 'registration', 'enroll_host_for_connection'),
+        ('edit', 'update', 'update_host_for_connection'),
+        ('retire', 'retirement', 'retire_host_for_connection'),
+    ],
+)
+@pytest.mark.parametrize('failure', ['rejected', 'failed'])
+def test_host_service_failure_records_no_success_and_queues_canonical_feedback(
+    monkeypatch, action, operation, service_name, failure
+):
+    app = create_app('testing')
+    connection = _connection()
+    assignment = _assignment()
+    host = assignment.host
+    captured = []
+    rollbacks = []
+    form = SimpleNamespace(
+        validate_on_submit=lambda: True,
+        name=SimpleNamespace(data=host.name),
+        address=SimpleNamespace(data=host.address),
+        ssh_port=SimpleNamespace(data=host.ssh_port),
+        role=SimpleNamespace(data=assignment.role),
+        expected_revision=SimpleNamespace(data='revision'),
+        confirm_name=SimpleNamespace(data='wrong-host'),
+    )
+
+    def fail(*args, **kwargs):
+        if failure == 'rejected':
+            raise AutomationInventoryDenied('Host operation was rejected.')
+        raise SQLAlchemyError('private database diagnostic')
+
+    monkeypatch.setattr(host_routes, 'current_user', SimpleNamespace(id=42))
+    monkeypatch.setattr(host_routes, 'get_enrollment_connection', lambda connection_id: connection)
+    monkeypatch.setattr(host_routes, 'get_scoped_host_assignment', lambda *args, **kwargs: assignment)
+    monkeypatch.setattr(host_routes, 'host_revision', lambda assignment: 'revision')
+    monkeypatch.setattr(host_routes, 'AutomationHostEnrollmentForm', lambda **kwargs: form)
+    monkeypatch.setattr(host_routes, 'AutomationHostEditForm', lambda **kwargs: form)
+    monkeypatch.setattr(host_routes, 'AutomationHostRetirementForm', lambda **kwargs: form)
+    monkeypatch.setattr(host_routes, service_name, fail)
+    monkeypatch.setattr(host_routes.db.session, 'rollback', lambda: rollbacks.append(True))
+    monkeypatch.setattr(host_routes, 'render_template', lambda template, **kwargs: kwargs)
+    monkeypatch.setattr(notification_service, 'resolve_operational_actor', lambda **kwargs: system_actor_snapshot())
+    monkeypatch.setattr(notification_service, 'persist_notification', lambda **kwargs: captured.append(kwargs))
+
+    with app.test_request_context('/platform-operations/infrastructure-automation/hosts/17/new', method='POST'):
+        handler = unwrap(getattr(host_routes, action))
+        response = handler(17) if action == 'new' else handler(17, host.id)
+        feedback = pop_operational_feedback()
+        assert pop_operational_feedback() is None
+
+    assert rollbacks == [True]
+    assert len(captured) == 1
+    event = captured[0]
+    assert event['event_type'] == f'automation_host_{operation}_{failure}'
+    assert event['status'] == ('warning' if failure == 'rejected' else 'error')
+    assert event['deck_visible'] is True
+    assert feedback is not None
+    assert feedback['status'] == event['status']
+    assert feedback['delivery'] == 'toast'
+    assert 'private database diagnostic' not in repr(feedback)
+    assert 'private database diagnostic' not in repr(event)
+    if action == 'retire':
+        assert response.status_code == 302
+    else:
+        assert response['error']
+
+
+def test_host_registry_uses_shared_identity_role_and_action_presentation():
+    template = (ROOT / 'app/templates/infrastructure_automation/_lifecycle_workspace.html').read_text()
+    assert 'table_ui.title_cell(host.name' in template
+    assert 'host.lifecycle_status | title' in template
+    assert 'table_label.metadata_label(host.role' in template
+    assert 'Private IPv4' in template
+    assert 'table_ui.action_classes()' in template
+    assert 'registry_ui.footer(' in template

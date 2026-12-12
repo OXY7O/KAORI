@@ -21,7 +21,8 @@ KAORI records operator-facing mutations through one canonical operational feedba
 | Integrations | Validation / runtime background work | Activity Center while active; terminal feedback | Terminal / attention evidence | Yes |
 | Reports | Generate / template / schedule / storage / archive actions | Yes | By delivery policy | Yes |
 | Platform Operations | Retention policy / Secret Reveal policy and readiness changes | Yes | Yes | Yes |
-| Platform Operations | Infrastructure Automation host registration / update / retirement success | Yes | Yes | Yes |
+| Platform Operations | Infrastructure Automation host registration / update / retirement success or scoped service rejection/failure | Yes | Yes | Yes |
+| Platform Operations | Infrastructure Automation invalid host form input | Yes — transient plus field guidance | No | No — no mutation attempted |
 | Platform Operations | Background lifecycle execution | Activity Center | Yes when persisted by policy | Yes |
 | Access | User, Identity Provider, Role and access mutations | Yes | Yes — security significant | Yes |
 | Settings | Account security changes | Yes | Yes — security significant | Yes |

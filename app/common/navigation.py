@@ -247,11 +247,15 @@ def _reports_and_operations_items(endpoint: str) -> list[BreadcrumbItem] | None:
             BreadcrumbItem('Operations Center', 'workflow'),
             BreadcrumbItem('Data Lifecycle'),
         ]
-    if endpoint == 'platform_operations.infrastructure_automation_hosts.new':
+    if endpoint in (
+        'platform_operations.infrastructure_automation_hosts.new',
+        'platform_operations.infrastructure_automation_hosts.edit',
+        'platform_operations.infrastructure_automation_hosts.retire',
+    ):
         return [
             BreadcrumbItem('Operations Center', 'workflow'),
             BreadcrumbItem('Infrastructure Automation'),
-            BreadcrumbItem('Register Linux Host'),
+            BreadcrumbItem('Register Linux Host' if endpoint.endswith('.new') else 'Edit Linux Host'),
         ]
     if endpoint.startswith('platform_operations.infrastructure_automation.'):
         return [

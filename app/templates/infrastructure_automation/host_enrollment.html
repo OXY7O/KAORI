@@ -11,38 +11,40 @@
 {% import "components/operational_callout.html" as operational_callout %}
 {% block title %}Register Linux Host · Infrastructure Automation · KAORI{% endblock title %}
 {% block dashboard_content %}
+    {% set edit_mode = host is defined %}
     {% set inventory_url = url_for('platform_operations.infrastructure_automation.index', tab='inventory', connection_id=connection.id) %}
     {% set environment_label = connection.environment | environment_name %}
-    <div class="space-y-6" data-kaori-automation-host-enrollment>
+    <div class="space-y-6" {% if edit_mode %}data-kaori-automation-host-edit{% else %}data-kaori-automation-host-enrollment{% endif %}>
         <section class="{{ page_hero.shell_classes() }}">
             <div class="{{ page_hero.layout_classes() }}">
                 <div class="{{ page_hero.content_classes() }}">
                     {% call page_hero.intro('server-cog', 'Infrastructure Automation', 'server') %}
-                        <h1 class="{{ page_hero.title_classes() }}">Register Linux Host</h1>
-                        <p class="mt-2 {{ page_hero.description_classes() }}">Register a non-production Linux host with its Kubernetes role.</p>
+                        <h1 class="{{ page_hero.title_classes() }}">{{ 'Edit Linux Host' if edit_mode else 'Register Linux Host' }}</h1>
+                        <p class="mt-2 {{ page_hero.description_classes() }}">{{ 'Review and update the committed host identity and inventory role.' if edit_mode else 'Register a non-production Linux host with its Kubernetes role.' }}</p>
                         <div class="{{ page_hero.metadata_row_classes() }}">
                             {{ page_hero.meta_label('network', 'Private IPv4') }}
                             {{ page_hero.meta_label('server', 'Inventory Role') }}
-                            {{ page_hero.meta_label('shield-check', 'Registration Only') }}
+                            {{ page_hero.meta_label('shield-check', 'Inventory Changes Only' if edit_mode else 'Registration Only') }}
                         </div>
                     {% endcall %}
                 </div>
-                {% set registration_metrics = [('layers', 'Environment', environment_label, 'Selected inventory scope'), ('shield-check', 'After Save', 'SSH Trust Required', 'Separate lifecycle admission')] %}
-                {{ page_hero.context_card('Host registration posture', 'Registration Posture', 'Host Registration Scope', 'Draft', 'unknown', registration_metrics, 'Back to Inventory', inventory_url, action_icon='arrow-left') }}
+                {% set registration_metrics = [('layers', 'Environment', environment_label, 'Selected inventory scope'), ('server', 'Registered Host', host.name, 'Committed inventory identity')] if edit_mode else [('layers', 'Environment', environment_label, 'Selected inventory scope'), ('shield-check', 'After Save', 'SSH Trust Required', 'Separate lifecycle admission')] %}
+                {{ page_hero.context_card('Host edit posture' if edit_mode else 'Host registration posture', 'Inventory Posture' if edit_mode else 'Registration Posture', 'Host Configuration Scope' if edit_mode else 'Host Registration Scope', 'Registered' if edit_mode else 'Draft', 'info' if edit_mode else 'unknown', registration_metrics, 'Back to Inventory', inventory_url, action_icon='arrow-left') }}
             </div>
         </section>
         <form method="post"
-              action="{{ url_for('platform_operations.infrastructure_automation_hosts.new', connection_id=connection.id) }}"
+              action="{{ url_for('platform_operations.infrastructure_automation_hosts.edit', connection_id=connection.id, host_id=host.id) if edit_mode else url_for('platform_operations.infrastructure_automation_hosts.new', connection_id=connection.id) }}"
               class="{{ form_context.layout_classes() }}"
               autocomplete="off">
             {{ form.csrf_token }}
+            {% if edit_mode %}{{ form.expected_revision }}{% endif %}
             <section class="{{ integration_ui.section_shell_classes() }} {{ form_context.main_classes() }}"
                      aria-label="Host Configuration">
-                {{ integration_ui.section_header('settings-2', 'Host Configuration', 'Define the host identity and Kubernetes role for the selected inventory.') }}
+                {{ integration_ui.section_header('settings-2', 'Host Configuration', 'Update the committed host identity and Kubernetes role.' if edit_mode else 'Define the host identity and Kubernetes role for the selected inventory.') }}
                 <div class="space-y-6 p-5 sm:p-6">
                     {% if error %}
                         <div role="alert">
-                            {{ operational_callout.render('Registration Unsuccessful', error, icon='circle-alert', tone='critical', variant='semantic', compact_message=true) }}
+                            {{ operational_callout.render('Host Operation Unsuccessful' if edit_mode else 'Registration Unsuccessful', error, icon='circle-alert', tone='critical', variant='semantic', compact_message=true) }}
                         </div>
                     {% endif %}
                     <section aria-labelledby="automation-host-identity-heading">
@@ -52,7 +54,7 @@
                                 <div class="flex flex-wrap items-center gap-2">
                                     <h3 id="automation-host-identity-heading"
                                         class="text-sm font-semibold text-content-primary">Host Identity</h3>
-                                    {{ info_tip.render('automation-host-identity-guide', 'Host Identity', 'Register a unique host within the selected environment.', ['Use a canonical lowercase DNS label.', 'Only RFC1918 private IPv4 addresses are accepted.'], placement='right', variant='guide') }}
+                                    {{ info_tip.render('automation-host-identity-guide', 'Host Identity', 'Maintain a unique host within the selected environment.', ['Use a canonical lowercase DNS label.', 'Only RFC1918 private IPv4 addresses are accepted.'], placement='right', variant='guide') }}
                                 </div>
                                 <p class="mt-1 break-words text-xs leading-5 text-content-muted">Connection {{ connection.name }} · Environment {{ environment_label }}</p>
                             </div>
@@ -99,27 +101,39 @@
                                 </div>
                             {% endfor %}
                         </div>
-                        <p class="mt-4 text-xs leading-5 text-content-muted">Only approved non-production connections and control-plane/worker roles are accepted. Registration does not establish SSH trust or enable Provision/Run.</p>
+                        <p class="mt-4 text-xs leading-5 text-content-muted">
+                            {% if edit_mode %}
+                                Updates change the inventory fingerprint. Re-review any Plan. Automatic Plan invalidation is not yet available. SSH and Run remain blocked.
+                            {% else %}
+                                Only approved non-production connections and control-plane/worker roles are accepted. Registration does not establish SSH trust or enable Provision/Run.
+                            {% endif %}
+                        </p>
                     </section>
                 </div>
-                {% call form_action_bar.render('Save the host to the selected inventory.', aria_label='Host Registration Actions', title='Registration Only', embedded=true) %}
+                {% call form_action_bar.render('Re-review any previous Plan after saving.' if edit_mode else 'Save the host to the selected inventory.', aria_label='Host Edit Actions' if edit_mode else 'Host Registration Actions', title='Inventory Changes Only' if edit_mode else 'Registration Only', embedded=true) %}
                     <a class="{{ action_button.classes('secondary') }}"
                        href="{{ inventory_url }}">Cancel</a>
                     <button type="submit"
                             class="{{ action_button.classes('primary') }}"
                             data-operation-submit
-                            data-loading-label="Registering Host">
+                            data-loading-label="{{ 'Saving Host Changes' if edit_mode else 'Registering Host' }}">
                         <i data-lucide="save" class="h-4 w-4" aria-hidden="true"></i>
-                        <span data-operation-submit-label>Register Host</span>
+                        <span data-operation-submit-label>{{ 'Save Host Changes' if edit_mode else 'Register Host' }}</span>
                     </button>
                 {% endcall %}
             </section>
             <aside class="{{ form_context.rail_classes() }}"
-                   aria-label="Host Registration Guidance">
+                   aria-label="{{ 'Host Edit Guidance' if edit_mode else 'Host Registration Guidance' }}">
                 {% set registration_steps = [('Define Host Identity', 'Enter the host name and private IPv4 address.'), ('Assign Inventory Role', 'Specify the SSH port and intended Kubernetes role.'), ('Register Host', 'Save the identity and membership to the selected inventory.')] %}
-                {{ info_flow.render('Host Registration Flow', 'Register a host before separate trust admission.', registration_steps, icon='workflow', note='Registration does not authorize SSH or infrastructure execution.', note_icon='shield-check', open_by_default=true) }}
+                {% if edit_mode %}
+                    {% set edit_steps = [('Review Host Identity', 'Review the committed name and private IPv4 address.'), ('Update Inventory Role', 'Review the SSH port and intended Kubernetes role.'), ('Save Changes', 'Commit inventory changes and re-review any previous Plan.')] %}
+                    {{ info_flow.render('Host Update Flow', 'Update inventory without remote execution.', edit_steps, icon='workflow', note='SSH trust and execution admission remain separate.', note_icon='shield-check', open_by_default=true) }}
+                {% else %}
+                    {{ info_flow.render('Host Registration Flow', 'Register a host before separate trust admission.', registration_steps, icon='workflow', note='Registration does not authorize SSH or infrastructure execution.', note_icon='shield-check', open_by_default=true) }}
+                {% endif %}
                 {{ related_page_card.render('Ansible Connection', 'Review the automation source and its configuration.', url_for('integrations.ansible_connection_detail', instance_id=connection.id) , 'Open Ansible Connection', icon='waypoints', eyebrow='Related Operational Workspace', boundary='Git defines the source; Ansible executes when separately authorized. KAORI governs registration, correlation and evidence.') }}
             </aside>
         </form>
+        {% if edit_mode %}{% include "infrastructure_automation/_host_retirement.html" %}{% endif %}
     </div>
 {% endblock dashboard_content %}
