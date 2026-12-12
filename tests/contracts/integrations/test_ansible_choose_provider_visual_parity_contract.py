@@ -96,7 +96,11 @@ def test_orchestration_compact_copy_does_not_change_provider_ownership() -> None
     assert 'Defines provider ownership and managed asset bindings.' in domain
     assert 'Review providers, connections, and bindings.' in domain
     assert 'Manage connections and asset bindings.' in workspace
-    assert 'Open Kubernetes' in workspace
-    assert 'Open {{ item.runtime_label }}' in workspace  # Other domains retain their labels.
-    assert 'url_for(item.workspace_endpoint)' in workspace
-    assert "url_for('integrations.choose_integration_provider', integration_type=item.key)" in workspace
+    actions = (ROOT / 'app/templates/integrations/components/_provider_workspace_actions.html').read_text(
+        encoding='utf-8'
+    )
+    assert 'provider_workspaces.render(domain, integration_types' in workspace
+    assert "'Kubernetes' if domain.key == 'orchestration'" in actions
+    assert 'else item.runtime_label' in actions
+    assert 'url_for(item.workspace_endpoint)' in actions
+    assert "url_for('integrations.choose_integration_provider', integration_type=item.key)" in actions

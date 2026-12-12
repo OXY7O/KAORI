@@ -3,6 +3,21 @@
 {% import "components/form_field.html" as form_field %}
 {% import "integrations/components/_record_detail_modal.html" as record_detail_modal %}
 {% import "integrations/components/_workspace.html" as integration_ui %}
+{# Compact dialog copy is presentation-only; module descriptions remain authoritative elsewhere. #}
+{% macro workspace_description(key) -%}
+    {% set descriptions = {
+        'container_orchestrator': 'Cluster API access and runtime evidence.',
+        'configuration_automation': 'Git-defined automation and execution evidence.',
+        'metrics_source': 'Metrics queries, validation and routing.',
+        'alert_source': 'Alert retrieval, validation and bindings.',
+        'object_storage': 'Object storage access and asset bindings.',
+        'registry': 'Registry access and readiness evidence.',
+        'secrets_pki': 'Secrets and PKI access and lifecycle evidence.',
+        'source_control': 'Repository access and delivery provenance.',
+        'openbao': 'Internal secrets provider workspace.'
+        } %}
+    {{ descriptions.get(key, 'Review connections and committed evidence.') }}
+{%- endmacro %}
 {% macro render(domain, integration_types, openbao_local_enabled=false) -%}
     {% if integration_types %}
         {% set dialog_id = 'integration-' ~ domain.key ~ '-provider-workspaces' %}
@@ -47,7 +62,7 @@
                                 <div class="min-w-0">
                                     <p class="text-xs font-semibold uppercase tracking-wide text-content-muted">{{ item.capability_label }}</p>
                                     <h3 class="mt-1 text-sm font-semibold text-content-primary">{{ workspace_label }}</h3>
-                                    <p class="mt-1 text-xs leading-5 text-content-secondary">{{ item.description }}</p>
+                                    <p class="mt-1 text-xs leading-5 text-content-secondary" data-kaori-provider-workspace-description>{{ workspace_description(item.key) }}</p>
                                 </div>
                             </div>
                             <div class="flex shrink-0 flex-wrap gap-2"
@@ -77,6 +92,7 @@
                                     <div class="min-w-0">
                                         <p class="text-xs font-semibold uppercase tracking-wide text-content-muted">{{ item.capability_label }}</p>
                                         <h3 class="mt-1 text-sm font-semibold text-content-primary">OpenBao</h3>
+                                        <p class="mt-1 text-xs leading-5 text-content-secondary" data-kaori-provider-workspace-description>{{ workspace_description('openbao') }}</p>
                                     </div>
                                 </div>
                                 <a href="{{ url_for('openbao.index') }}"

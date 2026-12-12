@@ -1246,7 +1246,10 @@ its registration still uses the capability-owned provider chooser. The
 shared domain partial owns the launcher/dialog within its HTMX replacement
 boundary. Keep native focus/close behavior, responsive wrapping and light/dark
 parity. No per-provider header buttons, duplicate registration flow, or
-invented availability. The portfolio Overview and provider-specific
+invented availability. Dialog row descriptions use concise, presentation-only
+sentences (at most 50 characters for current workspace copy) with a one-line
+desktop target and natural mobile wrapping; never truncate or replace the
+underlying module descriptions. The portfolio Overview and provider-specific
 registration/detail workspaces retain their own existing action contracts.
 
 
