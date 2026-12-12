@@ -462,7 +462,9 @@ def build_qualification_registry(
                 {
                     'key': gate['key'],
                     'label': gate['title'],
-                    'scope': 'Review Evidence' if index < preflight['review_required_gates'] else 'Execution Governance',
+                    'scope': 'Review Evidence'
+                    if index < preflight['review_required_gates']
+                    else 'Execution Governance',
                     'reason': gate['reason'],
                     'status': gate['state'],
                     'status_label': gate['state'].title(),

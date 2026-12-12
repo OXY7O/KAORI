@@ -14,23 +14,23 @@
                 <h1 class="{{ page_hero.title_classes() }}">{{ connection.name }}</h1>
                 <p class="mt-2 {{ page_hero.description_classes() }}">Review Kubespray source, policy, and committed execution evidence.</p>
                 {{ page_hero.persistent_metadata([
-                                    ('shield-alert', source_posture.source_label) ,
+                                ('shield-alert', source_posture.source_label) ,
                 ('git-commit', 'Immutable Source'),
                 ('server-cog', connection.environment|replace('_', ' ')|title)
                 ]) }}
             {% endcall %}
         </div>
         {{ posture.render("Ansible connection readiness",
-                    "Source & Execution Boundary",
-                    "Attention",
-                    "shield-check",
-                    "Git Source",
-                    source_posture.source_label,
-                    source_hero_helper,
-                    "lock-keyhole",
-                    "Operations",
-                    "Blocked",
-                    "Independent execution approval required",
-                    url_for("integrations.ansible") , posture_key="ansible") }}
+                "Source & Execution Boundary",
+                "Attention",
+                "shield-check",
+                "Git Source",
+                source_posture.source_label,
+                source_hero_helper,
+                "lock-keyhole",
+                "Operations",
+                "Blocked",
+                "Independent execution approval required",
+                url_for("integrations.ansible") , posture_key="ansible") }}
     </div>
 </section>

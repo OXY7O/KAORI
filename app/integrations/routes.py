@@ -451,9 +451,14 @@ def _render_ansible_connection_detail(
         )
         for view in ('preflight', 'compatibility')
     }
-    if not refresh and is_htmx_request() and htmx_target() in (
-        'ansible-preflight-registry',
-        'ansible-compatibility-registry',
+    if (
+        not refresh
+        and is_htmx_request()
+        and htmx_target()
+        in (
+            'ansible-preflight-registry',
+            'ansible-compatibility-registry',
+        )
     ):
         view = 'preflight' if htmx_target() == 'ansible-preflight-registry' else 'compatibility'
         return render_template(
