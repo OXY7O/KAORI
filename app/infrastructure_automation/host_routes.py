@@ -268,7 +268,7 @@ def retire(connection_id: int, host_id) -> ResponseReturnValue:
         'platform_operations.infrastructure_automation.index', tab='inventory', connection_id=connection_id
     )
     if not form.validate_on_submit():
-        if form.csrf_token.errors:
+        if form.errors.get('csrf_token'):
             abort(400)
         queue_transient_feedback(
             status='warning', title='Host retirement rejected', message='Review the host and confirm its exact name.'
