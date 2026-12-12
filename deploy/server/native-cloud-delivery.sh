@@ -114,7 +114,9 @@ if [[ ! -e "$release" && ! -L "$release" ]]; then
   git -C "$scratch" fetch --no-tags https://github.com/OXY7O/KAORI.git \
     "refs/tags/$requested_version:refs/tags/$requested_version"
   [[ "$(git -C "$scratch" rev-parse "refs/tags/$requested_version^{commit}")" = "$requested_sha" ]] || exit 1
-  git -C "$scratch" -c core.hooksPath=/dev/null checkout --detach "$requested_sha"
+  # Tracked source is public; non-root container users need read access to bind mounts.
+  # Keep the private checkout root, Git metadata and all host custody unchanged.
+  (umask 022; git -C "$scratch" -c core.hooksPath=/dev/null checkout --detach "$requested_sha")
   mv -T -- "$scratch" "$release"
   trap - EXIT
 fi

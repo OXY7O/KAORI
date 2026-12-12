@@ -119,3 +119,53 @@ def test_physical_replay_reuses_independent_recovery_without_legacy_pointer():
     assert 'source_pointer="$source_state/native-physical-recovery-pointer"' in recovery
     prepare = (SERVER / 'prepare-native-host.py').read_text()
     assert 'Physical-derived recovery requires exact disposable pair' in prepare
+
+
+@pytest.mark.parametrize(
+    ('major', 'foreign', 'allowed'),
+    [('16', False, True), ('17', False, True), ('18', False, False), ('16', True, False)],
+)
+def test_physical_cluster_major_and_inventory(major, foreign, allowed):
+    command = r"""
+set -Eeuo pipefail
+source "$1"
+case_major="$2"
+foreign="$3"
+fail() { echo "$*" >&2; exit 1; }
+query_db() {
+  case "$2" in
+    *server_version_num*) echo "$case_major" ;;
+    *pg_is_in_recovery*) echo f ;;
+    *pg_database*)
+      printf '%s\n' kaori kaori_secret_store postgres template0 template1
+      if [[ "$foreign" = true ]]; then echo unrelated; fi ;;
+    *pg_tablespace*) printf '%s\n' pg_default pg_global ;;
+    *pg_stat_progress_basebackup*|*pg_replication_slots*) echo 0 ;;
+    *) return 99 ;;
+  esac
+}
+assert_native_physical_cluster
+"""
+    result = subprocess.run(
+        [
+            'bash',
+            '-c',
+            command,
+            'physical-cluster',
+            str(SERVER / 'native-physical-checkpoint.sh'),
+            major,
+            str(foreign).lower(),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=5,
+    )
+    assert result.returncode == (0 if allowed else 1), result.stderr
+
+
+def test_physical_replay_matches_observed_source_major():
+    source = (SERVER / 'native-physical-checkpoint.sh').read_text()
+    assert 'test "$(cat "$work/data/PG_VERSION")" = "$4"' in source
+    assert 'proof "$db_admin" "$original_system" "$cluster" "$pg_major"' in source
+    assert 'SHOW server_version_num' in source

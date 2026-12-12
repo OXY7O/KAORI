@@ -46,13 +46,18 @@ assert_native_physical_storage_only() {
 }
 
 assert_native_physical_cluster() {
-  [[ "$(query_db postgres "SELECT current_setting('server_version_num')::int / 10000")" = 17 &&
+  local major
+  major=$(query_db postgres "SELECT current_setting('server_version_num')::int / 10000") ||
+    fail 'PostgreSQL major version unavailable'
+  [[ "$major" = 16 || "$major" = 17 ]] ||
+    fail 'physical checkpoint supports PostgreSQL 16 and 17 only'
+  [[
      "$(query_db postgres 'SELECT pg_is_in_recovery()')" = f &&
      "$(query_db postgres 'SELECT datname FROM pg_database ORDER BY datname COLLATE "C"')" = "$(printf '%s\n' kaori kaori_secret_store postgres template0 template1)" &&
      "$(query_db postgres 'SELECT spcname FROM pg_tablespace ORDER BY spcname COLLATE "C"')" = "$(printf '%s\n' pg_default pg_global)" &&
      "$(query_db postgres 'SELECT count(*) FROM pg_stat_progress_basebackup')" = 0 &&
      "$(query_db postgres 'SELECT count(*) FROM pg_replication_slots')" = 0 ]] ||
-    fail 'physical checkpoint requires the dedicated PostgreSQL 17 cluster without foreign databases, tablespaces or replication'
+    fail 'physical checkpoint requires a dedicated primary PostgreSQL cluster without foreign databases, tablespaces or replication'
 }
 
 # Replay the exact captured archive under the existing lifecycle lock.
@@ -106,7 +111,10 @@ with tarfile.open(sys.argv[1], "r:") as archive:
     if not {pathlib.PurePosixPath(x) for x in ("PG_VERSION", "backup_manifest", "pg_wal")} <= seen:
         raise SystemExit("ABORT: incomplete physical archive")
 PY
-  local db_admin
+  local db_admin pg_major
+  pg_major=$(query_db postgres "SELECT current_setting('server_version_num')::int / 10000") ||
+    fail 'PostgreSQL major version unavailable'
+  [[ "$pg_major" = 16 || "$pg_major" = 17 ]] || fail 'unsupported PostgreSQL replay major'
   db_admin=$("${compose[@]}" exec -T postgres sh -ec 'printf "%s" "$POSTGRES_USER"')
   [[ "$db_admin" =~ ^[a-z_][a-z0-9_]{0,62}$ ]] || fail 'unexpected database administrator identity'
   bytes=$(stat -c %s "$physical/postgres-cluster.tar")
@@ -144,7 +152,8 @@ PY
       trap "exit 1" HUP INT TERM
       timeout -k 10 120 tar --no-same-owner -xf - -C "$work/data"
       timeout -k 10 120 pg_verifybackup --exit-on-error "$work/data" >"$work/verify.log" 2>&1
-      test "$(cat "$work/data/PG_VERSION")" = 17
+      test "$(cat "$work/data/PG_VERSION")" = "$4"
+      test "$(postgres -V | cut -d" " -f3 | cut -d. -f1)" = "$4"
       test ! -e "$work/data/standby.signal"
       test ! -e "$work/data/recovery.signal"
       printf "local all %s trust\n" "$1" > "$work/hba"
@@ -157,6 +166,7 @@ PY
       }
       test "$(sql "$1" -d postgres -c "SHOW listen_addresses")" = ""
       test "$(sql "$1" -d postgres -c "SELECT pg_is_in_recovery()")" = f
+      test "$(sql "$1" -d postgres -c "SHOW server_version_num" | cut -c1-2)" = "$4"
       test "$(sql "$1" -d postgres -c "SELECT system_identifier FROM pg_control_system()")" = "$2"
       test "$(sql "$1" -d kaori -c "SELECT count(*) FROM public.alembic_version")" -gt 0
       test "$(sql "$1" -d kaori -c "SELECT cluster_id FROM public.openbao_instances WHERE internal_slot=chr(98)||chr(117)||chr(110)||chr(100)||chr(108)||chr(101)||chr(100)")" = "$3"
@@ -173,7 +183,7 @@ PY
       pg_ctl -D "$work/data" -m fast -w -t 15 stop >/dev/null 2>&1
       printf "%s\n" NATIVE_PHYSICAL_WAL_REPLAY=PASS > "$work/export/replay-result"
       timeout -k 10 120 tar -C "$work/export" -cf - kaori.dump openbao.dump replay-result
-    ' proof "$db_admin" "$original_system" "$cluster" \
+    ' proof "$db_admin" "$original_system" "$cluster" "$pg_major" \
     < "$physical/postgres-cluster.tar" > "$derived/replay-export.tar" 2>/dev/null ||
     fail 'isolated PostgreSQL restore proof failed; preserve attempt and archive'
   python3 - "$derived" <<'PY'
