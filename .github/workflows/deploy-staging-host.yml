@@ -234,7 +234,9 @@ jobs:
     # Stage host mutations only after the staging Environment is admitted.
     environment:
       name: staging
-    timeout-minutes: 30
+    # Native capture, replay and per-service database/Redis probes can exceed 30 minutes.
+    # Keep the host mutation job bounded without cancelling a healthy final verification.
+    timeout-minutes: 60
     env:
       KAORI_HOST: ${{ vars.KAORI_HOST }}
       KAORI_HOST_USER: ${{ vars.KAORI_HOST_USER }}

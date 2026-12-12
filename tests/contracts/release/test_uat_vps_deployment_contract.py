@@ -911,3 +911,8 @@ def test_deploy_anonymous_consumer_remains_canonical_and_fail_closed() -> None:
     assert deploy.index('image revision does not match requested source SHA') < deploy.index(
         'cat > "$candidate_release_env"'
     )
+
+
+def test_staging_deploy_timeout_covers_native_upgrade_verification() -> None:
+    deploy = _read(WORKFLOW).split('\n  deploy:\n', 1)[1].split('\n  reconcile', 1)[0]
+    assert '\n    timeout-minutes: 60\n' in deploy
