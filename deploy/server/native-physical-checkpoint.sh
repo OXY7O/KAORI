@@ -36,7 +36,9 @@ assert_native_physical_storage_only() {
     fail 'physical checkpoint storage inventory unavailable'
   [[ "$inventory" = "$(printf '%s\n' postgres redis secret-store)" ]] ||
     fail 'physical checkpoint requires only PostgreSQL, Redis and OpenBao running'
-  endpoints=$(docker network inspect --format '{{range $id, $_ := .Containers}}{{println $id}}{{end}}' "$KAORI_NETWORK_NAME" | LC_ALL=C sort) ||
+  # Docker appends its own newline to the template's println output.
+  # Remove empty records before sorting, never discard a nonempty endpoint.
+  endpoints=$(docker network inspect --format '{{range $id, $_ := .Containers}}{{println $id}}{{end}}' "$KAORI_NETWORK_NAME" | sed '/^$/d' | LC_ALL=C sort) ||
     fail 'physical checkpoint network inventory unavailable'
   expected_endpoints=$(physical_infrastructure_identity | awk '{print $1}' | LC_ALL=C sort) ||
     fail 'physical checkpoint endpoint identity unavailable'
