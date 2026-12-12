@@ -57,6 +57,8 @@ def test_physical_capture_is_distinct_from_eligible_offline_checkpoint():
     capture = source.split('capture_native_physical_checkpoint_candidate() {', 1)[1]
     assert capture.index('require_native_physical_source') < capture.index('require_qualified')
     assert capture.index('assert_native_physical_cluster') < capture.index('confirm ')
+    assert capture.index('IDENTIFY_SYSTEM') < capture.index('native-physical-checkpoint-pending')
+    assert capture.index('replay_available >') < capture.index('native-physical-checkpoint-pending')
     assert capture.index('native-physical-checkpoint-pending') < capture.index('\n  drain\n')
     assert capture.index('\n  drain\n') < capture.index('pg_basebackup')
     assert capture.index('pg_basebackup') < capture.index('pg_verifybackup')

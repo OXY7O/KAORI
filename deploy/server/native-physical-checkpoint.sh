@@ -246,13 +246,20 @@ capture_native_physical_checkpoint_candidate() {
   version_refs
   compare_startup_material
   assert_native_physical_cluster
-  local original_infra original_certificates original_system estimate available scratch
+  local original_infra original_certificates original_system estimate available scratch replication_system docker_root replay_available
   original_infra=$(physical_infrastructure_identity) || fail 'infrastructure identity unavailable'
   [[ "$(grep -c ' true ' <<< "$original_infra")" = 3 ]] || fail 'infrastructure not running'
   original_certificates=$(native_proxy_fingerprints "/etc/kaori/targets/$project" "$KAORI_NATIVE_PROVIDER_USER") ||
     fail 'original proxy certificate custody not qualified'
   original_system=$(query_db postgres 'SELECT system_identifier FROM pg_control_system()')
   [[ "$original_system" =~ ^[0-9]+$ ]] || fail 'PostgreSQL identity unavailable'
+  # Check the exact local replication connection used by pg_basebackup
+  # before creating an attempt receipt or stopping any writer.
+  replication_system=$("${compose[@]}" exec -T --user postgres postgres sh -ec '
+    timeout 10 psql -X -w -At -v ON_ERROR_STOP=1 \
+      "host=/var/run/postgresql user=$POSTGRES_USER replication=true" -c IDENTIFY_SYSTEM
+  ') || fail 'local PostgreSQL replication connection is unavailable'
+  [[ "${replication_system%%|*}" = "$original_system" ]] || fail 'replication connection identity differs'
   [[ -d "$KAORI_BACKUP_DIR" && ! -L "$KAORI_BACKUP_DIR" &&
      "$(readlink -f -- "$KAORI_BACKUP_DIR")" = "$KAORI_BACKUP_DIR" &&
      "$(stat -c %u:%a "$KAORI_BACKUP_DIR")" = 0:700 ]] || fail 'private backup directory required'
@@ -266,8 +273,15 @@ capture_native_physical_checkpoint_candidate() {
   scratch=$("${compose[@]}" exec -T --user postgres postgres df -Pk /tmp | awk 'NR==2 {print $4}')
   [[ "$estimate" =~ ^[1-9][0-9]*$ && "$available" =~ ^[0-9]+$ && "$scratch" =~ ^[0-9]+$ ]] ||
     fail 'physical checkpoint disk estimate unavailable'
-  (( available > 3 * estimate + 1048576 && scratch > 3 * estimate + 1048576 )) ||
-    fail 'insufficient physical checkpoint scratch/archive capacity'
+  docker_root=$(docker info --format '{{.DockerRootDir}}') || fail 'Docker storage location unavailable'
+  [[ "$docker_root" = /* && -d "$docker_root" ]] || fail 'local Docker storage required'
+  replay_available=$(df -Pk "$docker_root" | awk 'NR==2 {print $4}')
+  [[ "$replay_available" =~ ^[0-9]+$ ]] || fail 'replay capacity unavailable'
+  # Capture, archive, replay and derived export may share one filesystem.
+  # Reserve a conservative budget before draining, and recheck at replay.
+  (( available > 8 * estimate + 1048576 && scratch > 8 * estimate + 1048576 &&
+     replay_available > 8 * estimate + 1048576 )) ||
+    fail 'insufficient physical checkpoint/replay capacity before drain'
   if [[ "$action" != --native-cloud-upgrade ]]; then
     confirm 'Capture private disposable physical archive; external writers excluded, independent test custody and approved sensitive archive storage ready; application remains stopped'
   fi
