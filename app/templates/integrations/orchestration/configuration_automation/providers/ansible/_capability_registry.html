@@ -9,10 +9,10 @@
 {% from "integrations/components/_semantic_status.html" import integration_status %}
 {% set registry = operation_registry %}
 {% set pagination = registry.pagination %}
-{% set endpoint = 'integrations.ansible_connection_detail' %}
+{% set endpoint = "integrations.ansible_connection_detail" %}
 {% set path_params = {'instance_id': connection.id} %}
-{% set registry_id = 'ansible-operation-registry' %}
-{% set loading_id = 'ansible-operation-loading' %}
+{% set registry_id = "ansible-operation-registry" %}
+{% set loading_id = "ansible-operation-loading" %}
 <section id="ansible-operation-registry"
          class="{{ integration_ui.section_shell_classes() }}"
          data-kaori-ansible-capability-registry
@@ -36,8 +36,8 @@
             </noscript>
             {% if registry.query %}
                 {{ registry_ui.clear_filters_link(endpoint, registry_id, loading_id, pagination.per_page,
-                    table_ui.action_classes(), query_params={'instance_id': connection.id, 'tab': 'validation'},
-                    page_param='capability_page', per_page_param='capability_per_page') }}
+                                table_ui.action_classes() , query_params={'instance_id': connection.id, 'tab': 'validation'},
+                page_param='capability_page', per_page_param='capability_per_page') }}
             {% endif %}
         {% endcall %}
     </div>
@@ -83,20 +83,22 @@
             footer_text='Committed evidence does not grant remote execution authority.'
             ) %}
             <div class="space-y-4" data-kaori-capability-modal-content>
-                {{ capability_detail.contract([('Provider', 'Ansible / Kubespray', ''), ('Scope', 'Kubernetes Lifecycle', ''), ('Eligibility', 'Blocked', ''), ('Authority', 'Independent admission', '')],
-                    'blocked', 'Blocked', 'critical', decision_title='Operation Blocked',
-                    decision_message=row.reason, icon='lock-keyhole') }}
+                {{ capability_detail.contract([('Provider', 'Ansible / Kubespray', '') , ('Scope', 'Kubernetes Lifecycle', ''), ('Eligibility', 'Blocked', ''), ('Authority', 'Independent admission', '')],
+                'blocked', 'Blocked', 'critical', decision_title='Operation Blocked',
+                decision_message=row.reason, icon='lock-keyhole') }}
                 {% call capability_detail.grouped_section('Operational Decision', 'workflow',
                     'data-kaori-provider-capability-operational-decision') %}
-                    {% call capability_detail.field('Required Evidence') %}{{ row.reason }}{% endcall %}
+                    {% call capability_detail.field('Required Evidence') %}
+                        {{ row.reason }}
+                    {% endcall %}
                     {% call capability_detail.field('Next Action') %}
                         Review the corresponding qualification gate and prepare the required evidence in Infrastructure Automation.
                     {% endcall %}
                 {% endcall %}
                 {{ capability_detail.verification_panel('Technical Verification',
-                    'Remote verification requires an independently admitted operation.',
-                    unavailable='No executable command is generated from source-only eligibility evidence.') }}
-                {{ capability_detail.boundary('Git source validation does not authorize SSH or Kubernetes mutation.') }}
+                                'Remote verification requires an independently admitted operation.',
+                                unavailable='No executable command is generated from source-only eligibility evidence.') }}
+                {{ capability_detail.boundary("Git source validation does not authorize SSH or Kubernetes mutation.") }}
             </div>
         {% endcall %}
     {% endfor %}
