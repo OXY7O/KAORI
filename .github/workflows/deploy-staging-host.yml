@@ -427,14 +427,23 @@ jobs:
           [[ "$installed_image" =~ ^ghcr\.io/oxy7o/kaori@sha256:[0-9a-f]{64}$ &&
              "$installed_sha" =~ ^[0-9a-f]{40}$ &&
              "$installed_version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-rc\.[0-9]+$ ]] || exit 1
-          # Use the existing host's approved cosign executable; never install
-          # tools or transfer a registry credential or recovery share here.
-          for tool in git cosign jq docker; do command -v "$tool" >/dev/null || exit 1; done
+          # Reuse the RC publisher's versioned Cosign container. Do not
+          # install host packages, mount the Docker socket, forward registry
+          # credentials, or share recovery custody with the verifier.
+          for tool in git jq docker; do command -v "$tool" >/dev/null || exit 1; done
+          cosign_image=ghcr.io/sigstore/cosign/cosign:v3.1.3
+          docker pull "$cosign_image" >/dev/null
+          cosign_id=$(docker image inspect --format '{{.Id}}' "$cosign_image")
+          [[ "$cosign_id" =~ ^sha256:[0-9a-f]{64}$ ]] || exit 1
+          verify_rc_attestation() {
+            docker run --rm --pull never --user 0:0 --cap-drop ALL \
+              --security-opt no-new-privileges:true "$cosign_id" verify-attestation "$@"
+          }
           identity=https://github.com/OXY7O/KAORI/.github/workflows/publish-staging-image.yml@refs/heads/kaori/staging
-          cosign verify-attestation --certificate-identity "$identity" \
+          verify_rc_attestation --certificate-identity "$identity" \
             --certificate-oidc-issuer https://token.actions.githubusercontent.com --type spdxjson \
             "$requested_image" >/dev/null
-          cosign verify-attestation --certificate-identity "$identity" \
+          verify_rc_attestation --certificate-identity "$identity" \
             --certificate-oidc-issuer https://token.actions.githubusercontent.com --type slsaprovenance1 \
             "$requested_image" |
             jq -r '.payload' |

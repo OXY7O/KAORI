@@ -656,8 +656,12 @@ def test_staging_dispatch_routes_native_cloud_without_legacy_fallback() -> None:
         assert result.returncode == expected, root
     native = workflow.split("cat <<'REMOTE_NATIVE'", 1)[1].split('          REMOTE_NATIVE', 1)[0]
     assert native.index('native-cloud-upgrade-admission') < native.index('docker pull')
-    assert native.index('cosign verify-attestation') < native.index('docker pull')
-    assert native.index('refs/tags/$requested_version') < native.index('docker pull')
+    assert native.index('native-cloud-upgrade-admission') < native.index('docker pull "$cosign_image"')
+    assert native.index('verify_rc_attestation --certificate-identity') < native.index('docker pull "$requested_image"')
+    assert 'ghcr.io/sigstore/cosign/cosign:v3.1.3' in native
+    assert 'docker run --rm --pull never --user 0:0 --cap-drop ALL' in native
+    assert 'for tool in git jq docker;' in native
+    assert native.index('refs/tags/$requested_version') < native.index('docker pull "$requested_image"')
     assert '--native-cloud-upgrade' in native
     assert '--native-doctor' in native
     assert 'registry_password' not in native
