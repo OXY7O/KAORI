@@ -241,7 +241,8 @@ def test_rendered_validation_status_tracks_committed_evidence(state):
     assert 'Operation Eligibility' in rendered
     assert 'Ansible Source Validation' in rendered
     assert 'data-kaori-provider-capability-readiness' in rendered
-    assert 'data-kaori-readiness-explanation' in rendered
+    assert 'data-kaori-readiness-explanation' not in rendered
+    assert rendered.count('data-kaori-capability-gate-decision') == 1
     assert 'Source and host evidence.' in rendered
     assert 'Independent execution approval.' in rendered
     assert 'Git validation verifies source integrity. Host facts and execution approval remain separate.' in rendered
@@ -265,8 +266,12 @@ def test_rendered_validation_status_tracks_committed_evidence(state):
     assert 'Review Evidence' in rendered
     assert 'ansible-preflight-registry' in rendered
     assert rendered.count('data-kaori-ansible-qualification-record>') == 5
-    assert '1/8 Review Gates' in rendered if state == 'source_checked' else '0/8 Review Gates' in rendered
-    assert '0/2 Governance Gates' in rendered
+    assert ('1/8' if state == 'source_checked' else '0/8') in rendered
+    assert '0/2' in rendered
+    assert 'Review Gates' in rendered
+    assert 'Governance Gates' in rendered
+    assert '1/8 Review Gates' not in rendered
+    assert '0/2 Governance Gates' not in rendered
     assert 'Next Review Requirement:' not in rendered
     assert 'Execution Blocker:' not in rendered
     assert 'aria-label="Open guide: Capability Registry"' in rendered
@@ -469,7 +474,12 @@ def test_ansible_registry_clear_filters_stays_in_header_with_title_guide(view, q
         'kubespray_preflight': build_kubespray_preflight(connection).presentation(),
         'kubespray_execution_compatibility': {
             'operations': [
-                {'operation': 'plan_review', 'label': 'Review-Only Plan', 'reason': 'Source required', 'state': 'blocked'}
+                {
+                    'operation': 'plan_review',
+                    'label': 'Review-Only Plan',
+                    'reason': 'Source required',
+                    'state': 'blocked',
+                }
             ]
         },
         'kubespray_plan_currentness': {},

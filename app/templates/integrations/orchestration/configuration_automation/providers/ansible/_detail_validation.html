@@ -4,7 +4,6 @@
 {% import "components/framed_workspace_tabs.html" as framed_tabs %}
 {% import "integrations/components/_workspace.html" as integration_ui %}
 {% import "integrations/components/_capability_readiness.html" as capability_readiness %}
-{% import "integrations/components/_readiness_explanation.html" as readiness_explanation %}
 {% from "integrations/components/_semantic_status.html" import integration_status %}
 {% set review_ready = kubespray_preflight.state == 'ready_for_review' %}
 {% set coverage_percent = (kubespray_preflight.verified_gates * 100 / kubespray_preflight.required_gates)|round|int if kubespray_preflight.required_gates else 0 %}
@@ -28,7 +27,7 @@
     {'icon': 'lock-keyhole', 'tone': 'normal' if kubespray_preflight.governance_verified_gates == kubespray_preflight.governance_required_gates else 'critical', 'label': 'Governance Gates', 'value': kubespray_preflight.governance_verified_gates ~ '/' ~ kubespray_preflight.governance_required_gates, 'description': 'Independent execution approval.'}
 ] %}
 <section id="ansible-validation-workspace"
-         class="{{ integration_ui.section_shell_classes() }}"
+         class="min-w-0"
          aria-label="Ansible validation and capabilities"
          data-kaori-provider-capability-matrix>
     {% call connection_validation_header.render(
@@ -59,7 +58,7 @@
             </button>
         </form>
     {% endcall %}
-    <div class="space-y-4 p-4 sm:p-5">
+    <div class="space-y-4 pt-4">
         {{ capability_readiness.render('Ansible Provider Readiness',
                 'Committed source and lifecycle qualification evidence.',
                 'pending' if review_ready else 'blocked',
@@ -70,21 +69,14 @@
                 [source_posture.source_label, 'Execution · Blocked'],
                 capability_metrics,
                 'Execution Blocked',
-                'Source and review qualification do not grant Run authority.',
+                next_action if next_gate else 'Source and review qualification do not grant Run authority.',
                 'critical',
                 'Git validation verifies source integrity. Host facts and execution approval remain separate.',
                 next_action_summary) }}
-        {% if next_gate %}
-            {{ readiness_explanation.render('Why Provider Readiness Is ' ~ ('Awaiting Approval' if review_ready else 'Blocked') ,
-            next_action,
-            'warning' if review_ready else 'critical',
-            [kubespray_preflight.review_verified_gates ~ '/' ~ kubespray_preflight.review_required_gates ~ ' Review Gates',
-            kubespray_preflight.governance_verified_gates ~ '/' ~ kubespray_preflight.governance_required_gates ~ ' Governance Gates']) }}
-        {% endif %}
         {% set selected_view = validation_view|default(request.args.get('validation_view', 'capabilities')) %}
         {% set selected_view = selected_view if selected_view in ('capabilities', 'preflight', 'compatibility') else 'capabilities' %}
         <section id="ansible-validation-content"
-                 class="{{ integration_ui.section_shell_classes() }}"
+                 class="min-w-0"
                  data-kaori-ansible-validation-content>
             {% set validation_tabs = [
                             ('capabilities', 'Capabilities', 'blocks', url_for('integrations.ansible_connection_detail', instance_id=connection.id, tab='validation', validation_view='capabilities'), operation_registry.total_contracts),
@@ -98,83 +90,79 @@
                         hx_target='#ansible-validation-content',
                         hx_select='#ansible-validation-content',
                         hx_sync='#ansible-connection-workspace:drop') }}
-            <div class="p-4 sm:p-5">
+            <div class="pt-4">
                 <div id="ansible-validation-panel-capabilities"
                      {% if selected_view != 'capabilities' %}hidden{% endif %}>
                     {% include "integrations/orchestration/configuration_automation/providers/ansible/_capability_registry.html" %}
                 </div>
                 <div id="ansible-validation-panel-preflight"
                      {% if selected_view != 'preflight' %}hidden{% endif %}>
-                    <section class="{{ integration_ui.section_shell_classes() }}"
-                             aria-label="Kubespray Preflight and Plan Readiness"
+                    <section aria-label="Kubespray Preflight and Plan Readiness"
                              data-kaori-ansible-kubespray-preflight>
                         {% with registry=preflight_registry, view='preflight' %}
                             {% include "integrations/orchestration/configuration_automation/providers/ansible/_qualification_registry.html" %}
                         {% endwith %}
                     </section>
-                    <section class="mt-4 {{ integration_ui.section_shell_classes() }}"
-                             aria-label="Review-only Plan Evidence">
-                        {{ integration_ui.section_header('clipboard-list', 'Review-Only Plan', 'Generate and inspect the immutable review artifact.') }}
-                        <div class="p-4 sm:p-5">
-                            {% set current_plan = kubespray_plan_currentness if kubespray_plan_currentness is defined else none %}
-                            <div data-kaori-kubespray-plan-currentness>
-                                <div class="flex flex-wrap items-center gap-2">
-                                    <h4 class="text-xs font-semibold text-content-primary">Review-Only Plan Evidence</h4>
-                                    {% if current_plan and current_plan.state == 'current_for_review' %}
-                                        {{ integration_status("pending", "Current for Review", display="text") }}
-                                    {% elif current_plan and current_plan.state == 'expired' %}
-                                        {{ integration_status("blocked", "Expired", display="text") }}
-                                    {% elif current_plan and current_plan.state == 'not_generated' %}
-                                        {{ integration_status("pending", "Not Generated", display="text") }}
-                                    {% else %}
-                                        {{ integration_status("blocked", "Not Admitted", display="text") }}
-                                    {% endif %}
-                                </div>
-                                <p class="mt-1 text-xs leading-5 text-content-secondary">
-                                    {{ current_plan.description if current_plan else "No approved Kubespray Plan exists. Execution remains blocked." }}
-                                </p>
+                    <section class="mt-4 space-y-2"
+                             aria-label="Review-only Plan Evidence"
+                             data-kaori-ansible-compact-plan>
+                        {% set current_plan = kubespray_plan_currentness if kubespray_plan_currentness is defined else none %}
+                        <div data-kaori-kubespray-plan-currentness>
+                            <div class="flex flex-wrap items-center gap-2">
+                                <h4 class="text-xs font-semibold text-content-primary">Review-Only Plan Evidence</h4>
                                 {% if current_plan and current_plan.state == 'current_for_review' %}
-                                    <p class="mt-2 break-all text-xs text-content-muted">
-                                        Plan SHA-256: <code class="font-mono">{{ current_plan.plan_fingerprint }}</code>
-                                        · Expires: {{ current_plan.expires_at }}
-                                    </p>
+                                    {{ integration_status("pending", "Current for Review", display="text") }}
+                                {% elif current_plan and current_plan.state == 'expired' %}
+                                    {{ integration_status("blocked", "Expired", display="text") }}
+                                {% elif current_plan and current_plan.state == 'not_generated' %}
+                                    {{ integration_status("pending", "Not Generated", display="text") }}
+                                {% else %}
+                                    {{ integration_status("blocked", "Not Admitted", display="text") }}
                                 {% endif %}
                             </div>
-                            <div class="mt-3 flex flex-wrap items-center gap-3">
-                                {% set plan_qualification = kubespray_execution_compatibility.operations|selectattr('operation', 'equalto', 'plan_review')|first|default(none) if kubespray_execution_compatibility is defined and kubespray_execution_compatibility else none %}
-                                {% set plan_review_allowed = kubespray_preflight.state == 'ready_for_review' and can_generate_review_plan and plan_qualification and plan_qualification.state == 'qualified_for_review' %}
-                                <form method="post"
-                                      action="{{ url_for('integrations.ansible_plan_review', instance_id=connection.id) }}">
-                                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-                                    <button type="submit"
-                                            class="{{ action_button.classes('soft') }}"
-                                            {% if not plan_review_allowed %}disabled aria-disabled="true"{% endif %}>
-                                        <i data-lucide="clipboard-list" class="h-4 w-4" aria-hidden="true"></i>
-                                        Generate Review-Only Plan
-                                    </button>
-                                </form>
-                                <p class="max-w-xl text-xs leading-5 text-content-secondary">
-                                    {% if kubespray_preflight.state != 'ready_for_review' %}
-                                        Requires current, qualified remote-host evidence. No operation can be queued yet.
-                                    {% elif not connection.enabled %}
-                                        Source-only registration is not yet admitted for review operations.
-                                    {% elif not can_generate_review_plan %}
-                                        Jobs execution permission is required to queue this non-mutating Plan.
-                                    {% elif not plan_qualification or plan_qualification.state != 'qualified_for_review' %}
-                                        {{ plan_qualification.reason if plan_qualification else 'Current operation qualification is required.' }}
-                                    {% else %}
-                                        Creates only committed Plan evidence in Jobs &amp; Executions; independent approval is still required.
-                                    {% endif %}
+                            <p class="mt-1 text-xs leading-5 text-content-secondary">
+                                {{ current_plan.description if current_plan else "No approved Kubespray Plan exists. Execution remains blocked." }}
+                            </p>
+                            {% if current_plan and current_plan.state == 'current_for_review' %}
+                                <p class="mt-2 break-all text-xs text-content-muted">
+                                    Plan SHA-256: <code class="font-mono">{{ current_plan.plan_fingerprint }}</code>
+                                    · Expires: {{ current_plan.expires_at }}
                                 </p>
-                            </div>
+                            {% endif %}
+                        </div>
+                        <div class="mt-3 flex flex-wrap items-center gap-3">
+                            {% set plan_qualification = kubespray_execution_compatibility.operations|selectattr('operation', 'equalto', 'plan_review')|first|default(none) if kubespray_execution_compatibility is defined and kubespray_execution_compatibility else none %}
+                            {% set plan_review_allowed = kubespray_preflight.state == 'ready_for_review' and can_generate_review_plan and plan_qualification and plan_qualification.state == 'qualified_for_review' %}
+                            <form method="post"
+                                  action="{{ url_for('integrations.ansible_plan_review', instance_id=connection.id) }}">
+                                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                                <button type="submit"
+                                        class="{{ action_button.classes('soft') }}"
+                                        {% if not plan_review_allowed %}disabled aria-disabled="true"{% endif %}>
+                                    <i data-lucide="clipboard-list" class="h-4 w-4" aria-hidden="true"></i>
+                                    Generate Review-Only Plan
+                                </button>
+                            </form>
+                            <p class="max-w-xl text-xs leading-5 text-content-secondary">
+                                {% if kubespray_preflight.state != 'ready_for_review' %}
+                                    Requires current, qualified remote-host evidence. No operation can be queued yet.
+                                {% elif not connection.enabled %}
+                                    Source-only registration is not yet admitted for review operations.
+                                {% elif not can_generate_review_plan %}
+                                    Jobs execution permission is required to queue this non-mutating Plan.
+                                {% elif not plan_qualification or plan_qualification.state != 'qualified_for_review' %}
+                                    {{ plan_qualification.reason if plan_qualification else 'Current operation qualification is required.' }}
+                                {% else %}
+                                    Creates only committed Plan evidence in Jobs &amp; Executions; independent approval is still required.
+                                {% endif %}
+                            </p>
                         </div>
                     </section>
                 </div>
                 <div id="ansible-validation-panel-compatibility"
                      {% if selected_view != 'compatibility' %}hidden{% endif %}>
                     {% if kubespray_execution_compatibility is defined and kubespray_execution_compatibility %}
-                        <section class="{{ integration_ui.section_shell_classes() }}"
-                                 aria-label="Lifecycle Execution Compatibility"
+                        <section aria-label="Lifecycle Execution Compatibility"
                                  data-kaori-kubespray-execution-compatibility>
                             {% with registry=compatibility_registry, view='compatibility' %}
                                 {% include "integrations/orchestration/configuration_automation/providers/ansible/_qualification_registry.html" %}

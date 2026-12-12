@@ -21,19 +21,19 @@
     {% set header_actions %}
         {% if registry.query %}
             {{ registry_ui.clear_filters_link(endpoint, registry_id, loading_id, pagination.per_page,
-                            table_ui.action_classes() , query_params={'instance_id': connection.id, 'tab': 'validation', 'validation_view': 'capabilities'},
+                        table_ui.action_classes() , query_params={'instance_id': connection.id, 'tab': 'validation', 'validation_view': 'capabilities'},
             page_param='capability_page', per_page_param='capability_per_page') }}
         {% endif %}
         {{ table_label.metadata_label(registry.total_contracts ~ ' Capability Contracts') }}
     {% endset %}
     {% set header_guide = info_tip.render('ansible-capability-registry-guide', 'Capability Registry',
-        'Review committed source evidence and operation eligibility. Use View More for required evidence and the next action.',
-        items=['Source verification is not execution approval.', 'Preflight, Plan and infrastructure execution have independent qualification requirements.'],
+            'Review committed source evidence and operation eligibility. Use View More for required evidence and the next action.',
+            items=['Source verification is not execution approval.', 'Preflight, Plan and infrastructure execution have independent qualification requirements.'],
         placement='right', variant='guide') %}
     {{ table_ui.inventory_block_header('blocks', 'Capability Registry',
-                'Operation Eligibility · Review required evidence and execution boundaries.',
-                loading_id, 'Refreshing Ansible Capability Registry', none,
-                header_actions=header_actions, title_extra=header_guide) }}
+        'Operation Eligibility · Review required evidence and execution boundaries.',
+        loading_id, 'Refreshing Ansible Capability Registry', none,
+        header_actions=header_actions, title_extra=header_guide) }}
     <div class="{{ integration_ui.filter_region_classes() }}">
         {% call registry_ui.filter_form(endpoint, registry_id, loading_id, pagination.per_page,
             page_param='capability_page', per_page_param='capability_per_page',
