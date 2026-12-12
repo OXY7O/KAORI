@@ -1447,3 +1447,23 @@ not conflate an image reference, registered Git source or a checklist with
 runtime admission. Missing source identifiers are explicitly unavailable.
 Verify both tabs, copy actions, keyboard and responsive light/dark rendering
 in local Dev Container UAT.
+
+**Minimum-access setup reference convergence (#6330).** Supersedes the
+setup-reference integrated-workspace tab choice in #5434 and earlier
+provider-local overlay examples. This is a local two/three-view guide, not
+page navigation: use registered Tab Style 3 (Compact Segmented Tabs) with
+the shared setup-reference navigation and native record-detail dialog in
+standard size. Keep provider-specific RBAC YAML, access-policy JSON, HCL,
+metric relabel examples and read-scope checklists unchanged; native focus,
+Escape and bounded scrolling are shared. Each view owns its copy action.
+Ansible's guide describes minimum public-source and independently admitted
+remote access; registered Git evidence belongs to Configuration, not the
+permission guide. No guide creates a grant or attests execution readiness.
+Validate seven existing provider guides in desktop/mobile, light/dark and
+keyboard UAT. Other record-detail dialogs and page-level tabs are unchanged.
+All seven references use the same setup-specific summary, navigation and
+example macros in `_provider_setup_reference.html`. The example owns the
+header, scope facts, bounded code surface and clipboard feedback (including
+unavailable clipboard). Provider-specific boundaries and literal examples
+remain in their provider templates. Capability evidence dialogs retain their
+separate verification-panel implementation; setup guides are not evidence.

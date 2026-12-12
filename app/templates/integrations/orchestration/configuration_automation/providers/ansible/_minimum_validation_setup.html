@@ -1,42 +1,47 @@
 {% import "integrations/components/_record_detail_modal.html" as record_modal %}
-{% import "integrations/components/_provider_capability_detail.html" as capability_detail %}
 {% import "integrations/components/_provider_setup_reference.html" as setup_reference %}
-{% import "components/workspace_tabs.html" as workspace_tabs %}
 {% import "components/section_link_button.html" as section_link_button %}
-{% set setup_tabs = [('source', 'Source Validation', 'git-commit'), ('execution', 'Execution Admission', 'lock-keyhole')] %}
+{% set setup_tabs = [('source', 'Baseline Source Access', 'git-commit'), ('execution', 'Remote Execution Access', 'lock-keyhole')] %}
 <div x-data="{ activeTab: 'source', setTab(tab) { this.activeTab = tab; }, moveTab(currentTab, direction, prefix) { const tabs = ['source', 'execution']; const currentIndex = tabs.indexOf(currentTab); const nextIndex = direction === 'home' ? 0 : (direction === 'end' ? tabs.length - 1 : (currentIndex + direction + tabs.length) % tabs.length); this.activeTab = tabs[nextIndex]; this.$nextTick(() => document.getElementById(prefix + '-tab-' + tabs[nextIndex])?.focus()); } }">
     <section class="overflow-hidden rounded-xl border border-outline-default bg-surface-card"
              data-kaori-ansible-minimum-validation-setup
              data-kaori-provider-setup-reference="ansible">
         {{ setup_reference.summary('shield-check', 'Minimum Validation & Execution Prerequisites',
-                'Verify the registered source and prepare the separately governed runtime prerequisites.', 'Open Setup Guide', [
-                ('Source Validation', 'Registered Git identity and committed validation evidence.') ,
-        ('Execution Admission', 'Prepare approved hosts, inventory, credentials and the isolated worker before remote preflight.')
+                'Use minimum source access and independently authorized host/runtime prerequisites.', 'Open Setup Guide', [
+                ('Baseline Source Access', 'Public Git read-only; no GitHub token, SSH key or Kubernetes RBAC required.') ,
+        ('Remote Execution Access', 'Approved inventory, scoped SSH and provider credentials, isolated worker and independent admission.')
         ], dialog_id='ansible-minimum-validation-setup-dialog') }}
     </section>
     {% set setup_navigation %}
-        {{ workspace_tabs.render(setup_tabs, prefix='ansible-setup', aria_label='Ansible Setup Guide Sections') }}
+        {{ setup_reference.navigation(setup_tabs, prefix='ansible-setup', aria_label='Ansible Setup Guide Sections') }}
     {% endset %}
-    {% set source_evidence -%}
-        {%- for icon, tone, label, value, helper in evidence_items if label in ('Git Commit SHA', 'Git Tree SHA') and value|string|length == 40 -%}
-            {{ label }}: {{ value }}{{ '\n' if not loop.last else '' }}
-        {%- endfor -%}
+    {% set source_access -%}
+        Required: anonymous read access to the approved public Git repository and exact reviewed commit.
+        KAORI validates the Git objects and pinned Ansible Core, Runner and Kubespray versions.
+        GitHub token / GitHub App: not required.
+        Kubernetes RBAC / kubeconfig: not required.
+        SSH credentials / host privileges: not required.
+        Repository write or administration: not required.
     {%- endset %}
     {% set execution_checklist -%}
-        1. Open Operations Center → Infrastructure Automation → Profiles → Kubernetes Lifecycle.
-        2. Select this registered Ansible connection.
-        3. Enroll the approved non-production hosts and assign 1 control-plane and 2 worker roles.
-        4. Prepare the committed inventory, approved secret references and independently verified SSH host keys.
-        5. Qualify the immutable execution environment and dedicated automation worker.
-        6. Obtain independent runtime admission before read-only remote facts.
-        7. Complete preflight, immutable Plan approval and the authorized change window before provisioning.
+        Required for separately admitted remote facts:
+        - Approved non-production host inventory (1 control-plane, 2 workers).
+        - Dedicated SSH identity and independently verified host keys.
+        - Scoped, version-qualified secret references from the approved provider.
+        - Pinned execution environment and isolated automation worker.
+        - Current independent runtime admission for the exact read-only operation.
+
+        Cluster apply additionally requires:
+        - Reviewed immutable Plan, target lock and independent approval.
+        - Approved change window and operation-specific host privilege.
+        - Separate Kubernetes API verification access.
     {%- endset %}
     {% call record_modal.render(
         'ansible-minimum-validation-setup-dialog',
         'ansible-minimum-validation-setup',
         'Ansible Integration',
         'Minimum Validation & Execution Prerequisites',
-        'Review the registered Git identity and prepare independently authorized execution.',
+        'Minimum access for source validation and separately governed remote execution.',
         icon='shield-check',
         footer_text='Git defines; Ansible executes; KAORI governs. This guide does not grant access or start execution.',
         size='standard',
@@ -48,11 +53,10 @@
                      aria-labelledby="ansible-setup-tab-source"
                      x-show="activeTab === 'source'"
                      class="space-y-4">
-                {{ capability_detail.verification_panel('Registered Source Evidence',
-                                'Registered identifiers are not runtime attestation. Review the committed source validation status before using these references.',
-                                value=source_evidence|trim, copy_label='Copy Evidence',
-                                metadata=['Access · Public Git read-only', 'Policy · Exact reviewed revision', 'Git Source · ' ~ setup_reference_context.source_label],
-                                unavailable='No registered Git commit or tree identifier is available. Configure the connection and validate its source first.') }}
+                {{ setup_reference.example('Baseline · Source Validation',
+                                'Register and validate the reviewed public source without external credentials or host privileges.',
+                                value=source_access|trim, copy_label='Copy Access Checklist',
+                                facts=[("Required", "Source validation"), ("Access", "Public Git read-only")], wrap=true) }}
                 <div class="rounded-lg border border-outline-subtle bg-surface-subtle px-4 py-3"
                      data-kaori-ansible-source-validation-boundary>
                     <p class="text-xs font-semibold text-content-primary">Source Validation Procedure</p>
@@ -70,10 +74,10 @@
                      x-show="activeTab === 'execution'"
                      x-cloak
                      class="space-y-4">
-                {{ capability_detail.verification_panel('Execution Preparation Checklist',
+                {{ setup_reference.example('Remote Execution · Minimum Access Checklist',
                                 'Use the existing Kubernetes Lifecycle workspace for this connection. Source validation alone does not qualify any execution prerequisite.',
-                                value=execution_checklist|trim, copy_label='Copy Checklist',
-                                metadata=['Target · Non-production', 'Worker · Isolated automation', 'Admission · Independent']) }}
+                                value=execution_checklist|trim, copy_label='Copy Access Checklist',
+                                facts=[("Target", "Non-production"), ("Worker", "Isolated automation"), ("Admission", "Independent")], wrap=true) }}
                 {% if setup_reference_context.workspace_url %}
                     <div class="flex justify-end" data-kaori-ansible-setup-workspace-action>
                         {{ section_link_button.render(setup_reference_context.workspace_url, 'Open Infrastructure Automation', icon='arrow-right') }}

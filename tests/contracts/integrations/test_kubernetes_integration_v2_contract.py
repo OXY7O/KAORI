@@ -254,8 +254,9 @@ def test_minimum_validation_rbac_uses_copy_friendly_modal() -> None:
     )
 
     assert 'Open RBAC Examples' in rbac
-    assert 'x-teleport="body"' in rbac
-    assert 'role="dialog"' in rbac
+    assert 'x-teleport="body"' not in rbac
+    assert 'record_modal.render(' in rbac
+    assert 'setup_reference.navigation(' in rbac
     assert 'Copy Baseline YAML' in rbac
     assert 'Copy Secret Reader YAML' in rbac
     assert '<details' not in rbac

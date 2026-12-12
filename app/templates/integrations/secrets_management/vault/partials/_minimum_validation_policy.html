@@ -1,7 +1,5 @@
 {% import "integrations/components/_provider_setup_reference.html" as setup_reference %}
 {% import "integrations/components/_record_detail_modal.html" as record_detail_modal %}
-{% import "integrations/components/_provider_capability_detail.html" as capability_detail %}
-{% import "components/workspace_tabs.html" as workspace_tabs %}
 {% set policy_tabs = [('baseline', 'Baseline Validation', 'shield-check'), ('mounts', 'Mount Discovery', 'database'), ('metadata', 'KV v2 Metadata', 'key-round')] %}
 <div x-data="{ activeTab: 'baseline', setTab(tab) { this.activeTab = tab; }, moveTab(currentTab, direction, prefix) { const tabs = ['baseline', 'mounts', 'metadata']; const currentIndex = tabs.indexOf(currentTab); const nextIndex = direction === 'home' ? 0 : (direction === 'end' ? tabs.length - 1 : (currentIndex + direction + tabs.length) % tabs.length); this.activeTab = tabs[nextIndex]; this.$nextTick(() => document.getElementById(prefix + '-tab-' + tabs[nextIndex])?.focus()); } }">
     <section class="overflow-hidden rounded-xl border border-outline-default bg-surface-card"
@@ -15,7 +13,7 @@
         ], dialog_id='vault-policy-examples-modal') }}
     </section>
     {% set policy_navigation %}
-        {{ workspace_tabs.render(policy_tabs, prefix='vault-policy', aria_label='Vault Policy Example Sections') }}
+        {{ setup_reference.navigation(policy_tabs, prefix='vault-policy', aria_label='Vault Policy Example Sections') }}
     {% endset %}
     {% set baseline_hcl -%}
         # Attach to the approved KAORI AppRole.
@@ -57,10 +55,10 @@
                      aria-labelledby="vault-policy-tab-baseline"
                      x-show="activeTab === 'baseline'"
                      data-kaori-vault-baseline-policy>
-                {{ capability_detail.verification_panel('Baseline · Full Validation',
+                {{ setup_reference.example('Baseline · Full Validation',
                                 'AppRole login is the authentication step. A self-lookup read is the required authenticated token check.',
                                 value=baseline_hcl, copy_label='Copy HCL',
-                                metadata=['Required · Full Validation', 'Access · Token self-lookup']) }}
+                                facts=[("Required", "Full Validation"), ("Access", "Token self-lookup")]) }}
             </section>
             <section id="vault-policy-panel-mounts"
                      role="tabpanel"
@@ -68,10 +66,10 @@
                      x-show="activeTab === 'mounts'"
                      x-cloak
                      data-kaori-vault-mount-policy>
-                {{ capability_detail.verification_panel('Optional · Mount Discovery',
+                {{ setup_reference.example('Optional · Mount Discovery',
                                 'Only if approved for GET /v1/sys/mounts. A denied optional check is Limited, not a required validation failure.',
                                 value=mounts_hcl, copy_label='Copy HCL',
-                                metadata=['Optional · Mount discovery', 'Access · Read only']) }}
+                                facts=[("Optional", "Mount discovery"), ("Access", "Read only")]) }}
             </section>
             <section id="vault-policy-panel-metadata"
                      role="tabpanel"
@@ -79,10 +77,10 @@
                      x-show="activeTab === 'metadata'"
                      x-cloak
                      data-kaori-vault-kv-metadata-policy>
-                {{ capability_detail.verification_panel('Optional · Approved KV v2 Metadata',
+                {{ setup_reference.example('Optional · Approved KV v2 Metadata',
                                 'Replace the mount placeholder with a narrowly approved KV v2 mount; this is separate inventory authorization, not Full Validation.',
                                 value=metadata_hcl, copy_label='Copy HCL',
-                                metadata=['Optional · Approved mount', 'Access · Metadata only']) }}
+                                facts=[("Optional", "Approved mount"), ("Access", "Metadata only")]) }}
             </section>
             <div class="rounded-lg border border-outline-subtle bg-surface-subtle px-4 py-3"
                  data-kaori-vault-policy-boundary>
