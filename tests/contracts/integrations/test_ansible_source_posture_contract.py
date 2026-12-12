@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -555,7 +556,8 @@ def test_detached_review_plan_preserves_all_submit_gates(preflight_ready, enable
 
 
 def test_review_plan_reuses_compact_operational_disclosure() -> None:
-    source = (ROOT / 'app/templates/integrations/orchestration/configuration_automation/providers/ansible/_review_plan.html').read_text(
+    root = Path(__file__).resolve().parents[3]
+    source = (root / 'app/templates' / _PARTIAL.replace('_detail_validation.html', '_review_plan.html')).read_text(
         encoding='utf-8'
     )
     assert 'operational_section_card.shell_classes()' in source
