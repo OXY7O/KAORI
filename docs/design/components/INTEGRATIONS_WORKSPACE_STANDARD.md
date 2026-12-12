@@ -1426,13 +1426,13 @@ Integration provider registry, detail, edit, registration, domain and portfolio 
 **Ansible provider detail visual parity (#5427).** The canonical provider-detail Hero uses a compact committed Git source-state helper; full source diagnostics remain in Validation & Capabilities. Execution remains independently blocked regardless of the Git source check. The Hero transitions directly into the shared four-tab framed connection workspace, matching the post-Hero rule (#4835/#4839). The exact-connection Open Infrastructure Automation link belongs to the Inventory & Lifecycle section header and is shown only with the destination permission. Configuration retains the shared provider configuration contract and operational context macros, with compact evidence helpers and complete immutable values; no local alternate design or additional action strip.
 
 
-**Ansible immutable configuration (#5431, #6330).** The shared Configuration Contract renders full immutable source identifiers with width-driven desktop ellipsis and narrow-screen monospace wrapping. Authorized Configure Connection opens the full-page shared connection form. #5448/#5449 allows a validated update for unused source-only records; dependent records stay read-only with a replacement path. No transfer of old operational evidence. Source-only validation requires no Kubernetes RBAC, GitHub credentials or SSH credentials; worker, inventory, SSH, credentials and approval belong to the governed Infrastructure Automation workspace. No redundant setup-reference modal.
+**Ansible immutable configuration (#5431, #6330).** The shared Configuration Contract renders full immutable source identifiers with responsive monospace wrapping. Authorized Configure Connection opens the full-page shared connection form. #5448/#5449 allows a validated update for unused source-only records; dependent records stay read-only with a replacement path. No transfer of old operational evidence. Source-only validation requires no Kubernetes RBAC, GitHub credentials or SSH credentials; worker, inventory, SSH, credentials and approval belong to the governed Infrastructure Automation workspace. No redundant setup-reference modal.
 
 
 **Setup Reference visual parity (#5434, #6330).** The Kubernetes RBAC reference is the canonical visual reference: compact shared summary, standard native dialog, integrated workspace tabs (when multiple distinct policy/configuration examples exist), one selected example with scope facts, copy action, bounded code viewport and concise provider-owned boundary. Do not use a setup modal for source evidence, plain-text workflow instructions or duplicate prerequisites.
 
 
-**Configuration badge and immutable evidence parity (#5438, #6330).** Ansible's Configuration tab uses the connection environment, consistent with Kubernetes, Harbor and Metrics Source. Complete immutable Git commit/tree and execution image references remain selectable in Configuration with desktop ellipsis and full-value title, wrapping on narrow screens; no dependence on a setup-guide dialog. Other provider defaults remain unchanged.
+**Configuration badge and immutable evidence parity (#5438, #6330).** Ansible's Configuration tab uses the connection environment, consistent with Kubernetes, Harbor and Metrics Source. Complete immutable Git commit/tree and execution image references remain directly readable and selectable in Configuration with responsive wrapping; no dependence on a setup-guide dialog. Other provider defaults remain unchanged.
 
 **Ansible Configuration content parity (#4834).** Kubernetes Connection Contract is the reference for common identity and environment copy, canonical description, Connection Evidence, authority boundary, lifecycle step phrasing and footer. Ansible uses the same shared layout and concise wording for equivalent concepts, while source revision, toolchain, execution environment and independent admission remain provider-specific. Lifecycle stages describe the controlled workflow, not current completion. Do not introduce Kubernetes API readiness claims or a redundant setup-reference modal.
 
@@ -1460,14 +1460,3 @@ readiness. Ansible source-only Configuration has no setup modal; remote
 access prerequisites are governed at the relevant operational step.
 Other record-detail dialogs and page-level tab styles remain unchanged.
 Validate all six guides in desktop/mobile, light/dark and keyboard UAT.
-
-**Configuration single-line density (#6336).** Across all existing provider
-Configuration tabs, summary and evidence values, their helper copy, authority
-boundary and lifecycle-step descriptions use width-driven single-line desktop
-presentation (expanded or collapsed sidebar). Prefer concise text before
-ellipsis; preserve the full rendered value and title, with selectable complete
-immutable identifiers. Allow natural wrapping on narrow viewports. Keep
-metadata, safety warnings, setup-policy examples and footer guidance outside
-this truncation rule. Kubernetes and GitHub specialized status rendering
-follows the same field geometry as the shared provider configuration contract.
-No change to provider evidence or execution authority.

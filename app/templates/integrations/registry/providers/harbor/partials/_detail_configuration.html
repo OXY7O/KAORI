@@ -5,13 +5,13 @@
 {% import "integrations/components/_workspace.html" as integration_ui %}
 {% set readiness = instance.readiness_status or "validation_required" %}
 {% set summary_items = [
-    ("Canonical Identity", "#" ~ canonical.id ~ " · " ~ instance.name, "Stable audit and binding identity"),
-    ("Environment", instance.environment|default("")|title, "Coverage and policy context"),
+    ("Canonical Identity", "#" ~ canonical.id ~ " · " ~ instance.name, "Stable provider and audit identity"),
+    ("Environment", instance.environment|default("")|title, "Operational context"),
     ("Detected Version", instance.detected_version or "Validation Required", "Observed by Full Validation"),
     ("Compatibility", instance.compatibility_profile or "Validation Required", "Harbor compatibility profile")
 ] %}
 {% set evidence_items = [
-    ("server", "brand", "Harbor API Endpoint", instance.endpoint, "Harbor API endpoint for read-only discovery."),
+    ("server", "brand", "Harbor API Endpoint", instance.endpoint, "Harbor API base URL used for secure, read-only discovery of Registry identity, compatibility, supported capabilities, and provider evidence."),
     ("shield-check", "success" if instance.verify_ssl else "warning", "TLS Verification", "Enabled" if instance.verify_ssl else "Disabled", "Verify Harbor TLS certificates and trusted server identity."),
     ("key-round", "info", "Access Contract", instance.auth_type|replace("_", " ")|title, "Credentials remain encrypted and are never retained in validation evidence."),
     ("package-search", "success", "Registry Authority", "Harbor", "Harbor remains authoritative for native Registry state and policies.")
