@@ -1480,3 +1480,13 @@ review-only Plan action card. Compatibility displays target candidate,
 registered release, policy and operation qualification. Do not manufacture
 permission or ready states for unimplemented operation admission. This is
 provider validation and review, not an execution workspace.
+
+**Ansible validation Access parity (#4842).** Supersedes the Content Tabs
+presentation above: use shared Framed Workspace Tabs server navigation, as
+Access Permission Catalog does, with independent `validation_view` and HTMX
+workspace selection. Revalidate Source uses the existing CSRF-protected POST,
+shared loading bar, disabled submit and operational-feedback OOB response.
+Refresh the provider workspace (Hero, Configuration and Validation together)
+without reloading the page shell; retain local display query state. Plain POST
+retains the existing redirect fallback. Shorten or expand marked helper copy
+within its available space; no CSS clipping or permanent SHA abbreviation.

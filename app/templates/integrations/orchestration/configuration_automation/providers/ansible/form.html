@@ -234,14 +234,14 @@
                 </section>
                 <aside class="{{ form_context.rail_classes() }}"
                        aria-label="{{ 'Ansible configuration guidance' if configure_mode else 'Ansible registration guidance' }}">
-                    {% set registration_steps = [('Define Connection Identity', 'Name this source and choose a non-production environment.'), ('Configure Pinned Git Source', 'Select Kubernetes Lifecycle, approved repository and immutable commit.'), ('Validate Source', 'Verify the Git revision, Kubespray files and version policy before Save is enabled.'), ('Save Connection', 'Register the source; runtime and inventory admission remain separate.')] %}
+                    {% set registration_steps = [('Define Connection Identity', 'Name this source and choose a non-production environment.'), ('Configure Pinned Git Source', 'Select the profile, repository and pinned commit.'), ('Validate Source', 'Verify Git revision and version policy before Save.'), ('Save Connection', 'Register the source; runtime and inventory admission remain separate.')] %}
                     {% if read_only %}
                         {% set registration_steps = [('Review Current Configuration', 'Inspect the registered identity and immutable source.'), ('Register Replacement', 'Use the currently approved source and candidate version policy.'), ('Validate Source', 'Obtain fresh signed proof for the new connection.'), ('Qualify Runtime Separately', 'Re-enroll inventory and access references; old evidence is not transferred.')] %}
                     {% elif configure_mode %}
-                        {% set registration_steps = [('Review Current Configuration', 'Review the existing source and approved candidate.'), ('Update Connection', 'Change identity, source revision or compatibility references.'), ('Validate Source', 'Verify exact proposed inputs and obtain a fresh signed proof.'), ('Save Changes', 'Archive the previous configuration; runtime admission remains separate.')] %}
+                        {% set registration_steps = [('Review Current Configuration', 'Review the existing source and approved candidate.'), ('Update Connection', 'Change identity, source revision or compatibility references.'), ('Validate Source', 'Verify exact proposed inputs and obtain a fresh signed proof.'), ('Save Changes', 'Archive changes; admit runtime separately.')] %}
                     {% endif %}
                     {{ registration_context.render("Connection Replacement Flow" if read_only else ("Connection Update Flow" if configure_mode else "Kubernetes Source Registration Flow") ,
-                    "Keep historical evidence unchanged while registering a replacement." if read_only else ("Preserve connection identity and historical source evidence." if configure_mode else "Register a reusable, source-validated Ansible connection."),
+                    "Keep historical evidence unchanged while registering a replacement." if read_only else ("Preserve identity and source history." if configure_mode else "Register a reusable, source-validated Ansible connection."),
                     registration_steps,
                     "Orchestration Integrations",
                     "Source registration is not runtime readiness.",
