@@ -616,9 +616,14 @@ validate_native_checkpoint() {
      "$(stat -c %u "$checkpoint")" = "$(id -u)" && "$(stat -c %a "$checkpoint")" = 700 ]] ||
     fail 'canonical owner-only checkpoint directory required'
   private_checkpoint_file "$checkpoint/checkpoint-format"
-  case "$(cat "$checkpoint/checkpoint-format")" in
+  local recovery_format
+  recovery_format=$(cat "$checkpoint/checkpoint-format")
+  case "$recovery_format" in
     native-server-v1) checkpoint_manifest=("${checkpoint_manifest_v1[@]}");;
     native-server-v2) checkpoint_manifest=("${checkpoint_manifest_v1[@]}" archive-recovery-catalog.json);;
+    native-server-physical-derived-v1)
+      [[ "$action" = --native-restore-qualification ]] || fail 'physical-derived recovery limited to disposable qualification'
+      checkpoint_manifest=("${checkpoint_manifest_v1[@]}" archive-recovery-catalog.json physical-parent.sha256);;
     *) fail 'unsupported checkpoint format';;
   esac
   for file in "${checkpoint_manifest[@]}" SHA256SUMS; do private_checkpoint_file "$checkpoint/$file"; done
@@ -667,7 +672,40 @@ validate_native_checkpoint() {
   # the explicitly retained pre-upgrade receipt, even after the new source was admitted.
   source_receipt="$source_state/native-qualified"
   source_pointer="$source_state/latest-native-checkpoint"
-  if [[ "$action" = --native-rollback || ( "$action" = --native-resume && -f "$source_state/native-upgrade-checkpoint" && "$(cat "$source_state/native-upgrade-checkpoint")" = "$checkpoint" ) ]]; then
+  if [[ "$recovery_format" = native-server-physical-derived-v1 ]]; then
+    source_pointer="$source_state/native-physical-recovery-pointer"
+    local parent original_archive original_digest extra_parent
+    parent=$(cat "$checkpoint/physical-parent.sha256")
+    [[ "$parent" =~ ^[0-9a-f]{64}$ ]] || fail 'invalid physical parent digest'
+    for file in native-physical-recovery-lineage native-physical-checkpoint-captured \
+      native-physical-restore-proof-verified native-physical-checkpoint-pending; do
+      private_checkpoint_file "$source_state/$file"
+    done
+    [[ "$(cat "$source_state/native-physical-recovery-lineage")" = "$parent $checkpoint_hash" ]] ||
+      fail 'physical-derived recovery lineage differs'
+    read -r original_archive original_digest extra_parent < "$source_state/native-physical-checkpoint-captured"
+    [[ "$original_digest" = "$parent" && -z "$extra_parent" &&
+       "$original_archive" = /var/lib/kaori/targets/"$source_project"/*/physical-candidate.* &&
+       -d "$original_archive" && ! -L "$original_archive" &&
+       "$(readlink -f -- "$original_archive")" = "$original_archive" &&
+       "$(stat -c %u:%a "$original_archive")" = 0:700 ]] ||
+      fail 'original physical archive unavailable'
+    private_checkpoint_file "$original_archive/SHA256SUMS"
+    private_checkpoint_file "$original_archive/source-binding"
+    [[ "$(sha256sum "$original_archive/SHA256SUMS" | cut -d ' ' -f1)" = "$parent" &&
+       "$(cat "$source_state/native-physical-checkpoint-pending")" = "$(cat "$original_archive/source-binding")" ]] ||
+      fail 'physical parent manifest or source fence differs'
+    local op os oi oh oc system extra
+    read -r op os oi oh oc system extra < "$original_archive/source-binding"
+    private_checkpoint_file "$source_receipt"
+    [[ "$op $os $oi $oc" = "$source_project $sha $image $cluster" &&
+       "$system" =~ ^[0-9]+$ && -z "$extra" &&
+       "$(cat "$source_state/native-physical-restore-proof-verified")" = "$parent $system" &&
+       "$(cat "$source_receipt")" = "$op $os $oi $oh $oc" ]] ||
+      fail 'physical replay proof/source binding differs'
+    [[ ! -e "$source_state/native-upgrade-pending" && ! -L "$source_state/native-upgrade-pending" ]] ||
+      fail 'physical-derived recovery not admitted for pending upgrade'
+  elif [[ "$action" = --native-rollback || ( "$action" = --native-resume && -f "$source_state/native-upgrade-checkpoint" && "$(cat "$source_state/native-upgrade-checkpoint")" = "$checkpoint" ) ]]; then
     source_receipt="$source_state/native-upgrade-previous"
     source_pointer="$source_state/native-upgrade-checkpoint"
     private_checkpoint_file "$source_state/native-upgrade-transition"

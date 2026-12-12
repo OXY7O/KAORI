@@ -2013,11 +2013,13 @@ def recovery_inputs(args: argparse.Namespace) -> tuple[str, str, str, str]:
     # Match the existing native-recovery.sh producer's ordered manifest.
     # v2 adds the archive catalog; no format guessing or legacy fallback.
     checkpoint_format = source_file(checkpoint / 'checkpoint-format', private=True)
-    require(checkpoint_format in (b'native-server-v1\n', b'native-server-v2\n'),
+    require(checkpoint_format in (b'native-server-v1\n', b'native-server-v2\n', b'native-server-physical-derived-v1\n'),
             'Unsupported checkpoint format')
     checkpoint_files = CHECKPOINT_FILES
-    if checkpoint_format == b'native-server-v2\n':
+    if checkpoint_format != b'native-server-v1\n':
         checkpoint_files += ('archive-recovery-catalog.json',)
+    if checkpoint_format == b'native-server-physical-derived-v1\n':
+        checkpoint_files += ('physical-parent.sha256',)
     require(set(p.name for p in checkpoint.iterdir()) == set(checkpoint_files) | {'SHA256SUMS'},
             'Unexpected checkpoint file set')
     hashes = []
@@ -2043,6 +2045,12 @@ def recovery_inputs(args: argparse.Namespace) -> tuple[str, str, str, str]:
     source_project = source_file(checkpoint / 'source-project', private=True).decode().strip()
     require(PROJECT.fullmatch(source_project) is not None and source_project != args.target,
             'Independent target required')
+    if checkpoint_format == b'native-server-physical-derived-v1\n':
+        match = re.fullmatch(r'kaori-app-uat-recovery-source-([a-z0-9]{1,16})', source_project)
+        require(match is not None and args.target == f'kaori-app-uat-recovery-target-{match.group(1)}'
+                and args.hostname == f'{source_project}.invalid', 'Physical-derived recovery requires exact disposable pair')
+        require(re.fullmatch(rb'[0-9a-f]{64}\n', source_file(checkpoint / 'physical-parent.sha256', private=True)) is not None,
+                'Invalid physical parent manifest digest')
     # Existing recovery adapter admits only the five virgin version-1 selectors.
     references = ''.join(f'{scope}_OPENBAO_VERSION=1\n' for scope in
                          ('FLASK', 'INTEGRATION', 'RESOLVER', 'DATABASE', 'REDIS'))

@@ -37,9 +37,13 @@ Local target with hostname `kaori-app-uat-recovery-source-ID.invalid`, no
 published listener or Shared Edge connection. Prepare the virgin destination
 using the existing independent recovery host preparation and original test
 custody. The exact source, image, checkpoint pointer and application config
-must match. Capture the existing offline checkpoint and leave the source
-stopped. On the admitted exact clean artifact checkout, in a private root
-terminal, use:
+must match. For physical qualification, use the existing physical capture
+and replay commands in the [Cloud guide](README.md#native-physical-checkpoint-capture-candidate-6317).
+Replay exports a distinct physical-derived logical payload and stops the
+source only after capture/replay. Prepare the virgin recovery target with the
+printed private path, not the raw tar. The offline route remains available
+but does not prove provider-preserving capture. On the exact clean admitted
+artifact checkout, in a private root terminal, use:
 
 ```bash
 KAORI_DEPLOY_ENV_FILE=/etc/kaori/targets/kaori-app-uat-recovery-target-ID/deploy.env \
@@ -67,7 +71,9 @@ after rechecking that receipt and sealed-restart continuity. The source stays
 fenced and the destination remains pending with no web, workers, Beat or
 qualified receipt. Do not resume, replay, manually remove fences, or connect
 Shared Edge. Independent runtime admission remains a separate gate.
-This route is not automatic deployment or a physical online checkpoint.
+This route is not automatic deployment. For a physical-derived payload,
+the existing restore engine verifies the parent digest, replay receipt and
+source fence; actual recovered OpenBao proof remains required.
 
 ## Required runtime evidence after separate authorization
 

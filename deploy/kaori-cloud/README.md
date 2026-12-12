@@ -394,10 +394,14 @@ attempt and verified evidence are bound to the captured manifest. Do not
 retry a failed proof automatically. The sensitive archive stays private;
 the proof container is removed at exit.
 
-A PostgreSQL replay PASS is not independent OpenBao authentication or
-startup-material recovery, and grants no upgrade or rollback eligibility.
-The source remains fenced. Actual independent provider recovery and
-repeatable native release integration remain #6295.
+The isolated replay exports both logical database payloads from one recovered
+cluster. After proof, it stops only the disposable source and publishes a
+private physical-derived manifest bound to the original parent digest and
+source certificate evidence. Reuse the existing independent recovery host
+preparation and restore qualification with the printed derived path, not the
+raw physical tar. The offline format and pointer remain unchanged.
+PostgreSQL replay alone grants no production upgrade or rollback eligibility.
+See [native recovery qualification](NATIVE_RECOVERY_QUALIFICATION.md).
 
 ## Implementation boundary
 

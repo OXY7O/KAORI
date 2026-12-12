@@ -94,3 +94,22 @@ def test_physical_restore_proof_is_socket_only_and_retains_fence():
     lifecycle = (SERVER / 'native-lifecycle.sh').read_text()
     assert '--native-physical-restore-proof) verify_native_physical_restore_candidate' in lifecycle
     assert 'if [[ "$action" != --native-physical-restore-proof ]]; then' in lifecycle
+
+
+def test_physical_replay_reuses_independent_recovery_without_legacy_pointer():
+    source = (SERVER / 'native-physical-checkpoint.sh').read_text()
+    proof = source.split('verify_native_physical_restore_candidate() {', 1)[1].split(
+        'capture_native_physical_checkpoint_candidate() {', 1
+    )[0]
+    assert proof.index('pg_verifybackup') < proof.index('pg_dump')
+    assert proof.index('pg_dump') < proof.index('native-server-physical-derived-v1')
+    assert proof.index('native-physical-restore-proof-verified') < proof.index('stop secret-store postgres redis')
+    assert proof.index('stop secret-store postgres redis') < proof.index('native-physical-recovery-pointer')
+    assert 'latest-native-checkpoint' not in proof
+    recovery = (SERVER / 'native-recovery.sh').read_text()
+    assert 'physical-derived recovery limited to disposable qualification' in recovery
+    assert 'physical replay proof/source binding differs' in recovery
+    assert 'native-physical-recovery-lineage' in recovery
+    assert 'source_pointer="$source_state/native-physical-recovery-pointer"' in recovery
+    prepare = (SERVER / 'prepare-native-host.py').read_text()
+    assert 'Physical-derived recovery requires exact disposable pair' in prepare

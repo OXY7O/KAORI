@@ -108,12 +108,13 @@ PY
   [[ "$bytes" =~ ^[1-9][0-9]*$ && "$available" =~ ^[0-9]+$ ]] || fail 'restore capacity unavailable'
   (( available > 3 * (bytes / 1024 + 1) + 1048576 )) || fail 'insufficient isolated restore storage'
   current_infra=$(physical_infrastructure_identity) || fail 'source infrastructure identity unavailable'
-  confirm 'Replay captured PostgreSQL archive in an isolated disposable container; source remains fenced; no provider or runtime activation'
+  confirm 'Replay captured archive and prepare independent recovery; the disposable source will stop after proof'
   record "$KAORI_STATE_DIR/native-physical-restore-proof-attempted" "$digest $original_system"
-  local proof
+  local derived
+  derived=$(mktemp -d "$KAORI_BACKUP_DIR/physical-recovery.XXXXXXXX")
   # No source mount, host socket, network, published port or provider
   # credential. All database diagnostics stay inside the disposable volume.
-  proof=$(docker run --rm -i --pull never --network none --read-only --cap-drop ALL \
+  docker run --rm -i --pull never --network none --read-only --cap-drop ALL \
     --security-opt no-new-privileges:true --log-driver none --user postgres \
     --mount type=volume,destination=/var/lib/postgresql/data \
     --tmpfs /tmp:rw,noexec,nosuid,size=16m \
@@ -149,18 +150,77 @@ PY
       test "$(sql "$1" -d kaori -c "SELECT count(*) FROM public.alembic_version")" -gt 0
       test "$(sql "$1" -d kaori -c "SELECT cluster_id FROM public.openbao_instances WHERE internal_slot=chr(98)||chr(117)||chr(110)||chr(100)||chr(108)||chr(101)||chr(100)")" = "$3"
       test "$(sql "$1" -d kaori_secret_store -c "SELECT count(*) FROM public.openbao_kv_store")" -gt 0
+      # Export both databases from the same replayed physical snapshot.
+      mkdir "$work/export"
+      timeout -k 10 180 pg_dump -w -h "$work/socket" -p 55432 -U "$1" \
+        -d kaori --format=custom --no-owner --no-acl > "$work/export/kaori.dump"
+      timeout -k 10 180 pg_dump -w -h "$work/socket" -p 55432 -U "$1" \
+        -d kaori_secret_store --format=custom --data-only \
+        --table=public.openbao_kv_store --no-owner --no-acl > "$work/export/openbao.dump"
+      pg_restore --list "$work/export/kaori.dump" >/dev/null
+      pg_restore --list "$work/export/openbao.dump" >/dev/null
       pg_ctl -D "$work/data" -m fast -w -t 15 stop >/dev/null 2>&1
-      printf "%s\n" NATIVE_PHYSICAL_WAL_REPLAY=PASS
-    ' proof "$POSTGRES_USER" "$original_system" "$cluster" < "$physical/postgres-cluster.tar" 2>/dev/null) ||
+      printf "%s\n" NATIVE_PHYSICAL_WAL_REPLAY=PASS > "$work/export/replay-result"
+      timeout -k 10 120 tar -C "$work/export" -cf - kaori.dump openbao.dump replay-result
+    ' proof "$POSTGRES_USER" "$original_system" "$cluster" \
+    < "$physical/postgres-cluster.tar" > "$derived/replay-export.tar" 2>/dev/null ||
     fail 'isolated PostgreSQL restore proof failed; preserve attempt and archive'
-  [[ "$proof" = NATIVE_PHYSICAL_WAL_REPLAY=PASS ]] || fail 'unexpected restore evidence'
+  python3 - "$derived" <<'PY'
+import os, pathlib, shutil, sys, tarfile
+root = pathlib.Path(sys.argv[1])
+expected = {"kaori.dump", "openbao.dump", "replay-result"}
+with tarfile.open(root / "replay-export.tar", "r:") as archive:
+    entries = archive.getmembers()
+    if len(entries) != len(expected) or {item.name for item in entries} != expected:
+        raise SystemExit("ABORT: replay payload inventory differs")
+    for item in entries:
+        if not item.isfile() or item.size <= 0:
+            raise SystemExit("ABORT: invalid replay payload")
+        fd = os.open(root / item.name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "wb") as out, archive.extractfile(item) as source:
+            shutil.copyfileobj(source, out)
+if (root / "replay-result").read_bytes() != b"NATIVE_PHYSICAL_WAL_REPLAY=PASS\n":
+    raise SystemExit("ABORT: replay evidence differs")
+PY
+  private_checkpoint_file "$derived/kaori.dump"
+  private_checkpoint_file "$derived/openbao.dump"
+  rm -- "$derived/replay-export.tar" "$derived/replay-result"
   assert_native_physical_storage_only
   [[ "$(physical_infrastructure_identity)" = "$current_infra" ]] || fail 'source infrastructure changed'
   observe || fail 'source provider unavailable after proof'
   [[ "$sealed" = false && "$observed_cluster" = "$cluster" ]] || fail 'source provider continuity differs'
   (cd "$physical"; sha256sum "${payload[@]}" | cmp -s - SHA256SUMS) || fail 'physical archive changed'
   record "$KAORI_STATE_DIR/native-physical-restore-proof-verified" "$digest $original_system"
+  # Distinct provenance; do not reinterpret this as an offline checkpoint.
+  printf '%s\n' "$project" > "$derived/source-project"
+  printf '%s\n' "$sha" > "$derived/source-sha"
+  printf '%s\n' "$image" > "$derived/app-image"
+  printf '%s\n' "$KAORI_SECRET_STORE_IMAGE" > "$derived/provider-image"
+  printf '%s\n' "$KAORI_POSTGRES_IMAGE" > "$derived/postgres-image"
+  printf '%s\n' "$KAORI_REDIS_IMAGE" > "$derived/redis-image"
+  printf '%s\n' "$cluster" > "$derived/cluster-id"
+  sha256sum "$KAORI_APP_ENV_FILE" | cut -d ' ' -f1 > "$derived/app-config.sha256"
+  printf '%s\n' native-server-physical-derived-v1 > "$derived/checkpoint-format"
+  printf '%s\n' "$digest" > "$derived/physical-parent.sha256"
+  for file in startup-versions instance.tar archive-recovery-catalog.json; do
+    cp -- "$physical/$file" "$derived/$file"
+  done
+  local -a derived_manifest=("${checkpoint_manifest_v1[@]}" archive-recovery-catalog.json physical-parent.sha256)
+  for file in "${derived_manifest[@]}"; do private_checkpoint_file "$derived/$file"; done
+  (cd "$derived"; sha256sum "${derived_manifest[@]}" > SHA256SUMS; sha256sum -c --status SHA256SUMS)
+  private_checkpoint_file "$derived/SHA256SUMS"
+  local derived_hash
+  derived_hash=$(sha256sum "$derived/SHA256SUMS" | cut -d ' ' -f1)
+  # Stop only the disposable rehearsal source after live capture/replay.
+  "${compose[@]}" stop secret-store postgres redis
+  [[ -z "$(docker ps -q --filter "label=com.docker.compose.project=$project")" ]] ||
+    fail 'disposable source not fully stopped'
+  record "$KAORI_STATE_DIR/native-checkpoint-certificates-$derived_hash" \
+    "$project $cluster $derived_hash $(cat "$physical/proxy-fingerprints")"
+  record "$KAORI_STATE_DIR/native-physical-recovery-pointer" "$derived"
+  record "$KAORI_STATE_DIR/native-physical-recovery-lineage" "$digest $derived_hash"
   echo 'NATIVE_PHYSICAL_WAL_REPLAY=PASS; PROVIDER_RECOVERY=NOT_ADMITTED; RUNTIME=FENCED; RECOVERY_ELIGIBILITY=NOT_ADMITTED'
+  printf 'Independent disposable recovery input: %s\n' "$derived"
 }
 
 capture_native_physical_checkpoint_candidate() {
