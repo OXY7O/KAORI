@@ -130,8 +130,11 @@ All other paths (including Dockerfile, model/migration, provider, startup and
 deployment changes) require a separately reviewed native transition. The
 committed `scripts/devcontainer/portable-source-transitions.tsv` permits an
 exceptional exact historical same-schema source transition for #6307, and
-ordinary descendants of its reviewed anchor only. The original installation
-receipt stays unchanged. The operator requires the local Compose, storage
+ordinary descendants of its reviewed anchor only. The reviewed Kubespray
+candidate uses a successor anchor rather than broadening ordinary source
+paths. Each successor anchor requires a fresh guarded application rebuild;
+an editor receipt for an earlier anchor does not suppress it. The original
+installation receipt stays unchanged. The operator requires the local Compose, storage
 bootstrap and adapter inputs to remain identical, rebuilds the application
 images, checks the current database head and runtime role, and verifies
 registration plus protected startup material against the original provider

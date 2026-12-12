@@ -115,18 +115,27 @@ portable_editor_baseline() {
 }
 
 portable_editor_diff_required() {
-  local installed="$1" current="$2" baseline
+  local installed="$1" current="$2" baseline current_anchor baseline_anchor
   shift 2
   portable_editor_source_compatible "$installed" "$current" || return 1
   baseline=$(portable_editor_baseline "$installed" "$current") ||
     abort 'portable editor source baseline unavailable'
-  # A historical transition always rebuilds the application once. Only
-  # its admitted editor receipt may suppress subsequent refreshes.
-  if [[ "$baseline" = "$installed" ]] &&
-     ! portable_editor_ordinary_diff "$installed" "$current"; then
-    portable_editor_transition_anchor "$installed" "$current" >/dev/null ||
+  # Each newly reviewed historical anchor requires its own rebuild.
+  # A receipt for an earlier anchor must not suppress that rebuild.
+  if ! portable_editor_ordinary_diff "$installed" "$current"; then
+    current_anchor=$(portable_editor_transition_anchor "$installed" "$current") ||
       abort 'historical source transition is not approved'
-    return 0
+    if [[ "$baseline" = "$installed" ]] ||
+       portable_editor_ordinary_diff "$installed" "$baseline"; then
+      return 0
+    fi
+    baseline_anchor=$(portable_editor_transition_anchor "$installed" "$baseline") ||
+      abort 'historical editor baseline is not approved'
+    if [[ "$baseline_anchor" != "$current_anchor" ]]; then
+      git -C "$root" merge-base --is-ancestor "$baseline" "$current" ||
+        abort 'reviewed historical transition must advance the editor baseline'
+      return 0
+    fi
   fi
   if git -C "$root" diff --quiet "$baseline" "$current" -- "$@"; then
     return 1
