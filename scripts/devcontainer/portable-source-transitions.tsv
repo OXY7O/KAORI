@@ -1,4 +1,4 @@
 # #6307: reviewed historical local same-schema transition candidate.
 # installed-source reviewed-anchor (not a deployment, migration or backup approval)
 # Successor includes the reviewed Kubespray holding integration and rebuild regression.
-430d633ff2c472cf0132fd0468c84f6413f5fbd4	a4d338231d0ab1beda99d353f7199eaa74fb95e0
+430d633ff2c472cf0132fd0468c84f6413f5fbd4	89ab98022fb5bf10dd2f88cd579e19d44897a3b7
