@@ -72,7 +72,11 @@ def test_source_only_configuration_uses_same_contract_without_fake_edit_action()
     assert 'href="None"' not in result
     assert 'Immutable reviewed Git source; no credentials requested.' in result
     assert 'Committed Git tree and version policy only.' in result
-    assert 'font-mono text-xs break-all' in result
+    assert 'font-mono text-xs break-all select-all' in result
+    assert 'lg:truncate' in result
+    assert f'title="{"a" * 40}"' in result
+    assert 'title="External execution remains provider-owned."' in result
+    assert 'title="Track a reviewed source."' in result
 
 
 @pytest.mark.parametrize(
