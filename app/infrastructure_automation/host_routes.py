@@ -8,6 +8,7 @@ from flask_login import current_user
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.access.rbac.decorators import permission_required
+from app.extensions.db import db
 from app.infrastructure_automation.host_enrollment import (
     enroll_host_for_connection,
     get_enrollment_connection,
@@ -26,7 +27,7 @@ from app.infrastructure_automation.host_registry import (
     AutomationInventoryDenied,
     require_ansible_connection,
 )
-from app.platform_operations.notifications.service import record_operational_activity
+from app.platform_operations.notifications.service import queue_transient_feedback, record_operational_activity
 
 bp = Blueprint('infrastructure_automation_hosts', __name__)
 
@@ -66,10 +67,14 @@ def new(connection_id: int) -> ResponseReturnValue:
                     role=str(form.role.data or ''),
                 )
             except AutomationInventoryDenied as exc:
+                db.session.rollback()
                 error = str(exc)
+                queue_transient_feedback(status='warning', title='Host operation rejected', message=error)
             except SQLAlchemyError:
                 current_app.logger.exception('Host enrollment failed for connection %s.', connection_id)
+                db.session.rollback()
                 error = 'Unable to save the host. Review the scoped inventory and retry.'
+                queue_transient_feedback(status='error', title='Host registration failed', message=error)
             else:
                 record_operational_activity(
                     user_id=int(current_user.id),
@@ -79,8 +84,8 @@ def new(connection_id: int) -> ResponseReturnValue:
                     message='A Linux host and its inventory role were committed. SSH trust remains required.',
                     action_url=url_for(
                         'platform_operations.infrastructure_automation.index',
-                        connection_id=connection.id,
                         tab='inventory',
+                        connection_id=connection.id,
                     ),
                     metadata={
                         'connection_id': connection.id,
@@ -103,6 +108,7 @@ def new(connection_id: int) -> ResponseReturnValue:
                 )
         else:
             error = 'Review the required host fields and submit the form again.'
+            queue_transient_feedback(status='warning', title='Host registration rejected', message=error)
 
     return render_template(
         'infrastructure_automation/host_enrollment.html', connection=connection, form=form, error=error
@@ -166,7 +172,9 @@ def edit(connection_id: int, host_id) -> ResponseReturnValue:
                 error = str(exc)
             except SQLAlchemyError:
                 current_app.logger.exception('Host edit failed for connection %s.', connection_id)
+                db.session.rollback()
                 error = 'Unable to update the scoped host inventory.'
+                queue_transient_feedback(status='error', title='Host update failed', message=error)
             else:
                 record_operational_activity(
                     user_id=int(current_user.id),
@@ -200,12 +208,14 @@ def edit(connection_id: int, host_id) -> ResponseReturnValue:
                 )
         else:
             error = 'Review the required fields and submit the form again.'
+            queue_transient_feedback(status='warning', title='Host update rejected', message=error)
     return render_template(
         'infrastructure_automation/host_edit.html',
         connection=connection,
         host=host,
         form=form,
-        retirement_form=AutomationHostRetirementForm(data={'expected_revision': revision}),
+        committed_role=assignment.role,
+        retirement_form=AutomationHostRetirementForm(formdata=None, data={'expected_revision': revision}),
         error=error,
     )
 
@@ -225,8 +235,14 @@ def retire(connection_id: int, host_id) -> ResponseReturnValue:
         abort(404)
     assignment = _scoped_assignment(connection_id, str(host_id), lock=False)
     form = AutomationHostRetirementForm()
+    inventory_url = url_for(
+        'platform_operations.infrastructure_automation.index', tab='inventory', connection_id=connection_id
+    )
     if not form.validate_on_submit():
-        abort(400)
+        queue_transient_feedback(
+            status='warning', title='Host retirement rejected', message='Review the host and confirm its exact name.'
+        )
+        return redirect(inventory_url)
     try:
         host = retire_host_for_connection(
             connection,
@@ -236,10 +252,16 @@ def retire(connection_id: int, host_id) -> ResponseReturnValue:
         )
     except AutomationInventoryDenied as exc:
         current_app.logger.info('Host retirement denied for connection %s: %s', connection_id, type(exc).__name__)
-        abort(409, description=str(exc))
+        db.session.rollback()
+        queue_transient_feedback(status='warning', title='Host retirement rejected', message=str(exc))
+        return redirect(inventory_url)
     except SQLAlchemyError:
         current_app.logger.exception('Host retirement failed for connection %s.', connection_id)
-        abort(503)
+        db.session.rollback()
+        queue_transient_feedback(
+            status='error', title='Host retirement failed', message='Unable to retire the scoped host. Review and retry.'
+        )
+        return redirect(inventory_url)
     record_operational_activity(
         user_id=int(current_user.id),
         event_type='automation_host_retired',
