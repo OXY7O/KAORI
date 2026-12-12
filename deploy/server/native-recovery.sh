@@ -559,6 +559,22 @@ capture_native_checkpoint() {
   mv -T -- "$pointer" "$KAORI_STATE_DIR/latest-native-checkpoint"
   printf 'NATIVE_SERVER_CHECKPOINT=PASS; source stopped; %s\n' "$checkpoint"
 }
+require_disposable_restore_pair() {
+  local source="$1" target="$2" run_id
+  [[ "$action" = --native-restore-qualification && "${external_postgres:-}" = false &&
+     "${report_active:-}" = false && "${archive_active:-}" = false &&
+     -z "${KAORI_LOCAL_WEB_PORT:-}" && "$KAORI_NETWORK_NAME" = "$target" &&
+     "$KAORI_COMPOSE_PROJECT" = "$target" && "$project" = "$target" ]] ||
+    fail 'disposable restore qualification requires a private bundled Local target'
+  [[ "$source" =~ ^kaori-app-uat-recovery-source-([a-z0-9]{1,16})$ ]] ||
+    fail 'disposable recovery source name required'
+  run_id="${BASH_REMATCH[1]}"
+  [[ "$target" = "kaori-app-uat-recovery-target-$run_id" ]] ||
+    fail 'disposable recovery pair identity differs'
+  [[ "$(grep -Fxc "KAORI_PUBLIC_BASE_URL=https://$source.invalid" "$KAORI_APP_ENV_FILE")" = 1 ]] ||
+    fail 'disposable recovery requires original nonpublic invalid hostname'
+}
+
 validate_native_checkpoint() {
   checkpoint="$requested_checkpoint"
   [[ "$checkpoint" = /* && -d "$checkpoint" && ! -L "$checkpoint" &&
@@ -586,6 +602,9 @@ validate_native_checkpoint() {
   [[ "$source_project" =~ ^kaori-app-[a-z0-9]+(-[a-z0-9]+)*$ && "$source_project" != "$project" &&
      "$cluster" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] ||
     fail 'invalid or same-target recovery'
+  if [[ "$action" = --native-restore-qualification ]]; then
+    require_disposable_restore_pair "$source_project" "$project"
+  fi
   if [[ "$report_active" = true ]]; then
     [[ "$(grep -c "^KAORI_REPORT_NATIVE_CLUSTER_ID=$cluster$" "$KAORI_APP_ENV_FILE")" = 1 ]] || fail 'recovered Report profile cluster differs from checkpoint'
   fi
@@ -650,7 +669,10 @@ validate_native_checkpoint() {
     fail 'source identity or stopped state not proven'
 }
 restore_native_checkpoint() {
-  fail 'Bundled restore activation fenced pending independent recovery and integrated qualification'
+  [[ "$action" = --native-restore-qualification ]] ||
+    fail 'Bundled restore activation fenced pending independent recovery and integrated qualification'
+  [[ "$project" =~ ^kaori-app-uat-recovery-target-[a-z0-9]{1,16}$ && "$external_postgres" = false &&
+     -t 0 && -t 1 && -t 2 ]] || fail 'private terminal and disposable restore target required'
   check_virgin
   validate_native_checkpoint
   native_restore_certificate_plan >/dev/null || fail 'certificate plan required before restore mutation'
@@ -712,6 +734,13 @@ finish_native_recovery() {
   "${compose[@]}" run --rm --no-deps --pull never -T validate
   independent_restore_continuity_candidate
   # Positive evidence and continuity are not old certificate/token denial.
+  if [[ "$action" = --native-restore-qualification ]]; then
+    require_disposable_restore_pair "$source_project" "$project"
+    assert_no_writers
+    [[ ! -e "$qualified" && ! -L "$qualified" ]] || fail 'unexpected runtime qualification'
+    echo 'NATIVE_DISPOSABLE_RESTORE_QUALIFICATION=PASS; positive material and continuity only; RUNTIME=FENCED'
+    return 0
+  fi
   fail 'restore runtime admission fenced pending old-credential denial and continuity qualification'
   "${compose[@]}" up -d --no-deps --pull never --wait web "${workers[@]}"
   verify_before_beat

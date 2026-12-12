@@ -26,7 +26,35 @@ a skip, outage, TLS error, or naturally expired token is not evidence.
 | Authority | Separate approval for the named disposable source and virgin recovery target. Use a nonpublic, single-host Bundled qualification pair; no External DB profile, existing edge, shared volume, or live Cloud state. Record owner, disposal plan and approved test window. |
 | Exact identities | Record a real signed source SHA and immutable image digest, provenance/SBOM reference, pinned OpenBao/PostgreSQL/Redis images and observed container identities. A source-only merge with no published RC is not an installed artifact. |
 | Isolation and custody | Prove source/target names, paths, networks and volumes differ; no public listener or source read-through on target. Operator retains the original distinct test shares and independent inputs; no GitHub, chat, file attachment, shell tracing, recording or receipt may carry them. |
-| Native entry-point check | Use the existing [server lifecycle](../server/README.md#native-server-paired-recovery-candidate-5659) and [independent operator contract](../server/secret-store/INDEPENDENT_RECOVERY.md). Current source intentionally refuses restore/rollback and resume at dispatch; the continuation also refuses runtime admission. Do not edit around or call past these fences. A reviewed disposable qualification route is required first. |
+| Native entry-point check | Use the existing [server lifecycle](../server/README.md#native-server-paired-recovery-candidate-5659) and [independent operator contract](../server/secret-store/INDEPENDENT_RECOVERY.md). Ordinary restore/rollback and resume remain fenced. After independent source admission and separate authorization, the explicit disposable qualification route below may run only on the named pair; application runtime admission remains fenced. |
+
+## Bounded disposable qualification entry point
+
+Use a unique lowercase alphanumeric run identifier (1–16 characters) and the
+exact pair `kaori-app-uat-recovery-source-ID` and
+`kaori-app-uat-recovery-target-ID`. Install the source as an isolated Bundled
+Local target with hostname `kaori-app-uat-recovery-source-ID.invalid`, no
+published listener or Shared Edge connection. Prepare the virgin destination
+using the existing independent recovery host preparation and original test
+custody. The exact source, image, checkpoint pointer and application config
+must match. Capture the existing offline checkpoint and leave the source
+stopped. On the admitted exact clean artifact checkout, in a private root
+terminal, use:
+
+```bash
+KAORI_DEPLOY_ENV_FILE=/etc/kaori/targets/kaori-app-uat-recovery-target-ID/deploy.env \
+  bash deploy/server/deploy.sh --native-restore-qualification \
+  IMAGE@sha256:DIGEST SOURCE_SHA RELEASE_VERSION /absolute/private/checkpoint
+```
+
+The command reuses the existing target/source locks, virgin checks, restore,
+material/certificate replacement, Proxy readback and sealed restart. A
+successful phase emits `NATIVE_DISPOSABLE_RESTORE_QUALIFICATION=PASS` with
+`RUNTIME=FENCED`. The source stays fenced and the destination remains pending
+with no web, workers, Beat or qualified receipt. Do not resume, replay,
+manually remove fences, or connect Shared Edge. Original certificate/token
+negative proof and independent runtime admission remain separate gates.
+This route is not automatic deployment or a physical online checkpoint.
 
 ## Required runtime evidence after separate authorization
 

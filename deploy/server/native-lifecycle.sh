@@ -15,7 +15,7 @@ if [[ "${!#}" = --authorized-install-target=* ]]; then
     { printf '%s\n' 'ABORT: private host administrator authorization required' >&2; exit 1; }
   set -- "${@:1:4}"
 fi
-[[ $# -eq 4 || ( $# -eq 5 && ( "$1" = --native-finalize-install || "$1" = --native-doctor || "$1" = --native-restore || "$1" = --native-resume || "$1" = --native-rollback || "$1" = --native-report-database-prepare || "$1" = --native-report-database-check-prepared || "$1" = --native-report-database-activate || "$1" = --native-report-database-rollback ) ) || ( $# -eq 7 && ( "$1" = --native-upgrade || "$1" = --native-resume-install ) ) ]] || { echo 'Usage: deploy.sh NATIVE_ACTION IMAGE SOURCE_SHA RELEASE_VERSION [CHECKPOINT | REPORT_DATABASE_REVISION | NEW_IMAGE NEW_SHA NEW_VERSION]' >&2; exit 1; }
+[[ $# -eq 4 || ( $# -eq 5 && ( "$1" = --native-finalize-install || "$1" = --native-doctor || "$1" = --native-restore || "$1" = --native-restore-qualification || "$1" = --native-resume || "$1" = --native-rollback || "$1" = --native-report-database-prepare || "$1" = --native-report-database-check-prepared || "$1" = --native-report-database-activate || "$1" = --native-report-database-rollback ) ) || ( $# -eq 7 && ( "$1" = --native-upgrade || "$1" = --native-resume-install ) ) ]] || { echo 'Usage: deploy.sh NATIVE_ACTION IMAGE SOURCE_SHA RELEASE_VERSION [CHECKPOINT | REPORT_DATABASE_REVISION | NEW_IMAGE NEW_SHA NEW_VERSION]' >&2; exit 1; }
 action="$1"
 fresh_install_uat=false
 fresh_install_cloud=false
@@ -37,7 +37,7 @@ requested_checkpoint="${4:-}"
 doctor_source=''
 case "$action" in
   --native-report-database-prepare|--native-report-database-check-prepared|--native-report-database-activate|--native-report-database-rollback) [[ $# -eq 4 && "$4" =~ ^[0-9a-f]{32}$ ]] || { echo "Exact Report database revision required" >&2; exit 1; }; report_database_revision="$4";;
-  --native-restore|--native-resume|--native-rollback) [[ $# -eq 4 && -n "$requested_checkpoint" ]] || { echo "Absolute checkpoint required" >&2; exit 1; } ;;
+  --native-restore|--native-restore-qualification|--native-resume|--native-rollback) [[ $# -eq 4 && -n "$requested_checkpoint" ]] || { echo "Absolute checkpoint required" >&2; exit 1; } ;;
   --native-finalize-install) [[ $# -eq 4 && "$4" =~ ^[0-9a-f]{40}$ ]] || exit 1; finalize_source="$4" ;;
   --native-doctor)
     if [[ $# = 4 ]]; then
@@ -1206,7 +1206,7 @@ case "$action" in
   --native-ldap-publish) run_native_ldap_candidate publish ;;
   --native-ldap-verify) run_native_ldap_candidate verify-candidate ;;
   --native-backup) capture_native_checkpoint ;;
-  --native-restore) restore_native_checkpoint ;;
+  --native-restore|--native-restore-qualification) restore_native_checkpoint ;;
   --native-resume) resume_native_checkpoint ;;
   --native-upgrade) upgrade_native_candidate ;;
   --native-rollback) restore_native_checkpoint ;;
