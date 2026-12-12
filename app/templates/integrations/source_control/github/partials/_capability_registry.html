@@ -1,4 +1,5 @@
 {% import "components/table.html" as table_ui %}
+{% import "components/info_tip.html" as info_tip %}
 {% import "components/pagination.html" as pagination_ui %}
 {% import "components/table_label.html" as table_label %}
 {% import "components/loading_bar.html" as loading_bar %}
@@ -26,8 +27,14 @@
             <div class="flex min-w-0 items-start gap-3">
                 {{ integration_ui.palette_icon("blocks", "info", size="lg", rounded="xl") }}
                 <div class="min-w-0">
-                    <h3 id="github-capability-registry-title"
-                        class="text-base font-semibold text-content-primary">Capability Registry</h3>
+                    <div class="flex flex-wrap items-center gap-2">
+                        <h3 id="github-capability-registry-title"
+                            class="text-base font-semibold text-content-primary">Capability Registry</h3>
+                        {{ info_tip.render('github-capability-registry-guide', 'Capability Registry',
+                            'Review GitHub App permission contracts and committed validation states.',
+                            items=['Use View More for evidence. Connection validation does not grant repository mutation or deployment authority.'],
+                            placement='right', variant='guide') }}
+                    </div>
                     <p class="mt-1 max-w-4xl text-sm leading-6 text-content-secondary">Review committed GitHub App permission contracts and validation states. Details remain behind View More.</p>
                 </div>
             </div>
