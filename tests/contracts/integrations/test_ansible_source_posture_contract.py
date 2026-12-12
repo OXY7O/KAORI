@@ -226,10 +226,19 @@ def test_rendered_validation_status_tracks_committed_evidence(state):
             source=connection.metadata_json,
             evidence=connection.metadata_json.get('source_validation') or {},
             source_posture=status,
+            operation_registry=ansible_service.build_operation_registry(status),
             kubespray_preflight=build_kubespray_preflight(connection).presentation(),
         )
     assert status['source_label'] in rendered
     assert 'Operation Eligibility' in rendered
+    assert 'Ansible Source Validation' in rendered
+    assert 'data-kaori-provider-capability-readiness' in rendered
+    assert 'data-kaori-readiness-explanation' in rendered
+    assert 'data-kaori-ansible-capability-registry' in rendered
+    assert rendered.count('data-kaori-capability-record>') == 5
+    assert 'View More' in rendered
+    assert 'name="capability_q"' in rendered
+    assert 'capability_per_page' in rendered
     assert 'Kubespray Preflight &amp; Plan Readiness' in rendered
     assert 'Review Evidence' in rendered
     assert 'Execution Governance' in rendered
@@ -244,7 +253,8 @@ def test_rendered_validation_status_tracks_committed_evidence(state):
     assert 'csrf_token' in rendered
     assert 'No approved' in rendered
     if state != 'source_checked':
-        assert 'Verified files: 0' in rendered
+        assert status['checked_files'] == 0
+        assert 'data-kaori-ansible-verified-files' in rendered
         assert 'Source Checked' not in rendered
 
 
@@ -303,3 +313,20 @@ def test_automation_review_port_is_composed_and_fails_closed():
         review.assert_called_once_with(connection)
         dispatch.assert_called_once_with(connection, user_id=7)
         claim.assert_called_once_with('kubespray:connection:12')
+
+
+def test_operation_registry_filters_and_paginates_committed_eligibility() -> None:
+    posture = source_validation_posture(_connection())
+    first = ansible_service.build_operation_registry(posture)
+    assert first['total_contracts'] == 9
+    assert first['pagination']['per_page'] == 5
+    assert len(first['rows']) == 5
+    second = ansible_service.build_operation_registry(posture, page=2)
+    assert len(second['rows']) == 4
+    assert all(row['status'] == 'blocked' for row in first['rows'] + second['rows'])
+    filtered = ansible_service.build_operation_registry(posture, query='  SSH ', page=99, per_page=999)
+    assert filtered['query'] == 'SSH'
+    assert filtered['pagination']['page'] == 1
+    assert filtered['pagination']['per_page'] == 5
+    assert [row['label'] for row in filtered['rows']] == ['Preflight']
+    assert ansible_service.build_operation_registry(posture, query='no such capability')['rows'] == []
