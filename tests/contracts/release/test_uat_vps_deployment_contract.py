@@ -654,7 +654,7 @@ def test_staging_dispatch_routes_native_cloud_without_legacy_fallback() -> None:
             timeout=5,
         )
         assert result.returncode == expected, root
-    native = workflow.split("cat <<'REMOTE_NATIVE'", 1)[1].split("          REMOTE_NATIVE", 1)[0]
+    native = workflow.split("cat <<'REMOTE_NATIVE'", 1)[1].split('          REMOTE_NATIVE', 1)[0]
     assert native.index('native-cloud-upgrade-admission') < native.index('docker pull')
     assert native.index('cosign verify-attestation') < native.index('docker pull')
     assert native.index('refs/tags/$requested_version') < native.index('docker pull')
