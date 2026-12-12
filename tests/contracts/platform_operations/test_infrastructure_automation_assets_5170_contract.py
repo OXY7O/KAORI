@@ -142,3 +142,24 @@ def test_permission_denial_template_never_discloses_endpoint():
     assert '10.11.12.' not in rendered
     assert 'Run Kubespray' not in rendered
     assert '<form method="POST"' not in rendered
+
+
+def test_host_search_preserves_all_member_qualification_and_totals():
+    assignments = [_assignment(i, role='control_plane' if i == 1 else 'worker') for i in range(1, 8)]
+    all_hosts = project_host_assets(_connection(), assignments)
+    filtered = project_host_assets(_connection(), assignments, query='LAB-01')
+    assert filtered['registered_count'] == 7
+    assert filtered['role_counts'] == all_hosts['role_counts']
+    assert filtered['fingerprint'] == all_hosts['fingerprint']
+    assert filtered['pagination']['total_items'] == 1
+    assert filtered['rows'][0]['name'] == 'lab-01'
+    assert not filtered['is_empty']
+    assert project_host_assets(_connection(), assignments, query='control plane')['pagination']['total_items'] == 1
+    missing = project_host_assets(_connection(), assignments, query='missing')
+    assert missing['rows'] == []
+    assert not missing['is_empty']
+    assert missing['registered_count'] == 7
+    blocked = project_host_assets(_connection(), assignments + [_assignment(8, connection_id=18)], query='LAB-01')
+    assert blocked['rows'] == []
+    assert 'registered_count' not in blocked
+    assert 'role_counts' not in blocked

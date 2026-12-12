@@ -216,7 +216,12 @@ def test_selected_source_only_connection_renders_lifecycle_only():
         },
         'plan': {'state': 'not_generated', 'description': 'No review-only Plan.'},
         'can_inventory': True,
-        'assets': {'is_empty': True, 'state': 'blocked'},
+        'assets': {
+            'is_empty': True,
+            'state': 'blocked',
+            'rows': [],
+            'pagination': pagination_payload(build_pagination_window(total_items=0)),
+        },
         'inventory_store': {'state': 'not_recorded', 'description': 'No provider receipt.', 'fingerprint': None},
         'cluster_bindings': [],
         'can_jobs': True,
@@ -288,14 +293,26 @@ def test_tabs_preserve_scope_and_isolate_inventory_from_execution_history():
         'connection': connection,
         'repository': 'OXY7O/kaori-operations',
         'can_inventory': True,
-        'assets': {'is_empty': True, 'state': 'blocked'},
+        'assets': {
+            'is_empty': True,
+            'state': 'blocked',
+            'rows': [],
+            'pagination': pagination_payload(build_pagination_window(total_items=0)),
+        },
         'inventory_store': {'state': 'not_recorded', 'description': 'No provider receipt.', 'fingerprint': None},
         'cluster_bindings': [],
         'can_jobs': True,
         'jobs': [],
     }
     with app.test_request_context('/platform-operations/infrastructure-automation/'):
-        context = dict(total_connections=1, selected_connection_id=11, details=details)
+        details['source_state'] = 'checked'
+        context = dict(
+            total_connections=1,
+            selected_connection_id=11,
+            details=details,
+            pagination=pagination_payload(build_pagination_window(total_items=1)),
+            selected_query='',
+        )
         inventory = render_template(PARTIAL, active_tab='inventory', **context)
         executions = render_template(PARTIAL, active_tab='executions', **context)
     assert 'No Registered Hosts' in inventory
@@ -305,8 +322,16 @@ def test_tabs_preserve_scope_and_isolate_inventory_from_execution_history():
     assert 'data-kaori-table-header-actions' in inventory
     assert 'automation-host-registry-guide' in inventory
     assert 'data-kaori-automation-inventory-posture' in inventory
-    assert 'data-kaori-host-registration-onboarding' in inventory
-    assert 'Before You Register' in inventory
+    assert 'data-kaori-host-registration-onboarding' not in inventory
+    assert 'Before You Register' not in inventory
+    assert 'automation-hosts-heading' in inventory
+    assert 'automation-inventory-evidence-heading' in inventory
+    assert 'Source Checked' in inventory
+    assert 'No Provider Inventory Receipt' in inventory
+    assert 'data-kaori-canonical-registry-filter' in inventory
+    assert 'data-kaori-canonical-registry-footer' in inventory
+    assert 'name="asset_q"' in inventory
+    assert 'Management Endpoint' in inventory
     assert 'Inventory Evidence' in inventory
     assert 'No Automation Executions' not in inventory
     assert 'No Automation Executions' in executions
