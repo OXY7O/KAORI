@@ -307,7 +307,10 @@ def test_frontpage_choose_form_and_four_tab_detail_render_with_violet_components
     assert 'Record execution history and lifecycle evidence.' in configuration
     assert 'Image reference; qualify runtime separately.' in configuration
     assert 'Kubespray Preflight &amp; Plan Readiness' in detail
-    assert '10 Gates' in detail
+    assert 'id="ansible-validation-nav-preflight-badge"' in detail
+    assert re.search(r'Showing 1–5 of 10\s+Gates', detail)
+    assert 'data-kaori-ansible-compact-plan' in detail
+    assert 'data-kaori-readiness-explanation' not in detail
     assert 'Review-Only Plan Evidence' in detail
     assert 'No approved Kubespray Plan exists. Execution remains blocked.' in detail
     assert 'Generate Review-Only Plan' in detail

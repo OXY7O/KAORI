@@ -1476,7 +1476,7 @@ not an additional overview card. The registry includes the actual committed
 source status and review-only qualification from canonical preflight,
 compatibility and Plan-currentness projections. It never grants execution.
 Preflight displays the fixed 8+2 gates in a paginated shared table and a separate
-review-only Plan action card. Compatibility displays target candidate,
+review-only Plan action section. Compatibility displays target candidate,
 registered release, policy and operation qualification. Do not manufacture
 permission or ready states for unimplemented operation admission. This is
 provider validation and review, not an execution workspace.
@@ -1513,3 +1513,13 @@ registry HTMX response. Gate counts remain in readiness and the tab badge.
 Do not repeat execution boundaries in registry footers; the readiness
 decision, title Guide and per-record evidence retain them. Preserve the
 independent Review-Only Plan section and its existing authorization checks.
+
+**Ansible validation surface consolidation (#4842).** The primary detail
+frame and individual registries own their visible surfaces; the validation
+workspace and nested server-tab content are unframed HTMX boundaries. The
+shared readiness summary contains the exact unmet requirement in Operational
+Gate and a concise next action, without a duplicate explanation card or
+repeated gate badges. Review-Only Plan remains a compact, unframed section
+with committed status/currentness, the existing guarded submit and disabled
+reason. Its operation does not grant execution or replace Infrastructure
+Automation ownership. No global component geometry is changed.
