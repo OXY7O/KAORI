@@ -12,9 +12,9 @@
     {% set setup_navigation %}
         <div>
             {{ setup_reference.navigation([
-                                        ('baseline', 'Baseline Validation Reader', 'shield-check') ,
-                    ('inventory', 'Optional Inventory Reader', 'package-search')
-                    ], prefix='minio-access', aria_label='MinIO Access Example Type') }}
+                        ('baseline', 'Baseline Validation Reader', 'shield-check') ,
+            ('inventory', 'Optional Inventory Reader', 'package-search')
+            ], prefix='minio-access', aria_label='MinIO Access Example Type') }}
         </div>
     {% endset %}
     {% call record_modal.render(
@@ -44,8 +44,8 @@
                 {%- endset %}
                 {# djlint:on #}
                 {{ setup_reference.example("Baseline Validation Reader",
-                    "Supports Test Connection, bucket discovery, and the required S3 validation contract without write access.",
-                    value=example_value, copy_label="Copy Policy JSON", icon="shield-check", classification="Required Baseline") }}
+                                "Supports Test Connection, bucket discovery, and the required S3 validation contract without write access.",
+                                value=example_value, copy_label="Copy Policy JSON", icon="shield-check", classification="Required Baseline") }}
             </section>
             <section id="minio-access-panel-inventory"
                      aria-labelledby="minio-access-tab-inventory"

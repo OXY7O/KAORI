@@ -13,9 +13,9 @@
     {% set setup_navigation %}
         <div data-kaori-metrics-validation-modal-tabs>
             {{ setup_reference.navigation([
-                                        ('identity', 'Prometheus / Thanos Identity', 'fingerprint') ,
-                    ('filesystem', 'Node Filesystem Relabel', 'hard-drive')
-                    ], prefix='minimum-metrics', aria_label='Metrics Validation Example Type') }}
+                        ('identity', 'Prometheus / Thanos Identity', 'fingerprint') ,
+            ('filesystem', 'Node Filesystem Relabel', 'hard-drive')
+            ], prefix='minimum-metrics', aria_label='Metrics Validation Example Type') }}
         </div>
     {% endset %}
     {% call record_modal.render(
@@ -69,18 +69,18 @@ prometheus:
                     ("Query Label", "cluster = stable cluster name"),
                     ("Direct Prometheus", "Scrape target label required"),
                     ("Thanos", "External label preserved")
-                ]) %}
+                    ]) %}
                     <div class="border-t border-outline-subtle bg-surface-subtle px-4 py-3">
-                    <div class="flex items-start gap-3">
-                        <i data-lucide="info"
-                           class="mt-0.5 h-4 w-4 shrink-0 text-kaori-primary dark:text-kaori-accent"
-                           aria-hidden="true"></i>
-                        <div class="min-w-0">
-                            <p class="text-xs font-semibold text-content-primary">Identity Boundary</p>
-                            <p class="mt-1 text-xs leading-5 text-content-secondary">Use a stable cluster name, not a scrape endpoint address. The value must exactly match the Kubernetes consumer binding selector in KAORI. Direct Prometheus needs the label on scraped series because KAORI scopes PromQL with it; external labels are for external systems. When Thanos is used, configure the same value as an external label on every source Prometheus so Thanos keeps the source identity.</p>
+                        <div class="flex items-start gap-3">
+                            <i data-lucide="info"
+                               class="mt-0.5 h-4 w-4 shrink-0 text-kaori-primary dark:text-kaori-accent"
+                               aria-hidden="true"></i>
+                            <div class="min-w-0">
+                                <p class="text-xs font-semibold text-content-primary">Identity Boundary</p>
+                                <p class="mt-1 text-xs leading-5 text-content-secondary">Use a stable cluster name, not a scrape endpoint address. The value must exactly match the Kubernetes consumer binding selector in KAORI. Direct Prometheus needs the label on scraped series because KAORI scopes PromQL with it; external labels are for external systems. When Thanos is used, configure the same value as an external label on every source Prometheus so Thanos keeps the source identity.</p>
+                            </div>
                         </div>
                     </div>
-                </div>
                 {% endcall %}
             </section>
             <section id="minimum-metrics-panel-filesystem"
@@ -114,18 +114,18 @@ prometheus-node-exporter:
                     ("Required Label", "node = Kubernetes Node.name"),
                     ("Required Pair", "size + avail on same node/mountpoint"),
                     ("Mount Preference", "/var, fallback /")
-                ]) %}
+                    ]) %}
                     <div class="border-t border-outline-subtle bg-surface-subtle px-4 py-3">
-                    <div class="flex items-start gap-3">
-                        <i data-lucide="info"
-                           class="mt-0.5 h-4 w-4 shrink-0 text-kaori-primary dark:text-kaori-accent"
-                           aria-hidden="true"></i>
-                        <div class="min-w-0">
-                            <p class="text-xs font-semibold text-content-primary">Storage Validation Contract</p>
-                            <p class="mt-1 text-xs leading-5 text-content-secondary">KAORI requires <code>node_filesystem_size_bytes</code> and <code>node_filesystem_avail_bytes</code> to share the same <code>cluster</code>, <code>node</code>, and <code>mountpoint</code>. The <code>instance</code> label may remain for scrape diagnostics but is never accepted as Kubernetes node identity.</p>
+                        <div class="flex items-start gap-3">
+                            <i data-lucide="info"
+                               class="mt-0.5 h-4 w-4 shrink-0 text-kaori-primary dark:text-kaori-accent"
+                               aria-hidden="true"></i>
+                            <div class="min-w-0">
+                                <p class="text-xs font-semibold text-content-primary">Storage Validation Contract</p>
+                                <p class="mt-1 text-xs leading-5 text-content-secondary">KAORI requires <code>node_filesystem_size_bytes</code> and <code>node_filesystem_avail_bytes</code> to share the same <code>cluster</code>, <code>node</code>, and <code>mountpoint</code>. The <code>instance</code> label may remain for scrape diagnostics but is never accepted as Kubernetes node identity.</p>
+                            </div>
                         </div>
                     </div>
-                </div>
                 {% endcall %}
             </section>
         </div>

@@ -13,9 +13,9 @@
     {% set setup_navigation %}
         <div data-kaori-github-permission-tabs>
             {{ setup_reference.navigation([
-                                        ('baseline', 'Baseline Validation Permissions', 'shield-check') ,
-                    ('governance', 'Optional Governance Permissions', 'key-round')
-                    ], prefix='github-minimum-permissions', aria_label='GitHub Permission Example Type') }}
+                        ('baseline', 'Baseline Validation Permissions', 'shield-check') ,
+            ('governance', 'Optional Governance Permissions', 'key-round')
+            ], prefix='github-minimum-permissions', aria_label='GitHub Permission Example Type') }}
         </div>
     {% endset %}
     {% call record_modal.render(
@@ -40,11 +40,11 @@
                 {%- endset %}
                 {# djlint:on #}
                 {{ setup_reference.example("Baseline Validation Permissions",
-                    "Metadata and Contents: read required; inventory needs synchronization.",
-                    value=example_value, copy_label="Copy Baseline JSON", icon="shield-check", classification="Recommended Baseline", facts=[
-                    ("Scope", "Repositories granted to the installation"),
-                    ("Permission Model", "Metadata + Contents (read-only)"),
-                    ("Sensitive Access", "Secrets, administration and write grants excluded")
+                                "Metadata and Contents: read required; inventory needs synchronization.",
+                                value=example_value, copy_label="Copy Baseline JSON", icon="shield-check", classification="Recommended Baseline", facts=[
+                                ("Scope", "Repositories granted to the installation") ,
+                ("Permission Model", "Metadata + Contents (read-only)"),
+                ("Sensitive Access", "Secrets, administration and write grants excluded")
                 ]) }}
             </section>
             <section id="github-minimum-permissions-panel-governance"
@@ -72,7 +72,7 @@
                     ("Scope", "Approved installation and capabilities"),
                     ("Permission Model", "PRs, Actions, Checks, Deployments · read"),
                     ("Approval Boundary", "Privileged access requires separate approval")
-                ]) %}
+                    ]) %}
                     <div class="border-t border-outline-subtle bg-status-warning-soft px-4 py-3">
                         <div class="flex items-start gap-3">
                             <i data-lucide="triangle-alert"

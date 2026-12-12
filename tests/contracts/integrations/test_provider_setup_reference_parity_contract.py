@@ -17,7 +17,6 @@ ROOT = Path(__file__).resolve().parents[3] / 'app/templates'
         'source_control/github/partials/_minimum_validation_permissions.html',
         'storage/object_storage/providers/minio/partials/_minimum_validation_access.html',
         'secrets_management/vault/partials/_minimum_validation_policy.html',
-        'orchestration/configuration_automation/providers/ansible/_minimum_validation_setup.html',
     ],
 )
 def test_setup_reference_uses_shared_native_dialog_and_local_navigation(provider_path: str) -> None:
@@ -33,15 +32,13 @@ def test_setup_reference_uses_shared_native_dialog_and_local_navigation(provider
     assert 'role="tabpanel"' in source
 
     env = Environment(loader=FileSystemLoader(ROOT), autoescape=select_autoescape(('html',)))
-    rendered = env.get_template(f'integrations/{provider_path}').render(
-        setup_reference_context={'workspace_url': None},
-    )
+    rendered = env.get_template(f'integrations/{provider_path}').render()
     dialog_id = re.search(r'data-dialog-target="([^"]+)"', rendered)
     assert dialog_id is not None
     assert f'<dialog id="{dialog_id.group(1)}"' in rendered
     assert rendered.count('<dialog ') == 1
-    assert 'data-kaori-tab-variant="compact-segmented"' in rendered
-    assert 'aria-selected="true"' in rendered
+    assert 'data-kaori-tab-variant="integrated-workspace"' in rendered
+    assert ':aria-selected=' in rendered
     controls = re.findall(r'aria-controls="([^"]+)"', rendered)
     assert len(controls) in (2, 3)
     assert len(set(controls)) == len(controls)
@@ -59,11 +56,11 @@ def test_setup_reference_uses_shared_native_dialog_and_local_navigation(provider
         ]
 
 
-def test_setup_reference_navigation_reuses_registered_segmented_tabs() -> None:
+def test_setup_reference_navigation_reuses_registered_workspace_tabs() -> None:
     source = (ROOT / 'integrations/components/_provider_setup_reference.html').read_text()
-    assert 'components/segmented_tabs.html' in source
-    assert 'segmented_tabs.render(' in source
-    assert 'fill=true, alpine=true' in source
+    assert 'components/workspace_tabs.html' in source
+    assert 'workspace_tabs.render(' in source
+    assert 'segmented_tabs.render(' not in source
 
 
 def test_setup_example_owns_copy_and_bounded_code_viewport() -> None:
@@ -72,3 +69,12 @@ def test_setup_example_owns_copy_and_bounded_code_viewport() -> None:
     assert 'navigator.clipboard.writeText($refs.example.textContent.trim())' in source
     assert 'Copy unavailable' in source
     assert 'max-h-[24rem] overflow-auto bg-kaori-primary-dark' in source
+
+
+def test_ansible_has_no_redundant_setup_reference() -> None:
+    provider = ROOT / 'integrations/orchestration/configuration_automation/providers/ansible'
+    assert not (provider / '_minimum_validation_setup.html').exists()
+    source = (provider / '_detail_configuration.html').read_text()
+    assert 'setup_reference_template=' not in source
+    assert 'compact_evidence_labels=' not in source
+    assert 'monospace_evidence_labels=' in source

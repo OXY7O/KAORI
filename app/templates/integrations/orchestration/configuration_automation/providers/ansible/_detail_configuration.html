@@ -30,19 +30,14 @@ flow_items,
 "Source changes need profile review; execution environment qualification is independent. Host and Kubernetes operations are not admitted.",
 url_for("integrations.ansible_connection_configure", instance_id=connection.id) if can_configure else none,
 operational_metadata=operational_metadata,
-setup_reference_template="integrations/orchestration/configuration_automation/providers/ansible/_minimum_validation_setup.html",
-setup_reference_context={
-"workspace_url": url_for("platform_operations.infrastructure_automation.index", connection_id=connection.id) if can_configure else none
-},
 contract_description="Review registered identity and toolchain pins. No credentials or raw inventory stored.",
 evidence_description="Committed Git proof and image reference; no live provider request.",
 guide_description="Inspect registered source and execution boundaries without inferring runtime readiness.",
 guide_items=[
-"Source Checked confirms reviewed Git objects and version policy only.",
+"Source Checked confirms reviewed public Git objects and version policy only; no GitHub token, SSH credential or Kubernetes RBAC is required for source validation.",
 "Runtime access requires independently qualified image provenance, worker, inventory and approvals.",
 "Configure Connection supports validated updates for unused source-only records; dependent evidence requires governed migration."
 ],
 read_only_label="Immutable Source",
-compact_evidence_labels=("Git Commit SHA", "Git Tree SHA", "Execution Environment"),
 monospace_evidence_labels=("Git Commit SHA", "Git Tree SHA", "Execution Environment")
 ) }}

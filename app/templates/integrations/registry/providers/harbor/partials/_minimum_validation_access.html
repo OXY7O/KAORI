@@ -12,9 +12,9 @@
     {% set setup_navigation %}
         <div>
             {{ setup_reference.navigation([
-                                        ('baseline', 'Baseline Validation Reader', 'shield-check') ,
-                    ('optional', 'Optional Metadata Reader', 'scan-search')
-                    ], prefix='harbor-access', aria_label='Harbor Access Example Type') }}
+                        ('baseline', 'Baseline Validation Reader', 'shield-check') ,
+            ('optional', 'Optional Metadata Reader', 'scan-search')
+            ], prefix='harbor-access', aria_label='Harbor Access Example Type') }}
         </div>
     {% endset %}
     {% call record_modal.render(
@@ -50,8 +50,8 @@ Do not grant for baseline validation:
                 {%- endset %}
                 {# djlint:on #}
                 {{ setup_reference.example("Baseline Validation Reader",
-                    "Grant only the read visibility needed to satisfy the current Registry provider validation contract.",
-                    value=example_value, copy_label="Copy Access Checklist", icon="shield-check", classification="Required Baseline") }}
+                                "Grant only the read visibility needed to satisfy the current Registry provider validation contract.",
+                                value=example_value, copy_label="Copy Access Checklist", icon="shield-check", classification="Required Baseline") }}
             </section>
             <section id="harbor-access-panel-optional"
                      aria-labelledby="harbor-access-tab-optional"

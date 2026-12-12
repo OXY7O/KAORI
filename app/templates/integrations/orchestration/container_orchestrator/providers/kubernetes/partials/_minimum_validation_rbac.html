@@ -12,9 +12,9 @@
     {% set setup_navigation %}
         <div data-kaori-rbac-modal-tabs data-kaori-rbac-tabs-integrated>
             {{ setup_reference.navigation([
-                                        ('baseline', 'Baseline Validation Reader', 'shield-check') ,
-                    ('secret', 'Optional Secret Reader', 'key-round')
-                    ], prefix='minimum-rbac', aria_label='RBAC Example Type') }}
+                        ('baseline', 'Baseline Validation Reader', 'shield-check') ,
+            ('secret', 'Optional Secret Reader', 'key-round')
+            ], prefix='minimum-rbac', aria_label='RBAC Example Type') }}
         </div>
     {% endset %}
     {% call record_modal.render(
@@ -80,11 +80,11 @@ subjects:
                 {%- endset %}
                 {# djlint:on #}
                 {{ setup_reference.example("Baseline Validation Reader",
-                    "Cluster-wide read-only discovery and authorization evidence. Secret permission is intentionally excluded.",
-                    value=example_value, copy_label="Copy Baseline YAML", icon="shield-check", classification="Recommended Baseline", facts=[
-                    ("Scope", "Cluster-wide discovery"),
-                    ("Permission Model", "Read-only + SelfSubjectAccessReview"),
-                    ("Sensitive Resources", "Secrets excluded")
+                                "Cluster-wide read-only discovery and authorization evidence. Secret permission is intentionally excluded.",
+                                value=example_value, copy_label="Copy Baseline YAML", icon="shield-check", classification="Recommended Baseline", facts=[
+                                ("Scope", "Cluster-wide discovery") ,
+                ("Permission Model", "Read-only + SelfSubjectAccessReview"),
+                ("Sensitive Resources", "Secrets excluded")
                 ]) }}
             </section>
             <section id="minimum-rbac-panel-secret"
@@ -125,7 +125,7 @@ subjects:
                     ("Scope", "Approved namespace only"),
                     ("Permission Model", "Role + RoleBinding"),
                     ("Approval Boundary", "Explicit governance approval")
-                ]) %}
+                    ]) %}
                     <div class="border-t border-outline-subtle bg-status-warning-soft px-4 py-3">
                         <div class="flex items-start gap-3">
                             <i data-lucide="triangle-alert"
