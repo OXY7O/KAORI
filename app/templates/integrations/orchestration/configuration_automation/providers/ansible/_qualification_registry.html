@@ -9,7 +9,7 @@
 {% set is_preflight = view == 'preflight' %}
 {% set registry_id = 'ansible-' ~ view ~ '-registry' %}
 {% set loading_id = registry_id ~ '-loading' %}
-{% set endpoint = 'integrations.ansible_connection_detail' %}
+{% set endpoint = "integrations.ansible_connection_detail" %}
 {% set path_params = {'instance_id': connection.id} %}
 {% set query_param = view ~ '_q' %}
 {% set page_param = view ~ '_page' %}
@@ -34,8 +34,8 @@
             </noscript>
             {% if registry.query %}
                 {{ registry_ui.clear_filters_link(endpoint, registry_id, loading_id, pagination.per_page,
-                    table_ui.action_classes(), query_params=query_params,
-                    page_param=page_param, per_page_param=per_page_param) }}
+                                table_ui.action_classes() , query_params=query_params,
+                page_param=page_param, per_page_param=per_page_param) }}
             {% endif %}
         {% endcall %}
     </div>
@@ -51,7 +51,8 @@
             </thead>
             <tbody class="{{ table_ui.body_classes() }}">
                 {% for row in registry.rows %}
-                    <tr class="{{ table_ui.row_classes() }}" data-kaori-ansible-qualification-record>
+                    <tr class="{{ table_ui.row_classes() }}"
+                        data-kaori-ansible-qualification-record>
                         <td class="{{ table_ui.cell_classes() }}">{{ table_ui.title_cell(row.label, row.scope, icon='clipboard-check' if is_preflight else 'layers-3') }}</td>
                         <td class="{{ table_ui.cell_classes() }}"><span class="text-xs text-content-secondary">{{ row.reason }}</span></td>
                         <td class="{{ table_ui.cell_classes() }}">{{ integration_status(row.status, row.status_label, display='text') }}</td>
@@ -79,11 +80,11 @@
             icon='clipboard-check' if is_preflight else 'layers-3', size='standard',
             footer_text='Qualification evidence does not grant infrastructure execution authority.') %}
             <div class="space-y-4">
-                {{ capability_detail.contract([('Provider', 'Ansible / Kubespray', ''), ('Scope', row.scope, ''),
-                    ('Qualification', row.status_label, ''), ('Execution Authority', 'Not Granted', '')],
-                    row.status, row.status_label, 'normal' if row.status == 'ready' else ('warning' if row.status == 'pending' else 'critical'),
-                    decision_title='Qualification Evidence', decision_message=row.reason,
-                    icon='clipboard-check' if is_preflight else 'layers-3') }}
+                {{ capability_detail.contract([('Provider', 'Ansible / Kubespray', '') , ('Scope', row.scope, ''),
+                ('Qualification', row.status_label, ''), ('Execution Authority', 'Not Granted', '')],
+                row.status, row.status_label, 'normal' if row.status == 'ready' else ('warning' if row.status == 'pending' else 'critical'),
+                decision_title='Qualification Evidence', decision_message=row.reason,
+                icon='clipboard-check' if is_preflight else 'layers-3') }}
                 {% call capability_detail.grouped_section('Committed Qualification', 'file-check-2',
                     'data-kaori-ansible-qualification-evidence') %}
                     {% call capability_detail.field('Required Evidence') %}
@@ -106,14 +107,14 @@
                             {{ source.kubespray_release or 'Unknown' }}
                         {% endcall %}
                         {% call capability_detail.field('API Support') %}
-                            {{ kubespray_execution_compatibility.api_support_posture|replace('_', ' ')|title }}
+                            {{ kubespray_execution_compatibility.api_support_posture|replace('_', ' ') |title }}
                         {% endcall %}
                         {% call capability_detail.field('Compatibility Policy') %}
                             {{ kubespray_execution_compatibility.policy_key }} · {{ kubespray_execution_compatibility.policy_window }}
                         {% endcall %}
                     {% endif %}
                 {% endcall %}
-                {{ capability_detail.boundary('Independent worker, inventory, approval and change-window authority remain required. This view never authorizes SSH or Kubernetes mutation.') }}
+                {{ capability_detail.boundary("Independent worker, inventory, approval and change-window authority remain required. This view never authorizes SSH or Kubernetes mutation.") }}
             </div>
         {% endcall %}
     {% endfor %}

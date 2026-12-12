@@ -85,17 +85,17 @@
                  class="{{ integration_ui.section_shell_classes() }}"
                  data-kaori-ansible-validation-content>
             {% set validation_tabs = [
-                            ('capabilities, 'Capabilities', 'blocks', url_for('integrations.ansible_connection_detail', instance_id=connection.id, tab='validation', validation_view='capabilities'), operation_registry.total_contracts),
-                            ('preflight, 'Preflight & Plan', 'clipboard-check', url_for('integrations.ansible_connection_detail', instance_id=connection.id, tab='validation', validation_view='preflight'), kubespray_preflight.verified_gates ~ '/' ~ kubespray_preflight.required_gates),
-                            ('compatibility, 'Compatibility', 'layers-3', url_for('integrations.ansible_connection_detail', instance_id=connection.id, tab='validation', validation_view='compatibility'))
-                        ] %}
+                ('capabilities', 'Capabilities', 'blocks', url_for('integrations.ansible_connection_detail', instance_id=connection.id, tab='validation', validation_view='capabilities'), operation_registry.total_contracts),
+                ('preflight', 'Preflight & Plan', 'clipboard-check', url_for('integrations.ansible_connection_detail', instance_id=connection.id, tab='validation', validation_view='preflight'), kubespray_preflight.verified_gates ~ '/' ~ kubespray_preflight.required_gates),
+                ('compatibility', 'Compatibility', 'layers-3', url_for('integrations.ansible_connection_detail', instance_id=connection.id, tab='validation', validation_view='compatibility'))
+                ] %}
             {{ framed_tabs.render_navigation(validation_tabs,
-                        selected_view,
-                        prefix='ansible-validation',
-                        aria_label='Ansible Validation Views',
-                        hx_target='#ansible-validation-content',
-                        hx_select='#ansible-validation-content',
-                        hx_sync='#ansible-connection-workspace:drop') }}
+                selected_view,
+                prefix='ansible-validation',
+                aria_label='Ansible Validation Views',
+                hx_target='#ansible-validation-content',
+                hx_select='#ansible-validation-content',
+                hx_sync='#ansible-connection-workspace:drop') }}
             <div class="p-4 sm:p-5">
                 <div id="ansible-validation-panel-capabilities"
                      {% if selected_view != 'capabilities' %}hidden{% endif %}>
@@ -109,15 +109,15 @@
                         {% set preflight_actions %}
                             <div class="flex flex-wrap items-center gap-2">
                                 {{ info_tip.render('ansible-kubespray-readiness-guide', 'Kubespray Gate Ownership',
-                                                                'Review evidence is separate from infrastructure mutation authority.',
-                                                                items=[
-                                                                'Eight review gates qualify source, target and observed host evidence. They do not authorize a Run.',
-                                                                'Two execution governance gates require independent KAORI worker, inventory, approval and change-window authority.',
-                                                                'A current review-only Plan is an immutable evidence record, not an approval or a Kubernetes API verification.'
-                                                                ], variant='guide', placement='left') }}
+                                                            'Review evidence is separate from infrastructure mutation authority.',
+                                                            items=[
+                                                            'Eight review gates qualify source, target and observed host evidence. They do not authorize a Run.',
+                                                            'Two execution governance gates require independent KAORI worker, inventory, approval and change-window authority.',
+                                                            'A current review-only Plan is an immutable evidence record, not an approval or a Kubernetes API verification.'
+                                                            ], variant='guide', placement='left') }}
                                 {{ integration_status("blocked" if kubespray_preflight.state == "blocked" else "pending",
-                                                                "Blocked" if kubespray_preflight.state == "blocked" else "Ready for Review",
-                                                                display="text") }}
+                                                            "Blocked" if kubespray_preflight.state == "blocked" else "Ready for Review",
+                                                            display="text") }}
                                 <span class="text-xs text-content-muted">{{ kubespray_preflight.verified_gates }}/{{ kubespray_preflight.required_gates }} Gates</span>
                             </div>
                         {% endset %}
