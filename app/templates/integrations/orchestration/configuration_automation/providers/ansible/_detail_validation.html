@@ -38,7 +38,7 @@
     {'icon': 'lock-keyhole', 'tone': 'normal' if kubespray_preflight.governance_verified_gates == kubespray_preflight.governance_required_gates else 'critical', 'label': 'Governance Gates', 'value': kubespray_preflight.governance_verified_gates ~ '/' ~ kubespray_preflight.governance_required_gates, 'description': 'Independent execution approval.'}
 ] %}
 <section id="ansible-validation-workspace"
-         class="min-w-0"
+         class="relative font-sans {{ integration_ui.section_shell_classes() }}"
          aria-label="Ansible validation and capabilities"
          data-kaori-provider-capability-matrix>
     {% call connection_validation_header.render(
@@ -68,7 +68,7 @@
         </form>
     {% endcall %}
     {{ provider_job_status.render_request('ansible-validation-request-status', 'Validation running', 'Git source verification · In progress') }}
-    <div class="space-y-4 pt-4">
+    <div class="space-y-4 p-5 sm:p-6">
         {{ capability_readiness.render('Ansible Provider Readiness',
                 'Committed source and lifecycle qualification evidence.',
                 'pending' if review_ready else 'blocked',

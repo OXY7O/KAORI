@@ -311,7 +311,12 @@ def test_frontpage_choose_form_and_four_tab_detail_render_with_violet_components
     assert re.search(r'Showing 1–5 of 10\s+Gates', detail)
     assert detail.count('data-kaori-ansible-compact-plan') == 1
     assert 'id="ansible-review-plan"' in detail
-    assert detail.index('id="ansible-panel-inventory"') < detail.index('id="ansible-review-plan"')
+    assert (
+        detail.index('id="ansible-panel-validation"')
+        < detail.index('id="ansible-review-plan"')
+        < detail.index('id="ansible-validation-workspace"')
+        < detail.index('id="ansible-panel-runtime"')
+    )
     assert 'data-kaori-tab-variant="content-tabs-server"' in detail
     assert 'data-kaori-readiness-explanation' not in detail
     assert 'Review-Only Plan Evidence' in detail

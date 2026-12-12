@@ -1522,14 +1522,16 @@ decision, title Guide and per-record evidence retain them. Preserve the
 independent Review-Only Plan section and its existing authorization checks.
 
 **Ansible validation surface consolidation (#4842).** The primary detail
-frame and individual registries own their visible surfaces; the validation
-workspace and nested server-tab content are unframed HTMX boundaries. The
+frame and full validation workspace own their visible surfaces; secondary
+server-tab content remains an unframed HTMX boundary. The full validation
+section uses the same shell and body padding as Kubernetes. The
 shared readiness summary contains a concise gate-specific prerequisite and
 next action, without a duplicate explanation card or repeated gate badges.
 Full reasons remain in the committed registry evidence. Review-Only Plan is
-an independent shared section outside the primary tab frame, visible only
-when Validation is selected, with committed status/currentness, guarded
-submit and disabled reason. Its OOB innerHTML refresh follows source
+a separate compact section inside the primary Validation tab, immediately
+above the full validation workspace, matching Kubernetes Capsule RBAC
+Bootstrap placement and spacing. It retains committed status/currentness,
+guarded submit and disabled reason. Its OOB innerHTML refresh follows source
 validation and secondary-tab navigation without replacing the tab controller. Its operation does not grant execution or replace Infrastructure
 Automation ownership. No global component geometry is changed.
 
@@ -1549,4 +1551,5 @@ separate operations. Review-Only Plan uses an independent compact operational se
 Capsule RBAC Bootstrap disclosure pattern. Show committed status, connection,
 blocked reason and guarded action in the header; the collapsed summary shows
 review coverage and generation eligibility, with three-column evidence and
-currentness details on demand. Use the existing four-unit workspace gap. No execution policy is changed.
+currentness details on demand. Match the Kubernetes reference five-unit gap
+between the compact operational card and Full Validation. No execution policy is changed.

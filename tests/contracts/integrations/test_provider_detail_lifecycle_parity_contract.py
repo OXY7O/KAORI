@@ -54,12 +54,14 @@ def test_provider_detail_lifecycle_labels_match_locked_standard() -> None:
 
 
 def test_all_provider_validation_workspaces_share_full_validation_lifecycle() -> None:
+    button = read('app/templates/components/action_button.html')
+    assert "'Run Full Validation', 'Validation Running'" in button
     for provider, path in VALIDATION.items():
         source = read(path)
         assert 'connection_validation_header.render(' in source, provider
         assert 'capability_readiness.render(' in source, provider
         assert 'validation_poller.render(' in source, provider
-        assert 'Run Full Validation' in source, provider
+        assert 'action_button.validation_submit(' in source, provider
         assert 'Runtime Refresh' in source, provider
 
 

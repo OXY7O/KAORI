@@ -246,9 +246,15 @@ def test_rendered_validation_status_tracks_committed_evidence(state):
     assert rendered.count('data-kaori-capability-gate-decision') == 1
     assert 'Source and host evidence.' in rendered
     assert 'Independent execution approval.' in rendered
-    assert 'Git validation confirms source integrity and version pins. Runtime, host facts and execution approval require separate evidence.' in rendered
+    assert (
+        'Git validation confirms source integrity and version pins. Runtime, host facts and execution approval require separate evidence.'
+        in rendered
+    )
     if state == 'source_checked':
-        assert 'Register existing self-managed non-production Linux hosts, then qualify SSH access and collect host facts.' in rendered
+        assert (
+            'Register existing self-managed non-production Linux hosts, then qualify SSH access and collect host facts.'
+            in rendered
+        )
         assert 'Existing self-managed non-production Linux hosts only.' in rendered
         assert 'Only existing, non-production self-managed Linux hosts may be qualified.' in rendered
     else:
@@ -566,4 +572,4 @@ def test_review_plan_reuses_compact_operational_disclosure() -> None:
     assert 'Hide Details' in source
     assert source.index('id="ansible-review-plan-requirement"') < source.index('<details')
     assert source.count('id="ansible-review-plan-requirement"') == 1
-    assert 'plan_qualification.state == \'qualified_for_review\'' in source
+    assert "plan_qualification.state == 'qualified_for_review'" in source
