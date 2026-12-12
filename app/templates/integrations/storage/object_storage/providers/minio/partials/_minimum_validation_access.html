@@ -28,6 +28,7 @@
                      x-show="activeTab === 'baseline'"
                      x-cloak
                      role="tabpanel">
+                {# djlint:off #}
                 {% set example_value -%}
 {
   "Version": "2012-10-17",
@@ -41,6 +42,7 @@
   ]
 }
                 {%- endset %}
+                {# djlint:on #}
                 {{ setup_reference.example("Baseline Validation Reader",
                     "Supports Test Connection, bucket discovery, and the required S3 validation contract without write access.",
                     value=example_value, copy_label="Copy Policy JSON", icon="shield-check", classification="Required Baseline") }}
@@ -50,6 +52,7 @@
                      x-show="activeTab === 'inventory'"
                      x-cloak
                      role="tabpanel">
+                {# djlint:off #}
                 {% set example_value -%}
 {
   "Version": "2012-10-17",
@@ -71,12 +74,13 @@
   ]
 }
                 {%- endset %}
+                {# djlint:on #}
                 {% call setup_reference.example("Optional Inventory Enrichment Reader",
                     "Scope this statement to approved buckets when configuration and object-list evidence are required.",
                     value=example_value, copy_label="Copy Policy JSON", icon="shield-check", classification="Optional Read Scope") %}
                     <div class="border-t border-outline-subtle bg-status-info-soft px-4 py-3">
-                    <p class="text-xs leading-5 text-content-secondary">Optional MinIO Admin API quota or provider-aggregated usage evidence requires separate provider-specific permission and is not part of this baseline S3 policy.</p>
-                </div>
+                        <p class="text-xs leading-5 text-content-secondary">Optional MinIO Admin API quota or provider-aggregated usage evidence requires separate provider-specific permission and is not part of this baseline S3 policy.</p>
+                    </div>
                 {% endcall %}
             </section>
         </div>

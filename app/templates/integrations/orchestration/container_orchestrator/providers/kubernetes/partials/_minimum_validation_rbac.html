@@ -28,6 +28,7 @@
                      x-show="activeTab === 'baseline'"
                      x-cloak
                      role="tabpanel">
+                {# djlint:off #}
                 {% set example_value -%}
 apiVersion: v1
 kind: ServiceAccount
@@ -77,6 +78,7 @@ subjects:
     name: kaori
     namespace: kaori-system
                 {%- endset %}
+                {# djlint:on #}
                 {{ setup_reference.example("Baseline Validation Reader",
                     "Cluster-wide read-only discovery and authorization evidence. Secret permission is intentionally excluded.",
                     value=example_value, copy_label="Copy Baseline YAML", icon="shield-check", classification="Recommended Baseline", facts=[
@@ -90,6 +92,7 @@ subjects:
                      x-show="activeTab === 'secret'"
                      x-cloak
                      role="tabpanel">
+                {# djlint:off #}
                 {% set example_value -%}
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
@@ -115,6 +118,7 @@ subjects:
     name: kaori
     namespace: kaori-system
                 {%- endset %}
+                {# djlint:on #}
                 {% call setup_reference.example("Optional Governance Secret Reader",
                     "Namespace-scoped access only for an explicitly approved Secret governance boundary.",
                     value=example_value, copy_label="Copy Secret Reader YAML", icon="key-round", classification="Optional Sensitive Access", facts=[
@@ -123,16 +127,16 @@ subjects:
                     ("Approval Boundary", "Explicit governance approval")
                 ]) %}
                     <div class="border-t border-outline-subtle bg-status-warning-soft px-4 py-3">
-                    <div class="flex items-start gap-3">
-                        <i data-lucide="triangle-alert"
-                           class="mt-0.5 h-4 w-4 shrink-0 text-status-warning-text"
-                           aria-hidden="true"></i>
-                        <div class="min-w-0">
-                            <p class="text-xs font-semibold text-status-warning-text">Sensitive Access Boundary</p>
-                            <p class="mt-1 text-xs leading-5 text-content-secondary">Secret read permission can expose Secret data. Keep it namespace-scoped, explicitly approved, and governed by KAORI operation guardrails.</p>
+                        <div class="flex items-start gap-3">
+                            <i data-lucide="triangle-alert"
+                               class="mt-0.5 h-4 w-4 shrink-0 text-status-warning-text"
+                               aria-hidden="true"></i>
+                            <div class="min-w-0">
+                                <p class="text-xs font-semibold text-status-warning-text">Sensitive Access Boundary</p>
+                                <p class="mt-1 text-xs leading-5 text-content-secondary">Secret read permission can expose Secret data. Keep it namespace-scoped, explicitly approved, and governed by KAORI operation guardrails.</p>
+                            </div>
                         </div>
                     </div>
-                </div>
                 {% endcall %}
             </section>
         </div>

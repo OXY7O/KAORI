@@ -18,6 +18,8 @@
                     type="button"
                     role="tab"
                     aria-controls="{{ prefix }}-panel-{{ tab_key }}"
+                    aria-selected="{{ 'true' if tab_key == selected_key else 'false' }}"
+                    tabindex="{{ '0' if tab_key == selected_key else '-1' }}"
                     {% if alpine %}
                         :aria-selected="activeTab === '{{ tab_key }}' ? 'true' : 'false'"
                         :tabindex="activeTab === '{{ tab_key }}' ? '0' : '-1'"
@@ -27,13 +29,10 @@
                         @keydown.arrow-left.prevent="moveTab('{{ tab_key }}', -1, '{{ prefix }}')"
                         @keydown.home.prevent="moveTab('{{ tab_key }}', 'home', '{{ prefix }}')"
                         @keydown.end.prevent="moveTab('{{ tab_key }}', 'end', '{{ prefix }}')"
-                    {% else %}
-                        aria-selected="{{ 'true' if tab_key == selected_key else 'false' }}"
-                        tabindex="{{ '0' if tab_key == selected_key else '-1' }}"
                     {% endif %}
                     data-kaori-segmented-group="{{ prefix }}"
                     data-kaori-segmented-tab="{{ tab_key }}"
-                    class="inline-flex min-h-7 {{ 'min-w-0 flex-1' if fill else '' }} items-center justify-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-outline-focus {{ '' if alpine else ('bg-surface-card text-kaori-primary shadow-sm' if tab_key == selected_key else 'text-content-muted hover:text-content-primary') }}">
+                    class="inline-flex min-h-7 {{ 'min-w-0 flex-1' if fill else '' }} items-center justify-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-semibold transition {{ 'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-outline-focus' if alpine else ('bg-surface-card text-kaori-primary shadow-sm' if tab_key == selected_key else 'text-content-muted hover:text-content-primary') }}">
                 {% if tab_icon %}<i data-lucide="{{ tab_icon }}" class="h-3.5 w-3.5" aria-hidden="true"></i>{% endif %}
                 <span>{{ tab_label }}</span>
             </button>

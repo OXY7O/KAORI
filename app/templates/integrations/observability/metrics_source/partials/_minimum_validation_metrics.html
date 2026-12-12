@@ -29,6 +29,7 @@
                      x-show="activeTab === 'identity'"
                      x-cloak
                      role="tabpanel">
+                {# djlint:off #}
                 {% set example_value -%}
 # kube-prometheus-stack values.yaml
 # A. Direct Prometheus: make cluster query-visible on Kubernetes metrics.
@@ -61,6 +62,7 @@ prometheus:
     externalLabels:
       cluster: k8s-production
                 {%- endset %}
+                {# djlint:on #}
                 {% call setup_reference.example("Canonical Cluster Source Identity",
                     "Expose one stable, query-visible <code>cluster</code> label on Kubernetes metrics. When Thanos is used, preserve the same identity with Prometheus external labels."|safe,
                     value=example_value, copy_label="Copy Helm Values", icon="fingerprint", facts=[
@@ -86,6 +88,7 @@ prometheus:
                      x-show="activeTab === 'filesystem'"
                      x-cloak
                      role="tabpanel">
+                {# djlint:off #}
                 {% set example_value -%}
 # kube-prometheus-stack values.yaml
 prometheus-node-exporter:
@@ -104,6 +107,7 @@ prometheus-node-exporter:
 # and kubelet/cAdvisor scrape targets. The node-exporter ServiceMonitor discovers the DaemonSet pod node and copies
 # that Kubernetes node name into the canonical node label.
                 {%- endset %}
+                {# djlint:on #}
                 {% call setup_reference.example("Canonical Node Filesystem Relabel",
                     "Relabel node-exporter targets so filesystem metrics carry the exact Kubernetes <code>Node.name</code> in the <code>node</code> label."|safe,
                     value=example_value, copy_label="Copy Relabel Example", icon="hard-drive", facts=[
