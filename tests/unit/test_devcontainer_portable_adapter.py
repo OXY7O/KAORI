@@ -834,6 +834,16 @@ def test_historical_portable_transition_requires_exact_reviewed_anchor(tmp_path,
     assert probe('record_portable_editor_source', unsupported) != 0
     assert (state / 'portable-editor-source').read_text() == f'{installed} {current}\n'
 
+    # A newly reviewed anchor must rebuild even with an earlier editor receipt.
+    policy.write_text(f'{installed} {unsupported}\n')
+    successor = commit('reviewed successor policy')
+    assert probe('portable_editor_source_compatible', successor) == 0
+    assert probe('portable_editor_refresh_required', successor) == 0
+    assert probe('portable_editor_rebuild_required', successor) == 0
+    assert probe('record_portable_editor_source', successor) == 0
+    assert probe('portable_editor_rebuild_required', successor) == 1
+    assert (state / 'portable-editor-source').read_text() == f'{installed} {successor}\n'
+
 
 def test_historical_material_verification_precedes_worker_admission():
     lifecycle = (ROOT / 'scripts/devcontainer/lifecycle.sh').read_text()
