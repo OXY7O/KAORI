@@ -452,11 +452,6 @@
                                     </div>
                                 {% endcall %}
                             </div>
-                            {% if details.assets.fingerprint %}
-                                <div class="border-b border-outline-subtle bg-surface-hover px-5 py-3 text-xs text-content-secondary">
-                                    Inventory correlation SHA256 <span class="font-mono">{{ details.assets.fingerprint[:12] }}…</span>
-                                </div>
-                            {% endif %}
                             <div class="overflow-x-auto">
                                 <table class="{{ table_ui.table_classes('min-w-[420px]') }}">
                                     <thead class="{{ table_ui.head_classes() }}">
@@ -482,11 +477,23 @@
                                                     <p class="mt-1 text-xs text-content-muted">Private IPv4 · {{ 'Default SSH' if host.ssh_port == 22 else 'Custom SSH' }}</p>
                                                 </td>
                                                 <td class="{{ table_ui.cell_classes(true) }}">
-                                                    <a href="{{ url_for('platform_operations.infrastructure_automation_hosts.edit', connection_id=details.connection.id, host_id=host.id) }}"
-                                                       class="{{ table_ui.action_classes() }}">
-                                                        <i data-lucide="pencil" class="h-3.5 w-3.5" aria-hidden="true"></i>
-                                                        Edit
-                                                    </a>
+                                                    <div class="{{ table_ui.action_grid_classes() }}">
+                                                        <a href="{{ url_for('platform_operations.infrastructure_automation_hosts.edit', connection_id=details.connection.id, host_id=host.id) }}"
+                                                           class="{{ table_ui.action_classes() }}">
+                                                            <i data-lucide="pencil" class="h-3.5 w-3.5" aria-hidden="true"></i>
+                                                            Edit
+                                                        </a>
+                                                        {% if host.revision is defined %}
+                                                            <button type="button"
+                                                                    class="{{ table_ui.action_classes(true) }}"
+                                                                    data-kaori-dialog-open
+                                                                    data-dialog-target="automation-host-retirement-{{ host.id }}"
+                                                                    aria-label="Retire {{ host.name }}">
+                                                                <i data-lucide="archive-x" class="h-3.5 w-3.5" aria-hidden="true"></i>
+                                                                Retire
+                                                            </button>
+                                                        {% endif %}
+                                                    </div>
                                                 </td>
                                             </tr>
                                         {% else %}
@@ -504,6 +511,13 @@
                                     </tbody>
                                 </table>
                             </div>
+                            {% for host in details.assets.rows %}
+                                {% if host.revision is defined %}
+                                    {% with connection=details.connection %}
+                                        {% include "infrastructure_automation/_host_retirement.html" %}
+                                    {% endwith %}
+                                {% endif %}
+                            {% endfor %}
                             {{ registry_ui.footer('platform_operations.infrastructure_automation.index',
                                                         'infrastructure-automation-results',
                                                         'infrastructure-automation-assets-loading',
@@ -521,6 +535,13 @@
                     {{ section_intro.render('Inventory Evidence', 'Review committed provider receipts and canonical cluster associations.', 'automation-inventory-evidence-heading') }}
                     <section class="{{ section_card.shell_classes() }}"
                              aria-labelledby="automation-inventory-evidence-heading">
+                        {% if details.can_inventory and details.assets.fingerprint %}
+                            {{ integration_ui.section_header('fingerprint', 'Inventory Correlation', 'Committed inventory identity used to correlate review and Plan evidence.') }}
+                            <div class="border-b border-outline-subtle px-5 py-4">
+                                <p class="text-xs text-content-muted">Inventory SHA256</p>
+                                <p class="mt-1 break-all font-mono text-xs text-content-primary">{{ details.assets.fingerprint }}</p>
+                            </div>
+                        {% endif %}
                         <div class="grid gap-px bg-outline-subtle lg:grid-cols-2">
                             <section class="min-w-0 bg-surface-card" data-kaori-inventory-store-evidence>
                                 {% set inventory_store_status %}
