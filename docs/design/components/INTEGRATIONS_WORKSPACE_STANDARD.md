@@ -1499,3 +1499,16 @@ and View More native record-detail dialog contracts. Preflight retains the
 action. Compatibility exposes target, release, API support and policy in
 operation detail dialogs. Status and evidence are read from committed
 projections; no execution authority is inferred. Default page size is five.
+
+
+**Ansible validation registry header parity (#4842, #2317).** The source-only
+action uses Run Source Validation and the shared validation-header loading
+bar; it must not imply Full Validation or worker admission. Capabilities,
+Preflight & Plan, and Compatibility use the shared table block header,
+one title-adjacent Guide, header-owned loading indicator and conditional
+Clear Filters immediately before right-side status or metadata. The filter
+row contains the search field; header actions are refreshed with each owning
+registry HTMX response. Gate counts remain in readiness and the tab badge.
+Do not repeat execution boundaries in registry footers; the readiness
+decision, title Guide and per-record evidence retain them. Preserve the
+independent Review-Only Plan section and its existing authorization checks.

@@ -1,6 +1,6 @@
 {% import "components/table.html" as table_ui %}
 {% import "components/table_registry.html" as registry_ui %}
-{% import "components/loading_bar.html" as loading_bar %}
+{% import "components/info_tip.html" as info_tip %}
 {% import "integrations/components/_workspace.html" as integration_ui %}
 {% import "integrations/components/_record_actions.html" as record_actions %}
 {% import "integrations/components/_record_detail_modal.html" as record_detail_modal %}
@@ -18,7 +18,38 @@
 {% set pagination = registry.pagination %}
 <section id="{{ registry_id }}"
          aria-label="{{ 'Qualification Gates' if is_preflight else 'Operation Compatibility' }}">
-    {{ loading_bar.render(loading_id, label='Refreshing qualification registry') }}
+    {% set header_actions %}
+        {% if registry.query %}
+            {{ registry_ui.clear_filters_link(endpoint, registry_id, loading_id, pagination.per_page,
+                            table_ui.action_classes() , query_params=query_params,
+            page_param=page_param, per_page_param=per_page_param) }}
+        {% endif %}
+        {% if is_preflight %}
+            {{ integration_status("blocked" if kubespray_preflight.state == "blocked" else "pending",
+                        "Blocked" if kubespray_preflight.state == "blocked" else "Ready for Review",
+                        display="text") }}
+        {% else %}
+            {{ integration_status("blocked", "Execution Blocked", display="text") }}
+        {% endif %}
+    {% endset %}
+    {% if is_preflight %}
+        {% set header_title = 'Kubespray Preflight & Plan Readiness' %}
+        {% set header_description = 'Review committed qualification and independent execution governance.' %}
+        {% set header_guide = info_tip.render('ansible-kubespray-readiness-guide', header_title,
+            'Review evidence is separate from infrastructure mutation authority.',
+            items=['Eight review gates qualify source, target and observed host evidence.', 'Two execution governance gates require independent worker, inventory, approved Plan, approval and change-window authority.', 'A review-only Plan is immutable evidence, not permission to run or proof of Kubernetes API postconditions.'],
+            placement='right', variant='guide') %}
+    {% else %}
+        {% set header_title = 'Lifecycle Execution Compatibility' %}
+        {% set header_description = 'Review version support and operation qualification.' %}
+        {% set header_guide = info_tip.render('ansible-compatibility-registry-guide', header_title,
+            'Use View More for the target candidate, Kubespray release, support policy and operation-specific qualification.',
+            items=['Compatibility alone never authorizes remote operations.', 'Independent approval, change window and Kubernetes API postconditions remain mandatory.'],
+            placement='right', variant='guide') %}
+    {% endif %}
+    {{ table_ui.inventory_block_header('clipboard-check' if is_preflight else 'layers-3', header_title,
+                header_description, loading_id, 'Refreshing qualification registry', none,
+                header_actions=header_actions, title_extra=header_guide) }}
     <div class="{{ integration_ui.filter_region_classes() }}">
         {% call registry_ui.filter_form(endpoint, registry_id, loading_id, pagination.per_page,
             page_param=page_param, per_page_param=per_page_param,
@@ -32,11 +63,6 @@
             <noscript>
                 <button type="submit" class="{{ table_ui.action_classes() }}">Search</button>
             </noscript>
-            {% if registry.query %}
-                {{ registry_ui.clear_filters_link(endpoint, registry_id, loading_id, pagination.per_page,
-                                table_ui.action_classes() , query_params=query_params,
-                page_param=page_param, per_page_param=per_page_param) }}
-            {% endif %}
         {% endcall %}
     </div>
     <div class="overflow-x-auto">
