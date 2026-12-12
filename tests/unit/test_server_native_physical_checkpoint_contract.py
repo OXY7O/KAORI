@@ -60,8 +60,8 @@ def test_physical_capture_is_distinct_from_eligible_offline_checkpoint():
     assert capture.index('IDENTIFY_SYSTEM') < capture.index('native-physical-checkpoint-pending')
     assert capture.index('replay_available >') < capture.index('native-physical-checkpoint-pending')
     assert capture.index('native-physical-checkpoint-pending') < capture.index('\n  drain\n')
-    assert capture.index('\n  drain\n') < capture.index('pg_basebackup')
-    assert capture.index('pg_basebackup') < capture.index('pg_verifybackup')
+    assert capture.index('\n  drain\n') < capture.index('timeout -k 10 300 pg_basebackup')
+    assert capture.index('timeout -k 10 300 pg_basebackup') < capture.index('pg_verifybackup')
     assert capture.index('pg_verifybackup') < capture.index('postgres-cluster.tar')
     assert capture.index('sha256sum -c --status SHA256SUMS') < capture.index('native-physical-checkpoint-captured')
     assert 'RECOVERY_ELIGIBILITY=NOT_ADMITTED' in capture
