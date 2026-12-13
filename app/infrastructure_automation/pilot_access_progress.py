@@ -108,9 +108,7 @@ def committed_pilot_access_progress(
         return None
     rows = []
     allow_drafts = (
-        can_request_drafts
-        and local_security_review_enabled()
-        and is_source_only_inventory_preparation(connection)
+        can_request_drafts and local_security_review_enabled() and is_source_only_inventory_preparation(connection)
     )
     now = datetime.now(UTC)
     for assignment in assignments:

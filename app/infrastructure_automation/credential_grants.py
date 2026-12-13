@@ -203,7 +203,9 @@ def _request_credential_grant(
             # Reject overlapping current records, including older host revisions.
             existing = db.session.scalar(
                 select(ScopeAccessPolicy.id)
-                .join(AutomationCredentialScopeTarget, AutomationCredentialScopeTarget.policy_id == ScopeAccessPolicy.id)
+                .join(
+                    AutomationCredentialScopeTarget, AutomationCredentialScopeTarget.policy_id == ScopeAccessPolicy.id
+                )
                 .join(
                     ScopeAccessPolicyRevision,
                     (ScopeAccessPolicyRevision.policy_id == ScopeAccessPolicy.id)
