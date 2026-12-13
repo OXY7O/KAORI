@@ -607,3 +607,82 @@ def test_revocation_after_result_staging_rolls_back_partial_result(synthetic_sta
         assert _intake(scope, claim, task_id, _wire(worker, payload)) is None
         (job,) = _jobs(scope)
         assert job.status == 'running' and job.result_summary_json is None
+
+
+@pytest.fixture
+def atomic_preparation_context(prepared_use, monkeypatch):
+    app, scope, evidence = prepared_use
+    now = datetime.now(UTC)
+    measurement = RuntimeMeasurementEvidence('1' * 64, now - timedelta(seconds=1), evidence.expires_at)
+    preparation = RemoteRuntimePreparation(evidence.preparation_fingerprint, _TARGETS, measurement, evidence.expires_at)
+    source = RemoteSourceReview(REMOTE_CANDIDATE_SHA, '2' * 64)
+    for module in (claim_service, binding_service, state_service):
+        monkeypatch.setattr(
+            module,
+            'read_current_remote_runtime_admission',
+            lambda **received: evidence if received == scope else None,
+        )
+    for module in (binding_service, state_service):
+        monkeypatch.setattr(
+            module,
+            'resolve_current_runtime_preparation',
+            lambda **received: preparation if received == scope else None,
+        )
+        monkeypatch.setattr(module, 'review_remote_source_candidate', lambda _: source)
+    return app, scope, evidence
+
+
+def test_atomic_preparation_commits_exact_attempt_without_dispatch(atomic_preparation_context):
+    app, scope, evidence = atomic_preparation_context
+    with app.app_context():
+        with db.session.begin():
+            prepared = state_service._stage_remote_facts_preparation(source_path='/synthetic', **scope)
+            assert prepared is not None
+        with db.session.begin():
+            (job,) = _jobs(scope)
+            assert job.public_id == prepared.binding.job_public_id
+            assert job.expires_at == evidence.expires_at
+            assert job.payload_json == prepared.attempt.parameters()
+            assert job.parameter_fingerprint == prepared.binding.parameter_fingerprint
+            assert job.status == 'queued' and job.celery_task_id is None and job.attempt_count == 0
+            assert len(_audit(scope)) == 1
+            assert len(_claims(job.public_id)) == 1
+            assert len(_attempt_audit(job.public_id)) == 1
+            assert state_service._stage_remote_facts_preparation(source_path='/synthetic', **scope) is None
+            assert not db.session.get(IntegrationInstance, scope['connection_id']).enabled
+
+
+@pytest.mark.parametrize('failure', ['claim', 'attempt', 'final_authority'])
+def test_atomic_preparation_rolls_back_all_records(atomic_preparation_context, monkeypatch, failure):
+    app, scope, _ = atomic_preparation_context
+    if failure == 'claim':
+        monkeypatch.setattr(state_service, '_stage_remote_facts_worker_claim', lambda **_: None)
+    elif failure == 'attempt':
+        monkeypatch.setattr(state_service, '_stage_remote_facts_attempt', lambda **_: None)
+    else:
+        original = state_service._authority
+        calls = 0
+
+        def authority(received, source_path):
+            nonlocal calls
+            calls += 1
+            return original(received, source_path) if calls < 3 else None
+
+        monkeypatch.setattr(state_service, '_authority', authority)
+    with app.app_context(), db.session.begin():
+        assert state_service._stage_remote_facts_preparation(source_path='/synthetic', **scope) is None
+        assert _audit(scope) == []
+        assert _jobs(scope) == []
+        for target_type in (claim_service._CLAIM_TARGET, state_service._TARGET):
+            assert db.session.execute(
+                select(AuditEvent.id).where(
+                    AuditEvent.target_type == target_type,
+                    AuditEvent.actor_user_id == scope['maker_id'],
+                )
+            ).first() is None
+
+
+def test_atomic_preparation_requires_transaction(atomic_preparation_context):
+    app, scope, _ = atomic_preparation_context
+    with app.app_context():
+        assert state_service._stage_remote_facts_preparation(source_path='/synthetic', **scope) is None

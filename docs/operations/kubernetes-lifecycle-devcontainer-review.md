@@ -317,8 +317,17 @@ records one start in the owning transaction without launching or
 dispatching anything. Result intake re-derives the locked context and
 requires the same key receipt and start record. It stages authenticated
 output as **partial evidence** and rolls back when authority changes.
-These helpers do not commit, launch a worker, issue keys, or enable the
-connection. Retain the audit records through the request lifetime.
+The private atomic preparation service now composes the one-use marker,
+canonical job, exact worker claim and selected result attempt in one
+savepoint. A failed claim, attempt or final authority revalidation rolls
+back the entire preparation rather than stranding a consumed request or
+an unusable queued job. Its return is the exact result binding for the
+future independently bound result-key ceremony; the job is still queued
+and has no task ID. Existing start and signed result checks remain separate.
+The deployment-owned launcher and independently accepted runtime transition
+are still prerequisites. These helpers do not commit, launch a worker,
+issue keys, or enable the connection. Retain the audit records through the
+request lifetime.
 
 Run `tests/integrations/test_remote_runtime_consumption_4799.py` using a
 disposable PostgreSQL database with `KAORI_QA_POSTGRES_RUNTIME_ADMISSION=1`.
