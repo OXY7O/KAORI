@@ -299,8 +299,11 @@ def review_credential_grant_approval(
     *, policy_id: str, approver_user_id: int, expected_revision: int, now: datetime
 ) -> TypedCredentialEvidence | None:
     return _review_credential_grant_approval(
-        policy_id=policy_id, approver_user_id=approver_user_id, expected_revision=expected_revision,
-        now=now, source_only=False,
+        policy_id=policy_id,
+        approver_user_id=approver_user_id,
+        expected_revision=expected_revision,
+        now=now,
+        source_only=False,
     )
 
 

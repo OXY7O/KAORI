@@ -277,8 +277,11 @@ def _review_current_console_trust(
 
 def activate_host_console_trust(*, policy_id: str, requester_id: int, verifier_id: int, expected_revision: int) -> int:
     return _activate_host_console_trust(
-        policy_id=policy_id, requester_id=requester_id, verifier_id=verifier_id,
-        expected_revision=expected_revision, source_only=False,
+        policy_id=policy_id,
+        requester_id=requester_id,
+        verifier_id=verifier_id,
+        expected_revision=expected_revision,
+        source_only=False,
     )
 
 
@@ -287,8 +290,11 @@ def record_source_only_console_trust(
 ) -> int:
     """Persist independently verified trust for disabled local preparation only."""
     return _activate_host_console_trust(
-        policy_id=policy_id, requester_id=requester_id, verifier_id=verifier_id,
-        expected_revision=expected_revision, source_only=True,
+        policy_id=policy_id,
+        requester_id=requester_id,
+        verifier_id=verifier_id,
+        expected_revision=expected_revision,
+        source_only=True,
     )
 
 
@@ -360,9 +366,7 @@ def _activate_host_console_trust(
                 'execution_authorized': False,
             },
         )
-        if _review_current_console_trust(
-            policy, target, now=datetime.now(UTC), source_only=source_only
-        ) != evidence:
+        if _review_current_console_trust(policy, target, now=datetime.now(UTC), source_only=source_only) != evidence:
             raise SSHTrustTransitionDenied('SSH trust evidence changed.')
         db.session.commit()
         committed = True

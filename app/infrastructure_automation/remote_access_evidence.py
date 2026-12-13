@@ -58,14 +58,10 @@ def _review_remote_access_evidence(
     grant_reader = review_source_only_credential_grant if source_only else review_current_credential_grant
     draft_reader = review_source_only_remote_credential_draft if source_only else review_remote_credential_draft
     trust_reader = review_source_only_console_trust if source_only else review_current_console_trust
-    grant = grant_reader(
-        actor_user_id=actor_user_id, connection_id=connection_id, assignment_id=assignment_id, now=now
-    )
+    grant = grant_reader(actor_user_id=actor_user_id, connection_id=connection_id, assignment_id=assignment_id, now=now)
     if grant is None:
         return None
-    draft = draft_reader(
-        actor_user_id=actor_user_id, connection_id=connection_id, assignment_id=assignment_id, now=now
-    )
+    draft = draft_reader(actor_user_id=actor_user_id, connection_id=connection_id, assignment_id=assignment_id, now=now)
     if (
         draft is None
         or draft.execution_authorized is not False
@@ -96,7 +92,8 @@ def _review_remote_access_evidence(
             {
                 'schema': (
                     'kaori.automation.source_only_access_preparation.v1'
-                    if source_only else 'kaori.automation.remote_access_evidence.v2'
+                    if source_only
+                    else 'kaori.automation.remote_access_evidence.v2'
                 ),
                 'actor_id': actor_user_id,
                 'connection_id': connection_id,

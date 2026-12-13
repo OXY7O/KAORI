@@ -19,7 +19,10 @@ from app.infrastructure_automation.host_registry import preview_inventory_intent
 from app.infrastructure_automation.kubernetes.inventory_document import is_source_only_inventory_preparation
 from app.infrastructure_automation.kubernetes.inventory_receipt import committed_inventory_receipt_review
 from app.infrastructure_automation.kubernetes.source_policy import committed_source_state
-from app.infrastructure_automation.remote_access_evidence import review_remote_access_evidence, review_source_only_access_preparation
+from app.infrastructure_automation.remote_access_evidence import (
+    review_remote_access_evidence,
+    review_source_only_access_preparation,
+)
 from app.infrastructure_automation.remote_preflight_facts import RemoteFactsTarget
 from app.models.automation import AutomationInventoryAssignment
 from app.models.integration import IntegrationInstance

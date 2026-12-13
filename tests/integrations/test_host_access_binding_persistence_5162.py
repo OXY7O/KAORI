@@ -21,6 +21,7 @@ from app.bootstrap.automation_operations import register_automation_provider_ope
 from app.common.credential_version_proof import canonical_statement
 from app.extensions.db import db
 from app.infrastructure_automation import (
+    credential_evidence,
     credential_grants,
     remote_preflight_target,
     security_review,
@@ -47,7 +48,11 @@ from app.infrastructure_automation.kubernetes.source_policy import (
     REPOSITORY,
     SOURCE_CANDIDATE_SHA,
 )
-from app.infrastructure_automation.remote_access_evidence import RemoteAccessEvidence, review_remote_access_evidence
+from app.infrastructure_automation.remote_access_evidence import (
+    RemoteAccessEvidence,
+    review_remote_access_evidence,
+    review_source_only_access_preparation,
+)
 from app.infrastructure_automation.remote_preflight_source import REMOTE_CANDIDATE_SHA, REMOTE_PLAYBOOK
 from app.models.automation import (
     AutomationHostAccessBinding,
@@ -858,11 +863,13 @@ def test_credential_activation_and_revocation_use_canonical_revisions(activation
         _disable_preparation_connection(policy_id)
     approve = (
         credential_grants.approve_source_only_credential_grant
-        if source_only else credential_grants.approve_automation_credential_grant
+        if source_only
+        else credential_grants.approve_automation_credential_grant
     )
     reader = (
         credential_grants.review_source_only_credential_grant
-        if source_only else credential_grants.review_current_credential_grant
+        if source_only
+        else credential_grants.review_current_credential_grant
     )
     proof_reader = 'resolve_source_only_credential_evidence' if source_only else 'resolve_current_credential_evidence'
     if source_only:
@@ -873,15 +880,8 @@ def test_credential_activation_and_revocation_use_canonical_revisions(activation
     monkeypatch.setattr(credential_grants, proof_reader, lambda *args, **kwargs: proof)
     for forbidden in (maker, actor):
         with pytest.raises(scoped_grants.ScopedGrantRejected):
-            approve(
-                policy_id=policy_id, approver_user_id=forbidden, expected_revision=1
-            )
-    assert (
-        approve(
-            policy_id=policy_id, approver_user_id=checker, expected_revision=1
-        )
-        == 2
-    )
+            approve(policy_id=policy_id, approver_user_id=forbidden, expected_revision=1)
+    assert approve(policy_id=policy_id, approver_user_id=checker, expected_revision=1) == 2
     policy = db.session.get(ScopeAccessPolicy, policy_id)
     assert policy.current_revision == 2
     assert policy.revisions[-1].credential_evidence_ref == proof.evidence_ref
@@ -956,11 +956,13 @@ def test_signed_console_activation_and_revocation(activation_store, monkeypatch,
         _disable_preparation_connection(policy_id)
     activate = (
         ssh_trust_lifecycle.record_source_only_console_trust
-        if source_only else ssh_trust_lifecycle.activate_host_console_trust
+        if source_only
+        else ssh_trust_lifecycle.activate_host_console_trust
     )
     trust_reader = (
         ssh_trust_lifecycle.review_source_only_console_trust
-        if source_only else ssh_trust_lifecycle.review_current_console_trust
+        if source_only
+        else ssh_trust_lifecycle.review_current_console_trust
     )
     target = db.session.get(AutomationCredentialScopeTarget, policy_id)
     assignment = db.session.get(AutomationInventoryAssignment, target.assignment_id)
@@ -995,9 +997,7 @@ def test_signed_console_activation_and_revocation(activation_store, monkeypatch,
                 policy_id=policy_id, requester_id=maker, verifier_id=checker, expected_revision=0
             )
     with pytest.raises(ssh_trust_lifecycle.SSHTrustTransitionDenied):
-        activate(
-            policy_id=policy_id, requester_id=maker, verifier_id=actor, expected_revision=0
-        )
+        activate(policy_id=policy_id, requester_id=maker, verifier_id=actor, expected_revision=0)
     original = ssh_trust_lifecycle.stage_operational_activity
 
     def fail_after_stage(**kwargs):
@@ -1007,19 +1007,12 @@ def test_signed_console_activation_and_revocation(activation_store, monkeypatch,
 
     monkeypatch.setattr(ssh_trust_lifecycle, 'stage_operational_activity', fail_after_stage)
     with pytest.raises(RuntimeError):
-        activate(
-            policy_id=policy_id, requester_id=maker, verifier_id=checker, expected_revision=0
-        )
+        activate(policy_id=policy_id, requester_id=maker, verifier_id=checker, expected_revision=0)
     assert AutomationHostTrustRevision.query.count() == 0
     assert Notification.query.filter_by(event_type='automation_host_trust_activated').count() == 0
     db.session.rollback()
     monkeypatch.setattr(ssh_trust_lifecycle, 'stage_operational_activity', original)
-    assert (
-        activate(
-            policy_id=policy_id, requester_id=maker, verifier_id=checker, expected_revision=0
-        )
-        == 1
-    )
+    assert activate(policy_id=policy_id, requester_id=maker, verifier_id=checker, expected_revision=0) == 1
     policy = db.session.get(ScopeAccessPolicy, policy_id)
     target = db.session.get(AutomationCredentialScopeTarget, policy_id)
     assert trust_reader(policy, target, now=datetime.now(UTC)) is not None
@@ -1033,22 +1026,40 @@ def test_signed_console_activation_and_revocation(activation_store, monkeypatch,
     assert review_remote_access_evidence(**access_args, now=datetime.now(UTC)) is None
     db.session.rollback()
     proof = TypedCredentialEvidence('a' * 64, now - timedelta(seconds=1), validity.effective_until)
-    proof_reader = 'resolve_source_only_credential_evidence' if source_only else 'resolve_current_credential_evidence'
-    monkeypatch.setattr(credential_grants, proof_reader, lambda *args, **kwargs: proof)
+    if source_only:
+        # Stub only the independently issued typed proof; preserve the real
+        # exact disabled reference selector and signed console reader.
+        monkeypatch.setattr(credential_evidence, '_resolve_qualified_credential_evidence', lambda *args, **kwargs: proof)
+        target = db.session.get(AutomationCredentialScopeTarget, policy_id)
+        draft_intent = credential_grants.CredentialGrantIntent(
+            connection_id=target.ansible_connection_id,
+            host_id=target.host_id,
+            expected_host_revision=target.host_revision,
+            expected_reference_fingerprint=target.reference_fingerprint,
+        )
+        db.session.rollback()
+        credential_grants.request_remote_credential_grant_draft(
+            actor_user_id=maker,
+            principal_user_id=actor,
+            intent=draft_intent,
+            validity=validity,
+            reason_code='operational_access',
+            allow_source_only_preparation=True,
+        )
+        db.session.remove()
+    else:
+        monkeypatch.setattr(credential_grants, 'resolve_current_credential_evidence', lambda *args, **kwargs: proof)
     approve = (
         credential_grants.approve_source_only_credential_grant
-        if source_only else credential_grants.approve_automation_credential_grant
+        if source_only
+        else credential_grants.approve_automation_credential_grant
     )
-    assert (
-        approve(
-            policy_id=policy_id, approver_user_id=checker, expected_revision=1
-        )
-        == 2
-    )
+    assert approve(policy_id=policy_id, approver_user_id=checker, expected_revision=1) == 2
     review_at = datetime.now(UTC)
     grant_reader = (
         credential_grants.review_source_only_credential_grant
-        if source_only else credential_grants.review_current_credential_grant
+        if source_only
+        else credential_grants.review_current_credential_grant
     )
     grant = grant_reader(**access_args, now=review_at)
     assert grant is not None
@@ -1057,15 +1068,20 @@ def test_signed_console_activation_and_revocation(activation_store, monkeypatch,
     policy = db.session.get(ScopeAccessPolicy, policy_id)
     target = db.session.get(AutomationCredentialScopeTarget, policy_id)
     assert trust_reader(policy, target, now=review_at) is not None
-    # Local credential admission and console trust must not substitute for the
-    # separately qualified remote draft. This fixture deliberately has none.
+    # Preparation has the separate remote draft; enabled-only readers still
+    # deny both paths on the disabled connection.
     assert credential_grants.review_remote_credential_draft(**access_args, now=review_at) is None
     assert review_remote_access_evidence(**access_args, now=review_at) is None
+    prepared = review_source_only_access_preparation(**access_args, now=review_at)
+    if source_only:
+        assert prepared is not None
+        assert prepared.execution_authorized is False
+        assert db.session.get(IntegrationInstance, selected.connection_id).enabled is False
+    else:
+        assert prepared is None
     db.session.rollback()
     with pytest.raises(ssh_trust_lifecycle.SSHTrustTransitionDenied):
-        activate(
-            policy_id=policy_id, requester_id=maker, verifier_id=checker, expected_revision=0
-        )
+        activate(policy_id=policy_id, requester_id=maker, verifier_id=checker, expected_revision=0)
     assert (
         ssh_trust_lifecycle.revoke_host_trust(
             actor_id=checker,
@@ -1078,6 +1094,7 @@ def test_signed_console_activation_and_revocation(activation_store, monkeypatch,
     policy = db.session.get(ScopeAccessPolicy, policy_id)
     target = db.session.get(AutomationCredentialScopeTarget, policy_id)
     assert trust_reader(policy, target, now=datetime.now(UTC)) is None
+    assert review_source_only_access_preparation(**access_args, now=datetime.now(UTC)) is None
     assert review_remote_access_evidence(**access_args, now=datetime.now(UTC)) is None
     assert Notification.query.filter_by(event_type='automation_host_trust_activated').count() == 1
 

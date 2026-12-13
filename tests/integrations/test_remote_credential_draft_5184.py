@@ -204,3 +204,24 @@ def test_source_only_draft_writer_requires_security_transaction_before_actor_loo
             allow_source_only_preparation=True,
         )
     assert calls == ['gate', 'rollback']
+
+
+@pytest.mark.parametrize('remote', [False, True])
+def test_source_only_proof_reader_preserves_explicit_selector(monkeypatch, remote):
+    calls = []
+    monkeypatch.setattr(
+        credential_evidence,
+        'exact_source_only_credential_draft_current',
+        lambda *args, **kwargs: kwargs['remote_candidate'] is remote,
+    )
+    monkeypatch.setattr(
+        credential_evidence, '_resolve_qualified_credential_evidence', lambda *args, **kwargs: calls.append(1) or 'proof'
+    )
+    now = datetime.now(UTC)
+    assert credential_evidence.resolve_source_only_credential_evidence(
+        object(), object(), now=now, remote_candidate=remote
+    ) == 'proof'
+    assert credential_evidence.resolve_source_only_credential_evidence(
+        object(), object(), now=now, remote_candidate=not remote
+    ) is None
+    assert calls == [1]

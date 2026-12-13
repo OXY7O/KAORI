@@ -304,6 +304,7 @@ def test_private_preparation_scope_preserves_intent_and_member_identity(target_r
     assert target_service.review_remote_preflight_target(**kwargs) is None
     assert connection.enabled is False
 
+
 def test_source_only_uses_distinct_preparation_reader(target_records, monkeypatch):
     connection, _assignments, _preview, _receipt, _access, now = target_records
     connection.enabled = False
