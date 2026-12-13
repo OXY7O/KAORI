@@ -723,10 +723,128 @@ def test_stable_phase_classification_is_read_only_and_precedes_mutation() -> Non
     activate = source.split('activate_native_cloud_stable_candidate() {', 1)[1].split('\n}\n', 1)[0]
     commit = source.split('commit_native_cloud_stable_qualification() {', 1)[1].split('\n}\n', 1)[0]
     for helper in (phase, observer):
-        for mutation in ('record ', 'mv --', 'mv -T', 'rm --', 'docker ', 'recreate_native'):
+        for mutation in ('record "
             assert mutation not in helper
     assert 'native_cloud_stable_phase' in observer
     assert 'verify_native_cloud_stable_recovery_lineage' in observer
     assert '"$count" = 1' in observer
     assert activate.index('native_cloud_stable_phase') < activate.index('install_native_cloud_stable_receipt')
     assert commit.index('native_cloud_stable_phase') < commit.index('persist_native_cloud_stable_qualification')
+,'mv --', 'mv -T', 'rm --', 'docker ', 'recreate_native'):
+            assert mutation not in helper
+    assert 'native_cloud_stable_phase' in observer
+    assert 'verify_native_cloud_stable_recovery_lineage' in observer
+    assert '"$count" = 1' in observer
+    assert activate.index('native_cloud_stable_phase') < activate.index('install_native_cloud_stable_receipt')
+    assert commit.index('native_cloud_stable_phase') < commit.index('persist_native_cloud_stable_qualification')
+
+
+@pytest.mark.parametrize(
+    'fault',
+    [
+        'valid',
+        'wrong-run',
+        'wrong-evidence',
+        'wrong-recovery',
+        'wrong-edge',
+        'wrong-receipt',
+        'duplicate-history',
+        'incomplete-history',
+        'live-fence',
+        'lineage',
+    ],
+)
+def test_committed_stable_observer_rejects_ambiguous_or_drifted_receipts(tmp_path: Path, fault: str) -> None:
+    script = r"""
+set -Eeuo pipefail
+source "$1"
+source "$2"
+KAORI_STATE_DIR="$3"
+fault="$4"
+umask 077
+project=kaori-app-cloud
+sha=$(printf 'a%.0s' {1..40})
+image=ghcr.io/oxy7o/kaori@sha256:$(printf 'b%.0s' {1..64})
+cluster=12345678-1234-1234-1234-123456789abc
+main=$(printf 'c%.0s' {1..40})
+prior=$(printf 'd%.0s' {1..64})
+fresh=$(printf 'e%.0s' {1..64})
+APP_BUILD_DATE=2026-12-12T13:48:29Z
+KAORI_DEPLOY_ENV_FILE="$KAORI_STATE_DIR/deploy.env"
+KAORI_APP_ENV_FILE="$KAORI_STATE_DIR/app.env"
+KAORI_NATIVE_STARTUP_ENV_FILE="$KAORI_STATE_DIR/native-startup.env"
+KAORI_RELEASE_ENV_FILE="$KAORI_STATE_DIR/candidate-release.env"
+qualified="$KAORI_STATE_DIR/native-qualified"
+history="$KAORI_STATE_DIR/native-cloud-stable-history-$fresh"
+mkdir -m 700 "$history"
+for file in "$KAORI_DEPLOY_ENV_FILE" "$KAORI_APP_ENV_FILE" "$KAORI_NATIVE_STARTUP_ENV_FILE"; do echo fixture > "$file"; done
+printf 'KAORI_IMAGE=%s\nAPP_VERSION=0.3.0-rc.27\nAPP_BUILD_SHA=%s\nAPP_BUILD_DATE=%s\n' \
+  "$image" "$sha" "$APP_BUILD_DATE" > "$history/previous-release.env"
+profile=$(native_cloud_profile_for_receipt "$history/previous-release.env")
+printf '%s %s %s %s %s\n' "$project" "$sha" "$image" "$profile" "$cluster" > "$history/previous-qualification"
+version=v0.3.0-rc.27
+run=1234
+attempt=1
+evidence=https://github.com/OXY7O/KAORI/issues/5117#issuecomment-111
+recovery=https://github.com/OXY7O/KAORI/issues/6295#issuecomment-222
+edge=https://github.com/OXY7O/KAORI/issues/5117#issuecomment-333
+intent=$(native_cloud_stable_intent_identity 0.3.0 "$main" "$prior" "$run" "$attempt")
+printf '%s %s\n' "$intent" "$evidence" > "$history/capture-intent"
+cp "$history/capture-intent" "$history/production-intent"
+cp "$history/capture-intent" "$history/native-stable-transition-pending"
+printf '%s %s %s\n' "$intent" "$fresh" "$recovery" > "$history/recovery-admission"
+printf '%s %s %s\n' "$intent" "$fresh" "$edge" > "$history/edge-admission"
+cp "$history/recovery-admission" "$history/activation-attempted"
+echo infrastructure > "$history/infrastructure-identity"
+for marker in native-physical-checkpoint-pending native-physical-checkpoint-captured \
+  native-physical-restore-proof-attempted native-physical-restore-proof-verified \
+  native-physical-recovery-pointer native-physical-recovery-lineage; do
+  echo "$marker" > "$history/$marker"
+done
+render_native_stable_release_receipt "$history/previous-release.env" "$image" "$sha" "$version" 0.3.0 "$APP_BUILD_DATE" \
+  > "$KAORI_RELEASE_ENV_FILE"
+version=v0.3.0
+render_native_cloud_stable_qualification "$history/previous-release.env" "$history/previous-qualification" v0.3.0-rc.27 0.3.0 \
+  > "$qualified"
+for marker in completed new-qualification activation-verified; do cp "$qualified" "$history/$marker"; done
+# Full archive integrity is exercised by the separate physical lineage fixtures.
+verify_native_cloud_stable_recovery_lineage() {
+  [[ "$fault" != lineage && "$1" = "$history" && "$2" = "$prior" && "$3" = "$fresh" &&
+     "$4" = "$project $sha $image $profile $cluster" ]]
+}
+case "$fault" in
+  wrong-run) run=1235 ;;
+  wrong-evidence) evidence=https://github.com/OXY7O/KAORI/issues/5117#issuecomment-444 ;;
+  wrong-recovery) echo foreign > "$history/recovery-admission" ;;
+  wrong-edge) echo foreign > "$history/edge-admission" ;;
+  wrong-receipt) echo foreign >> "$KAORI_RELEASE_ENV_FILE" ;;
+  duplicate-history) cp -r "$history" "$KAORI_STATE_DIR/native-cloud-stable-history-duplicate" ;;
+  incomplete-history) mkdir -m 700 "$KAORI_STATE_DIR/native-cloud-stable-history-incomplete" ;;
+  live-fence) echo pending > "$KAORI_STATE_DIR/native-stable-transition-pending" ;;
+esac
+before=$(find "$KAORI_STATE_DIR" -type f -print0 | sort -z | xargs -0 sha256sum)
+result=0
+verify_native_cloud_stable_committed_state 0.3.0 v0.3.0-rc.27 "$main" "$prior" "$fresh" "$run" "$attempt" \
+  "$evidence" "$recovery" "$edge" || result=$?
+after=$(find "$KAORI_STATE_DIR" -type f -print0 | sort -z | xargs -0 sha256sum)
+[[ "$before" = "$after" ]] || exit 99
+exit "$result"
+"""
+    result = subprocess.run(
+        [
+            'bash',
+            '-c',
+            script,
+            'stable-observer',
+            str(RELEASE_STATE),
+            str(ROOT / 'deploy/server/native-upgrade.sh'),
+            str(tmp_path),
+            fault,
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=10,
+    )
+    assert result.returncode == (0 if fault == 'valid' else 1), result.stderr
+    assert ('NATIVE_STABLE_COMMITTED_STATE=PASS' in result.stdout) == (fault == 'valid')
