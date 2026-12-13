@@ -320,6 +320,9 @@ def test_native_stable_observation_snapshot_pass_still_blocks_publication(tmp_pa
     image = 'ghcr.io/oxy7o/kaori@' + digest
     cluster = '00000000-0000-0000-0000-000000000001'
     qualification = f'kaori-app-cloud {source} {image} {"c" * 64} {cluster}'
+    previous_source = 'd' * 40
+    previous_image = 'ghcr.io/oxy7o/kaori@sha256:' + 'e' * 64
+    previous_qualification = f'kaori-app-cloud {previous_source} {previous_image} {"f" * 64} {cluster}'
 
     def receipt(path: Path, value: str) -> None:
         path.write_text(value + '\n', encoding='utf-8')
@@ -343,11 +346,11 @@ def test_native_stable_observation_snapshot_pass_still_blocks_publication(tmp_pa
     for name, value in {
         'completed': qualification,
         'new-qualification': qualification,
-        'previous-qualification': 'previous',
-        'previous-release.env': 'previous',
-        'transition': 'transition',
+        'previous-qualification': previous_qualification,
+        'previous-release.env': f'KAORI_IMAGE={previous_image}\nAPP_BUILD_SHA={previous_source}',
+        'transition': f'{previous_source} {previous_image} {source} {image} {cluster}',
         'native-upgrade-pending': f'{source} {image} {cluster}',
-        'native-physical-checkpoint-pending': 'pending',
+        'native-physical-checkpoint-pending': f'{previous_qualification} 123',
         'native-physical-checkpoint-captured': f'{physical} {parent_hash}',
         'native-physical-restore-proof-attempted': f'{parent_hash} 123',
         'native-physical-restore-proof-verified': f'{parent_hash} 123',

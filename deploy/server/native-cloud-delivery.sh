@@ -35,7 +35,7 @@ esac
 # Called under the same private qualification checks and lock as publication.
 native_observe_qualified() {
   local service cid image_id runtime_version history candidate proof_hash parent_hash extra
-  local derived physical captured_digest system_id network
+  local derived physical captured_digest system_id network old_sha old_image old_project old_profile old_cluster
   for candidate in native-physical-checkpoint-captured native-physical-restore-proof-attempted \
     native-physical-restore-proof-verified native-physical-recovery-pointer native-physical-recovery-lineage; do
     [[ ! -e "$state_root/$candidate" && ! -L "$state_root/$candidate" ]] || exit 1
@@ -106,7 +106,14 @@ native_observe_qualified() {
     native-physical-recovery-pointer native-physical-recovery-lineage; do
     private_file "$history/$candidate" || exit 1
   done
-  [[ "$(cat "$history/native-upgrade-pending")" = "$qualified_sha $qualified_image $qualified_cluster" ]] || exit 1
+  read -r old_project old_sha old_image old_profile old_cluster extra < "$history/previous-qualification"
+  [[ -z "$extra" && "$old_project" = kaori-app-cloud && "$old_sha" =~ ^[0-9a-f]{40}$ &&
+     "$old_image" =~ ^ghcr\.io/oxy7o/kaori@sha256:[0-9a-f]{64}$ &&
+     "$old_profile" =~ ^[0-9a-f]{64}$ && "$old_cluster" = "$qualified_cluster" &&
+     "$(grep -Fxc "APP_BUILD_SHA=$old_sha" "$history/previous-release.env")" = 1 &&
+     "$(grep -Fxc "KAORI_IMAGE=$old_image" "$history/previous-release.env")" = 1 &&
+     "$(cat "$history/transition")" = "$old_sha $old_image $qualified_sha $qualified_image $qualified_cluster" &&
+     "$(cat "$history/native-upgrade-pending")" = "$qualified_sha $qualified_image $qualified_cluster" ]] || exit 1
   read -r parent_hash proof_hash extra < "$history/native-physical-recovery-lineage"
   [[ -z "$extra" && "$parent_hash" =~ ^[0-9a-f]{64}$ &&
      "$proof_hash" =~ ^[0-9a-f]{64}$ &&
@@ -127,7 +134,8 @@ native_observe_qualified() {
      "$(sha256sum "$derived/SHA256SUMS" | cut -d ' ' -f1)" = "$proof_hash" ]] || exit 1
   read -r captured_digest system_id extra < "$history/native-physical-restore-proof-verified"
   [[ -z "$extra" && "$captured_digest" = "$parent_hash" && "$system_id" =~ ^[0-9]+$ &&
-     "$(cat "$history/native-physical-restore-proof-attempted")" = "$parent_hash $system_id" ]] || exit 1
+     "$(cat "$history/native-physical-restore-proof-attempted")" = "$parent_hash $system_id" &&
+     "$(cat "$history/native-physical-checkpoint-pending")" = "$(cat "$history/previous-qualification") $system_id" ]] || exit 1
   (cd "$physical"; sha256sum -c --status SHA256SUMS) || exit 1
   (cd "$derived"; sha256sum -c --status SHA256SUMS) || exit 1
   # This is a read-only receipt and runtime snapshot, not independent recovery.
