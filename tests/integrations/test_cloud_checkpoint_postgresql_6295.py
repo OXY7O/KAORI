@@ -385,7 +385,9 @@ def test_openbao_preserves_authenticated_operations_during_physical_backup(check
     _assert_checkpoint_version(path, token, initial_version, 'before', phase='before-physical-capture')
 
     try:
-        _assert_physical_capture_witness(engine, application, token, cluster, path, witness, unseal_restore, seal_restore)
+        _assert_physical_capture_witness(
+            engine, application, token, cluster, path, witness, unseal_restore, seal_restore
+        )
     finally:
         application.dispose()
 

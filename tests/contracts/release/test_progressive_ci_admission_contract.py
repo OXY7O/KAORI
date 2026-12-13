@@ -922,14 +922,12 @@ def test_checkpoint_recovery_proof_does_not_take_over_source() -> None:
     assert "'PUT', 'sys/seal', token=root, expected=204, restored=True" in provider
     assert "expected=503, phase='sealed-copy-denial', restored=True" in provider
     assert "'source-after-seal', phase='source-after-copy-seal'" in provider
-    assert "SELECT pg_postmaster_start_time()" in provider
+    assert 'SELECT pg_postmaster_start_time()' in provider
     assert provider.index('_prove_restored_provider(token, cluster, path, restored_version') < provider.index(
         "SET state = 'restored-proven'"
     )
     assert 'PASS: recovered-only writes isolated; restored provider sealed; source continuity verified' in worker
-    assert worker.index('pg_ctl -D "$work/data" -m fast -w -t 15 stop') < worker.index(
-        "SET state = 'verified'"
-    )
+    assert worker.index('pg_ctl -D "$work/data" -m fast -w -t 15 stop') < worker.index("SET state = 'verified'")
     assert '[ ! -S "$restore_socket/.s.PGSQL.55432" ]' in worker
 
 
