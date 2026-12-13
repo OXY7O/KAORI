@@ -49,9 +49,7 @@ def _git(repo: Path, *args: str, check: bool = True) -> subprocess.CompletedProc
         ('.github/ci/fixture.sh', True),
     ],
 )
-def test_native_cloud_candidate_path_policy_uses_real_git(
-    tmp_path: Path, path: str, allowed: bool
-) -> None:
+def test_native_cloud_candidate_path_policy_uses_real_git(tmp_path: Path, path: str, allowed: bool) -> None:
     source = (SERVER / 'native-upgrade.sh').read_text(encoding='utf-8')
     guard = source.split('verify_native_upgrade_candidate() {', 1)[1].split('\n}\n', 1)[0]
     path_block = guard.split('diff --quiet --no-renames "$sha" "$next_sha" -- ', 1)[1].split('||', 1)[0]
@@ -91,9 +89,7 @@ def test_native_adoption_executes_reviewed_candidate_before_writer_drain() -> No
     )
     source = (SERVER / 'native-upgrade.sh').read_text(encoding='utf-8')
     upgrade = source.split('upgrade_native_cloud_candidate() {', 1)[1].split('\n}\n', 1)[0]
-    assert upgrade.index('preflight_native_cloud_upgrade') < upgrade.index(
-        'require_native_cloud_upgrade_admission'
-    )
+    assert upgrade.index('preflight_native_cloud_upgrade') < upgrade.index('require_native_cloud_upgrade_admission')
     assert upgrade.index('require_native_cloud_upgrade_admission') < upgrade.index(
         'capture_native_physical_checkpoint_candidate'
     )
