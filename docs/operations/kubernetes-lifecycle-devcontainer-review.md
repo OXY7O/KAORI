@@ -1144,3 +1144,18 @@ trust record. It requires inventory and credential-view/use permissions. The
 projection is read-only and does not expose provider paths, fingerprints or keys.
 Record presence is not provider currentness, credential proof, SSH trust or Run
 admission. Existing independent evidence and execution gates remain authoritative.
+
+### Plans visual refinement (#5157 / #4801)
+
+Reuse the existing compact resource posture grid for current host references,
+principal-scoped draft/active credential records and active SSH trust records.
+These are counts of committed records, not qualification or execution readiness.
+Retain the precise row statuses, including missing, draft, expired and review
+required. Group the fixed eight technical and two governance gates into Source
+& Target, Technical Evidence and Execution Governance with observed ready/total
+counts. Preserve all gate reasons and the first unmet requirement. Present source,
+remote review and Plan as separate shared operational cards; remote receipt
+visibility still requires Jobs view permission, and access evidence retains its
+existing permission boundary. No provider, source, worker, authorization or
+execution policy changes. Review desktop and mobile, both themes, accessible
+row-group headings, all gate reasons and no horizontal page overflow.

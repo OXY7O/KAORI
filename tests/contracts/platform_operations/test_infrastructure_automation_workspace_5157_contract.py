@@ -278,8 +278,16 @@ def test_selected_source_only_connection_renders_lifecycle_only():
     assert 'automation-readiness-gates-guide' in rendered
     assert 'automation-readiness-evidence-heading' in rendered
     assert 'data-kaori-table-header-actions' in rendered
-    assert rendered.count('>Technical Review</p>') == 8
-    assert rendered.count('>Execution Governance</p>') == 2
+    assert rendered.count('scope="rowgroup"') == 3
+    assert 'Source &amp; Target' in rendered
+    assert 'Technical Evidence' in rendered
+    assert 'Execution Governance' in rendered
+    assert rendered.count('0/4 Ready') == 2
+    assert '0/2 Ready' in rendered
+    assert rendered.index('Source &amp; Target') < rendered.index('Fixture Gate 1')
+    assert rendered.index('Fixture Gate 4') < rendered.index('Technical Evidence')
+    assert rendered.index('Fixture Gate 8') < rendered.index('Execution Governance', rendered.index('Fixture Gate 8'))
+    assert rendered.count('Fixture evidence ') == 10
     assert 'Fixture evidence 10' in rendered
     assert 'Revalidate the exact approved source.' in rendered
     assert 'View Inventory' in rendered
@@ -288,6 +296,15 @@ def test_selected_source_only_connection_renders_lifecycle_only():
     assert 'a' * 40 in rendered
     assert 'data-kaori-pilot-access-progress' in rendered
     assert '3/3 host references recorded' in rendered
+    assert 'data-kaori-pilot-access-summary' in rendered
+    assert rendered.count('0/3') == 3
+    assert 'Draft or active records' in rendered
+    assert 'Active records only' in rendered
+    assert 'No Current Record' in rendered
+    assert 'No Record' in rendered
+    assert rendered.index('aria-label="Immutable Git Source"') < rendered.index(
+        'aria-label="Remote Preflight Review"'
+    ) < rendered.index('aria-label="Immutable Plan"')
     assert 'pilot-3' in rendered
     assert 'Execution Not Admitted' in rendered
 

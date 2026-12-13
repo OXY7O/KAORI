@@ -372,7 +372,7 @@
                         {% set readiness_actions %}
                             {{ integration_status("blocked", "Cluster Mutation Not Admitted", display="text") }}
                         {% endset %}
-                        {{ table_ui.inventory_block_header('clipboard-check', 'Readiness Gates', 'Inspect all committed review and execution prerequisites for the selected connection.',
+                        {{ table_ui.inventory_block_header('clipboard-check', 'Readiness Gates', 'Review the source, technical evidence and independent execution prerequisites.',
                                                 'infrastructure-automation-gates-loading', 'Loading readiness evidence', none, header_actions=readiness_actions,
                                                 guide=info_tip.render('automation-readiness-gates-guide', 'Readiness & Execution Governance',
                                                 'Eight technical review gates and two execution governance gates have separate meanings.',
@@ -387,20 +387,37 @@
                                             <th scope="col" class="{{ table_ui.header_cell_classes() }}">Evidence</th>
                                         </tr>
                                     </thead>
-                                    <tbody class="{{ table_ui.body_classes() }}">
-                                        {% for gate in details.preflight.gates %}
-                                            {% set review_gate = loop.index <= details.preflight.review_required_gates %}
-                                            <tr class="{{ table_ui.row_classes() }}">
-                                                <th scope="row" class="{{ table_ui.cell_classes() }}">
-                                                    {{ table_ui.title_cell(gate.title, 'Technical Review' if review_gate else 'Execution Governance', 'clipboard-check' if review_gate else 'shield-check') }}
-                                                </th>
-                                                <td class="{{ table_ui.cell_classes() }}">{{ integration_status('normal' if gate.state == 'ready' else 'warning', gate.state|replace('_', ' ') |title, display='text') }}</td>
-                                                <td class="{{ table_ui.cell_classes() }}">
-                                                    <p class="break-words text-sm leading-5 text-content-secondary">{{ gate.reason }}</p>
-                                                </td>
-                                            </tr>
-                                        {% endfor %}
-                                    </tbody>
+                                    {% set review_count = details.preflight.review_required_gates %}
+                                    {% set gate_groups = [
+                                        ('Source & Target', details.preflight.gates[:4], true),
+                                        ('Technical Evidence', details.preflight.gates[4:review_count], true),
+                                        ('Execution Governance', details.preflight.gates[review_count:], false)
+                                    ] %}
+                                    {% for group_title, gates, review_gate in gate_groups %}
+                                        {% if gates %}
+                                            <tbody class="{{ table_ui.body_classes() }}">
+                                                <tr class="bg-surface-subtle">
+                                                    <th scope="rowgroup" colspan="3" class="{{ table_ui.cell_classes() }}">
+                                                        <div class="flex flex-wrap items-center justify-between gap-2">
+                                                            <span class="text-sm font-semibold text-content-primary">{{ group_title }}</span>
+                                                            {{ table_label.metadata_label((gates|selectattr('state', 'equalto', 'ready')|list|length) ~ '/' ~ (gates|length) ~ ' Ready') }}
+                                                        </div>
+                                                    </th>
+                                                </tr>
+                                                {% for gate in gates %}
+                                                    <tr class="{{ table_ui.row_classes() }}">
+                                                        <th scope="row" class="{{ table_ui.cell_classes() }}">
+                                                            {{ table_ui.title_cell(gate.title, '', 'clipboard-check' if review_gate else 'shield-check') }}
+                                                        </th>
+                                                        <td class="{{ table_ui.cell_classes() }}">{{ integration_status('normal' if gate.state == 'ready' else ('warning' if gate.state == 'blocked' else 'unknown'), gate.state|replace('_', ' ') |title, display='indicator') }}</td>
+                                                        <td class="{{ table_ui.cell_classes() }}">
+                                                            <p class="break-words text-sm leading-5 text-content-secondary">{{ gate.reason }}</p>
+                                                        </td>
+                                                    </tr>
+                                                {% endfor %}
+                                            </tbody>
+                                        {% endif %}
+                                    {% endfor %}
                                 </table>
                             </div>
                         {% else %}
@@ -410,44 +427,45 @@
                             {% endwith %}
                         {% endif %}
                     </section>
-                    {{ section_intro.render('Readiness Evidence', 'Review the source revision, Plan currentness and remote preflight receipt.', 'automation-readiness-evidence-heading') }}
-                    <section class="{{ section_card.shell_classes() }}"
+                    {{ section_intro.render('Readiness Evidence', 'Follow the committed source, remote review and immutable Plan checkpoints.', 'automation-readiness-evidence-heading') }}
+                    {% set show_remote_review = details.can_jobs and details.remote_review %}
+                    <section class="grid min-w-0 gap-4 {{ 'xl:grid-cols-3' if show_remote_review else 'lg:grid-cols-2' }}"
                              aria-labelledby="automation-readiness-evidence-heading">
-                        <div class="grid gap-px bg-outline-subtle lg:grid-cols-2">
-                            <section class="min-w-0 bg-surface-card">
-                                {{ integration_ui.section_header('git-commit-horizontal', 'Immutable Git Source', 'Committed source revision and validation posture.') }}
-                                <div class="px-5 py-4">
-                                    <p class="text-xs text-content-muted">Source Revision</p>
-                                    <p class="mt-1 break-all font-mono text-xs text-content-primary">{{ details.source_revision or 'Not Recorded' }}</p>
-                                    <p class="mt-2 text-xs leading-5 text-content-secondary">Git validation is separate from worker and SSH admission.</p>
-                                </div>
-                            </section>
-                            <section class="min-w-0 bg-surface-card">
-                                {{ integration_ui.section_header('file-check-2', 'Immutable Plan', 'Committed review-only Plan currentness.') }}
-                                <div class="px-5 py-4">
-                                    <p class="text-sm font-semibold text-content-primary">{{ plan_label }}</p>
-                                    <p class="mt-1 text-xs leading-5 text-content-secondary">{{ details.plan.description }}</p>
-                                    <p class="mt-2 text-xs text-content-muted">A review-only Plan is not permission to execute Kubespray.</p>
-                                </div>
-                            </section>
-                        </div>
-                        {% if details.can_jobs and details.remote_review %}
-                            <section class="border-t border-outline-subtle"
+                        <section class="{{ section_card.shell_classes('min-w-0') }}" aria-label="Immutable Git Source">
+                            {{ integration_ui.section_header('git-commit-horizontal', 'Immutable Git Source', 'Reviewed Git revision.') }}
+                            <div class="px-5 py-4">
+                                {{ integration_status('normal' if details.source_state == 'checked' else 'warning', 'Source Checked' if details.source_state == 'checked' else 'Validation Required', display='indicator') }}
+                                <p class="mt-2 text-xs font-semibold text-content-secondary">Source Revision</p>
+                                <p class="mt-1 break-all font-mono text-xs text-content-primary">{{ details.source_revision or 'Not Recorded' }}</p>
+                                <p class="mt-2 text-sm leading-5 text-content-secondary">Git validation does not establish worker or SSH admission.</p>
+                            </div>
+                        </section>
+                        {% if show_remote_review %}
+                            <section class="{{ section_card.shell_classes('min-w-0') }}"
+                                     aria-label="Remote Preflight Review"
                                      data-kaori-remote-review-evidence>
-                                {% set remote_status %}
-                                    {{ integration_status(details.remote_review.tone, details.remote_review.label, display="text") }}
+                                {% set remote_guide %}
                                     {{ info_tip.render('infrastructure-automation-remote-review-guide', 'Review Evidence Boundary',
                                                                         'Historical review evidence never authorizes remote execution or Kubernetes mutation.',
                                                                         ['Current credential grant, host trust and worker admission must be requalified independently.',
                                                                         'Actual SSH, native runtime attestation and full preflight are separate evidence.'],
                                                                         variant='guide') }}
                                 {% endset %}
-                                {{ integration_ui.section_header('server-cog', 'Remote Preflight Review', 'Committed remote worker review receipt.', action_html=remote_status) }}
+                                {{ integration_ui.section_header('server-cog', 'Remote Preflight Review', 'Committed worker review receipt.', title_extra=remote_guide) }}
                                 <div class="px-5 py-4">
-                                    <p class="text-xs leading-5 text-content-secondary">{{ details.remote_review.description }}</p>
+                                    {{ integration_status(details.remote_review.tone, details.remote_review.label, display='indicator') }}
+                                    <p class="mt-2 text-sm leading-5 text-content-secondary">{{ details.remote_review.description }}</p>
                                 </div>
                             </section>
                         {% endif %}
+                        <section class="{{ section_card.shell_classes('min-w-0') }}" aria-label="Immutable Plan">
+                            {{ integration_ui.section_header('file-check-2', 'Immutable Plan', 'Review-only Plan currentness.') }}
+                            <div class="px-5 py-4">
+                                {{ integration_status(plan_tone, plan_label, display='indicator') }}
+                                <p class="mt-2 text-sm leading-5 text-content-secondary">{{ details.plan.description }}</p>
+                                <p class="mt-2 text-xs leading-5 text-content-muted">A review-only Plan does not authorize execution.</p>
+                            </div>
+                        </section>
                     </section>
                 {% elif active_tab == 'inventory' %}
                     {{ section_intro.render('Hosts & Inventories', 'Review registered Linux hosts and their intended inventory roles.', 'automation-hosts-heading') }}
