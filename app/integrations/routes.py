@@ -299,7 +299,11 @@ def _ansible_source_form(connection: IntegrationInstance | None = None) -> Respo
         else:
             try:
                 values = form.to_input()
-                if ee_reference_only and connection is not None and not initial_ee_reference_values_allowed(connection, values):
+                if (
+                    ee_reference_only
+                    and connection is not None
+                    and not initial_ee_reference_values_allowed(connection, values)
+                ):
                     raise ValueError('Only the initial EE reference may change.')
             except ValueError:
                 _ansible_registration_feedback(

@@ -218,7 +218,7 @@ def initial_ee_reference_update_allowed(connection: IntegrationInstance) -> bool
 def initial_ee_reference_values_allowed(connection: IntegrationInstance, values: AnsibleConnectionInput) -> bool:
     """Exact persisted identity and compatibility; only a first nonempty reference may differ."""
     metadata = connection.metadata_json or {}
-    return values.execution_environment_digest is not None and values.fingerprint_fields() == {
+    expected = {
         'name': connection.name,
         'description': connection.description or None,
         'environment': connection.environment,
@@ -230,6 +230,7 @@ def initial_ee_reference_values_allowed(connection: IntegrationInstance, values:
         'kubespray_release': metadata.get('kubespray_release'),
         'execution_environment_digest': values.execution_environment_digest,
     }
+    return values.execution_environment_digest is not None and values.fingerprint_fields() == expected
 
 
 def update_source_connection(
