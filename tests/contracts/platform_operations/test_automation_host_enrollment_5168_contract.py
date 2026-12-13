@@ -224,8 +224,20 @@ def test_host_registration_form_renders_scoped_context_and_accessible_feedback(i
     assert ('aria-describedby="ssh_port-help"' in rendered) is invalid_port
     assert 'Registration Boundary' in rendered
     assert rendered.count('type="submit"') == 1
-    assert ('xl:items-stretch' in rendered) is not invalid_port
-    assert ('xl:justify-between' in rendered) is not invalid_port
+    form_tag = rendered.split('<form ', 1)[1].split('>', 1)[0]
+    rail_tag = rendered.split('<aside ', 1)[1].split('>', 1)[0]
+    assert ('xl:items-stretch' in form_tag) is not invalid_port
+    assert ('xl:items-start' in form_tag) is invalid_port
+    assert ('xl:justify-between' in rail_tag) is not invalid_port
+    assert ('xl:sticky' in rail_tag) is invalid_port
+    assert (
+        '<span class="block">Only approved non-production connections and Control Plane or Worker roles are accepted.</span>'
+        in rendered
+    )
+    assert (
+        '<span class="block">Host registration does not establish SSH trust or enable Provision/Run; '
+        'separate admission is required.</span>' in rendered
+    )
     assert ('Registration Unsuccessful' in rendered) is invalid_port
     if invalid_port:
         assert 'role="alert"' in rendered

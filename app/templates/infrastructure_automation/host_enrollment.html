@@ -109,7 +109,11 @@
                             {% if edit_mode %}
                                 {{ operational_callout.render('Plan Review Required', 'Inventory changes alter the fingerprint. Re-review any previous Plan; automatic Plan invalidation is not yet available. SSH and Run remain blocked.', icon='clipboard-check', tone='warning', variant='semantic', compact_message=true) }}
                             {% else %}
-                                {{ operational_callout.render('Registration Boundary', 'Only approved non-production connections and Control Plane or Worker roles are accepted. Registration does not establish SSH trust or enable Provision/Run.', icon='shield-check', tone='info', variant='semantic', compact_message=true) }}
+                                {% set registration_boundary %}
+                                    <span class="block">Only approved non-production connections and Control Plane or Worker roles are accepted.</span>
+                                    <span class="block">Host registration does not establish SSH trust or enable Provision/Run; separate admission is required.</span>
+                                {% endset %}
+                                {{ operational_callout.render('Registration Boundary', registration_boundary, icon='shield-check', tone='info', variant='semantic', compact_message=true) }}
                             {% endif %}
                         </div>
                     </section>
