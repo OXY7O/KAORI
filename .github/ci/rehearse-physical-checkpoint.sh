@@ -213,9 +213,12 @@ if [ "$mode" = 2 ]; then
     done
     printf '%s\n' 'PASS: isolated OpenBao unsealed with original synthetic custody and authenticated the captured witness'
     printf '%s\n' 'PASS: captured KV version matched the restored application reference; newer source version was absent'
+    printf '%s\n' 'PASS: recovered-only writes isolated; restored provider sealed; source continuity verified'
 fi
 phase=restore-cleanup
 pg_ctl -D "$work/data" -m fast -w -t 15 stop
+[ ! -S "$restore_socket/.s.PGSQL.55432" ]
+[ "$(source_sql -At -d checkpoint_fixture -c 'SELECT pg_is_in_recovery()')" = f ]
 printf '%s\n' 'PASS: socket-only restore, WAL replay across two databases, source separation and role scope'
 if [ "$mode" = 2 ]; then
     source_sql -d checkpoint_fixture -c "UPDATE physical_fixture.continuity SET state = 'verified' WHERE id = 1 AND state = 'restored-proven'"
