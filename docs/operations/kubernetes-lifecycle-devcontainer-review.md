@@ -234,6 +234,28 @@ open SSH, retrieve credentials or produce a signature. The stock
 Dev Container runServices do not start the dedicated automation worker;
 do not repurpose another queue or treat a web shell as worker attestation.
 
+### Source-only host access reference preparation (#6403)
+
+The internal create-only reference writer accepts an explicit
+`allow_source_only_preparation=True` only through the existing local
+security-review transaction gate (Development, PostgreSQL READ COMMITTED,
+explicit review flag). The selected connection must satisfy the existing
+source-only inventory predicate. Canonical actor permissions, exact active
+mount scope, observed credential version, host revision and mandatory audit
+remain required. The reference fingerprint is unchanged for equivalent
+enabled/source-only metadata. No public caller is enabled; the default
+bound-reference and credential-use checks remain enabled-only. This slice
+does not yet converge grant/trust preparation or establish material use,
+SSH trust, independent approval or runtime activation.
+
+Run the existing reference and writer regressions:
+```bash
+python -m pytest -q \
+  tests/integrations/test_host_access_reference_5162.py \
+  tests/integrations/test_governed_host_access_binding_5162.py \
+  tests/integrations/test_host_access_binding_persistence_5162.py
+```
+
 ### Independent runtime admission evidence (#4799)
 
 The internal admission reader verifies an independent signed decision against
