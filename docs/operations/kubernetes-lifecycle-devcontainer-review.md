@@ -1042,3 +1042,41 @@ by itself. Audit retention, canonical revision ancestry, concurrent
 consumption, independent revocation and continuing admitted currentness
 must be qualified before a permanent grant transition. No new migration,
 issuer, task, provider access or live execution is introduced.
+
+## Worker artifact qualification checkpoint (#6394)
+
+A source-only diagnostic returning `ee_digest_unqualified` with a null committed
+EE digest is an artifact prerequisite, not SSH or RBAC failure. Do not install
+Docker inside the Dev Container merely to satisfy it, set a synthetic digest,
+enable the connection, remove registered hosts, or bypass dependent
+configuration revision guards.
+
+The issue-scoped Ansible Worker Pilot Preflight on
+`kaori/issue-6394-worker-artifact-qualification` reuses the existing isolated
+worker image build, non-root identity, native callback and watchdog checks,
+and the canonical CI toolchain for HIGH/CRITICAL fixable vulnerability scan
+and SPDX SBOM. It separately checks the exact reviewed Kubernetes profile
+`63db48309cbb6d261c27cf54f60bfe885a21f770`; the existing immutable localhost
+pilot source remains unchanged. It retains the actual tested Docker archive,
+SBOM, checksums and unsigned candidate JSON as a short-lived (three-day)
+Actions artifact. The candidate JSON records the image **configuration ID**,
+not the registry manifest digest. This workflow has contents-read permission
+only and does not publish an image or admit execution.
+
+Review all jobs on the exact source/run attempt, not just the artifact upload.
+The proposed separate worker package `ghcr.io/oxy7o/kaori-automation-worker`
+requires confirmed organization package policy and separately reviewed
+publication authority. Publication must independently verify the exact
+candidate, registry manifest digest, signature, SBOM and provenance; a rebuilt
+image is a different candidate and must repeat qualification. A short-lived
+Actions artifact is not durable registry evidence. If it expires, qualify a new
+candidate. Do not use the Application RC digest, archive checksum or Docker
+configuration ID as an EE digest. The exact isolated PostgreSQL activation
+cases remain required under the existing CI fixture.
+
+After artifact publication and independent verification, use governed
+configuration revision (#5453) to bind the verified manifest digest while
+preserving connection/host identity and history. Independent deployment
+measurement (#5471), provider inventory, credentials, SSH trust and runtime
+activation remain separate gates. No target SSH, provider material access,
+runtime activation or Kubernetes mutation is authorized by #6394.
