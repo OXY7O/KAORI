@@ -216,7 +216,18 @@ def test_selector_renders_same_tab_links_cancel_and_paginated_filters(internal_t
     assert 'Separate worker admission' in rendered
     assert 'Cancel' in rendered
     assert 'Add Connection' in rendered
-    assert 'Select Connection</' not in rendered
+    assert 'automation-select-connection-heading' in rendered
+    assert 'Choose the automation scope for' in rendered
+    summary = rendered.index('data-kaori-automation-selector-summary')
+    heading = rendered.index('automation-select-connection-heading')
+    registry = rendered.index('data-kaori-automation-connection-registry')
+    assert summary < heading < registry
+    assert summary < rendered.index('data-kaori-automation-current-selection') < registry
+    assert summary < rendered.index('data-kaori-automation-selector-posture') < registry
+    assert 'Registered Connections' in rendered[summary:registry]
+    assert 'Matching Connections' in rendered[summary:registry]
+    assert 'Current Environment' in rendered[summary:registry]
+    assert 'Selection does not authorize execution' in rendered[summary:registry]
     assert 'Clear Filters' in rendered
     assert 'name="environment"' in rendered
     assert 'name="choose_scope" value="1"' in rendered
@@ -262,7 +273,9 @@ def test_multi_connection_entry_requires_explicit_selection(monkeypatch):
         ('inventory', None, None),
     ],
 )
-def test_unfiltered_registry_header_actions_render_with_public_component_api(internal_tab, selected_id, expected_action):
+def test_unfiltered_registry_header_actions_render_with_public_component_api(
+    internal_tab, selected_id, expected_action
+):
     app = create_app('testing')
     current = _connection(11, 'Current source')
     with app.test_request_context('/platform-operations/infrastructure-automation/'):
@@ -290,4 +303,8 @@ def test_unfiltered_registry_header_actions_render_with_public_component_api(int
         assert 'Cancel' not in rendered
         assert 'All Profiles' not in rendered
     assert ('data-kaori-automation-current-selection' in rendered) is (selected_id is not None)
+    selecting = internal_tab != 'connections'
+    assert ('data-kaori-automation-selector-summary' in rendered) is selecting
+    assert ('automation-select-connection-heading' in rendered) is selecting
+    assert ('No Connection Selected' in rendered) is (selecting and selected_id is None)
     assert 'data-kaori-infrastructure-automation-detail' not in rendered
