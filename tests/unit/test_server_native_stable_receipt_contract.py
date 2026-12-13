@@ -1148,3 +1148,75 @@ verify_native_cloud_stable_prior_history "$proof" "$rc_binding"
         timeout=10,
     )
     assert result.returncode == (0 if fault == 'valid' else 1), result.stderr
+
+
+@pytest.mark.parametrize(
+    'fault', ['missing-args', 'wrong-digest', 'wrong-version', 'wrong-target', 'same-evidence', 'bad-run']
+)
+def test_stable_observation_entrypoint_rejects_invalid_input_before_preflight(fault: str) -> None:
+    script = r"""
+set -Eeuo pipefail
+entrypoint="$1"
+fault="$2"
+export KAORI_DEPLOY_ENV_FILE=/etc/kaori/targets/kaori-app-cloud/deploy.env
+image=ghcr.io/oxy7o/kaori@sha256:$(printf 'a%.0s' {1..64})
+sha=$(printf 'b%.0s' {1..40})
+main=$(printf 'c%.0s' {1..40})
+prior=$(printf 'd%.0s' {1..64})
+fresh=$(printf 'e%.0s' {1..64})
+version=v0.3.0
+run=123
+production=https://github.com/OXY7O/KAORI/issues/5117#issuecomment-111
+recovery=https://github.com/OXY7O/KAORI/issues/5117#issuecomment-222
+edge=https://github.com/OXY7O/KAORI/issues/5117#issuecomment-333
+case "$fault" in
+  missing-args) exec bash "$entrypoint" --native-cloud-stable-observe "$image" "$sha" "$version" ;;
+  wrong-digest) image=foreign ;;
+  wrong-version) version=v0.4.0 ;;
+  wrong-target) export KAORI_DEPLOY_ENV_FILE=/etc/kaori/targets/kaori-app-uat-fixture/deploy.env ;;
+  same-evidence) recovery="$production" ;;
+  bad-run) run=0 ;;
+esac
+exec bash "$entrypoint" --native-cloud-stable-observe "$image" "$sha" "$version" 0.3.0 v0.3.0-rc.27 \
+  "$main" "$prior" "$fresh" "$run" 1 "$production" "$recovery" "$edge"
+"""
+    result = subprocess.run(
+        [
+            'bash',
+            '-c',
+            script,
+            'stable-cli',
+            str(ROOT / 'deploy/server/deploy.sh'),
+            fault,
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=10,
+    )
+    assert result.returncode == 1
+    assert 'Usage:' in result.stderr or 'exact private Cloud stable observation identity required' in result.stderr
+    assert 'native server preflight' not in result.stderr
+
+
+def test_stable_observation_route_is_read_only_and_not_delegated_to_dev() -> None:
+    server = ROOT / 'deploy/server'
+    deploy = (server / 'deploy.sh').read_text(encoding='utf-8')
+    lifecycle = (server / 'native-lifecycle.sh').read_text(encoding='utf-8')
+    dispatcher = (server / 'native-cloud-delivery.sh').read_text(encoding='utf-8')
+    recovery = (server / 'native-recovery.sh').read_text(encoding='utf-8')
+    assert '--native-cloud-stable-observe|' in deploy
+    assert '--native-cloud-stable-observe' not in dispatcher
+    assert 'stable_observe_args=("${@:4:10}")' in lifecycle
+    route = lifecycle.rsplit('--native-cloud-stable-observe)', 1)[1].split(';;', 1)[0]
+    assert 'require_qualified' in route
+    assert 'observe_native_cloud_stable_runtime' in route
+    assert 'verify_all' not in route
+    assert 'existing lifecycle lock required for Cloud observation or upgrade' in lifecycle
+    assert lifecycle.index('flock -n 8') < lifecycle.index('observe_native_cloud_stable_runtime')
+    assert recovery.index("flock -n 9 || fail 'source lifecycle is active'") < recovery.index(
+        'stable source transition pending; ordinary recovery cannot claim source custody'
+    )
+    assert recovery.index('stable source transition pending; ordinary recovery cannot claim source custody') < recovery.index(
+        '# Write source fence while holding its lock'
+    )
