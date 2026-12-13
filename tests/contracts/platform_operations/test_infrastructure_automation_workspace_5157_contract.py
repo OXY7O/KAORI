@@ -286,7 +286,6 @@ def test_selected_source_only_connection_renders_lifecycle_only():
     assert 'connection_id=11' in rendered
     assert 'No review receipt.' in rendered
     assert 'a' * 40 in rendered
-
     assert 'data-kaori-pilot-access-progress' in rendered
     assert '3/3 host references recorded' in rendered
     assert 'pilot-3' in rendered

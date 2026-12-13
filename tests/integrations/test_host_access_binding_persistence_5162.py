@@ -1215,3 +1215,35 @@ def test_pilot_access_progress_reads_committed_records_without_granting_authorit
     db.session.commit()
     changed = committed_pilot_access_progress(connection, actor_id=actor)
     assert changed is not None and changed['reference_count'] == 2
+
+
+def test_pilot_access_grant_record_is_principal_and_operation_scoped(binding_store):
+    from app.infrastructure_automation.pilot_access_progress import _grant_record
+
+    actor, checker, intent, validity = _credential_request(binding_store)
+    policy = credential_grants.request_automation_credential_grant(
+        actor_user_id=checker,
+        principal_user_id=actor,
+        intent=intent,
+        validity=validity,
+        reason_code='operational_access',
+    )
+    binding = AutomationHostAccessBinding.query.one()
+    kwargs = {
+        'connection_id': intent.connection_id,
+        'host_id': intent.host_id,
+        'source': SOURCE_CANDIDATE_SHA,
+        'operation': READ_ONLY_FACTS_OPERATION,
+        'now': datetime.now(UTC),
+    }
+    assert _grant_record(binding, actor_id=actor, **kwargs) == 'Draft Recorded'
+    assert _grant_record(binding, actor_id=checker, **kwargs) == 'No Current Record'
+    assert _grant_record(
+        binding,
+        actor_id=actor,
+        **dict(kwargs, source=REMOTE_CANDIDATE_SHA, operation=REMOTE_PLAYBOOK),
+    ) == 'No Current Record'
+    assert _grant_record(
+        binding, actor_id=actor, **dict(kwargs, now=validity.effective_until + timedelta(seconds=1))
+    ) == 'No Current Record'
+    assert policy.revisions[0].lifecycle_status == 'draft'

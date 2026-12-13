@@ -24,6 +24,7 @@ def _grant_record(
     *,
     actor_id: int,
     connection_id: int,
+    host_id: str,
     source: str,
     operation: str,
     now: datetime,
@@ -43,6 +44,7 @@ def _grant_record(
             policy.scope_level == 'automation_credential',
             target.ansible_connection_id == connection_id,
             target.assignment_id == binding.assignment_id,
+            target.host_id == host_id,
             target.host_revision == binding.host_revision,
             target.reference_fingerprint == binding.reference_fingerprint,
             target.secret_representation_id == binding.secret_representation_id,
@@ -86,12 +88,14 @@ def committed_pilot_access_progress(connection: IntegrationInstance, *, actor_id
         binding = db.session.get(AutomationHostAccessBinding, assignment.id)
         matching = binding is not None and binding.host_revision == host_revision(assignment)
         local = remote = 'Reference Required'
-        trust = 'No Record'
+        trust = 'Reference Required'
         if binding is not None and matching:
+            trust = 'No Record'
             local = _grant_record(
                 binding,
                 actor_id=actor_id,
                 connection_id=connection.id,
+                host_id=assignment.host_id,
                 source=SOURCE_CANDIDATE_SHA,
                 operation=READ_ONLY_FACTS_OPERATION,
                 now=now,
@@ -100,6 +104,7 @@ def committed_pilot_access_progress(connection: IntegrationInstance, *, actor_id
                 binding,
                 actor_id=actor_id,
                 connection_id=connection.id,
+                host_id=assignment.host_id,
                 source=REMOTE_CANDIDATE_SHA,
                 operation=REMOTE_PLAYBOOK,
                 now=now,
