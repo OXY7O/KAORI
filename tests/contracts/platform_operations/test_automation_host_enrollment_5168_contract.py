@@ -224,6 +224,8 @@ def test_host_registration_form_renders_scoped_context_and_accessible_feedback(i
     assert ('aria-describedby="ssh_port-help"' in rendered) is invalid_port
     assert 'Registration Boundary' in rendered
     assert rendered.count('type="submit"') == 1
+    assert ('xl:items-stretch' in rendered) is not invalid_port
+    assert ('xl:justify-between' in rendered) is not invalid_port
     assert ('Registration Unsuccessful' in rendered) is invalid_port
     if invalid_port:
         assert 'role="alert"' in rendered
@@ -372,6 +374,8 @@ def test_edit_host_reuses_registration_form_without_retirement_dialog():
     assert 'Edit Linux Host' in rendered
     assert 'Save Host Changes' in rendered
     assert 'Host Update Flow' in rendered
+    assert 'xl:items-stretch' in rendered
+    assert 'xl:justify-between' in rendered
     assert 'xl:col-span-8' in rendered and 'xl:col-span-4' in rendered
     assert 'data-kaori-native-dialog' not in rendered
     assert 'Retire Host' not in rendered
@@ -379,7 +383,6 @@ def test_edit_host_reuses_registration_form_without_retirement_dialog():
     assert 'automation-host-role-guide' in rendered
     assert 'automation-host-configuration-guide' not in rendered
     assert rendered.count('type="submit"') == 1
-
 
 
 def test_registry_retirement_dialog_renders_committed_target_and_revision():
@@ -398,7 +401,7 @@ def test_registry_retirement_dialog_renders_committed_target_and_revision():
     assert 'pattern="control-01"' in rendered
     assert 'name="csrf_token" value="test-csrf"' in rendered
     assert 'name="expected_revision"' in rendered and 'value="committed-revision"' in rendered
-    assert 'Does not modify or delete the remote machine.' in rendered
+    assert 'Retires inventory only; audit retained, host unchanged; re-review Plans.' in rendered
     assert 'Selected Host' in rendered
     assert 'Confirm Retirement' in rendered
     assert 'Retirement Impact' in rendered
