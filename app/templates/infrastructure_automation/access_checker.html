@@ -17,11 +17,14 @@
                 </div>
             </div>
         </section>
-        <section class="{{ table_ui.block_classes() }}" aria-label="Independent access preparation">
+        <section class="{{ table_ui.block_classes() }}"
+                 aria-label="Independent access preparation">
             <div class="space-y-2 px-5 py-4">
                 <h2 class="text-base font-semibold text-content-primary">Local Credential and SSH Trust</h2>
                 <p class="text-sm text-content-secondary">Independent issuer and console evidence must already exist. Your own requests cannot be approved here.</p>
-                {% if not fresh %}<p role="status" class="text-sm text-content-secondary">Sign out and sign in again before submitting a checker decision.</p>{% endif %}
+                {% if not fresh %}
+                    <p role="status" class="text-sm text-content-secondary">Sign out and sign in again before submitting a checker decision.</p>
+                {% endif %}
             </div>
             {% if rows %}
                 <div class="overflow-x-auto">

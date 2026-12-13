@@ -8,10 +8,6 @@
          data-kaori-pilot-access-progress>
     {% set pilot_access = details.pilot_access %}
     {% set pilot_actions %}
-        {% if pilot_access.checker_available is defined and pilot_access.checker_available %}
-            <a href="{{ url_for('platform_operations.infrastructure_automation_hosts.access_checker', connection_id=details.connection.id) }}"
-               class="{{ action_button.classes('secondary') }}">Access Checker</a>
-        {% endif %}
         {{ integration_status("warning", "Execution Not Admitted", display="text") }}
     {% endset %}
     {{ table_ui.inventory_block_header('shield-check', 'Pilot Access Evidence',

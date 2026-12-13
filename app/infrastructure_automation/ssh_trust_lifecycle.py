@@ -316,7 +316,7 @@ def _activate_host_console_trust(
 ) -> int:
     """Append local active trust only from exact independently signed console evidence.
 
-    The internal caller supplies authenticated verifier identity. No public
+    The authenticated caller supplies verifier identity. No general-purpose
     writer, material retrieval, known_hosts creation or SSH is enabled.
     """
     committed = False
@@ -339,6 +339,9 @@ def _activate_host_console_trust(
                 or revision.revision_number != expected_policy_revision
                 or revision.requested_by_user_id != requester_id
                 or verifier_id == policy.principal_user_id
+                or not lock_explicit_permissions(
+                    verifier_id, {'integrations.manage', 'inventory.view', 'secrets_pki.view', 'roles.manage', 'users.manage'}
+                )
             ):
                 raise SSHTrustTransitionDenied('SSH trust activation is unavailable.')
             approved = review_source_only_credential_grant(

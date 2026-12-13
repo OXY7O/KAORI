@@ -17,6 +17,7 @@ from app.extensions.db import db
 from app.infrastructure_automation.host_enrollment import host_revision
 from app.infrastructure_automation.host_registry import preview_inventory_intent
 from app.infrastructure_automation.kubernetes.committed_preflight import committed_kubespray_preflight
+from app.infrastructure_automation.kubernetes.inventory_document import is_source_only_inventory_preparation
 from app.infrastructure_automation.kubernetes.inventory_receipt import committed_inventory_receipt_review
 from app.infrastructure_automation.kubernetes.plan_currentness import committed_kubespray_plan_currentness
 from app.infrastructure_automation.kubernetes.source_policy import committed_source_state
@@ -231,6 +232,7 @@ def build_automation_workspace(
     can_inventory: bool = False,
     access_actor_id: int | None = None,
     can_request_drafts: bool = False,
+    can_check_access: bool = False,
 ) -> dict[str, Any]:
     """Return a permission-scoped, server-paginated operational projection."""
     search = _bounded_query(query)
@@ -296,6 +298,7 @@ def build_automation_workspace(
             if can_inventory
             else None,
             'inventory_store': committed_inventory_receipt_review(selected).presentation() if can_inventory else None,
+            'checker_available': can_check_access and is_source_only_inventory_preparation(selected),
             'pilot_access': committed_pilot_access_progress(
                 selected, actor_id=access_actor_id, can_request_drafts=can_request_drafts
             )

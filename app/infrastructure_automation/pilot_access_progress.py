@@ -176,6 +176,5 @@ def committed_pilot_access_progress(
     return {
         'rows': rows,
         'reference_count': sum(row['reference'] == 'Recorded' for row in rows),
-        'checker_available': allow_drafts,
         'execution_authorized': False,
     }

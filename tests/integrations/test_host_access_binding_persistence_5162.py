@@ -1394,3 +1394,75 @@ def test_authenticated_pilot_draft_handler_records_exact_self_scope(request, mon
     assert Notification.query.filter_by(event_type='access_scope_grant_requested').count() == 1
     assert SecretCredentialIssuerRevision.query.count() == AutomationHostTrustRevision.query.count() == 0
     assert db.session.get(IntegrationInstance, intent.connection_id).enabled is False
+
+
+def test_local_access_checker_rejects_self_stale_csrf_and_unfresh_requests(binding_store, monkeypatch):
+    from inspect import unwrap
+    from types import SimpleNamespace
+
+    from werkzeug.exceptions import HTTPException
+
+    from app.infrastructure_automation import host_routes
+
+    actor, _, intent, validity = _credential_request(binding_store)
+    monkeypatch.setenv('APP_ENV', 'development')
+    monkeypatch.setenv('KAORI_LOCAL_AUTOMATION_SECURITY_REVIEW', '1')
+    monkeypatch.setitem(current_app.config, 'APP_ENV', 'development')
+    monkeypatch.setitem(current_app.config, 'WTF_CSRF_ENABLED', False)
+    monkeypatch.setattr(credential_grants, 'begin_security_review_transaction', lambda: None)
+    connection = db.session.get(IntegrationInstance, intent.connection_id)
+    connection.enabled = False
+    connection.readiness_status = 'validation_required'
+    connection.metadata_json = dict(connection.metadata_json, execution_enabled=False, mutation_authorized=False)
+    db.session.commit()
+    checker_id = binding_store[1]
+    policy = credential_grants.request_automation_credential_grant(
+        actor_user_id=actor,
+        principal_user_id=actor,
+        intent=intent,
+        validity=validity,
+        reason_code='operational_access',
+        allow_source_only_preparation=True,
+    )
+    policy_id = policy.id
+    db.session.remove()
+    calls = []
+    checker = SimpleNamespace(id=checker_id, auth_session_issued_at=datetime.now(UTC))
+    monkeypatch.setattr(host_routes, 'current_user', checker)
+    monkeypatch.setattr(host_routes, 'login_fresh', lambda: True)
+    monkeypatch.setattr(host_routes, 'approve_source_only_credential_grant', lambda **kwargs: calls.append(kwargs))
+    monkeypatch.setattr(host_routes, 'record_source_only_console_trust', lambda **kwargs: pytest.fail('Trust writer reached'))
+    monkeypatch.setattr(host_routes, 'queue_transient_feedback', lambda **kwargs: None)
+    monkeypatch.setattr(host_routes, 'url_for', lambda *args, **kwargs: '/checker')
+    handler = unwrap(host_routes.access_checker)
+    data = {'operation': 'approve', 'policy_id': policy_id, 'revision': '1', 'trust_revision': '0'}
+
+    def reject(values, status):
+        with current_app.test_request_context('/checker', method='POST', data=values):
+            with pytest.raises(HTTPException) as denial:
+                handler(intent.connection_id)
+            assert denial.value.code == status
+        db.session.rollback()
+
+    reject({**data, 'revision': '2'}, 409)
+    reject({**data, 'operation': 'trust'}, 409)
+    reject({**data, 'operation': 'execute'}, 400)
+    checker.id = actor
+    reject(data, 409)
+    checker.id = checker_id
+    checker.auth_session_issued_at = datetime.now(UTC) - timedelta(minutes=10)
+    reject(data, 403)
+    checker.auth_session_issued_at = datetime.now(UTC)
+    monkeypatch.setitem(current_app.config, 'WTF_CSRF_ENABLED', True)
+    reject(data, 400)
+    monkeypatch.setitem(current_app.config, 'WTF_CSRF_ENABLED', False)
+    monkeypatch.setenv('KAORI_LOCAL_AUTOMATION_SECURITY_REVIEW', '0')
+    reject(data, 404)
+    monkeypatch.setenv('KAORI_LOCAL_AUTOMATION_SECURITY_REVIEW', '1')
+    assert calls == []
+    with current_app.test_request_context('/checker', method='POST', data={**data, 'verifier_id': str(actor)}):
+        response = handler(intent.connection_id)
+    assert response.status_code == 302
+    assert calls == [{'policy_id': policy_id, 'approver_user_id': checker_id, 'expected_revision': 1}]
+    assert db.session.get(ScopeAccessPolicy, policy_id).current_revision == 1
+    assert db.session.get(IntegrationInstance, intent.connection_id).enabled is False

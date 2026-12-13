@@ -426,6 +426,7 @@ def _checker_candidates(connection_id: int, checker_id: int):
     now = datetime.now(UTC)
     return db.session.execute(
         select(policy, target, revision, AutomationHostAsset.name, User.username)
+        .select_from(policy)
         .join(target, target.policy_id == policy.id)
         .join(revision, (revision.policy_id == policy.id) & (revision.revision_number == policy.current_revision))
         .join(AutomationInventoryAssignment, AutomationInventoryAssignment.id == target.assignment_id)
@@ -442,6 +443,7 @@ def _checker_candidates(connection_id: int, checker_id: int):
             AutomationInventoryAssignment.enabled.is_(True),
             AutomationInventoryAssignment.host_id == target.host_id,
             AutomationHostAsset.lifecycle_status == 'registered',
+            User.is_active.is_(True),
             target.host_revision == AutomationHostAccessBinding.host_revision,
             target.reference_fingerprint == AutomationHostAccessBinding.reference_fingerprint,
             target.profile_key == PROFILE_KEY,

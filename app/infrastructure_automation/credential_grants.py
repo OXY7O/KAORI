@@ -325,6 +325,10 @@ def _review_credential_grant_approval(
         or not lock_explicit_permissions(approver_user_id, {'roles.manage', 'users.manage'})
     ):
         return None
+    if source_only and not lock_explicit_permissions(
+        approver_user_id, {'integrations.manage', 'inventory.view', 'secrets_pki.view'}
+    ):
+        return None
     policy = db.session.execute(
         select(ScopeAccessPolicy)
         .where(ScopeAccessPolicy.id == policy_id)
