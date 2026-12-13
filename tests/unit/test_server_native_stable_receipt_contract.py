@@ -620,3 +620,113 @@ def test_stable_capture_and_activation_are_separate_undispatched_phases() -> Non
         entrypoint = (server / name).read_text(encoding='utf-8')
         assert 'prepare_native_cloud_stable_capture' not in entrypoint
         assert 'activate_native_cloud_stable_candidate' not in entrypoint
+
+
+@pytest.mark.parametrize(
+    ('fault', 'expected'),
+    [
+        ('captured', 'capture-ready'),
+        ('activated', 'commit-ready'),
+        ('committed', 'committed'),
+        ('partial-activation', ''),
+        ('partial-commit', ''),
+        ('changed-intent', ''),
+        ('changed-marker', ''),
+        ('changed-rc', ''),
+        ('unarchived-fence', ''),
+        ('missing-completed', ''),
+        ('live-physical', ''),
+        ('symlink-fence', ''),
+        ('changed-qualification', ''),
+    ],
+)
+def test_stable_phase_handoff_rejects_partial_states(tmp_path: Path, fault: str, expected: str) -> None:
+    script = r"""
+set -Eeuo pipefail
+source "$1"
+KAORI_STATE_DIR="$2"
+fault="$3"
+umask 077
+fresh=$(printf 'a%.0s' {1..64})
+history="$KAORI_STATE_DIR/native-cloud-stable-history-$fresh"
+mkdir -m 700 "$history"
+qualified="$KAORI_STATE_DIR/native-qualified"
+KAORI_RELEASE_ENV_FILE="$KAORI_STATE_DIR/candidate-release.env"
+pending="$KAORI_STATE_DIR/native-stable-transition-pending"
+echo 'intent evidence' > "$pending"
+cp "$pending" "$history/capture-intent"
+echo rc > "$qualified"
+cp "$qualified" "$history/previous-qualification"
+echo rc-receipt > "$KAORI_RELEASE_ENV_FILE"
+cp "$KAORI_RELEASE_ENV_FILE" "$history/previous-release.env"
+echo infrastructure > "$history/infrastructure-identity"
+markers=(native-physical-checkpoint-pending native-physical-checkpoint-captured
+  native-physical-restore-proof-attempted native-physical-restore-proof-verified
+  native-physical-recovery-pointer native-physical-recovery-lineage)
+for marker in "${markers[@]}"; do
+  echo "$marker" > "$KAORI_STATE_DIR/$marker"
+  cp "$KAORI_STATE_DIR/$marker" "$history/$marker"
+done
+case "$fault" in
+  activated|committed|partial-activation|partial-commit|unarchived-fence|missing-completed|live-physical)
+    echo attempted > "$history/activation-attempted"
+    echo stable-receipt > "$KAORI_RELEASE_ENV_FILE"
+    [[ "$fault" = partial-activation ]] || echo stable > "$history/activation-verified" ;;
+esac
+case "$fault" in
+  committed|unarchived-fence|missing-completed|live-physical)
+    echo stable > "$qualified"
+    cp "$qualified" "$history/new-qualification"
+    cp "$qualified" "$history/completed"
+    cp "$pending" "$history/production-intent"
+    echo recovery > "$history/recovery-admission"
+    echo edge > "$history/edge-admission"
+    mv "$pending" "$history/native-stable-transition-pending"
+    for marker in "${markers[@]}"; do rm "$KAORI_STATE_DIR/$marker"; done ;;
+esac
+case "$fault" in
+  partial-commit) echo stable > "$history/new-qualification" ;;
+  changed-intent) echo other > "$pending" ;;
+  changed-marker) echo other > "$KAORI_STATE_DIR/native-physical-checkpoint-captured" ;;
+  changed-rc) echo other > "$KAORI_RELEASE_ENV_FILE" ;;
+  unarchived-fence) rm "$history/native-stable-transition-pending" ;;
+  missing-completed) rm "$history/completed" ;;
+  live-physical) echo marker > "$KAORI_STATE_DIR/native-physical-checkpoint-pending" ;;
+  symlink-fence) mv "$pending" "$2/real"; ln -s "$2/real" "$pending" ;;
+  changed-qualification) echo other > "$qualified" ;;
+esac
+native_cloud_stable_phase "$history" 'intent evidence' "$fresh"
+"""
+    result = subprocess.run(
+        [
+            'bash',
+            '-c',
+            script,
+            'stable-phase',
+            str(ROOT / 'deploy/server/native-upgrade.sh'),
+            str(tmp_path),
+            fault,
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=10,
+    )
+    assert result.returncode == (0 if expected else 1), result.stderr
+    assert result.stdout.strip() == expected
+
+
+def test_stable_phase_classification_is_read_only_and_precedes_mutation() -> None:
+    source = (ROOT / 'deploy/server/native-upgrade.sh').read_text(encoding='utf-8')
+    phase = source.split('native_cloud_stable_phase() (', 1)[1].split('\n)\n', 1)[0]
+    observer = source.split('verify_native_cloud_stable_committed_state() (', 1)[1].split('\n)\n', 1)[0]
+    activate = source.split('activate_native_cloud_stable_candidate() {', 1)[1].split('\n}\n', 1)[0]
+    commit = source.split('commit_native_cloud_stable_qualification() {', 1)[1].split('\n}\n', 1)[0]
+    for helper in (phase, observer):
+        for mutation in ('record ', 'mv --', 'mv -T', 'rm --', 'docker ', 'recreate_native'):
+            assert mutation not in helper
+    assert 'native_cloud_stable_phase' in observer
+    assert 'verify_native_cloud_stable_recovery_lineage' in observer
+    assert '"$count" = 1' in observer
+    assert activate.index('native_cloud_stable_phase') < activate.index('install_native_cloud_stable_receipt')
+    assert commit.index('native_cloud_stable_phase') < commit.index('persist_native_cloud_stable_qualification')

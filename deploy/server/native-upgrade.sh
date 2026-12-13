@@ -435,6 +435,117 @@ persist_native_cloud_stable_qualification() {
     fail 'pending intent archive incomplete'
 }
 
+# Read-only phase classification. A partial write is never a resume point.
+# The caller owns the lifecycle lock, intent validation and runtime checks.
+native_cloud_stable_phase() (
+  [[ $# -eq 3 ]] || return 1
+  local history="$1" expected_intent="$2" fresh_proof="$3" marker
+  local pending_stable="$KAORI_STATE_DIR/native-stable-transition-pending"
+  local -a physical_markers=(native-physical-checkpoint-pending native-physical-checkpoint-captured
+    native-physical-restore-proof-attempted native-physical-restore-proof-verified
+    native-physical-recovery-pointer native-physical-recovery-lineage)
+  local -a commit_markers=(production-intent recovery-admission edge-admission new-qualification completed native-stable-transition-pending)
+  [[ "$fresh_proof" =~ ^[0-9a-f]{64}$ &&
+     "$history" = "$KAORI_STATE_DIR/native-cloud-stable-history-$fresh_proof" ]] || return 1
+  native_cloud_stable_private_dir "$history" || return 1
+  for marker in previous-release.env previous-qualification infrastructure-identity capture-intent "${physical_markers[@]}"; do
+    native_cloud_stable_private_file "$history/$marker" || return 1
+  done
+  cmp -s "$history/capture-intent" <(printf '%s\n' "$expected_intent") || return 1
+  native_cloud_stable_private_file "$qualified" &&
+    native_cloud_stable_private_file "$KAORI_RELEASE_ENV_FILE" || return 1
+  if [[ -e "$pending_stable" || -L "$pending_stable" ]]; then
+    native_cloud_stable_private_file "$pending_stable" &&
+      cmp -s "$pending_stable" "$history/capture-intent" &&
+      cmp -s "$qualified" "$history/previous-qualification" || return 1
+    for marker in "${commit_markers[@]}"; do
+      [[ ! -e "$history/$marker" && ! -L "$history/$marker" ]] || return 1
+    done
+    for marker in "${physical_markers[@]}"; do
+      native_cloud_stable_private_file "$KAORI_STATE_DIR/$marker" &&
+        cmp -s "$KAORI_STATE_DIR/$marker" "$history/$marker" || return 1
+    done
+    if [[ ! -e "$history/activation-attempted" && ! -L "$history/activation-attempted" &&
+          ! -e "$history/activation-verified" && ! -L "$history/activation-verified" ]]; then
+      cmp -s "$KAORI_RELEASE_ENV_FILE" "$history/previous-release.env" || return 1
+      printf '%s\n' capture-ready
+      return 0
+    fi
+    native_cloud_stable_private_file "$history/activation-attempted" &&
+      native_cloud_stable_private_file "$history/activation-verified" || return 1
+    ! cmp -s "$KAORI_RELEASE_ENV_FILE" "$history/previous-release.env" || return 1
+    printf '%s\n' commit-ready
+    return 0
+  fi
+  # A completed directory alone is insufficient: the archived fence and
+  # every commit record must exist, and no live physical marker may remain.
+  for marker in "${commit_markers[@]}" activation-attempted activation-verified; do
+    native_cloud_stable_private_file "$history/$marker" || return 1
+  done
+  for marker in "${physical_markers[@]}"; do
+    [[ ! -e "$KAORI_STATE_DIR/$marker" && ! -L "$KAORI_STATE_DIR/$marker" ]] || return 1
+  done
+  cmp -s "$history/production-intent" "$history/capture-intent" &&
+    cmp -s "$history/native-stable-transition-pending" "$history/capture-intent" &&
+    cmp -s "$history/new-qualification" "$qualified" &&
+    cmp -s "$history/completed" "$qualified" &&
+    cmp -s "$history/activation-verified" "$qualified" || return 1
+  ! cmp -s "$KAORI_RELEASE_ENV_FILE" "$history/previous-release.env" || return 1
+  printf '%s\n' committed
+)
+
+# Read-only committed receipt verification. Historical proof integrity,
+# independent recovery and edge authenticity still belong to the caller.
+# This helper is not a publication authority or a runtime health check.
+verify_native_cloud_stable_committed_state() (
+  [[ $# -eq 10 ]] || return 1
+  local stable_version="$1" rc_tag="$2" main_sha="$3" prior_proof="$4" fresh_proof="$5"
+  local run_id="$6" run_attempt="$7" evidence="$8" recovery_evidence="$9" edge_evidence="${10}"
+  local history rc_profile intent stable_binding marker count=0 candidate
+  [[ "$version" = "v$stable_version" && "$fresh_proof" =~ ^[0-9a-f]{64}$ &&
+     "$fresh_proof" != "$prior_proof" &&
+     "$evidence" != "$recovery_evidence" && "$evidence" != "$edge_evidence" &&
+     "$recovery_evidence" != "$edge_evidence" ]] || return 1
+  for marker in native-install-pending native-upgrade-pending native-upgrade-transition native-recovery-fence \
+    archive-activation-pending report-activation-pending native-stable-transition-pending; do
+    [[ ! -e "$KAORI_STATE_DIR/$marker" && ! -L "$KAORI_STATE_DIR/$marker" ]] || return 1
+  done
+  history="$KAORI_STATE_DIR/native-cloud-stable-history-$fresh_proof"
+  native_cloud_stable_private_dir "$history" || return 1
+  native_cloud_stable_private_file "$history/previous-release.env" || return 1
+  rc_profile=$(native_cloud_profile_for_receipt "$history/previous-release.env") || return 1
+  intent=$(version="$rc_tag" profile="$rc_profile" native_cloud_stable_intent_identity \
+    "$stable_version" "$main_sha" "$prior_proof" "$run_id" "$run_attempt") || return 1
+  [[ "$(native_cloud_stable_phase "$history" "$intent $evidence" "$fresh_proof")" = committed ]] || return 1
+  for marker in production-intent recovery-admission edge-admission; do
+    native_cloud_stable_private_file "$history/$marker" || return 1
+  done
+  verify_native_cloud_stable_admission_file "$history/production-intent" "$intent" "$evidence" &&
+    verify_native_cloud_stable_admission_file "$history/recovery-admission" "$intent $fresh_proof" "$recovery_evidence" &&
+    verify_native_cloud_stable_admission_file "$history/edge-admission" "$intent $fresh_proof" "$edge_evidence" || return 1
+  cmp -s "$history/activation-attempted" <(printf '%s %s %s\n' "$intent" "$fresh_proof" "$recovery_evidence") || return 1
+  stable_binding=$(render_native_cloud_stable_qualification "$history/previous-release.env" \
+    "$history/previous-qualification" "$rc_tag" "$stable_version") || return 1
+  cmp -s "$qualified" <(printf '%s\n' "$stable_binding") || return 1
+  verify_native_cloud_stable_recovery_lineage "$history" "$prior_proof" "$fresh_proof" \
+    "$project $sha $image $rc_profile $cluster" || return 1
+  # Exactly one completed history may claim the current qualification.
+  for candidate in "$KAORI_STATE_DIR"/native-cloud-stable-history-*; do
+    [[ -e "$candidate" || -L "$candidate" ]] || continue
+    native_cloud_stable_private_dir "$candidate" || return 1
+    if [[ -e "$candidate/completed" || -L "$candidate/completed" ]]; then
+      native_cloud_stable_private_file "$candidate/completed" || return 1
+      if cmp -s "$candidate/completed" "$qualified"; then
+        count=$((count+1))
+      fi
+    else
+      return 1
+    fi
+  done
+  [[ "$count" = 1 ]] || return 1
+  printf '%s\n' 'NATIVE_STABLE_COMMITTED_STATE=PASS; RUNTIME_AND_EDGE_OBSERVATION=REQUIRED'
+)
+
 commit_native_cloud_stable_qualification() {
   [[ $# -eq 10 ]] || fail 'exact stable commit inputs required'
   local stable_version="$1" rc_tag="$2" main_sha="$3" prior_proof="$4" fresh_proof="$5"
@@ -465,6 +576,8 @@ commit_native_cloud_stable_qualification() {
     fail 'production admission differs at commit'
   cmp -s "$pending_stable" <(printf '%s %s\n' "$intent" "$evidence") ||
     fail 'pending production intent differs'
+  [[ "$(native_cloud_stable_phase "$history" "$intent $evidence" "$fresh_proof")" = commit-ready ]] ||
+    fail 'stable transition not ready for commit; independent disposition required'
   # This separate root-owned policy binds the actual fresh proof. A matching
   # line is not evidence of recovery by itself; the caller must verify the
   # linked independent recovery and edge acceptance before invoking commit.
@@ -596,6 +709,8 @@ activate_native_cloud_stable_candidate() {
     cmp -s "$pending_stable" "$history/capture-intent" &&
     cmp -s "$qualified" "$history/previous-qualification" &&
     cmp -s "$KAORI_RELEASE_ENV_FILE" "$history/previous-release.env" || fail 'prepared capture identity differs'
+  [[ "$(native_cloud_stable_phase "$history" "$intent $evidence" "$fresh_proof")" = capture-ready ]] ||
+    fail 'stable transition not ready for activation; independent disposition required'
   verify_native_cloud_stable_recovery_lineage "$history" "$prior_proof" "$fresh_proof" "$binding $cluster" ||
     fail 'fresh recovery lineage differs'
   local -a markers=(native-physical-checkpoint-pending native-physical-checkpoint-captured
