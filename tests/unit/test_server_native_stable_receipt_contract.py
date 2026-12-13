@@ -449,9 +449,9 @@ def test_stable_commit_preserves_history_and_releases_fence_last() -> None:
     assert 'rm -- "$pending_stable"' not in persist
     assert 'native-cloud-upgrade-history-' not in commit
     assert ' migrate' not in commit
-    assert 'commit_native_cloud_stable_qualification' not in (
-        ROOT / 'deploy/server/native-lifecycle.sh'
-    ).read_text(encoding='utf-8')
+    assert 'commit_native_cloud_stable_qualification' not in (ROOT / 'deploy/server/native-lifecycle.sh').read_text(
+        encoding='utf-8'
+    )
 
 
 @pytest.mark.parametrize(
@@ -544,3 +544,79 @@ persist_native_cloud_stable_qualification "$history" stable intent evidence reco
         assert not list(state.glob('native-physical-*'))
     elif fault in ('existing-history', 'changed-marker', 'intent-record', 'recovery-record', 'edge-record'):
         assert (state / 'native-qualified').read_text(encoding='utf-8') == 'original\n'
+
+
+@pytest.mark.parametrize('fault', ['valid', 'changed-rc', 'foreign-version', 'move-failure', 'symlink'])
+def test_stable_receipt_installation_is_exact_and_atomic(tmp_path: Path, fault: str) -> None:
+    script = r"""
+set -Eeuo pipefail
+source "$1"
+source "$2"
+KAORI_STATE_DIR="$3"
+fault="$4"
+umask 077
+image=ghcr.io/oxy7o/kaori@sha256:$(printf 'a%.0s' {1..64})
+sha=$(printf 'b%.0s' {1..40})
+APP_BUILD_DATE=2026-12-12T13:48:29Z
+KAORI_RELEASE_ENV_FILE="$KAORI_STATE_DIR/candidate-release.env"
+original="$KAORI_STATE_DIR/original"
+stable=0.3.0
+printf 'KAORI_IMAGE=%s\nAPP_VERSION=0.3.0-rc.27\nAPP_BUILD_SHA=%s\nAPP_BUILD_DATE=%s\n' \
+  "$image" "$sha" "$APP_BUILD_DATE" > "$original"
+cp "$original" "$KAORI_RELEASE_ENV_FILE"
+case "$fault" in
+  changed-rc) echo foreign >> "$KAORI_RELEASE_ENV_FILE" ;;
+  foreign-version) stable=0.4.0 ;;
+  symlink) mv "$original" "$original.real"; ln -s "$original.real" "$original" ;;
+esac
+fail() { echo "$*" >&2; exit 1; }
+mv() {
+  [[ "$fault" != move-failure ]] || return 1
+  command mv "$@"
+}
+install_native_cloud_stable_receipt "$original" "$stable" v0.3.0-rc.27
+"""
+    result = subprocess.run(
+        [
+            'bash',
+            '-c',
+            script,
+            'stable-install',
+            str(RELEASE_STATE),
+            str(ROOT / 'deploy/server/native-upgrade.sh'),
+            str(tmp_path),
+            fault,
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=10,
+    )
+    assert result.returncode == (0 if fault == 'valid' else 1), result.stderr
+    receipt = (tmp_path / 'candidate-release.env').read_text(encoding='utf-8')
+    assert ('APP_VERSION=0.3.0\n' in receipt) == (fault == 'valid')
+    assert (tmp_path / 'original').read_text(encoding='utf-8').count('APP_VERSION=0.3.0-rc.27\n') == 1
+
+
+def test_stable_capture_and_activation_are_separate_undispatched_phases() -> None:
+    server = ROOT / 'deploy/server'
+    source = (server / 'native-upgrade.sh').read_text(encoding='utf-8')
+    capture = source.split('prepare_native_cloud_stable_capture() {', 1)[1].split('\n}\n', 1)[0]
+    activate = source.split('activate_native_cloud_stable_candidate() {', 1)[1].split('\n}\n', 1)[0]
+    commit = source.split('commit_native_cloud_stable_qualification() {', 1)[1].split('\n}\n', 1)[0]
+    assert capture.index('begin_native_cloud_stable_transition') < capture.index('capture_native_physical_checkpoint')
+    replay = capture.index('verify_native_physical_restore_candidate')
+    assert replay < capture.index('verify_native_cloud_stable_recovery_lineage')
+    assert 'install_native_cloud_stable_receipt' not in capture
+    install = activate.index('install_native_cloud_stable_receipt')
+    assert activate.index('native-cloud-stable-recovery-admission') < install
+    assert activate.index('activation-attempted') < activate.index('install_native_cloud_stable_receipt')
+    assert activate.index('install_native_cloud_stable_receipt') < activate.index('recreate_native_cloud_application')
+    assert activate.index('recreate_native_cloud_application') < activate.index('activation-verified')
+    assert ' migrate' not in activate
+    assert 'activation-verified' in commit
+    assert 'infrastructure-identity' in commit
+    for name in ('native-lifecycle.sh', 'native-cloud-delivery.sh'):
+        entrypoint = (server / name).read_text(encoding='utf-8')
+        assert 'prepare_native_cloud_stable_capture' not in entrypoint
+        assert 'activate_native_cloud_stable_candidate' not in entrypoint

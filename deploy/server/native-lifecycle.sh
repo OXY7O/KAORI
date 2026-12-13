@@ -639,7 +639,7 @@ verify_service_network_identity() {
   [[ "$network" = "$KAORI_NETWORK_NAME" ]] && return 0
   if [[ "$project" = kaori-app-cloud && "$service" = web && "$KAORI_NETWORK_NAME" != edge-public ]]; then
     case "$action" in
-      --native-start|--native-stop|--native-doctor|--native-cloud-upgrade-preflight|--native-cloud-upgrade)
+      --native-start|--native-stop|--native-doctor|--native-cloud-upgrade-preflight|--native-cloud-upgrade|--native-cloud-stable-capture-internal)
         expected_networks="$(printf '%s\n' "$KAORI_NETWORK_NAME" edge-public | LC_ALL=C sort)"
         if [[ "$(printf '%s\n' "$network" | LC_ALL=C sort)" = "$expected_networks" ]]; then
           aliases="$(docker inspect --format '{{range (index .NetworkSettings.Networks "edge-public").Aliases}}{{println .}}{{end}}' "$cid")" ||

@@ -488,6 +488,14 @@ commit_native_cloud_stable_qualification() {
   done
   stable_binding=$(render_native_cloud_stable_qualification "$history/previous-release.env" \
     "$history/previous-qualification" "$rc_tag" "$stable_version") || fail 'stable qualification differs'
+  for marker in capture-intent infrastructure-identity activation-attempted activation-verified; do
+    native_cloud_stable_private_file "$history/$marker" || fail 'stable activation evidence missing'
+  done
+  cmp -s "$history/capture-intent" "$pending_stable" &&
+    cmp -s "$history/activation-attempted" <(printf '%s %s %s\n' "$intent" "$fresh_proof" "$recovery_evidence") &&
+    cmp -s "$history/activation-verified" <(printf '%s\n' "$stable_binding") &&
+    [[ "$(physical_infrastructure_identity)" = "$(cat "$history/infrastructure-identity")" ]] ||
+    fail 'stable activation evidence or infrastructure differs'
   # Recheck actual local runtime and provider before committing. External
   # edge readiness and independent restore remain caller-owned authorities.
   verify_container_identity
@@ -496,6 +504,130 @@ commit_native_cloud_stable_qualification() {
   verify_all
   persist_native_cloud_stable_qualification "$history" "$stable_binding" "$intent" "$evidence" \
     "$intent $fresh_proof $recovery_evidence" "$intent $fresh_proof $edge_evidence"
+}
+
+# Internal first phase, never a dispatcher action. The caller must verify
+# protected-main approval, accepted RC artifact and historical archive proof
+# before invoking it. Capture leaves writers stopped and the fence retained.
+prepare_native_cloud_stable_capture() {
+  [[ $# -eq 6 ]] || fail 'exact stable capture intent required'
+  local stable_version="$1" main_sha="$2" prior_proof="$3" run_id="$4" run_attempt="$5" evidence="$6"
+  local old_infra derived fresh_proof history marker
+  local action=--native-cloud-stable-capture-internal cloud_stable_capture_authorized=false
+  begin_native_cloud_stable_transition "$stable_version" "$main_sha" "$prior_proof" "$run_id" "$run_attempt" "$evidence"
+  cloud_stable_capture_authorized=true
+  old_infra=$(physical_infrastructure_identity) || fail 'infrastructure identity unavailable'
+  [[ "$(grep -c ' true ' <<< "$old_infra")" = 3 ]] || fail 'infrastructure not running'
+  capture_native_physical_checkpoint_candidate
+  verify_native_physical_restore_candidate
+  private_checkpoint_file "$KAORI_STATE_DIR/native-physical-recovery-pointer"
+  derived=$(cat "$KAORI_STATE_DIR/native-physical-recovery-pointer") || fail 'fresh checkpoint unavailable'
+  private_checkpoint_file "$derived/SHA256SUMS"
+  fresh_proof=$(sha256sum "$derived/SHA256SUMS" | cut -d ' ' -f1) || fail 'fresh checkpoint hash unavailable'
+  [[ "$(physical_infrastructure_identity)" = "$old_infra" ]] || fail 'infrastructure changed during capture'
+  verify_native_cloud_stable_recovery_lineage "$KAORI_STATE_DIR" "$prior_proof" "$fresh_proof" "$binding $cluster" ||
+    fail 'fresh accepted RC recovery lineage differs'
+  history="$KAORI_STATE_DIR/native-cloud-stable-history-$fresh_proof"
+  mkdir -m 700 -- "$history" || fail 'stable transition history already exists'
+  record "$history/previous-qualification" "$(cat "$qualified")"
+  record "$history/previous-release.env" "$(cat "$KAORI_RELEASE_ENV_FILE")"
+  record "$history/infrastructure-identity" "$old_infra"
+  record "$history/capture-intent" "$(cat "$KAORI_STATE_DIR/native-stable-transition-pending")"
+  local -a markers=(native-physical-checkpoint-pending native-physical-checkpoint-captured
+    native-physical-restore-proof-attempted native-physical-restore-proof-verified
+    native-physical-recovery-pointer native-physical-recovery-lineage)
+  for marker in "${markers[@]}"; do
+    private_checkpoint_file "$KAORI_STATE_DIR/$marker"
+    record "$history/$marker" "$(cat "$KAORI_STATE_DIR/$marker")"
+  done
+  invalidate_latest_checkpoint
+  printf 'NATIVE_STABLE_CAPTURE=PASS; FRESH_PROOF=%s; RUNTIME=FENCED; INDEPENDENT_RECOVERY=REQUIRED\n' "$fresh_proof"
+}
+
+# Isolated file replacement with no service or qualification mutation.
+# Only the already-fenced activation phase may call this storage helper.
+install_native_cloud_stable_receipt() {
+  [[ $# -eq 3 ]] || fail 'exact stable receipt inputs required'
+  local original="$1" stable_version="$2" rc_tag="$3" receipt proposed
+  native_cloud_stable_private_file "$original" &&
+    native_cloud_stable_private_file "$KAORI_RELEASE_ENV_FILE" &&
+    cmp -s "$original" "$KAORI_RELEASE_ENV_FILE" || fail 'original RC receipt differs'
+  proposed=$(render_native_stable_release_receipt "$original" "$image" "$sha" "$rc_tag" "$stable_version" "$APP_BUILD_DATE") ||
+    fail 'stable receipt identity differs'
+  receipt=$(mktemp "$KAORI_STATE_DIR/.candidate-release.XXXXXX") || fail 'receipt temp unavailable'
+  printf '%s\n' "$proposed" > "$receipt" || fail 'receipt write failed'
+  chmod 600 "$receipt" || fail 'receipt permissions failed'
+  mv -T -- "$receipt" "$KAORI_RELEASE_ENV_FILE" || fail 'stable receipt replacement failed'
+}
+
+# Internal second phase: independently admitted fresh recovery must already
+# be verified by the caller. No ordinary resume, no migration, no edge
+# mutation, no qualification commit. Only the separate commit phase unfences.
+activate_native_cloud_stable_candidate() {
+  [[ $# -eq 8 ]] || fail 'exact stable activation intent required'
+  local stable_version="$1" main_sha="$2" prior_proof="$3" fresh_proof="$4"
+  local run_id="$5" run_attempt="$6" evidence="$7" recovery_evidence="$8"
+  local history intent marker old_infra old_cluster rc_tag old_sha old_image old_date
+  local pending_stable="$KAORI_STATE_DIR/native-stable-transition-pending"
+  [[ "$EUID" = 0 && "$project" = kaori-app-cloud &&
+     "$KAORI_STATE_DIR" = /var/lib/kaori/targets/kaori-app-cloud/deploy-state &&
+     "$KAORI_RELEASE_ENV_FILE" = "$KAORI_STATE_DIR/candidate-release.env" &&
+     "$qualified" = "$KAORI_STATE_DIR/native-qualified" &&
+     "$(readlink -- "/proc/$$/fd/8")" = "$KAORI_STATE_DIR/native-lifecycle.lock" ]] &&
+    flock -n 8 || fail 'private Cloud lifecycle lock required'
+  require_qualified
+  [[ "$fresh_proof" =~ ^[0-9a-f]{64}$ && "$fresh_proof" != "$prior_proof" &&
+     "$evidence" != "$recovery_evidence" ]] || fail 'fresh recovery identity required'
+  intent=$(native_cloud_stable_intent_identity "$stable_version" "$main_sha" "$prior_proof" "$run_id" "$run_attempt") ||
+    fail 'activation intent differs'
+  verify_native_cloud_stable_admission_file \
+    /etc/kaori/targets/kaori-app-cloud/native-cloud-stable-admission "$intent" "$evidence" ||
+    fail 'production admission differs'
+  verify_native_cloud_stable_admission_file \
+    /etc/kaori/targets/kaori-app-cloud/native-cloud-stable-recovery-admission \
+    "$intent $fresh_proof" "$recovery_evidence" || fail 'independent fresh recovery admission required'
+  history="$KAORI_STATE_DIR/native-cloud-stable-history-$fresh_proof"
+  native_cloud_stable_private_dir "$history" || fail 'prepared capture history required'
+  for marker in previous-qualification previous-release.env infrastructure-identity capture-intent; do
+    native_cloud_stable_private_file "$history/$marker" || fail 'capture receipt missing'
+  done
+  native_cloud_stable_private_file "$pending_stable" &&
+    cmp -s "$pending_stable" <(printf '%s %s\n' "$intent" "$evidence") &&
+    cmp -s "$pending_stable" "$history/capture-intent" &&
+    cmp -s "$qualified" "$history/previous-qualification" &&
+    cmp -s "$KAORI_RELEASE_ENV_FILE" "$history/previous-release.env" || fail 'prepared capture identity differs'
+  verify_native_cloud_stable_recovery_lineage "$history" "$prior_proof" "$fresh_proof" "$binding $cluster" ||
+    fail 'fresh recovery lineage differs'
+  local -a markers=(native-physical-checkpoint-pending native-physical-checkpoint-captured
+    native-physical-restore-proof-attempted native-physical-restore-proof-verified
+    native-physical-recovery-pointer native-physical-recovery-lineage)
+  for marker in "${markers[@]}"; do
+    native_cloud_stable_private_file "$KAORI_STATE_DIR/$marker" &&
+      cmp -s "$KAORI_STATE_DIR/$marker" "$history/$marker" || fail 'live capture marker differs'
+  done
+  old_infra=$(cat "$history/infrastructure-identity")
+  [[ "$(physical_infrastructure_identity)" = "$old_infra" ]] || fail 'infrastructure continuity differs'
+  assert_native_physical_storage_only
+  observe || fail 'provider unavailable before activation'
+  [[ "$initialized" = true && "$sealed" = false && "$observed_cluster" = "$cluster" ]] ||
+    fail 'provider continuity differs'
+  old_cluster="$cluster"
+  old_sha="$sha"
+  old_image="$image"
+  old_date="$APP_BUILD_DATE"
+  rc_tag="$version"
+  record "$history/activation-attempted" "$intent $fresh_proof $recovery_evidence"
+  install_native_cloud_stable_receipt "$history/previous-release.env" "$stable_version" "$rc_tag"
+  identity=("$old_image" "$old_sha" "v$stable_version")
+  source "$SCRIPT_DIR/native-preflight.sh" "${identity[@]}"
+  [[ "$sha" = "$old_sha" && "$image" = "$old_image" && "$APP_BUILD_DATE" = "$old_date" ]] ||
+    fail 'artifact identity changed during stable activation'
+  profile=$(native_cloud_profile_for_receipt "$KAORI_RELEASE_ENV_FILE") || fail 'stable profile unavailable'
+  binding="$project $sha $image $profile"
+  cluster="$old_cluster"
+  recreate_native_cloud_application "$old_infra"
+  record "$history/activation-verified" "$binding $cluster"
+  echo 'NATIVE_STABLE_RUNTIME=PASS; QUALIFICATION=NOT_COMMITTED; EDGE_ACCEPTANCE=REQUIRED'
 }
 
 upgrade_native_cloud_candidate() {
