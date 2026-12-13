@@ -389,10 +389,10 @@
                                     </thead>
                                     {% set review_count = details.preflight.review_required_gates %}
                                     {% set gate_groups = [
-                                        ('Source & Target', details.preflight.gates[:4], true),
-                                        ('Technical Evidence', details.preflight.gates[4:review_count], true),
-                                        ('Execution Governance', details.preflight.gates[review_count:], false)
-                                    ] %}
+                                                                            ('Source & Target', details.preflight.gates[:4], true),
+                                                                            ('Technical Evidence', details.preflight.gates[4:review_count], true),
+                                                                            ('Execution Governance', details.preflight.gates[review_count:], false)
+                                                                        ] %}
                                     {% for group_title, gates, review_gate in gate_groups %}
                                         {% if gates %}
                                             <tbody class="{{ table_ui.body_classes() }}">
@@ -400,7 +400,7 @@
                                                     <th scope="rowgroup" colspan="3" class="{{ table_ui.cell_classes() }}">
                                                         <div class="flex flex-wrap items-center justify-between gap-2">
                                                             <span class="text-sm font-semibold text-content-primary">{{ group_title }}</span>
-                                                            {{ table_label.metadata_label((gates|selectattr('state', 'equalto', 'ready')|list|length) ~ '/' ~ (gates|length) ~ ' Ready') }}
+                                                            {{ table_label.metadata_label((gates|selectattr('state', 'equalto', 'ready') |list|length) ~ '/' ~ (gates|length) ~ ' Ready') }}
                                                         </div>
                                                     </th>
                                                 </tr>
@@ -409,7 +409,7 @@
                                                         <th scope="row" class="{{ table_ui.cell_classes() }}">
                                                             {{ table_ui.title_cell(gate.title, '', 'clipboard-check' if review_gate else 'shield-check') }}
                                                         </th>
-                                                        <td class="{{ table_ui.cell_classes() }}">{{ integration_status('normal' if gate.state == 'ready' else ('warning' if gate.state == 'blocked' else 'unknown'), gate.state|replace('_', ' ') |title, display='indicator') }}</td>
+                                                        <td class="{{ table_ui.cell_classes() }}">{{ integration_status('normal' if gate.state == 'ready' else ('warning' if gate.state == 'blocked' else 'unknown') , gate.state|replace('_', ' ') |title, display='indicator') }}</td>
                                                         <td class="{{ table_ui.cell_classes() }}">
                                                             <p class="break-words text-sm leading-5 text-content-secondary">{{ gate.reason }}</p>
                                                         </td>
@@ -431,7 +431,8 @@
                     {% set show_remote_review = details.can_jobs and details.remote_review %}
                     <section class="grid min-w-0 gap-4 {{ 'xl:grid-cols-3' if show_remote_review else 'lg:grid-cols-2' }}"
                              aria-labelledby="automation-readiness-evidence-heading">
-                        <section class="{{ section_card.shell_classes('min-w-0') }}" aria-label="Immutable Git Source">
+                        <section class="{{ section_card.shell_classes('min-w-0') }}"
+                                 aria-label="Immutable Git Source">
                             {{ integration_ui.section_header('git-commit-horizontal', 'Immutable Git Source', 'Reviewed Git revision.') }}
                             <div class="px-5 py-4">
                                 {{ integration_status('normal' if details.source_state == 'checked' else 'warning', 'Source Checked' if details.source_state == 'checked' else 'Validation Required', display='indicator') }}
@@ -440,7 +441,7 @@
                                 <p class="mt-2 text-sm leading-5 text-content-secondary">Git validation does not establish worker or SSH admission.</p>
                             </div>
                         </section>
-                        {% if show_remote_review %}
+                        {% if details.can_jobs and details.remote_review %}
                             <section class="{{ section_card.shell_classes('min-w-0') }}"
                                      aria-label="Remote Preflight Review"
                                      data-kaori-remote-review-evidence>
@@ -458,7 +459,8 @@
                                 </div>
                             </section>
                         {% endif %}
-                        <section class="{{ section_card.shell_classes('min-w-0') }}" aria-label="Immutable Plan">
+                        <section class="{{ section_card.shell_classes('min-w-0') }}"
+                                 aria-label="Immutable Plan">
                             {{ integration_ui.section_header('file-check-2', 'Immutable Plan', 'Review-only Plan currentness.') }}
                             <div class="px-5 py-4">
                                 {{ integration_status(plan_tone, plan_label, display='indicator') }}
