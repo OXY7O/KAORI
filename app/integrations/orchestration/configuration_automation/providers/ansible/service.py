@@ -201,6 +201,7 @@ def initial_ee_reference_update_allowed(connection: IntegrationInstance) -> bool
     assignments = AutomationInventoryAssignment.query.filter_by(integration_instance_id=connection.id).all()
     if not assignments or any(
         not assignment.enabled
+        or assignment.role not in {'control_plane', 'worker'}
         or assignment.host is None
         or assignment.host.environment != connection.environment
         or assignment.host.lifecycle_status != 'registered'

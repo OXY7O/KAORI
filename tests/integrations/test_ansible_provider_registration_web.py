@@ -496,7 +496,8 @@ def test_initial_ee_reference_preserves_registered_hosts_and_rejects_other_chang
     with app.app_context():
         connection = db.session.get(IntegrationInstance, identity)
         assert connection.metadata_json['execution_environment_digest'] == proposed['execution_environment_digest']
-        assert connection.metadata_json['configuration_history'][0]['configuration']['execution_environment_digest'] is None
+        previous = connection.metadata_json['configuration_history'][0]['configuration']
+        assert previous['execution_environment_digest'] is None
         assert connection.enabled is False
         assert connection.metadata_json['execution_enabled'] is False
         assert connection.metadata_json['mutation_authorized'] is False

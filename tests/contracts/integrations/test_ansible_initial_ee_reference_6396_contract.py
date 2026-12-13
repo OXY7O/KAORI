@@ -84,6 +84,7 @@ def isolated_registry(monkeypatch):
     assignments = [
         SimpleNamespace(
             id=i,
+            role='control_plane' if i == 1 else 'worker',
             enabled=True,
             host=SimpleNamespace(environment='development', lifecycle_status='registered'),
         )
