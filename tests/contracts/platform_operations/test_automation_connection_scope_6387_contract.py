@@ -84,7 +84,9 @@ def test_selected_scope_reads_only_the_requested_connection(monkeypatch, explici
     assert result['details']['execution_authorized'] is False
     preflight.assert_called_once_with(current)
     plan.assert_called_once_with(current, preflight=preflight.return_value)
-    jobs.query.filter_by.assert_called_once_with(integration_type='configuration_automation', integration_instance_id=11)
+    jobs.query.filter_by.assert_called_once_with(
+        integration_type='configuration_automation', integration_instance_id=11
+    )
     if explicit:
         session.get.assert_called_once_with(model, 11)
     else:
@@ -132,7 +134,8 @@ def test_single_connection_convenience_is_not_based_on_filtered_count(total, sel
 
 
 @pytest.mark.parametrize(
-    ('public_tab', 'internal_tab'), [('inventory', 'inventory'), ('plans', 'lifecycle'), ('runs-evidence', 'executions')]
+    ('public_tab', 'internal_tab'),
+    [('inventory', 'inventory'), ('plans', 'lifecycle'), ('runs-evidence', 'executions')],
 )
 def test_selector_route_preserves_tab_and_scopes_queries(monkeypatch, public_tab, internal_tab):
     app = create_app('testing')
@@ -180,7 +183,8 @@ def test_malformed_scope_request_fails_closed(query):
 
 
 @pytest.mark.parametrize(
-    ('internal_tab', 'public_tab'), [('inventory', 'inventory'), ('lifecycle', 'plans'), ('executions', 'runs-evidence')]
+    ('internal_tab', 'public_tab'),
+    [('inventory', 'inventory'), ('lifecycle', 'plans'), ('executions', 'runs-evidence')],
 )
 def test_selector_renders_same_tab_links_cancel_and_paginated_filters(internal_tab, public_tab):
     app = create_app('testing')
@@ -204,17 +208,22 @@ def test_selector_renders_same_tab_links_cancel_and_paginated_filters(internal_t
     assert 'Current source' in rendered
     assert 'Other source' in rendered
     assert 'Current Selection' in rendered
-    assert 'Select Connection' in rendered
+    assert 'Select a connection to review' in rendered
+    assert 'Ansible Connections' in rendered
+    assert '15 Results' in rendered
+    assert 'data-kaori-table-header-actions' in rendered
+    assert 'data-kaori-automation-current-selection' in rendered
+    assert 'Separate worker admission' in rendered
+    assert 'Cancel' in rendered
+    assert 'Add Connection' in rendered
+    assert 'Select Connection</' not in rendered
     assert 'Clear Filters' in rendered
     assert 'name="environment"' in rendered
     assert 'name="choose_scope" value="1"' in rendered
     assert 'data-kaori-canonical-registry-footer' in rendered
     assert 'data-kaori-infrastructure-automation-detail' not in rendered
     assert 'Run Kubespray' not in rendered
-    links = [
-        parse_qs(urlsplit(unescape(fragment.split('"', 1)[0])).query)
-        for fragment in rendered.split('href="')[1:]
-    ]
+    links = [parse_qs(urlsplit(unescape(fragment.split('"', 1)[0])).query) for fragment in rendered.split('href="')[1:]]
     assert {'tab': [public_tab], 'connection_id': ['21']} in links
     assert {'tab': [public_tab], 'connection_id': ['11']} in links
     assert any(
