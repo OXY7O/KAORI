@@ -71,6 +71,45 @@
             {% set registry_environment = selected_environment|default('') %}
             {% set destination_label = 'Hosts & Inventories' if active_tab == 'inventory' else ('Plans' if active_tab == 'lifecycle' else 'Runs & Evidence') %}
             {% set registry_description = 'Select a connection to review ' ~ destination_label ~ ' in the chosen automation scope.' if selecting_scope else 'Review registered Ansible connections and their Kubernetes Lifecycle scope.' %}
+            {% if selecting_scope %}
+                <section class="{{ section_card.shell_classes() }}"
+                         aria-label="Connection Scope Summary"
+                         data-kaori-automation-selector-summary>
+                    <header class="flex flex-wrap items-center justify-between gap-3 px-5 py-4">
+                        <div class="flex min-w-0 items-center gap-3">
+                            <span class="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-kaori-soft text-kaori-primary"
+                                  aria-hidden="true">
+                                <i data-lucide="server-cog" class="h-5 w-5"></i>
+                            </span>
+                            <div class="min-w-0">
+                                <div class="flex flex-wrap items-center gap-2">
+                                    {% if selected_connection %}
+                                        <h2 class="text-base font-semibold text-content-primary">{{ selected_connection.name }}</h2>
+                                        <span data-kaori-automation-current-selection>
+                                            {{ table_label.metadata_label('Current Selection', icon='check-circle') }}
+                                        </span>
+                                    {% else %}
+                                        <h2 class="text-base font-semibold text-content-primary">No Connection Selected</h2>
+                                        {{ integration_status("warning", "Selection Required", display="text") }}
+                                    {% endif %}
+                                </div>
+                                <p class="mt-1 break-words text-xs text-content-secondary">Kubernetes Lifecycle · Ansible · {{ destination_label }}</p>
+                            </div>
+                        </div>
+                    </header>
+                    {% set selector_metrics = [
+                                                    ('server', 'Registered Connections', total_connections, 'All registered Ansible connections', 'info'),
+                                                    ('list-filter', 'Matching Connections', pagination.total_items, 'Current search and environment filters', 'info'),
+                                                    ('layers', 'Current Environment', (selected_connection.environment | environment_name) if selected_connection else 'Not Selected', 'Previous scope during selection', 'info' if selected_connection else 'unknown'),
+                                                    ('shield-check', 'Execution Admission', 'Not Admitted', 'Selection does not authorize execution', 'warning')
+                                                ] %}
+                    <div class="border-t border-outline-subtle"
+                         data-kaori-automation-selector-posture>
+                        {{ resource_posture_grid.render(selector_metrics, columns=4) }}
+                    </div>
+                </section>
+                {{ section_intro.render('Select Connection', 'Choose the automation scope for ' ~ destination_label ~ '.', 'automation-select-connection-heading') }}
+            {% endif %}
             {% set connection_actions %}
                 {% if selected_query or registry_environment %}
                     {{ registry_ui.clear_filters_link(endpoint, 'infrastructure-automation-results', 'infrastructure-automation-connections-loading',
@@ -104,13 +143,6 @@
                                 guide=info_tip.render('infrastructure-automation-kubespray-guide', 'Kubespray Lifecycle Ownership',
                                 'Ansible executes the Git-defined operation; KAORI reviews and correlates committed evidence.',
                                 ['Source registration does not establish trusted SSH access.', 'Kubernetes API owns verified Cluster and NodeInventory evidence.', 'Plan review does not grant Run approval.'], placement='right', variant='guide') ) }}
-                {% if selecting_scope and selected_connection %}
-                    <div class="flex flex-wrap items-center justify-between gap-3 border-b border-outline-subtle bg-surface-subtle px-5 py-3"
-                         data-kaori-automation-current-selection>
-                        {{ table_ui.title_cell(selected_connection.name, selected_connection.environment | environment_name , 'server-cog') }}
-                        {{ table_label.metadata_label('Current Selection', icon='check-circle') }}
-                    </div>
-                {% endif %}
                 <div class="{{ table_ui.inventory_filter_bar_classes() }}">
                     {% call registry_ui.filter_form(
                         'platform_operations.infrastructure_automation.index',
