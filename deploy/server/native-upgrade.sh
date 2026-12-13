@@ -386,13 +386,15 @@ verify_native_cloud_stable_prior_history() (
 # Environment approval, human acceptance or workflow authenticity.
 verify_native_cloud_stable_source_identity() (
   [[ $# -eq 2 ]] || return 1
-  local main_sha="$1" rc_tag="$2" head remote implementation main_implementation
+  local main_sha="$1" rc_tag="$2" head remote implementation main_implementation status rc=0
   [[ "$main_sha" =~ ^[0-9a-f]{40}$ && "$sha" =~ ^[0-9a-f]{40}$ &&
      "$rc_tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-rc\.[0-9]+$ ]] || return 1
   head=$(git -C "$ROOT_DIR" rev-parse HEAD) || return 1
   [[ "$head" = "$sha" ]] || return 1
-  if git -C "$ROOT_DIR" symbolic-ref -q HEAD >/dev/null; then return 1; fi
-  [[ -z "$(git -C "$ROOT_DIR" status --porcelain --untracked-files=all)" ]] || return 1
+  git -C "$ROOT_DIR" symbolic-ref -q HEAD >/dev/null || rc=$?
+  [[ "$rc" = 1 ]] || return 1
+  status=$(git -C "$ROOT_DIR" status --porcelain --untracked-files=all) || return 1
+  [[ -z "$status" ]] || return 1
   [[ "$(git -C "$ROOT_DIR" rev-parse --verify "refs/tags/$rc_tag^{commit}")" = "$sha" ]] || return 1
   remote=$(git ls-remote --refs https://github.com/OXY7O/KAORI.git refs/heads/main) || return 1
   [[ "$remote" = "$(printf '%s\trefs/heads/main' "$main_sha")" ]] || return 1
@@ -402,10 +404,14 @@ verify_native_cloud_stable_source_identity() (
   implementation=$(git -C "$ROOT_DIR" ls-tree -r "$sha" -- "${implementation_paths[@]}" | sha256sum | cut -d ' ' -f1) || return 1
   main_implementation=$(git -C "$ROOT_DIR" ls-tree -r "$main_sha" -- "${implementation_paths[@]}" | sha256sum | cut -d ' ' -f1) || return 1
   [[ "$implementation" =~ ^[0-9a-f]{64}$ && "$implementation" = "$main_implementation" ]] || return 1
+  verify_native_cloud_stable_installed_dispatcher
+)
+
+verify_native_cloud_stable_installed_dispatcher() {
   [[ -f /usr/local/sbin/kaori-cloud-delivery && ! -L /usr/local/sbin/kaori-cloud-delivery &&
      "$(stat -c %u:%a:%h /usr/local/sbin/kaori-cloud-delivery)" = 0:755:1 ]] || return 1
   cmp -s /usr/local/sbin/kaori-cloud-delivery "$ROOT_DIR/deploy/server/native-cloud-delivery.sh"
-)
+}
 
 verify_native_cloud_stable_recovery_lineage() {
   [[ $# -eq 4 ]] || return 1

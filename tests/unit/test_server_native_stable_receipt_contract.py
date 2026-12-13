@@ -968,7 +968,8 @@ def test_stable_source_and_historical_authorities_precede_mutation() -> None:
     assert 'merge-base --is-ancestor' in authority
     assert 'status --porcelain --untracked-files=all' in authority
     assert '"$implementation" = "$main_implementation"' in authority
-    assert 'cmp -s /usr/local/sbin/kaori-cloud-delivery' in authority
+    assert 'verify_native_cloud_stable_installed_dispatcher' in authority
+    assert 'cmp -s /usr/local/sbin/kaori-cloud-delivery' in source
     for phase, boundary in (
         ('begin_native_cloud_stable_transition', 'record "$KAORI_STATE_DIR/native-stable-transition-pending"'),
         ('activate_native_cloud_stable_candidate', 'install_native_cloud_stable_receipt'),
@@ -977,3 +978,173 @@ def test_stable_source_and_historical_authorities_precede_mutation() -> None:
         body = source.split(f'{phase}() {{', 1)[1].split('\n}\n', 1)[0]
         assert body.index('verify_native_cloud_stable_source_identity') < body.index(boundary)
         assert body.index('verify_native_cloud_stable_prior_history') < body.index(boundary)
+
+
+@pytest.mark.parametrize(
+    'fault',
+    [
+        'valid',
+        'wrong-head',
+        'attached-head',
+        'symbolic-ref-error',
+        'dirty',
+        'status-error',
+        'wrong-tag',
+        'stale-main',
+        'remote-error',
+        'not-ancestor',
+        'implementation-drift',
+        'dispatcher-mismatch',
+    ],
+)
+def test_stable_source_authority_fails_closed(fault: str) -> None:
+    script = r"""
+set -Eeuo pipefail
+source "$1"
+fault="$2"
+sha=$(printf 'a%.0s' {1..40})
+main=$(printf 'b%.0s' {1..40})
+other=$(printf 'c%.0s' {1..40})
+ROOT_DIR=/fixture
+git() {
+  if [[ "$1" = ls-remote ]]; then
+    [[ "$fault" != remote-error ]] || return 1
+    if [[ "$fault" = stale-main ]]; then printf '%s\trefs/heads/main\n' "$other"; else printf '%s\trefs/heads/main\n' "$main"; fi
+    return
+  fi
+  [[ "$1" = -C && "$2" = "$ROOT_DIR" ]] || return 99
+  shift 2
+  case "$1" in
+    rev-parse)
+      if [[ "$2" = HEAD && "$fault" = wrong-head ]] || [[ "$2" = --verify && "$fault" = wrong-tag ]]; then
+        echo "$other"
+      else
+        echo "$sha"
+      fi ;;
+    symbolic-ref)
+      case "$fault" in attached-head) echo main ;; symbolic-ref-error) return 128 ;; *) return 1 ;; esac ;;
+    status)
+      [[ "$fault" != status-error ]] || return 1
+      if [[ "$fault" = dirty ]]; then echo ' M deploy/server/native-upgrade.sh'; fi ;;
+    merge-base) [[ "$fault" != not-ancestor ]] ;;
+    ls-tree)
+      if [[ "$fault" = implementation-drift && "$3" = "$main" ]]; then echo changed; else echo implementation; fi ;;
+    *) return 99 ;;
+  esac
+}
+verify_native_cloud_stable_installed_dispatcher() { [[ "$fault" != dispatcher-mismatch ]]; }
+verify_native_cloud_stable_source_identity "$main" v0.3.0-rc.27
+"""
+    result = subprocess.run(
+        [
+            'bash',
+            '-c',
+            script,
+            'stable-source',
+            str(ROOT / 'deploy/server/native-upgrade.sh'),
+            fault,
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=10,
+    )
+    assert result.returncode == (0 if fault == 'valid' else 1), result.stderr
+
+
+@pytest.mark.parametrize(
+    'fault',
+    [
+        'valid',
+        'wrong-transition',
+        'wrong-old-source',
+        'wrong-parent',
+        'tampered-payload',
+        'duplicate-history',
+        'missing-proof',
+    ],
+)
+def test_stable_prior_history_verifies_original_upgrade_archive(tmp_path: Path, fault: str) -> None:
+    script = r"""
+set -Eeuo pipefail
+source "$1"
+root="$2"
+fault="$3"
+umask 077
+project=kaori-app-cloud
+sha=$(printf 'b%.0s' {1..40})
+image=ghcr.io/oxy7o/kaori@sha256:$(printf 'a%.0s' {1..64})
+old_sha=$(printf 'c%.0s' {1..40})
+old_image=ghcr.io/oxy7o/kaori@sha256:$(printf 'd%.0s' {1..64})
+cluster=12345678-1234-1234-1234-123456789abc
+profile=$(printf 'e%.0s' {1..64})
+old_profile=$(printf 'f%.0s' {1..64})
+old_binding="$project $old_sha $old_image $old_profile $cluster"
+rc_binding="$project $sha $image $profile $cluster"
+KAORI_STATE_DIR="$root/state"
+KAORI_BACKUP_DIR="$root/backups"
+physical="$KAORI_BACKUP_DIR/physical-candidate.fixture"
+derived="$KAORI_BACKUP_DIR/physical-recovery.fixture"
+mkdir -p -m 700 "$KAORI_STATE_DIR" "$physical" "$derived"
+physical_manifest=(checkpoint-format source-binding infrastructure-images startup-versions proxy-fingerprints
+  postgres-cluster.tar archive-recovery-catalog.json instance.tar)
+checkpoint_manifest_v1=(kaori.dump openbao.dump instance.tar source-project source-sha app-image
+  provider-image postgres-image redis-image cluster-id startup-versions app-config.sha256 checkpoint-format)
+derived_manifest=("${checkpoint_manifest_v1[@]}" archive-recovery-catalog.json physical-parent.sha256)
+for file in "${physical_manifest[@]}"; do echo fixture > "$physical/$file"; done
+for file in "${derived_manifest[@]}"; do echo fixture > "$derived/$file"; done
+printf '%s\n' native-server-physical-candidate-v1 > "$physical/checkpoint-format"
+printf '%s %s\n' "$old_binding" 12345 > "$physical/source-binding"
+(cd "$physical"; sha256sum "${physical_manifest[@]}" > SHA256SUMS)
+parent=$(sha256sum "$physical/SHA256SUMS" | cut -d ' ' -f1)
+printf '%s\n' native-server-physical-derived-v1 > "$derived/checkpoint-format"
+printf '%s\n' "$parent" > "$derived/physical-parent.sha256"
+printf '%s\n' "$project" > "$derived/source-project"
+printf '%s\n' "$old_sha" > "$derived/source-sha"
+printf '%s\n' "$old_image" > "$derived/app-image"
+printf '%s\n' "$cluster" > "$derived/cluster-id"
+case "$fault" in
+  wrong-old-source) echo foreign > "$derived/source-sha" ;;
+  wrong-parent) echo foreign > "$derived/physical-parent.sha256" ;;
+esac
+(cd "$derived"; sha256sum "${derived_manifest[@]}" > SHA256SUMS)
+proof=$(sha256sum "$derived/SHA256SUMS" | cut -d ' ' -f1)
+history="$KAORI_STATE_DIR/native-cloud-upgrade-history-$proof"
+mkdir -m 700 "$history"
+printf '%s\n' "$old_binding" > "$history/previous-qualification"
+printf 'KAORI_IMAGE=%s\nAPP_VERSION=0.3.0-rc.26\nAPP_BUILD_SHA=%s\nAPP_BUILD_DATE=2026-12-12T00:00:00Z\n' \
+  "$old_image" "$old_sha" > "$history/previous-release.env"
+printf '%s\n' "$rc_binding" > "$history/completed"
+cp "$history/completed" "$history/new-qualification"
+printf '%s %s %s %s %s\n' "$old_sha" "$old_image" "$sha" "$image" "$cluster" > "$history/transition"
+printf '%s %s %s\n' "$sha" "$image" "$cluster" > "$history/native-upgrade-pending"
+printf '%s %s\n' "$old_binding" 12345 > "$history/native-physical-checkpoint-pending"
+printf '%s %s\n' "$physical" "$parent" > "$history/native-physical-checkpoint-captured"
+printf '%s %s\n' "$parent" 12345 > "$history/native-physical-restore-proof-verified"
+cp "$history/native-physical-restore-proof-verified" "$history/native-physical-restore-proof-attempted"
+printf '%s\n' "$derived" > "$history/native-physical-recovery-pointer"
+printf '%s %s\n' "$parent" "$proof" > "$history/native-physical-recovery-lineage"
+case "$fault" in
+  wrong-transition) echo foreign > "$history/transition" ;;
+  tampered-payload) echo changed >> "$physical/postgres-cluster.tar" ;;
+  duplicate-history) cp -r "$history" "$KAORI_STATE_DIR/native-cloud-upgrade-history-duplicate" ;;
+  missing-proof) rm "$history/native-physical-restore-proof-verified" ;;
+esac
+verify_native_cloud_stable_prior_history "$proof" "$rc_binding"
+"""
+    result = subprocess.run(
+        [
+            'bash',
+            '-c',
+            script,
+            'prior-history',
+            str(ROOT / 'deploy/server/native-upgrade.sh'),
+            str(tmp_path),
+            fault,
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=10,
+    )
+    assert result.returncode == (0 if fault == 'valid' else 1), result.stderr
