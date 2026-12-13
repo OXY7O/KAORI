@@ -841,3 +841,113 @@ exit "$result"
     )
     assert result.returncode == (0 if fault == 'valid' else 1), result.stderr
     assert ('NATIVE_STABLE_COMMITTED_STATE=PASS' in result.stdout) == (fault == 'valid')
+
+
+@pytest.mark.parametrize(
+    'fault',
+    [
+        'valid',
+        'foreign-project',
+        'missing-service',
+        'duplicate-service',
+        'stopped',
+        'wrong-label',
+        'web-unhealthy',
+        'worker-unhealthy',
+        'redis-unhealthy',
+        'published-port',
+        'extra-container',
+        'duplicate-id',
+        'inspect-failure',
+    ],
+)
+def test_stable_running_inventory_is_exact(fault: str) -> None:
+    script = r"""
+set -Eeuo pipefail
+source "$1"
+fault="$2"
+project=kaori-app-cloud
+external_postgres=false
+KAORI_NETWORK_NAME=kaori-app-cloud
+app=(web worker worker2 worker3 worker4 worker5 worker6 worker7 worker8 worker9 worker10 beat)
+infrastructure=(postgres redis secret-store)
+compose=(fixture_compose)
+id_for() {
+  local service="$1" index=0 entry
+  for entry in "${infrastructure[@]}" "${app[@]}"; do
+    index=$((index+1))
+    if [[ "$entry" = "$service" ]]; then printf '%064x\n' "$index"; return; fi
+  done
+  return 1
+}
+fixture_compose() {
+  [[ "$1 $2" = 'ps -q' ]] || return 99
+  [[ "$fault:$3" != missing-service:beat ]] || return 0
+  if [[ "$fault:$3" = duplicate-service:web ]]; then id_for web; id_for worker; return; fi
+  if [[ "$fault:$3" = duplicate-id:beat ]]; then id_for worker; return; fi
+  id_for "$3"
+}
+docker() {
+  local command="$1" template cid service entry
+  shift
+  case "$command" in
+    ps)
+      for entry in "${infrastructure[@]}" "${app[@]}"; do id_for "$entry"; done
+      if [[ "$fault" = extra-container ]]; then printf '%064x\n' 16; fi
+      ;;
+    inspect)
+      template="$2"
+      cid="$3"
+      service=''
+      for entry in "${infrastructure[@]}" "${app[@]}"; do
+        if [[ "$cid" = "$(id_for "$entry")" ]]; then service="$entry"; break; fi
+      done
+      [[ "$fault:$service" != inspect-failure:web ]] || return 1
+      case "$template" in
+        *State.Status*) if [[ "$fault:$service" = stopped:web ]]; then echo exited; else echo running; fi ;;
+        *compose.service*) if [[ "$fault:$service" = wrong-label:web ]]; then echo foreign; else echo "$service"; fi ;;
+        *State.Health*)
+          case "$fault:$service" in
+            web-unhealthy:web|worker-unhealthy:worker|redis-unhealthy:redis) echo unhealthy ;;
+            *) case "$service" in web|postgres|redis) echo healthy ;; *) echo none ;; esac ;;
+          esac ;;
+        *NetworkSettings.Ports*) if [[ "$fault:$service" = published-port:postgres ]]; then echo '{"HostPort":"5432"}'; else echo '{}'; fi ;;
+        *'.Id'*) echo "$cid" ;;
+        *) return 99 ;;
+      esac ;;
+    *) return 99 ;;
+  esac
+}
+[[ "$fault" != foreign-project ]] || project=other
+verify_native_cloud_stable_running_inventory
+"""
+    result = subprocess.run(
+        [
+            'bash',
+            '-c',
+            script,
+            'running-inventory',
+            str(ROOT / 'deploy/server/native-upgrade.sh'),
+            fault,
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=10,
+    )
+    assert result.returncode == (0 if fault == 'valid' else 1), result.stderr
+
+
+def test_stable_runtime_observer_requires_committed_state_and_only_inspects() -> None:
+    source = (ROOT / 'deploy/server/native-upgrade.sh').read_text(encoding='utf-8')
+    observer = source.split('observe_native_cloud_stable_runtime() (', 1)[1].split('\n)\n', 1)[0]
+    inventory = source.split('verify_native_cloud_stable_running_inventory() {', 1)[1].split('\n}\n', 1)[0]
+    assert observer.index('flock -n 8') < observer.index('verify_native_cloud_stable_committed_state')
+    assert observer.index('verify_native_cloud_stable_committed_state') < observer.index('docker image inspect')
+    assert 'verify_container_identity' in observer
+    assert 'verify_native_application_release_env' in observer
+    assert 'physical_infrastructure_identity' in observer
+    assert 'observed_cluster' in observer
+    for helper in (observer, inventory):
+        for mutation in ('verify_all', 'record "', 'docker run', 'docker network connect', 'recreate_native', 'rm --'):
+            assert mutation not in helper

@@ -546,6 +546,72 @@ verify_native_cloud_stable_committed_state() (
   printf '%s\n' 'NATIVE_STABLE_COMMITTED_STATE=PASS; RUNTIME_AND_EDGE_OBSERVATION=REQUIRED'
 )
 
+# A stable no-op must prove the actual running fleet, not only the receipt.
+# Keep this strictly observational: no compose run, exec-based application
+# validation, restart, network connect or provider credential operation.
+verify_native_cloud_stable_running_inventory() {
+  local service cid health expected actual
+  local -a observed=()
+  [[ "$project" = kaori-app-cloud && "$external_postgres" = false &&
+     "$KAORI_NETWORK_NAME" = kaori-app-cloud &&
+     "${#app[@]}" = 12 && "${#infrastructure[@]}" = 3 ]] || return 1
+  for service in "${infrastructure[@]}" "${app[@]}"; do
+    cid=$("${compose[@]}" ps -q "$service") || return 1
+    [[ "$cid" =~ ^[0-9a-f]{12,64}$ &&
+       "$(docker inspect --format '{{.State.Status}}' "$cid")" = running &&
+       "$(docker inspect --format '{{index .Config.Labels "com.docker.compose.service"}}' "$cid")" = "$service" ]] || return 1
+    observed+=("$cid")
+    health=$(docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' "$cid") || return 1
+    case "$service" in
+      web|postgres|redis) [[ "$health" = healthy ]] || return 1 ;;
+      *) [[ "$health" = healthy || "$health" = none ]] || return 1 ;;
+    esac
+    # This target publishes only through the shared edge, never host ports.
+    [[ "$(docker inspect --format '{{json .NetworkSettings.Ports}}' "$cid")" != *HostPort* ]] || return 1
+  done
+  actual=$(docker ps -q --no-trunc --filter "label=com.docker.compose.project=$project") || return 1
+  # Compose may use abbreviated IDs. Resolve them before comparing the entire
+  # project inventory; reject extra running containers and duplicate IDs.
+  local -a canonical=()
+  for cid in "${observed[@]}"; do
+    cid=$(docker inspect --format '{{.Id}}' "$cid") || return 1
+    [[ "$cid" =~ ^[0-9a-f]{64}$ ]] || return 1
+    canonical+=("$cid")
+  done
+  [[ "$(printf '%s\n' "${canonical[@]}" | LC_ALL=C sort -u | wc -l)" = 15 ]] || return 1
+  expected=$(printf '%s\n' "${canonical[@]}" | LC_ALL=C sort) || return 1
+  [[ "$(printf '%s\n' "$actual" | LC_ALL=C sort)" = "$expected" ]]
+}
+
+# Internal local observation only; never a substitute for protected-main
+# admission or externally observed edge readiness. The fixed dispatcher must
+# independently establish checkout/transport authority before invoking this.
+observe_native_cloud_stable_runtime() (
+  [[ $# -eq 10 ]] || return 1
+  local history fresh_proof="$5" rc_tag="$2"
+  local action=--native-doctor
+  [[ "$EUID" = 0 && "$project" = kaori-app-cloud &&
+     "$KAORI_STATE_DIR" = /var/lib/kaori/targets/kaori-app-cloud/deploy-state &&
+     "$KAORI_RELEASE_ENV_FILE" = "$KAORI_STATE_DIR/candidate-release.env" &&
+     "$qualified" = "$KAORI_STATE_DIR/native-qualified" &&
+     "$(readlink -- "/proc/$$/fd/8")" = "$KAORI_STATE_DIR/native-lifecycle.lock" ]] &&
+    flock -n 8 || return 1
+  verify_native_cloud_stable_committed_state "$@" || return 1
+  history="$KAORI_STATE_DIR/native-cloud-stable-history-$fresh_proof"
+  # OCI identity remains the accepted RC, not the stable runtime version.
+  [[ "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$image")" = "$sha" &&
+     "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.version"}}' "$image")" = "$rc_tag" &&
+     "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.source"}}' "$image")" = https://github.com/OXY7O/KAORI &&
+     "$(docker image inspect --format '{{.Created}}' "$image")" = "$APP_BUILD_DATE" ]] || return 1
+  verify_container_identity
+  verify_native_cloud_stable_running_inventory || return 1
+  verify_native_application_release_env "${app[@]}"
+  [[ "$(physical_infrastructure_identity)" = "$(cat "$history/infrastructure-identity")" ]] || return 1
+  observe || return 1
+  [[ "$initialized" = true && "$sealed" = false && "$observed_cluster" = "$cluster" ]] || return 1
+  printf '%s\n' 'NATIVE_STABLE_RUNTIME_OBSERVATION=PASS; EXTERNAL_EDGE_AND_RELEASE_AUTHORITY=REQUIRED'
+)
+
 commit_native_cloud_stable_qualification() {
   [[ $# -eq 10 ]] || fail 'exact stable commit inputs required'
   local stable_version="$1" rc_tag="$2" main_sha="$3" prior_proof="$4" fresh_proof="$5"
