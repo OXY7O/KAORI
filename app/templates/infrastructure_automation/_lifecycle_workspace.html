@@ -74,17 +74,17 @@
             {% set connection_actions %}
                 {% if selected_query or registry_environment %}
                     {{ registry_ui.clear_filters_link(endpoint, 'infrastructure-automation-results', 'infrastructure-automation-connections-loading',
-                                                pagination.per_page, table_ui.action_classes(size='header') , query_params=registry_params, sync='#infrastructure-automation-results:replace') }}
+                                        pagination.per_page, action_button.classes('secondary') , query_params=registry_params, sync='#infrastructure-automation-results:replace') }}
                 {% endif %}
                 {% if selecting_scope and selected_connection_id %}
                     <a href="{{ url_for(endpoint, tab=destination_tab, connection_id=selected_connection_id) }}"
-                       class="{{ table_ui.action_classes(size='header') }}">
+                       class="{{ action_button.classes('secondary') }}">
                         <i data-lucide="arrow-left" class="h-4 w-4" aria-hidden="true"></i>
                         Cancel
                     </a>
                 {% elif not selecting_scope %}
                     <a href="{{ url_for(endpoint, tab='profiles') }}"
-                       class="{{ table_ui.action_classes(size='header') }}">
+                       class="{{ action_button.classes('secondary') }}">
                         <i data-lucide="arrow-left" class="h-4 w-4" aria-hidden="true"></i>
                         All Profiles
                     </a>
@@ -99,11 +99,11 @@
                      aria-label="Ansible Connections"
                      data-kaori-automation-connection-registry>
                 {{ table_ui.inventory_block_header('server-cog', 'Ansible Connections', registry_description,
-                                        'infrastructure-automation-connections-loading', 'Loading Ansible connections', none, header_actions=connection_actions,
-                                        result_count=pagination.total_items,
-                                        guide=info_tip.render('infrastructure-automation-kubespray-guide', 'Kubespray Lifecycle Ownership',
-                                        'Ansible executes the Git-defined operation; KAORI reviews and correlates committed evidence.',
-                                        ['Source registration does not establish trusted SSH access.', 'Kubernetes API owns verified Cluster and NodeInventory evidence.', 'Plan review does not grant Run approval.'], placement='right', variant='guide') ) }}
+                                'infrastructure-automation-connections-loading', 'Loading Ansible connections', none, header_actions=connection_actions,
+                                result_count=pagination.total_items,
+                                guide=info_tip.render('infrastructure-automation-kubespray-guide', 'Kubespray Lifecycle Ownership',
+                                'Ansible executes the Git-defined operation; KAORI reviews and correlates committed evidence.',
+                                ['Source registration does not establish trusted SSH access.', 'Kubernetes API owns verified Cluster and NodeInventory evidence.', 'Plan review does not grant Run approval.'], placement='right', variant='guide') ) }}
                 {% if selecting_scope and selected_connection %}
                     <div class="flex flex-wrap items-center justify-between gap-3 border-b border-outline-subtle bg-surface-subtle px-5 py-3"
                          data-kaori-automation-current-selection>
@@ -188,7 +188,9 @@
                                            hx-push-url="true"
                                            hx-indicator="#infrastructure-automation-connections-loading"
                                            class="{{ table_ui.action_classes() }}">
-                                            <i data-lucide="{{ 'check' if selecting_scope else 'scan-search' }}" class="h-3.5 w-3.5" aria-hidden="true"></i>
+                                            <i data-lucide="{{ 'check' if selecting_scope else 'scan-search' }}"
+                                               class="h-3.5 w-3.5"
+                                               aria-hidden="true"></i>
                                             {{ 'Select' if selecting_scope else 'Review' }}
                                         </a>
                                     </td>
