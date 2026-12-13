@@ -234,3 +234,24 @@ def test_portable_development_activation_rejects_topology_drift(drift):
             1,
         )
     assert validate_development_activation(run_services, lifecycle, services)
+
+
+def test_worker_artifact_candidate_is_read_only_and_distinguishes_digest_authority() -> None:
+    workflow = (ROOT / '.github/workflows/ansible-worker-preflight.yml').read_text(encoding='utf-8')
+    artifact_job = workflow.split('  automation-worker-image:', 1)[1].split('  native-linux-facts:', 1)[0]
+    assert '      - kaori/issue-6394-worker-artifact-qualification' in workflow
+    assert 'permissions:\n  contents: read' in workflow
+    assert 'packages: write' not in workflow
+    assert 'id-token: write' not in workflow
+    assert 'docker push' not in workflow
+    assert 'ref: 63db48309cbb6d261c27cf54f60bfe885a21f770' in artifact_job
+    assert 'org.opencontainers.image.revision=$GITHUB_SHA' in artifact_job
+    assert 'docker save "$image" | gzip -n > worker-image.tar.gz' in artifact_job
+    assert 'sha256sum worker-image.tar.gz worker-sbom.spdx.json' in artifact_job
+    assert '--severity HIGH,CRITICAL --scanners vuln' in artifact_job
+    assert '--format spdx-json' in artifact_job
+    assert 'registry_manifest_digest:null' in artifact_job
+    for flag in ('publication_authorized', 'runtime_activation_authorized', 'execution_authorized', 'mutation_authorized'):
+        assert f'{flag}:false' in artifact_job
+    assert 'retention-days: 3' in artifact_job
+    assert artifact_job.index('Qualify actual missing-root denial') < artifact_job.index('Upload bounded worker artifact')

@@ -22,6 +22,7 @@ on:
       - kaori/issue-5562-replacement-readback
       - kaori/issue-5562-replacement-rehearsal
       - kaori/issue-5569-internal-openbao-devcontainer
+      - kaori/issue-6394-worker-artifact-qualification
   pull_request:
     branches:
       - kaori/staging
@@ -408,8 +409,39 @@ jobs:
         run: |
           python -m pip install --disable-pip-version-check pip-audit==2.10.1
           python -m pip_audit -r requirements/automation-worker.txt
+      - name: Checkout reviewed Kubernetes profile for artifact qualification
+        if: github.event_name == 'push' && github.ref == 'refs/heads/kaori/issue-6394-worker-artifact-qualification'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: OXY7O/kaori-operations
+          ref: 63db48309cbb6d261c27cf54f60bfe885a21f770
+          path: kaori-operations
+          persist-credentials: false
+      - name: Verify exact reviewed profile dependency parity
+        if: github.event_name == 'push' && github.ref == 'refs/heads/kaori/issue-6394-worker-artifact-qualification'
+        run: |
+          set -Eeuo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git -C kaori-operations rev-parse HEAD)" = 63db48309cbb6d261c27cf54f60bfe885a21f770
+          python - <<'PY'
+          from pathlib import Path
+
+          def pins(path):
+              return sorted(
+                  line.strip() for line in path.read_text(encoding="utf-8").splitlines()
+                  if line.strip() and not line.strip().startswith("#")
+              )
+
+          expected = ["ansible-core==2.19.15", "ansible-runner==2.4.3"]
+          assert pins(Path("requirements/automation-worker.txt")) == expected
+          assert pins(Path("kaori-operations/execution-environments/requirements.txt")) == expected
+          print("Reviewed Kubernetes profile dependency parity PASS")
+          PY
       - name: Build pinned automation worker Docker target
-        run: docker build --target automation-worker --tag kaori-automation-worker:preflight .
+        run: |
+          docker build --target automation-worker --tag kaori-automation-worker:preflight \
+            --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" .
       - name: Check Ansible, Celery and non-root image identity
         run: |
           docker run --rm --entrypoint python kaori-automation-worker:preflight -c "
@@ -471,6 +503,57 @@ jobs:
           printf '%s\n' "$output"
           test "$output" = 'supervised-native-missing-root-denied'
           test "$(docker inspect --format '{{.State.Status}} {{.State.Pid}} {{.State.ExitCode}}' "$cid")" = 'exited 0 0'
+
+      - name: Resolve canonical CI toolchain for worker artifact
+        if: github.event_name == 'push' && github.ref == 'refs/heads/kaori/issue-6394-worker-artifact-qualification'
+        run: |
+          set -Eeuo pipefail
+          key="$(cat .github/ci/Dockerfile .github/ci/requirements-security.txt requirements/base.txt requirements/dev.txt | sha256sum | cut -c1-20)"
+          image="kaori-ci-toolchain:$key"
+          docker image inspect "$image" >/dev/null 2>&1 || \
+            docker build --file .github/ci/Dockerfile --tag "$image" .
+          printf 'CI_TOOLCHAIN_IMAGE=%s\n' "$image" >> "$GITHUB_ENV"
+      - name: Scan qualified worker image and generate SPDX SBOM
+        if: github.event_name == 'push' && github.ref == 'refs/heads/kaori/issue-6394-worker-artifact-qualification'
+        run: |
+          set -Eeuo pipefail
+          mkdir -p "$RUNNER_TEMP/worker-artifact"
+          docker run --rm --volume /var/run/docker.sock:/var/run/docker.sock \
+            --volume kaori-trivy-cache:/root/.cache/trivy "$CI_TOOLCHAIN_IMAGE" \
+            trivy image --cache-dir /root/.cache/trivy --exit-code 1 --ignore-unfixed \
+              --severity HIGH,CRITICAL --scanners vuln kaori-automation-worker:preflight
+          docker run --rm --volume /var/run/docker.sock:/var/run/docker.sock \
+            --volume kaori-trivy-cache:/root/.cache/trivy \
+            --volume "$RUNNER_TEMP/worker-artifact:/workspace" "$CI_TOOLCHAIN_IMAGE" \
+            trivy image --cache-dir /root/.cache/trivy --format spdx-json \
+              --output /workspace/worker-sbom.spdx.json kaori-automation-worker:preflight
+          test -s "$RUNNER_TEMP/worker-artifact/worker-sbom.spdx.json"
+      - name: Retain exact tested worker image and unsigned qualification evidence
+        if: github.event_name == 'push' && github.ref == 'refs/heads/kaori/issue-6394-worker-artifact-qualification'
+        run: |
+          set -Eeuo pipefail
+          cd "$RUNNER_TEMP/worker-artifact"
+          image=kaori-automation-worker:preflight
+          image_id="$(docker image inspect --format '{{.Id}}' "$image")"
+          revision="$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$image")"
+          test "$revision" = "$GITHUB_SHA"
+          docker save "$image" | gzip -n > worker-image.tar.gz
+          sha256sum worker-image.tar.gz worker-sbom.spdx.json > SHA256SUMS
+          jq -n --arg source_sha "$GITHUB_SHA" --arg image_config_id "$image_id" \
+            --arg profile_sha 63db48309cbb6d261c27cf54f60bfe885a21f770 \
+            --arg run_id "$GITHUB_RUN_ID" --arg run_attempt "$GITHUB_RUN_ATTEMPT" \
+            '{schema:"kaori.automation.worker_artifact_candidate.v1",source_sha:$source_sha,profile_sha:$profile_sha,image_config_id:$image_config_id,run_id:$run_id,run_attempt:$run_attempt,ansible_core:"2.19.15",ansible_runner:"2.4.3",registry_manifest_digest:null,publication_authorized:false,runtime_activation_authorized:false,execution_authorized:false,mutation_authorized:false}' \
+            > worker-candidate.json
+          printf 'Worker artifact candidate retained; no registry manifest digest or runtime authority.\n' >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload bounded worker artifact candidate
+        if: github.event_name == 'push' && github.ref == 'refs/heads/kaori/issue-6394-worker-artifact-qualification'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: automation-worker-candidate-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/worker-artifact/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
 
   native-linux-facts:
     name: Actual supervised facts on disposable Linux VM
