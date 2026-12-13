@@ -213,6 +213,10 @@ def test_selected_source_only_connection_renders_lifecycle_only():
             'governance_verified_gates': 0,
             'governance_required_gates': 2,
             'next_review_requirement': 'Revalidate the exact approved source.',
+            'gates': [
+                {'title': f'Fixture Gate {index}', 'state': 'blocked', 'reason': f'Fixture evidence {index}'}
+                for index in range(1, 11)
+            ],
         },
         'plan': {'state': 'not_generated', 'description': 'No review-only Plan.'},
         'can_inventory': True,
@@ -254,6 +258,19 @@ def test_selected_source_only_connection_renders_lifecycle_only():
     assert 'Run Kubespray' not in rendered
     assert 'No Registered Hosts' not in rendered
     assert 'No Automation Executions' not in rendered
+    assert 'data-kaori-automation-lifecycle-posture' in rendered
+    assert 'automation-readiness-heading' in rendered
+    assert 'automation-readiness-gates-guide' in rendered
+    assert 'automation-readiness-evidence-heading' in rendered
+    assert 'data-kaori-table-header-actions' in rendered
+    assert rendered.count('>Technical Review</p>') == 8
+    assert rendered.count('>Execution Governance</p>') == 2
+    assert 'Fixture evidence 10' in rendered
+    assert 'Revalidate the exact approved source.' in rendered
+    assert 'View Inventory' in rendered
+    assert 'connection_id=11' in rendered
+    assert 'No review receipt.' in rendered
+    assert 'a' * 40 in rendered
 
 
 def test_automation_hero_uses_compact_description_and_three_metadata_items():
