@@ -9,37 +9,35 @@ from flask import abort, make_response, redirect, render_template, request, url_
 from flask.typing import ResponseReturnValue
 from flask_login import current_user, login_fresh
 from flask_wtf import FlaskForm
-from sqlalchemy import select
 from wtforms import HiddenField, IntegerField, PasswordField, StringField
 from wtforms.validators import AnyOf, InputRequired, Length, NumberRange, Optional, Regexp
 
 from app.access.authentication.mfa.service import has_recent_kaori_admission
-from app.access.scope_policy import lock_explicit_permissions
 from app.access.scoped_grants import ScopedGrantRejected, ScopeGrantValidity
-from app.extensions.db import db
 from app.infrastructure_automation.security_review import local_security_review_enabled
-from app.models.scope_access import ScopeAccessPolicy, ScopeAccessPolicyRevision
-from app.models.secrets_pki import SecretCredentialIssuerChallenge, SecretCredentialIssuerRevision
 from app.models.user import User
-from app.secrets_pki.credential_issuer_resolution import issuer_possession_statement
-from app.secrets_pki.issuer_authority import DeploymentAuthority, resolve_deployment_reference
+from app.secrets_pki.issuer_authority import resolve_deployment_reference
 from app.secrets_pki.issuer_grants import IssuerGrantIntent, approve_issuer_grant, request_issuer_grant
 from app.secrets_pki.issuer_lifecycle import (
     IssuerApprovalIntent,
     IssuerEnrollmentIntent,
     IssuerLifecycleDenied,
-    _challenge,
     approve_issuer_enrollment,
     begin_issuer_transaction,
     request_issuer_enrollment,
     require_local_issuer_preparation,
     revoke_issuer_enrollment,
+    rollback_issuer_transaction,
 )
-
-_REQUEST = 'secrets_pki.request_credential_issuer'
-_APPROVE = 'secrets_pki.approve_credential_issuer'
-_REVOKE = 'secrets_pki.revoke_credential_issuer'
-_ADMIN = {'roles.manage', 'users.manage', 'secrets_pki.view'}
+from app.secrets_pki.issuer_preparation import (
+    _ADMIN,
+    _APPROVE,
+    _REQUEST,
+    _REVOKE,
+    IssuerPreparationConflict,
+    IssuerPreparationUnavailable,
+    project_issuer_preparation,
+)
 
 
 class IssuerPreparationForm(FlaskForm):
@@ -62,105 +60,6 @@ def local_issuer_workflow_available() -> bool:
         all(current_user.has_permission(key) for key in _ADMIN)
         or any(current_user.has_permission(key) for key in (_REQUEST, _APPROVE, _REVOKE))
     )
-
-
-def _projection(authority: DeploymentAuthority, actor_id: int) -> dict[str, Any]:
-    """Bounded canonical metadata; independent receipt and local source already checked."""
-    scope = authority.scope
-    admin = lock_explicit_permissions(actor_id, _ADMIN)
-    owner = actor_id == authority.source_owner_id and lock_explicit_permissions(
-        actor_id, {_REQUEST, 'secrets_pki.view'}
-    )
-    checker = actor_id == authority.checker_id and lock_explicit_permissions(actor_id, {_APPROVE, 'secrets_pki.view'})
-    revoker = actor_id == authority.checker_id and lock_explicit_permissions(actor_id, {_REVOKE, 'secrets_pki.view'})
-    if not (admin or owner or checker or revoker):
-        abort(404)
-    p, v = ScopeAccessPolicy, ScopeAccessPolicyRevision
-    query = (
-        select(p, v)
-        .select_from(p)
-        .join(v, (v.policy_id == p.id) & (v.revision_number == p.current_revision))
-        .where(
-            p.scope_level == 'credential_issuer',
-            p.integration_instance_id == scope.instance_id,
-            p.provider_namespace == scope.provider_namespace,
-            p.mount == scope.mount,
-            p.issuer_deployment_ref == scope.deployment_ref,
-            p.permission_key.in_((_REQUEST, _APPROVE, _REVOKE)),
-        )
-        .order_by(p.id)
-        .limit(33)
-    )
-    if not admin:
-        query = query.where(p.principal_user_id == actor_id)
-    records = db.session.execute(query).all()
-    if len(records) > 32:
-        abort(409)
-    now = datetime.now(UTC)
-    rows = [
-        {
-            'id': policy.id,
-            'principal': policy.principal_user_id,
-            'permission': {_REQUEST: 'Owner', _APPROVE: 'Checker', _REVOKE: 'Revoker'}[policy.permission_key],
-            'state': rev.lifecycle_status,
-            'revision': rev.revision_number,
-            'expires': rev.effective_until,
-            'approve': admin
-            and rev.lifecycle_status == 'draft'
-            and rev.effective_until > now
-            and actor_id not in (policy.principal_user_id, rev.requested_by_user_id),
-        }
-        for policy, rev in records
-    ]
-    latest = db.session.scalar(
-        select(SecretCredentialIssuerRevision)
-        .where(
-            SecretCredentialIssuerRevision.integration_instance_id == scope.instance_id,
-            SecretCredentialIssuerRevision.provider_namespace == scope.provider_namespace,
-            SecretCredentialIssuerRevision.mount == scope.mount,
-        )
-        .order_by(SecretCredentialIssuerRevision.revision_number.desc())
-        .limit(1)
-    )
-    if latest is not None and (
-        latest.provider_key != scope.provider_key or latest.deployment_ref != scope.deployment_ref
-    ):
-        abort(409)
-    challenge = None
-    if latest is not None and latest.lifecycle_status == 'draft' and (owner or checker):
-        model = SecretCredentialIssuerChallenge
-        pending = db.session.scalars(
-            select(model)
-            .where(
-                model.integration_instance_id == scope.instance_id,
-                model.provider_key == scope.provider_key,
-                model.provider_namespace == scope.provider_namespace,
-                model.mount == scope.mount,
-                model.deployment_ref == scope.deployment_ref,
-                model.revision_number == latest.revision_number + 1,
-                model.lifecycle_status == 'pending',
-                model.expires_at > now,
-            )
-            .limit(2)
-        ).all()
-        if len(pending) == 1:
-            statement = issuer_possession_statement(_challenge(scope, pending[0]))
-            if statement is not None:
-                challenge = {
-                    'digest': pending[0].challenge_sha256,
-                    'statement': statement.decode('ascii'),
-                    'expires': pending[0].expires_at,
-                }
-    return {
-        'admin': admin,
-        'owner': owner,
-        'checker': checker,
-        'revoker': revoker,
-        'grants': rows,
-        'state': latest.lifecycle_status if latest is not None else 'not_recorded',
-        'revision': latest.revision_number if latest is not None else 0,
-        'challenge': challenge,
-    }
 
 
 def _page(*, deployment_ref: str = '', projection: dict[str, Any] | None = None, message: str = ''):
@@ -233,21 +132,23 @@ def issuer_preparation_response() -> ResponseReturnValue:
     authority = resolve_deployment_reference(str(deployment_ref or ''), now=datetime.now(UTC))
     if authority is None:
         abort(404)
-    db.session.rollback()
+    rollback_issuer_transaction()
     try:
         begin_issuer_transaction()
         require_local_issuer_preparation(authority.scope)
-        projection = _projection(authority, actor_id)
-    except IssuerLifecycleDenied:
+        projection = project_issuer_preparation(authority, actor_id)
+    except (IssuerLifecycleDenied, IssuerPreparationUnavailable):
         abort(404)
+    except IssuerPreparationConflict:
+        abort(409)
     finally:
-        db.session.rollback()
+        rollback_issuer_transaction()
     if request.method == 'GET':
         return _page(deployment_ref=authority.scope.deployment_ref, projection=projection)
     operation = form.operation.data
     _validate_issuer_submission(operation, form, projection)
     # Login/metadata reads may have opened a transaction; canonical writers own their transactions.
-    db.session.rollback()
+    rollback_issuer_transaction()
     try:
         if operation in ('grant_owner', 'grant_checker', 'grant_revoker'):
             principal = authority.source_owner_id if operation == 'grant_owner' else authority.checker_id
@@ -302,7 +203,7 @@ def issuer_preparation_response() -> ResponseReturnValue:
                 local_preparation=True,
             )
     except (IssuerLifecycleDenied, ScopedGrantRejected):
-        db.session.rollback()
+        rollback_issuer_transaction()
         return _page(
             deployment_ref=authority.scope.deployment_ref,
             message='Issuer action denied. Review independent authority, exact scoped grants and current challenge.',

@@ -45,3 +45,8 @@ def begin_security_review_transaction() -> None:
     # Serialize the rare local grant/trust activation writers. Existing
     # revocation writers coordinate through policy/assignment row locks.
     session.execute(text('SELECT pg_advisory_xact_lock(:key)'), {'key': 0x4B414F5249415554})
+
+
+def rollback_security_review_transaction() -> None:
+    """Release review locks before governed writers or discard a failed review action."""
+    db.session.rollback()

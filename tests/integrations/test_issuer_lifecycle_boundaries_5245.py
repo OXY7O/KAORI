@@ -99,7 +99,7 @@ def test_local_issuer_caller_denies_before_writer(sqlite_app, monkeypatch, opera
     )
     monkeypatch.setattr(issuer_web, 'begin_issuer_transaction', lambda: None)
     monkeypatch.setattr(issuer_web, 'require_local_issuer_preparation', lambda scope: None)
-    monkeypatch.setattr(issuer_web, '_projection', lambda *args: projection)
+    monkeypatch.setattr(issuer_web, 'project_issuer_preparation', lambda *args: projection)
     monkeypatch.setattr(issuer_web, 'login_fresh', lambda: True)
     monkeypatch.setattr(issuer_web, 'has_recent_kaori_admission', lambda *args, **kwargs: failure != 'expired_session')
     for writer in (
@@ -151,7 +151,7 @@ def test_local_issuer_owner_delegates_exact_scope_and_session_identity(sqlite_ap
     monkeypatch.setattr(issuer_web, 'require_local_issuer_preparation', lambda scope: None)
     monkeypatch.setattr(
         issuer_web,
-        '_projection',
+        'project_issuer_preparation',
         lambda *args: {
             'admin': False,
             'owner': True,

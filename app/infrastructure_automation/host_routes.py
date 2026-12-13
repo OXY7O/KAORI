@@ -9,26 +9,24 @@ from typing import cast
 from flask import Blueprint, abort, current_app, redirect, render_template, request, url_for
 from flask.typing import ResponseReturnValue
 from flask_login import current_user, login_fresh
-from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.access.authentication.mfa.service import has_recent_kaori_admission
 from app.access.rbac.decorators import permission_required
 from app.access.scoped_grants import ScopedGrantRejected, ScopeGrantValidity
-from app.extensions.db import db
 from app.infrastructure_automation.credential_grants import (
     CredentialGrantIntent,
     approve_source_only_credential_grant,
     request_automation_credential_grant,
     request_remote_credential_grant_draft,
 )
-from app.infrastructure_automation.credential_scope_target import CREDENTIAL_USE_PERMISSION, READ_ONLY_FACTS_OPERATION
 from app.infrastructure_automation.host_enrollment import (
     enroll_host_for_connection,
     get_enrollment_connection,
     get_scoped_host_assignment,
     host_revision,
     retire_host_for_connection,
+    rollback_host_inventory_transaction,
     update_host_for_connection,
 )
 from app.infrastructure_automation.host_forms import (
@@ -44,8 +42,8 @@ from app.infrastructure_automation.host_registry import (
     AutomationInventoryDenied,
     require_ansible_connection,
 )
+from app.infrastructure_automation.host_review_queries import checker_candidates, load_draft_access_binding
 from app.infrastructure_automation.kubernetes.inventory_document import is_source_only_inventory_preparation
-from app.infrastructure_automation.kubernetes.source_policy import PROFILE_KEY, SOURCE_CANDIDATE_SHA
 from app.infrastructure_automation.pilot_access_progress import draft_selection_guard
 from app.infrastructure_automation.remote_activation_request import (
     RemoteActivationRequestDenied,
@@ -59,14 +57,13 @@ from app.infrastructure_automation.security_review import (
     AutomationSecurityReviewDenied,
     begin_security_review_transaction,
     local_security_review_enabled,
+    rollback_security_review_transaction,
 )
 from app.infrastructure_automation.ssh_trust_lifecycle import (
     SSHTrustTransitionDenied,
     latest_host_trust_revision,
     record_source_only_console_trust,
 )
-from app.models.automation import AutomationHostAccessBinding, AutomationHostAsset, AutomationInventoryAssignment
-from app.models.scope_access import AutomationCredentialScopeTarget, ScopeAccessPolicy, ScopeAccessPolicyRevision
 from app.models.user import User
 from app.platform_operations.notifications.service import queue_transient_feedback, record_operational_activity
 
@@ -135,12 +132,12 @@ def new(connection_id: int) -> ResponseReturnValue:
                     role=str(form.role.data or ''),
                 )
             except AutomationInventoryDenied as exc:
-                db.session.rollback()
+                rollback_host_inventory_transaction()
                 error = str(exc)
                 _record_host_failure(connection_id, environment, 'registration', 'warning', error)
             except SQLAlchemyError:
                 current_app.logger.exception('Host enrollment failed for connection %s.', connection_id)
-                db.session.rollback()
+                rollback_host_inventory_transaction()
                 error = 'Unable to save the host. Review the scoped inventory and retry.'
                 _record_host_failure(connection_id, environment, 'registration', 'error', error)
             else:
@@ -237,12 +234,12 @@ def edit(connection_id: int, host_id) -> ResponseReturnValue:
                     expected_revision=str(form.expected_revision.data or ''),
                 )
             except AutomationInventoryDenied as exc:
-                db.session.rollback()
+                rollback_host_inventory_transaction()
                 error = str(exc)
                 _record_host_failure(connection_id, environment, 'update', 'warning', error, host_id=str(host_id))
             except SQLAlchemyError:
                 current_app.logger.exception('Host edit failed for connection %s.', connection_id)
-                db.session.rollback()
+                rollback_host_inventory_transaction()
                 error = 'Unable to update the scoped host inventory.'
                 _record_host_failure(connection_id, environment, 'update', 'error', error, host_id=str(host_id))
             else:
@@ -322,12 +319,12 @@ def retire(connection_id: int, host_id) -> ResponseReturnValue:
         )
     except AutomationInventoryDenied as exc:
         current_app.logger.info('Host retirement denied for connection %s: %s', connection_id, type(exc).__name__)
-        db.session.rollback()
+        rollback_host_inventory_transaction()
         _record_host_failure(connection_id, environment, 'retirement', 'warning', str(exc), host_id=str(host_id))
         return redirect(inventory_url)
     except SQLAlchemyError:
         current_app.logger.exception('Host retirement failed for connection %s.', connection_id)
-        db.session.rollback()
+        rollback_host_inventory_transaction()
         _record_host_failure(
             connection_id,
             environment,
@@ -383,7 +380,7 @@ def credential_draft(connection_id: int, host_id) -> ResponseReturnValue:
     if connection is None or not is_source_only_inventory_preparation(connection):
         abort(404)
     assignment = _scoped_assignment(connection_id, str(host_id))
-    binding = db.session.get(AutomationHostAccessBinding, assignment.id)
+    binding = load_draft_access_binding(assignment.id)
     if (
         binding is None
         or binding.host_revision != host_revision(assignment)
@@ -406,7 +403,7 @@ def credential_draft(connection_id: int, host_id) -> ResponseReturnValue:
     )
     # Release only this request's read transaction. The existing writer owns
     # the fresh local PostgreSQL transaction and requalifies the exact target.
-    db.session.rollback()
+    rollback_security_review_transaction()
     now = datetime.now(UTC)
     try:
         writer(
@@ -418,7 +415,7 @@ def credential_draft(connection_id: int, host_id) -> ResponseReturnValue:
             allow_source_only_preparation=True,
         )
     except (ScopedGrantRejected, AutomationSecurityReviewDenied, SQLAlchemyError):
-        db.session.rollback()
+        rollback_security_review_transaction()
         queue_transient_feedback(
             status='warning',
             title='Credential draft not recorded',
@@ -433,45 +430,6 @@ def credential_draft(connection_id: int, host_id) -> ResponseReturnValue:
     return redirect(
         url_for('platform_operations.infrastructure_automation.index', tab='plans', connection_id=connection_id)
     )
-
-
-def _checker_candidates(connection_id: int, checker_id: int):
-    """Only current local-operation records on this exact connection; bounded and metadata-only."""
-    policy, target, revision = ScopeAccessPolicy, AutomationCredentialScopeTarget, ScopeAccessPolicyRevision
-    now = datetime.now(UTC)
-    return db.session.execute(
-        select(policy, target, revision, AutomationHostAsset.name, User.username)
-        .select_from(policy)
-        .join(target, target.policy_id == policy.id)
-        .join(revision, (revision.policy_id == policy.id) & (revision.revision_number == policy.current_revision))
-        .join(AutomationInventoryAssignment, AutomationInventoryAssignment.id == target.assignment_id)
-        .join(AutomationHostAsset, AutomationHostAsset.id == AutomationInventoryAssignment.host_id)
-        .join(AutomationHostAccessBinding, AutomationHostAccessBinding.assignment_id == target.assignment_id)
-        .join(User, User.id == policy.principal_user_id)
-        .where(
-            policy.scope_level == 'automation_credential',
-            policy.permission_key == CREDENTIAL_USE_PERMISSION,
-            policy.principal_user_id != checker_id,
-            revision.requested_by_user_id != checker_id,
-            target.ansible_connection_id == connection_id,
-            AutomationInventoryAssignment.integration_instance_id == connection_id,
-            AutomationInventoryAssignment.enabled.is_(True),
-            AutomationInventoryAssignment.host_id == target.host_id,
-            AutomationHostAsset.lifecycle_status == 'registered',
-            User.account_is_active.is_(True),
-            User.deleted_at.is_(None),
-            target.host_revision == AutomationHostAccessBinding.host_revision,
-            target.reference_fingerprint == AutomationHostAccessBinding.reference_fingerprint,
-            target.profile_key == PROFILE_KEY,
-            target.source_revision == SOURCE_CANDIDATE_SHA,
-            target.operation_key == READ_ONLY_FACTS_OPERATION,
-            revision.lifecycle_status.in_(('draft', 'active')),
-            revision.effective_from <= now,
-            revision.effective_until > now,
-        )
-        .order_by(AutomationHostAsset.name, policy.id)
-        .limit(33)
-    ).all()
 
 
 @bp.route('/<int:connection_id>/access-checker', methods=['GET', 'POST'])
@@ -489,7 +447,7 @@ def access_checker(connection_id: int) -> ResponseReturnValue:
     if connection is None or not is_source_only_inventory_preparation(connection):
         abort(404)
     form = AutomationCredentialCheckerForm()
-    candidates = _checker_candidates(connection_id, checker_id)
+    candidates = checker_candidates(connection_id, checker_id)
     if len(candidates) > 32:
         abort(409)
     rows = []
@@ -538,7 +496,7 @@ def access_checker(connection_id: int) -> ResponseReturnValue:
         abort(409)
     # The authenticated session owns the checker identity. Writers start a
     # fresh governed transaction and recheck scope, roles, proof and revisions.
-    db.session.rollback()
+    rollback_security_review_transaction()
     try:
         if action == 'approve':
             approve_source_only_credential_grant(
@@ -553,7 +511,7 @@ def access_checker(connection_id: int) -> ResponseReturnValue:
                 expected_policy_revision=selected['revision'],
             )
     except (ScopedGrantRejected, SSHTrustTransitionDenied, AutomationSecurityReviewDenied, SQLAlchemyError):
-        db.session.rollback()
+        rollback_security_review_transaction()
         queue_transient_feedback(
             status='warning',
             title='Access preparation not recorded',
@@ -587,7 +545,7 @@ def runtime_preparation(connection_id: int) -> ResponseReturnValue:
         if not login_fresh() or not has_recent_kaori_admission(cast(User, current_user), now=datetime.now(UTC)):
             abort(403)
     actor_id = int(current_user.id)
-    db.session.rollback()
+    rollback_security_review_transaction()
     try:
         begin_security_review_transaction()
         connection = get_enrollment_connection(connection_id)
@@ -598,7 +556,7 @@ def runtime_preparation(connection_id: int) -> ResponseReturnValue:
     except (RemoteActivationRequestDenied, AutomationSecurityReviewDenied, SQLAlchemyError):
         abort(409)
     finally:
-        db.session.rollback()
+        rollback_security_review_transaction()
     if request.method == 'GET':
         return (
             render_template(
@@ -622,7 +580,7 @@ def runtime_preparation(connection_id: int) -> ResponseReturnValue:
         abort(409)
     if action == 'withdraw' and guard != posture['withdrawal']:
         abort(409)
-    db.session.rollback()
+    rollback_security_review_transaction()
     try:
         if action == 'request':
             request_remote_runtime_activation(connection_id=connection_id, actor_id=actor_id, expected_selector=guard)
@@ -638,7 +596,7 @@ def runtime_preparation(connection_id: int) -> ResponseReturnValue:
                 connection_id=connection_id, actor_id=actor_id, acknowledgement_fingerprint=guard
             )
     except (RemoteActivationRequestDenied, AutomationSecurityReviewDenied, SQLAlchemyError):
-        db.session.rollback()
+        rollback_security_review_transaction()
         queue_transient_feedback(
             status='warning',
             title='Runtime preparation not recorded',

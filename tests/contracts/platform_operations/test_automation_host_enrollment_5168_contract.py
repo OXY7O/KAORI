@@ -17,6 +17,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from app import create_app
 from app.common.navigation import build_navigation_breadcrumb
 from app.common.workspace_navigation import build_sidebar_navigation
+from app.extensions.db import db
 from app.infrastructure_automation import host_routes
 from app.infrastructure_automation.host_enrollment import (
     enroll_host_for_connection,
@@ -484,7 +485,7 @@ def test_host_service_failure_records_no_success_and_queues_canonical_feedback(
     monkeypatch.setattr(host_routes, 'AutomationHostEditForm', lambda **kwargs: form)
     monkeypatch.setattr(host_routes, 'AutomationHostRetirementForm', lambda **kwargs: form)
     monkeypatch.setattr(host_routes, service_name, fail)
-    monkeypatch.setattr(host_routes.db.session, 'rollback', lambda: rollbacks.append(True))
+    monkeypatch.setattr(db.session, 'rollback', lambda: rollbacks.append(True))
     monkeypatch.setattr(host_routes, 'render_template', lambda template, **kwargs: kwargs)
     monkeypatch.setattr(notification_service, 'resolve_operational_actor', lambda **kwargs: system_actor_snapshot())
     monkeypatch.setattr(notification_service, 'persist_notification', lambda **kwargs: captured.append(kwargs))
@@ -559,7 +560,7 @@ def test_runtime_preparation_delegates_only_session_checker_and_current_request(
     monkeypatch.setattr(host_routes, 'is_source_only_inventory_preparation', lambda connection: True)
     monkeypatch.setattr(host_routes, 'begin_security_review_transaction', lambda: None)
     monkeypatch.setattr(host_routes, 'review_activation_handoff', lambda **kwargs: posture)
-    monkeypatch.setattr(host_routes.db.session, 'rollback', lambda: None)
+    monkeypatch.setattr(db.session, 'rollback', lambda: None)
     monkeypatch.setattr(host_routes, 'queue_transient_feedback', lambda **kwargs: None)
     monkeypatch.setattr(host_routes, 'acknowledge_remote_activation_request', lambda **kwargs: calls.append(kwargs))
     handler = unwrap(host_routes.runtime_preparation)

@@ -630,3 +630,8 @@ def revoke_issuer_enrollment(
     finally:
         if not committed:
             db.session.rollback()
+
+
+def rollback_issuer_transaction() -> None:
+    """Release issuer preparation locks before the next authorized operation."""
+    db.session.rollback()
