@@ -12,8 +12,10 @@ from app.extensions.db import db
 from app.infrastructure_automation.credential_scope_target import CREDENTIAL_USE_PERMISSION, READ_ONLY_FACTS_OPERATION
 from app.infrastructure_automation.host_enrollment import host_revision
 from app.infrastructure_automation.host_registry import preview_inventory_intent
+from app.infrastructure_automation.kubernetes.inventory_document import is_source_only_inventory_preparation
 from app.infrastructure_automation.kubernetes.source_policy import PROFILE_KEY, SOURCE_CANDIDATE_SHA
 from app.infrastructure_automation.remote_preflight_source import REMOTE_CANDIDATE_SHA, REMOTE_PLAYBOOK
+from app.infrastructure_automation.security_review import local_security_review_enabled
 from app.models.automation import (
     AutomationHostAccessBinding,
     AutomationHostTrustRevision,
@@ -21,6 +23,7 @@ from app.models.automation import (
 )
 from app.models.integration import IntegrationInstance
 from app.models.scope_access import AutomationCredentialScopeTarget, ScopeAccessPolicy, ScopeAccessPolicyRevision
+from app.platform_operations.jobs.fingerprint import payload_fingerprint
 
 
 def _grant_record(
@@ -69,7 +72,24 @@ def _grant_record(
     return 'Draft Recorded' if rows[0] == 'draft' else 'Active Record'
 
 
-def committed_pilot_access_progress(connection: IntegrationInstance, *, actor_id: int) -> dict[str, Any] | None:
+def draft_selection_guard(
+    binding: AutomationHostAccessBinding, *, actor_id: int, connection_id: int, host_id: str
+) -> str:
+    """Opaque stale-selection digest; not authorization or credential material."""
+    return payload_fingerprint(
+        {
+            'actor_id': actor_id,
+            'connection_id': connection_id,
+            'host_id': host_id,
+            'host_revision': binding.host_revision,
+            'reference': binding.reference_fingerprint,
+        }
+    )
+
+
+def committed_pilot_access_progress(
+    connection: IntegrationInstance, *, actor_id: int, can_request_drafts: bool = False
+) -> dict[str, Any] | None:
     """Show record presence for the exact three-host pilot, without secret or authority details."""
     if type(actor_id) is not int or actor_id <= 0:
         return None
@@ -87,6 +107,11 @@ def committed_pilot_access_progress(connection: IntegrationInstance, *, actor_id
     ):
         return None
     rows = []
+    allow_drafts = (
+        can_request_drafts
+        and local_security_review_enabled()
+        and is_source_only_inventory_preparation(connection)
+    )
     now = datetime.now(UTC)
     for assignment in assignments:
         binding = db.session.get(AutomationHostAccessBinding, assignment.id)
@@ -136,16 +161,20 @@ def committed_pilot_access_progress(connection: IntegrationInstance, *, actor_id
                     trust = 'Active Record' if expiry > now else 'Expired Record'
                 else:
                     trust = latest.lifecycle_status.capitalize() + ' Record'
-        rows.append(
-            {
-                'name': assignment.host.name,
-                'role': assignment.role,
-                'reference': 'Recorded' if matching else ('Review Required' if binding is not None else 'Not Recorded'),
-                'local_grant': local,
-                'remote_grant': remote,
-                'trust': trust,
-            }
-        )
+        row = {
+            'name': assignment.host.name,
+            'role': assignment.role,
+            'reference': 'Recorded' if matching else ('Review Required' if binding is not None else 'Not Recorded'),
+            'local_grant': local,
+            'remote_grant': remote,
+            'trust': trust,
+        }
+        if allow_drafts and binding is not None and matching and 'No Current Record' in (local, remote):
+            row['host_id'] = assignment.host_id
+            row['draft_guard'] = draft_selection_guard(
+                binding, actor_id=actor_id, connection_id=connection.id, host_id=assignment.host_id
+            )
+        rows.append(row)
     return {
         'rows': rows,
         'reference_count': sum(row['reference'] == 'Recorded' for row in rows),

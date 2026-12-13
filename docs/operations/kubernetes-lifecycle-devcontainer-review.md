@@ -1159,3 +1159,18 @@ visibility still requires Jobs view permission, and access evidence retains its
 existing permission boundary. No provider, source, worker, authorization or
 execution policy changes. Review desktop and mobile, both themes, accessible
 row-group headings, all gate reasons and no horizontal page overflow.
+
+### Authenticated local credential draft requests (#6408 / #4801)
+
+In the existing explicitly opted-in development security review, an operator
+with explicit Access administration and automation credential permissions can
+request a 60-minute local or remote draft for their own principal from the
+selected pilot host row in Plans. Each POST is CSRF-protected, binds the
+selected host/reference revision through an opaque stale-selection digest,
+and delegates to the existing exact source-only writer with a fresh PostgreSQL
+transaction and locked permissions. Overlapping current records for the same
+principal/host/operation are rejected under the existing transaction lock.
+Draft creation commits the canonical grant and mandatory audit; it never
+approves a grant, retrieves credentials, establishes SSH trust or enables the
+connection. Independent credential proof, issuer, trust and runtime admission
+remain required. No default enablement or production route availability.

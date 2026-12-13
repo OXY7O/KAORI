@@ -1,6 +1,9 @@
-"""Governed, source-only host registration boundary (#5168)."""
+"""Governed host registration and local credential draft boundary (#5168/#6408)."""
 
 from __future__ import annotations
+
+from datetime import UTC, datetime, timedelta
+from hmac import compare_digest
 
 from flask import Blueprint, abort, current_app, redirect, render_template, request, url_for
 from flask.typing import ResponseReturnValue
@@ -8,7 +11,13 @@ from flask_login import current_user
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.access.rbac.decorators import permission_required
+from app.access.scoped_grants import ScopedGrantRejected, ScopeGrantValidity
 from app.extensions.db import db
+from app.infrastructure_automation.credential_grants import (
+    CredentialGrantIntent,
+    request_automation_credential_grant,
+    request_remote_credential_grant_draft,
+)
 from app.infrastructure_automation.host_enrollment import (
     enroll_host_for_connection,
     get_enrollment_connection,
@@ -18,6 +27,7 @@ from app.infrastructure_automation.host_enrollment import (
     update_host_for_connection,
 )
 from app.infrastructure_automation.host_forms import (
+    AutomationCredentialDraftForm,
     AutomationHostEditForm,
     AutomationHostEnrollmentForm,
     AutomationHostRetirementForm,
@@ -27,6 +37,10 @@ from app.infrastructure_automation.host_registry import (
     AutomationInventoryDenied,
     require_ansible_connection,
 )
+from app.infrastructure_automation.kubernetes.inventory_document import is_source_only_inventory_preparation
+from app.infrastructure_automation.pilot_access_progress import draft_selection_guard
+from app.infrastructure_automation.security_review import AutomationSecurityReviewDenied, local_security_review_enabled
+from app.models.automation import AutomationHostAccessBinding
 from app.platform_operations.notifications.service import queue_transient_feedback, record_operational_activity
 
 bp = Blueprint('infrastructure_automation_hosts', __name__)
@@ -319,4 +333,76 @@ def retire(connection_id: int, host_id) -> ResponseReturnValue:
     )
     return redirect(
         url_for('platform_operations.infrastructure_automation.index', tab='inventory', connection_id=connection_id)
+    )
+
+
+@bp.post('/<int:connection_id>/<uuid:host_id>/credential-draft')
+@permission_required('integrations.manage')
+@permission_required('inventory.view')
+@permission_required('secrets_pki.view')
+@permission_required('secrets_pki.use_automation_credential')
+@permission_required('jobs.execute')
+@permission_required('roles.manage')
+@permission_required('users.manage')
+def credential_draft(connection_id: int, host_id) -> ResponseReturnValue:
+    """Request one 60-minute self-scoped draft; no approval or material access."""
+    if not local_security_review_enabled():
+        abort(404)
+    form = AutomationCredentialDraftForm()
+    if not form.validate_on_submit():
+        abort(400)
+    actor_id = int(current_user.id)
+    connection = get_enrollment_connection(connection_id)
+    if connection is None or not is_source_only_inventory_preparation(connection):
+        abort(404)
+    assignment = _scoped_assignment(connection_id, str(host_id))
+    binding = db.session.get(AutomationHostAccessBinding, assignment.id)
+    if (
+        binding is None
+        or binding.host_revision != host_revision(assignment)
+        or not compare_digest(
+            str(form.guard.data or ''),
+            draft_selection_guard(binding, actor_id=actor_id, connection_id=connection_id, host_id=str(host_id)),
+        )
+    ):
+        abort(409)
+    intent = CredentialGrantIntent(
+        connection_id=connection_id,
+        host_id=str(host_id),
+        expected_host_revision=binding.host_revision,
+        expected_reference_fingerprint=binding.reference_fingerprint,
+    )
+    writer = (
+        request_remote_credential_grant_draft
+        if form.operation.data == 'remote'
+        else request_automation_credential_grant
+    )
+    # Release only this request's read transaction. The existing writer owns
+    # the fresh local PostgreSQL transaction and requalifies the exact target.
+    db.session.rollback()
+    now = datetime.now(UTC)
+    try:
+        writer(
+            actor_user_id=actor_id,
+            principal_user_id=actor_id,
+            intent=intent,
+            validity=ScopeGrantValidity(now, now + timedelta(minutes=60)),
+            reason_code='operational_access',
+            allow_source_only_preparation=True,
+        )
+    except (ScopedGrantRejected, AutomationSecurityReviewDenied, SQLAlchemyError):
+        db.session.rollback()
+        queue_transient_feedback(
+            status='warning',
+            title='Credential draft not recorded',
+            message='Review current scope, credential references and existing grant records.',
+        )
+    else:
+        queue_transient_feedback(
+            status='success',
+            title='Credential draft recorded',
+            message='Independent credential proof and approval remain required. Execution is not admitted.',
+        )
+    return redirect(
+        url_for('platform_operations.infrastructure_automation.index', tab='plans', connection_id=connection_id)
     )
