@@ -312,7 +312,7 @@ verify_native_cloud_stable_archive() (
 verify_native_cloud_stable_recovery_lineage() {
   [[ $# -eq 4 ]] || return 1
   local records="$1" prior_proof="$2" fresh_proof="$3" rc_binding="$4"
-  local history marker physical parent_hash derived system_id extra
+  local history marker physical parent_hash derived system_id extra config_hash
   [[ "$prior_proof" =~ ^[0-9a-f]{64}$ && "$fresh_proof" =~ ^[0-9a-f]{64}$ &&
      "$prior_proof" != "$fresh_proof" ]] || return 1
   history="$KAORI_STATE_DIR/native-cloud-upgrade-history-$prior_proof"
@@ -347,7 +347,14 @@ verify_native_cloud_stable_recovery_lineage() {
     postgres-cluster.tar archive-recovery-catalog.json instance.tar || return 1
   verify_native_cloud_stable_archive "$derived" "$fresh_proof" \
     "${checkpoint_manifest_v1[@]}" archive-recovery-catalog.json physical-parent.sha256 || return 1
-  cmp -s "$physical/checkpoint-format" <(printf '%s\n' native-server-physical-candidate-v1) &&
+  config_hash=$(sha256sum "$KAORI_APP_ENV_FILE" | cut -d ' ' -f1) || return 1
+  [[ "$config_hash" =~ ^[0-9a-f]{64}$ ]] || return 1
+  cmp -s "$derived/app-config.sha256" <(printf '%s\n' "$config_hash") &&
+    cmp -s "$physical/infrastructure-images" <(printf '%s\n' "$KAORI_POSTGRES_IMAGE" "$KAORI_SECRET_STORE_IMAGE" "$KAORI_REDIS_IMAGE") &&
+    cmp -s "$derived/postgres-image" <(printf '%s\n' "$KAORI_POSTGRES_IMAGE") &&
+    cmp -s "$derived/provider-image" <(printf '%s\n' "$KAORI_SECRET_STORE_IMAGE") &&
+    cmp -s "$derived/redis-image" <(printf '%s\n' "$KAORI_REDIS_IMAGE") &&
+    cmp -s "$physical/checkpoint-format" <(printf '%s\n' native-server-physical-candidate-v1) &&
     cmp -s "$physical/source-binding" "$records/native-physical-checkpoint-pending" &&
     cmp -s "$derived/checkpoint-format" <(printf '%s\n' native-server-physical-derived-v1) &&
     cmp -s "$derived/physical-parent.sha256" <(printf '%s\n' "$parent_hash") &&

@@ -313,3 +313,112 @@ def test_stable_recovery_lineage_is_distinct_and_lock_path_is_exact() -> None:
     assert '"$physical/source-binding"' in lineage
     assert 'record ' not in lineage
     assert 'rm --' not in lineage
+
+
+@pytest.mark.parametrize(
+    'fault',
+    [
+        'valid',
+        'old-proof',
+        'old-qualification',
+        'source-binding',
+        'parent',
+        'cluster',
+        'config',
+        'provider-image',
+        'payload',
+        'missing-proof',
+        'extra-payload',
+    ],
+)
+def test_stable_lineage_requires_distinct_accepted_rc_checkpoint(tmp_path: Path, fault: str) -> None:
+    script = r"""
+set -Eeuo pipefail
+source "$1"
+root="$2"
+fault="$3"
+umask 077
+project=kaori-app-cloud
+sha=$(printf 'b%.0s' {1..40})
+image=ghcr.io/oxy7o/kaori@sha256:$(printf 'a%.0s' {1..64})
+cluster=12345678-1234-1234-1234-123456789abc
+profile=$(printf 'c%.0s' {1..64})
+prior=$(printf 'd%.0s' {1..64})
+rc_binding="$project $sha $image $profile $cluster"
+KAORI_STATE_DIR="$root/state"
+KAORI_BACKUP_DIR="$root/backups"
+KAORI_APP_ENV_FILE="$root/app.env"
+KAORI_POSTGRES_IMAGE=postgres-fixture
+KAORI_SECRET_STORE_IMAGE=provider-fixture
+KAORI_REDIS_IMAGE=redis-fixture
+echo fixture > "$KAORI_APP_ENV_FILE"
+history="$KAORI_STATE_DIR/native-cloud-upgrade-history-$prior"
+records="$root/records"
+physical="$KAORI_BACKUP_DIR/physical-candidate.fixture"
+derived="$KAORI_BACKUP_DIR/physical-recovery.fixture"
+mkdir -p -m 700 "$history" "$records" "$physical" "$derived"
+printf '%s\n' "$rc_binding" > "$history/completed"
+cp "$history/completed" "$history/new-qualification"
+printf '%s %s\n' "$(printf 'e%.0s' {1..64})" "$prior" > "$history/native-physical-recovery-lineage"
+physical_manifest=(checkpoint-format source-binding infrastructure-images startup-versions proxy-fingerprints
+  postgres-cluster.tar archive-recovery-catalog.json instance.tar)
+checkpoint_manifest_v1=(kaori.dump openbao.dump instance.tar source-project source-sha app-image
+  provider-image postgres-image redis-image cluster-id startup-versions app-config.sha256 checkpoint-format)
+derived_manifest=("${checkpoint_manifest_v1[@]}" archive-recovery-catalog.json physical-parent.sha256)
+for file in "${physical_manifest[@]}"; do echo fixture > "$physical/$file"; done
+for file in "${derived_manifest[@]}"; do echo fixture > "$derived/$file"; done
+printf '%s\n' native-server-physical-candidate-v1 > "$physical/checkpoint-format"
+printf '%s %s\n' "$rc_binding" 12345 > "$physical/source-binding"
+printf '%s\n' "$KAORI_POSTGRES_IMAGE" "$KAORI_SECRET_STORE_IMAGE" "$KAORI_REDIS_IMAGE" > "$physical/infrastructure-images"
+[[ "$fault" != source-binding ]] || echo foreign > "$physical/source-binding"
+(cd "$physical"; sha256sum "${physical_manifest[@]}" > SHA256SUMS)
+parent=$(sha256sum "$physical/SHA256SUMS" | cut -d ' ' -f1)
+printf '%s\n' native-server-physical-derived-v1 > "$derived/checkpoint-format"
+printf '%s\n' "$parent" > "$derived/physical-parent.sha256"
+printf '%s\n' "$project" > "$derived/source-project"
+printf '%s\n' "$sha" > "$derived/source-sha"
+printf '%s\n' "$image" > "$derived/app-image"
+printf '%s\n' "$cluster" > "$derived/cluster-id"
+printf '%s\n' "$KAORI_POSTGRES_IMAGE" > "$derived/postgres-image"
+printf '%s\n' "$KAORI_SECRET_STORE_IMAGE" > "$derived/provider-image"
+printf '%s\n' "$KAORI_REDIS_IMAGE" > "$derived/redis-image"
+sha256sum "$KAORI_APP_ENV_FILE" | cut -d ' ' -f1 > "$derived/app-config.sha256"
+case "$fault" in
+  parent) echo foreign > "$derived/physical-parent.sha256" ;;
+  cluster) echo foreign > "$derived/cluster-id" ;;
+  config) echo foreign > "$derived/app-config.sha256" ;;
+  provider-image) echo foreign > "$derived/provider-image" ;;
+esac
+(cd "$derived"; sha256sum "${derived_manifest[@]}" > SHA256SUMS)
+fresh=$(sha256sum "$derived/SHA256SUMS" | cut -d ' ' -f1)
+printf '%s %s\n' "$rc_binding" 12345 > "$records/native-physical-checkpoint-pending"
+printf '%s %s\n' "$physical" "$parent" > "$records/native-physical-checkpoint-captured"
+printf '%s %s\n' "$parent" 12345 > "$records/native-physical-restore-proof-verified"
+cp "$records/native-physical-restore-proof-verified" "$records/native-physical-restore-proof-attempted"
+printf '%s\n' "$derived" > "$records/native-physical-recovery-pointer"
+printf '%s %s\n' "$parent" "$fresh" > "$records/native-physical-recovery-lineage"
+case "$fault" in
+  old-proof) fresh="$prior" ;;
+  old-qualification) echo foreign > "$history/completed" ;;
+  payload) echo changed >> "$physical/postgres-cluster.tar" ;;
+  missing-proof) rm "$records/native-physical-restore-proof-verified" ;;
+  extra-payload) echo extra > "$derived/extra" ;;
+esac
+verify_native_cloud_stable_recovery_lineage "$records" "$prior" "$fresh" "$rc_binding" || exit 1
+"""
+    result = subprocess.run(
+        [
+            'bash',
+            '-c',
+            script,
+            'stable-lineage',
+            str(ROOT / 'deploy/server/native-upgrade.sh'),
+            str(tmp_path),
+            fault,
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=10,
+    )
+    assert result.returncode == (0 if fault == 'valid' else 1), result.stderr
