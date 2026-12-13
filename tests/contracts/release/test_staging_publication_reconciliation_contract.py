@@ -288,13 +288,13 @@ def test_native_stable_observation_is_fixed_read_only_and_never_publication_read
 
 def test_native_stable_observation_rejects_wrong_runtime_version(tmp_path: Path) -> None:
     dispatcher = _read(ROOT / 'deploy/server/native-cloud-delivery.sh')
-    helper = 'native_observe_qualified() {' + dispatcher.split('native_observe_qualified() {', 1)[1].split(
-        '\nnative_deploy() {', 1
-    )[0]
+    helper = (
+        'native_observe_qualified() {'
+        + dispatcher.split('native_observe_qualified() {', 1)[1].split('\nnative_deploy() {', 1)[0]
+    )
     (tmp_path / 'candidate-release.env').write_text('APP_VERSION=0.3.0-rc.26\n', encoding='utf-8')
     command = (
-        'set -Eeuo pipefail\n' + helper + '\nstate_root="$1"\n'
-        'request_version=v0.3.0-rc.27\nnative_observe_qualified'
+        'set -Eeuo pipefail\n' + helper + '\nstate_root="$1"\nrequest_version=v0.3.0-rc.27\nnative_observe_qualified'
     )
     result = subprocess.run(
         ['bash', '-c', command, 'observe', str(tmp_path)],
@@ -309,9 +309,10 @@ def test_native_stable_observation_rejects_wrong_runtime_version(tmp_path: Path)
 
 def test_native_stable_observation_snapshot_pass_still_blocks_publication(tmp_path: Path) -> None:
     dispatcher = _read(ROOT / 'deploy/server/native-cloud-delivery.sh')
-    helper = 'native_observe_qualified() {' + dispatcher.split('native_observe_qualified() {', 1)[1].split(
-        '\nnative_deploy() {', 1
-    )[0]
+    helper = (
+        'native_observe_qualified() {'
+        + dispatcher.split('native_observe_qualified() {', 1)[1].split('\nnative_deploy() {', 1)[0]
+    )
     # Exercise the exact helper against private disposable fixtures, not a live host.
     helper = helper.replace('/var/lib/kaori/targets/kaori-app-cloud/backups', str(tmp_path / 'backups'))
     helper = helper.replace('= 0:700', f'= {os.getuid()}:700')
@@ -358,7 +359,9 @@ def test_native_stable_observation_snapshot_pass_still_blocks_publication(tmp_pa
         'native-physical-recovery-lineage': f'{parent_hash} {proof_hash}',
     }.items():
         receipt(history / name, value)
-    command = helper + r"""
+    command = (
+        helper
+        + r"""
 set -Eeuo pipefail
 state_root="$1"
 qualified_sha="$2"
@@ -392,6 +395,7 @@ docker() {
 }
 native_observe_qualified
 """
+    )
     for fault, expected in (('none', 3), ('runtime', 1), ('archive', 1), ('pending', 1)):
         if fault == 'archive':
             receipt(physical / 'fixture', 'tampered')
