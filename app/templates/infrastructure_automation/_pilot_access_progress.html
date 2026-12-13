@@ -19,11 +19,11 @@
     {% set remote_count = pilot_access.rows|selectattr('remote_grant', 'in', ['Draft Recorded', 'Active Record'])|list|length %}
     {% set trust_count = pilot_access.rows|selectattr('trust', 'equalto', 'Active Record')|list|length %}
     {% set access_metrics = [
-        ('server', 'Host References', pilot_access.reference_count ~ '/' ~ host_count, 'Current revision recorded', 'info'),
-        ('key-round', 'Local Credential', local_count ~ '/' ~ host_count, 'Draft or active records', 'info' if local_count else 'unknown'),
-        ('key-round', 'Remote Credential', remote_count ~ '/' ~ host_count, 'Draft or active records', 'info' if remote_count else 'unknown'),
-        ('shield-check', 'SSH Trust', trust_count ~ '/' ~ host_count, 'Active records only', 'info' if trust_count else 'unknown')
-    ] %}
+            ('server', 'Host References', pilot_access.reference_count ~ '/' ~ host_count, 'Current revision recorded', 'info'),
+            ('key-round', 'Local Credential', local_count ~ '/' ~ host_count, 'Draft or active records', 'info' if local_count else 'unknown'),
+            ('key-round', 'Remote Credential', remote_count ~ '/' ~ host_count, 'Draft or active records', 'info' if remote_count else 'unknown'),
+            ('shield-check', 'SSH Trust', trust_count ~ '/' ~ host_count, 'Active records only', 'info' if trust_count else 'unknown')
+        ] %}
     <div class="px-5 py-4" data-kaori-pilot-access-summary>
         {{ resource_posture_grid.render(access_metrics, columns=4, compact=true) }}
     </div>
@@ -45,10 +45,10 @@
                             {{ table_ui.title_cell(host.name, host.role|replace('_', ' ') |title, 'server') }}
                         </th>
                         <td class="{{ table_ui.cell_classes() }}">
-                            {{ integration_status('info' if host.reference == 'Recorded' else ('unknown' if host.reference == 'Not Recorded' else 'warning'), host.reference, display='indicator') }}
+                            {{ integration_status('info' if host.reference == 'Recorded' else ('unknown' if host.reference == 'Not Recorded' else 'warning') , host.reference, display='indicator') }}
                         </td>
                         <td class="{{ table_ui.cell_classes() }}">
-                            {{ integration_status('info' if host.local_grant == 'Active Record' else ('warning' if host.local_grant == 'Review Required' else 'unknown'), host.local_grant, display='indicator') }}
+                            {{ integration_status('info' if host.local_grant == 'Active Record' else ('warning' if host.local_grant == 'Review Required' else 'unknown') , host.local_grant, display='indicator') }}
                             {% if host.draft_guard is defined and host.local_grant == 'No Current Record' %}
                                 <form method="post"
                                       action="{{ url_for('platform_operations.infrastructure_automation_hosts.credential_draft', connection_id=details.connection.id, host_id=host.host_id) }}"
@@ -63,7 +63,7 @@
                             {% endif %}
                         </td>
                         <td class="{{ table_ui.cell_classes() }}">
-                            {{ integration_status('info' if host.remote_grant == 'Active Record' else ('warning' if host.remote_grant == 'Review Required' else 'unknown'), host.remote_grant, display='indicator') }}
+                            {{ integration_status('info' if host.remote_grant == 'Active Record' else ('warning' if host.remote_grant == 'Review Required' else 'unknown') , host.remote_grant, display='indicator') }}
                             {% if host.draft_guard is defined and host.remote_grant == 'No Current Record' %}
                                 <form method="post"
                                       action="{{ url_for('platform_operations.infrastructure_automation_hosts.credential_draft', connection_id=details.connection.id, host_id=host.host_id) }}"
@@ -78,7 +78,7 @@
                             {% endif %}
                         </td>
                         <td class="{{ table_ui.cell_classes() }}">
-                            {{ integration_status('info' if host.trust == 'Active Record' else ('unknown' if host.trust in ['No Record', 'Draft Record', 'Reference Required'] else 'warning'), host.trust, display='indicator') }}
+                            {{ integration_status('info' if host.trust == 'Active Record' else ('unknown' if host.trust in ['No Record', 'Draft Record', 'Reference Required'] else 'warning') , host.trust, display='indicator') }}
                         </td>
                     </tr>
                 {% endfor %}

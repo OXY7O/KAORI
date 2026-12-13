@@ -260,6 +260,21 @@ def test_selected_source_only_connection_renders_lifecycle_only():
             can_jobs=True,
             can_inventory=True,
         )
+        restricted = render_template(
+            PARTIAL,
+            active_tab='lifecycle',
+            connections=[connection],
+            pagination=pagination_payload(build_pagination_window(total_items=1)),
+            selected_query='',
+            selected_connection_id=11,
+            total_connections=1,
+            details=dict(details, can_jobs=False),
+            can_jobs=False,
+            can_inventory=True,
+        )
+    assert 'data-kaori-remote-review-evidence' not in restricted
+    assert 'No review receipt.' not in restricted
+    assert 'aria-label="Immutable Plan"' in restricted
     for label in (
         'Kubespray Fixture',
         'Validation Required',
