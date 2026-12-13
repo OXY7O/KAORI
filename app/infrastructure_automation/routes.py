@@ -39,6 +39,13 @@ def index() -> ResponseReturnValue:
     roadmap_tabs = {'patching', 'schedules', 'compliance'}
     if tab not in {'overview', 'profiles', 'connections', 'inventory', 'lifecycle', 'executions'} | roadmap_tabs:
         abort(404)
+    scoped_tabs = {'inventory', 'lifecycle', 'executions'}
+    choose_scope = request.args.get('choose_scope')
+    if choose_scope is not None and (choose_scope != '1' or tab not in scoped_tabs):
+        abort(404)
+    connection_id = request.args.get('connection_id', type=int)
+    if 'connection_id' in request.args and (connection_id is None or connection_id <= 0):
+        abort(404)
     can_jobs = bool(current_user.has_permission('jobs.view'))
     can_inventory = bool(current_user.has_permission('inventory.view'))
     try:
@@ -55,7 +62,9 @@ def index() -> ResponseReturnValue:
                 query=request.args.get('q', '').strip(),
                 page=request.args.get('page', 1, type=int) or 1,
                 per_page=request.args.get('per_page', 5, type=int) or 5,
-                connection_id=request.args.get('connection_id', type=int),
+                connection_id=connection_id,
+                environment_filter=request.args.get('environment', ''),
+                selection_only=tab == 'connections' or choose_scope == '1',
                 asset_page=request.args.get('asset_page', 1, type=int) or 1,
                 asset_per_page=request.args.get('asset_per_page', 5, type=int) or 5,
                 asset_query=request.args.get('asset_q', '').strip(),
@@ -72,4 +81,5 @@ def index() -> ResponseReturnValue:
         and htmx_target() in {'infrastructure-automation-results', 'infrastructure-automation-assets'}
         else 'infrastructure_automation/index.html'
     )
-    return render_template(template, active_tab=tab, **context)
+    selecting_scope = tab in scoped_tabs and (choose_scope == '1' or context['details'] is None)
+    return render_template(template, active_tab=tab, selecting_scope=selecting_scope, **context)
