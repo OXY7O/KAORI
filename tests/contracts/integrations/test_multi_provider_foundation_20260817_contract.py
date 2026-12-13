@@ -1,5 +1,7 @@
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[3]
 
 
@@ -101,3 +103,53 @@ def test_managed_assets_and_consumers_resolve_without_product_model_branching() 
     assert 'canonical.provider_key' in source_projection
     assert "canonical.provider_key == 'prometheus'" not in source_projection
     assert "canonical.provider_key == 'thanos'" not in source_projection
+
+
+def test_provider_matrix_declares_destination_admission_without_granting_authority() -> None:
+    from app.definitions.integration_registry import integration_provider_matrix_document
+    from app.integrations.provider_matrix import provider_kind
+
+    expected = {
+        'ansible': ('git_source', 'execution_target'),
+        'kubernetes': ('managed_infrastructure',),
+        'prometheus': ('configurable_origin',),
+        'thanos': ('configurable_origin',),
+        'alertmanager': ('configurable_origin',),
+        'minio': ('configurable_origin',),
+        'harbor': ('configurable_origin',),
+        'vault': ('configurable_origin',),
+        'openbao': ('configurable_origin', 'deployment_owned'),
+        'github': ('fixed_origin',),
+    }
+    available = set()
+    for integration_type in integration_provider_matrix_document()['integration_types']:
+        for provider in integration_type['providers']:
+            kind = provider_kind(integration_type['key'], provider['key'])
+            if kind.available:
+                available.add(kind.key)
+                assert kind.destination_admission_modes == expected[kind.key]
+            else:
+                assert kind.destination_admission_modes == ('not_admitted',)
+    assert available == set(expected)
+
+
+@pytest.mark.parametrize(
+    ('modes', 'lifecycle'),
+    [
+        (None, 'available'),
+        ([], 'available'),
+        ('fixed_origin', 'available'),
+        (['allow_all'], 'available'),
+        (['fixed_origin', 'fixed_origin'], 'available'),
+        (['not_admitted'], 'available'),
+        (['configurable_origin', 'not_admitted'], 'available'),
+        (['fixed_origin'], 'planned'),
+        (['not_admitted', 'fixed_origin'], 'planned'),
+    ],
+)
+def test_provider_destination_admission_rejects_invalid_declarations(modes, lifecycle) -> None:
+    from app.definitions.integration_registry import validate_destination_admission_modes
+    from app.definitions.loader import DefinitionError
+
+    with pytest.raises(DefinitionError):
+        validate_destination_admission_modes(modes, lifecycle, 'provider.destination_admission_modes')

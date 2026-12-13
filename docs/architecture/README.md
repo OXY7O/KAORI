@@ -19,6 +19,8 @@ Read the references in this order:
 13. `audit-event-producer-security-retention-matrix.md`: partial verified AuditEvent writer inventory, privacy/permission boundaries, unapproved retention decisions and fail-closed export/cleanup conditions.
 14. `source-control-github-app-foundation.md`: GitHub.com App multi-organization identity, installation grants, security, committed evidence, and future GHES boundary (#559/#958).
 
+15. `outbound-security-governance.md`: mandatory provider destination admission classification, independent transport/trust boundaries, and staged enforcement evidence (#6361).
+
 Domain-specific rules live beside complex code in `app/<domain>/README.md`. General architecture rules belong here, while product direction belongs in `docs/product`, to avoid duplicated and drifting documentation.
 
 ## Quality and Refactor Governance
