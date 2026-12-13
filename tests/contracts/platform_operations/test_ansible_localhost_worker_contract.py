@@ -251,7 +251,14 @@ def test_worker_artifact_candidate_is_read_only_and_distinguishes_digest_authori
     assert '--severity HIGH,CRITICAL --scanners vuln' in artifact_job
     assert '--format spdx-json' in artifact_job
     assert 'registry_manifest_digest:null' in artifact_job
-    for flag in ('publication_authorized', 'runtime_activation_authorized', 'execution_authorized', 'mutation_authorized'):
+    for flag in (
+        'publication_authorized',
+        'runtime_activation_authorized',
+        'execution_authorized',
+        'mutation_authorized',
+    ):
         assert f'{flag}:false' in artifact_job
     assert 'retention-days: 3' in artifact_job
-    assert artifact_job.index('Qualify actual missing-root denial') < artifact_job.index('Upload bounded worker artifact')
+    assert artifact_job.index('Qualify actual missing-root denial') < artifact_job.index(
+        'Upload bounded worker artifact'
+    )
