@@ -27,7 +27,7 @@ def render(receipt: Path, identity: list[str]) -> subprocess.CompletedProcess[st
             '-c',
             'set -Eeuo pipefail; source "$1"; shift; render_native_stable_release_receipt "$@"',
             'bash',
-            str(RELEASE_STATE),
+            str(ROOT / 'deploy/server/native-upgrade.sh'),
             str(receipt),
             *identity,
         ],
