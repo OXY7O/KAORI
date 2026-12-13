@@ -99,9 +99,9 @@ def test_form_with_context_contract_runs_from_canonical_contract_gate() -> None:
 def test_balanced_compact_form_stretches_outer_columns_without_stretching_rail_cards() -> None:
     from jinja2 import Environment
 
-    component = Environment(autoescape=True).from_string(
-        read('app/templates/components/form_with_context_rail.html')
-    ).module
+    component = (
+        Environment(autoescape=True).from_string(read('app/templates/components/form_with_context_rail.html')).module
+    )
     assert str(component.layout_classes()).strip() == 'grid gap-6 xl:grid-cols-12 xl:items-start'
     assert str(component.balanced_layout_classes()).strip() == 'grid gap-6 xl:grid-cols-12 xl:items-stretch'
     assert str(component.balanced_main_classes()).strip() == 'flex min-w-0 flex-col xl:col-span-8'
