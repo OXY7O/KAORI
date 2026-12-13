@@ -153,6 +153,25 @@ def verify_health(row: OpenBaoInstance) -> None:
     _require_current_cluster(transport, cluster_id=row.cluster_id)
 
 
+def verify_registered_native_health(row: OpenBaoInstance) -> None:
+    """Observe health of the installer-registered identity, not live Proxy authority."""
+    identity = row.integration_instance
+    metadata = identity.metadata_json
+    if (
+        row.ownership != 'internal'
+        or row.internal_slot != 'bundled'
+        or row.auth_mount != REGISTRATION_AUTH_MOUNT
+        or row.role_id != REGISTRATION_ROLE
+        or row.name != 'KAORI Internal Secret Store'
+        or not isinstance(metadata, dict)
+        or metadata.get('ownership') != 'internal'
+        or metadata.get('auth_type') != 'native_proxy'
+        or row.secret_id != ''
+    ):
+        raise SecretProviderError('Committed native registration identity is not qualified.')
+    verify_health(row)
+
+
 def authenticate_connection(values: OpenBaoConnectionInput) -> tuple[KV2HTTPTransport, str]:
     """Dispatch by the committed exact auth mount; never fall back after failure."""
     if values.auth_mount == REGISTRATION_AUTH_MOUNT:
