@@ -69,52 +69,53 @@
             {% set destination_tab = active_workspace if selecting_scope else 'lifecycle' %}
             {% set registry_params = {'tab': registry_tab, 'connection_id': selected_connection_id, 'choose_scope': '1' if selecting_scope else none} %}
             {% set registry_environment = selected_environment|default('') %}
-            <div class="flex flex-wrap items-center justify-between gap-3">
-                {% if selecting_scope %}
-                    {% set destination_label = 'Hosts & Inventories' if active_tab == 'inventory' else ('Plans' if active_tab == 'lifecycle' else 'Runs & Evidence') %}
-                    {{ section_intro.render('Select Connection', 'Choose the automation scope for ' ~ destination_label ~ '.') }}
-                    {% if selected_connection_id %}
-                        {{ section_link_button.render(url_for(endpoint, tab=destination_tab, connection_id=selected_connection_id) , 'Cancel', icon='arrow-left') }}
-                    {% endif %}
-                {% else %}
-                    {{ section_intro.render('Kubernetes Lifecycle', 'Kubespray · Ansible execution provider') }}
-                    {{ section_link_button.render(url_for(endpoint, tab='profiles') , 'All Profiles', icon='arrow-left') }}
+            {% set destination_label = 'Hosts & Inventories' if active_tab == 'inventory' else ('Plans' if active_tab == 'lifecycle' else 'Runs & Evidence') %}
+            {% set registry_description = 'Select a connection to review ' ~ destination_label ~ ' in the chosen automation scope.' if selecting_scope else 'Review registered Ansible connections and their Kubernetes Lifecycle scope.' %}
+            {% set connection_actions %}
+                {% if selected_query or registry_environment %}
+                    {{ registry_ui.clear_filters_link(endpoint, 'infrastructure-automation-results', 'infrastructure-automation-connections-loading',
+                                                pagination.per_page, table_ui.action_classes(size='header') , query_params=registry_params, sync='#infrastructure-automation-results:replace') }}
                 {% endif %}
-            </div>
-            <div class="{{ section_card.shell_classes() }}"
-                 data-kaori-automation-connection-registry>
-                <header class="flex flex-wrap items-start justify-between gap-3 border-b border-outline-subtle p-4 sm:p-5">
-                    <div class="min-w-0">
-                        <div class="flex items-center gap-2">
-                            <h2 class="text-base font-semibold text-content-primary">Ansible Connections</h2>
-                            {{ info_tip.render('infrastructure-automation-kubespray-guide', 'Kubespray Lifecycle Ownership',
-                                                        'Ansible executes the Git-defined operation; KAORI reviews and correlates committed evidence.',
-                                                        [
-                                                        'Integration registration validates an immutable Git source, but does not prove trusted SSH access.',
-                                                        'The Kubernetes API owns actual Cluster and NodeInventory evidence after provisioning.',
-                                                        'Immutable Plan review does not grant Run approval. Separate worker trust, maker/checker and a change window are required.'
-                                                        ], variant='guide') }}
-                        </div>
-                        <p class="mt-1 text-xs leading-5 text-content-secondary">
-                            Select an Ansible connection to review its Kubespray inventory, readiness and execution evidence.
-                        </p>
-                    </div>
-                    <a href="{{ url_for('integrations.ansible_new_connection') }}"
-                       class="{{ action_button.classes('secondary') }}">
-                        <i data-lucide="plus" class="h-4 w-4" aria-hidden="true"></i>
-                        Add Connection
+                {% if selecting_scope and selected_connection_id %}
+                    <a href="{{ url_for(endpoint, tab=destination_tab, connection_id=selected_connection_id) }}"
+                       class="{{ table_ui.action_classes(size='header') }}">
+                        <i data-lucide="arrow-left" class="h-4 w-4" aria-hidden="true"></i>
+                        Cancel
                     </a>
-                </header>
+                {% elif not selecting_scope %}
+                    <a href="{{ url_for(endpoint, tab='profiles') }}"
+                       class="{{ table_ui.action_classes(size='header') }}">
+                        <i data-lucide="arrow-left" class="h-4 w-4" aria-hidden="true"></i>
+                        All Profiles
+                    </a>
+                {% endif %}
+                <a href="{{ url_for('integrations.ansible_new_connection') }}"
+                   class="{{ action_button.classes('secondary') }}">
+                    <i data-lucide="plus" class="h-4 w-4" aria-hidden="true"></i>
+                    Add Connection
+                </a>
+            {% endset %}
+            <section class="{{ table_ui.block_classes() }}"
+                     aria-label="Ansible Connections"
+                     data-kaori-automation-connection-registry>
+                {{ table_ui.inventory_block_header('server-cog', 'Ansible Connections', registry_description,
+                                        'infrastructure-automation-connections-loading', 'Loading Ansible connections', none, header_actions=connection_actions,
+                                        result_count=pagination.total_items,
+                                        guide=info_tip.render('infrastructure-automation-kubespray-guide', 'Kubespray Lifecycle Ownership',
+                                        'Ansible executes the Git-defined operation; KAORI reviews and correlates committed evidence.',
+                                        ['Source registration does not establish trusted SSH access.', 'Kubernetes API owns verified Cluster and NodeInventory evidence.', 'Plan review does not grant Run approval.'], placement='right', variant='guide') ) }}
                 {% if selecting_scope and selected_connection %}
-                    <div class="border-b border-outline-subtle bg-surface-subtle px-5 py-3">
-                        {{ table_ui.title_cell(selected_connection.name, 'Current Selection · ' ~ (selected_connection.environment | environment_name), 'server-cog') }}
+                    <div class="flex flex-wrap items-center justify-between gap-3 border-b border-outline-subtle bg-surface-subtle px-5 py-3"
+                         data-kaori-automation-current-selection>
+                        {{ table_ui.title_cell(selected_connection.name, selected_connection.environment | environment_name , 'server-cog') }}
+                        {{ table_label.metadata_label('Current Selection', icon='check-circle') }}
                     </div>
                 {% endif %}
                 <div class="{{ table_ui.inventory_filter_bar_classes() }}">
                     {% call registry_ui.filter_form(
                         'platform_operations.infrastructure_automation.index',
                         'infrastructure-automation-results',
-                        'infrastructure-automation-loading',
+                        'infrastructure-automation-connections-loading',
                         pagination.per_page,
                         aria_label='Filter Ansible automation connections', sync='#infrastructure-automation-results:replace') %}
                         <input type="hidden" name="tab" value="{{ registry_tab }}">
@@ -129,13 +130,7 @@
                         <div class="min-w-0 flex-1">
                             <label for="automation-connection-search"
                                    class="{{ table_ui.filter_label_classes() }}">Search Connections</label>
-                            <input id="automation-connection-search"
-                                   type="search"
-                                   name="q"
-                                   value="{{ selected_query }}"
-                                   placeholder="Connection name"
-                                   class="{{ table_ui.filter_input_classes() }}"
-                                   autocomplete="off">
+                            {{ table_ui.search_field('q', selected_query, 'Search connection name...', id='automation-connection-search') }}
                         </div>
                         <div class="min-w-0 flex-1">
                             <label for="automation-connection-environment"
@@ -145,17 +140,11 @@
                                     class="{{ table_ui.filter_select_classes() }}">
                                 <option value="" {% if not registry_environment %}selected{% endif %}>All Environments</option>
                                 {% for value, label in environment_options|default([]) %}
-                                    <option value="{{ value }}" {% if registry_environment == value %}selected{% endif %}>{{ label }}</option>
+                                    <option value="{{ value }}"
+                                            {% if registry_environment == value %}selected{% endif %}>{{ label }}</option>
                                 {% endfor %}
                             </select>
                         </div>
-                        {% if selected_query or registry_environment %}
-                            {{ registry_ui.clear_filters_link('platform_operations.infrastructure_automation.index',
-                                                        'infrastructure-automation-results',
-                                                        'infrastructure-automation-loading',
-                                                        pagination.per_page,
-                                                        action_button.classes('secondary') , query_params=registry_params, sync='#infrastructure-automation-results:replace') }}
-                        {% endif %}
                         <noscript>
                             <button type="submit" class="{{ action_button.classes('secondary') }}">Apply Filters</button>
                         </noscript>
@@ -174,13 +163,21 @@
                         </thead>
                         <tbody class="{{ table_ui.body_classes() }}">
                             {% for connection in connections %}
-                                <tr class="{{ table_ui.row_classes() }} {{ 'bg-kaori-soft' if selected_connection_id == connection.id else '' }}">
+                                <tr class="{{ table_ui.row_classes() }}">
                                     <th scope="row" class="{{ table_ui.cell_classes() }}">
                                         {{ table_ui.title_cell(connection.name, 'Current Selection' if selected_connection_id == connection.id else 'Ansible Connection', 'server-cog') }}
                                     </th>
-                                    <td class="{{ table_ui.cell_classes() }}">{{ connection.environment | environment_name }}</td>
-                                    <td class="{{ table_ui.cell_classes() }}">Kubernetes Lifecycle / Kubespray</td>
-                                    <td class="{{ table_ui.cell_classes() }}">{{ integration_status("unknown", "Not Admitted", display="text") }}</td>
+                                    <td class="{{ table_ui.cell_classes() }}">
+                                        {{ table_label.metadata_label(connection.environment | environment_name , icon='layers') }}
+                                    </td>
+                                    <td class="{{ table_ui.cell_classes() }}">
+                                        <p class="text-sm font-semibold text-content-primary">Kubernetes Lifecycle</p>
+                                        <p class="mt-1 text-xs text-content-muted">Kubespray · Ansible</p>
+                                    </td>
+                                    <td class="{{ table_ui.cell_classes() }}">
+                                        {{ integration_status("warning", "Not Admitted", display="text") }}
+                                        <p class="mt-1 text-xs text-content-muted">Separate worker admission</p>
+                                    </td>
                                     <td class="{{ table_ui.cell_classes(true) }}">
                                         {% set href = url_for('platform_operations.infrastructure_automation.index', tab=destination_tab, connection_id=connection.id) %}
                                         <a href="{{ href }}"
@@ -189,9 +186,9 @@
                                            hx-select="#infrastructure-automation-results"
                                            hx-swap="outerHTML"
                                            hx-push-url="true"
-                                           hx-indicator="#infrastructure-automation-loading"
-                                           class="{{ action_button.classes('soft') }}">
-                                            <i data-lucide="scan-search" class="h-4 w-4" aria-hidden="true"></i>
+                                           hx-indicator="#infrastructure-automation-connections-loading"
+                                           class="{{ table_ui.action_classes() }}">
+                                            <i data-lucide="{{ 'check' if selecting_scope else 'scan-search' }}" class="h-3.5 w-3.5" aria-hidden="true"></i>
                                             {{ 'Select' if selecting_scope else 'Review' }}
                                         </a>
                                     </td>
@@ -212,13 +209,13 @@
                 </div>
                 {{ registry_ui.footer('platform_operations.infrastructure_automation.index',
                                 'infrastructure-automation-results',
-                                'infrastructure-automation-loading',
+                                'infrastructure-automation-connections-loading',
                                 pagination,
-                                dict(registry_params, q=selected_query, environment=registry_environment),
-                                pagination.allowed_per_page,
-                                resource_label='Ansible Connections',
-                                control_name='infrastructure-automation', noscript_submit=true, sync='#infrastructure-automation-results:replace') }}
-            </div>
+                                dict(registry_params, q=selected_query, environment=registry_environment) ,
+                pagination.allowed_per_page,
+                resource_label='Ansible Connections',
+                control_name='infrastructure-automation', noscript_submit=true, sync='#infrastructure-automation-results:replace') }}
+            </section>
         {% elif details %}
             <div class="space-y-4" data-kaori-infrastructure-automation-detail>
                 <section class="{{ section_card.shell_classes() }}"
