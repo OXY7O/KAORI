@@ -138,16 +138,25 @@ def test_configuration_verifier_matches_native_worker_overrides(checkout):
         'INTEGRATION_OPENBAO_ALLOWED_ORIGINS',
         'INTEGRATION_OPENBAO_CA_BUNDLE',
     )
-    names = ('workspace', 'runtime-worker', 'validation-worker', 'inventory-worker', 'beat')
+    workspace = (ROOT / '.devcontainer/compose.fresh-openbao.yml').read_text()
+    workspace = workspace.split('  workspace:\n', 1)[1].split('    environment:\n', 1)[1]
+    workspace_env = yaml.safe_load(workspace.split('    volumes:\n', 1)[0])
+    observation_services = ('workspace', 'runtime-worker', 'validation-worker')
+    names = observation_services + tuple(name for name in workers if name not in observation_services)
     # Run the actual override logic in one shell; this also catches values
     # leaking from one service into the next in the associative array.
-    probe = (
-        'set -euo pipefail\ndeclare -A expected=()\nproject=fixture\n'
-        'for service in "$@"; do\n' + overrides + '\n'
-        'printf "%s\\n" "${expected[WAIT_FOR_DB]}" "${expected[WAIT_FOR_SCHEMA]}" '
-        '"${expected[KAORI_DEV_SESSION_NAMESPACE]:-}" '
-        + ' '.join('"${expected[' + key + ']}"' for key in keys)
-        + '\ndone\n'
+    fields = ('WAIT_FOR_DB', 'WAIT_FOR_SCHEMA', 'KAORI_DEV_SESSION_NAMESPACE', *keys)
+    args = ' '.join('"${expected[' + key + ']:-}"' for key in fields)
+    probe = '\n'.join(
+        (
+            'set -euo pipefail',
+            'declare -A expected=()',
+            'project=fixture',
+            'for service in "$@"; do',
+            overrides,
+            'printf "%s\\n" ' + args,
+            'done',
+        )
     )
     output = subprocess.run(
         ['bash', '-c', probe, 'profile-probe', *names], check=True, capture_output=True, text=True
@@ -156,5 +165,5 @@ def test_configuration_verifier_matches_native_worker_overrides(checkout):
     for index, name in enumerate(names):
         waits = 'false' if name == 'workspace' else 'true'
         session = 'fixture' if name == 'workspace' else ''
-        env = workers['runtime-worker' if name == 'workspace' else name]['environment']
+        env = workspace_env if name == 'workspace' else workers[name]['environment']
         assert output[index * 7 : (index + 1) * 7] == [waits, waits, session, *(str(env[key]) for key in keys)]
