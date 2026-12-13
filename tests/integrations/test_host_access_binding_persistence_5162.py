@@ -34,6 +34,7 @@ from app.infrastructure_automation.credential_scope_target import (
     READ_ONLY_FACTS_OPERATION,
     exact_credential_target_current,
     exact_remote_credential_draft_current,
+    exact_source_only_credential_draft_current,
 )
 from app.infrastructure_automation.host_enrollment import host_revision
 from app.infrastructure_automation.kubernetes.committed_host_access import committed_pilot_access_fingerprint
@@ -1138,3 +1139,57 @@ def test_remote_draft_cannot_be_activated_by_existing_approval_writer(activation
     persisted = db.session.get(ScopeAccessPolicy, policy_id)
     assert persisted.current_revision == 1
     assert persisted.revisions[0].lifecycle_status == 'draft'
+
+
+@pytest.mark.parametrize('store_fixture', ['binding_store', 'activation_store'])
+@pytest.mark.parametrize('remote', [False, True])
+def test_source_only_credential_draft_persists_without_authority(request, monkeypatch, store_fixture, remote):
+    store = request.getfixturevalue(store_fixture)
+    actor, checker, intent, validity = _credential_request(store)
+    monkeypatch.setenv('APP_ENV', 'development')
+    monkeypatch.setenv('KAORI_LOCAL_AUTOMATION_SECURITY_REVIEW', '1')
+    monkeypatch.setitem(current_app.config, 'APP_ENV', 'development')
+    if store_fixture == 'binding_store':
+        # Exercise real SQLite persistence separately from the PostgreSQL
+        # transaction gate, which the activation_store cases exercise intact.
+        monkeypatch.setattr(credential_grants, 'begin_security_review_transaction', lambda: None)
+    connection = db.session.get(IntegrationInstance, intent.connection_id)
+    connection.enabled = False
+    connection.readiness_status = 'validation_required'
+    connection.metadata_json = dict(connection.metadata_json, execution_enabled=False, mutation_authorized=False)
+    db.session.commit()
+    db.session.remove()
+    writer = (
+        credential_grants.request_remote_credential_grant_draft
+        if remote
+        else credential_grants.request_automation_credential_grant
+    )
+    kwargs = {
+        'actor_user_id': checker,
+        'principal_user_id': actor,
+        'intent': intent,
+        'validity': validity,
+        'reason_code': 'operational_access',
+    }
+    with pytest.raises(scoped_grants.ScopedGrantRejected):
+        writer(**kwargs)
+    assert AutomationCredentialScopeTarget.query.count() == 0
+    assert Notification.query.count() == 1
+    db.session.remove()
+    policy = writer(**kwargs, allow_source_only_preparation=True)
+    target = db.session.get(AutomationCredentialScopeTarget, policy.id)
+    assert target is not None
+    assert policy.current_revision == 1
+    assert policy.revisions[0].lifecycle_status == 'draft'
+    assert policy.revisions[0].approved_by_user_id is None
+    assert target.reference_fingerprint == intent.expected_reference_fingerprint
+    assert target.source_revision == (REMOTE_CANDIDATE_SHA if remote else SOURCE_CANDIDATE_SHA)
+    assert target.operation_key == (REMOTE_PLAYBOOK if remote else READ_ONLY_FACTS_OPERATION)
+    assert exact_source_only_credential_draft_current(policy, target, now=datetime.now(UTC), remote_candidate=remote)
+    assert not exact_credential_target_current(policy, target, now=datetime.now(UTC))
+    assert not exact_remote_credential_draft_current(policy, target, now=datetime.now(UTC))
+    assert resolve_current_credential_evidence(policy, target, now=datetime.now(UTC)) is None
+    assert db.session.get(IntegrationInstance, intent.connection_id).enabled is False
+    assert SecretCredentialIssuerRevision.query.count() == 0
+    assert AutomationHostTrustRevision.query.count() == 0
+    assert Notification.query.filter_by(event_type='access_scope_grant_requested').count() == 1

@@ -162,9 +162,7 @@ def test_source_only_draft_resolver_is_explicit_and_operation_specific(monkeypat
     )
     calls = []
     monkeypatch.setattr(service, 'local_security_review_enabled', lambda: True)
-    monkeypatch.setattr(
-        service, '_exact_reference_current', lambda *args, **kwargs: calls.append(kwargs) or True
-    )
+    monkeypatch.setattr(service, '_exact_reference_current', lambda *args, **kwargs: calls.append(kwargs) or True)
     now = datetime.now(UTC)
     assert service.exact_source_only_credential_draft_current(policy, target, now=now, remote_candidate=remote)
     assert calls == [{'now': now, 'source_only_draft': True}]
