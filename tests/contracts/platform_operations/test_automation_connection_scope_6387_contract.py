@@ -250,3 +250,44 @@ def test_multi_connection_entry_requires_explicit_selection(monkeypatch):
         result = unwrap(routes.index)()
     assert result['selecting_scope'] is True
     assert result['selected_connection_id'] is None
+
+
+@pytest.mark.parametrize(
+    ('internal_tab', 'selected_id', 'expected_action'),
+    [
+        ('inventory', 11, 'Cancel'),
+        ('lifecycle', 11, 'Cancel'),
+        ('executions', 11, 'Cancel'),
+        ('connections', None, 'All Profiles'),
+        ('inventory', None, None),
+    ],
+)
+def test_unfiltered_registry_header_actions_render_with_public_component_api(internal_tab, selected_id, expected_action):
+    app = create_app('testing')
+    current = _connection(11, 'Current source')
+    with app.test_request_context('/platform-operations/infrastructure-automation/'):
+        rendered = render_template(
+            PARTIAL,
+            active_tab=internal_tab,
+            selecting_scope=internal_tab != 'connections',
+            total_connections=1,
+            connections=[current],
+            selected_connection=current if selected_id else None,
+            selected_connection_id=selected_id,
+            selected_query='',
+            selected_environment='',
+            environment_options=ENVIRONMENTS,
+            pagination=pagination_payload(build_pagination_window(total_items=1)),
+            details=None,
+        )
+    assert 'data-kaori-table-header-actions' in rendered
+    assert '1 Result' in rendered
+    assert 'Add Connection' in rendered
+    assert 'Clear Filters' not in rendered
+    if expected_action:
+        assert expected_action in rendered
+    else:
+        assert 'Cancel' not in rendered
+        assert 'All Profiles' not in rendered
+    assert ('data-kaori-automation-current-selection' in rendered) is (selected_id is not None)
+    assert 'data-kaori-infrastructure-automation-detail' not in rendered
