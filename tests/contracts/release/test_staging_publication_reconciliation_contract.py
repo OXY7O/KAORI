@@ -1,3 +1,4 @@
+import hashlib
 import os
 import subprocess
 from pathlib import Path
@@ -291,8 +292,12 @@ def test_native_stable_observation_rejects_wrong_runtime_version(tmp_path: Path)
         '\nnative_deploy() {', 1
     )[0]
     (tmp_path / 'candidate-release.env').write_text('APP_VERSION=0.3.0-rc.26\n', encoding='utf-8')
+    command = (
+        'set -Eeuo pipefail\n' + helper + '\nstate_root="$1"\n'
+        'request_version=v0.3.0-rc.27\nnative_observe_qualified'
+    )
     result = subprocess.run(
-        ['bash', '-c', 'set -Eeuo pipefail\n' + helper + '\nstate_root="$1"\nrequest_version=v0.3.0-rc.27\nnative_observe_qualified', 'observe', str(tmp_path)],
+        ['bash', '-c', command, 'observe', str(tmp_path)],
         capture_output=True,
         text=True,
         check=False,
@@ -300,3 +305,108 @@ def test_native_stable_observation_rejects_wrong_runtime_version(tmp_path: Path)
     )
     assert result.returncode == 1
     assert 'native RC runtime version differs' in result.stderr
+
+
+def test_native_stable_observation_snapshot_pass_still_blocks_publication(tmp_path: Path) -> None:
+    dispatcher = _read(ROOT / 'deploy/server/native-cloud-delivery.sh')
+    helper = 'native_observe_qualified() {' + dispatcher.split('native_observe_qualified() {', 1)[1].split(
+        '\nnative_deploy() {', 1
+    )[0]
+    # Exercise the exact helper against private disposable fixtures, not a live host.
+    helper = helper.replace('/var/lib/kaori/targets/kaori-app-cloud/backups', str(tmp_path / 'backups'))
+    helper = helper.replace('= 0:700', f'= {os.getuid()}:700')
+    source = 'a' * 40
+    digest = 'sha256:' + 'b' * 64
+    image = 'ghcr.io/oxy7o/kaori@' + digest
+    cluster = '00000000-0000-0000-0000-000000000001'
+    qualification = f'kaori-app-cloud {source} {image} {"c" * 64} {cluster}'
+
+    def receipt(path: Path, value: str) -> None:
+        path.write_text(value + '\n', encoding='utf-8')
+        path.chmod(0o600)
+
+    (tmp_path / 'backups').mkdir()
+    manifests = []
+    for name in ('physical-candidate.fixture', 'physical-recovery.fixture'):
+        directory = tmp_path / 'backups' / name
+        directory.mkdir(mode=0o700)
+        payload = directory / 'fixture'
+        receipt(payload, name)
+        manifest = directory / 'SHA256SUMS'
+        receipt(manifest, f'{hashlib.sha256(payload.read_bytes()).hexdigest()}  fixture')
+        manifests.append((directory, hashlib.sha256(manifest.read_bytes()).hexdigest()))
+    (physical, parent_hash), (derived, proof_hash) = manifests
+    history = tmp_path / f'native-cloud-upgrade-history-{proof_hash}'
+    history.mkdir(mode=0o700)
+    receipt(tmp_path / 'candidate-release.env', 'APP_VERSION=0.3.0-rc.27')
+    receipt(tmp_path / 'native-qualified', qualification)
+    for name, value in {
+        'completed': qualification,
+        'new-qualification': qualification,
+        'previous-qualification': 'previous',
+        'previous-release.env': 'previous',
+        'transition': 'transition',
+        'native-upgrade-pending': f'{source} {image} {cluster}',
+        'native-physical-checkpoint-pending': 'pending',
+        'native-physical-checkpoint-captured': f'{physical} {parent_hash}',
+        'native-physical-restore-proof-attempted': f'{parent_hash} 123',
+        'native-physical-restore-proof-verified': f'{parent_hash} 123',
+        'native-physical-recovery-pointer': str(derived),
+        'native-physical-recovery-lineage': f'{parent_hash} {proof_hash}',
+    }.items():
+        receipt(history / name, value)
+    command = helper + r"""
+set -Eeuo pipefail
+state_root="$1"
+qualified_sha="$2"
+qualified_image="$3"
+qualified_cluster="$4"
+request_version=v0.3.0-rc.27
+private_file() { [[ -f "$1" && ! -L "$1" && -s "$1" ]]; }
+docker() {
+  case "$1 $2" in
+    'image inspect')
+      case "$4" in
+        *image.revision*) echo "$qualified_sha" ;;
+        *image.version*) echo "$request_version" ;;
+        '{{.Id}}') echo "$FAKE_IMAGE_ID" ;;
+        *) return 99 ;;
+      esac ;;
+    'ps -q') echo aaaaaaaaaaaa ;;
+    'inspect --format')
+      case "$3" in
+        '{{.State.Status}}') echo running ;;
+        '{{.Config.Image}}') echo "$qualified_image" ;;
+        '{{.Image}}') echo "$FAKE_IMAGE_ID" ;;
+        *Config.Env*) printf 'APP_VERSION=%s\nAPP_BUILD_SHA=%s\n' "$FAKE_RUNTIME_VERSION" "$qualified_sha" ;;
+        *State.Health*) echo healthy ;;
+        *NetworkSettings.Networks*) printf 'kaori-app-cloud\n\n' ;;
+        *NetworkSettings.Ports*) echo '{}' ;;
+        *) return 99 ;;
+      esac ;;
+    *) return 99 ;;
+  esac
+}
+native_observe_qualified
+"""
+    for fault, expected in (('none', 3), ('runtime', 1), ('archive', 1), ('pending', 1)):
+        if fault == 'archive':
+            receipt(physical / 'fixture', 'tampered')
+        elif fault == 'pending':
+            receipt(physical / 'fixture', physical.name)
+            receipt(tmp_path / 'native-physical-recovery-pointer', 'pending')
+        result = subprocess.run(
+            ['bash', '-c', command, 'observe', str(tmp_path), source, image, cluster],
+            env={
+                **os.environ,
+                'FAKE_IMAGE_ID': digest,
+                'FAKE_RUNTIME_VERSION': '0.3.0-rc.26' if fault == 'runtime' else '0.3.0-rc.27',
+            },
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=10,
+        )
+        assert result.returncode == expected, (fault, result.stdout, result.stderr)
+        assert ('NATIVE_RC_OBSERVATION=PASS' in result.stdout) == (fault == 'none')
+        assert 'READY_NOOP' not in result.stdout

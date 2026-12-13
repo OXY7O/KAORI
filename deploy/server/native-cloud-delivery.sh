@@ -35,7 +35,11 @@ esac
 # Called under the same private qualification checks and lock as publication.
 native_observe_qualified() {
   local service cid image_id runtime_version history candidate proof_hash parent_hash extra
-  local derived physical captured_digest system_id
+  local derived physical captured_digest system_id network
+  for candidate in native-physical-checkpoint-captured native-physical-restore-proof-attempted \
+    native-physical-restore-proof-verified native-physical-recovery-pointer native-physical-recovery-lineage; do
+    [[ ! -e "$state_root/$candidate" && ! -L "$state_root/$candidate" ]] || exit 1
+  done
   [[ "$(grep -Fxc "APP_VERSION=${request_version#v}" "$state_root/candidate-release.env")" = 1 ]] ||
     { echo 'BLOCK: native RC runtime version differs from accepted candidate.' >&2; exit 1; }
   [[ "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$qualified_image")" = "$qualified_sha" &&
@@ -60,8 +64,13 @@ native_observe_qualified() {
     [[ "$(docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$cid" |
       grep '^APP_BUILD_SHA=')" = "APP_BUILD_SHA=$qualified_sha" ]] ||
       { echo "BLOCK: native RC service source differs: $service" >&2; exit 1; }
+    network=$(docker inspect --format '{{range $name, $_ := .NetworkSettings.Networks}}{{println $name}}{{end}}' "$cid" |
+      sed '/^$/d' | LC_ALL=C sort)
     if [[ "$service" = web ]]; then
+      [[ "$network" = kaori-app-cloud || "$network" = "$(printf 'edge-public\nkaori-app-cloud')" ]] || exit 1
       [[ "$(docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{end}}' "$cid")" = healthy ]] || exit 1
+    else
+      [[ "$network" = kaori-app-cloud ]] || exit 1
     fi
   done
   for service in postgres redis secret-store; do
@@ -70,6 +79,9 @@ native_observe_qualified() {
     [[ "$cid" =~ ^[0-9a-f]{12,64}$ &&
        "$(docker inspect --format '{{.State.Status}}' "$cid")" = running &&
        "$(docker inspect --format '{{json .NetworkSettings.Ports}}' "$cid")" != *HostPort* ]] || exit 1
+    network=$(docker inspect --format '{{range $name, $_ := .NetworkSettings.Networks}}{{println $name}}{{end}}' "$cid" |
+      sed '/^$/d' | LC_ALL=C sort)
+    [[ "$network" = kaori-app-cloud ]] || exit 1
     if [[ "$service" != secret-store ]]; then
       [[ "$(docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{end}}' "$cid")" = healthy ]] || exit 1
     fi
@@ -101,7 +113,9 @@ native_observe_qualified() {
      "$history" = "$state_root/native-cloud-upgrade-history-$proof_hash" ]] || exit 1
   derived=$(cat "$history/native-physical-recovery-pointer")
   read -r physical captured_digest extra < "$history/native-physical-checkpoint-captured"
-  [[ -z "$extra" && "$captured_digest" = "$parent_hash" ]] || exit 1
+  [[ -z "$extra" && "$captured_digest" = "$parent_hash" &&
+     "$physical" = /var/lib/kaori/targets/kaori-app-cloud/backups/physical-candidate.* &&
+     "$derived" = /var/lib/kaori/targets/kaori-app-cloud/backups/physical-recovery.* ]] || exit 1
   for candidate in "$physical" "$derived"; do
     [[ "$candidate" = /var/lib/kaori/targets/kaori-app-cloud/backups/physical-* &&
        -d "$candidate" && ! -L "$candidate" &&
@@ -114,6 +128,8 @@ native_observe_qualified() {
   read -r captured_digest system_id extra < "$history/native-physical-restore-proof-verified"
   [[ -z "$extra" && "$captured_digest" = "$parent_hash" && "$system_id" =~ ^[0-9]+$ &&
      "$(cat "$history/native-physical-restore-proof-attempted")" = "$parent_hash $system_id" ]] || exit 1
+  (cd "$physical"; sha256sum -c --status SHA256SUMS) || exit 1
+  (cd "$derived"; sha256sum -c --status SHA256SUMS) || exit 1
   # This is a read-only receipt and runtime snapshot, not independent recovery.
   printf '%s\n' 'NATIVE_RC_OBSERVATION=PASS; STABLE_CONVERGENCE=REQUIRED'
   printf '%s\n' 'LIMIT: independent recovery, stable runtime convergence and production acceptance remain required.'
