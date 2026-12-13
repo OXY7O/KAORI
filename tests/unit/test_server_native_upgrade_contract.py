@@ -140,7 +140,13 @@ def test_cloud_execution_preserves_infrastructure_and_recovery_history():
     )
     assert upgrade.index('verify_native_physical_restore_candidate') < upgrade.index('native-upgrade-pending')
     assert upgrade.index('native-upgrade-pending') < upgrade.index('run --rm --no-deps --pull never -T migrate')
-    assert upgrade.index('verify_before_beat') < upgrade.index('--force-recreate beat')
+    assert upgrade.index('recreate_native_cloud_application') < upgrade.index('new-qualification')
+    recreation = source.split('recreate_native_cloud_application() {', 1)[1].split('\n}\n', 1)[0]
+    assert recreation.index('verify_before_beat') < recreation.index('--force-recreate beat')
+    assert recreation.index('verify_native_application_release_env') < recreation.index('--force-recreate beat')
+    assert recreation.index('assert_native_physical_storage_only') < recreation.index('--force-recreate --wait')
+    for forbidden in (' migrate', 'stop secret-store', 'start postgres', 'docker volume rm'):
+        assert forbidden not in recreation
     assert upgrade.index('new-qualification') < upgrade.index('record "$history/completed"')
     assert upgrade.index('record "$history/completed"') < upgrade.index(
         'mv -T -- "$KAORI_STATE_DIR/native-upgrade-pending"'
@@ -194,3 +200,95 @@ native_cloud_upgrade_admission_identity
     )
     assert result.returncode == 0, result.stderr
     assert result.stdout.strip() == expected
+
+
+@pytest.mark.parametrize(
+    ('case', 'expected_last'),
+    [
+        ('valid', 'verify-all'),
+        ('rc', 'verify-all'),
+        ('wrong-project', ''),
+        ('infra-before', ''),
+        ('storage', 'storage'),
+        ('web-failure', 'web'),
+        ('worker-failure', 'before-beat'),
+        ('worker-version', 'before-beat'),
+        ('duplicate-version', 'before-beat'),
+        ('build-date', 'before-beat'),
+        ('beat-failure', 'beat'),
+        ('beat-version', 'container-identity'),
+        ('provider', 'observe'),
+        ('infra-after', 'observe'),
+    ],
+)
+def test_cloud_application_recreation_fails_closed_before_qualification(case, expected_last, tmp_path):
+    trace = tmp_path / 'trace'
+    script = r"""
+set -Eeuo pipefail
+source "$1"
+case_name="$2"
+trace="$3"
+project=kaori-app-cloud
+version=v0.3.0
+[[ "$case_name" != rc ]] || version=v0.3.0-rc.27
+[[ "$case_name" != wrong-project ]] || project=kaori-app-uat-test
+sha=$(printf 'a%.0s' {1..40})
+APP_BUILD_DATE=2026-12-12T13:48:29Z
+workers=(worker registry-security-worker maintenance-worker runtime-worker validation-worker analytics-worker
+  reports-worker forecasting-worker resolver-execution-worker resolver-maintenance-worker)
+compose=(fake_compose)
+fail() { echo "$*" >&2; exit 1; }
+step() { printf '%s\n' "$1" >> "$trace"; }
+physical_infrastructure_identity() {
+  if [[ "$case_name" = infra-before ]] ||
+    { [[ "$case_name" = infra-after ]] && grep -qx observe "$trace"; }; then
+    echo changed
+  else
+    echo unchanged
+  fi
+}
+assert_native_physical_storage_only() { step storage; [[ "$case_name" != storage ]] || fail storage; }
+fake_compose() {
+  case "$1" in
+    up)
+      if [[ "${!#}" = beat ]]; then
+        [[ "$*" = 'up -d --no-deps --pull never --force-recreate beat' ]] || exit 99
+        step beat; [[ "$case_name" != beat-failure ]]
+      else
+        [[ "$*" = "up -d --no-deps --pull never --force-recreate --wait web ${workers[*]}" ]] || exit 99
+        step web; [[ "$case_name" != web-failure ]]
+      fi ;;
+    ps)
+      [[ "$2" = -q ]] || exit 99
+      if [[ "$3" = beat ]]; then echo bbbbbbbbbbbb; else echo aaaaaaaaaaaa; fi ;;
+    *) exit 99 ;;
+  esac
+}
+docker() {
+  [[ "$1" = inspect && "$2" = --format ]] || exit 99
+  runtime_version="${version#v}"
+  if [[ "$case_name" = worker-version && "$4" = aaaaaaaaaaaa ]] ||
+     [[ "$case_name" = beat-version && "$4" = bbbbbbbbbbbb ]]; then runtime_version=0.2.9; fi
+  printf 'APP_VERSION=%s\nAPP_BUILD_SHA=%s\nAPP_BUILD_DATE=%s\nUNRELATED=not-logged\n' \
+    "$runtime_version" "$sha" "$([[ "$case_name" = build-date ]] && echo wrong || echo "$APP_BUILD_DATE")"
+  if [[ "$case_name" = duplicate-version ]]; then printf 'APP_VERSION=%s\n' "$runtime_version"; fi
+}
+verify_before_beat() { step before-beat; [[ "$case_name" != worker-failure ]] || fail worker; }
+verify_container_identity() { step container-identity; }
+observe() { step observe; [[ "$case_name" != provider ]]; }
+verify_all() { step verify-all; }
+recreate_native_cloud_application unchanged
+"""
+    result = subprocess.run(
+        ['bash', '-c', script, 'recreation', str(SERVER / 'native-upgrade.sh'), case, str(trace)],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=10,
+    )
+    assert result.returncode == (0 if case in ('valid', 'rc') else 1), result.stderr
+    steps = trace.read_text(encoding='utf-8').splitlines() if trace.exists() else []
+    assert (steps[-1] if steps else '') == expected_last
+    if case in ('valid', 'rc'):
+        assert steps == ['storage', 'web', 'before-beat', 'beat', 'container-identity', 'observe', 'verify-all']
+    assert 'UNRELATED=' not in result.stdout + result.stderr

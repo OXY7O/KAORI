@@ -171,6 +171,42 @@ require_native_cloud_upgrade_admission() {
   cloud_upgrade_authorized=true
 }
 
+# Shared application-only recreation after a caller-owned, fenced transition.
+# The caller owns writer drain, receipt selection, checkpoint and authorization.
+# Keep infrastructure untouched and Beat stopped until all other services prove
+# the exact selected runtime identity (which may differ from the OCI RC tag).
+verify_native_application_release_env() {
+  local service cid release_env
+  for service in "$@"; do
+    cid=$("${compose[@]}" ps -q "$service") || fail "runtime service unavailable: $service"
+    [[ "$cid" =~ ^[0-9a-f]{12,64}$ ]] || fail "missing or duplicate runtime service: $service"
+    release_env=$(docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$cid" |
+      grep -E '^APP_(VERSION|BUILD_SHA|BUILD_DATE)=' | LC_ALL=C sort) ||
+      fail "runtime release identity unavailable: $service"
+    [[ "$release_env" = "$(printf 'APP_BUILD_DATE=%s\nAPP_BUILD_SHA=%s\nAPP_VERSION=%s' "$APP_BUILD_DATE" "$sha" "${version#v}")" ]] ||
+      fail "runtime release identity differs: $service"
+  done
+}
+
+recreate_native_cloud_application() {
+  local expected_infra="$1"
+  [[ "$project" = kaori-app-cloud && -n "$expected_infra" &&
+     "$(physical_infrastructure_identity)" = "$expected_infra" ]] ||
+    fail 'Cloud infrastructure continuity differs before application recreation'
+  assert_native_physical_storage_only
+  "${compose[@]}" up -d --no-deps --pull never --force-recreate --wait web "${workers[@]}" ||
+    fail 'application recreation incomplete; preserve transition fence'
+  verify_before_beat
+  verify_native_application_release_env web "${workers[@]}"
+  "${compose[@]}" up -d --no-deps --pull never --force-recreate beat ||
+    fail 'Beat recreation incomplete; preserve transition fence'
+  verify_container_identity
+  verify_native_application_release_env web "${workers[@]}" beat
+  observe || fail 'provider unavailable after upgrade'
+  [[ "$(physical_infrastructure_identity)" = "$expected_infra" ]] || fail 'infrastructure container identity changed'
+  verify_all
+}
+
 upgrade_native_cloud_candidate() {
   local cloud_upgrade_authorized=false
   local next_image="${next_identity[0]}" next_sha="${next_identity[1]}" next_version="${next_identity[2]}"
@@ -231,13 +267,7 @@ upgrade_native_cloud_candidate() {
   "${compose[@]}" run --rm --no-deps --pull never -T migrate
   "${compose[@]}" run --rm --no-deps --pull never -T db-verify
   verify_registration
-  "${compose[@]}" up -d --no-deps --pull never --force-recreate --wait web "${workers[@]}"
-  verify_before_beat
-  "${compose[@]}" up -d --no-deps --pull never --force-recreate beat
-  verify_container_identity
-  observe || fail 'provider unavailable after upgrade'
-  [[ "$(physical_infrastructure_identity)" = "$old_infra" ]] || fail 'infrastructure container identity changed'
-  verify_all
+  recreate_native_cloud_application "$old_infra"
   record "$history/new-qualification" "$binding $cluster"
   receipt=$(mktemp "$KAORI_STATE_DIR/.native-qualified.XXXXXX")
   printf '%s\n' "$binding $cluster" > "$receipt"
