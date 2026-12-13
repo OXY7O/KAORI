@@ -29,19 +29,25 @@ from app.secrets_pki.issuer_lifecycle import (
     IssuerLifecycleDenied,
     _challenge,
     approve_issuer_enrollment,
+    begin_issuer_transaction,
     request_issuer_enrollment,
     require_local_issuer_preparation,
+    revoke_issuer_enrollment,
 )
 
 _REQUEST = 'secrets_pki.request_credential_issuer'
 _APPROVE = 'secrets_pki.approve_credential_issuer'
+_REVOKE = 'secrets_pki.revoke_credential_issuer'
 _ADMIN = {'roles.manage', 'users.manage', 'secrets_pki.view'}
 
 
 class IssuerPreparationForm(FlaskForm):
     deployment_ref = HiddenField(validators=[InputRequired(), Regexp(r'[a-f0-9]{64}\Z')])
     operation = HiddenField(
-        validators=[InputRequired(), AnyOf(('grant_owner', 'grant_checker', 'grant_approve', 'enroll', 'approve'))]
+        validators=[
+            InputRequired(),
+            AnyOf(('grant_owner', 'grant_checker', 'grant_revoker', 'grant_approve', 'enroll', 'approve', 'revoke')),
+        ]
     )
     policy_id = HiddenField(validators=[Optional(), Regexp(r'[a-f0-9-]{36}\Z')])
     revision = IntegerField(validators=[Optional(), NumberRange(min=0)])
@@ -53,7 +59,7 @@ class IssuerPreparationForm(FlaskForm):
 def local_issuer_workflow_available() -> bool:
     return local_security_review_enabled() and (
         all(current_user.has_permission(key) for key in _ADMIN)
-        or any(current_user.has_permission(key) for key in (_REQUEST, _APPROVE))
+        or any(current_user.has_permission(key) for key in (_REQUEST, _APPROVE, _REVOKE))
     )
 
 
@@ -67,7 +73,10 @@ def _projection(authority: DeploymentAuthority, actor_id: int) -> dict[str, Any]
     checker = actor_id == authority.checker_id and lock_explicit_permissions(
         actor_id, {_APPROVE, 'secrets_pki.view'}
     )
-    if not (admin or owner or checker):
+    revoker = actor_id == authority.checker_id and lock_explicit_permissions(
+        actor_id, {_REVOKE, 'secrets_pki.view'}
+    )
+    if not (admin or owner or checker or revoker):
         abort(404)
     p, v = ScopeAccessPolicy, ScopeAccessPolicyRevision
     query = (
@@ -80,7 +89,7 @@ def _projection(authority: DeploymentAuthority, actor_id: int) -> dict[str, Any]
             p.provider_namespace == scope.provider_namespace,
             p.mount == scope.mount,
             p.issuer_deployment_ref == scope.deployment_ref,
-            p.permission_key.in_((_REQUEST, _APPROVE)),
+            p.permission_key.in_((_REQUEST, _APPROVE, _REVOKE)),
         )
         .order_by(p.id)
         .limit(33)
@@ -95,7 +104,7 @@ def _projection(authority: DeploymentAuthority, actor_id: int) -> dict[str, Any]
         {
             'id': policy.id,
             'principal': policy.principal_user_id,
-            'permission': 'Owner' if policy.permission_key == _REQUEST else 'Checker',
+            'permission': {_REQUEST: 'Owner', _APPROVE: 'Checker', _REVOKE: 'Revoker'}[policy.permission_key],
             'state': rev.lifecycle_status,
             'revision': rev.revision_number,
             'expires': rev.effective_until,
@@ -141,7 +150,7 @@ def _projection(authority: DeploymentAuthority, actor_id: int) -> dict[str, Any]
                     'expires': pending[0].expires_at,
                 }
     return {
-        'admin': admin, 'owner': owner, 'checker': checker, 'grants': rows,
+        'admin': admin, 'owner': owner, 'checker': checker, 'revoker': revoker, 'grants': rows,
         'state': latest.lifecycle_status if latest is not None else 'not_recorded',
         'revision': latest.revision_number if latest is not None else 0,
         'challenge': challenge,
@@ -176,7 +185,9 @@ def issuer_preparation_response() -> ResponseReturnValue:
     authority = resolve_deployment_reference(str(deployment_ref or ''), now=datetime.now(UTC))
     if authority is None:
         abort(404)
+    db.session.rollback()
     try:
+        begin_issuer_transaction()
         require_local_issuer_preparation(authority.scope)
         projection = _projection(authority, actor_id)
     except IssuerLifecycleDenied:
@@ -191,18 +202,30 @@ def issuer_preparation_response() -> ResponseReturnValue:
     if operation in ('enroll', 'approve') and not request.is_secure:
         abort(403)
     # Current user and signed authority, never submitted subject IDs.
-    if operation in ('grant_owner', 'grant_checker', 'grant_approve') and not projection['admin']:
+    if operation in ('grant_owner', 'grant_checker', 'grant_revoker', 'grant_approve') and not projection['admin']:
         abort(403)
     if operation == 'enroll' and not projection['owner']:
         abort(403)
     if operation == 'approve' and not projection['checker']:
         abort(403)
+    if operation == 'revoke' and not projection['revoker']:
+        abort(403)
+    if operation in ('enroll', 'approve') and not form.inspection_token.data:
+        abort(400)
+    if operation == 'approve' and not form.signature.data:
+        abort(400)
     if operation == 'grant_approve' and not any(
         row['id'] == form.policy_id.data and row['revision'] == form.revision.data and row['approve']
         for row in projection['grants']
     ):
         abort(409)
-    if operation in ('enroll', 'approve') and form.revision.data != projection['revision']:
+    if operation in ('enroll', 'approve', 'revoke') and (
+        form.revision.data is None or form.revision.data != projection['revision']
+    ):
+        abort(409)
+    if operation == 'enroll' and projection['state'] not in ('not_recorded', 'revoked'):
+        abort(409)
+    if operation == 'revoke' and projection['state'] not in ('draft', 'active'):
         abort(409)
     challenge = projection['challenge']
     if operation == 'approve' and (challenge is None or form.challenge.data != challenge['digest']):
@@ -210,9 +233,9 @@ def issuer_preparation_response() -> ResponseReturnValue:
     # Login/metadata reads may have opened a transaction; canonical writers own their transactions.
     db.session.rollback()
     try:
-        if operation in ('grant_owner', 'grant_checker'):
+        if operation in ('grant_owner', 'grant_checker', 'grant_revoker'):
             principal = authority.source_owner_id if operation == 'grant_owner' else authority.checker_id
-            permission = _REQUEST if operation == 'grant_owner' else _APPROVE
+            permission = {'grant_owner': _REQUEST, 'grant_checker': _APPROVE, 'grant_revoker': _REVOKE}[operation]
             request_issuer_grant(
                 actor_user_id=actor_id,
                 intent=IssuerGrantIntent(
@@ -222,11 +245,15 @@ def issuer_preparation_response() -> ResponseReturnValue:
                 local_preparation=True,
             )
         elif operation == 'grant_approve':
+            if form.revision.data is None:
+                abort(400)
             approve_issuer_grant(
                 actor_user_id=actor_id, policy_id=str(form.policy_id.data),
                 expected_revision=int(form.revision.data), local_preparation=True,
             )
         elif operation == 'enroll':
+            if form.revision.data is None:
+                abort(400)
             request_issuer_enrollment(
                 actor_id=actor_id,
                 intent=IssuerEnrollmentIntent(authority.scope, int(form.revision.data), authority.expires_at),
@@ -234,12 +261,23 @@ def issuer_preparation_response() -> ResponseReturnValue:
                 local_preparation=True,
             )
         elif operation == 'approve':
+            if form.revision.data is None:
+                abort(400)
             approve_issuer_enrollment(
                 actor_id=actor_id,
                 intent=IssuerApprovalIntent(
                     authority.scope, str(form.challenge.data), int(form.revision.data), str(form.signature.data or '')
                 ),
                 inspection_token=str(form.inspection_token.data or ''),
+                local_preparation=True,
+            )
+        elif operation == 'revoke':
+            if form.revision.data is None:
+                abort(400)
+            revoke_issuer_enrollment(
+                actor_id=actor_id,
+                scope=authority.scope,
+                expected_revision=form.revision.data,
                 local_preparation=True,
             )
     except (IssuerLifecycleDenied, ScopedGrantRejected):

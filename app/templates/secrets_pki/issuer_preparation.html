@@ -35,7 +35,7 @@
                 <p class="text-sm text-content-secondary">Issuer state: {{ projection.state|replace('_', ' ')|title }} · Revision {{ projection.revision }}</p>
                 {% if not fresh %}<p role="status" class="text-sm text-content-secondary">Sign in again before submitting a decision.</p>{% endif %}
                 {% if projection.admin and fresh %}
-                    {% for operation, label in [('grant_owner', 'Request Owner Grant'), ('grant_checker', 'Request Checker Grant')] %}
+                    {% for operation, label in [('grant_owner', 'Request Owner Grant'), ('grant_checker', 'Request Checker Grant'), ('grant_revoker', 'Request Revoker Grant')] %}
                         <form method="post" action="{{ url_for('secrets_pki.issuer_preparation') }}">
                             {{ form.csrf_token }}
                             <input type="hidden" name="deployment_ref" value="{{ deployment_ref }}">
@@ -64,6 +64,16 @@
                     <h2 class="text-sm font-semibold text-content-primary">Pending Possession Statement</h2>
                     <p class="text-xs text-content-secondary">Expires {{ projection.challenge.expires }}. Independent provider signing and custody evidence are required.</p>
                     <textarea readonly rows="8" aria-label="Canonical possession statement" class="w-full rounded-lg border border-outline-default bg-surface-default p-2 font-mono text-xs text-content-primary">{{ projection.challenge.statement }}</textarea>
+                {% endif %}
+                {% if fresh and projection.revoker and projection.state in ('draft', 'active') %}
+                    <form method="post"
+                          action="{{ url_for('secrets_pki.issuer_preparation') }}">
+                        {{ form.csrf_token }}
+                        <input type="hidden" name="deployment_ref" value="{{ deployment_ref }}">
+                        <input type="hidden" name="revision" value="{{ projection.revision }}">
+                        <input type="hidden" name="operation" value="revoke">
+                        <button type="submit" class="{{ action_button.classes('critical') }}">Revoke Issuer Revision</button>
+                    </form>
                 {% endif %}
                 {% if not secure and (projection.owner or projection.checker) %}
                     <p role="status" class="text-sm text-content-secondary">HTTPS is required for the transient inspection token.</p>

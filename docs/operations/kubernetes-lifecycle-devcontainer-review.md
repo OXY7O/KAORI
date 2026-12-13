@@ -1221,6 +1221,10 @@ inspection token over HTTPS before the challenge expires. No token or
 signature is echoed or persisted by the form; the existing service
 commits only canonical lifecycle evidence and audit. Real independent
 deployment, custody, typed credential version and SSH console evidence
-are still required. Use the existing issuer revocation service for
-withdrawal; the local enrollment workflow does not introduce a new
-revocation policy. Do not substitute fixture authority.
+are still required. The local revoker grant is separately approved for the designated checker.
+A revoked draft invalidates its pending challenge; a new enrollment
+must use the existing canonical lifecycle and key history constraints.
+The local withdrawal action requires the same selected internal scope and
+current receipt; the existing internal issuer revocation service retains
+its broader unavailable-provider revocation behavior. Do not substitute
+fixture authority.

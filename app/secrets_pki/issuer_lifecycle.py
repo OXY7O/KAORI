@@ -588,12 +588,19 @@ def _revoke_pending(row: SecretCredentialIssuerRevision, now: datetime) -> None:
         challenge.resolved_by_user_id = row.recorded_by_user_id
 
 
-def revoke_issuer_enrollment(*, actor_id: int, scope: CredentialIssuerScope, expected_revision: int) -> int:
+def revoke_issuer_enrollment(
+    *, actor_id: int, scope: CredentialIssuerScope, expected_revision: int, local_preparation: bool = False
+) -> int:
     """Same-binding immediate revocation, including expired or unavailable provider."""
     committed = False
     try:
         begin_issuer_transaction()
         now = datetime.now(UTC)
+        if local_preparation:
+            require_local_issuer_preparation(scope)
+            authority = _current_deployment(scope, now)
+            if actor_id != authority.checker_id:
+                raise _deny()
         grant = _scope_admission(actor_id, scope, _REVOKE, now)
         source = require_issuer_source(scope)
         latest = _latest(scope)
