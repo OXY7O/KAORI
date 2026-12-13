@@ -1133,3 +1133,14 @@ requires separately governed revision work under #5453.
 Use only the independently verified registry manifest digest after publication.
 A saved reference is not evidence of registry provenance, measured runtime or
 execution admission. Never use a synthetic digest to move a diagnostic gate.
+
+
+### Pilot access evidence in Plans (#4801)
+
+Infrastructure Automation → Plans → selected three-host connection displays
+committed host access references matching the current host revision, the signed-in
+principal's current local and remote credential grant records, and the latest SSH
+trust record. It requires inventory and credential-view/use permissions. The
+projection is read-only and does not expose provider paths, fingerprints or keys.
+Record presence is not provider currentness, credential proof, SSH trust or Run
+admission. Existing independent evidence and execution gates remain authoritative.

@@ -72,6 +72,12 @@ def index() -> ResponseReturnValue:
                 asset_ssh=request.args.get('asset_ssh', ''),
                 can_jobs=can_jobs,
                 can_inventory=can_inventory,
+                access_actor_id=int(current_user.id)
+                if tab == 'lifecycle'
+                and can_inventory
+                and current_user.has_permission('secrets_pki.view')
+                and current_user.has_permission('secrets_pki.use_automation_credential')
+                else None,
             )
     except ValueError:
         abort(404)

@@ -1193,3 +1193,53 @@ def test_source_only_credential_draft_persists_without_authority(request, monkey
     assert SecretCredentialIssuerRevision.query.count() == 0
     assert AutomationHostTrustRevision.query.count() == 0
     assert Notification.query.filter_by(event_type='access_scope_grant_requested').count() == 1
+
+
+def test_pilot_access_progress_reads_committed_records_without_granting_authority(binding_store):
+    from app.infrastructure_automation.pilot_access_progress import committed_pilot_access_progress
+
+    connection, assignments = _record_pilot(binding_store)
+    actor, checker, _ = binding_store
+    result = committed_pilot_access_progress(connection, actor_id=actor)
+    assert result is not None
+    assert result['reference_count'] == 3
+    assert len(result['rows']) == 3
+    assert all(row['reference'] == 'Recorded' for row in result['rows'])
+    assert all(row['local_grant'] == row['remote_grant'] == 'No Current Record' for row in result['rows'])
+    assert all(row['trust'] == 'No Record' for row in result['rows'])
+    assert result['execution_authorized'] is False
+    assert set(result['rows'][0]) == {'name', 'role', 'reference', 'local_grant', 'remote_grant', 'trust'}
+    other = committed_pilot_access_progress(connection, actor_id=checker)
+    assert other is not None and other['reference_count'] == 3
+    assignments[0].host.address = '10.0.0.99'
+    db.session.commit()
+    changed = committed_pilot_access_progress(connection, actor_id=actor)
+    assert changed is not None and changed['reference_count'] == 2
+
+
+def test_pilot_access_grant_record_is_principal_and_operation_scoped(binding_store):
+    from app.infrastructure_automation.pilot_access_progress import _grant_record
+
+    actor, checker, intent, validity = _credential_request(binding_store)
+    policy = credential_grants.request_automation_credential_grant(
+        actor_user_id=checker,
+        principal_user_id=actor,
+        intent=intent,
+        validity=validity,
+        reason_code='operational_access',
+    )
+    binding = AutomationHostAccessBinding.query.one()
+    kwargs = {
+        'connection_id': intent.connection_id,
+        'host_id': intent.host_id,
+        'source': SOURCE_CANDIDATE_SHA,
+        'operation': READ_ONLY_FACTS_OPERATION,
+        'now': datetime.now(UTC),
+    }
+    assert _grant_record(binding, actor_id=actor, **kwargs) == 'Draft Recorded'
+    assert _grant_record(binding, actor_id=checker, **kwargs) == 'No Current Record'
+    remote = dict(kwargs, source=REMOTE_CANDIDATE_SHA, operation=REMOTE_PLAYBOOK)
+    expired = dict(kwargs, now=validity.effective_until + timedelta(seconds=1))
+    assert _grant_record(binding, actor_id=actor, **remote) == 'No Current Record'
+    assert _grant_record(binding, actor_id=actor, **expired) == 'No Current Record'
+    assert policy.revisions[0].lifecycle_status == 'draft'

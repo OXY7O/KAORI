@@ -20,6 +20,7 @@ from app.infrastructure_automation.kubernetes.committed_preflight import committ
 from app.infrastructure_automation.kubernetes.inventory_receipt import committed_inventory_receipt_review
 from app.infrastructure_automation.kubernetes.plan_currentness import committed_kubespray_plan_currentness
 from app.infrastructure_automation.kubernetes.source_policy import committed_source_state
+from app.infrastructure_automation.pilot_access_progress import committed_pilot_access_progress
 from app.infrastructure_automation.remote_review_posture import committed_remote_review_posture
 from app.kubernetes.cluster.constants import ENVIRONMENTS
 from app.models.automation import AutomationInventoryAssignment
@@ -228,6 +229,7 @@ def build_automation_workspace(
     asset_ssh: str = '',
     can_jobs: bool = False,
     can_inventory: bool = False,
+    access_actor_id: int | None = None,
 ) -> dict[str, Any]:
     """Return a permission-scoped, server-paginated operational projection."""
     search = _bounded_query(query)
@@ -293,6 +295,9 @@ def build_automation_workspace(
             if can_inventory
             else None,
             'inventory_store': committed_inventory_receipt_review(selected).presentation() if can_inventory else None,
+            'pilot_access': committed_pilot_access_progress(selected, actor_id=access_actor_id)
+            if can_inventory and access_actor_id is not None
+            else None,
             'can_jobs': can_jobs,
             'can_inventory': can_inventory,
             'execution_authorized': False,
