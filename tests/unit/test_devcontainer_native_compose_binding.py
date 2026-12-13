@@ -1,6 +1,7 @@
 """Native Dev Container binding contracts; no Docker or provider mutation."""
 
 import runpy
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -119,3 +120,41 @@ def test_reject_symlinked_output(checkout):
 def test_refuse_interpolation_injection(value):
     with pytest.raises(ValueError, match='selector'):
         BINDING['render']('source: ${KAORI_FRESH_PROJECT:?required}', {'KAORI_FRESH_PROJECT': value})
+
+
+def test_configuration_verifier_matches_native_worker_overrides(checkout):
+    root, state = checkout
+    BINDING['main'](root, state, PROJECT, IMAGE)
+    native = (root / 'secrets/devcontainer/compose.vscode-native.yml').read_text()
+    anchors, services = native.split('services:\n', 1)
+    application_services = services.split('  workspace:\n', 1)[1].split('  db-first-run:\n', 1)[0]
+    workers = yaml.safe_load(anchors + 'services:\n  workspace:\n' + application_services)['services']
+    script = (ROOT / 'scripts/devcontainer/configuration.sh').read_text()
+    overrides = script.split('    # These are the reviewed service-specific overrides', 1)[1]
+    overrides = overrides.split('\n', 1)[1].split('    # Compare exact individual values', 1)[0]
+    keys = (
+        'KAORI_INTERNAL_SECRET_STORE_PROVIDER',
+        'KAORI_INTERNAL_SECRET_STORE_ENDPOINT',
+        'INTEGRATION_OPENBAO_ALLOWED_ORIGINS',
+        'INTEGRATION_OPENBAO_CA_BUNDLE',
+    )
+    names = ('workspace', 'runtime-worker', 'validation-worker', 'inventory-worker', 'beat')
+    # Run the actual override logic in one shell; this also catches values
+    # leaking from one service into the next in the associative array.
+    probe = (
+        'set -euo pipefail\ndeclare -A expected=()\nproject=fixture\n'
+        'for service in "$@"; do\n' + overrides + '\n'
+        'printf "%s\\n" "${expected[WAIT_FOR_DB]}" "${expected[WAIT_FOR_SCHEMA]}" '
+        '"${expected[KAORI_DEV_SESSION_NAMESPACE]:-}" '
+        + ' '.join('"${expected[' + key + ']}"' for key in keys)
+        + '\ndone\n'
+    )
+    output = subprocess.run(
+        ['bash', '-c', probe, 'profile-probe', *names], check=True, capture_output=True, text=True
+    ).stdout.splitlines()
+    assert len(output) == len(names) * 7
+    for index, name in enumerate(names):
+        waits = 'false' if name == 'workspace' else 'true'
+        session = 'fixture' if name == 'workspace' else ''
+        env = workers['runtime-worker' if name == 'workspace' else name]['environment']
+        assert output[index * 7 : (index + 1) * 7] == [waits, waits, session, *(str(env[key]) for key in keys)]

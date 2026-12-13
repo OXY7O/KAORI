@@ -171,7 +171,9 @@ AppRole validation is unchanged.
 The isolated native Dev Container supplies the exact deployment-owned HTTPS
 origin and read-only public CA to the validation and runtime workers, not
 registration Proxy custody or credential authority. Other workers retain the
-existing default provider fence. Existing observation workers must be recreated
+existing default provider fence. The native configuration verifier expects the
+same exact service-specific observation settings; it does not grant scope
+selectors or relax the default profile receipt requirements. Existing observation workers must be recreated
 from the reviewed Compose model to load this deployment wiring; a process restart
 alone does not change container configuration.
 For the previously reviewed portable installed source (#6307), the historical

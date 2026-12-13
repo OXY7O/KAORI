@@ -199,14 +199,19 @@ for service in "${services[@]}"; do
       expected[WAIT_FOR_DB]=false
       expected[WAIT_FOR_SCHEMA]=false
       expected[KAORI_DEV_SESSION_NAMESPACE]="$project"
+    else
+      unset 'expected[KAORI_DEV_SESSION_NAMESPACE]'
+      expected[WAIT_FOR_DB]=true
+      expected[WAIT_FOR_SCHEMA]=true
+    fi
+    # #6407: only the workspace and two observation workers receive native
+    # OpenBao HTTPS trust. Keep every other consumer explicitly fenced.
+    if [[ "$service" = workspace || "$service" = runtime-worker || "$service" = validation-worker ]]; then
       expected[KAORI_INTERNAL_SECRET_STORE_PROVIDER]=openbao
       expected[KAORI_INTERNAL_SECRET_STORE_ENDPOINT]=https://secret-store:8200
       expected[INTEGRATION_OPENBAO_ALLOWED_ORIGINS]=https://secret-store:8200
       expected[INTEGRATION_OPENBAO_CA_BUNDLE]=/run/kaori/openbao-ca.crt
     else
-      unset 'expected[KAORI_DEV_SESSION_NAMESPACE]'
-      expected[WAIT_FOR_DB]=true
-      expected[WAIT_FOR_SCHEMA]=true
       expected[KAORI_INTERNAL_SECRET_STORE_PROVIDER]=''
       expected[KAORI_INTERNAL_SECRET_STORE_ENDPOINT]=''
       expected[INTEGRATION_OPENBAO_ALLOWED_ORIGINS]=''
