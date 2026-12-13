@@ -46,7 +46,7 @@ def transaction(monkeypatch):
     monkeypatch.setattr(service, '_locked_collection', lambda item: object())
     monkeypatch.setattr(service, '_selected_representation', lambda *args: representation)
     monkeypatch.setattr(service, '_selected_version', lambda *args: SimpleNamespace(version=2))
-    monkeypatch.setattr(service, 'assess_scoped_host_access_references', lambda *, evidence, host_key_digest: review)
+    monkeypatch.setattr(service, 'assess_scoped_host_access_references', lambda **kwargs: review)
     monkeypatch.setattr(service.db.session, 'get', get)
     monkeypatch.setattr(service.db.session, 'add', lambda row: events.append(('add', row)))
     monkeypatch.setattr(service.db.session, 'commit', lambda: events.append(('commit', None)))
@@ -174,3 +174,40 @@ def test_commit_failure_rolls_back_staged_reference_and_audit(transaction, monke
         service.record_host_access_reference(actor_id=11, intent=intent)
     assert [event[0] for event in events] == ['add', 'audit', 'rollback']
     assert 'private database detail' not in str(caught.value)
+
+
+def test_source_only_writer_requires_local_security_transaction(transaction, monkeypatch):
+    intent, events, _ = transaction
+
+    def deny():
+        raise ValueError('Local review unavailable')
+
+    monkeypatch.setattr(service, 'begin_security_review_transaction', deny)
+    with pytest.raises(service.HostAccessBindingDenied):
+        service.record_host_access_reference(actor_id=11, intent=intent, allow_source_only_preparation=True)
+    assert events == [('rollback', None)]
+
+
+def test_source_only_writer_reuses_reference_and_audit_boundary(transaction, monkeypatch):
+    intent, events, _ = transaction
+    monkeypatch.setattr(service, 'begin_security_review_transaction', lambda: events.append(('gate', None)))
+    monkeypatch.setattr(service, 'is_source_only_inventory_preparation', lambda connection: True)
+
+    def review(**kwargs):
+        assert kwargs['allow_source_only_preparation'] is True
+        return HostAccessReferenceReview('references_recorded', 'REVIEW_ONLY', 'c' * 64, True, True)
+
+    monkeypatch.setattr(service, 'assess_scoped_host_access_references', review)
+    result = service.record_host_access_reference(actor_id=11, intent=intent, allow_source_only_preparation=True)
+    assert [event[0] for event in events] == ['gate', 'add', 'audit', 'commit']
+    assert result.execution_authorized is False
+    assert result.ssh_trust_verified is False
+
+
+def test_source_only_writer_denies_non_preparation_connection(transaction, monkeypatch):
+    intent, events, _ = transaction
+    monkeypatch.setattr(service, 'begin_security_review_transaction', lambda: None)
+    monkeypatch.setattr(service, 'is_source_only_inventory_preparation', lambda connection: False)
+    with pytest.raises(service.HostAccessBindingDenied):
+        service.record_host_access_reference(actor_id=11, intent=intent, allow_source_only_preparation=True)
+    assert events == [('rollback', None)]
