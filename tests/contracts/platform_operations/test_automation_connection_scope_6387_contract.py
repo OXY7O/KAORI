@@ -63,6 +63,34 @@ def test_filtered_single_result_in_large_estate_never_implicitly_selects(monkeyp
     preflight.assert_not_called()
 
 
+@pytest.mark.parametrize('explicit', [False, True])
+def test_selected_scope_reads_only_the_requested_connection(monkeypatch, explicit):
+    current = _connection(11, 'Selected source')
+    current.metadata_json = {}
+    other = _connection(21, 'Other source', 'staging')
+    model, _, _ = _query_model(monkeypatch, total=30 if explicit else 1, rows=[other if explicit else current])
+    session = MagicMock()
+    session.get.return_value = current
+    monkeypatch.setattr(workspace, 'db', SimpleNamespace(session=session))
+    preflight = MagicMock()
+    plan = MagicMock()
+    jobs = MagicMock()
+    monkeypatch.setattr(workspace, 'committed_kubespray_preflight', preflight)
+    monkeypatch.setattr(workspace, 'committed_kubespray_plan_currentness', plan)
+    monkeypatch.setattr(workspace, 'JobExecution', jobs)
+    result = workspace.build_automation_workspace(connection_id=11 if explicit else None)
+    assert result['selected_connection_id'] == 11
+    assert result['details']['connection'] is current
+    assert result['details']['execution_authorized'] is False
+    preflight.assert_called_once_with(current)
+    plan.assert_called_once_with(current, preflight=preflight.return_value)
+    jobs.query.filter_by.assert_called_once_with(integration_type='configuration_automation', integration_instance_id=11)
+    if explicit:
+        session.get.assert_called_once_with(model, 11)
+    else:
+        session.get.assert_not_called()
+
+
 def test_current_scope_stays_visible_during_filtered_selection_without_evidence_reads(monkeypatch):
     current = _connection(11, 'Current source')
     other = _connection(21, 'Other source', 'staging')
@@ -96,16 +124,22 @@ def test_unknown_environment_is_rejected(monkeypatch):
         workspace.build_automation_workspace(environment_filter='unrecognized', selection_only=True)
 
 
-@pytest.mark.parametrize(('total', 'selecting', 'expected'), [(0, False, False), (1, False, True), (1, True, False), (2, False, False)])
+@pytest.mark.parametrize(
+    ('total', 'selecting', 'expected'), [(0, False, False), (1, False, True), (1, True, False), (2, False, False)]
+)
 def test_single_connection_convenience_is_not_based_on_filtered_count(total, selecting, expected):
     assert workspace._implicit_scope_allowed(total, selection_only=selecting) is expected
 
 
-@pytest.mark.parametrize(('public_tab', 'internal_tab'), [('inventory', 'inventory'), ('plans', 'lifecycle'), ('runs-evidence', 'executions')])
+@pytest.mark.parametrize(
+    ('public_tab', 'internal_tab'), [('inventory', 'inventory'), ('plans', 'lifecycle'), ('runs-evidence', 'executions')]
+)
 def test_selector_route_preserves_tab_and_scopes_queries(monkeypatch, public_tab, internal_tab):
     app = create_app('testing')
     captured = {}
-    monkeypatch.setattr(routes, 'current_user', SimpleNamespace(has_permission=lambda permission: permission == 'inventory.view'))
+    monkeypatch.setattr(
+        routes, 'current_user', SimpleNamespace(has_permission=lambda permission: permission == 'inventory.view')
+    )
 
     def build(**kwargs):
         captured.update(kwargs)
@@ -130,14 +164,24 @@ def test_selector_route_preserves_tab_and_scopes_queries(monkeypatch, public_tab
     assert captured['can_jobs'] is False
 
 
-@pytest.mark.parametrize('query', ['tab=inventory&connection_id=invalid', 'tab=plans&connection_id=0', 'tab=overview&choose_scope=1', 'tab=runs-evidence&choose_scope=invalid'])
+@pytest.mark.parametrize(
+    'query',
+    [
+        'tab=inventory&connection_id=invalid',
+        'tab=plans&connection_id=0',
+        'tab=overview&choose_scope=1',
+        'tab=runs-evidence&choose_scope=invalid',
+    ],
+)
 def test_malformed_scope_request_fails_closed(query):
     app = create_app('testing')
     with app.test_request_context('/platform-operations/infrastructure-automation/?' + query), pytest.raises(NotFound):
         unwrap(routes.index)()
 
 
-@pytest.mark.parametrize(('internal_tab', 'public_tab'), [('inventory', 'inventory'), ('lifecycle', 'plans'), ('executions', 'runs-evidence')])
+@pytest.mark.parametrize(
+    ('internal_tab', 'public_tab'), [('inventory', 'inventory'), ('lifecycle', 'plans'), ('executions', 'runs-evidence')]
+)
 def test_selector_renders_same_tab_links_cancel_and_paginated_filters(internal_tab, public_tab):
     app = create_app('testing')
     current = _connection(11, 'Current source')
