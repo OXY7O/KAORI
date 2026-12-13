@@ -214,8 +214,10 @@ for service in "${services[@]}"; do
     else
       expected[KAORI_INTERNAL_SECRET_STORE_PROVIDER]=''
       expected[KAORI_INTERNAL_SECRET_STORE_ENDPOINT]=''
-      expected[INTEGRATION_OPENBAO_ALLOWED_ORIGINS]=''
-      expected[INTEGRATION_OPENBAO_CA_BUNDLE]=''
+      # The default generated ENV and ordinary worker overlays omit these
+      # two keys entirely. Require absence rather than inventing empty values.
+      unset 'expected[INTEGRATION_OPENBAO_ALLOWED_ORIGINS]'
+      unset 'expected[INTEGRATION_OPENBAO_CA_BUNDLE]'
     fi
     # Compare exact individual values inside the container. Only reviewed
     # non-secret expected values cross the argument boundary; actual values,
@@ -227,10 +229,15 @@ for service in "${services[@]}"; do
     docker_local exec "$container" python -c '
 import os
 import sys
-pairs = sys.argv[1:]
+service = sys.argv[1]
+pairs = sys.argv[2:]
 if len(pairs) % 2 or any(os.environ.get(k) != v for k, v in zip(pairs[::2], pairs[1::2])):
     raise SystemExit(1)
-' "${pairs[@]}" >/dev/null 2>&1 || abort "runtime profile drift: $service"
+if service not in ("workspace", "runtime-worker", "validation-worker") and any(
+    key in os.environ for key in ("INTEGRATION_OPENBAO_ALLOWED_ORIGINS", "INTEGRATION_OPENBAO_CA_BUNDLE")
+):
+    raise SystemExit(1)
+' "$service" "${pairs[@]}" >/dev/null 2>&1 || abort "runtime profile drift: $service"
     effective=$(docker_local exec -u vscode "$container" python -c '
 from app.config import DevelopmentConfig
 print(DevelopmentConfig.REPORT_STORAGE_STATUS_CACHE_SECONDS)

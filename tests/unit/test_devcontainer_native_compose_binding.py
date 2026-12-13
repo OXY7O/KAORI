@@ -2,6 +2,7 @@
 
 import runpy
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -146,7 +147,7 @@ def test_configuration_verifier_matches_native_worker_overrides(checkout):
     # Run the actual override logic in one shell; this also catches values
     # leaking from one service into the next in the associative array.
     fields = ('WAIT_FOR_DB', 'WAIT_FOR_SCHEMA', 'KAORI_DEV_SESSION_NAMESPACE', *keys)
-    args = ' '.join('"${expected[' + key + ']:-}"' for key in fields)
+    args = ' '.join('"${expected[' + key + ']-__UNSET__}"' for key in fields)
     probe = '\n'.join(
         (
             'set -euo pipefail',
@@ -164,6 +165,22 @@ def test_configuration_verifier_matches_native_worker_overrides(checkout):
     assert len(output) == len(names) * 7
     for index, name in enumerate(names):
         waits = 'false' if name == 'workspace' else 'true'
-        session = 'fixture' if name == 'workspace' else ''
+        session = 'fixture' if name == 'workspace' else '__UNSET__'
         env = workspace_env if name == 'workspace' else workers[name]['environment']
-        assert output[index * 7 : (index + 1) * 7] == [waits, waits, session, *(str(env[key]) for key in keys)]
+        assert output[index * 7 : (index + 1) * 7] == [
+            waits,
+            waits,
+            session,
+            *(str(env.get(key, '__UNSET__')) for key in keys),
+        ]
+
+
+@pytest.mark.parametrize('key', ['INTEGRATION_OPENBAO_ALLOWED_ORIGINS', 'INTEGRATION_OPENBAO_CA_BUNDLE'])
+@pytest.mark.parametrize('value', ['', 'unexpected'])
+def test_configuration_verifier_rejects_unexpected_worker_trust_env(key, value):
+    script = (ROOT / 'scripts/devcontainer/configuration.sh').read_text()
+    marker = 'docker_local exec "$container" python -c ' + "'"
+    verifier = script.split(marker, 1)[1].split('\n\' "$service"', 1)[0]
+    command = [sys.executable, '-c', verifier, 'inventory-worker']
+    assert subprocess.run(command, env={}, check=False).returncode == 0
+    assert subprocess.run(command, env={key: value}, check=False).returncode == 1
