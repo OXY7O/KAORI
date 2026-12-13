@@ -143,6 +143,21 @@ export SSH_ASKPASS="$tmp/askpass" SSH_ASKPASS_REQUIRE=force DISPLAY=:0
 setsid -w ssh-add "$tmp/id" </dev/null >/dev/null 2>&1 ||
   fail 'Environment SSH key/passphrase cannot be loaded'
 
+# Native Cloud release observation uses the existing fixed root dispatcher.
+# Never read protected native configuration/receipts through unprivileged Bash,
+# and never map native state into the legacy release.env/rollback model.
+if [[ "$DEPLOY_ROOT" = /opt/kaori/targets/kaori-app-cloud && "${RELEASE_GATE:-false}" = true ]]; then
+  [[ "${GITHUB_REF_PROTECTED:-}" = true && "$REGISTRY_IMAGE" = ghcr.io/oxy7o/kaori ]] ||
+    fail 'native Cloud observation requires protected main and canonical Application registry'
+  printf '%s\n' observe "$EXPECTED_RC_SOURCE_SHA" "$REGISTRY_IMAGE@$EXPECTED_RC_IMAGE_DIGEST" "$EXPECTED_RC_TAG" |
+    ssh -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes \
+      -o UserKnownHostsFile="$tmp/known_hosts" -o ConnectTimeout=15 \
+      -o ConnectionAttempts=1 -p "$DEPLOY_PORT" -i "$tmp/id" \
+      "$DEPLOY_USER@$DEPLOY_HOST" 'sudo -n -- /usr/local/sbin/kaori-cloud-delivery'
+  # Even a zero exit from a mismatched/older host adapter must not publish stable.
+  fail 'native stable convergence is not admitted'
+fi
+
 {
   printf 'root=%q\n' "$DEPLOY_ROOT"
   printf 'receipt=%q\n' "$RECEIPT_PATH"

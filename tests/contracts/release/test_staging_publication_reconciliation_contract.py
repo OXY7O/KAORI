@@ -259,3 +259,44 @@ def test_native_publication_network_inventory_normalizes_only_empty_records() ->
             timeout=5,
         )
         assert result.returncode == expected, (output, result.stderr)
+
+
+def test_native_stable_observation_is_fixed_read_only_and_never_publication_ready() -> None:
+    dispatcher = _read(ROOT / 'deploy/server/native-cloud-delivery.sh')
+    helper = dispatcher.split('native_observe_qualified() {', 1)[1].split('\nnative_deploy() {', 1)[0]
+    publication = _publication_source()
+    preflight = _read(ROOT / 'scripts/environment-credential-preflight.sh')
+
+    assert 'deploy|observe)' in dispatcher
+    assert 'publish|observe) native_publish ;;' in dispatcher
+    assert 'native_observe_qualified' in publication
+    assert publication.index('flock -n 8') < publication.index('native_observe_qualified')
+    assert publication.index('native_observe_qualified') < publication.index('bash "$edge_publish"')
+    assert 'APP_VERSION=' in helper
+    assert 'APP_BUILD_SHA=' in helper
+    assert 'native-cloud-upgrade-history-' in helper
+    assert 'native-physical-restore-proof-verified' in helper
+    assert 'return 3' in helper
+    assert 'READY_NOOP' not in helper
+    for forbidden in ('docker run ', 'docker exec ', 'docker compose ', 'docker pull ', 'mv ', 'rm ', 'record '):
+        assert forbidden not in helper
+    assert 'printf \'%s\\n\' observe "$EXPECTED_RC_SOURCE_SHA"' in preflight
+    assert 'native stable convergence is not admitted' in preflight
+    assert preflight.index('native stable convergence is not admitted') < preflight.index('REMOTE_READ_ONLY')
+
+
+def test_native_stable_observation_rejects_wrong_runtime_version(tmp_path: Path) -> None:
+    dispatcher = _read(ROOT / 'deploy/server/native-cloud-delivery.sh')
+    helper = 'native_observe_qualified() {' + dispatcher.split('native_observe_qualified() {', 1)[1].split(
+        '\nnative_deploy() {', 1
+    )[0]
+    (tmp_path / 'candidate-release.env').write_text('APP_VERSION=0.3.0-rc.26\n', encoding='utf-8')
+    result = subprocess.run(
+        ['bash', '-c', 'set -Eeuo pipefail\n' + helper + '\nstate_root="$1"\nrequest_version=v0.3.0-rc.27\nnative_observe_qualified', 'observe', str(tmp_path)],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=5,
+    )
+    assert result.returncode == 1
+    assert 'native RC runtime version differs' in result.stderr
