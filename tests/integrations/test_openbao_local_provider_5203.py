@@ -181,7 +181,6 @@ def test_internal_direct_authentication_is_retired(local_context, monkeypatch, m
         service.register_connection(values, actor_id=None)
 
 
-
 def _registered_native_row():
     identity = IntegrationInstance(
         integration_type='secrets_pki',
