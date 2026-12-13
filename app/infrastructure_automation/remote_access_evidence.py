@@ -15,8 +15,13 @@ from app.extensions.db import db
 from app.infrastructure_automation.credential_grants import (
     review_current_credential_grant,
     review_remote_credential_draft,
+    review_source_only_credential_grant,
+    review_source_only_remote_credential_draft,
 )
-from app.infrastructure_automation.ssh_trust_lifecycle import review_current_console_trust
+from app.infrastructure_automation.ssh_trust_lifecycle import (
+    review_current_console_trust,
+    review_source_only_console_trust,
+)
 from app.models.scope_access import AutomationCredentialScopeTarget, ScopeAccessPolicy
 
 
@@ -32,13 +37,33 @@ class RemoteAccessEvidence:
 def review_remote_access_evidence(
     *, actor_user_id: int, connection_id: int, assignment_id: int, now: datetime
 ) -> RemoteAccessEvidence | None:
+    return _review_remote_access_evidence(
+        actor_user_id=actor_user_id, connection_id=connection_id, assignment_id=assignment_id, now=now, source_only=False
+    )
+
+
+def review_source_only_access_preparation(
+    *, actor_user_id: int, connection_id: int, assignment_id: int, now: datetime
+) -> RemoteAccessEvidence | None:
+    """Correlate the approved local grant, remote draft and console proof; no runtime permit."""
+    return _review_remote_access_evidence(
+        actor_user_id=actor_user_id, connection_id=connection_id, assignment_id=assignment_id, now=now, source_only=True
+    )
+
+
+def _review_remote_access_evidence(
+    *, actor_user_id: int, connection_id: int, assignment_id: int, now: datetime, source_only: bool
+) -> RemoteAccessEvidence | None:
     """Require one active credential grant AND current independently verified host trust."""
-    grant = review_current_credential_grant(
+    grant_reader = review_source_only_credential_grant if source_only else review_current_credential_grant
+    draft_reader = review_source_only_remote_credential_draft if source_only else review_remote_credential_draft
+    trust_reader = review_source_only_console_trust if source_only else review_current_console_trust
+    grant = grant_reader(
         actor_user_id=actor_user_id, connection_id=connection_id, assignment_id=assignment_id, now=now
     )
     if grant is None:
         return None
-    draft = review_remote_credential_draft(
+    draft = draft_reader(
         actor_user_id=actor_user_id, connection_id=connection_id, assignment_id=assignment_id, now=now
     )
     if (
@@ -60,7 +85,7 @@ def review_remote_access_evidence(
         or target.assignment_id != assignment_id
     ):
         return None
-    trust = review_current_console_trust(policy, target, now=now)
+    trust = trust_reader(policy, target, now=now)
     if trust is None:
         return None
     expires_at = min(grant.expires_at, draft.expires_at, grant.evidence.expires_at, trust.expires_at)
@@ -69,7 +94,10 @@ def review_remote_access_evidence(
     fingerprint = sha256(
         canonical_statement(
             {
-                'schema': 'kaori.automation.remote_access_evidence.v2',
+                'schema': (
+                    'kaori.automation.source_only_access_preparation.v1'
+                    if source_only else 'kaori.automation.remote_access_evidence.v2'
+                ),
                 'actor_id': actor_user_id,
                 'connection_id': connection_id,
                 'assignment_id': assignment_id,

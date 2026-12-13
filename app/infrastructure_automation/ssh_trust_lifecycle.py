@@ -11,7 +11,10 @@ from datetime import UTC, datetime
 from app.access.scope_policy import lock_explicit_permissions
 from app.access.scoped_grants import require_scope_grant_administrator
 from app.extensions.db import db
-from app.infrastructure_automation.credential_scope_target import exact_credential_target_current
+from app.infrastructure_automation.credential_scope_target import (
+    exact_credential_target_current,
+    exact_source_only_credential_draft_current,
+)
 from app.infrastructure_automation.security_review import begin_security_review_transaction
 from app.infrastructure_automation.ssh_trust_authority import ConsoleEvidence, console_target, resolve_console_evidence
 from app.infrastructure_automation.ssh_trust_candidate import trust_revision_candidate_matches
@@ -136,11 +139,16 @@ def revoke_host_trust(*, actor_id: int, connection_id: int, assignment_id: int, 
 
 
 def _current_console_context(
-    policy: ScopeAccessPolicy, target: AutomationCredentialScopeTarget, *, now: datetime
+    policy: ScopeAccessPolicy, target: AutomationCredentialScopeTarget, *, now: datetime, source_only: bool = False
 ) -> tuple[AutomationInventoryAssignment, AutomationHostAccessBinding, AutomationHostTrustRevision | None] | None:
     # Caller owns locked canonical policy and target; re-use the complete
     # reference/collection/source qualification rather than a second classifier.
-    if not exact_credential_target_current(policy, target, now=now):
+    qualified = (
+        exact_source_only_credential_draft_current(policy, target, now=now, remote_candidate=False)
+        if source_only
+        else exact_credential_target_current(policy, target, now=now)
+    )
+    if not qualified:
         return None
     assignment = db.session.get(
         AutomationInventoryAssignment, target.assignment_id, populate_existing=True, with_for_update=True
@@ -181,11 +189,12 @@ def review_console_trust_activation(
     verifier_id: int,
     expected_revision: int,
     now: datetime,
+    source_only: bool = False,
 ) -> ConsoleEvidence | None:
     """Review proposed next trust revision, without writing or granting trust."""
     if type(expected_revision) is not int or expected_revision < 0:
         return None
-    context = _current_console_context(policy, target, now=now)
+    context = _current_console_context(policy, target, now=now, source_only=source_only)
     if context is None or not _console_actors_current(requester_id, verifier_id):
         return None
     assignment, binding, latest = context
@@ -213,12 +222,25 @@ def review_console_trust_activation(
 def review_current_console_trust(
     policy: ScopeAccessPolicy, target: AutomationCredentialScopeTarget, *, now: datetime
 ) -> ConsoleEvidence | None:
+    return _review_current_console_trust(policy, target, now=now, source_only=False)
+
+
+def review_source_only_console_trust(
+    policy: ScopeAccessPolicy, target: AutomationCredentialScopeTarget, *, now: datetime
+) -> ConsoleEvidence | None:
+    """Requalify independent console evidence for disabled preparation only."""
+    return _review_current_console_trust(policy, target, now=now, source_only=True)
+
+
+def _review_current_console_trust(
+    policy: ScopeAccessPolicy, target: AutomationCredentialScopeTarget, *, now: datetime, source_only: bool
+) -> ConsoleEvidence | None:
     """Re-read latest persisted trust and exact current independent artifact.
 
     This is still an internal evidence review, not SSH or material authorization.
     The caller owns the transaction and operation authorization.
     """
-    context = _current_console_context(policy, target, now=now)
+    context = _current_console_context(policy, target, now=now, source_only=source_only)
     if context is None:
         return None
     assignment, binding, latest = context
@@ -254,6 +276,25 @@ def review_current_console_trust(
 
 
 def activate_host_console_trust(*, policy_id: str, requester_id: int, verifier_id: int, expected_revision: int) -> int:
+    return _activate_host_console_trust(
+        policy_id=policy_id, requester_id=requester_id, verifier_id=verifier_id,
+        expected_revision=expected_revision, source_only=False,
+    )
+
+
+def record_source_only_console_trust(
+    *, policy_id: str, requester_id: int, verifier_id: int, expected_revision: int
+) -> int:
+    """Persist independently verified trust for disabled local preparation only."""
+    return _activate_host_console_trust(
+        policy_id=policy_id, requester_id=requester_id, verifier_id=verifier_id,
+        expected_revision=expected_revision, source_only=True,
+    )
+
+
+def _activate_host_console_trust(
+    *, policy_id: str, requester_id: int, verifier_id: int, expected_revision: int, source_only: bool
+) -> int:
     """Append local active trust only from exact independently signed console evidence.
 
     The internal caller supplies authenticated verifier identity. No public
@@ -275,6 +316,7 @@ def activate_host_console_trust(*, policy_id: str, requester_id: int, verifier_i
             verifier_id=verifier_id,
             expected_revision=expected_revision,
             now=datetime.now(UTC),
+            source_only=source_only,
         )
         if evidence is None:
             raise SSHTrustTransitionDenied('SSH trust activation is unavailable.')
@@ -314,10 +356,13 @@ def activate_host_console_trust(*, policy_id: str, requester_id: int, verifier_i
                 'integration_instance_id': selected.connection_id,
                 'assignment_id': selected.assignment_id,
                 'trust_revision': selected.revision_number,
+                'source_only_preparation': source_only,
                 'execution_authorized': False,
             },
         )
-        if review_current_console_trust(policy, target, now=datetime.now(UTC)) != evidence:
+        if _review_current_console_trust(
+            policy, target, now=datetime.now(UTC), source_only=source_only
+        ) != evidence:
             raise SSHTrustTransitionDenied('SSH trust evidence changed.')
         db.session.commit()
         committed = True

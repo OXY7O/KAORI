@@ -489,3 +489,27 @@ native exact-version reader belongs to the Secrets & PKI domain service at
 adapters and independently resolved issuer authority without a reverse domain dependency.
 It remains unregistered and cannot independently authorize credential use. The composed
 metadata-only deployment resolver does not acquire material or grant execution permission.
+
+### Disabled source-only access preparation (maintainer decision, #5184/#5185/#4801)
+
+The disabled non-production connection must not depend on enabled-only
+access review before independent runtime admission. The maintainer approved
+a separate preparation path on 2026-12-13. Reuse the canonical local
+credential approval and independent console trust revision writers under
+the existing explicit development PostgreSQL transaction gate. Only the
+exact source-only predicate may qualify the preparation proof; the
+existing enabled-only evidence and access readers retain their original
+scope. The canonical local active grant is approval evidence for the
+local facts operation, not remote material delivery or runtime admission.
+Remote credential records remain draft. Maker/checker, issuer custody,
+typed version proof, signed console evidence, latest revisions, expiry,
+revocation, overlap checks and mandatory audit remain required. No new
+role, lifecycle status, secret storage or signing authority.
+
+Use a distinct source-only access fingerprint for activation preparation
+and the rollback-only credential replacement/readback path. Do not reuse
+that fingerprint as enabled runtime evidence. No connection enablement,
+public approval writer, worker dispatch or cluster mutation is admitted.
+Real independent issuer and console custody and authenticated checker
+ceremony remain prerequisites. Prior activation-request fingerprints
+must be rederived; stale receipts cannot be reused.

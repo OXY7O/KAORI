@@ -157,6 +157,7 @@ def target_records(monkeypatch):
     monkeypatch.setattr(target_service, 'preview_inventory_intent', lambda *args: preview)
     monkeypatch.setattr(target_service, 'committed_inventory_receipt_review', lambda *args: receipt)
     monkeypatch.setattr(target_service, 'review_remote_access_evidence', lambda **kwargs: access)
+    monkeypatch.setattr(target_service, 'review_source_only_access_preparation', lambda **kwargs: access)
     return connection, assignments, preview, receipt, access, now
 
 
@@ -302,3 +303,15 @@ def test_private_preparation_scope_preserves_intent_and_member_identity(target_r
     assert tuple(item.alias for item in scope.targets) == tuple(f'kaori-{item.id}' for item in assignments)
     assert target_service.review_remote_preflight_target(**kwargs) is None
     assert connection.enabled is False
+
+def test_source_only_uses_distinct_preparation_reader(target_records, monkeypatch):
+    connection, _assignments, _preview, _receipt, _access, now = target_records
+    connection.enabled = False
+    monkeypatch.setattr(
+        target_service, 'review_remote_access_evidence', lambda **kwargs: pytest.fail('runtime reader reached')
+    )
+    kwargs = {'actor_id': 7, 'connection_id': 31, 'now': now}
+    assert target_service.review_source_only_activation_intent(**kwargs) is not None
+    monkeypatch.setattr(target_service, 'review_source_only_access_preparation', lambda **kwargs: None)
+    assert target_service.review_source_only_activation_intent(**kwargs) is None
+    assert target_service.review_remote_preflight_target(**kwargs) is None
