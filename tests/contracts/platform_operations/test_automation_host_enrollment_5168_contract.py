@@ -154,8 +154,15 @@ def test_edit_and_retire_http_routes_are_permission_guarded_and_retire_is_post_o
     assert 'GET' in edit.methods and 'POST' in edit.methods
     assert 'GET' not in retire.methods and 'POST' in retire.methods
     source = (ROOT / 'app/infrastructure_automation/host_routes.py').read_text()
-    assert source.count("@permission_required('integrations.manage')") == 5
-    assert source.count("@permission_required('inventory.view')") == 5
+    assert source.count("@permission_required('integrations.manage')") == 6
+    assert source.count("@permission_required('inventory.view')") == 6
+    preparation = endpoints['platform_operations.infrastructure_automation_hosts.runtime_preparation']
+    assert 'GET' in preparation.methods and 'POST' in preparation.methods
+    preparation_template = (ROOT / 'app/templates/infrastructure_automation/runtime_preparation.html').read_text()
+    assert 'form.csrf_token' in preparation_template
+    assert 'name="maker_id"' not in preparation_template
+    assert 'name="checker_id"' not in preparation_template
+    assert 'name="worker_identity"' not in preparation_template
     checker = endpoints['platform_operations.infrastructure_automation_hosts.access_checker']
     assert 'GET' in checker.methods and 'POST' in checker.methods
     checker_template = (ROOT / 'app/templates/infrastructure_automation/access_checker.html').read_text()

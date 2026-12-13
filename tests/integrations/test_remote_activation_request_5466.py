@@ -351,3 +351,31 @@ def test_new_request_can_be_acknowledged_after_revoked_request_expires(store, ac
             request_fingerprint=old['request_fingerprint'],
         )
     assert _ack_review(ack_store) == current
+
+def test_request_preview_guard_rejects_changed_access(store):
+    guard = service.payload_fingerprint(service._selector(store.intent))
+    store.intent = replace(store.intent, access_fingerprint='9' * 64)
+    with pytest.raises(service.RemoteActivationRequestDenied):
+        service.request_remote_runtime_activation(connection_id=31, actor_id=7, expected_selector=guard)
+    assert store.row is None
+    assert store.events == ['begin', 'rollback']
+
+
+def test_handoff_only_exports_current_ack_to_participants(store, ack_store):
+    now = datetime.now(UTC)
+    posture = service.review_activation_handoff(connection_id=31, actor_id=9, now=now)
+    assert posture['may_ack'] is True
+    assert posture['handoff'] is None
+    assert posture['request'] == ack_store.request
+    record = _ack(ack_store)
+    posture = service.review_activation_handoff(connection_id=31, actor_id=9, now=datetime.now(UTC))
+    assert posture['handoff'] == {'request': ack_store.request, 'acknowledgement': record}
+    assert posture['execution_authorized'] is False
+    assert posture['mutation_authorized'] is False
+    assert not posture['may_ack']
+    outsider = service.review_activation_handoff(connection_id=31, actor_id=12, now=datetime.now(UTC))
+    assert outsider['handoff'] is None and outsider['withdrawal'] is None and outsider['request'] is None
+    store.intent = replace(store.intent, access_fingerprint='9' * 64)
+    stale = service.review_activation_handoff(connection_id=31, actor_id=9, now=datetime.now(UTC))
+    assert stale['handoff'] is None and stale['request'] is None
+    assert stale['withdrawal'] == record['acknowledgement_fingerprint']

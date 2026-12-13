@@ -125,7 +125,9 @@ def _current_intent(*, connection_id: int, actor_id: int, now: datetime) -> Sour
     return intent
 
 
-def request_remote_runtime_activation(*, connection_id: int, actor_id: int) -> dict[str, Any]:
+def request_remote_runtime_activation(
+    *, connection_id: int, actor_id: int, expected_selector: str | None = None
+) -> dict[str, Any]:
     """Persist a bounded request under an explicitly authenticated internal caller.
 
     Local review only. No public route, CLI impersonation, connection update,
@@ -140,6 +142,12 @@ def request_remote_runtime_activation(*, connection_id: int, actor_id: int) -> d
             raise _deny()
         now = datetime.now(UTC)
         intent = _current_intent(connection_id=connection_id, actor_id=actor_id, now=now)
+        if expected_selector is not None and (
+            not isinstance(expected_selector, str)
+            or _HEX.fullmatch(expected_selector) is None
+            or payload_fingerprint(_selector(intent)) != expected_selector
+        ):
+            raise _deny()
         previous = _latest_request(connection_id)
         if previous is not None:
             existing = previous.metadata_json
@@ -505,3 +513,89 @@ def revoke_remote_activation_acknowledgement(
     finally:
         if not committed:
             db.session.rollback()
+
+def review_activation_handoff(*, connection_id: int, actor_id: int, now: datetime) -> dict[str, Any]:
+    """Bounded local maker/checker read model; caller owns the review transaction.
+
+    Only requalified current request/acknowledgement may be exported as
+    independent authority input. Historical data is used solely for withdrawal.
+    No runtime identity, receipt, worker permit or execution is inferred here.
+    """
+    if not review_enabled() or not _actor(actor_id) or not lock_explicit_permissions(actor_id, _PERMISSIONS):
+        raise _deny()
+    previous = _latest_request(connection_id)
+    current = None
+    available = previous is None
+    if previous is not None:
+        old = previous.metadata_json
+        if (
+            previous.action != _ACTION
+            or not isinstance(old, dict)
+            or old.get('connection_id') != connection_id
+            or old.get('requested_by') != previous.actor_user_id
+        ):
+            raise _deny()
+        expiry = _time(old.get('expires_at'))
+        if expiry is None:
+            raise _deny()
+        available = now >= expiry
+        if not available:
+            current = review_current_activation_request(
+                connection_id=connection_id, actor_id=previous.actor_user_id, now=now
+            )
+    selection = None
+    if available:
+        try:
+            intent = _current_intent(connection_id=connection_id, actor_id=actor_id, now=now)
+        except RemoteActivationRequestDenied:
+            pass
+        else:
+            selection = payload_fingerprint(_selector(intent))
+    latest = _latest_ack(connection_id)
+    historical = _previous_ack(latest, connection_id=connection_id) if latest is not None else None
+    ack = None
+    may_ack = current is not None and current['requested_by'] != actor_id and (
+        latest is None or (
+            historical is not None
+            and historical['request_fingerprint'] != current['request_fingerprint']
+            and (expiry := _time(historical['expires_at'])) is not None
+            and now >= expiry
+        )
+    )
+    if (
+        current is not None
+        and historical is not None
+        and latest is not None
+        and latest.action == _ACK_ACTION
+        and historical['request_fingerprint'] == current['request_fingerprint']
+    ):
+        ack = review_current_activation_acknowledgement(
+            connection_id=connection_id,
+            maker_id=current['requested_by'],
+            checker_id=historical['acknowledged_by'],
+            request_fingerprint=current['request_fingerprint'],
+            now=now,
+        )
+    withdrawal = None
+    if (
+        latest is not None
+        and latest.action == _ACK_ACTION
+        and historical is not None
+        and actor_id in (historical['requested_by'], historical['acknowledged_by'])
+    ):
+        withdrawal = historical['acknowledgement_fingerprint']
+    # Do not export an acknowledged handoff to an unrelated operator.
+    handoff = (
+        {'request': current, 'acknowledgement': ack}
+        if current is not None and ack is not None and actor_id in (ack['requested_by'], ack['acknowledged_by'])
+        else None
+    )
+    return {
+        'selection': selection,
+        'request': current if current is not None and (may_ack or current['requested_by'] == actor_id or handoff) else None,
+        'may_ack': may_ack,
+        'withdrawal': withdrawal,
+        'handoff': handoff,
+        'execution_authorized': False,
+        'mutation_authorized': False,
+    }

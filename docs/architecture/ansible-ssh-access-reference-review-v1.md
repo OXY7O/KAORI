@@ -539,3 +539,12 @@ No signing, provider mutation, authority publication or credential material
 retrieval is implemented. The existing independent deployment/custody and
 typed version evidence contracts remain unchanged. This is not a production
 issuer administration interface or runtime admission.
+
+The local runtime preparation workflow connects the canonical activation
+request and acknowledgement ledgers to authenticated maker/checker
+submissions. An opaque selection fingerprint binds a new request to its
+reviewed source, inventory, host registry and prepared access; the writer
+requalifies it under the existing security transaction. The participant-only
+handoff contains current canonical request and acknowledgement inputs for
+independent measurement and runtime admission. It does not choose worker
+identity, manufacture receipts or convey transport/dispatch authority.

@@ -367,6 +367,9 @@
                     {% if details.checker_available is defined and details.checker_available %}
                         {{ section_link_button.render(url_for('platform_operations.infrastructure_automation_hosts.access_checker', connection_id=details.connection.id) , 'Access Checker', icon='arrow-right') }}
                     {% endif %}
+                    {% if details.runtime_preparation_available is defined and details.runtime_preparation_available %}
+                        {{ section_link_button.render(url_for('platform_operations.infrastructure_automation_hosts.runtime_preparation', connection_id=details.connection.id) , 'Runtime Preparation', icon='arrow-right') }}
+                    {% endif %}
                     {% if details.can_inventory and details.pilot_access is defined and details.pilot_access %}
                         {% include "infrastructure_automation/_pilot_access_progress.html" %}
                     {% endif %}

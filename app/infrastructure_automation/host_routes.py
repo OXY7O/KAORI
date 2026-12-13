@@ -36,6 +36,7 @@ from app.infrastructure_automation.host_forms import (
     AutomationHostEditForm,
     AutomationHostEnrollmentForm,
     AutomationHostRetirementForm,
+    AutomationRuntimePreparationForm,
 )
 from app.infrastructure_automation.host_registry import (
     AutomationHostIntent,
@@ -45,7 +46,19 @@ from app.infrastructure_automation.host_registry import (
 from app.infrastructure_automation.kubernetes.inventory_document import is_source_only_inventory_preparation
 from app.infrastructure_automation.kubernetes.source_policy import PROFILE_KEY, SOURCE_CANDIDATE_SHA
 from app.infrastructure_automation.pilot_access_progress import draft_selection_guard
-from app.infrastructure_automation.security_review import AutomationSecurityReviewDenied, local_security_review_enabled
+from app.infrastructure_automation.remote_activation_request import (
+    RemoteActivationRequestDenied,
+    acknowledge_remote_activation_request,
+    request_remote_runtime_activation,
+    review_activation_handoff,
+    revoke_remote_activation_acknowledgement,
+)
+from app.infrastructure_automation.remote_job_review import review_enabled
+from app.infrastructure_automation.security_review import (
+    AutomationSecurityReviewDenied,
+    begin_security_review_transaction,
+    local_security_review_enabled,
+)
 from app.infrastructure_automation.ssh_trust_lifecycle import (
     SSHTrustTransitionDenied,
     latest_host_trust_revision,
@@ -553,4 +566,84 @@ def access_checker(connection_id: int) -> ResponseReturnValue:
         )
     return redirect(
         url_for('platform_operations.infrastructure_automation_hosts.access_checker', connection_id=connection_id)
+    )
+
+@bp.route('/<int:connection_id>/runtime-preparation', methods=['GET', 'POST'])
+@permission_required('integrations.manage')
+@permission_required('inventory.view')
+@permission_required('secrets_pki.view')
+@permission_required('secrets_pki.use_automation_credential')
+@permission_required('jobs.execute')
+def runtime_preparation(connection_id: int) -> ResponseReturnValue:
+    """Authenticated source-only request/acknowledgement; no worker activation."""
+    if not review_enabled():
+        abort(404)
+    form = AutomationRuntimePreparationForm()
+    if request.method == 'POST':
+        if not form.validate_on_submit():
+            abort(400)
+        if not login_fresh() or not has_recent_kaori_admission(current_user, now=datetime.now(UTC)):
+            abort(403)
+    actor_id = int(current_user.id)
+    db.session.rollback()
+    try:
+        begin_security_review_transaction()
+        connection = get_enrollment_connection(connection_id)
+        if connection is None or not is_source_only_inventory_preparation(connection):
+            abort(404)
+        name = connection.name
+        posture = review_activation_handoff(connection_id=connection_id, actor_id=actor_id, now=datetime.now(UTC))
+    except (RemoteActivationRequestDenied, AutomationSecurityReviewDenied, SQLAlchemyError):
+        abort(409)
+    finally:
+        db.session.rollback()
+    if request.method == 'GET':
+        return render_template(
+            'infrastructure_automation/runtime_preparation.html',
+            connection_id=connection_id,
+            connection_name=name,
+            posture=posture,
+            form=form,
+            fresh=login_fresh() and has_recent_kaori_admission(current_user, now=datetime.now(UTC)),
+        ), 200, {'Cache-Control': 'no-store'}
+    action, guard = form.operation.data, str(form.guard.data or '')
+    current = posture['request']
+    if action == 'request' and guard != posture['selection']:
+        abort(409)
+    if action == 'acknowledge' and (
+        not posture['may_ack'] or current is None or guard != current['request_fingerprint']
+    ):
+        abort(409)
+    if action == 'withdraw' and guard != posture['withdrawal']:
+        abort(409)
+    db.session.rollback()
+    try:
+        if action == 'request':
+            request_remote_runtime_activation(connection_id=connection_id, actor_id=actor_id, expected_selector=guard)
+        elif action == 'acknowledge' and current is not None:
+            acknowledge_remote_activation_request(
+                connection_id=connection_id,
+                maker_id=current['requested_by'],
+                checker_id=actor_id,
+                request_fingerprint=guard,
+            )
+        elif action == 'withdraw':
+            revoke_remote_activation_acknowledgement(
+                connection_id=connection_id, actor_id=actor_id, acknowledgement_fingerprint=guard
+            )
+    except (RemoteActivationRequestDenied, AutomationSecurityReviewDenied, SQLAlchemyError):
+        db.session.rollback()
+        queue_transient_feedback(
+            status='warning',
+            title='Runtime preparation not recorded',
+            message='Current access evidence, actor permissions and request revision must qualify.',
+        )
+    else:
+        queue_transient_feedback(
+            status='success',
+            title='Runtime preparation recorded',
+            message='Independent runtime admission remains required. No worker dispatch is authorized.',
+        )
+    return redirect(
+        url_for('platform_operations.infrastructure_automation_hosts.runtime_preparation', connection_id=connection_id)
     )
