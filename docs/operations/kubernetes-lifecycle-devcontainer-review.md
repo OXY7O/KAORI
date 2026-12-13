@@ -1174,3 +1174,18 @@ Draft creation commits the canonical grant and mandatory audit; it never
 approves a grant, retrieves credentials, establishes SSH trust or enables the
 connection. Independent credential proof, issuer, trust and runtime admission
 remain required. No default enablement or production route availability.
+
+### Source-only independent access preparation (#5184 / #5185)
+
+The local source-only approval and console-record services reuse the existing
+canonical writers, explicit development PostgreSQL transaction boundary,
+independent typed credential proof and console signature. The connection
+remains disabled; the local grant is active only as a canonical approved
+local-operation record, the remote grant remains draft. Default enabled-only
+readers are unchanged. Source-only target review and credential replacement
+rehearsal use the distinct preparation reader; the replacement still rolls
+back. Do not manually enable the connection or generate fixture authority.
+No public checker entrypoint or real independent issuer/console ceremony
+is supplied by this increment. Use only the reviewed authenticated
+service caller and independently issued evidence; absent evidence denies.
+Reissue activation requests against the new preparation fingerprint.

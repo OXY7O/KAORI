@@ -118,7 +118,7 @@ def exact_remote_credential_draft_current(
 def exact_source_only_credential_draft_current(
     policy: ScopeAccessPolicy, target: AutomationCredentialScopeTarget, *, now: datetime, remote_candidate: bool
 ) -> bool:
-    """Local draft preparation only; never a grant approval or evidence reader."""
+    """Exact local preparation selector only; never an approval or runtime permit."""
     if not local_security_review_enabled() or type(remote_candidate) is not bool:
         return False
     source, operation = (

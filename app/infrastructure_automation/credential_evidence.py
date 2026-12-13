@@ -20,6 +20,7 @@ from app.extensions.db import db
 from app.infrastructure_automation.credential_scope_target import (
     exact_credential_target_current,
     exact_remote_credential_draft_current,
+    exact_source_only_credential_draft_current,
 )
 from app.models.integration import IntegrationInstance
 from app.models.scope_access import AutomationCredentialScopeTarget, ScopeAccessPolicy
@@ -63,6 +64,15 @@ def resolve_remote_draft_credential_evidence(
     authenticated caller must qualify the latest draft revision independently.
     """
     if not exact_remote_credential_draft_current(policy, target, now=now):
+        return None
+    return _resolve_qualified_credential_evidence(policy, target, now=now)
+
+
+def resolve_source_only_credential_evidence(
+    policy: ScopeAccessPolicy, target: AutomationCredentialScopeTarget, *, now: datetime, remote_candidate: bool
+) -> TypedCredentialEvidence | None:
+    """Resolve preparation proof only for the explicit disabled local scope."""
+    if not exact_source_only_credential_draft_current(policy, target, now=now, remote_candidate=remote_candidate):
         return None
     return _resolve_qualified_credential_evidence(policy, target, now=now)
 
