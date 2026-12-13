@@ -859,6 +859,7 @@ exit "$result"
         'extra-container',
         'duplicate-id',
         'inspect-failure',
+        'port-inspect-failure',
     ],
 )
 def test_stable_running_inventory_is_exact(fault: str) -> None:
@@ -911,7 +912,9 @@ docker() {
             web-unhealthy:web|worker-unhealthy:worker|redis-unhealthy:redis) echo unhealthy ;;
             *) case "$service" in web|postgres|redis) echo healthy ;; *) echo none ;; esac ;;
           esac ;;
-        *NetworkSettings.Ports*) if [[ "$fault:$service" = published-port:postgres ]]; then echo '{"HostPort":"5432"}'; else echo '{}'; fi ;;
+        *NetworkSettings.Ports*)
+          [[ "$fault:$service" != port-inspect-failure:postgres ]] || return 1
+          if [[ "$fault:$service" = published-port:postgres ]]; then echo '{"HostPort":"5432"}'; else echo '{}'; fi ;;
         *'.Id'*) echo "$cid" ;;
         *) return 99 ;;
       esac ;;

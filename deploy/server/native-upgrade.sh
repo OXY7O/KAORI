@@ -550,7 +550,7 @@ verify_native_cloud_stable_committed_state() (
 # Keep this strictly observational: no compose run, exec-based application
 # validation, restart, network connect or provider credential operation.
 verify_native_cloud_stable_running_inventory() {
-  local service cid health expected actual
+  local service cid health ports expected actual
   local -a observed=()
   [[ "$project" = kaori-app-cloud && "$external_postgres" = false &&
      "$KAORI_NETWORK_NAME" = kaori-app-cloud &&
@@ -567,7 +567,8 @@ verify_native_cloud_stable_running_inventory() {
       *) [[ "$health" = healthy || "$health" = none ]] || return 1 ;;
     esac
     # This target publishes only through the shared edge, never host ports.
-    [[ "$(docker inspect --format '{{json .NetworkSettings.Ports}}' "$cid")" != *HostPort* ]] || return 1
+    ports=$(docker inspect --format '{{json .NetworkSettings.Ports}}' "$cid") || return 1
+    [[ -n "$ports" && "$ports" != *HostPort* ]] || return 1
   done
   actual=$(docker ps -q --no-trunc --filter "label=com.docker.compose.project=$project") || return 1
   # Compose may use abbreviated IDs. Resolve them before comparing the entire
