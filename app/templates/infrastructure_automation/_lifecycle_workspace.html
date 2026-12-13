@@ -364,6 +364,9 @@
                     {% endif %}
                 </section>
                 {% if active_tab == 'lifecycle' %}
+                    {% if details.pilot_access is defined and details.pilot_access %}
+                        {% include "infrastructure_automation/_pilot_access_progress.html" %}
+                    {% endif %}
                     {{ section_intro.render('Readiness & Plan', 'Review technical prerequisites and independent execution governance.', 'automation-readiness-heading') }}
                     <section class="{{ table_ui.block_classes() }}" aria-label="Readiness Gates">
                         {% set readiness_actions %}

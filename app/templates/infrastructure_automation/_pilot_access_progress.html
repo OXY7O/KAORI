@@ -1,0 +1,55 @@
+{# Record presence is not execution admission. #}
+{% import "components/table.html" as table_ui %}
+{% from "integrations/components/_semantic_status.html" import integration_status %}
+<section class="{{ table_ui.block_classes() }}"
+         aria-label="Pilot Access Evidence"
+         data-kaori-pilot-access-progress>
+    {% set pilot_access = details.pilot_access %}
+    {% set pilot_actions %}
+        {{ integration_status("warning", "Execution Not Admitted", display="text") }}
+    {% endset %}
+    {{ table_ui.inventory_block_header('shield-check', 'Pilot Access Evidence',
+        'Committed host references, your credential grant records and latest SSH trust records. Record presence does not establish provider currentness or verified trust.',
+        'pilot-access-loading', 'Loading pilot access evidence', none, header_actions=pilot_actions,
+        result_count=pilot_access.rows|length) }}
+    <div class="overflow-x-auto">
+        <table class="{{ table_ui.table_classes('min-w-[660px]') }}">
+            <thead class="{{ table_ui.head_classes() }}">
+                <tr>
+                    <th scope="col" class="{{ table_ui.header_cell_classes() }}">Host</th>
+                    <th scope="col" class="{{ table_ui.header_cell_classes() }}">Access Reference</th>
+                    <th scope="col" class="{{ table_ui.header_cell_classes() }}">Local Credential</th>
+                    <th scope="col" class="{{ table_ui.header_cell_classes() }}">Remote Credential</th>
+                    <th scope="col" class="{{ table_ui.header_cell_classes() }}">SSH Trust Record</th>
+                </tr>
+            </thead>
+            <tbody class="{{ table_ui.body_classes() }}">
+                {% for host in pilot_access.rows %}
+                    <tr class="{{ table_ui.row_classes() }}">
+                        <th scope="row" class="{{ table_ui.cell_classes() }}">
+                            {{ table_ui.title_cell(host.name, host.role|replace('_', ' ') |title, 'server') }}
+                        </th>
+                        <td class="{{ table_ui.cell_classes() }}">
+                            {{ integration_status('info' if host.reference == 'Recorded' else 'warning', host.reference, display='text') }}
+                        </td>
+                        <td class="{{ table_ui.cell_classes() }}">
+                            {{ integration_status('info' if host.local_grant in ['Draft Recorded', 'Active Record'] else 'warning', host.local_grant, display='text') }}
+                        </td>
+                        <td class="{{ table_ui.cell_classes() }}">
+                            {{ integration_status('info' if host.remote_grant in ['Draft Recorded', 'Active Record'] else 'warning', host.remote_grant, display='text') }}
+                        </td>
+                        <td class="{{ table_ui.cell_classes() }}">
+                            {{ integration_status('info' if host.trust == 'Active Record' else 'warning', host.trust, display='text') }}
+                        </td>
+                    </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    <div class="border-t border-outline-subtle px-5 py-3">
+        <p class="text-sm text-content-secondary">
+            {{ pilot_access.reference_count }}/{{ pilot_access.rows|length }} host references recorded against the current host revision.
+            Independent credential proof, SSH trust and worker admission remain separate.
+        </p>
+    </div>
+</section>

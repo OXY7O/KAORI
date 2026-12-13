@@ -227,6 +227,21 @@ def test_selected_source_only_connection_renders_lifecycle_only():
             'pagination': pagination_payload(build_pagination_window(total_items=0)),
         },
         'inventory_store': {'state': 'not_recorded', 'description': 'No provider receipt.', 'fingerprint': None},
+        'pilot_access': {
+            'reference_count': 3,
+            'rows': [
+                {
+                    'name': f'pilot-{index}',
+                    'role': 'control_plane' if index == 1 else 'worker',
+                    'reference': 'Recorded',
+                    'local_grant': 'No Current Record',
+                    'remote_grant': 'No Current Record',
+                    'trust': 'No Record',
+                }
+                for index in range(1, 4)
+            ],
+            'execution_authorized': False,
+        },
         'cluster_bindings': [],
         'can_jobs': True,
         'remote_review': {'tone': 'unknown', 'label': 'Not Recorded', 'description': 'No review receipt.'},
@@ -271,6 +286,11 @@ def test_selected_source_only_connection_renders_lifecycle_only():
     assert 'connection_id=11' in rendered
     assert 'No review receipt.' in rendered
     assert 'a' * 40 in rendered
+
+    assert 'data-kaori-pilot-access-progress' in rendered
+    assert '3/3 host references recorded' in rendered
+    assert 'pilot-3' in rendered
+    assert 'Execution Not Admitted' in rendered
 
 
 def test_automation_hero_uses_compact_description_and_three_metadata_items():

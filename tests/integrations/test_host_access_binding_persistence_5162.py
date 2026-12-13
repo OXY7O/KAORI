@@ -1193,3 +1193,25 @@ def test_source_only_credential_draft_persists_without_authority(request, monkey
     assert SecretCredentialIssuerRevision.query.count() == 0
     assert AutomationHostTrustRevision.query.count() == 0
     assert Notification.query.filter_by(event_type='access_scope_grant_requested').count() == 1
+
+
+def test_pilot_access_progress_reads_committed_records_without_granting_authority(binding_store):
+    from app.infrastructure_automation.pilot_access_progress import committed_pilot_access_progress
+
+    connection, assignments = _record_pilot(binding_store)
+    actor, checker, _ = binding_store
+    result = committed_pilot_access_progress(connection, actor_id=actor)
+    assert result is not None
+    assert result['reference_count'] == 3
+    assert len(result['rows']) == 3
+    assert all(row['reference'] == 'Recorded' for row in result['rows'])
+    assert all(row['local_grant'] == row['remote_grant'] == 'No Current Record' for row in result['rows'])
+    assert all(row['trust'] == 'No Record' for row in result['rows'])
+    assert result['execution_authorized'] is False
+    assert set(result['rows'][0]) == {'name', 'role', 'reference', 'local_grant', 'remote_grant', 'trust'}
+    other = committed_pilot_access_progress(connection, actor_id=checker)
+    assert other is not None and other['reference_count'] == 3
+    assignments[0].host.address = '10.0.0.99'
+    db.session.commit()
+    changed = committed_pilot_access_progress(connection, actor_id=actor)
+    assert changed is not None and changed['reference_count'] == 2

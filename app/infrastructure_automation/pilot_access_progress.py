@@ -1,0 +1,144 @@
+"""Permission-scoped pilot progress from committed records, not execution authority (#4801)."""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime
+from typing import Any
+
+from sqlalchemy import select
+from sqlalchemy.orm import joinedload
+
+from app.extensions.db import db
+from app.infrastructure_automation.credential_scope_target import CREDENTIAL_USE_PERMISSION, READ_ONLY_FACTS_OPERATION
+from app.infrastructure_automation.host_enrollment import host_revision
+from app.infrastructure_automation.host_registry import preview_inventory_intent
+from app.infrastructure_automation.kubernetes.source_policy import PROFILE_KEY, SOURCE_CANDIDATE_SHA
+from app.infrastructure_automation.remote_preflight_source import REMOTE_CANDIDATE_SHA, REMOTE_PLAYBOOK
+from app.models.automation import AutomationHostAccessBinding, AutomationHostTrustRevision, AutomationInventoryAssignment
+from app.models.integration import IntegrationInstance
+from app.models.scope_access import AutomationCredentialScopeTarget, ScopeAccessPolicy, ScopeAccessPolicyRevision
+
+
+def _grant_record(
+    binding: AutomationHostAccessBinding,
+    *,
+    actor_id: int,
+    connection_id: int,
+    source: str,
+    operation: str,
+    now: datetime,
+) -> str:
+    """Only the signed-in principal's exact current lifecycle records; no evidence approval."""
+    target = AutomationCredentialScopeTarget
+    policy = ScopeAccessPolicy
+    revision = ScopeAccessPolicyRevision
+    rows = db.session.scalars(
+        select(revision.lifecycle_status)
+        .select_from(target)
+        .join(policy, policy.id == target.policy_id)
+        .join(revision, (revision.policy_id == policy.id) & (revision.revision_number == policy.current_revision))
+        .where(
+            policy.principal_user_id == actor_id,
+            policy.permission_key == CREDENTIAL_USE_PERMISSION,
+            policy.scope_level == 'automation_credential',
+            target.ansible_connection_id == connection_id,
+            target.assignment_id == binding.assignment_id,
+            target.host_revision == binding.host_revision,
+            target.reference_fingerprint == binding.reference_fingerprint,
+            target.secret_representation_id == binding.secret_representation_id,
+            target.secret_version == binding.secret_version,
+            target.profile_key == PROFILE_KEY,
+            target.source_revision == source,
+            target.operation_key == operation,
+            revision.effective_from <= now,
+            revision.effective_until > now,
+            revision.lifecycle_status.in_(('draft', 'active')),
+        )
+        .limit(2)
+    ).all()
+    if len(rows) > 1:
+        return 'Review Required'
+    if not rows:
+        return 'No Current Record'
+    return 'Draft Recorded' if rows[0] == 'draft' else 'Active Record'
+
+
+def committed_pilot_access_progress(connection: IntegrationInstance, *, actor_id: int) -> dict[str, Any] | None:
+    """Show record presence for the exact three-host pilot, without secret or authority details."""
+    if type(actor_id) is not int or actor_id <= 0:
+        return None
+    assignments = (
+        AutomationInventoryAssignment.query.options(joinedload(AutomationInventoryAssignment.host))
+        .filter_by(integration_instance_id=connection.id, enabled=True)
+        .order_by(AutomationInventoryAssignment.id.asc())
+        .limit(4)
+        .all()
+    )
+    if (
+        len(assignments) != 3
+        or sum(item.role == 'control_plane' for item in assignments) != 1
+        or preview_inventory_intent(connection, assignments).state != 'requires_trust_admission'
+    ):
+        return None
+    rows = []
+    now = datetime.now(UTC)
+    for assignment in assignments:
+        binding = db.session.get(AutomationHostAccessBinding, assignment.id)
+        matching = binding is not None and binding.host_revision == host_revision(assignment)
+        local = remote = 'Reference Required'
+        trust = 'No Record'
+        if binding is not None and matching:
+            local = _grant_record(
+                binding,
+                actor_id=actor_id,
+                connection_id=connection.id,
+                source=SOURCE_CANDIDATE_SHA,
+                operation=READ_ONLY_FACTS_OPERATION,
+                now=now,
+            )
+            remote = _grant_record(
+                binding,
+                actor_id=actor_id,
+                connection_id=connection.id,
+                source=REMOTE_CANDIDATE_SHA,
+                operation=REMOTE_PLAYBOOK,
+                now=now,
+            )
+            latest = db.session.execute(
+                select(
+                    AutomationHostTrustRevision.lifecycle_status,
+                    AutomationHostTrustRevision.host_revision,
+                    AutomationHostTrustRevision.reference_fingerprint,
+                    AutomationHostTrustRevision.effective_until,
+                )
+                .where(AutomationHostTrustRevision.assignment_id == assignment.id)
+                .order_by(AutomationHostTrustRevision.revision_number.desc())
+                .limit(1)
+            ).first()
+            if latest is not None:
+                if (
+                    latest.host_revision != binding.host_revision
+                    or latest.reference_fingerprint != binding.reference_fingerprint
+                ):
+                    trust = 'Review Required'
+                elif latest.lifecycle_status == 'active':
+                    expiry = latest.effective_until
+                    expiry = expiry.replace(tzinfo=UTC) if expiry.tzinfo is None else expiry
+                    trust = 'Active Record' if expiry > now else 'Expired Record'
+                else:
+                    trust = latest.lifecycle_status.capitalize() + ' Record'
+        rows.append(
+            {
+                'name': assignment.host.name,
+                'role': assignment.role,
+                'reference': 'Recorded' if matching else ('Review Required' if binding is not None else 'Not Recorded'),
+                'local_grant': local,
+                'remote_grant': remote,
+                'trust': trust,
+            }
+        )
+    return {
+        'rows': rows,
+        'reference_count': sum(row['reference'] == 'Recorded' for row in rows),
+        'execution_authorized': False,
+    }
