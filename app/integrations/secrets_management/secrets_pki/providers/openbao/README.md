@@ -162,6 +162,12 @@ The connection detail reads committed state, provides the canonical validation
 worker action and runtime health refresh, and displays independent credential
 authority as pending. Validation confirms connection evidence, never grants
 ready status; scheduled health does not authenticate or retrieve secret data.
+For the exact installer-owned native registration (#5959/#6405), connection
+validation and runtime refresh observe pinned TLS, active version and cluster
+health against the committed native identity, and report degraded readiness.
+They do not reauthenticate the stopped installer Proxy or qualify credential
+issuer authority. Legacy internal authentication remains rejected; external
+AppRole validation is unchanged.
 No generic client.build, credential onboarding, secret read/write, issuer
 activation, worker material delivery, live policy change or production activation
 is admitted. OpenBao-specific runtime history uses the canonical identity to
