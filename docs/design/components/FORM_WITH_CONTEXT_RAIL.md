@@ -197,3 +197,5 @@ Rules:
 - a grid row must not mix `h-10` and `h-11` controls.
 
 This keeps Cluster, Namespace, object-name, mutability, and live-target selectors vertically aligned on desktop while preserving semantic stacking on narrow viewports.
+
+For a primary form that pairs with Info Flow and requires aligned card-header dividers, reuse `info_flow.card_header` on both surfaces with the same non-embedded geometry. Keep inline field errors and their accessible references. When subsection Guides already explain static field rules, redundant field help may be omitted; retain required operational boundaries in the primary form.

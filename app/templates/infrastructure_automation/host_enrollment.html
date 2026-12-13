@@ -41,11 +41,8 @@
             {% if edit_mode %}{{ form.expected_revision }}{% endif %}
             <section class="{{ integration_ui.section_shell_classes() }} {{ form_context.main_classes() }}"
                      aria-label="Host Configuration">
-                {% set configuration_guide %}
-                    {{ info_tip.render('automation-host-configuration-guide', 'Host Configuration', 'Maintain a unique host within the selected environment.', ['Use a canonical lowercase DNS label and an approved RFC1918 private IPv4 address.', 'Control Plane manages cluster state; Worker runs application workloads.', 'SSH trust and execution admission are separate lifecycle gates.'], placement='right', variant='guide') }}
-                {% endset %}
-                {{ integration_ui.section_header('settings-2', 'Host Configuration', 'Update the committed host identity and Kubernetes role.' if edit_mode else 'Define the host identity and Kubernetes role for the selected inventory.', title_extra=configuration_guide) }}
-                <div class="space-y-6 p-5 sm:p-6">
+                {{ info_flow.card_header('Host Configuration', 'Update the committed host identity and Kubernetes role.' if edit_mode else 'Define the host identity and Kubernetes role for the selected inventory.', icon='settings-2') }}
+                <div class="space-y-6 border-t border-outline-default p-5 sm:p-6">
                     {% if error %}
                         <div role="alert">
                             {{ operational_callout.render('Host Operation Unsuccessful' if edit_mode else 'Registration Unsuccessful', error, icon='circle-alert', tone='critical', variant='semantic', compact_message=true) }}
@@ -58,6 +55,7 @@
                                 <div class="flex flex-wrap items-center gap-2">
                                     <h3 id="automation-host-identity-heading"
                                         class="text-sm font-semibold text-content-primary">Host Identity</h3>
+                                    {{ info_tip.render('automation-host-identity-guide', 'Host Identity', 'Maintain a unique host within the selected environment.', ['Use a unique lowercase DNS label.', 'Only approved RFC1918 private IPv4 addresses are accepted.'], placement='right', variant='guide') }}
                                 </div>
                                 <p class="mt-1 break-words text-xs leading-5 text-content-muted">Connection {{ connection.name }} · Environment {{ environment_label }}</p>
                             </div>
@@ -66,13 +64,14 @@
                             {% for field in [form.name, form.address] %}
                                 <div class="min-w-0">
                                     <label for="{{ field.id }}" class="block">{{ form_field.label_row(field.label.text) }}</label>
-                                    {{ field(class=form_field.input_classes() , aria_invalid="true" if field.errors else "false", aria_describedby=field.id ~ '-help') }}
-                                    <div id="{{ field.id }}-help">
-                                        {{ form_field.help('Use a unique lowercase DNS label.' if field.name == 'name' else 'Use a unique RFC1918 private IPv4 address.') }}
-                                        {% for field_error in field.errors %}
-                                            <p class="mt-1.5 text-xs text-status-critical-text">{{ field_error }}</p>
-                                        {% endfor %}
-                                    </div>
+                                    {{ field(class=form_field.input_classes() , aria_invalid="true" if field.errors else "false", aria_describedby=field.id ~ '-help' if field.errors else false) }}
+                                    {% if field.errors %}
+                                        <div id="{{ field.id }}-help">
+                                            {% for field_error in field.errors %}
+                                                <p class="mt-1.5 text-xs text-status-critical-text">{{ field_error }}</p>
+                                            {% endfor %}
+                                        </div>
+                                    {% endif %}
                                 </div>
                             {% endfor %}
                         </div>
@@ -85,6 +84,7 @@
                                 <div class="flex flex-wrap items-center gap-2">
                                     <h3 id="automation-host-role-heading"
                                         class="text-sm font-semibold text-content-primary">Access &amp; Inventory Role</h3>
+                                    {{ info_tip.render('automation-host-role-guide', 'Kubernetes Role Guide', 'Select the intended cluster topology role.', ['Default SSH port: 22.', 'Control Plane: manages Kubernetes cluster state and control components.', 'Worker: runs application workloads.'], placement='right', variant='guide') }}
                                 </div>
                                 <p class="mt-1 text-xs leading-5 text-content-muted">Record the SSH endpoint port and intended Kubernetes membership.</p>
                             </div>
@@ -93,23 +93,24 @@
                             {% for field in [form.ssh_port, form.role] %}
                                 <div class="min-w-0">
                                     <label for="{{ field.id }}" class="block">{{ form_field.label_row(field.label.text) }}</label>
-                                    {{ field(class=form_field.select_classes() if field.name == 'role' else form_field.input_classes(), aria_invalid="true" if field.errors else "false", aria_describedby=field.id ~ '-help') }}
-                                    <div id="{{ field.id }}-help">
-                                        {{ form_field.help('Default SSH port: 22.' if field.name == 'ssh_port' else 'Choose Control Plane or Worker.') }}
-                                        {% for field_error in field.errors %}
-                                            <p class="mt-1.5 text-xs text-status-critical-text">{{ field_error }}</p>
-                                        {% endfor %}
-                                    </div>
+                                    {{ field(class=form_field.select_classes() if field.name == 'role' else form_field.input_classes(), aria_invalid="true" if field.errors else "false", aria_describedby=field.id ~ '-help' if field.errors else false) }}
+                                    {% if field.errors %}
+                                        <div id="{{ field.id }}-help">
+                                            {% for field_error in field.errors %}
+                                                <p class="mt-1.5 text-xs text-status-critical-text">{{ field_error }}</p>
+                                            {% endfor %}
+                                        </div>
+                                    {% endif %}
                                 </div>
                             {% endfor %}
                         </div>
-                        <p class="mt-4 text-xs leading-5 text-content-muted">
+                        <div class="mt-4">
                             {% if edit_mode %}
-                                Updates change the inventory fingerprint. Re-review any Plan. Automatic Plan invalidation is not yet available. SSH and Run remain blocked.
+                                {{ operational_callout.render('Plan Review Required', 'Inventory changes alter the fingerprint. Re-review any previous Plan; automatic Plan invalidation is not yet available. SSH and Run remain blocked.', icon='clipboard-check', tone='warning', variant='semantic', compact_message=true) }}
                             {% else %}
-                                Only approved non-production connections and control-plane/worker roles are accepted. Registration does not establish SSH trust or enable Provision/Run.
+                                {{ operational_callout.render('Registration Boundary', 'Only approved non-production connections and Control Plane or Worker roles are accepted. Registration does not establish SSH trust or enable Provision/Run.', icon='shield-check', tone='info', variant='semantic', compact_message=true) }}
                             {% endif %}
-                        </p>
+                        </div>
                     </section>
                 </div>
                 {% call form_action_bar.render('Re-review any previous Plan after saving.' if edit_mode else 'Save the host to the selected inventory.', aria_label='Host Edit Actions' if edit_mode else 'Host Registration Actions', title='Inventory Changes Only' if edit_mode else 'Registration Only', embedded=true) %}

@@ -207,7 +207,9 @@ def test_host_registration_form_renders_scoped_context_and_accessible_feedback(i
     assert 'xl:col-span-8' in rendered and 'xl:col-span-4' in rendered
     assert 'Kubespray &lt;Fixture&gt;' in rendered and 'Development' in rendered
     assert 'Host Configuration' in rendered
-    assert 'automation-host-configuration-guide' in rendered
+    assert 'automation-host-identity-guide' in rendered
+    assert 'automation-host-role-guide' in rendered
+    assert 'automation-host-configuration-guide' not in rendered
     assert 'Host Registration Scope' in rendered
     assert 'Host Registration Flow' in rendered
     assert 'Open Ansible Connection' in rendered
@@ -219,7 +221,8 @@ def test_host_registration_form_renders_scoped_context_and_accessible_feedback(i
     assert 'data-operation-submit' in rendered
     assert 'data-loading-label="Registering Host"' in rendered
     assert f'href="{escape(return_url)}"' in rendered
-    assert 'aria-describedby="ssh_port-help"' in rendered
+    assert ('aria-describedby="ssh_port-help"' in rendered) is invalid_port
+    assert 'Registration Boundary' in rendered
     assert rendered.count('type="submit"') == 1
     assert ('Registration Unsuccessful' in rendered) is invalid_port
     if invalid_port:
@@ -372,7 +375,9 @@ def test_edit_host_reuses_registration_form_without_retirement_dialog():
     assert 'xl:col-span-8' in rendered and 'xl:col-span-4' in rendered
     assert 'data-kaori-native-dialog' not in rendered
     assert 'Retire Host' not in rendered
-    assert 'automation-host-configuration-guide' in rendered
+    assert 'automation-host-identity-guide' in rendered
+    assert 'automation-host-role-guide' in rendered
+    assert 'automation-host-configuration-guide' not in rendered
     assert rendered.count('type="submit"') == 1
 
 
@@ -394,6 +399,12 @@ def test_registry_retirement_dialog_renders_committed_target_and_revision():
     assert 'name="csrf_token" value="test-csrf"' in rendered
     assert 'name="expected_revision"' in rendered and 'value="committed-revision"' in rendered
     assert 'Does not modify or delete the remote machine.' in rendered
+    assert 'Selected Host' in rendered
+    assert 'Confirm Retirement' in rendered
+    assert 'Retirement Impact' in rendered
+    assert 'placeholder="Enter host name"' in rendered
+    assert 'max-w-3xl' in rendered
+    assert rendered.count('type="submit"') == 1
 
 
 @pytest.mark.parametrize(
@@ -473,3 +484,17 @@ def test_host_registry_uses_shared_identity_role_and_action_presentation():
     assert 'Private IPv4' in template
     assert 'table_ui.action_classes()' in template
     assert 'registry_ui.footer(' in template
+
+
+def test_host_form_and_guidance_use_same_header_geometry_and_no_redundant_field_help():
+    template = (ROOT / 'app/templates/infrastructure_automation/host_enrollment.html').read_text()
+    flow = (ROOT / 'app/templates/components/info_flow.html').read_text()
+    retirement = (ROOT / 'app/templates/infrastructure_automation/_host_retirement.html').read_text()
+    assert "info_flow.card_header('Host Configuration'" in template
+    assert 'card_header(title, description, icon, embedded)' in flow
+    assert 'form_field.help(' not in template
+    assert 'field.errors' in template
+    assert "operational_callout.render('Registration Boundary'" in template
+    assert "operational_callout.render('Plan Review Required'" in template
+    assert 'detail_ui.evidence_grid(' in retirement
+    assert "operational_callout.render('Retirement Impact'" in retirement
