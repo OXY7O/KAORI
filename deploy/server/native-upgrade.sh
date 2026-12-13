@@ -248,7 +248,7 @@ begin_native_cloud_stable_transition() {
   local evidence="$6" intent marker
   [[ "$EUID" = 0 && "$KAORI_STATE_DIR" = /var/lib/kaori/targets/kaori-app-cloud/deploy-state &&
      "$KAORI_RELEASE_ENV_FILE" = "$KAORI_STATE_DIR/candidate-release.env" &&
-     "$(readlink -- "/proc/$/fd/8")" = "$KAORI_STATE_DIR/native-lifecycle.lock" ]] &&
+     "$(readlink -- "/proc/$$/fd/8")" = "$KAORI_STATE_DIR/native-lifecycle.lock" ]] &&
     flock -n 8 || fail 'private Cloud lifecycle lock required'
   require_qualified
   intent=$(native_cloud_stable_intent_identity "${@:1:5}") || fail 'stable intent identity differs'
@@ -262,6 +262,125 @@ begin_native_cloud_stable_transition() {
       fail 'unresolved native transition; preserve state'
   done
   record "$KAORI_STATE_DIR/native-stable-transition-pending" "$intent $evidence"
+}
+
+# A stable runtime changes the receipt bytes, not the artifact. Hash the
+# historical receipt at the canonical runtime pathname to reproduce the
+# original qualification profile without changing any live file.
+native_cloud_profile_for_receipt() {
+  [[ $# -eq 1 ]] || return 1
+  local receipt="$1" digest
+  digest=$(sha256sum -- "$receipt") || return 1
+  digest="${digest%% *}"
+  [[ "$digest" =~ ^[0-9a-f]{64}$ ]] || return 1
+  {
+    sha256sum "$KAORI_DEPLOY_ENV_FILE" "$KAORI_APP_ENV_FILE" "$KAORI_NATIVE_STARTUP_ENV_FILE" || return 1
+    printf '%s  %s\n' "$digest" "$KAORI_RELEASE_ENV_FILE"
+  } | sha256sum | cut -d ' ' -f1
+}
+
+native_cloud_stable_private_file() {
+  [[ -f "$1" && ! -L "$1" && -s "$1" &&
+     "$(readlink -f -- "$1")" = "$1" &&
+     "$(stat -c %u:%a:%h "$1")" = "$(id -u):600:1" ]]
+}
+
+native_cloud_stable_private_dir() {
+  [[ -d "$1" && ! -L "$1" && "$(readlink -f -- "$1")" = "$1" &&
+     "$(stat -c %u:%a "$1")" = "$(id -u):700" ]]
+}
+
+# Validate an exact manifest inventory, not arbitrary paths supplied by an
+# archive. This is integrity evidence, not independent provider recovery.
+verify_native_cloud_stable_archive() (
+  local directory="$1" digest="$2" file
+  shift 2
+  [[ "$digest" =~ ^[0-9a-f]{64}$ && $# -gt 0 ]] || return 1
+  native_cloud_stable_private_dir "$directory" || return 1
+  for file in "$@" SHA256SUMS; do
+    native_cloud_stable_private_file "$directory/$file" || return 1
+  done
+  [[ "$(find "$directory" -mindepth 1 -maxdepth 1 -printf '.\n' | wc -l)" = "$(("$#"+1))" &&
+     "$(sha256sum "$directory/SHA256SUMS" | cut -d ' ' -f1)" = "$digest" ]] || return 1
+  cd -- "$directory" || return 1
+  sha256sum "$@" | cmp -s - SHA256SUMS
+)
+
+# Read-only linkage for a future stable transition. The historical upgrade
+# proof is not a recovery checkpoint of the accepted RC. Require separate
+# capture/replay evidence whose source binding is the accepted RC itself.
+verify_native_cloud_stable_recovery_lineage() {
+  [[ $# -eq 4 ]] || return 1
+  local records="$1" prior_proof="$2" fresh_proof="$3" rc_binding="$4"
+  local history marker physical parent_hash derived system_id extra
+  [[ "$prior_proof" =~ ^[0-9a-f]{64}$ && "$fresh_proof" =~ ^[0-9a-f]{64}$ &&
+     "$prior_proof" != "$fresh_proof" ]] || return 1
+  history="$KAORI_STATE_DIR/native-cloud-upgrade-history-$prior_proof"
+  native_cloud_stable_private_dir "$history" || return 1
+  for marker in completed new-qualification native-physical-recovery-lineage; do
+    native_cloud_stable_private_file "$history/$marker" || return 1
+  done
+  cmp -s "$history/completed" <(printf '%s\n' "$rc_binding") &&
+    cmp -s "$history/new-qualification" "$history/completed" || return 1
+  read -r parent_hash derived extra < "$history/native-physical-recovery-lineage" || return 1
+  [[ "$parent_hash" =~ ^[0-9a-f]{64}$ && "$derived" = "$prior_proof" && -z "$extra" ]] || return 1
+  native_cloud_stable_private_dir "$records" || return 1
+  for marker in native-physical-checkpoint-pending native-physical-checkpoint-captured \
+    native-physical-restore-proof-attempted native-physical-restore-proof-verified \
+    native-physical-recovery-pointer native-physical-recovery-lineage; do
+    native_cloud_stable_private_file "$records/$marker" || return 1
+  done
+  read -r physical parent_hash extra < "$records/native-physical-checkpoint-captured" || return 1
+  [[ "$physical" = "$KAORI_BACKUP_DIR"/physical-candidate.* &&
+     "$(dirname -- "$physical")" = "$KAORI_BACKUP_DIR" && -z "$extra" &&
+     "$parent_hash" =~ ^[0-9a-f]{64}$ ]] || return 1
+  derived=$(cat "$records/native-physical-recovery-pointer") || return 1
+  [[ "$derived" = "$KAORI_BACKUP_DIR"/physical-recovery.* &&
+     "$(dirname -- "$derived")" = "$KAORI_BACKUP_DIR" ]] || return 1
+  cmp -s "$records/native-physical-recovery-lineage" <(printf '%s %s\n' "$parent_hash" "$fresh_proof") || return 1
+  read -r marker system_id extra < "$records/native-physical-restore-proof-verified" || return 1
+  [[ "$marker" = "$parent_hash" && "$system_id" =~ ^[0-9]+$ && -z "$extra" ]] || return 1
+  cmp -s "$records/native-physical-restore-proof-verified" "$records/native-physical-restore-proof-attempted" &&
+    cmp -s "$records/native-physical-checkpoint-pending" <(printf '%s %s\n' "$rc_binding" "$system_id") || return 1
+  verify_native_cloud_stable_archive "$physical" "$parent_hash" \
+    checkpoint-format source-binding infrastructure-images startup-versions proxy-fingerprints \
+    postgres-cluster.tar archive-recovery-catalog.json instance.tar || return 1
+  verify_native_cloud_stable_archive "$derived" "$fresh_proof" \
+    "${checkpoint_manifest_v1[@]}" archive-recovery-catalog.json physical-parent.sha256 || return 1
+  cmp -s "$physical/checkpoint-format" <(printf '%s\n' native-server-physical-candidate-v1) &&
+    cmp -s "$physical/source-binding" "$records/native-physical-checkpoint-pending" &&
+    cmp -s "$derived/checkpoint-format" <(printf '%s\n' native-server-physical-derived-v1) &&
+    cmp -s "$derived/physical-parent.sha256" <(printf '%s\n' "$parent_hash") &&
+    cmp -s "$derived/source-project" <(printf '%s\n' "$project") &&
+    cmp -s "$derived/source-sha" <(printf '%s\n' "$sha") &&
+    cmp -s "$derived/app-image" <(printf '%s\n' "$image") &&
+    cmp -s "$derived/cluster-id" <(printf '%s\n' "$cluster") &&
+    cmp -s "$derived/startup-versions" "$physical/startup-versions" &&
+    cmp -s "$derived/instance.tar" "$physical/instance.tar" &&
+    cmp -s "$derived/archive-recovery-catalog.json" "$physical/archive-recovery-catalog.json"
+}
+
+# Validate the historical and proposed qualification receipts, returning the
+# exact new binding only. The future transaction commits it after runtime,
+# independent recovery and edge gates; this helper never writes or unfences.
+render_native_cloud_stable_qualification() {
+  [[ $# -eq 4 ]] || return 1
+  local rc_receipt="$1" rc_qualified="$2" rc_tag="$3" stable_version="$4"
+  local old_profile new_profile file
+  [[ "$project" = kaori-app-cloud &&
+     "$cluster" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] || return 1
+  for file in "$rc_receipt" "$rc_qualified" "$KAORI_RELEASE_ENV_FILE"; do
+    native_cloud_stable_private_file "$file" || return 1
+  done
+  local proposed
+  proposed=$(render_native_stable_release_receipt "$rc_receipt" "$image" "$sha" "$rc_tag" "$stable_version" "$APP_BUILD_DATE") || return 1
+  cmp -s "$KAORI_RELEASE_ENV_FILE" <(printf '%s\n' "$proposed") || return 1
+  old_profile=$(native_cloud_profile_for_receipt "$rc_receipt") || return 1
+  new_profile=$(native_cloud_profile_for_receipt "$KAORI_RELEASE_ENV_FILE") || return 1
+  [[ "$old_profile" =~ ^[0-9a-f]{64}$ && "$new_profile" =~ ^[0-9a-f]{64}$ &&
+     "$old_profile" != "$new_profile" ]] || return 1
+  cmp -s "$rc_qualified" <(printf '%s %s %s %s %s\n' "$project" "$sha" "$image" "$old_profile" "$cluster") || return 1
+  printf '%s %s %s %s %s\n' "$project" "$sha" "$image" "$new_profile" "$cluster"
 }
 
 upgrade_native_cloud_candidate() {

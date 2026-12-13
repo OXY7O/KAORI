@@ -203,3 +203,113 @@ def test_pending_stable_transition_blocks_existing_entrypoints() -> None:
     assert 'native-cloud-upgrade-admission' not in transition
     assert 'rm --' not in transition
     assert 'begin_native_cloud_stable_transition' not in lifecycle + dispatcher
+
+
+@pytest.mark.parametrize('fault', ['valid', 'rc-profile', 'config-drift', 'stable-digest', 'stable-date', 'stable-mode'])
+def test_stable_qualification_rebinds_only_receipt(tmp_path: Path, fault: str) -> None:
+    script = r"""
+set -Eeuo pipefail
+source "$1"
+source "$2"
+root="$3"
+fault="$4"
+umask 077
+project=kaori-app-cloud
+sha=$(printf 'b%.0s' {1..40})
+image=ghcr.io/oxy7o/kaori@sha256:$(printf 'a%.0s' {1..64})
+cluster=12345678-1234-1234-1234-123456789abc
+APP_BUILD_DATE=2026-12-12T13:48:29Z
+KAORI_DEPLOY_ENV_FILE="$root/deploy.env"
+KAORI_APP_ENV_FILE="$root/app.env"
+KAORI_NATIVE_STARTUP_ENV_FILE="$root/native-startup.env"
+KAORI_RELEASE_ENV_FILE="$root/candidate-release.env"
+for file in "$KAORI_DEPLOY_ENV_FILE" "$KAORI_APP_ENV_FILE" "$KAORI_NATIVE_STARTUP_ENV_FILE"; do
+  echo fixture > "$file"
+done
+printf 'KAORI_IMAGE=%s\nAPP_VERSION=0.3.0-rc.27\nAPP_BUILD_SHA=%s\nAPP_BUILD_DATE=%s\n' \
+  "$image" "$sha" "$APP_BUILD_DATE" > "$KAORI_RELEASE_ENV_FILE"
+old_profile=$(sha256sum "$KAORI_DEPLOY_ENV_FILE" "$KAORI_APP_ENV_FILE" "$KAORI_NATIVE_STARTUP_ENV_FILE" \
+  "$KAORI_RELEASE_ENV_FILE" | sha256sum | cut -d ' ' -f1)
+cp "$KAORI_RELEASE_ENV_FILE" "$root/rc.env"
+printf '%s %s %s %s %s\n' "$project" "$sha" "$image" "$old_profile" "$cluster" > "$root/rc-qualified"
+render_native_stable_release_receipt "$root/rc.env" "$image" "$sha" v0.3.0-rc.27 0.3.0 "$APP_BUILD_DATE" > "$KAORI_RELEASE_ENV_FILE"
+case "$fault" in
+  valid) ;;
+  rc-profile) sed -i "s/$old_profile/$(printf 'f%.0s' {1..64})/" "$root/rc-qualified" ;;
+  config-drift) echo changed >> "$KAORI_APP_ENV_FILE" ;;
+  stable-digest) sed -i "s/$(printf 'a%.0s' {1..64})/$(printf 'f%.0s' {1..64})/" "$KAORI_RELEASE_ENV_FILE" ;;
+  stable-date) sed -i 's/2026-12-12/2026-12-13/' "$KAORI_RELEASE_ENV_FILE" ;;
+  stable-mode) chmod 644 "$KAORI_RELEASE_ENV_FILE" ;;
+  *) exit 99 ;;
+esac
+expected=$(sha256sum "$KAORI_DEPLOY_ENV_FILE" "$KAORI_APP_ENV_FILE" "$KAORI_NATIVE_STARTUP_ENV_FILE" \
+  "$KAORI_RELEASE_ENV_FILE" | sha256sum | cut -d ' ' -f1)
+result=$(render_native_cloud_stable_qualification "$root/rc.env" "$root/rc-qualified" v0.3.0-rc.27 0.3.0) || exit 1
+[[ "$result" = "$project $sha $image $expected $cluster" ]]
+"""
+    result = subprocess.run(
+        [
+            'bash',
+            '-c',
+            script,
+            'stable-qualification',
+            str(RELEASE_STATE),
+            str(ROOT / 'deploy/server/native-upgrade.sh'),
+            str(tmp_path),
+            fault,
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=10,
+    )
+    assert result.returncode == (0 if fault == 'valid' else 1), result.stderr
+
+
+@pytest.mark.parametrize('fault', ['valid', 'payload', 'extra', 'symlink', 'manifest', 'mode', 'hardlink'])
+def test_stable_archive_integrity_rejects_noncanonical_inventory(tmp_path: Path, fault: str) -> None:
+    script = r"""
+set -Eeuo pipefail
+source "$1"
+directory="$2/archive"
+fault="$3"
+umask 077
+mkdir -m 700 "$directory"
+printf '%s\n' payload > "$directory/source-binding"
+printf '%s\n' checkpoint > "$directory/checkpoint-format"
+(cd "$directory"; sha256sum source-binding checkpoint-format > SHA256SUMS)
+digest=$(sha256sum "$directory/SHA256SUMS" | cut -d ' ' -f1)
+case "$fault" in
+  valid) ;;
+  payload) echo changed >> "$directory/source-binding" ;;
+  extra) echo extra > "$directory/extra" ;;
+  symlink) mv "$directory/source-binding" "$2/real"; ln -s "$2/real" "$directory/source-binding" ;;
+  manifest) printf '%s\n' '../outside' > "$directory/SHA256SUMS" ;;
+  mode) chmod 644 "$directory/checkpoint-format" ;;
+  hardlink) ln "$directory/source-binding" "$2/link" ;;
+  *) exit 99 ;;
+esac
+verify_native_cloud_stable_archive "$directory" "$digest" source-binding checkpoint-format || exit 1
+"""
+    result = subprocess.run(
+        ['bash', '-c', script, 'archive', str(ROOT / 'deploy/server/native-upgrade.sh'), str(tmp_path), fault],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=10,
+    )
+    assert result.returncode == (0 if fault == 'valid' else 1), result.stderr
+
+
+def test_stable_recovery_lineage_is_distinct_and_lock_path_is_exact() -> None:
+    source = (ROOT / 'deploy/server/native-upgrade.sh').read_text(encoding='utf-8')
+    begin = source.split('begin_native_cloud_stable_transition() {', 1)[1].split('\n}\n', 1)[0]
+    lineage = source.split('verify_native_cloud_stable_recovery_lineage() {', 1)[1].split('\n}\n', 1)[0]
+    assert '/proc/$$/fd/8' in begin
+    assert '"$prior_proof" != "$fresh_proof"' in lineage
+    assert 'native-cloud-upgrade-history-$prior_proof' in lineage
+    assert 'verify_native_cloud_stable_archive "$physical" "$parent_hash"' in lineage
+    assert 'verify_native_cloud_stable_archive "$derived" "$fresh_proof"' in lineage
+    assert '"$physical/source-binding"' in lineage
+    assert 'record ' not in lineage
+    assert 'rm --' not in lineage
