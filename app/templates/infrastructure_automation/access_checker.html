@@ -41,7 +41,10 @@
                                 <tr class="{{ table_ui.row_classes() }}">
                                     <th scope="row" class="{{ table_ui.cell_classes() }}">{{ row.host }}</th>
                                     <td class="{{ table_ui.cell_classes() }}">{{ row.principal }}</td>
-                                    <td class="{{ table_ui.cell_classes() }}">{{ row.state|title }} · Revision {{ row.revision }}</td>
+                                    <td class="{{ table_ui.cell_classes() }}">
+                                        <p>{{ row.state|title }} · Revision {{ row.revision }}</p>
+                                        <p class="text-xs text-content-secondary">Expires {{ row.expires }}</p>
+                                    </td>
                                     <td class="{{ table_ui.cell_classes() }}">
                                         {% if fresh and (row.state == 'draft' or row.trust_available) %}
                                             <form method="post"

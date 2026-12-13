@@ -1431,7 +1431,9 @@ def test_local_access_checker_rejects_self_stale_csrf_and_unfresh_requests(bindi
     monkeypatch.setattr(host_routes, 'current_user', checker)
     monkeypatch.setattr(host_routes, 'login_fresh', lambda: True)
     monkeypatch.setattr(host_routes, 'approve_source_only_credential_grant', lambda **kwargs: calls.append(kwargs))
-    monkeypatch.setattr(host_routes, 'record_source_only_console_trust', lambda **kwargs: pytest.fail('Trust writer reached'))
+    monkeypatch.setattr(
+        host_routes, 'record_source_only_console_trust', lambda **kwargs: pytest.fail('Trust writer reached')
+    )
     monkeypatch.setattr(host_routes, 'queue_transient_feedback', lambda **kwargs: None)
     monkeypatch.setattr(host_routes, 'url_for', lambda *args, **kwargs: '/checker')
     handler = unwrap(host_routes.access_checker)

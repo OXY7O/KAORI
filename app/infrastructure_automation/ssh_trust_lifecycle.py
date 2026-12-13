@@ -340,7 +340,8 @@ def _activate_host_console_trust(
                 or revision.requested_by_user_id != requester_id
                 or verifier_id == policy.principal_user_id
                 or not lock_explicit_permissions(
-                    verifier_id, {'integrations.manage', 'inventory.view', 'secrets_pki.view', 'roles.manage', 'users.manage'}
+                    verifier_id,
+                    {'integrations.manage', 'inventory.view', 'secrets_pki.view', 'roles.manage', 'users.manage'},
                 )
             ):
                 raise SSHTrustTransitionDenied('SSH trust activation is unavailable.')
