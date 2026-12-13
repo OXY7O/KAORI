@@ -27,25 +27,6 @@ only after confirming the database is the intended disposable development
 database and taking any required backup. Do not migrate a production or
 shared database for this review.
 
-### Local automation review debug profile
-
-Stop the existing Flask debug session before selecting **KAORI: Flask
-Automation Review** in VS Code Run and Debug. Start the selected profile
-with F5. It inherits the existing local Flask debug configuration and
-sets only `KAORI_LOCAL_AUTOMATION_SECURITY_REVIEW=1` and
-`KAORI_LOCAL_REMOTE_PREFLIGHT_REVIEW=1` for that process.
-
-Use this explicit opt-in profile for the disposable development database.
-The normal Flask Debug and Flask Auto Reload profiles remain unchanged.
-The review profile exposes existing permission-scoped draft, checker
-and runtime preparation workflows; it grants no new permissions and
-does not authorize material access, SSH, dispatch or infrastructure
-mutation. Sign in as the actual authorized operator. In Plans, select
-the Ansible connection and review Pilot Access Evidence. If draft
-actions remain unavailable, check the existing role permissions and
-exact disabled source-only connection scope. Stop this profile when
-review is complete; use the normal profile for ordinary development.
-
 ## 2. Qualify the complete review candidate without real hosts
 
 Install the existing development requirements in the disposable Dev Container.
