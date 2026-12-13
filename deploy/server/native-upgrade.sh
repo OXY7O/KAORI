@@ -207,6 +207,63 @@ recreate_native_cloud_application() {
   verify_all
 }
 
+# Production intent is distinct from the recurring DEV upgrade admission.
+# These helpers are internal only; no dispatcher or lifecycle action calls them
+# until supply-chain, release approval and recovery verification are integrated.
+native_cloud_stable_intent_identity() {
+  [[ $# -eq 5 ]] || return 1
+  local stable_version="$1" main_sha="$2" checkpoint_hash="$3" run_id="$4" run_attempt="$5"
+  [[ "$project" = kaori-app-cloud &&
+     "$sha" =~ ^[0-9a-f]{40}$ &&
+     "$image" =~ ^ghcr\.io/oxy7o/kaori@sha256:[0-9a-f]{64}$ &&
+     "$stable_version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ &&
+     "$version" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)-rc\.(0|[1-9][0-9]*)$ &&
+     "$version" = "v$stable_version"-rc.* &&
+     "$main_sha" =~ ^[0-9a-f]{40}$ &&
+     "$profile" =~ ^[0-9a-f]{64}$ &&
+     "$cluster" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ &&
+     "$checkpoint_hash" =~ ^[0-9a-f]{64}$ &&
+     "$run_id" =~ ^[1-9][0-9]*$ && "$run_attempt" =~ ^[1-9][0-9]*$ ]] || return 1
+  printf 'production %s %s %s %s %s %s %s %s %s %s %s\n' \
+    "$project" "$sha" "$image" "$version" "$stable_version" "$main_sha" "$profile" "$cluster" "$checkpoint_hash" "$run_id" "$run_attempt"
+}
+
+# The policy is an operator admission record, not proof of the linked evidence.
+# Match the complete canonical line (including its recovery review reference).
+verify_native_cloud_stable_admission_file() {
+  [[ $# -eq 3 ]] || return 1
+  local approval="$1" expected="$2" evidence="$3"
+  [[ "$evidence" =~ ^https://github\.com/OXY7O/KAORI/issues/(5117|6295)#issuecomment-[1-9][0-9]*$ ]] || return 1
+  [[ -f "$approval" && ! -L "$approval" && -s "$approval" &&
+     "$(readlink -f -- "$approval")" = "$approval" &&
+     "$(stat -c %u:%a:%h "$approval")" = "$(id -u):600:1" ]] || return 1
+  cmp -s -- "$approval" <(printf '%s %s\n' "$expected" "$evidence")
+}
+
+# Future stable caller must already hold the existing lifecycle lock and
+# independently establish production approval and recovery evidence. The
+# fence is intentionally not cleared here, even if subsequent work fails.
+begin_native_cloud_stable_transition() {
+  [[ $# -eq 6 ]] || fail 'exact stable transition intent required'
+  local evidence="$6" intent marker
+  [[ "$EUID" = 0 && "$KAORI_STATE_DIR" = /var/lib/kaori/targets/kaori-app-cloud/deploy-state &&
+     "$KAORI_RELEASE_ENV_FILE" = "$KAORI_STATE_DIR/candidate-release.env" &&
+     "$(readlink -- "/proc/$/fd/8")" = "$KAORI_STATE_DIR/native-lifecycle.lock" ]] &&
+    flock -n 8 || fail 'private Cloud lifecycle lock required'
+  require_qualified
+  intent=$(native_cloud_stable_intent_identity "${@:1:5}") || fail 'stable intent identity differs'
+  verify_native_cloud_stable_admission_file \
+    /etc/kaori/targets/kaori-app-cloud/native-cloud-stable-admission "$intent" "$evidence" ||
+    fail 'independent production admission required'
+  for marker in native-stable-transition-pending native-upgrade-transition native-physical-checkpoint-pending \
+    native-physical-checkpoint-captured native-physical-restore-proof-attempted native-physical-restore-proof-verified \
+    native-physical-recovery-pointer native-physical-recovery-lineage; do
+    [[ ! -e "$KAORI_STATE_DIR/$marker" && ! -L "$KAORI_STATE_DIR/$marker" ]] ||
+      fail 'unresolved native transition; preserve state'
+  done
+  record "$KAORI_STATE_DIR/native-stable-transition-pending" "$intent $evidence"
+}
+
 upgrade_native_cloud_candidate() {
   local cloud_upgrade_authorized=false
   local next_image="${next_identity[0]}" next_sha="${next_identity[1]}" next_version="${next_identity[2]}"

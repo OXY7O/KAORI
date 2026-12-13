@@ -155,6 +155,8 @@ exec 8<>"$lock"
 flock -n 8 || fail 'another qualification lifecycle action is active'
 source "$SCRIPT_DIR/native-preflight.sh" "${preflight_identity[@]}"
 [[ "$lock" = "$KAORI_STATE_DIR/native-lifecycle.lock" ]] || fail 'locked target changed during preflight'
+[[ ! -e "$KAORI_STATE_DIR/native-stable-transition-pending" && ! -L "$KAORI_STATE_DIR/native-stable-transition-pending" ]] ||
+  fail 'pending stable transition; independent disposition required'
 [[ "$fresh_install_authorized" != true || "$authorized_install_target" = "$project" ]] ||
   fail 'Installation authorization target changed during preflight'
 fail() { printf 'ABORT: native server lifecycle: %s\n' "$*" >&2; exit 1; }

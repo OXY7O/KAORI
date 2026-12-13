@@ -97,3 +97,109 @@ def test_noncanonical_candidate_receipt_is_rejected(tmp_path: Path, fault: str) 
     assert not result.stdout
     if fault != 'absent':
         assert receipt.read_text(encoding='utf-8') == content
+
+
+@pytest.mark.parametrize(
+    'fault',
+    [
+        'valid',
+        'wrong-project',
+        'wrong-stable',
+        'wrong-rc',
+        'wrong-source',
+        'wrong-image',
+        'wrong-main',
+        'wrong-profile',
+        'wrong-cluster',
+        'wrong-checkpoint',
+        'wrong-run',
+        'wrong-attempt',
+        'foreign-evidence',
+        'dev-policy',
+        'extra-line',
+        'symlink',
+        'public-mode',
+        'hardlink',
+        'missing',
+    ],
+)
+def test_production_intent_matches_private_exact_admission(tmp_path: Path, fault: str) -> None:
+    script = r"""
+set -Eeuo pipefail
+source "$1"
+policy="$2"
+fault="$3"
+project=kaori-app-cloud
+sha=$(printf 'a%.0s' {1..40})
+image=ghcr.io/oxy7o/kaori@sha256:$(printf 'b%.0s' {1..64})
+version=v0.3.0-rc.27
+stable=0.3.0
+main=$(printf 'c%.0s' {1..40})
+profile=$(printf 'd%.0s' {1..64})
+cluster=12345678-1234-1234-1234-123456789abc
+checkpoint=$(printf 'e%.0s' {1..64})
+run=1234
+attempt=1
+evidence=https://github.com/OXY7O/KAORI/issues/6295#issuecomment-1234
+original=$(native_cloud_stable_intent_identity "$stable" "$main" "$checkpoint" "$run" "$attempt")
+[[ "$original" = "production $project $sha $image $version $stable $main $profile $cluster $checkpoint $run $attempt" ]]
+(umask 077; printf '%s %s\n' "$original" "$evidence" > "$policy")
+case "$fault" in
+  valid) ;;
+  wrong-project) project=kaori-app-uat-test ;;
+  wrong-stable) stable=0.4.0 ;;
+  wrong-rc) version=v0.3.0-rc.26 ;;
+  wrong-source) sha=$(printf 'f%.0s' {1..40}) ;;
+  wrong-image) image=ghcr.io/oxy7o/kaori@sha256:$(printf 'f%.0s' {1..64}) ;;
+  wrong-main) main=$(printf 'f%.0s' {1..40}) ;;
+  wrong-profile) profile=$(printf 'f%.0s' {1..64}) ;;
+  wrong-cluster) cluster=12345678-1234-1234-1234-123456789abd ;;
+  wrong-checkpoint) checkpoint=$(printf 'f%.0s' {1..64}) ;;
+  wrong-run) run=1235 ;;
+  wrong-attempt) attempt=2 ;;
+  foreign-evidence) evidence=https://github.com/OXY7O/KAORI/issues/1#issuecomment-1234 ;;
+  dev-policy) printf '%s %s %s %s\n' "$profile" "$profile" "$cluster" "$evidence" > "$policy" ;;
+  extra-line) printf '\n' >> "$policy" ;;
+  symlink) mv "$policy" "$policy.real"; ln -s "$policy.real" "$policy" ;;
+  public-mode) chmod 644 "$policy" ;;
+  hardlink) ln "$policy" "$policy.link" ;;
+  missing) rm "$policy" ;;
+  *) exit 99 ;;
+esac
+expected=$(native_cloud_stable_intent_identity "$stable" "$main" "$checkpoint" "$run" "$attempt") || exit 1
+verify_native_cloud_stable_admission_file "$policy" "$expected" "$evidence" || exit 1
+"""
+    result = subprocess.run(
+        [
+            'bash',
+            '-c',
+            script,
+            'stable-intent',
+            str(ROOT / 'deploy/server/native-upgrade.sh'),
+            str(tmp_path / 'admission'),
+            fault,
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=10,
+    )
+    assert result.returncode == (0 if fault == 'valid' else 1), result.stderr
+
+
+def test_pending_stable_transition_blocks_existing_entrypoints() -> None:
+    server = ROOT / 'deploy/server'
+    lifecycle = (server / 'native-lifecycle.sh').read_text(encoding='utf-8')
+    dispatcher = (server / 'native-cloud-delivery.sh').read_text(encoding='utf-8')
+    upgrade = (server / 'native-upgrade.sh').read_text(encoding='utf-8')
+    marker = 'native-stable-transition-pending'
+    assert lifecycle.index('flock -n 8') < lifecycle.index(marker)
+    assert lifecycle.index(marker) < lifecycle.index('require_qualified()')
+    assert dispatcher.count(marker) == 2
+    transition = upgrade.split('begin_native_cloud_stable_transition() {', 1)[1].split('\n}\n', 1)[0]
+    assert transition.index('flock -n 8') < transition.index('require_qualified')
+    assert transition.index('verify_native_cloud_stable_admission_file') < transition.index('record ')
+    assert 'native-cloud-stable-admission' in transition
+    assert 'native-cloud-upgrade-admission' not in transition
+    assert 'rm --' not in transition
+    assert 'begin_native_cloud_stable_transition' not in lifecycle + dispatcher
