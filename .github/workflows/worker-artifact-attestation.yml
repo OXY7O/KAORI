@@ -1,6 +1,7 @@
 name: Worker artifact attestation (#6394)
 
-# Bounded local-UAT evidence only. No application release or runtime admission.
+# Bounded local-UAT evidence only. Verify signatures already issued by run 49067417634.
+# Original signer implementation is retained at eb6c987; no new registry writes.
 on:
   push:
     branches:
@@ -11,8 +12,7 @@ on:
 permissions:
   contents: read
   actions: read
-  packages: write
-  id-token: write
+  packages: read
 
 jobs:
   attest:
@@ -87,8 +87,8 @@ jobs:
           set -Eeuo pipefail
           sbom_sha="sha256:$(sha256sum evidence/worker-sbom.spdx.json | cut -d ' ' -f1)"
           jq -n --arg image "$IMAGE_REF" --arg source "$SOURCE_SHA" --arg profile "$PROFILE_SHA" \
-            --arg config "$CONFIG_ID" --arg sbom "$sbom_sha" --arg signer_sha "$GITHUB_SHA" \
-            --arg invocation "https://github.com/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT" '
+            --arg config "$CONFIG_ID" --arg sbom "$sbom_sha" --arg signer_sha "eb6c98779b39dd9da0ae65c8147700cc2e7abcbf" \
+            --arg invocation "https://github.com/OXY7O/KAORI/actions/runs/49067417634/attempts/1" '
             {
               schema: "kaori.automation.worker_registry_qualification.v1",
               evidenceKind: "retrospective-registry-qualification",
@@ -108,21 +108,6 @@ jobs:
               mutationAuthorized: false
             }' > evidence/worker-registry-qualification.json
 
-      - name: Sign registry subject and attest verified evidence
-        shell: bash
-        run: |
-          set -Eeuo pipefail
-          cosign() {
-            docker run --rm --user 0:0 \
-              --env ACTIONS_ID_TOKEN_REQUEST_TOKEN --env ACTIONS_ID_TOKEN_REQUEST_URL \
-              --env DOCKER_CONFIG=/root/.docker \
-              --volume "$DOCKER_CONFIG:/root/.docker:ro" \
-              --volume "$PWD/evidence:/workspace:ro" "$COSIGN_IMAGE" "$@"
-          }
-          cosign sign --yes "$IMAGE_REF"
-          cosign attest --yes --type spdxjson --predicate /workspace/worker-sbom.spdx.json "$IMAGE_REF"
-          cosign attest --yes --type custom --predicate /workspace/worker-registry-qualification.json "$IMAGE_REF"
-
       - name: Verify signature and both attestations
         shell: bash
         run: |
@@ -132,23 +117,25 @@ jobs:
             docker run --rm --user 0:0 --env DOCKER_CONFIG=/root/.docker \
               --volume "$DOCKER_CONFIG:/root/.docker:ro" "$COSIGN_IMAGE" "$@"
           }
-          args=(--certificate-identity "$identity" --certificate-oidc-issuer https://token.actions.githubusercontent.com)
+          args=(--certificate-identity "$identity" --certificate-oidc-issuer https://token.actions.githubusercontent.com --certificate-github-workflow-sha eb6c98779b39dd9da0ae65c8147700cc2e7abcbf)
           cosign verify "${args[@]}" "$IMAGE_REF" > evidence/signature-verification.json
           cosign verify-attestation "${args[@]}" --type spdxjson "$IMAGE_REF" > evidence/sbom-verification.json
           cosign verify-attestation "${args[@]}" --type custom "$IMAGE_REF" > evidence/qualification-verification.json
           for kind in sbom qualification; do
-            jq -r '.payload // empty' "evidence/$kind-verification.json" |
+            jq -r 'if type == "array" then .[] else . end | .payload // .dsseEnvelope.payload // empty' "evidence/$kind-verification.json" |
               while IFS= read -r payload; do
                 printf '%s' "$payload" | base64 -d
                 printf '\n'
               done > "evidence/$kind-statements.jsonl"
             test -s "evidence/$kind-statements.jsonl"
           done
+          echo "Decoded both attestation statements"
           jq -s -e --slurpfile expected evidence/worker-sbom.spdx.json '
             any(.[]; .predicateType == "https://spdx.dev/Document" and .predicate == $expected[0])
           ' evidence/sbom-statements.jsonl >/dev/null
+          echo "SPDX predicate exact match: PASS"
           jq -s -e --slurpfile expected evidence/worker-registry-qualification.json '
-            any(.[]; .predicate == $expected[0])
+            any(.[]; .predicateType == "https://cosign.sigstore.dev/attestation/v1" and ((.predicate.Data | fromjson) == $expected[0]))
           ' evidence/qualification-statements.jsonl >/dev/null
           echo "Registry subject, signature, SBOM and retrospective qualification: PASS" >> "$GITHUB_STEP_SUMMARY"
           echo "Not original build-time SLSA provenance or runtime/target admission." >> "$GITHUB_STEP_SUMMARY"
