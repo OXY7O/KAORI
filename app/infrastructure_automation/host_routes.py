@@ -420,6 +420,7 @@ def credential_draft(connection_id: int, host_id) -> ResponseReturnValue:
         url_for('platform_operations.infrastructure_automation.index', tab='plans', connection_id=connection_id)
     )
 
+
 def _checker_candidates(connection_id: int, checker_id: int):
     """Only current local-operation records on this exact connection; bounded and metadata-only."""
     policy, target, revision = ScopeAccessPolicy, AutomationCredentialScopeTarget, ScopeAccessPolicyRevision
