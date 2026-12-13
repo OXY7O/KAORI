@@ -9,6 +9,7 @@ from datetime import UTC, datetime
 from typing import Unpack
 from uuid import UUID
 
+from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from sqlalchemy import select, text
 from sqlalchemy.exc import SQLAlchemyError
@@ -432,5 +433,5 @@ def _stage_remote_facts_started(
             ):
                 raise AutomationPilotDenied('Worker start authority changed before commit')
         return fingerprint
-    except (AttributeError, OSError, RuntimeError, SQLAlchemyError, TypeError, ValueError):
+    except (AttributeError, InvalidSignature, OSError, RuntimeError, SQLAlchemyError, TypeError, ValueError):
         return None

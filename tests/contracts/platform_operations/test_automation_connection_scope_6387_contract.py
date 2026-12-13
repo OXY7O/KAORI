@@ -163,8 +163,8 @@ def test_selector_route_preserves_tab_and_scopes_queries(monkeypatch, public_tab
     assert captured['page'] == 2
     assert captured['per_page'] == 10
     assert captured['selection_only'] is True
-    assert captured['can_inventory'] is True
-    assert captured['can_jobs'] is False
+    assert captured['access'].can_inventory is True
+    assert captured['access'].can_jobs is False
 
 
 @pytest.mark.parametrize(

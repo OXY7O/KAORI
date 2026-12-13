@@ -120,8 +120,8 @@ def test_provider_inventory_evidence_is_permission_scoped_and_non_executable():
     projection = (ROOT / 'app/infrastructure_automation/kubernetes/inventory_receipt.py').read_text()
     template = (ROOT / 'app/templates/infrastructure_automation/_lifecycle_workspace.html').read_text()
     assert (
-        "'inventory_store': committed_inventory_receipt_review(selected).presentation() if can_inventory else None"
-        in workspace
+        "'inventory_store':committed_inventory_receipt_review(selected).presentation()ifaccess.can_inventoryelseNone"
+        in ''.join(workspace.split())
     )
     assert 'data-kaori-inventory-store-evidence' in template
     assert '{% if not details.can_inventory %}' in template
@@ -139,7 +139,8 @@ def test_remote_review_posture_is_jobs_permission_scoped_and_non_authorizing():
     projection = (ROOT / 'app/infrastructure_automation/remote_review_posture.py').read_text()
     template = (ROOT / 'app/templates/infrastructure_automation/_lifecycle_workspace.html').read_text()
     assert (
-        "'remote_review': committed_remote_review_posture(selected).presentation() if can_jobs else None" in workspace
+        "'remote_review':committed_remote_review_posture(selected).presentation()ifaccess.can_jobselseNone"
+        in ''.join(workspace.split())
     )
     assert '{% if details.can_jobs and details.remote_review %}' in template
     assert 'data-kaori-remote-review-evidence' in template
