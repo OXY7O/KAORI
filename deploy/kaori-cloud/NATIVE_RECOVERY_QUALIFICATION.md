@@ -130,3 +130,40 @@ sanitized phase, time and evidence identifiers only; keep operational
 payloads, credentials, shares, and detailed custody records private.
 This plan neither authorizes an online checkpoint nor replaces the
 existing one-shot bounded upgrade and independent rollback contract.
+
+## Next native implementation adoption and stable rehearsal (#6412)
+
+The successful RC.27 to RC.28 automatic DEV upgrade does not admit a
+different deployment implementation. The fixed root dispatcher checks its
+own exact reviewed bytes against the requested signed candidate checkout;
+the candidate's native upgrade guard then compares the installed artifact
+source with that candidate. The original qualification still binds the
+installed runtime. The operator approval binds the candidate implementation,
+configuration and provider identity before writer drain.
+
+The current guard rejects changes to
+`scripts/environment-credential-preflight.sh` and
+`deploy/server/release-state.sh`. These are the two additional paths in
+#6383 and #6389 respectively; refreshing only the dispatcher or approval
+receipt does not make the current candidate guard accept those paths.
+Do not weaken the existing path policy or use the read-only host doctor
+as an upgrade mechanism. Any separately reviewed implementation adoption
+must account for the exact installed and candidate identities, the changed
+paths, independent recovery custody and rollback before deployment. Pause
+automatic staging and confirm no active delivery before merging
+deployment-sensitive changes.
+
+The source-only adoption contract exercises real Git path matching in
+temporary repositories, without a remote, credentials, Docker, release tags
+or a host. It establishes which candidate source changes the existing
+guard admits, not actual runtime compatibility or operator authorization.
+
+**Preserve the first official stable product release v0.3.0.** Production
+readiness rehearsal must be confined to isolated disposable fixtures or a
+separately authorized nonpublic qualification pair using non-release
+identities. Do not dispatch the production release workflow, promote to
+main, create the official stable tag or alias, publish a stable release,
+or change the effective production runtime for a rehearsal. Synthetic
+fixture versions are not release artifacts. Human UAT, independent
+recovery, exact implementation admission and explicit final stable release
+authorization remain separate gates.
