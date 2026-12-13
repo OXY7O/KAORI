@@ -79,6 +79,13 @@ def index() -> ResponseReturnValue:
                 and current_user.has_permission('secrets_pki.view')
                 and current_user.has_permission('secrets_pki.use_automation_credential')
                 else None,
+                can_check_access=tab == 'lifecycle'
+                and local_security_review_enabled()
+                and can_inventory
+                and all(
+                    current_user.has_permission(permission)
+                    for permission in ('roles.manage', 'users.manage', 'secrets_pki.view')
+                ),
                 can_request_drafts=tab == 'lifecycle'
                 and local_security_review_enabled()
                 and all(

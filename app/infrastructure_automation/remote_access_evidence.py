@@ -38,7 +38,11 @@ def review_remote_access_evidence(
     *, actor_user_id: int, connection_id: int, assignment_id: int, now: datetime
 ) -> RemoteAccessEvidence | None:
     return _review_remote_access_evidence(
-        actor_user_id=actor_user_id, connection_id=connection_id, assignment_id=assignment_id, now=now, source_only=False
+        actor_user_id=actor_user_id,
+        connection_id=connection_id,
+        assignment_id=assignment_id,
+        now=now,
+        source_only=False,
     )
 
 

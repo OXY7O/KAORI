@@ -325,6 +325,10 @@ def _review_credential_grant_approval(
         or not lock_explicit_permissions(approver_user_id, {'roles.manage', 'users.manage'})
     ):
         return None
+    if source_only and not lock_explicit_permissions(
+        approver_user_id, {'integrations.manage', 'inventory.view', 'secrets_pki.view'}
+    ):
+        return None
     policy = db.session.execute(
         select(ScopeAccessPolicy)
         .where(ScopeAccessPolicy.id == policy_id)
@@ -488,7 +492,11 @@ def review_current_credential_grant(
     *, actor_user_id: int, connection_id: int, assignment_id: int, now: datetime
 ) -> CurrentCredentialGrant | None:
     return _review_current_credential_grant(
-        actor_user_id=actor_user_id, connection_id=connection_id, assignment_id=assignment_id, now=now, source_only=False
+        actor_user_id=actor_user_id,
+        connection_id=connection_id,
+        assignment_id=assignment_id,
+        now=now,
+        source_only=False,
     )
 
 
@@ -597,7 +605,11 @@ def review_remote_credential_draft(
     *, actor_user_id: int, connection_id: int, assignment_id: int, now: datetime
 ) -> RemoteCredentialDraftReview | None:
     return _review_remote_credential_draft(
-        actor_user_id=actor_user_id, connection_id=connection_id, assignment_id=assignment_id, now=now, source_only=False
+        actor_user_id=actor_user_id,
+        connection_id=connection_id,
+        assignment_id=assignment_id,
+        now=now,
+        source_only=False,
     )
 
 

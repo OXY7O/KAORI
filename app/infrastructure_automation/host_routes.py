@@ -7,17 +7,21 @@ from hmac import compare_digest
 
 from flask import Blueprint, abort, current_app, redirect, render_template, request, url_for
 from flask.typing import ResponseReturnValue
-from flask_login import current_user
+from flask_login import current_user, login_fresh
+from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 
+from app.access.authentication.mfa.service import has_recent_kaori_admission
 from app.access.rbac.decorators import permission_required
 from app.access.scoped_grants import ScopedGrantRejected, ScopeGrantValidity
 from app.extensions.db import db
 from app.infrastructure_automation.credential_grants import (
     CredentialGrantIntent,
+    approve_source_only_credential_grant,
     request_automation_credential_grant,
     request_remote_credential_grant_draft,
 )
+from app.infrastructure_automation.credential_scope_target import CREDENTIAL_USE_PERMISSION, READ_ONLY_FACTS_OPERATION
 from app.infrastructure_automation.host_enrollment import (
     enroll_host_for_connection,
     get_enrollment_connection,
@@ -27,6 +31,7 @@ from app.infrastructure_automation.host_enrollment import (
     update_host_for_connection,
 )
 from app.infrastructure_automation.host_forms import (
+    AutomationCredentialCheckerForm,
     AutomationCredentialDraftForm,
     AutomationHostEditForm,
     AutomationHostEnrollmentForm,
@@ -38,9 +43,17 @@ from app.infrastructure_automation.host_registry import (
     require_ansible_connection,
 )
 from app.infrastructure_automation.kubernetes.inventory_document import is_source_only_inventory_preparation
+from app.infrastructure_automation.kubernetes.source_policy import PROFILE_KEY, SOURCE_CANDIDATE_SHA
 from app.infrastructure_automation.pilot_access_progress import draft_selection_guard
 from app.infrastructure_automation.security_review import AutomationSecurityReviewDenied, local_security_review_enabled
-from app.models.automation import AutomationHostAccessBinding
+from app.infrastructure_automation.ssh_trust_lifecycle import (
+    SSHTrustTransitionDenied,
+    latest_host_trust_revision,
+    record_source_only_console_trust,
+)
+from app.models.automation import AutomationHostAccessBinding, AutomationHostAsset, AutomationInventoryAssignment
+from app.models.scope_access import AutomationCredentialScopeTarget, ScopeAccessPolicy, ScopeAccessPolicyRevision
+from app.models.user import User
 from app.platform_operations.notifications.service import queue_transient_feedback, record_operational_activity
 
 bp = Blueprint('infrastructure_automation_hosts', __name__)
@@ -405,4 +418,138 @@ def credential_draft(connection_id: int, host_id) -> ResponseReturnValue:
         )
     return redirect(
         url_for('platform_operations.infrastructure_automation.index', tab='plans', connection_id=connection_id)
+    )
+
+def _checker_candidates(connection_id: int, checker_id: int):
+    """Only current local-operation records on this exact connection; bounded and metadata-only."""
+    policy, target, revision = ScopeAccessPolicy, AutomationCredentialScopeTarget, ScopeAccessPolicyRevision
+    now = datetime.now(UTC)
+    return db.session.execute(
+        select(policy, target, revision, AutomationHostAsset.name, User.username)
+        .select_from(policy)
+        .join(target, target.policy_id == policy.id)
+        .join(revision, (revision.policy_id == policy.id) & (revision.revision_number == policy.current_revision))
+        .join(AutomationInventoryAssignment, AutomationInventoryAssignment.id == target.assignment_id)
+        .join(AutomationHostAsset, AutomationHostAsset.id == AutomationInventoryAssignment.host_id)
+        .join(AutomationHostAccessBinding, AutomationHostAccessBinding.assignment_id == target.assignment_id)
+        .join(User, User.id == policy.principal_user_id)
+        .where(
+            policy.scope_level == 'automation_credential',
+            policy.permission_key == CREDENTIAL_USE_PERMISSION,
+            policy.principal_user_id != checker_id,
+            revision.requested_by_user_id != checker_id,
+            target.ansible_connection_id == connection_id,
+            AutomationInventoryAssignment.integration_instance_id == connection_id,
+            AutomationInventoryAssignment.enabled.is_(True),
+            AutomationInventoryAssignment.host_id == target.host_id,
+            AutomationHostAsset.lifecycle_status == 'registered',
+            User.account_is_active.is_(True),
+            User.deleted_at.is_(None),
+            target.host_revision == AutomationHostAccessBinding.host_revision,
+            target.reference_fingerprint == AutomationHostAccessBinding.reference_fingerprint,
+            target.profile_key == PROFILE_KEY,
+            target.source_revision == SOURCE_CANDIDATE_SHA,
+            target.operation_key == READ_ONLY_FACTS_OPERATION,
+            revision.lifecycle_status.in_(('draft', 'active')),
+            revision.effective_from <= now,
+            revision.effective_until > now,
+        )
+        .order_by(AutomationHostAsset.name, policy.id)
+        .limit(33)
+    ).all()
+
+
+@bp.route('/<int:connection_id>/access-checker', methods=['GET', 'POST'])
+@permission_required('integrations.manage')
+@permission_required('inventory.view')
+@permission_required('secrets_pki.view')
+@permission_required('roles.manage')
+@permission_required('users.manage')
+def access_checker(connection_id: int) -> ResponseReturnValue:
+    """Local authenticated checker only; no identity, proof or authority upload."""
+    if not local_security_review_enabled():
+        abort(404)
+    checker_id = int(current_user.id)
+    connection = get_enrollment_connection(connection_id)
+    if connection is None or not is_source_only_inventory_preparation(connection):
+        abort(404)
+    form = AutomationCredentialCheckerForm()
+    candidates = _checker_candidates(connection_id, checker_id)
+    if len(candidates) > 32:
+        abort(409)
+    rows = []
+    for policy, target, revision, host_name, principal_name in candidates:
+        latest = latest_host_trust_revision(target.assignment_id)
+        rows.append(
+            {
+                'policy_id': policy.id,
+                'revision': revision.revision_number,
+                'requester_id': revision.requested_by_user_id,
+                'host': host_name,
+                'principal': principal_name,
+                'state': revision.lifecycle_status,
+                'expires': revision.effective_until,
+                'trust_revision': latest.revision_number if latest else 0,
+                'trust_available': latest is None or latest.lifecycle_status == 'revoked',
+            }
+        )
+    fresh = login_fresh() and has_recent_kaori_admission(current_user, now=datetime.now(UTC))
+    if request.method == 'GET':
+        return render_template(
+            'infrastructure_automation/access_checker.html',
+            connection=connection,
+            rows=rows,
+            form=form,
+            fresh=fresh,
+        )
+    if not form.validate_on_submit():
+        abort(400)
+    if not fresh:
+        abort(403)
+    selected = next(
+        (row for row in rows if row['policy_id'] == form.policy_id.data and row['revision'] == form.revision.data),
+        None,
+    )
+    if selected is None:
+        abort(409)
+    action = form.operation.data
+    if action == 'approve' and selected['state'] != 'draft':
+        abort(409)
+    if action == 'trust' and (
+        selected['state'] != 'active'
+        or not selected['trust_available']
+        or selected['trust_revision'] != form.trust_revision.data
+    ):
+        abort(409)
+    # The authenticated session owns the checker identity. Writers start a
+    # fresh governed transaction and recheck scope, roles, proof and revisions.
+    db.session.rollback()
+    try:
+        if action == 'approve':
+            approve_source_only_credential_grant(
+                policy_id=selected['policy_id'], approver_user_id=checker_id, expected_revision=selected['revision']
+            )
+        else:
+            record_source_only_console_trust(
+                policy_id=selected['policy_id'],
+                requester_id=selected['requester_id'],
+                verifier_id=checker_id,
+                expected_revision=selected['trust_revision'],
+                expected_policy_revision=selected['revision'],
+            )
+    except (ScopedGrantRejected, SSHTrustTransitionDenied, AutomationSecurityReviewDenied, SQLAlchemyError):
+        db.session.rollback()
+        queue_transient_feedback(
+            status='warning',
+            title='Access preparation not recorded',
+            message='Independent evidence, current scope and checker authority must all qualify.',
+        )
+    else:
+        queue_transient_feedback(
+            status='success',
+            title='Access preparation recorded',
+            message='The connection remains disabled. Independent runtime admission is still required.',
+        )
+    return redirect(
+        url_for('platform_operations.infrastructure_automation_hosts.access_checker', connection_id=connection_id)
     )
