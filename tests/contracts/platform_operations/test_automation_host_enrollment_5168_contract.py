@@ -154,8 +154,13 @@ def test_edit_and_retire_http_routes_are_permission_guarded_and_retire_is_post_o
     assert 'GET' in edit.methods and 'POST' in edit.methods
     assert 'GET' not in retire.methods and 'POST' in retire.methods
     source = (ROOT / 'app/infrastructure_automation/host_routes.py').read_text()
-    assert source.count("@permission_required('integrations.manage')") == 3
-    assert source.count("@permission_required('inventory.view')") == 3
+    assert source.count("@permission_required('integrations.manage')") == 4
+    assert source.count("@permission_required('inventory.view')") == 4
+    draft = endpoints['platform_operations.infrastructure_automation_hosts.credential_draft']
+    assert 'POST' in draft.methods and 'GET' not in draft.methods
+    assert "@permission_required('secrets_pki.use_automation_credential')" in source
+    assert "@permission_required('roles.manage')" in source
+    assert "@permission_required('users.manage')" in source
     edit_template = (ROOT / 'app/templates/infrastructure_automation/host_edit.html').read_text()
     shared = (ROOT / 'app/templates/infrastructure_automation/host_enrollment.html').read_text()
     retirement = (ROOT / 'app/templates/infrastructure_automation/_host_retirement.html').read_text()

@@ -230,6 +230,7 @@ def build_automation_workspace(
     can_jobs: bool = False,
     can_inventory: bool = False,
     access_actor_id: int | None = None,
+    can_request_drafts: bool = False,
 ) -> dict[str, Any]:
     """Return a permission-scoped, server-paginated operational projection."""
     search = _bounded_query(query)
@@ -295,7 +296,9 @@ def build_automation_workspace(
             if can_inventory
             else None,
             'inventory_store': committed_inventory_receipt_review(selected).presentation() if can_inventory else None,
-            'pilot_access': committed_pilot_access_progress(selected, actor_id=access_actor_id)
+            'pilot_access': committed_pilot_access_progress(
+                selected, actor_id=access_actor_id, can_request_drafts=can_request_drafts
+            )
             if can_inventory and access_actor_id is not None
             else None,
             'can_jobs': can_jobs,

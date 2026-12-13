@@ -8,6 +8,7 @@ from flask_login import current_user
 
 from app.access.rbac.decorators import permission_required
 from app.common.http import htmx_target, is_htmx_request
+from app.infrastructure_automation.security_review import local_security_review_enabled
 from app.infrastructure_automation.workspace import (
     automation_connection_count,
     build_automation_overview,
@@ -78,6 +79,12 @@ def index() -> ResponseReturnValue:
                 and current_user.has_permission('secrets_pki.view')
                 and current_user.has_permission('secrets_pki.use_automation_credential')
                 else None,
+                can_request_drafts=tab == 'lifecycle'
+                and local_security_review_enabled()
+                and all(
+                    current_user.has_permission(permission)
+                    for permission in ('roles.manage', 'users.manage', 'jobs.execute')
+                ),
             )
     except ValueError:
         abort(404)

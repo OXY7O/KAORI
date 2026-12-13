@@ -125,6 +125,16 @@ def _request_credential_grant(
             raise ScopedGrantRejected('Grant intent is invalid.')
         if allow_source_only_preparation:
             begin_security_review_transaction()
+        if allow_source_only_preparation:
+            required = {
+                actor_user_id: {'roles.manage', 'users.manage'},
+            }
+            required.setdefault(principal_user_id, set()).update(
+                {CREDENTIAL_USE_PERMISSION, 'secrets_pki.view', 'inventory.view', 'jobs.execute'}
+            )
+            for user_id, permissions in sorted(required.items()):
+                if not lock_explicit_permissions(user_id, permissions):
+                    raise ScopedGrantRejected('Grant actors are unavailable.')
         require_scope_grant_administrator(actor_user_id)
         for permission in (CREDENTIAL_USE_PERMISSION, 'secrets_pki.view', 'inventory.view', 'jobs.execute'):
             require_scope_grant_principal(principal_user_id, permission)
@@ -188,6 +198,33 @@ def _request_credential_grant(
         )
         if not qualified:
             raise ScopedGrantRejected('Grant target is unavailable.')
+        if allow_source_only_preparation:
+            # The local advisory lock and exact target locks are already held.
+            # Reject overlapping current records, including older host revisions.
+            existing = db.session.scalar(
+                select(ScopeAccessPolicy.id)
+                .join(AutomationCredentialScopeTarget, AutomationCredentialScopeTarget.policy_id == ScopeAccessPolicy.id)
+                .join(
+                    ScopeAccessPolicyRevision,
+                    (ScopeAccessPolicyRevision.policy_id == ScopeAccessPolicy.id)
+                    & (ScopeAccessPolicyRevision.revision_number == ScopeAccessPolicy.current_revision),
+                )
+                .where(
+                    ScopeAccessPolicy.principal_user_id == principal_user_id,
+                    ScopeAccessPolicy.permission_key == CREDENTIAL_USE_PERMISSION,
+                    ScopeAccessPolicy.scope_level == 'automation_credential',
+                    AutomationCredentialScopeTarget.ansible_connection_id == intent.connection_id,
+                    AutomationCredentialScopeTarget.assignment_id == assignment.id,
+                    AutomationCredentialScopeTarget.source_revision == target.source_revision,
+                    AutomationCredentialScopeTarget.operation_key == target.operation_key,
+                    ScopeAccessPolicyRevision.lifecycle_status.in_(('draft', 'active')),
+                    ScopeAccessPolicyRevision.effective_from < ends,
+                    ScopeAccessPolicyRevision.effective_until > starts,
+                )
+                .limit(1)
+            )
+            if existing is not None:
+                raise ScopedGrantRejected('An overlapping credential record already exists.')
         revision = ScopeAccessPolicyRevision()
         revision.policy = policy
         revision.revision_number = 1

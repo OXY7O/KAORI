@@ -1177,6 +1177,11 @@ def test_source_only_credential_draft_persists_without_authority(request, monkey
     assert Notification.query.count() == 1
     db.session.remove()
     policy = writer(**kwargs, allow_source_only_preparation=True)
+    policy_id = policy.id
+    db.session.remove()
+    with pytest.raises(scoped_grants.ScopedGrantRejected, match='overlapping'):
+        writer(**kwargs, allow_source_only_preparation=True)
+    policy = db.session.get(ScopeAccessPolicy, policy_id)
     target = db.session.get(AutomationCredentialScopeTarget, policy.id)
     assert target is not None
     assert policy.current_revision == 1
@@ -1243,3 +1248,53 @@ def test_pilot_access_grant_record_is_principal_and_operation_scoped(binding_sto
     assert _grant_record(binding, actor_id=actor, **remote) == 'No Current Record'
     assert _grant_record(binding, actor_id=actor, **expired) == 'No Current Record'
     assert policy.revisions[0].lifecycle_status == 'draft'
+
+
+@pytest.mark.parametrize('remote', [False, True])
+@pytest.mark.parametrize('store_fixture', ['binding_store', 'activation_store'])
+def test_authenticated_pilot_draft_handler_records_exact_self_scope(request, monkeypatch, remote, store_fixture):
+    from inspect import unwrap
+    from types import SimpleNamespace
+    from uuid import UUID
+
+    from app.infrastructure_automation import host_routes
+    from app.infrastructure_automation.pilot_access_progress import draft_selection_guard
+
+    store = request.getfixturevalue(store_fixture)
+    actor, _, intent, _ = _credential_request(store)
+    monkeypatch.setenv('APP_ENV', 'development')
+    monkeypatch.setenv('KAORI_LOCAL_AUTOMATION_SECURITY_REVIEW', '1')
+    monkeypatch.setitem(current_app.config, 'APP_ENV', 'development')
+    monkeypatch.setitem(current_app.config, 'WTF_CSRF_ENABLED', False)
+    if store_fixture == 'binding_store':
+        monkeypatch.setattr(credential_grants, 'begin_security_review_transaction', lambda: None)
+    connection = db.session.get(IntegrationInstance, intent.connection_id)
+    connection.enabled = False
+    connection.readiness_status = 'validation_required'
+    connection.metadata_json = dict(connection.metadata_json, execution_enabled=False, mutation_authorized=False)
+    db.session.commit()
+    binding = AutomationHostAccessBinding.query.one()
+    guard = draft_selection_guard(
+        binding, actor_id=actor, connection_id=intent.connection_id, host_id=intent.host_id
+    )
+    db.session.remove()
+    monkeypatch.setattr(host_routes, 'current_user', SimpleNamespace(id=actor))
+    monkeypatch.setattr(host_routes, 'url_for', lambda *args, **kwargs: '/plans')
+    monkeypatch.setattr(host_routes, 'queue_transient_feedback', lambda **kwargs: None)
+    handler = unwrap(host_routes.credential_draft)
+    with current_app.test_request_context(
+        '/credential-draft', method='POST', data={'operation': 'remote' if remote else 'local', 'guard': guard}
+    ):
+        response = handler(intent.connection_id, UUID(intent.host_id))
+    assert response.status_code == 302
+    target = AutomationCredentialScopeTarget.query.one()
+    policy = db.session.get(ScopeAccessPolicy, target.policy_id)
+    assert policy.principal_user_id == actor
+    assert policy.revisions[0].requested_by_user_id == actor
+    assert policy.revisions[0].lifecycle_status == 'draft'
+    assert policy.revisions[0].approved_by_user_id is None
+    assert target.source_revision == (REMOTE_CANDIDATE_SHA if remote else SOURCE_CANDIDATE_SHA)
+    assert target.operation_key == (REMOTE_PLAYBOOK if remote else READ_ONLY_FACTS_OPERATION)
+    assert Notification.query.filter_by(event_type='access_scope_grant_requested').count() == 1
+    assert SecretCredentialIssuerRevision.query.count() == AutomationHostTrustRevision.query.count() == 0
+    assert db.session.get(IntegrationInstance, intent.connection_id).enabled is False
