@@ -32,6 +32,11 @@
     'execution_scope': 'Worker and inventory admission required.',
     'approval': 'Plan and independent approval required.'
 }.get(next_gate.key, 'Qualification evidence required.') if next_gate else 'Independent Run authorization required.' %}
+{% set capability_metadata = [
+    'Profile · Kubernetes Lifecycle / Kubespray',
+    source_posture.source_label,
+    'Execution · Blocked'
+] %}
 {% set capability_metrics = [
     {'icon': 'git-commit', 'tone': 'normal' if source_posture.source_checked else 'critical', 'label': 'Verified Source Files', 'value': source_posture.checked_files or 0, 'description': 'Committed Git object verification.'},
     {'icon': 'scan-search', 'tone': 'normal' if review_ready else 'warning', 'label': 'Review Gates', 'value': kubespray_preflight.review_verified_gates ~ '/' ~ kubespray_preflight.review_required_gates, 'description': 'Source and host evidence.'},
@@ -76,7 +81,7 @@
                 'Qualified Gates',
                 kubespray_preflight.verified_gates ~ ' / ' ~ kubespray_preflight.required_gates,
                 coverage_percent,
-                [source_posture.source_label, 'Execution · Blocked'],
+                capability_metadata,
                 capability_metrics,
                 'Execution Blocked',
                 gate_summary,

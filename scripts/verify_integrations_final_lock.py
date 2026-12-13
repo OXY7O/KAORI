@@ -73,7 +73,11 @@ def main() -> int:
         require(
             'capability_readiness.render(' in source, f'{relative}: must render shared capability readiness', errors
         )
-        metadata = source.split('{% set capability_metadata = [', 1)[1].split('] %}', 1)[0]
+        metadata_definition = re.search(r'{%\s*set capability_metadata = \[(.*?)\]\s*%}', source, re.DOTALL)
+        if metadata_definition is None:
+            errors.append(f'{relative}: readiness metadata must use the shared Profile list')
+            continue
+        metadata = metadata_definition.group(1)
         require(
             'Profile · ' in metadata,
             f'{relative}: readiness metadata must expose one concise Profile identity',
@@ -117,10 +121,18 @@ def main() -> int:
     )
     feature_contracts = read('app/integrations/observability/metrics_source/query_profiles/feature_contracts.py')
     storage_parsing = read('app/kubernetes/analytics/storage/parsing.py')
+    setup_reference = read('app/templates/integrations/components/_provider_setup_reference.html')
+    require(
+        'components/workspace_tabs.html' in setup_reference
+        and 'workspace_tabs.render(tabs, prefix=prefix, aria_label=aria_label, modal=true)' in setup_reference,
+        'Shared provider setup navigation must render the shared modal tabs',
+        errors,
+    )
     for token in (
         'Minimum Metrics Validation Example',
         'Open Metrics Examples',
-        'components/workspace_tabs.html',
+        'integrations/components/_provider_setup_reference.html',
+        'setup_reference.navigation(',
         "('identity', 'Prometheus / Thanos Identity', 'fingerprint')",
         "('filesystem', 'Node Filesystem Relabel', 'hard-drive')",
         'externalLabels:',
@@ -498,7 +510,7 @@ def main() -> int:
         'app/templates/integrations/orchestration/container_orchestrator/providers/kubernetes/partials/_minimum_validation_rbac.html'
     )
     require(
-        'components/workspace_tabs.html' in rbac and 'workspace_tabs.render(' in rbac,
+        'integrations/components/_provider_setup_reference.html' in rbac and 'setup_reference.navigation(' in rbac,
         'Minimum Validation RBAC modal must use shared tabs',
         errors,
     )
@@ -1005,6 +1017,8 @@ def main() -> int:
             'app/templates/integrations/storage/object_storage/providers/minio/partials/_detail_validation.html'
         ),
     }
+    action_button = read('app/templates/components/action_button.html')
+    shared_submit = action_button.partition('{% macro validation_submit(')[2].partition('endmacro')[0]
     for provider, source in validation_templates.items():
         require(
             f'{provider} Full Validation' in source,
@@ -1012,7 +1026,15 @@ def main() -> int:
             errors,
         )
         require(
-            'Run Full Validation' in source, f'{provider}: validation action must remain Run Full Validation', errors
+            (
+                'action_button.validation_submit(' in source
+                and 'components/action_button.html' in source
+                and "request_submit('Run Full Validation'," in shared_submit
+            )
+            if provider in {'Kubernetes', 'Alertmanager'}
+            else 'Run Full Validation' in source,
+            f'{provider}: validation action must remain Run Full Validation',
+            errors,
         )
         require(
             'capability_readiness.render(' in source,

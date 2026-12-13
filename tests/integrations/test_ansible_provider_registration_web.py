@@ -281,6 +281,8 @@ def test_choose_validate_save_manage_with_canonical_database(app):
     assert partial_recheck.status_code == 200
     assert b'id="ansible-connection-workspace"' not in partial_recheck.data
     assert b'id="ansible-validation-workspace"' in partial_recheck.data
+    assert 'Profile · Kubernetes Lifecycle / Kubespray' in partial_recheck.text
+    assert 'Execution · Blocked' in partial_recheck.text
     assert re.search(
         rb'id="ansible-validation-tab-badge"[^>]*hx-swap-oob="innerHTML"[^>]*>Source Checked',
         partial_recheck.data,

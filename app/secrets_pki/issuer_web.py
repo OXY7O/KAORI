@@ -14,7 +14,6 @@ from wtforms.validators import AnyOf, InputRequired, Length, NumberRange, Option
 
 from app.access.authentication.mfa.service import has_recent_kaori_admission
 from app.access.scoped_grants import ScopedGrantRejected, ScopeGrantValidity
-from app.infrastructure_automation.security_review import local_security_review_enabled
 from app.models.user import User
 from app.secrets_pki.issuer_authority import resolve_deployment_reference
 from app.secrets_pki.issuer_grants import IssuerGrantIntent, approve_issuer_grant, request_issuer_grant
@@ -38,6 +37,7 @@ from app.secrets_pki.issuer_preparation import (
     IssuerPreparationUnavailable,
     project_issuer_preparation,
 )
+from app.security.local_automation_review import local_security_review_enabled
 
 
 class IssuerPreparationForm(FlaskForm):

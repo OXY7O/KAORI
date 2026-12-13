@@ -21,7 +21,6 @@ from sqlalchemy.orm import load_only
 from app.access.scope_policy import CredentialIssuerScope, ScopeAdmission, evaluate_exact_issuer_scope
 from app.common.credential_version_proof import canonical_statement
 from app.extensions.db import db
-from app.infrastructure_automation.security_review import local_security_review_enabled
 from app.integrations.secrets_management.secrets_pki.providers.issuer_transit import (
     TransitIssuerObservation,
     decode_transit_signature,
@@ -47,6 +46,7 @@ from app.secrets_pki.issuer_authority import (
     resolve_custody_authority,
     resolve_deployment_authority,
 )
+from app.security.local_automation_review import local_security_review_enabled
 
 _REQUEST = 'secrets_pki.request_credential_issuer'
 _APPROVE = 'secrets_pki.approve_credential_issuer'
