@@ -156,3 +156,33 @@ silent fallback. The initial activation overlay is not a runtime cutover.
 ## 6. First application ENV relocation: Report storage (#5532)
 
 Follow [REPORT_RUNTIME.md](REPORT_RUNTIME.md) for the admitted canonical local runtime delivery: separate read-only AppRoles, exact versions, independent Archive and native rollback. Historical migration steps are not steady-state procedures.
+
+## Independent credential issuer authority delivery (#5245)
+
+The portable VS Code editor projection can optionally attach a pre-existing,
+operator-designated Docker local volume named
+`<exact-portable-project>_issuer_authority`. The volume must have labels
+`io.kaori.role=issuer-authority-public-v1` and
+`io.kaori.project=<exact-portable-project>`, local scope and driver, and no
+custom driver options. Absence leaves the normal editor configuration unchanged.
+The host operator observes the volume and projects it only into the workspace
+at `/run/kaori/issuer-authority`, read-only and with copy disabled.
+A foreign or incorrectly designated volume fails closed. Do not edit the
+generated Compose file or give the application Docker access.
+
+This is artifact delivery only. The volume must contain only root-owned,
+non-group/world-writable public pin and canonical signed receipt files, never
+private signing keys, provider tokens, unseal shares or raw credentials. The
+independent deployment owner must qualify the exact target, native Transit key,
+owner/checker and custody, then publish current receipts using the approved
+external signing and atomic publication boundary in the issuer architecture.
+Do not populate a fixture pin or create a second provider. Application-side
+signature, freshness, scope and actual read-only mount verification remain
+mandatory. The mount is not evidence of issuer enrollment or execution authority.
+
+Existing portable installations still require the reviewed exact source
+transition and editor recreation procedure before adopting a changed adapter.
+Do not repin or bypass that guard, reinstall the provider, or recreate data
+volumes to add this optional mount. Actual volume publication, mount readback,
+independent signer, Transit key provisioning and issuer enrollment are separate
+operator-owned prerequisites; this increment does not perform them.
