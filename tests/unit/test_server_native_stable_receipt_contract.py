@@ -430,6 +430,7 @@ def test_stable_commit_preserves_history_and_releases_fence_last() -> None:
     source = (ROOT / 'deploy/server/native-upgrade.sh').read_text(encoding='utf-8')
     commit = source.split('commit_native_cloud_stable_qualification() {', 1)[1].split('\n}\n', 1)[0]
     begin = source.split('begin_native_cloud_stable_transition() {', 1)[1].split('\n}\n', 1)[0]
+    persist = source.split('persist_native_cloud_stable_qualification() {', 1)[1].split('\n}\n', 1)[0]
     assert 'native-cloud-upgrade-history-$3/completed' in begin
     assert begin.index('native-cloud-upgrade-history-$3/completed') < begin.index('record ')
     for gate in (
@@ -441,13 +442,105 @@ def test_stable_commit_preserves_history_and_releases_fence_last() -> None:
         'verify_native_application_release_env',
         'verify_all',
     ):
-        assert commit.index(gate) < commit.index('record "$history/production-intent"')
-    assert commit.index('record "$history/new-qualification"') < commit.index('mv -T -- "$receipt" "$qualified"')
-    assert commit.index('mv -T -- "$receipt" "$qualified"') < commit.index('record "$history/completed"')
-    assert commit.index('record "$history/completed"') < commit.index('mv -T -- "$pending_stable"')
-    assert 'rm -- "$pending_stable"' not in commit
+        assert commit.index(gate) < commit.index('persist_native_cloud_stable_qualification')
+    assert persist.index('record "$history/new-qualification"') < persist.index('mv -T -- "$receipt" "$qualified"')
+    assert persist.index('mv -T -- "$receipt" "$qualified"') < persist.index('record "$history/completed"')
+    assert persist.index('record "$history/completed"') < persist.index('mv -T -- "$pending_stable"')
+    assert 'rm -- "$pending_stable"' not in persist
     assert 'native-cloud-upgrade-history-' not in commit
     assert ' migrate' not in commit
     assert 'commit_native_cloud_stable_qualification' not in (
         ROOT / 'deploy/server/native-lifecycle.sh'
     ).read_text(encoding='utf-8')
+
+
+@pytest.mark.parametrize(
+    'fault',
+    [
+        'valid',
+        'existing-history',
+        'changed-marker',
+        'intent-record',
+        'recovery-record',
+        'edge-record',
+        'qualification-record',
+        'qualification-move',
+        'marker-remove',
+        'completion-record',
+        'fence-move',
+    ],
+)
+def test_stable_persistence_never_releases_fence_on_partial_commit(tmp_path: Path, fault: str) -> None:
+    script = r"""
+set -Eeuo pipefail
+source "$1"
+KAORI_STATE_DIR="$2/state"
+history="$2/history"
+fault="$3"
+umask 077
+mkdir -m 700 "$KAORI_STATE_DIR" "$history"
+qualified="$KAORI_STATE_DIR/native-qualified"
+pending_stable="$KAORI_STATE_DIR/native-stable-transition-pending"
+echo original > "$qualified"
+echo original > "$history/previous-qualification"
+echo 'intent evidence' > "$pending_stable"
+markers=(native-physical-checkpoint-pending native-physical-checkpoint-captured
+  native-physical-restore-proof-attempted native-physical-restore-proof-verified
+  native-physical-recovery-pointer native-physical-recovery-lineage)
+for marker in "${markers[@]}"; do
+  echo "$marker" > "$KAORI_STATE_DIR/$marker"
+  cp "$KAORI_STATE_DIR/$marker" "$history/$marker"
+done
+case "$fault" in
+  existing-history) echo prior > "$history/completed" ;;
+  changed-marker) echo foreign > "$KAORI_STATE_DIR/native-physical-checkpoint-captured" ;;
+esac
+fail() { echo "$*" >&2; exit 1; }
+record() {
+  case "$fault:${1##*/}" in
+    intent-record:production-intent|recovery-record:recovery-admission|edge-record:edge-admission|\
+    qualification-record:new-qualification|completion-record:completed) fail injected ;;
+  esac
+  (set -o noclobber; printf '%s\n' "$2" > "$1") || fail 'fixture record collision'
+}
+mv() {
+  case "$fault:${!#}" in
+    "qualification-move:$qualified"|"fence-move:$history/native-stable-transition-pending") return 1 ;;
+  esac
+  command mv "$@"
+}
+rm() {
+  if [[ "$fault" = marker-remove && "${!#}" = "$KAORI_STATE_DIR/native-physical-checkpoint-captured" ]]; then
+    return 1
+  fi
+  command rm "$@"
+}
+persist_native_cloud_stable_qualification "$history" stable intent evidence recovery edge
+"""
+    result = subprocess.run(
+        [
+            'bash',
+            '-c',
+            script,
+            'stable-persistence',
+            str(ROOT / 'deploy/server/native-upgrade.sh'),
+            str(tmp_path),
+            fault,
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=10,
+    )
+    state = tmp_path / 'state'
+    history = tmp_path / 'history'
+    assert result.returncode == (0 if fault == 'valid' else 1), result.stderr
+    assert (history / 'previous-qualification').read_text(encoding='utf-8') == 'original\n'
+    assert (state / 'native-stable-transition-pending').exists() == (fault != 'valid')
+    if fault == 'valid':
+        assert (state / 'native-qualified').read_text(encoding='utf-8') == 'stable\n'
+        assert (history / 'completed').read_text(encoding='utf-8') == 'stable\n'
+        assert (history / 'native-stable-transition-pending').read_text(encoding='utf-8') == 'intent evidence\n'
+        assert not list(state.glob('native-physical-*'))
+    elif fault in ('existing-history', 'changed-marker', 'intent-record', 'recovery-record', 'edge-record'):
+        assert (state / 'native-qualified').read_text(encoding='utf-8') == 'original\n'

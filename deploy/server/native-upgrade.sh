@@ -400,11 +400,46 @@ render_native_cloud_stable_qualification() {
 # The caller must hold the lifecycle lock and have established fresh recovery,
 # exact runtime verification and independent edge evidence. No public action
 # invokes this helper. Never replay a partially committed transaction.
+# Internal storage phase, invoked only after the production commit gates.
+# Existing record() uses the no-overwrite native history convention.
+persist_native_cloud_stable_qualification() {
+  local history="$1" stable_binding="$2" intent="$3" evidence="$4" recovery_evidence="$5" edge_evidence="$6"
+  local marker receipt pending_stable="$KAORI_STATE_DIR/native-stable-transition-pending"
+  local -a markers=(native-physical-checkpoint-pending native-physical-checkpoint-captured
+    native-physical-restore-proof-attempted native-physical-restore-proof-verified
+    native-physical-recovery-pointer native-physical-recovery-lineage)
+  for marker in new-qualification completed production-intent recovery-admission edge-admission native-stable-transition-pending; do
+    [[ ! -e "$history/$marker" && ! -L "$history/$marker" ]] || fail 'stable commit already attempted'
+  done
+  cmp -s "$pending_stable" <(printf '%s %s\n' "$intent" "$evidence") ||
+    fail 'pending production intent differs'
+  for marker in "${markers[@]}"; do
+    cmp -s "$KAORI_STATE_DIR/$marker" "$history/$marker" || fail 'physical marker changed before commit'
+  done
+  record "$history/production-intent" "$intent $evidence"
+  record "$history/recovery-admission" "$recovery_evidence"
+  record "$history/edge-admission" "$edge_evidence"
+  record "$history/new-qualification" "$stable_binding"
+  receipt=$(mktemp "$KAORI_STATE_DIR/.native-qualified.XXXXXX") || fail 'qualification temp unavailable'
+  printf '%s\n' "$stable_binding" > "$receipt" || fail 'qualification write failed'
+  chmod 600 "$receipt" || fail 'qualification permissions failed'
+  mv -T -- "$receipt" "$qualified" || fail 'qualification replacement failed'
+  for marker in "${markers[@]}"; do
+    cmp -s "$KAORI_STATE_DIR/$marker" "$history/$marker" || fail 'physical marker changed during commit'
+    rm -- "$KAORI_STATE_DIR/$marker" || fail 'physical marker archive incomplete'
+  done
+  record "$history/completed" "$stable_binding"
+  # Release the pending fence last. No ordinary replay of a partial commit.
+  cmp -s "$pending_stable" "$history/production-intent" || fail 'pending intent changed during commit'
+  mv -T -- "$pending_stable" "$history/native-stable-transition-pending" ||
+    fail 'pending intent archive incomplete'
+}
+
 commit_native_cloud_stable_qualification() {
-  [[ $# -eq 8 ]] || fail 'exact stable commit inputs required'
+  [[ $# -eq 10 ]] || fail 'exact stable commit inputs required'
   local stable_version="$1" rc_tag="$2" main_sha="$3" prior_proof="$4" fresh_proof="$5"
-  local run_id="$6" run_attempt="$7" evidence="$8"
-  local marker history rc_binding stable_binding intent rc_profile receipt file
+  local run_id="$6" run_attempt="$7" evidence="$8" recovery_evidence="$9" edge_evidence="${10}"
+  local marker history rc_binding stable_binding intent rc_profile file
   local pending_stable="$KAORI_STATE_DIR/native-stable-transition-pending"
   [[ "$EUID" = 0 && "$project" = kaori-app-cloud &&
      "$KAORI_STATE_DIR" = /var/lib/kaori/targets/kaori-app-cloud/deploy-state &&
@@ -433,12 +468,14 @@ commit_native_cloud_stable_qualification() {
   # This separate root-owned policy binds the actual fresh proof. A matching
   # line is not evidence of recovery by itself; the caller must verify the
   # linked independent recovery and edge acceptance before invoking commit.
+  [[ "$evidence" != "$recovery_evidence" && "$evidence" != "$edge_evidence" && "$recovery_evidence" != "$edge_evidence" ]] ||
+    fail 'distinct production, recovery and edge evidence required'
   verify_native_cloud_stable_admission_file \
     /etc/kaori/targets/kaori-app-cloud/native-cloud-stable-recovery-admission \
-    "$intent $fresh_proof" "$evidence" || fail 'fresh independent recovery admission required'
+    "$intent $fresh_proof" "$recovery_evidence" || fail 'fresh independent recovery admission required'
   verify_native_cloud_stable_admission_file \
     /etc/kaori/targets/kaori-app-cloud/native-cloud-stable-edge-admission \
-    "$intent $fresh_proof" "$evidence" || fail 'independent edge admission required'
+    "$intent $fresh_proof" "$edge_evidence" || fail 'independent edge admission required'
   verify_native_cloud_stable_recovery_lineage "$history" "$prior_proof" "$fresh_proof" "$rc_binding" ||
     fail 'fresh recovery lineage differs'
   local -a markers=(native-physical-checkpoint-pending native-physical-checkpoint-captured
@@ -457,26 +494,8 @@ commit_native_cloud_stable_qualification() {
   verify_native_application_release_env "${app[@]}"
   observe || fail 'provider unavailable before stable commit'
   verify_all
-  for marker in new-qualification completed production-intent; do
-    [[ ! -e "$history/$marker" && ! -L "$history/$marker" ]] || fail 'stable commit already attempted'
-  done
-  record "$history/production-intent" "$intent $evidence"
-  record "$history/new-qualification" "$stable_binding"
-  receipt=$(mktemp "$KAORI_STATE_DIR/.native-qualified.XXXXXX") || fail 'qualification temp unavailable'
-  printf '%s\n' "$stable_binding" > "$receipt"
-  chmod 600 "$receipt"
-  mv -T -- "$receipt" "$qualified"
-  for marker in "${markers[@]}"; do
-    cmp -s "$KAORI_STATE_DIR/$marker" "$history/$marker" || fail 'physical marker changed during commit'
-    rm -- "$KAORI_STATE_DIR/$marker"
-  done
-  record "$history/completed" "$stable_binding"
-  # The pending fence is released last, by moving the original intent into
-  # immutable history. Any interrupted step before this remains fenced.
-  cmp -s "$pending_stable" "$history/production-intent" || fail 'pending intent changed during commit'
-  [[ ! -e "$history/native-stable-transition-pending" && ! -L "$history/native-stable-transition-pending" ]] ||
-    fail 'stable pending history already exists'
-  mv -T -- "$pending_stable" "$history/native-stable-transition-pending"
+  persist_native_cloud_stable_qualification "$history" "$stable_binding" "$intent" "$evidence" \
+    "$intent $fresh_proof $recovery_evidence" "$intent $fresh_proof $edge_evidence"
 }
 
 upgrade_native_cloud_candidate() {
