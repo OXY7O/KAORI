@@ -46,3 +46,169 @@ def test_invalid_challenge_digest_denied_before_provider(sqlite_app, monkeypatch
     intent = issuer_lifecycle.IssuerApprovalIntent(_SCOPE, digest, 1, 'invalid')
     with pytest.raises(issuer_lifecycle.IssuerLifecycleDenied):
         issuer_lifecycle.approve_issuer_enrollment(actor_id=2, intent=intent, inspection_token='fixture-only')
+
+
+@pytest.mark.parametrize(
+    ('operation', 'failure', 'status'),
+    [
+        ('enroll', 'disabled', 404),
+        ('enroll', 'missing_authority', 404),
+        ('enroll', 'expired_session', 403),
+        ('enroll', 'http', 403),
+        ('enroll', 'wrong_actor', 403),
+        ('enroll', 'stale', 409),
+        ('approve', 'wrong_challenge', 409),
+        ('grant_owner', 'wrong_actor', 403),
+        ('grant_approve', 'stale', 409),
+        ('revoke', 'wrong_actor', 403),
+    ],
+)
+def test_local_issuer_caller_denies_before_writer(sqlite_app, monkeypatch, operation, failure, status):
+    from types import SimpleNamespace
+
+    from flask import current_app
+    from werkzeug.exceptions import HTTPException
+
+    from app.secrets_pki import issuer_web
+
+    app = current_app
+    app.config.update(SECRET_KEY='fixture-only', WTF_CSRF_ENABLED=False)
+    authority = SimpleNamespace(
+        scope=_SCOPE,
+        source_owner_id=1,
+        checker_id=2,
+        expires_at=datetime.now(UTC) + timedelta(minutes=10),
+    )
+    actor = SimpleNamespace(id=2 if operation in ('approve', 'revoke') else 1)
+    projection = {
+        'admin': failure != 'wrong_actor',
+        'owner': failure != 'wrong_actor',
+        'checker': failure != 'wrong_actor',
+        'revoker': failure != 'wrong_actor',
+        'grants': [],
+        'state': 'draft' if operation in ('approve', 'revoke') else 'not_recorded',
+        'revision': 1 if operation in ('approve', 'revoke') else 0,
+        'challenge': {'digest': 'b' * 64} if operation == 'approve' else None,
+    }
+    monkeypatch.setattr(issuer_web, 'local_issuer_workflow_available', lambda: failure != 'disabled')
+    monkeypatch.setattr(issuer_web, 'current_user', actor)
+    monkeypatch.setattr(
+        issuer_web,
+        'resolve_deployment_reference',
+        lambda *args, **kwargs: None if failure == 'missing_authority' else authority,
+    )
+    monkeypatch.setattr(issuer_web, 'begin_issuer_transaction', lambda: None)
+    monkeypatch.setattr(issuer_web, 'require_local_issuer_preparation', lambda scope: None)
+    monkeypatch.setattr(issuer_web, '_projection', lambda *args: projection)
+    monkeypatch.setattr(issuer_web, 'login_fresh', lambda: True)
+    monkeypatch.setattr(issuer_web, 'has_recent_kaori_admission', lambda *args, **kwargs: failure != 'expired_session')
+    for writer in (
+        'request_issuer_grant',
+        'approve_issuer_grant',
+        'request_issuer_enrollment',
+        'approve_issuer_enrollment',
+        'revoke_issuer_enrollment',
+    ):
+        monkeypatch.setattr(issuer_web, writer, lambda **kwargs: pytest.fail('Writer reached on denial'))
+    data = {
+        'deployment_ref': _SCOPE.deployment_ref,
+        'operation': operation,
+        'revision': '9' if failure == 'stale' else str(projection['revision']),
+        'challenge': 'c' * 64,
+        'inspection_token': 'fixture-only',
+        'signature': 'fixture-only',
+    }
+    with app.test_request_context(
+        '/issuer-preparation',
+        method='POST',
+        data=data,
+        base_url='http://localhost' if failure == 'http' else 'https://localhost',
+    ):
+        with pytest.raises(HTTPException) as denial:
+            issuer_web.issuer_preparation_response()
+        assert denial.value.code == status
+
+
+def test_local_issuer_owner_delegates_exact_scope_and_session_identity(sqlite_app, monkeypatch):
+    from types import SimpleNamespace
+
+    from flask import current_app
+
+    from app.secrets_pki import issuer_web
+
+    app = current_app
+    app.config.update(SECRET_KEY='fixture-only', WTF_CSRF_ENABLED=False)
+    authority = SimpleNamespace(
+        scope=_SCOPE,
+        source_owner_id=1,
+        checker_id=2,
+        expires_at=datetime.now(UTC) + timedelta(minutes=10),
+    )
+    monkeypatch.setattr(issuer_web, 'local_issuer_workflow_available', lambda: True)
+    monkeypatch.setattr(issuer_web, 'current_user', SimpleNamespace(id=1))
+    monkeypatch.setattr(issuer_web, 'resolve_deployment_reference', lambda *args, **kwargs: authority)
+    monkeypatch.setattr(issuer_web, 'begin_issuer_transaction', lambda: None)
+    monkeypatch.setattr(issuer_web, 'require_local_issuer_preparation', lambda scope: None)
+    monkeypatch.setattr(
+        issuer_web,
+        '_projection',
+        lambda *args: {
+            'admin': False,
+            'owner': True,
+            'checker': False,
+            'revoker': False,
+            'grants': [],
+            'state': 'not_recorded',
+            'revision': 0,
+            'challenge': None,
+        },
+    )
+    monkeypatch.setattr(issuer_web, 'login_fresh', lambda: True)
+    monkeypatch.setattr(issuer_web, 'has_recent_kaori_admission', lambda *args, **kwargs: True)
+    monkeypatch.setattr(issuer_web, 'url_for', lambda *args, **kwargs: '/review')
+    calls = []
+    monkeypatch.setattr(issuer_web, 'request_issuer_enrollment', lambda **kwargs: calls.append(kwargs))
+    data = {
+        'deployment_ref': _SCOPE.deployment_ref,
+        'operation': 'enroll',
+        'revision': '0',
+        'inspection_token': 'fixture-only',
+        'actor_id': '999',
+        'provider_namespace': 'untrusted',
+        'mount': 'untrusted',
+    }
+    with app.test_request_context('/issuer-preparation', method='POST', data=data, base_url='https://localhost'):
+        response = issuer_web.issuer_preparation_response()
+    assert response.status_code == 302
+    assert response.headers['Cache-Control'] == 'no-store'
+    assert calls == [
+        {
+            'actor_id': 1,
+            'intent': issuer_lifecycle.IssuerEnrollmentIntent(_SCOPE, 0, authority.expires_at),
+            'inspection_token': 'fixture-only',
+            'local_preparation': True,
+        }
+    ]
+    assert 'fixture-only' not in response.get_data(as_text=True)
+
+
+def test_local_issuer_caller_missing_csrf_denied_before_authority(sqlite_app, monkeypatch):
+    from types import SimpleNamespace
+
+    from flask import current_app
+    from werkzeug.exceptions import HTTPException
+
+    from app.secrets_pki import issuer_web
+
+    current_app.config.update(SECRET_KEY='fixture-only', WTF_CSRF_ENABLED=True)
+    monkeypatch.setattr(issuer_web, 'local_issuer_workflow_available', lambda: True)
+    monkeypatch.setattr(issuer_web, 'current_user', SimpleNamespace(id=1))
+    monkeypatch.setattr(
+        issuer_web, 'resolve_deployment_reference', lambda *args, **kwargs: pytest.fail('Authority reached')
+    )
+    with current_app.test_request_context(
+        '/issuer-preparation', method='POST', data={'operation': 'grant_owner', 'deployment_ref': 'a' * 64}
+    ):
+        with pytest.raises(HTTPException) as denial:
+            issuer_web.issuer_preparation_response()
+        assert denial.value.code == 400

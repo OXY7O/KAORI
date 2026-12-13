@@ -1,0 +1,136 @@
+{% import "components/table.html" as table_ui %}
+{% import "components/section_link_button.html" as section_link_button %}
+{% import "components/table_registry.html" as registry_ui %}
+{% import "components/info_tip.html" as info_tip %}
+{% import "components/table_label.html" as table_label %}
+{% import "integrations/components/_workspace.html" as integration_ui %}
+{% import "integrations/components/_record_actions.html" as record_actions %}
+{% import "integrations/components/_record_detail_modal.html" as record_detail_modal %}
+{% import "integrations/components/_provider_capability_detail.html" as capability_detail %}
+{% from "integrations/components/_semantic_status.html" import integration_status %}
+{% set registry = operation_registry %}
+{% set pagination = registry.pagination %}
+{% set endpoint = "integrations.ansible_connection_detail" %}
+{% set path_params = {'instance_id': connection.id} %}
+{% set registry_id = "ansible-operation-registry" %}
+{% set loading_id = "ansible-operation-loading" %}
+<section id="ansible-operation-registry"
+         class="{{ integration_ui.section_shell_classes() }}"
+         data-kaori-ansible-capability-registry
+         data-kaori-capability-table-standard>
+    {% set header_actions %}
+        {% if registry.query %}
+            {{ registry_ui.clear_filters_link(endpoint, registry_id, loading_id, pagination.per_page,
+                        table_ui.action_classes() , query_params={'instance_id': connection.id, 'tab': 'validation', 'validation_view': 'capabilities'},
+            page_param='capability_page', per_page_param='capability_per_page') }}
+        {% endif %}
+        {{ table_label.metadata_label(registry.total_contracts ~ ' Capability Contracts') }}
+    {% endset %}
+    {% set header_guide = info_tip.render('ansible-capability-registry-guide', 'Capability Registry',
+            'Review committed source evidence and operation eligibility. Use View More for required evidence and the next action.',
+            items=['Source verification is not execution approval.', 'Preflight, Plan and infrastructure execution have independent qualification requirements.'],
+        placement='right', variant='guide') %}
+    {{ table_ui.inventory_block_header('blocks', 'Capability Registry',
+        'Operation Eligibility · Review required evidence and execution boundaries.',
+        loading_id, 'Refreshing Ansible Capability Registry', none,
+        header_actions=header_actions, title_extra=header_guide) }}
+    <div class="{{ integration_ui.filter_region_classes() }}">
+        {% call registry_ui.filter_form(endpoint, registry_id, loading_id, pagination.per_page,
+            page_param='capability_page', per_page_param='capability_per_page',
+            path_params=path_params, aria_label='Filter Ansible Capabilities') %}
+            <input type="hidden" name="tab" value="validation">
+            <input type="hidden" name="validation_view" value="capabilities">
+            <label class="block min-w-0">
+                <span class="{{ integration_ui.control_label_classes() }}">Search Capability</span>
+                {{ table_ui.search_field('capability_q', registry.query, 'Search capability or evidence...', id='ansible-capability-search') }}
+            </label>
+            <noscript>
+                <button type="submit" class="{{ table_ui.action_classes() }}">Search</button>
+            </noscript>
+        {% endcall %}
+    </div>
+    <div class="overflow-x-auto" data-kaori-capability-records>
+        <table class="{{ table_ui.table_classes('min-w-[560px]') }}">
+            <thead class="{{ table_ui.head_classes() }}">
+                <tr>
+                    <th scope="col" class="{{ table_ui.header_cell_classes() }}">Capability</th>
+                    <th scope="col" class="{{ table_ui.header_cell_classes() }}">Required Evidence</th>
+                    <th scope="col" class="{{ table_ui.header_cell_classes() }}">Status</th>
+                    <th scope="col" class="{{ table_ui.header_cell_classes(action=true) }}">Details</th>
+                </tr>
+            </thead>
+            <tbody class="{{ table_ui.body_classes() }}">
+                {% for row in registry.rows %}
+                    <tr class="{{ table_ui.row_classes() }}" data-kaori-capability-record>
+                        <td class="{{ table_ui.cell_classes() }}">{{ table_ui.title_cell(row.label, row.scope, icon='git-commit' if row.key == 'source-validation' else 'workflow') }}</td>
+                        <td class="{{ table_ui.cell_classes() }}"><span class="text-xs text-content-secondary">{{ row.reason }}</span></td>
+                        <td class="{{ table_ui.cell_classes() }}">{{ integration_status(row.status, row.status_label, display='text') }}</td>
+                        <td class="{{ table_ui.cell_classes(action=true) }}">{{ record_actions.view_more('ansible-capability-' ~ row.key, role='capability') }}</td>
+                    </tr>
+                {% else %}
+                    <tr>
+                        <td colspan="4" class="px-5 py-12 text-center">
+                            <p class="text-sm font-semibold text-content-primary">No matching capabilities</p>
+                            <p class="mt-2 text-xs text-content-secondary">Change the search or clear filters.</p>
+                        </td>
+                    </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    {{ registry_ui.footer(endpoint, registry_id, loading_id, pagination,
+        {'instance_id': connection.id, 'tab': 'validation', 'validation_view': 'capabilities', 'capability_q': registry.query},
+        pagination.allowed_per_page, resource_label='Capabilities', control_name='ansible-capability',
+        page_param='capability_page', per_page_param='capability_per_page', path_params=path_params,
+        noscript_submit=true) }}
+    {% for row in registry.rows %}
+        {% call record_detail_modal.render(
+            'ansible-capability-' ~ row.key, row.key, 'Ansible Capability Evidence',
+            row.label, row.scope ~ ' · Operation Eligibility',
+            icon='scan-search', size='standard',
+            footer_text='Committed evidence does not grant remote execution authority.'
+            ) %}
+            <div class="space-y-4" data-kaori-capability-modal-content>
+                {{ capability_detail.contract([('Provider', 'Ansible / Kubespray', '') , ('Scope', row.scope, ''), ('Qualification', row.status_label, ''), ('Execution Authority', 'Not Granted', '')],
+                row.status, row.status_label, 'normal' if row.status == 'ready' else ('warning' if row.status == 'pending' else 'critical'),
+                decision_title='Source Validation' if row.key == 'source-validation' else 'Operation Qualification',
+                decision_message=row.reason, icon='git-commit' if row.key == 'source-validation' else 'lock-keyhole') }}
+                {% if row.key == 'source-validation' %}
+                    {% call capability_detail.grouped_section('Source Verification Evidence', 'file-check-2',
+                        'data-kaori-ansible-source-verification-evidence',
+                        description='Registered Git objects and committed source-validation evidence.') %}
+                        {% call capability_detail.field('Source Status') %}
+                            {{ integration_status(source_posture.source_tone, source_posture.source_label, display='text') }}
+                            <p class="mt-1 text-xs leading-5 text-content-secondary">{{ source_posture.source_description }}</p>
+                        {% endcall %}
+                        {% call capability_detail.field('Verified Files', 'data-kaori-ansible-verified-files') %}
+                            {{ source_posture.checked_files or 0 }}
+                        {% endcall %}
+                        {% call capability_detail.field('Observed') %}
+                            {{ source_posture.observed_at or 'Not Recorded' }}
+                        {% endcall %}
+                        {% call capability_detail.field('Toolchain Compatibility') %}
+                            {{ source_posture.toolchain_label }}
+                        {% endcall %}
+                    {% endcall %}
+                {% else %}
+                    {% call capability_detail.grouped_section('Operational Decision', 'workflow',
+                        'data-kaori-provider-capability-operational-decision') %}
+                        {% call capability_detail.field('Required Evidence') %}
+                            {{ row.reason }}
+                        {% endcall %}
+                        {% call capability_detail.field('Next Action') %}
+                            Review the corresponding qualification gate in Preflight &amp; Plan and prepare required evidence in Infrastructure Automation.
+                        {% endcall %}
+                    {% endcall %}
+                    {% if current_user.is_authenticated and current_user.has_permission('integrations.manage') %}
+                        <div class="flex justify-end">
+                            {{ section_link_button.render(url_for('platform_operations.infrastructure_automation.index', connection_id=connection.id) , 'Open Infrastructure Automation', icon='arrow-right') }}
+                        </div>
+                    {% endif %}
+                {% endif %}
+                {{ capability_detail.boundary("Git source validation does not authorize SSH or Kubernetes mutation.") }}
+            </div>
+        {% endcall %}
+    {% endfor %}
+</section>

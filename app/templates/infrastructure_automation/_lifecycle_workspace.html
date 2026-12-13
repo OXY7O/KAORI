@@ -2,8 +2,11 @@
 {% import "components/info_tip.html" as info_tip %}
 {% import "components/loading_bar.html" as loading_bar %}
 {% import "components/table.html" as table_ui %}
+{% import "components/table_label.html" as table_label %}
 {% import "components/table_registry.html" as registry_ui %}
+{% import "integrations/components/_workspace.html" as integration_ui %}
 {% import "components/operational_section_card.html" as section_card %}
+{% import "components/resource_posture_grid.html" as resource_posture_grid %}
 {% import "components/section_intro.html" as section_intro %}
 {% from "integrations/components/_semantic_status.html" import integration_status %}
 {% import "components/workspace_tabs.html" as workspace_tabs %}
@@ -12,6 +15,7 @@
 {% set scope_id = selected_connection_id if active_tab not in ['overview', 'profiles'] else none %}
 {% set active_workspace = 'profiles' if active_tab == 'connections' else ('plans' if active_tab == 'lifecycle' else ('runs-evidence' if active_tab == 'executions' else active_tab)) %}
 {% set endpoint = "platform_operations.infrastructure_automation.index" %}
+{% set selecting_scope = selecting_scope|default(false) %}
 {% set top_tabs = [
     ('overview', 'Overview', 'layout-dashboard', none, url_for(endpoint, tab='overview')),
     ('inventory', 'Hosts & Inventories', 'server', none, url_for(endpoint, tab='inventory', connection_id=scope_id)),
@@ -25,69 +29,131 @@
 <section id="infrastructure-automation-results"
          class="min-w-0 space-y-6"
          aria-label="Infrastructure automation workspaces"
+         hx-sync="#infrastructure-automation-results:replace"
          data-kaori-infrastructure-automation-results>
-    <div class="relative min-w-0" data-kaori-automation-navigation>
+    <div class="{{ workspace_tabs.header_band_classes() }} relative"
+         data-kaori-page-navigation-header
+         data-kaori-automation-navigation>
         {{ workspace_tabs.render_navigation(top_tabs, active_workspace,
                 prefix='infrastructure-automation',
                 aria_label='Infrastructure Automation Workspaces',
                 hx_target='#infrastructure-automation-results',
                 hx_select='#infrastructure-automation-results',
-                hx_indicator='#infrastructure-automation-loading') }}
+                hx_indicator='#infrastructure-automation-loading',
+                header=true) }}
         <div class="pointer-events-none absolute inset-x-0 top-full">
             {{ loading_bar.render('infrastructure-automation-loading', label='Loading committed automation evidence') }}
         </div>
     </div>
     {% include "infrastructure_automation/_hero.html" %}
     <div class="space-y-5" data-kaori-automation-tab="{{ active_tab }}">
-        {% if active_tab == 'connections' %}
-            <div class="flex flex-wrap items-center justify-between gap-3">
-                {{ section_intro.render('Kubernetes Lifecycle', 'Kubespray · Ansible execution provider') }}
-                {{ section_link_button.render(url_for(endpoint, tab='profiles') , 'All Profiles', icon='arrow-left') }}
-            </div>
-        {% endif %}
-        {% if active_tab == 'overview' %}
+        {% if total_connections == 0 %}
+            {% with provider_prerequisite_icon='plug-zap',
+                provider_prerequisite_title='Connect Your First Automation Source',
+                provider_prerequisite_description='Register an automation source to access infrastructure automation workspaces.',
+                provider_prerequisite_steps=['Open Ansible Integrations', 'Choose Automation Profile', 'Validate and Register Source'],
+                provider_prerequisite_action_url=url_for('integrations.ansible'),
+                provider_prerequisite_action_label='Open Ansible Integrations',
+                provider_prerequisite_action_icon='plug-zap',
+                provider_prerequisite_permission='integrations.manage' %}
+                {% include "components/provider_prerequisite/_setup_blocker.html" %}
+            {% endwith %}
+        {% elif active_tab == 'overview' %}
             {% include "infrastructure_automation/_overview.html" %}
         {% elif active_tab == 'profiles' %}
             {% include "infrastructure_automation/_profiles.html" %}
         {% elif active_tab in ['patching', 'schedules', 'compliance'] %}
             {% include "infrastructure_automation/_planned_workspace.html" %}
-        {% elif active_tab == 'connections' %}
-            <div class="{{ section_card.shell_classes() }}"
-                 data-kaori-automation-connection-registry>
-                <header class="flex flex-wrap items-start justify-between gap-3 border-b border-outline-subtle p-4 sm:p-5">
-                    <div class="min-w-0">
-                        <div class="flex items-center gap-2">
-                            <h2 class="text-base font-semibold text-content-primary">Ansible Connections</h2>
-                            {{ info_tip.render('infrastructure-automation-kubespray-guide', 'Kubespray Lifecycle Ownership',
-                                                        'Ansible executes the Git-defined operation; KAORI reviews and correlates committed evidence.',
-                                                        [
-                                                        'Integration registration validates an immutable Git source, but does not prove trusted SSH access.',
-                                                        'The Kubernetes API owns actual Cluster and NodeInventory evidence after provisioning.',
-                                                        'Immutable Plan review does not grant Run approval. Separate worker trust, maker/checker and a change window are required.'
-                                                        ], variant='guide') }}
+        {% elif active_tab == 'connections' or selecting_scope %}
+            {% set registry_tab = active_workspace if selecting_scope else 'connections' %}
+            {% set destination_tab = active_workspace if selecting_scope else 'lifecycle' %}
+            {% set registry_params = {'tab': registry_tab, 'connection_id': selected_connection_id, 'choose_scope': '1' if selecting_scope else none} %}
+            {% set registry_environment = selected_environment|default('') %}
+            {% set destination_label = 'Hosts & Inventories' if active_tab == 'inventory' else ('Plans' if active_tab == 'lifecycle' else 'Runs & Evidence') %}
+            {% set registry_description = 'Select a connection to review ' ~ destination_label ~ ' in the chosen automation scope.' if selecting_scope else 'Review registered Ansible connections and their Kubernetes Lifecycle scope.' %}
+            {% if selecting_scope %}
+                <section class="{{ section_card.shell_classes() }}"
+                         aria-label="Connection Scope Summary"
+                         data-kaori-automation-selector-summary>
+                    <header class="flex flex-wrap items-center justify-between gap-3 px-5 py-4">
+                        <div class="flex min-w-0 items-center gap-3">
+                            <span class="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-kaori-soft text-kaori-primary"
+                                  aria-hidden="true">
+                                <i data-lucide="server-cog" class="h-5 w-5"></i>
+                            </span>
+                            <div class="min-w-0">
+                                <div class="flex flex-wrap items-center gap-2">
+                                    {% if selected_connection %}
+                                        <h2 class="text-base font-semibold text-content-primary">{{ selected_connection.name }}</h2>
+                                        <span data-kaori-automation-current-selection>
+                                            {{ table_label.metadata_label('Current Selection', icon='check-circle') }}
+                                        </span>
+                                    {% else %}
+                                        <h2 class="text-base font-semibold text-content-primary">No Connection Selected</h2>
+                                        {{ integration_status("warning", "Selection Required", display="text") }}
+                                    {% endif %}
+                                </div>
+                                <p class="mt-1 break-words text-xs text-content-secondary">Kubernetes Lifecycle · Ansible · {{ destination_label }}</p>
+                            </div>
                         </div>
-                        <p class="mt-1 text-xs leading-5 text-content-secondary">
-                            Select an Ansible connection to review its Kubespray inventory, readiness and execution evidence.
-                        </p>
+                    </header>
+                    {% set selector_metrics = [
+                                            ('server', 'Registered Connections', total_connections, 'All registered Ansible connections', 'info'),
+                                            ('list-filter', 'Matching Connections', pagination.total_items, 'Current search and environment filters', 'info'),
+                                            ('layers', 'Current Environment', (selected_connection.environment | environment_name) if selected_connection else 'Not Selected', 'Previous scope during selection', 'info' if selected_connection else 'unknown'),
+                                            ('shield-check', 'Execution Admission', 'Not Admitted', 'Selection does not authorize execution', 'warning')
+                                        ] %}
+                    <div class="border-t border-outline-subtle"
+                         data-kaori-automation-selector-posture>
+                        {{ resource_posture_grid.render(selector_metrics, columns=4) }}
                     </div>
-                    {% if total_connections == 0 %}
-                        {{ integration_status("warning", "Setup Required", display="text") }}
-                    {% else %}
-                        <a href="{{ url_for('integrations.ansible_new_connection') }}"
-                           class="{{ action_button.classes('secondary') }}">
-                            <i data-lucide="plus" class="h-4 w-4" aria-hidden="true"></i>
-                            Add Connection
-                        </a>
-                    {% endif %}
-                </header>
-                <div class="border-b border-outline-subtle p-4 sm:p-5">
+                </section>
+                {{ section_intro.render('Select Connection', 'Choose the automation scope for ' ~ destination_label ~ '.', 'automation-select-connection-heading') }}
+            {% endif %}
+            {% set connection_actions %}
+                {% if selected_query or registry_environment %}
+                    {{ registry_ui.clear_filters_link(endpoint, 'infrastructure-automation-results', 'infrastructure-automation-connections-loading',
+                                        pagination.per_page, action_button.classes('secondary') , query_params=registry_params, sync='#infrastructure-automation-results:replace') }}
+                {% endif %}
+                {% if selecting_scope and selected_connection_id %}
+                    <a href="{{ url_for(endpoint, tab=destination_tab, connection_id=selected_connection_id) }}"
+                       class="{{ action_button.classes('secondary') }}">
+                        <i data-lucide="arrow-left" class="h-4 w-4" aria-hidden="true"></i>
+                        Cancel
+                    </a>
+                {% elif not selecting_scope %}
+                    <a href="{{ url_for(endpoint, tab='profiles') }}"
+                       class="{{ action_button.classes('secondary') }}">
+                        <i data-lucide="arrow-left" class="h-4 w-4" aria-hidden="true"></i>
+                        All Profiles
+                    </a>
+                {% endif %}
+                <a href="{{ url_for('integrations.ansible_new_connection') }}"
+                   class="{{ action_button.classes('secondary') }}">
+                    <i data-lucide="plus" class="h-4 w-4" aria-hidden="true"></i>
+                    Add Connection
+                </a>
+            {% endset %}
+            <section class="{{ table_ui.block_classes() }}"
+                     aria-label="Ansible Connections"
+                     data-kaori-automation-connection-registry>
+                {{ table_ui.inventory_block_header('server-cog', 'Ansible Connections', registry_description,
+                                'infrastructure-automation-connections-loading', 'Loading Ansible connections', none, header_actions=connection_actions,
+                                result_count=pagination.total_items,
+                                guide=info_tip.render('infrastructure-automation-kubespray-guide', 'Kubespray Lifecycle Ownership',
+                                'Ansible executes the Git-defined operation; KAORI reviews and correlates committed evidence.',
+                                ['Source registration does not establish trusted SSH access.', 'Kubernetes API owns verified Cluster and NodeInventory evidence.', 'Plan review does not grant Run approval.'], placement='right', variant='guide') ) }}
+                <div class="{{ table_ui.inventory_filter_bar_classes() }}">
                     {% call registry_ui.filter_form(
                         'platform_operations.infrastructure_automation.index',
                         'infrastructure-automation-results',
-                        'infrastructure-automation-loading',
+                        'infrastructure-automation-connections-loading',
                         pagination.per_page,
-                        aria_label='Filter Ansible automation connections') %}
-                        <input type="hidden" name="tab" value="connections">
+                        aria_label='Filter Ansible automation connections', sync='#infrastructure-automation-results:replace') %}
+                        <input type="hidden" name="tab" value="{{ registry_tab }}">
+                        {% if selecting_scope %}
+                            <input type="hidden" name="choose_scope" value="1">
+                        {% endif %}
                         {% if selected_connection_id %}
                             <input type="hidden"
                                    name="connection_id"
@@ -96,263 +162,403 @@
                         <div class="min-w-0 flex-1">
                             <label for="automation-connection-search"
                                    class="{{ table_ui.filter_label_classes() }}">Search Connections</label>
-                            <input id="automation-connection-search"
-                                   type="search"
-                                   name="q"
-                                   value="{{ selected_query }}"
-                                   placeholder="Connection name"
-                                   class="{{ table_ui.filter_input_classes() }}"
-                                   autocomplete="off">
+                            {{ table_ui.search_field('q', selected_query, 'Search connection name...', id='automation-connection-search') }}
                         </div>
-                        {% if selected_query %}
-                            {{ registry_ui.clear_filters_link('platform_operations.infrastructure_automation.index',
-                                                        'infrastructure-automation-results',
-                                                        'infrastructure-automation-loading',
-                                                        pagination.per_page,
-                                                        action_button.classes('secondary') , query_params={'tab': 'connections', 'connection_id': selected_connection_id}) }}
-                        {% endif %}
+                        <div class="min-w-0 flex-1">
+                            <label for="automation-connection-environment"
+                                   class="{{ table_ui.filter_label_classes() }}">Environment</label>
+                            <select id="automation-connection-environment"
+                                    name="environment"
+                                    class="{{ table_ui.filter_select_classes() }}">
+                                <option value="" {% if not registry_environment %}selected{% endif %}>All Environments</option>
+                                {% for value, label in environment_options|default([]) %}
+                                    <option value="{{ value }}"
+                                            {% if registry_environment == value %}selected{% endif %}>{{ label }}</option>
+                                {% endfor %}
+                            </select>
+                        </div>
+                        <noscript>
+                            <button type="submit" class="{{ action_button.classes('secondary') }}">Apply Filters</button>
+                        </noscript>
                     {% endcall %}
                 </div>
                 <div class="overflow-x-auto">
-                    {% if total_connections == 0 %}
-                        {% with empty_state_icon='plug', empty_state_label='Setup Required',
-                            empty_state_title='No Ansible Connections',
-                            empty_state_description='Register an Ansible connection so KAORI can review its source, inventory and lifecycle evidence.',
-                            empty_state_action_url=url_for('integrations.ansible_new_connection'),
-                            empty_state_action_label='Register Connection', empty_state_action_icon='plus',
-                            empty_state_permission_granted=true %}
-                            {% include "components/states/_empty_state.html" %}
-                        {% endwith %}
-                    {% else %}
-                        <table class="{{ table_ui.table_classes('min-w-[660px]') }}">
-                            <thead class="{{ table_ui.head_classes() }}">
-                                <tr>
-                                    <th scope="col" class="{{ table_ui.header_cell_classes() }}">Ansible Connection</th>
-                                    <th scope="col" class="{{ table_ui.header_cell_classes() }}">Environment</th>
-                                    <th scope="col" class="{{ table_ui.header_cell_classes() }}">Profile</th>
-                                    <th scope="col" class="{{ table_ui.header_cell_classes() }}">Runtime</th>
-                                    <th scope="col" class="{{ table_ui.header_cell_classes(true) }}">Review</th>
+                    <table class="{{ table_ui.table_classes('min-w-[660px]') }}">
+                        <thead class="{{ table_ui.head_classes() }}">
+                            <tr>
+                                <th scope="col" class="{{ table_ui.header_cell_classes() }}">Ansible Connection</th>
+                                <th scope="col" class="{{ table_ui.header_cell_classes() }}">Environment</th>
+                                <th scope="col" class="{{ table_ui.header_cell_classes() }}">Profile</th>
+                                <th scope="col" class="{{ table_ui.header_cell_classes() }}">Runtime</th>
+                                <th scope="col" class="{{ table_ui.header_cell_classes(true) }}">{{ 'Select' if selecting_scope else 'Review' }}</th>
+                            </tr>
+                        </thead>
+                        <tbody class="{{ table_ui.body_classes() }}">
+                            {% for connection in connections %}
+                                <tr class="{{ table_ui.row_classes() }}">
+                                    <th scope="row" class="{{ table_ui.cell_classes() }}">
+                                        {{ table_ui.title_cell(connection.name, 'Current Selection' if selected_connection_id == connection.id else 'Ansible Connection', 'server-cog') }}
+                                    </th>
+                                    <td class="{{ table_ui.cell_classes() }}">
+                                        {{ table_label.metadata_label(connection.environment | environment_name , icon='layers') }}
+                                    </td>
+                                    <td class="{{ table_ui.cell_classes() }}">
+                                        <p class="text-sm font-semibold text-content-primary">Kubernetes Lifecycle</p>
+                                        <p class="mt-1 text-xs text-content-muted">Kubespray · Ansible</p>
+                                    </td>
+                                    <td class="{{ table_ui.cell_classes() }}">
+                                        {{ integration_status("warning", "Not Admitted", display="text") }}
+                                        <p class="mt-1 text-xs text-content-muted">Separate worker admission</p>
+                                    </td>
+                                    <td class="{{ table_ui.cell_classes(true) }}">
+                                        {% set href = url_for('platform_operations.infrastructure_automation.index', tab=destination_tab, connection_id=connection.id) %}
+                                        <a href="{{ href }}"
+                                           hx-get="{{ href }}"
+                                           hx-target="#infrastructure-automation-results"
+                                           hx-select="#infrastructure-automation-results"
+                                           hx-swap="outerHTML"
+                                           hx-push-url="true"
+                                           hx-indicator="#infrastructure-automation-connections-loading"
+                                           class="{{ table_ui.action_classes() }}">
+                                            <i data-lucide="{{ 'check' if selecting_scope else 'scan-search' }}"
+                                               class="h-3.5 w-3.5"
+                                               aria-hidden="true"></i>
+                                            {{ 'Select' if selecting_scope else 'Review' }}
+                                        </a>
+                                    </td>
                                 </tr>
-                            </thead>
-                            <tbody class="{{ table_ui.body_classes() }}">
-                                {% for connection in connections %}
-                                    <tr class="{{ table_ui.row_classes() }} {{ 'bg-kaori-soft' if selected_connection_id == connection.id else '' }}">
-                                        <th scope="row" class="{{ table_ui.cell_classes() }}">
-                                            <span class="font-semibold text-content-primary">{{ connection.name }}</span>
-                                            <span class="mt-1 block text-xs text-content-muted">KAORI Connection · {{ connection.id }}</span>
-                                        </th>
-                                        <td class="{{ table_ui.cell_classes() }}">{{ connection.environment|replace('_', ' ') |title if connection.environment else 'Unknown' }}</td>
-                                        <td class="{{ table_ui.cell_classes() }}">Kubernetes Lifecycle / Kubespray</td>
-                                        <td class="{{ table_ui.cell_classes() }}">{{ integration_status("unknown", "Not Admitted", display="text") }}</td>
-                                        <td class="{{ table_ui.cell_classes(true) }}">
-                                            {% set href = url_for('platform_operations.infrastructure_automation.index', tab='lifecycle', connection_id=connection.id, q=selected_query, page=pagination.page, per_page=pagination.per_page) %}
-                                            <a href="{{ href }}"
-                                               hx-get="{{ href }}"
-                                               hx-target="#infrastructure-automation-results"
-                                               hx-select="#infrastructure-automation-results"
-                                               hx-swap="outerHTML"
-                                               hx-push-url="true"
-                                               hx-indicator="#infrastructure-automation-loading"
-                                               class="{{ action_button.classes('soft') }}">
-                                                <i data-lucide="scan-search" class="h-4 w-4" aria-hidden="true"></i>
-                                                Review
-                                            </a>
-                                        </td>
-                                    </tr>
-                                {% else %}
-                                    <tr>
-                                        <td colspan="5" class="p-0">
-                                            {% with empty_state_icon='search', empty_state_label='No Results',
-                                                empty_state_title='No Matching Connections',
-                                                empty_state_description='Change or clear the connection search to find registered Ansible connections.' %}
-                                                {% include "components/states/_empty_state.html" %}
-                                            {% endwith %}
-                                        </td>
-                                    </tr>
-                                {% endfor %}
-                            </tbody>
-                        </table>
-                    {% endif %}
+                            {% else %}
+                                <tr>
+                                    <td colspan="5" class="p-0">
+                                        {% with empty_state_icon='search', empty_state_label='No Results',
+                                            empty_state_title='No Matching Connections',
+                                            empty_state_description='Change or clear the connection filters to find registered Ansible connections.' %}
+                                            {% include "components/states/_empty_state.html" %}
+                                        {% endwith %}
+                                    </td>
+                                </tr>
+                            {% endfor %}
+                        </tbody>
+                    </table>
                 </div>
                 {{ registry_ui.footer('platform_operations.infrastructure_automation.index',
                                 'infrastructure-automation-results',
-                                'infrastructure-automation-loading',
+                                'infrastructure-automation-connections-loading',
                                 pagination,
-                                {'tab': 'connections', 'q': selected_query, 'connection_id': selected_connection_id},
-                                pagination.allowed_per_page,
-                                resource_label='Ansible Connections',
-                                control_name='infrastructure-automation') }}
-            </div>
+                                dict(registry_params, q=selected_query, environment=registry_environment) ,
+                pagination.allowed_per_page,
+                resource_label='Ansible Connections',
+                control_name='infrastructure-automation', noscript_submit=true, sync='#infrastructure-automation-results:replace') }}
+            </section>
         {% elif details %}
             <div class="space-y-4" data-kaori-infrastructure-automation-detail>
-                <header class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-outline-subtle bg-surface-muted/40 p-4"
-                        data-kaori-automation-selected-scope>
-                    <div class="flex min-w-0 items-center gap-3">
-                        <span class="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-kaori-soft text-kaori-primary"
-                              aria-hidden="true">
-                            <i data-lucide="server-cog" class="h-5 w-5"></i>
-                        </span>
-                        <div class="min-w-0">
-                            <h2 class="text-base font-semibold text-content-primary">{{ details.connection.name }}</h2>
-                            <p class="mt-1 break-words text-xs text-content-secondary">Kubernetes Lifecycle · {{ details.repository or 'Source Not Provided' }}</p>
-                        </div>
-                    </div>
-                    <div class="flex flex-wrap items-center gap-2">
-                        {% set scope_href = url_for(endpoint, tab='connections', connection_id=selected_connection_id) %}
-                        <a href="{{ scope_href }}"
-                           hx-get="{{ scope_href }}"
-                           hx-target="#infrastructure-automation-results"
-                           hx-select="#infrastructure-automation-results"
-                           hx-swap="outerHTML"
-                           hx-push-url="true"
-                           hx-indicator="#infrastructure-automation-loading"
-                           class="{{ action_button.classes('secondary') }}">
-                            <i data-lucide="refresh-cw" class="h-4 w-4" aria-hidden="true"></i>
-                            Change Connection
-                        </a>
-                        <a href="{{ url_for('integrations.ansible_connection_detail', instance_id=details.connection.id) }}#validation"
-                           class="{{ action_button.classes('secondary') }}">
-                            <i data-lucide="settings-2" class="h-4 w-4" aria-hidden="true"></i>
-                            Manage Connection
-                        </a>
-                    </div>
-                </header>
-                {% if active_tab == 'lifecycle' %}
-                    <article class="{{ section_card.shell_classes() }}"
-                             data-kaori-automation-lifecycle-posture>
-                        <header class="flex flex-wrap items-center justify-between gap-3 border-b border-outline-subtle px-5 py-4">
-                            <div>
-                                <h3 class="text-base font-semibold text-content-primary">Kubernetes Lifecycle · Readiness &amp; Plan</h3>
-                                <p class="mt-1 text-sm text-content-secondary">Source, technical preflight and immutable Plan.</p>
-                            </div>
-                            {{ integration_status("blocked", "Cluster Mutation Not Admitted", display="text") }}
-                        </header>
-                        <div class="p-4 sm:p-5">
-                            <div class="grid gap-3 md:grid-cols-3">
-                                <article class="rounded-xl border border-outline-subtle bg-surface-card p-4">
-                                    <div class="flex flex-wrap items-center justify-between gap-2">
-                                        <h4 class="text-sm font-semibold text-content-primary">01 · Source</h4>
+                <section class="{{ section_card.shell_classes() }}"
+                         data-kaori-automation-selected-scope>
+                    <header class="flex flex-wrap items-center justify-between gap-3 px-5 py-4">
+                        <div class="flex min-w-0 items-center gap-3">
+                            <span class="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-kaori-soft text-kaori-primary"
+                                  aria-hidden="true">
+                                <i data-lucide="server-cog" class="h-5 w-5"></i>
+                            </span>
+                            <div class="min-w-0">
+                                <div class="flex flex-wrap items-center gap-2">
+                                    <h2 class="text-base font-semibold text-content-primary">{{ details.connection.name }}</h2>
+                                    {% if active_tab in ['inventory', 'lifecycle'] %}
                                         {{ integration_status("normal" if details.source_state == 'checked' else "warning",
                                                                                 "Source Checked" if details.source_state == 'checked' else "Validation Required", display="text") }}
-                                    </div>
-                                    <p class="mt-3 text-xs text-content-muted">Immutable Revision</p>
-                                    <p class="mt-1 break-all font-mono text-sm text-content-primary">{{ details.source_revision or 'Not Recorded' }}</p>
-                                    <p class="mt-2 text-xs leading-5 text-content-muted">Git validation is separate from worker and SSH admission.</p>
-                                </article>
-                                <article class="rounded-xl border border-outline-subtle bg-surface-card p-4">
-                                    <div class="flex flex-wrap items-center justify-between gap-2">
-                                        <h4 class="text-sm font-semibold text-content-primary">02 · Preflight</h4>
-                                        {{ integration_status("pending" if details.preflight.state == 'ready_for_review' else "warning",
-                                                                                "Ready for Review" if details.preflight.state == 'ready_for_review' else "Review Required", display="text") }}
-                                    </div>
-                                    <dl class="mt-3 grid grid-cols-2 gap-3">
-                                        <div>
-                                            <dt class="text-xs text-content-muted">Review Gates</dt>
-                                            <dd class="mt-1 text-xl font-semibold tabular-nums text-content-primary">
-                                                {{ details.preflight.review_verified_gates }}/{{ details.preflight.review_required_gates }}
-                                            </dd>
-                                        </div>
-                                        <div>
-                                            <dt class="text-xs text-content-muted">Execution Gates</dt>
-                                            <dd class="mt-1 text-xl font-semibold tabular-nums text-content-primary">
-                                                {{ details.preflight.governance_verified_gates }}/{{ details.preflight.governance_required_gates }}
-                                            </dd>
-                                        </div>
-                                    </dl>
-                                    {% if details.preflight.next_review_requirement %}
-                                        <p class="mt-1 text-xs text-content-muted">{{ details.preflight.next_review_requirement }}</p>
                                     {% endif %}
-                                </article>
-                                <article class="rounded-xl border border-outline-subtle bg-surface-card p-4">
-                                    <div class="flex flex-wrap items-center justify-between gap-2">
-                                        <h4 class="text-sm font-semibold text-content-primary">03 · Plan</h4>
-                                        {{ integration_status("pending" if details.plan.state == 'current_for_review' else ("unknown" if details.plan.state == 'not_generated' else "warning") ,
-                                        "Current for Review" if details.plan.state == 'current_for_review' else ("Not Generated" if details.plan.state == 'not_generated' else "Review Required"),
-                                        display="text") }}
-                                    </div>
-                                    <p class="mt-3 text-xs leading-5 text-content-secondary">{{ details.plan.description }}</p>
-                                    <p class="mt-2 text-xs leading-5 text-content-muted">A review-only Plan is not permission to execute Kubespray.</p>
-                                </article>
+                                </div>
+                                <p class="mt-1 break-words text-xs text-content-secondary">
+                                    Kubernetes Lifecycle · {{ details.repository or 'Source Not Provided' }}
+                                    {% if details.connection.environment %}· {{ details.connection.environment | environment_name }}{% endif %}
+                                </p>
                             </div>
-                            {% if details.preflight.gates %}
-                                <div class="mt-4 overflow-x-auto">
-                                    <table class="{{ table_ui.table_classes('min-w-[520px]') }}">
-                                        <thead class="{{ table_ui.head_classes() }}">
-                                            <tr>
-                                                <th scope="col" class="{{ table_ui.header_cell_classes() }}">Readiness Gate</th>
-                                                <th scope="col" class="{{ table_ui.header_cell_classes() }}">Status</th>
-                                                <th scope="col" class="{{ table_ui.header_cell_classes() }}">Evidence</th>
-                                            </tr>
-                                        </thead>
-                                        <tbody class="{{ table_ui.body_classes() }}">
-                                            {% for gate in details.preflight.gates %}
-                                                <tr class="{{ table_ui.row_classes() }}">
-                                                    <th scope="row" class="{{ table_ui.cell_classes() }}">{{ gate.title }}</th>
-                                                    <td class="{{ table_ui.cell_classes() }}">{{ integration_status('normal' if gate.state == 'ready' else 'warning', gate.state|replace('_', ' ') |title, display='text') }}</td>
-                                                    <td class="{{ table_ui.cell_classes() }}">{{ gate.reason }}</td>
-                                                </tr>
-                                            {% endfor %}
-                                        </tbody>
-                                    </table>
-                                </div>
-                            {% endif %}
-                            {% if details.can_jobs and details.remote_review %}
-                                <div class="mt-3 rounded-lg border border-outline-subtle p-3"
-                                     data-kaori-remote-review-evidence>
-                                    <div class="flex flex-wrap items-center justify-between gap-2">
-                                        <p class="text-xs font-semibold text-content-primary">Remote Preflight Review</p>
-                                        <div class="flex items-center gap-2">
-                                            {{ integration_status(details.remote_review.tone, details.remote_review.label, display='text') }}
-                                            {{ info_tip.render('infrastructure-automation-remote-review-guide', 'Review Evidence Boundary',
-                                                                                        'Historical review evidence never authorizes remote execution or Kubernetes mutation.',
-                                                                                        ['Current credential grant, host trust and worker admission must be requalified independently.',
-                                                                                        'Actual SSH, native runtime attestation and full preflight are separate evidence.'],
-                                                                                        variant='guide') }}
-                                        </div>
+                        </div>
+                        <div class="flex flex-wrap items-center gap-2">
+                            {% set scope_href = url_for(endpoint, tab=active_workspace, connection_id=selected_connection_id, choose_scope='1') %}
+                            <a href="{{ scope_href }}"
+                               hx-get="{{ scope_href }}"
+                               hx-target="#infrastructure-automation-results"
+                               hx-select="#infrastructure-automation-results"
+                               hx-swap="outerHTML"
+                               hx-push-url="true"
+                               hx-indicator="#infrastructure-automation-loading"
+                               class="{{ action_button.classes('secondary') }}">
+                                <i data-lucide="refresh-cw" class="h-4 w-4" aria-hidden="true"></i>
+                                Change Connection
+                            </a>
+                            <a href="{{ url_for('integrations.ansible_connection_detail', instance_id=details.connection.id) }}#validation"
+                               class="{{ action_button.classes('secondary') }}">
+                                <i data-lucide="settings-2" class="h-4 w-4" aria-hidden="true"></i>
+                                Manage Connection
+                            </a>
+                        </div>
+                    </header>
+                    {% if active_tab == 'inventory' %}
+                        {% set inventory_visible = details.can_inventory and details.assets %}
+                        {% set count_known = inventory_visible and (details.assets.is_empty or details.assets.state != 'blocked') %}
+                        {% set registered_count = (0 if details.assets.is_empty else (details.assets.registered_count|default(details.assets.pagination.total_items))) if count_known else ('Restricted' if not details.can_inventory else 'Not Qualified') %}
+                        {% set role_counts = details.assets.role_counts|default({}) if count_known else {} %}
+                        {% set cp_count = (0 if details.assets.is_empty else role_counts.get('control_plane', 'Not Recorded')) if count_known else registered_count %}
+                        {% set worker_count = (0 if details.assets.is_empty else role_counts.get('worker', 'Not Recorded')) if count_known else registered_count %}
+                        {% set review = details.preflight|default(none) %}
+                        {% set review_known = details.can_inventory and review and review.review_required_gates is defined and review.review_required_gates %}
+                        {% set review_value = (review.review_verified_gates ~ ' / ' ~ review.review_required_gates) if review_known else ('Restricted' if not details.can_inventory else 'Not Recorded') %}
+                        {% set inventory_metrics = [
+                                                    ('server', 'Registered Hosts', registered_count, 'Scoped registration records', 'info' if count_known else 'unknown'),
+                                                    ('network', 'Control Plane', cp_count, 'Intended control-plane roles', 'info' if count_known else 'unknown'),
+                                                    ('cpu', 'Workers', worker_count, 'Intended worker roles', 'info' if count_known else 'unknown'),
+                                                    ('clipboard-check', 'Review Gates', review_value, 'Committed preflight evidence', ('normal' if review.state == 'ready_for_review' else 'warning') if review_known else 'unknown')
+                                                ] %}
+                        <div class="border-t border-outline-subtle"
+                             data-kaori-automation-inventory-posture>
+                            {{ resource_posture_grid.render(inventory_metrics, columns=4) }}
+                        </div>
+                        {% if details.can_inventory %}
+                            <div class="flex flex-wrap items-center justify-between gap-3 border-t border-outline-subtle bg-surface-subtle px-5 py-3">
+                                <div class="flex min-w-0 items-start gap-3">
+                                    {{ integration_ui.palette_icon('target', 'brand', size='sm') }}
+                                    <div class="min-w-0">
+                                        <p class="text-xs font-semibold uppercase tracking-wide text-content-muted">Next Operational Action</p>
+                                        <p class="mt-1 text-sm font-medium text-content-primary">
+                                            {% if details.assets.is_empty %}
+                                                Register existing Linux hosts and assign their inventory roles.
+                                            {% elif details.assets.state == 'blocked' %}
+                                                Review the inventory qualification blocker.
+                                            {% elif review_known and review.state == 'ready_for_review' %}
+                                                Review current Plan eligibility.
+                                            {% else %}
+                                                {{ review.next_review_requirement|default('Review credential, SSH trust and preflight requirements.', true) if review else 'Review credential, SSH trust and preflight requirements.' }}
+                                            {% endif %}
+                                        </p>
                                     </div>
-                                    <p class="mt-2 text-xs leading-5 text-content-secondary">{{ details.remote_review.description }}</p>
                                 </div>
+                                {{ section_link_button.render(url_for(endpoint, tab='lifecycle', connection_id=details.connection.id) , 'Review Readiness', icon='arrow-right') }}
+                            </div>
+                        {% endif %}
+                    {% elif active_tab == 'lifecycle' %}
+                        {% set plan_label = 'Current for Review' if details.plan.state == 'current_for_review' else ('Not Generated' if details.plan.state == 'not_generated' else 'Review Required') %}
+                        {% set plan_tone = 'info' if details.plan.state == 'current_for_review' else ('unknown' if details.plan.state == 'not_generated' else 'warning') %}
+                        {% set readiness_metrics = [
+                                                    ('clipboard-check', 'Review Gates', details.preflight.review_verified_gates ~ '/' ~ details.preflight.review_required_gates, 'Committed technical evidence', 'normal' if details.preflight.state == 'ready_for_review' else 'warning'),
+                                                    ('shield-check', 'Execution Gates', details.preflight.governance_verified_gates ~ '/' ~ details.preflight.governance_required_gates, 'Independent governance', 'warning'),
+                                                    ('file-check-2', 'Plan Status', plan_label, 'Immutable review-only Plan', plan_tone),
+                                                    ('lock-keyhole', 'Execution Admission', 'Not Admitted', 'Cluster mutation remains blocked', 'critical')
+                                                ] %}
+                        <div class="border-t border-outline-subtle"
+                             data-kaori-automation-lifecycle-posture>
+                            {{ resource_posture_grid.render(readiness_metrics, columns=4) }}
+                        </div>
+                        <div class="flex flex-wrap items-center justify-between gap-3 border-t border-outline-subtle bg-surface-subtle px-5 py-3">
+                            <div class="flex min-w-0 items-start gap-3">
+                                {{ integration_ui.palette_icon('target', 'brand', size='sm') }}
+                                <div class="min-w-0">
+                                    <p class="text-xs font-semibold uppercase tracking-wide text-content-muted">Next Operational Action</p>
+                                    <p class="mt-1 text-sm font-medium text-content-primary">{{ details.preflight.next_review_requirement or 'Review current Plan and independent execution governance.' }}</p>
+                                </div>
+                            </div>
+                            {% if details.can_inventory %}
+                                {{ section_link_button.render(url_for(endpoint, tab='inventory', connection_id=details.connection.id) , 'View Inventory', icon='arrow-right') }}
                             {% endif %}
                         </div>
-                    </article>
+                    {% endif %}
+                </section>
+                {% if active_tab == 'lifecycle' %}
+                    {% if details.checker_available is defined and details.checker_available %}
+                        {{ section_link_button.render(url_for('platform_operations.infrastructure_automation_hosts.access_checker', connection_id=details.connection.id) , 'Access Checker', icon='arrow-right') }}
+                    {% endif %}
+                    {% if details.runtime_preparation_available is defined and details.runtime_preparation_available %}
+                        {{ section_link_button.render(url_for('platform_operations.infrastructure_automation_hosts.runtime_preparation', connection_id=details.connection.id) , 'Runtime Preparation', icon='arrow-right') }}
+                    {% endif %}
+                    {% if details.can_inventory and details.pilot_access is defined and details.pilot_access %}
+                        {% include "infrastructure_automation/_pilot_access_progress.html" %}
+                    {% endif %}
+                    {{ section_intro.render('Readiness & Plan', 'Review technical prerequisites and independent execution governance.', 'automation-readiness-heading') }}
+                    <section class="{{ table_ui.block_classes() }}" aria-label="Readiness Gates">
+                        {% set readiness_actions %}
+                            {{ integration_status("blocked", "Cluster Mutation Not Admitted", display="text") }}
+                        {% endset %}
+                        {{ table_ui.inventory_block_header('clipboard-check', 'Readiness Gates', 'Review the source, technical evidence and independent execution prerequisites.',
+                                                'infrastructure-automation-gates-loading', 'Loading readiness evidence', none, header_actions=readiness_actions,
+                                                guide=info_tip.render('automation-readiness-gates-guide', 'Readiness & Execution Governance',
+                                                'Eight technical review gates and two execution governance gates have separate meanings.',
+                                                ['Ready for Review is not permission to execute Kubespray.', 'Review the evidence reason for each blocked gate.', 'A review-only Plan does not establish worker admission or approval.'], placement='right', variant='guide') ) }}
+                        {% if details.preflight.gates %}
+                            <div class="overflow-x-auto">
+                                <table class="{{ table_ui.table_classes('min-w-[660px]') }}">
+                                    <thead class="{{ table_ui.head_classes() }}">
+                                        <tr>
+                                            <th scope="col" class="{{ table_ui.header_cell_classes() }}">Readiness Gate</th>
+                                            <th scope="col" class="{{ table_ui.header_cell_classes() }}">Status</th>
+                                            <th scope="col" class="{{ table_ui.header_cell_classes() }}">Evidence</th>
+                                        </tr>
+                                    </thead>
+                                    {% set review_count = details.preflight.review_required_gates %}
+                                    {% set gate_groups = [
+                                                                            ('Source & Target', details.preflight.gates[:4], true),
+                                                                            ('Technical Evidence', details.preflight.gates[4:review_count], true),
+                                                                            ('Execution Governance', details.preflight.gates[review_count:], false)
+                                                                        ] %}
+                                    {% for group_title, gates, review_gate in gate_groups %}
+                                        {% if gates %}
+                                            <tbody class="{{ table_ui.body_classes() }}">
+                                                <tr class="bg-surface-subtle">
+                                                    <th scope="rowgroup" colspan="3" class="{{ table_ui.cell_classes() }}">
+                                                        <div class="flex flex-wrap items-center justify-between gap-2">
+                                                            <span class="text-sm font-semibold text-content-primary">{{ group_title }}</span>
+                                                            {{ table_label.metadata_label((gates|selectattr('state', 'equalto', 'ready') |list|length) ~ '/' ~ (gates|length) ~ ' Ready') }}
+                                                        </div>
+                                                    </th>
+                                                </tr>
+                                                {% for gate in gates %}
+                                                    <tr class="{{ table_ui.row_classes() }}">
+                                                        <th scope="row" class="{{ table_ui.cell_classes() }}">
+                                                            {{ table_ui.title_cell(gate.title, '', 'clipboard-check' if review_gate else 'shield-check') }}
+                                                        </th>
+                                                        <td class="{{ table_ui.cell_classes() }}">{{ integration_status('normal' if gate.state == 'ready' else ('warning' if gate.state == 'blocked' else 'unknown') , gate.state|replace('_', ' ') |title, display='indicator') }}</td>
+                                                        <td class="{{ table_ui.cell_classes() }}">
+                                                            <p class="break-words text-sm leading-5 text-content-secondary">{{ gate.reason }}</p>
+                                                        </td>
+                                                    </tr>
+                                                {% endfor %}
+                                            </tbody>
+                                        {% endif %}
+                                    {% endfor %}
+                                </table>
+                            </div>
+                        {% else %}
+                            {% with empty_state_icon='clipboard-check', empty_state_label='Not Recorded',
+                                empty_state_title='No Readiness Evidence', empty_state_description='No committed readiness gate evidence is available for this connection.' %}
+                                {% include "components/states/_empty_state.html" %}
+                            {% endwith %}
+                        {% endif %}
+                    </section>
+                    {{ section_intro.render('Readiness Evidence', 'Follow the committed source, remote review and immutable Plan checkpoints.', 'automation-readiness-evidence-heading') }}
+                    {% set show_remote_review = details.can_jobs and details.remote_review %}
+                    <section class="grid min-w-0 gap-4 {{ 'xl:grid-cols-3' if show_remote_review else 'lg:grid-cols-2' }}"
+                             aria-labelledby="automation-readiness-evidence-heading">
+                        <section class="{{ section_card.shell_classes('min-w-0') }}"
+                                 aria-label="Immutable Git Source">
+                            {{ integration_ui.section_header('git-commit-horizontal', 'Immutable Git Source', 'Reviewed Git revision.') }}
+                            <div class="px-5 py-4">
+                                {{ integration_status('normal' if details.source_state == 'checked' else 'warning', 'Source Checked' if details.source_state == 'checked' else 'Validation Required', display='indicator') }}
+                                <p class="mt-2 text-xs font-semibold text-content-secondary">Source Revision</p>
+                                <p class="mt-1 break-all font-mono text-xs text-content-primary">{{ details.source_revision or 'Not Recorded' }}</p>
+                                <p class="mt-2 text-sm leading-5 text-content-secondary">Git validation does not establish worker or SSH admission.</p>
+                            </div>
+                        </section>
+                        {% if details.can_jobs and details.remote_review %}
+                            <section class="{{ section_card.shell_classes('min-w-0') }}"
+                                     aria-label="Remote Preflight Review"
+                                     data-kaori-remote-review-evidence>
+                                {% set remote_guide %}
+                                    {{ info_tip.render('infrastructure-automation-remote-review-guide', 'Review Evidence Boundary',
+                                                                        'Historical review evidence never authorizes remote execution or Kubernetes mutation.',
+                                                                        ['Current credential grant, host trust and worker admission must be requalified independently.',
+                                                                        'Actual SSH, native runtime attestation and full preflight are separate evidence.'],
+                                                                        variant='guide') }}
+                                {% endset %}
+                                {{ integration_ui.section_header('server-cog', 'Remote Preflight Review', 'Committed worker review receipt.', title_extra=remote_guide) }}
+                                <div class="px-5 py-4">
+                                    {{ integration_status(details.remote_review.tone, details.remote_review.label, display='indicator') }}
+                                    <p class="mt-2 text-sm leading-5 text-content-secondary">{{ details.remote_review.description }}</p>
+                                </div>
+                            </section>
+                        {% endif %}
+                        <section class="{{ section_card.shell_classes('min-w-0') }}"
+                                 aria-label="Immutable Plan">
+                            {{ integration_ui.section_header('file-check-2', 'Immutable Plan', 'Review-only Plan currentness.') }}
+                            <div class="px-5 py-4">
+                                {{ integration_status(plan_tone, plan_label, display='indicator') }}
+                                <p class="mt-2 text-sm leading-5 text-content-secondary">{{ details.plan.description }}</p>
+                                <p class="mt-2 text-xs leading-5 text-content-muted">A review-only Plan does not authorize execution.</p>
+                            </div>
+                        </section>
+                    </section>
                 {% elif active_tab == 'inventory' %}
-                    {{ section_intro.render('Inventory & Associations', 'Review registered hosts and their committed provider and cluster evidence.') }}
-                    <article id="infrastructure-automation-assets"
-                             class="rounded-xl border border-outline-subtle bg-surface-card p-4">
-                        <div class="flex flex-wrap items-center justify-between gap-3">
-                            <h4 class="text-sm font-semibold text-content-primary">Assets &amp; Inventories</h4>
-                            {% if details.can_inventory and not details.assets.is_empty %}
+                    {{ section_intro.render('Hosts & Inventories', 'Review registered Linux hosts and their intended inventory roles.', 'automation-hosts-heading') }}
+                    <section id="infrastructure-automation-assets"
+                             class="{{ table_ui.block_classes() }}"
+                             aria-label="Host Registry">
+                        {% set asset_query = details.assets.query|default('') if details.can_inventory else '' %}
+                        {% set asset_role = details.assets.role_filter|default('') if details.can_inventory else '' %}
+                        {% set asset_ssh = details.assets.ssh_filter|default('') if details.can_inventory else '' %}
+                        {% set host_actions %}
+                            {% if details.can_inventory %}
+                                {% if (details.assets.is_empty or details.assets.state != 'blocked') and (asset_query or asset_role or asset_ssh) %}
+                                    {% set clear_query = {'tab': 'inventory', 'connection_id': selected_connection_id, 'q': selected_query, 'page': pagination.page, 'per_page': pagination.per_page} %}
+                                    {{ registry_ui.clear_filters_link(endpoint, 'infrastructure-automation-results', 'infrastructure-automation-assets-loading',
+                                                                        details.assets.pagination.per_page, table_ui.action_classes() ,
+                                    query_params=clear_query, page_param='asset_page', per_page_param='asset_per_page') }}
+                                {% endif %}
+                                {% if not details.assets.is_empty and details.assets.state != 'blocked' %}
+                                    {{ integration_status("pending", "SSH Trust Required", display="text") }}
+                                {% endif %}
                                 <a href="{{ url_for('platform_operations.infrastructure_automation_hosts.new', connection_id=details.connection.id) }}"
                                    class="{{ action_button.classes('secondary') }}">
                                     <i data-lucide="plus" class="h-4 w-4" aria-hidden="true"></i>
                                     Register Host &amp; Role
                                 </a>
                             {% endif %}
-                        </div>
-                        <p class="mt-1 text-xs leading-5 text-content-secondary">
-                            Committed Linux host roles for this Ansible connection only. These are registration records,
-                            not confirmed SSH access, privileged identity or Kubespray execution readiness.
-                        </p>
+                        {% endset %}
+                        {% set host_count = details.assets.pagination.total_items if details.can_inventory and (details.assets.is_empty or details.assets.state != 'blocked') else none %}
+                        {{ table_ui.inventory_block_header('server', 'Host Registry', 'Manage registered Linux hosts and their scoped inventory roles.',
+                                                'infrastructure-automation-assets-loading', 'Loading registered hosts', none, header_actions=host_actions,
+                                                result_count=host_count,
+                                                guide=info_tip.render('automation-host-registry-guide', 'Host Registration & Inventory',
+                                                'Register a unique host name, approved private IPv4 address, SSH port and intended inventory role.',
+                                                ['Credential admission, trusted SSH verification and remote preflight are independent gates.', 'No executable inventory is generated by this registry.'], placement='right', variant='guide') ) }}
                         {% if not details.can_inventory %}
-                            <p class="mt-3 text-xs text-content-secondary">Inventory view permission is required to inspect host identities and endpoints.</p>
-                        {% elif details.assets.is_empty %}
-                            {% with empty_state_icon='server', empty_state_label='Setup Required',
-                                empty_state_title='No Registered Hosts',
-                                empty_state_description='Register existing non-production Linux hosts and assign the control-plane and worker roles.',
-                                empty_state_action_url=url_for('platform_operations.infrastructure_automation_hosts.new', connection_id=details.connection.id),
-                                empty_state_action_label='Register Host', empty_state_action_icon='plus' %}
-                                {% include "components/states/_empty_state.html" %}
-                            {% endwith %}
-                        {% elif details.assets.state == 'blocked' %}
-                            {{ integration_status("blocked", "Inventory Not Qualified", display="text") }}
-                            <p class="mt-2 text-xs text-content-secondary">{{ details.assets.reason }}</p>
+                            <div class="px-5 py-4">
+                                <p class="text-sm text-content-secondary">Inventory view permission is required to inspect host identities and endpoints.</p>
+                            </div>
+                        {% elif details.assets.state == 'blocked' and not details.assets.is_empty %}
+                            <div class="px-5 py-4">
+                                {{ integration_status("blocked", "Inventory Not Qualified", display="text") }}
+                                <p class="mt-2 text-xs leading-5 text-content-secondary">{{ details.assets.reason }}</p>
+                            </div>
                         {% else %}
-                            {{ integration_status("pending", "SSH Trust Required", display="text") }}
-                            <p class="mt-2 text-xs text-content-secondary">
-                                {{ details.assets.pagination.total_items }} scoped host assignments ·
-                                Inventory correlation SHA256 {{ details.assets.fingerprint[:12] }}…
-                            </p>
-                            <div class="mt-3 overflow-x-auto">
+                            <div class="{{ table_ui.inventory_filter_bar_classes() }}">
+                                {% call registry_ui.filter_form(endpoint, 'infrastructure-automation-results', 'infrastructure-automation-assets-loading',
+                                    details.assets.pagination.per_page, page_param='asset_page', per_page_param='asset_per_page', aria_label='Filter registered hosts') %}
+                                    <input type="hidden" name="tab" value="inventory">
+                                    <input type="hidden"
+                                           name="connection_id"
+                                           value="{{ selected_connection_id }}">
+                                    <input type="hidden" name="q" value="{{ selected_query }}">
+                                    <input type="hidden" name="page" value="{{ pagination.page }}">
+                                    <input type="hidden" name="per_page" value="{{ pagination.per_page }}">
+                                    <div>
+                                        <label for="automation-host-role"
+                                               class="{{ table_ui.filter_label_classes() }}">Role</label>
+                                        <select id="automation-host-role"
+                                                name="asset_role"
+                                                class="{{ table_ui.filter_select_classes() }}">
+                                            <option value="" {% if not asset_role %}selected{% endif %}>All Roles</option>
+                                            <option value="control_plane"
+                                                    {% if asset_role == 'control_plane' %}selected{% endif %}>Control Plane</option>
+                                            <option value="worker" {% if asset_role == 'worker' %}selected{% endif %}>Worker</option>
+                                        </select>
+                                    </div>
+                                    <div>
+                                        <label for="automation-host-ssh"
+                                               class="{{ table_ui.filter_label_classes() }}">SSH Port</label>
+                                        <select id="automation-host-ssh"
+                                                name="asset_ssh"
+                                                class="{{ table_ui.filter_select_classes() }}">
+                                            <option value="" {% if not asset_ssh %}selected{% endif %}>All SSH Ports</option>
+                                            <option value="default" {% if asset_ssh == 'default' %}selected{% endif %}>Default (22)</option>
+                                            <option value="custom" {% if asset_ssh == 'custom' %}selected{% endif %}>Custom Port</option>
+                                        </select>
+                                    </div>
+                                    <div>
+                                        <label for="automation-host-search"
+                                               class="{{ table_ui.filter_label_classes() }}">Search Host</label>
+                                        {{ table_ui.search_field('asset_q', asset_query, 'Search host, role or endpoint...', id='automation-host-search') }}
+                                    </div>
+                                {% endcall %}
+                            </div>
+                            <div class="overflow-x-auto">
                                 <table class="{{ table_ui.table_classes('min-w-[420px]') }}">
                                     <thead class="{{ table_ui.head_classes() }}">
                                         <tr>
@@ -365,26 +571,65 @@
                                     <tbody class="{{ table_ui.body_classes() }}">
                                         {% for host in details.assets.rows %}
                                             <tr class="{{ table_ui.row_classes() }}">
-                                                <th scope="row" class="{{ table_ui.cell_classes() }}">{{ host.name }}</th>
-                                                <td class="{{ table_ui.cell_classes() }}">{{ host.role|replace('_', ' ') |title }}</td>
+                                                <th scope="row" class="{{ table_ui.cell_classes() }}">
+                                                    {{ table_ui.title_cell(host.name, (host.environment | environment_name) ~ ' · ' ~ (host.lifecycle_status | title) , 'server') }}
+                                                </th>
                                                 <td class="{{ table_ui.cell_classes() }}">
-                                                    <span class="font-mono text-xs">{{ host.address }}:{{ host.ssh_port }}</span>
+                                                    {{ table_label.metadata_label(host.role|replace('_', ' ') |title, 'network' if host.role == 'control_plane' else 'server') }}
+                                                    <p class="mt-1 text-xs text-content-muted">Intended inventory role</p>
+                                                </td>
+                                                <td class="{{ table_ui.cell_classes() }}">
+                                                    <p class="font-mono text-sm text-content-primary">{{ host.address }}:{{ host.ssh_port }}</p>
+                                                    <p class="mt-1 text-xs text-content-muted">Private IPv4 · {{ 'Default SSH' if host.ssh_port == 22 else 'Custom SSH' }}</p>
                                                 </td>
                                                 <td class="{{ table_ui.cell_classes(true) }}">
-                                                    <a href="{{ url_for('platform_operations.infrastructure_automation_hosts.edit', connection_id=details.connection.id, host_id=host.id) }}"
-                                                       class="{{ action_button.classes('soft') }}">Edit</a>
+                                                    <div class="{{ table_ui.action_grid_classes() }}">
+                                                        <a href="{{ url_for('platform_operations.infrastructure_automation_hosts.edit', connection_id=details.connection.id, host_id=host.id) }}"
+                                                           class="{{ table_ui.action_classes() }}">
+                                                            <i data-lucide="pencil" class="h-3.5 w-3.5" aria-hidden="true"></i>
+                                                            Edit
+                                                        </a>
+                                                        {% if host.revision is defined %}
+                                                            <button type="button"
+                                                                    class="{{ table_ui.action_classes(true) }}"
+                                                                    data-kaori-dialog-open
+                                                                    data-dialog-target="automation-host-retirement-{{ host.id }}"
+                                                                    aria-label="Retire {{ host.name }}">
+                                                                <i data-lucide="archive-x" class="h-3.5 w-3.5" aria-hidden="true"></i>
+                                                                Retire
+                                                            </button>
+                                                        {% endif %}
+                                                    </div>
+                                                </td>
+                                            </tr>
+                                        {% else %}
+                                            <tr>
+                                                <td colspan="4" class="p-0">
+                                                    {% with empty_state_icon='server' if details.assets.is_empty else 'search',
+                                                        empty_state_label='Setup Required' if details.assets.is_empty else 'No Results',
+                                                        empty_state_title='No Registered Hosts' if details.assets.is_empty else 'No Matching Hosts',
+                                                        empty_state_description='Register existing non-production Linux hosts and assign their inventory roles.' if details.assets.is_empty else 'Change or clear filters to find matching inventory records.' %}
+                                                        {% include "components/states/_empty_state.html" %}
+                                                    {% endwith %}
                                                 </td>
                                             </tr>
                                         {% endfor %}
                                     </tbody>
                                 </table>
                             </div>
+                            {% for host in details.assets.rows %}
+                                {% if host.revision is defined %}
+                                    {% with connection=details.connection %}
+                                        {% include "infrastructure_automation/_host_retirement.html" %}
+                                    {% endwith %}
+                                {% endif %}
+                            {% endfor %}
                             {{ registry_ui.footer('platform_operations.infrastructure_automation.index',
                                                         'infrastructure-automation-results',
-                                                        'infrastructure-automation-loading',
+                                                        'infrastructure-automation-assets-loading',
                                                         details.assets.pagination,
                                                         {'tab': 'inventory', 'q': selected_query, 'connection_id': selected_connection_id,
-                                                        'page': pagination.page, 'per_page': pagination.per_page},
+                                                        'page': pagination.page, 'per_page': pagination.per_page, 'asset_q': asset_query, 'asset_role': asset_role, 'asset_ssh': asset_ssh},
                                                         details.assets.pagination.allowed_per_page,
                                                         resource_label='Hosts',
                                                         rows_aria_label='Hosts per page',
@@ -392,64 +637,87 @@
                                                         page_param='asset_page',
                                                         per_page_param='asset_per_page') }}
                         {% endif %}
-                        <p class="mt-2 text-xs text-content-muted">Registration, credential admission and remote host-key verification are separate gated capabilities. No executable inventory is generated here.</p>
-                    </article>
-                    <div class="grid gap-4 xl:grid-cols-2">
-                        <article class="rounded-xl border border-outline-subtle bg-surface-card p-4"
-                                 data-kaori-inventory-store-evidence>
-                            <div class="flex flex-wrap items-center justify-between gap-3">
-                                <h4 class="text-sm font-semibold text-content-primary">Provider KV v2 Inventory Evidence</h4>
-                                {% if not details.can_inventory %}
-                                    {{ integration_status("blocked", "Inventory Permission Required", display="text") }}
-                                {% elif details.inventory_store is not defined or not details.inventory_store %}
-                                    {{ integration_status("blocked", "Not Recorded", display="text") }}
-                                {% else %}
-                                    {{ integration_status("pending" if details.inventory_store.state == 'historical_aligned' else ("unknown" if details.inventory_store.state == 'not_recorded' else "warning") ,
-                                    "Historical Source Aligned" if details.inventory_store.state == 'historical_aligned' else ("Not Recorded" if details.inventory_store.state == 'not_recorded' else "Review Required"),
-                                    display="text") }}
-                                {% endif %}
+                    </section>
+                    {{ section_intro.render('Inventory Evidence', 'Review committed provider receipts and canonical cluster associations.', 'automation-inventory-evidence-heading') }}
+                    <section class="{{ section_card.shell_classes() }}"
+                             aria-labelledby="automation-inventory-evidence-heading">
+                        {% if details.can_inventory and details.assets.fingerprint %}
+                            {{ integration_ui.section_header('fingerprint', 'Inventory Correlation', 'Committed inventory identity used to correlate review and Plan evidence.') }}
+                            <div class="border-b border-outline-subtle px-5 py-4">
+                                <p class="text-xs text-content-muted">Inventory SHA256</p>
+                                <p class="mt-1 break-all font-mono text-xs text-content-primary">{{ details.assets.fingerprint }}</p>
                             </div>
-                            {% if not details.can_inventory %}
-                                <p class="mt-2 text-xs text-content-secondary">Inventory view permission is required to review provider evidence.</p>
-                            {% elif details.inventory_store is defined and details.inventory_store %}
-                                <p class="mt-2 text-xs text-content-secondary">{{ details.inventory_store.description }}</p>
-                                {% if details.inventory_store.fingerprint %}
-                                    <p class="mt-1 text-xs text-content-muted">
-                                        {{ details.inventory_store.provider_label }} · Readback SHA256
-                                        <span class="font-mono">{{ details.inventory_store.fingerprint[:12] }}…</span>
-                                        · Ansible parser {{ 'verified' if details.inventory_store.parser_verified else 'not checked' }}
-                                    </p>
-                                    <p class="mt-1 text-xs text-content-muted">Observed {{ details.inventory_store.observed_at }} · Historical receipt only</p>
-                                {% endif %}
-                            {% else %}
-                                <p class="mt-2 text-xs text-content-secondary">No independently qualified provider KV v2 readback is recorded.</p>
-                            {% endif %}
-                            <p class="mt-2 text-xs text-content-muted">Provider entries are not read on page load. This evidence does not establish credential access, SSH trust, Plan approval or a Kubernetes Run.</p>
-                        </article>
-                        <article class="rounded-xl border border-outline-subtle bg-surface-card p-4">
-                            <h4 class="text-sm font-semibold text-content-primary">Kubernetes Cluster Associations</h4>
-                            {% if not details.can_inventory %}
-                                <p class="mt-2 text-xs text-content-secondary">Inventory view permission is required to read bound Kubernetes cluster identities.</p>
-                            {% elif details.cluster_bindings %}
-                                <ul class="mt-2 space-y-2">
-                                    {% for target in details.cluster_bindings %}
-                                        <li class="rounded-lg border border-outline-subtle p-3">
-                                            <p class="text-xs font-semibold text-content-primary">{{ target.cluster_name }}</p>
-                                            <p class="mt-1 text-xs text-content-secondary">Environment: {{ target.environment or 'Unknown' }} · Committed Nodes: {{ target.node_count if target.node_count is not none else 'Unknown' }}</p>
-                                            <p class="mt-1 text-xs text-content-muted">Binding {{ 'Recorded' if target.binding_enabled else 'Disabled' }} · Execution Blocked · Kubernetes API remains authoritative.</p>
-                                        </li>
-                                    {% endfor %}
-                                </ul>
-                            {% else %}
-                                {% with empty_state_icon='boxes', empty_state_label='No Data',
-                                    empty_state_title='No Cluster Associations',
-                                    empty_state_description='Verified Kubernetes clusters appear here after canonical binding is recorded.',
-                                    empty_state_min_height='min-h-[180px]' %}
-                                    {% include "components/states/_empty_state.html" %}
-                                {% endwith %}
-                            {% endif %}
-                        </article>
-                    </div>
+                        {% endif %}
+                        <div class="grid gap-px bg-outline-subtle lg:grid-cols-2">
+                            <section class="min-w-0 bg-surface-card" data-kaori-inventory-store-evidence>
+                                {% set inventory_store_status %}
+                                    {% if not details.can_inventory %}
+                                        {{ integration_status("blocked", "Inventory Permission Required", display="text") }}
+                                    {% elif details.inventory_store is not defined or not details.inventory_store %}
+                                        {{ integration_status("blocked", "Not Recorded", display="text") }}
+                                    {% else %}
+                                        {{ integration_status("pending" if details.inventory_store.state == 'historical_aligned' else ("unknown" if details.inventory_store.state == 'not_recorded' else "warning") ,
+                                        "Historical Source Aligned" if details.inventory_store.state == 'historical_aligned' else ("Not Recorded" if details.inventory_store.state == 'not_recorded' else "Review Required"),
+                                        display="text") }}
+                                    {% endif %}
+                                {% endset %}
+                                {{ integration_ui.section_header('database', 'Provider KV v2 Inventory Evidence', 'Committed provider readback and parser evidence.', action_html=inventory_store_status) }}
+                                <div class="px-5 py-4">
+                                    {% if not details.can_inventory %}
+                                        <p class="text-xs text-content-secondary">Inventory view permission is required to review provider evidence.</p>
+                                    {% elif details.inventory_store is defined and details.inventory_store %}
+                                        <p class="text-sm font-semibold text-content-primary">{{ 'No Provider Inventory Receipt' if details.inventory_store.state == 'not_recorded' else 'Provider Inventory Receipt' }}</p>
+                                        <p class="mt-1 text-xs leading-5 text-content-secondary">{{ details.inventory_store.description }}</p>
+                                        {% if details.inventory_store.fingerprint %}
+                                            <p class="mt-1 text-xs text-content-muted">
+                                                {{ details.inventory_store.provider_label }} · Readback SHA256
+                                                <span class="font-mono">{{ details.inventory_store.fingerprint[:12] }}…</span>
+                                                · Ansible parser {{ 'verified' if details.inventory_store.parser_verified else 'not checked' }}
+                                            </p>
+                                            <p class="mt-1 text-xs text-content-muted">Observed {{ details.inventory_store.observed_at }} · Historical receipt only</p>
+                                        {% endif %}
+                                    {% else %}
+                                        <p class="text-sm font-semibold text-content-primary">No Provider Inventory Receipt</p>
+                                        <p class="mt-1 text-xs leading-5 text-content-secondary">Qualified provider KV v2 readback has not been recorded.</p>
+                                    {% endif %}
+                                    {% if details.can_inventory and details.inventory_store and details.inventory_store.state != 'not_recorded' %}
+                                        <p class="mt-2 text-xs text-content-muted">Historical evidence does not establish SSH trust or execution authority.</p>
+                                    {% endif %}
+                                </div>
+                            </section>
+                            <section class="min-w-0 bg-surface-card"
+                                     aria-label="Kubernetes Cluster Associations">
+                                {% set association_status %}
+                                    {% if not details.can_inventory %}
+                                        {{ integration_status("blocked", "Inventory Permission Required", display="text") }}
+                                    {% elif details.cluster_bindings %}
+                                        {{ integration_status("pending", "Recorded", display="text") }}
+                                    {% else %}
+                                        {{ integration_status("unknown", "Not Recorded", display="text") }}
+                                    {% endif %}
+                                {% endset %}
+                                {{ integration_ui.section_header('boxes', 'Kubernetes Cluster Associations', 'Committed canonical cluster bindings.', action_html=association_status) }}
+                                <div class="px-5 py-4">
+                                    {% if not details.can_inventory %}
+                                        <p class="text-xs text-content-secondary">Inventory view permission is required to read bound Kubernetes cluster identities.</p>
+                                    {% elif details.cluster_bindings %}
+                                        <ul class="space-y-2">
+                                            {% for target in details.cluster_bindings %}
+                                                <li class="rounded-lg border border-outline-subtle p-3">
+                                                    <p class="text-xs font-semibold text-content-primary">{{ target.cluster_name }}</p>
+                                                    <p class="mt-1 text-xs text-content-secondary">Environment: {{ target.environment or 'Unknown' }} · Committed Nodes: {{ target.node_count if target.node_count is not none else 'Unknown' }}</p>
+                                                    <p class="mt-1 text-xs text-content-muted">Binding {{ 'Recorded' if target.binding_enabled else 'Disabled' }} · Execution Blocked · Kubernetes API remains authoritative.</p>
+                                                </li>
+                                            {% endfor %}
+                                        </ul>
+                                    {% else %}
+                                        <p class="text-sm font-semibold text-content-primary">No Cluster Associations</p>
+                                        <p class="mt-1 text-xs leading-5 text-content-secondary">Verified Kubernetes clusters appear here after canonical binding is recorded.</p>
+                                    {% endif %}
+                                </div>
+                            </section>
+                        </div>
+                    </section>
                 {% elif active_tab == 'executions' %}
                     <div class="flex flex-wrap items-center justify-between gap-3">
                         {{ section_intro.render('Runs & Evidence', 'Canonical JobExecution records for the selected connection.') }}

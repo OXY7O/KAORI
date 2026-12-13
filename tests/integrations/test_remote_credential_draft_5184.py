@@ -5,7 +5,12 @@ from types import SimpleNamespace
 
 import pytest
 
-from app.infrastructure_automation import credential_evidence, credential_grants, remote_access_evidence
+from app.infrastructure_automation import (
+    credential_evidence,
+    credential_grants,
+    credential_scope_target,
+    remote_access_evidence,
+)
 
 
 @pytest.mark.parametrize('remote', [False, True])
@@ -145,3 +150,86 @@ def test_remote_access_requires_distinct_draft_and_matching_proof(monkeypatch, f
         assert changed is not None and changed.fingerprint != result.fingerprint
     else:
         assert result is None
+
+
+@pytest.mark.parametrize('remote', [False, True])
+def test_source_only_draft_resolver_is_explicit_and_operation_specific(monkeypatch, remote):
+    service = credential_scope_target
+    policy = object()
+    target = SimpleNamespace(
+        source_revision=service.REMOTE_CANDIDATE_SHA if remote else service.SOURCE_CANDIDATE_SHA,
+        operation_key=service.REMOTE_PLAYBOOK if remote else service.READ_ONLY_FACTS_OPERATION,
+    )
+    calls = []
+    monkeypatch.setattr(service, 'local_security_review_enabled', lambda: True)
+    monkeypatch.setattr(service, '_exact_reference_current', lambda *args, **kwargs: calls.append(kwargs) or True)
+    now = datetime.now(UTC)
+    assert service.exact_source_only_credential_draft_current(policy, target, now=now, remote_candidate=remote)
+    assert calls == [{'now': now, 'source_only_draft': True}]
+    assert not service.exact_source_only_credential_draft_current(policy, target, now=now, remote_candidate=not remote)
+    monkeypatch.setattr(service, 'local_security_review_enabled', lambda: False)
+    assert not service.exact_source_only_credential_draft_current(policy, target, now=now, remote_candidate=remote)
+    assert len(calls) == 1
+    reader = service.exact_remote_credential_draft_current if remote else service.exact_credential_target_current
+    assert reader(policy, target, now=now)
+    assert calls[-1] == {'now': now}
+
+
+@pytest.mark.parametrize('remote', [False, True])
+def test_source_only_draft_writer_requires_security_transaction_before_actor_lookup(monkeypatch, remote):
+    calls = []
+
+    def reject_transaction():
+        calls.append('gate')
+        raise credential_grants.ScopedGrantRejected('gate denied')
+
+    monkeypatch.setattr(credential_grants, 'local_security_review_enabled', lambda: True)
+    monkeypatch.setattr(credential_grants, 'begin_security_review_transaction', reject_transaction)
+    monkeypatch.setattr(credential_grants, 'require_scope_grant_administrator', lambda actor: calls.append('actor'))
+    monkeypatch.setattr(
+        credential_grants, 'db', SimpleNamespace(session=SimpleNamespace(rollback=lambda: calls.append('rollback')))
+    )
+    writer = (
+        credential_grants.request_remote_credential_grant_draft
+        if remote
+        else credential_grants.request_automation_credential_grant
+    )
+    with pytest.raises(credential_grants.ScopedGrantRejected, match='gate denied'):
+        writer(
+            actor_user_id=1,
+            principal_user_id=2,
+            intent=object(),
+            validity=object(),
+            reason_code='operational_access',
+            allow_source_only_preparation=True,
+        )
+    assert calls == ['gate', 'rollback']
+
+
+@pytest.mark.parametrize('remote', [False, True])
+def test_source_only_proof_reader_preserves_explicit_selector(monkeypatch, remote):
+    calls = []
+    monkeypatch.setattr(
+        credential_evidence,
+        'exact_source_only_credential_draft_current',
+        lambda *args, **kwargs: kwargs['remote_candidate'] is remote,
+    )
+    monkeypatch.setattr(
+        credential_evidence,
+        '_resolve_qualified_credential_evidence',
+        lambda *args, **kwargs: calls.append(1) or 'proof',
+    )
+    now = datetime.now(UTC)
+    assert (
+        credential_evidence.resolve_source_only_credential_evidence(
+            object(), object(), now=now, remote_candidate=remote
+        )
+        == 'proof'
+    )
+    assert (
+        credential_evidence.resolve_source_only_credential_evidence(
+            object(), object(), now=now, remote_candidate=not remote
+        )
+        is None
+    )
+    assert calls == [1]

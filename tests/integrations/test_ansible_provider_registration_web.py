@@ -24,8 +24,9 @@ from app.integrations.source_control.source_control.providers.github.public_auto
     SOURCE_CANDIDATE_SHA,
     PublicSourceEvidence,
 )
+from app.models.automation import AutomationHostAsset, AutomationInventoryAssignment
 from app.models.integration import IntegrationBinding, IntegrationInstance
-from app.platform_operations.notifications.service import queue_transient_feedback
+from app.platform_operations.notifications.service import create_transient_feedback
 
 pytestmark = pytest.mark.skipif(
     not os.environ.get('TEST_DATABASE_URL', '').startswith('postgresql://'),
@@ -51,12 +52,15 @@ def app(monkeypatch):
     def fake_activity(**payload):
         # Use the real toast transport while isolating Audit persistence from
         # this database-backed registration test; policy is asserted separately.
-        if payload.get('queue_feedback'):
-            queue_transient_feedback(
-                status=payload['status'],
-                title=payload['title'],
-                message=payload['message'],
-            )
+        return create_transient_feedback(
+            status=payload['status'],
+            title=payload['title'],
+            message=payload['message'],
+            action_url=payload.get('action_url'),
+            action_label=payload.get('action_label', 'View details'),
+            action_icon=payload.get('action_icon', 'arrow-up-right'),
+            queue_feedback=payload.get('queue_feedback', False),
+        )
 
     monkeypatch.setattr(routes, 'record_operational_activity', fake_activity)
     monkeypatch.setattr(
@@ -190,6 +194,36 @@ def test_choose_validate_save_manage_with_canonical_database(app):
         b'No committed execution history',
     ):
         assert expected in detail.data
+    capability_url = f'/integrations/ansible/connections/{identity}'
+    capability_page = client.get(
+        capability_url,
+        query_string={'tab': 'validation', 'capability_page': 2},
+        headers={'HX-Request': 'true', 'HX-Target': 'ansible-operation-registry'},
+    )
+    assert capability_page.status_code == 200
+    assert b'data-kaori-ansible-capability-registry' in capability_page.data
+    assert capability_page.data.count(b'data-kaori-capability-record>') == 5
+    assert b'ansible-validation-workspace' not in capability_page.data
+    filtered = client.get(
+        capability_url,
+        query_string={'tab': 'validation', 'capability_q': 'SSH'},
+        headers={'HX-Request': 'true', 'HX-Target': 'ansible-operation-registry'},
+    )
+    assert filtered.status_code == 200
+    assert filtered.data.count(b'data-kaori-capability-record>') == 1
+    assert b'ansible-capability-preflight' in filtered.data
+    assert b'Clear Filters' in filtered.data
+    for view in ('capabilities', 'preflight', 'compatibility'):
+        validation = client.get(capability_url, query_string={'tab': 'validation', 'validation_view': view})
+        assert validation.status_code == 200
+        assert f'id="ansible-validation-panel-{view}"'.encode() in validation.data
+    source_detail = client.get(
+        capability_url,
+        query_string={'tab': 'validation', 'capability_q': 'Source Validation'},
+        headers={'HX-Request': 'true', 'HX-Target': 'ansible-operation-registry'},
+    )
+    assert source_detail.status_code == 200
+    assert b'data-kaori-ansible-source-verification-evidence' in source_detail.data
     configure_url = f'/integrations/ansible/connections/{identity}/configure'
     assert configure_url.encode() in detail.data
     assert b'ansible-configure-connection-dialog' not in detail.data
@@ -235,6 +269,52 @@ def test_choose_validate_save_manage_with_canonical_database(app):
         assert current.metadata_json['source_validation']['checked_files'] == 5
         assert current.metadata_json['execution_enabled'] is False
         assert current.metadata_json['mutation_authorized'] is False
+    partial_recheck = client.post(
+        f'/integrations/ansible/connections/{identity}/validate-source',
+        data={'csrf_token': source_token.group(1).decode()},
+        headers={
+            'HX-Request': 'true',
+            'HX-Target': 'ansible-validation-workspace',
+            'HX-Current-URL': f'http://localhost/integrations/ansible/connections/{identity}?tab=validation&validation_view=preflight',
+        },
+    )
+    assert partial_recheck.status_code == 200
+    assert b'id="ansible-connection-workspace"' not in partial_recheck.data
+    assert b'id="ansible-validation-workspace"' in partial_recheck.data
+    assert re.search(
+        rb'id="ansible-validation-tab-badge"[^>]*hx-swap-oob="innerHTML"[^>]*>Source Checked',
+        partial_recheck.data,
+    )
+    assert re.search(rb'id="ansible-detail-hero"[^>]*hx-swap-oob="outerHTML"', partial_recheck.data)
+    assert b'id="ansible-panel-configuration" hx-swap-oob="innerHTML"' in partial_recheck.data
+    assert b'id="ansible-review-plan" hx-swap-oob="innerHTML"' in partial_recheck.data
+    assert partial_recheck.data.count(b'hx-swap-oob="beforeend:#operational-toast-stack"') == 1
+    assert b'hx-swap-oob="beforeend:#operational-toast-stack"' in partial_recheck.data
+    assert re.search(rb'id="ansible-validation-nav-preflight"[^>]*aria-current="page"', partial_recheck.data)
+    assert b'<html' not in partial_recheck.data
+    view = client.get(
+        capability_url,
+        query_string={'tab': 'validation', 'validation_view': 'compatibility'},
+        headers={'HX-Request': 'true', 'HX-Target': 'ansible-validation-content'},
+    )
+    assert view.status_code == 200
+    assert re.search(rb'id="ansible-validation-nav-compatibility"[^>]*aria-current="page"', view.data)
+    assert b'id="ansible-review-plan" hx-swap-oob="innerHTML"' in view.data
+    assert b'data-kaori-tab-variant="content-tabs-server"' in view.data
+    assert b'<html' not in view.data
+    for qualification_view in ('preflight', 'compatibility'):
+        target = f'ansible-{qualification_view}-registry'
+        registry_response = client.get(
+            capability_url,
+            query_string={'tab': 'validation', 'validation_view': qualification_view},
+            headers={'HX-Request': 'true', 'HX-Target': target},
+        )
+        assert registry_response.status_code == 200
+        assert f'id="{target}"'.encode() in registry_response.data
+        assert b'data-kaori-canonical-registry-footer' in registry_response.data
+        assert b'data-kaori-native-dialog' in registry_response.data
+        assert b'View More' in registry_response.data
+        assert b'ansible-validation-workspace' not in registry_response.data
     # Reuse the existing provider-neutral navigation and detail resolver.
     orchestration = client.get('/integrations/orchestration')
     assert orchestration.status_code == 200
@@ -372,3 +452,60 @@ def test_update_superseded_source_preserves_identity_and_rejects_replay(app):
     assert b'Register Replacement Connection' in blocked.data
     assert b'Save Changes' not in blocked.data
     assert client.post(url, data=save).status_code == 409
+
+
+def test_initial_ee_reference_preserves_registered_hosts_and_rejects_other_changes(app):
+    client = app.test_client()
+    data = _input()
+    checked = client.post('/integrations/ansible/connections/new', data={**data, 'action': 'test'})
+    proof = re.search(rb'id="ansible-proof-field"[^>]*value="([^"]+)"', checked.data)
+    assert proof
+    assert (
+        client.post(
+            '/integrations/ansible/connections/new',
+            data={**data, 'action': 'save', 'source_test_proof': proof.group(1).decode()},
+        ).status_code
+        == 302
+    )
+    with app.app_context():
+        connection = IntegrationInstance.query.filter_by(provider_key='ansible').one()
+        identity = connection.id
+        host = AutomationHostAsset(name='lab-host', environment='laboratory', address='192.0.2.10')
+        db.session.add(host)
+        db.session.flush()
+        assignment = AutomationInventoryAssignment(
+            integration_instance_id=identity, host_id=host.id, role='control_plane', enabled=True
+        )
+        db.session.add(assignment)
+        db.session.commit()
+        host_id, assignment_id = host.id, assignment.id
+    url = f'/integrations/ansible/connections/{identity}/configure'
+    page = client.get(url)
+    scope = re.search(rb'name="configuration_scope"[^>]*value="([^"]+)"', page.data)
+    assert scope
+    proposed = {
+        **data,
+        'configuration_scope': scope.group(1).decode(),
+        'execution_environment_digest': 'sha256:' + 'a' * 64,
+    }
+    rejected = client.post(url, data={**proposed, 'name': 'Different', 'action': 'test'})
+    assert b'Only the initial Execution Environment digest may change' in rejected.data
+    checked = client.post(url, data={**proposed, 'action': 'test'})
+    proof = re.search(rb'id="ansible-proof-field"[^>]*value="([^"]+)"', checked.data)
+    assert proof and proof.group(1)
+    save = {**proposed, 'action': 'save', 'source_test_proof': proof.group(1).decode()}
+    assert client.post(url, data=save).status_code == 302
+    assert client.post(url, data=save).status_code == 409
+    with app.app_context():
+        connection = db.session.get(IntegrationInstance, identity)
+        assert connection.metadata_json['execution_environment_digest'] == proposed['execution_environment_digest']
+        previous = connection.metadata_json['configuration_history'][0]['configuration']
+        assert previous['execution_environment_digest'] is None
+        assert connection.enabled is False
+        assert connection.metadata_json['execution_enabled'] is False
+        assert connection.metadata_json['mutation_authorized'] is False
+        assignment = db.session.get(AutomationInventoryAssignment, assignment_id)
+        assert assignment.host_id == host_id
+        assert assignment.integration_instance_id == identity
+        assert assignment.role == 'control_plane'
+        assert AutomationInventoryAssignment.query.count() == 1

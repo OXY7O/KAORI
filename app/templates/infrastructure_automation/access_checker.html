@@ -1,0 +1,77 @@
+{% extends "layouts/app.html" %}
+{% import "components/page_hero.html" as page_hero %}
+{% import "components/action_button.html" as action_button %}
+{% import "components/table.html" as table_ui %}
+{% block title %}Access Checker · Infrastructure Automation · KAORI{% endblock title %}
+{% block dashboard_content %}
+    <div class="space-y-6">
+        <section class="{{ page_hero.shell_classes() }}">
+            <div class="{{ page_hero.layout_classes() }}">
+                <div class="{{ page_hero.content_classes() }}">
+                    {% call page_hero.intro('shield-check', 'Infrastructure Automation', 'server') %}
+                        <h1 class="{{ page_hero.title_classes() }}">Access Checker</h1>
+                        <p class="mt-2 {{ page_hero.description_classes() }}">Review independent local access preparation for {{ connection.name }}. Execution remains blocked.</p>
+                    {% endcall %}
+                    <a href="{{ url_for('platform_operations.infrastructure_automation.index', tab='plans', connection_id=connection.id) }}"
+                       class="{{ action_button.classes('secondary') }}">Back to Plans</a>
+                </div>
+            </div>
+        </section>
+        <section class="{{ table_ui.block_classes() }}"
+                 aria-label="Independent access preparation">
+            <div class="space-y-2 px-5 py-4">
+                <h2 class="text-base font-semibold text-content-primary">Local Credential and SSH Trust</h2>
+                <p class="text-sm text-content-secondary">Independent issuer and console evidence must already exist. Your own requests cannot be approved here.</p>
+                {% if not fresh %}
+                    <p role="status" class="text-sm text-content-secondary">Sign out and sign in again before submitting a checker decision.</p>
+                {% endif %}
+            </div>
+            {% if rows %}
+                <div class="overflow-x-auto">
+                    <table class="{{ table_ui.table_classes('min-w-[640px]') }}">
+                        <thead class="{{ table_ui.head_classes() }}">
+                            <tr>
+                                {% for heading in ['Host', 'Principal', 'Credential State', 'Action'] %}
+                                    <th scope="col" class="{{ table_ui.header_cell_classes() }}">{{ heading }}</th>
+                                {% endfor %}
+                            </tr>
+                        </thead>
+                        <tbody class="{{ table_ui.body_classes() }}">
+                            {% for row in rows %}
+                                <tr class="{{ table_ui.row_classes() }}">
+                                    <th scope="row" class="{{ table_ui.cell_classes() }}">{{ row.host }}</th>
+                                    <td class="{{ table_ui.cell_classes() }}">{{ row.principal }}</td>
+                                    <td class="{{ table_ui.cell_classes() }}">
+                                        <p>{{ row.state|title }} · Revision {{ row.revision }}</p>
+                                        <p class="text-xs text-content-secondary">Expires {{ row.expires }}</p>
+                                    </td>
+                                    <td class="{{ table_ui.cell_classes() }}">
+                                        {% if fresh and (row.state == 'draft' or row.trust_available) %}
+                                            <form method="post"
+                                                  action="{{ url_for('platform_operations.infrastructure_automation_hosts.access_checker', connection_id=connection.id) }}">
+                                                {{ form.csrf_token }}
+                                                <input type="hidden" name="policy_id" value="{{ row.policy_id }}">
+                                                <input type="hidden" name="revision" value="{{ row.revision }}">
+                                                <input type="hidden" name="trust_revision" value="{{ row.trust_revision }}">
+                                                <input type="hidden"
+                                                       name="operation"
+                                                       value="{{ 'approve' if row.state == 'draft' else 'trust' }}">
+                                                <button type="submit" class="{{ action_button.classes('secondary') }}">
+                                                    {{ 'Approve Local Draft' if row.state == 'draft' else 'Record Console Trust' }}
+                                                </button>
+                                            </form>
+                                        {% else %}
+                                            <span class="text-sm text-content-secondary">No action available</span>
+                                        {% endif %}
+                                    </td>
+                                </tr>
+                            {% endfor %}
+                        </tbody>
+                    </table>
+                </div>
+            {% else %}
+                <div class="px-5 py-6 text-sm text-content-secondary">No current local credential records from another principal.</div>
+            {% endif %}
+        </section>
+    </div>
+{% endblock dashboard_content %}

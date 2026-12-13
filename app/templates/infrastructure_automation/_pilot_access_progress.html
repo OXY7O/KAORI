@@ -1,0 +1,94 @@
+{# Record presence is not execution admission. #}
+{% import "components/table.html" as table_ui %}
+{% import "components/action_button.html" as action_button %}
+{% import "components/resource_posture_grid.html" as resource_posture_grid %}
+{% from "integrations/components/_semantic_status.html" import integration_status %}
+<section class="{{ table_ui.block_classes() }}"
+         aria-label="Pilot Access Evidence"
+         data-kaori-pilot-access-progress>
+    {% set pilot_access = details.pilot_access %}
+    {% set pilot_actions %}
+        {{ integration_status("warning", "Execution Not Admitted", display="text") }}
+    {% endset %}
+    {{ table_ui.inventory_block_header('shield-check', 'Pilot Access Evidence',
+        'Review host references, your credential records and SSH trust. Records alone do not authorize execution.',
+        'pilot-access-loading', 'Loading pilot access evidence', none, header_actions=pilot_actions,
+        result_count=pilot_access.rows|length) }}
+    {% set host_count = pilot_access.rows|length %}
+    {% set local_count = pilot_access.rows|selectattr('local_grant', 'in', ['Draft Recorded', 'Active Record'])|list|length %}
+    {% set remote_count = pilot_access.rows|selectattr('remote_grant', 'in', ['Draft Recorded', 'Active Record'])|list|length %}
+    {% set trust_count = pilot_access.rows|selectattr('trust', 'equalto', 'Active Record')|list|length %}
+    {% set access_metrics = [
+            ('server', 'Host References', pilot_access.reference_count ~ '/' ~ host_count, 'Current revision recorded', 'info'),
+            ('key-round', 'Local Credential', local_count ~ '/' ~ host_count, 'Draft or active records', 'info' if local_count else 'unknown'),
+            ('key-round', 'Remote Credential', remote_count ~ '/' ~ host_count, 'Draft or active records', 'info' if remote_count else 'unknown'),
+            ('shield-check', 'SSH Trust', trust_count ~ '/' ~ host_count, 'Active records only', 'info' if trust_count else 'unknown')
+        ] %}
+    <div class="px-5 py-4" data-kaori-pilot-access-summary>
+        {{ resource_posture_grid.render(access_metrics, columns=4, compact=true) }}
+    </div>
+    <div class="overflow-x-auto">
+        <table class="{{ table_ui.table_classes('min-w-[660px]') }}">
+            <thead class="{{ table_ui.head_classes() }}">
+                <tr>
+                    <th scope="col" class="{{ table_ui.header_cell_classes() }}">Host</th>
+                    <th scope="col" class="{{ table_ui.header_cell_classes() }}">Access Reference</th>
+                    <th scope="col" class="{{ table_ui.header_cell_classes() }}">Local Credential</th>
+                    <th scope="col" class="{{ table_ui.header_cell_classes() }}">Remote Credential</th>
+                    <th scope="col" class="{{ table_ui.header_cell_classes() }}">SSH Trust Record</th>
+                </tr>
+            </thead>
+            <tbody class="{{ table_ui.body_classes() }}">
+                {% for host in pilot_access.rows %}
+                    <tr class="{{ table_ui.row_classes() }}">
+                        <th scope="row" class="{{ table_ui.cell_classes() }}">
+                            {{ table_ui.title_cell(host.name, host.role|replace('_', ' ') |title, 'server') }}
+                        </th>
+                        <td class="{{ table_ui.cell_classes() }}">
+                            {{ integration_status('info' if host.reference == 'Recorded' else ('unknown' if host.reference == 'Not Recorded' else 'warning') , host.reference, display='indicator') }}
+                        </td>
+                        <td class="{{ table_ui.cell_classes() }}">
+                            {{ integration_status('info' if host.local_grant == 'Active Record' else ('warning' if host.local_grant == 'Review Required' else 'unknown') , host.local_grant, display='indicator') }}
+                            {% if host.draft_guard is defined and host.local_grant == 'No Current Record' %}
+                                <form method="post"
+                                      action="{{ url_for('platform_operations.infrastructure_automation_hosts.credential_draft', connection_id=details.connection.id, host_id=host.host_id) }}"
+                                      class="mt-2">
+                                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                                    <input type="hidden" name="operation" value="local">
+                                    <input type="hidden" name="guard" value="{{ host.draft_guard }}">
+                                    <button type="submit"
+                                            class="{{ action_button.classes('secondary') }}"
+                                            aria-label="Request local credential draft for {{ host.name }} (60 minutes)">Request 60m Draft</button>
+                                </form>
+                            {% endif %}
+                        </td>
+                        <td class="{{ table_ui.cell_classes() }}">
+                            {{ integration_status('info' if host.remote_grant == 'Active Record' else ('warning' if host.remote_grant == 'Review Required' else 'unknown') , host.remote_grant, display='indicator') }}
+                            {% if host.draft_guard is defined and host.remote_grant == 'No Current Record' %}
+                                <form method="post"
+                                      action="{{ url_for('platform_operations.infrastructure_automation_hosts.credential_draft', connection_id=details.connection.id, host_id=host.host_id) }}"
+                                      class="mt-2">
+                                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                                    <input type="hidden" name="operation" value="remote">
+                                    <input type="hidden" name="guard" value="{{ host.draft_guard }}">
+                                    <button type="submit"
+                                            class="{{ action_button.classes('secondary') }}"
+                                            aria-label="Request remote credential draft for {{ host.name }} (60 minutes)">Request 60m Draft</button>
+                                </form>
+                            {% endif %}
+                        </td>
+                        <td class="{{ table_ui.cell_classes() }}">
+                            {{ integration_status('info' if host.trust == 'Active Record' else ('unknown' if host.trust in ['No Record', 'Draft Record', 'Reference Required'] else 'warning') , host.trust, display='indicator') }}
+                        </td>
+                    </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    <div class="border-t border-outline-subtle px-5 py-3">
+        <p class="text-sm text-content-secondary">
+            {{ pilot_access.reference_count }}/{{ pilot_access.rows|length }} host references recorded against the current host revision.
+            Independent credential proof, trusted SSH and worker admission are still required.
+        </p>
+    </div>
+</section>

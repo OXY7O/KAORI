@@ -43,7 +43,8 @@ def supports_pilot_os_package_manager(distribution: str, release: str, manager: 
     """Qualify exact normalized OS and package-manager evidence, not execution."""
     return (distribution, release) in SUPPORTED_OPERATING_SYSTEMS and (
         (distribution == 'Ubuntu' and manager == 'apt')
-        or (distribution in ('OracleLinux', 'CentOSStream') and manager in ('dnf', 'dnf5', 'yum'))
+        or (distribution == 'OracleLinux' and manager in ('dnf', 'dnf5', 'yum'))
+        or (distribution == 'CentOSStream' and manager in ('dnf', 'dnf5'))
     )
 
 

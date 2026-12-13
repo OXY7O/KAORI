@@ -1,0 +1,70 @@
+{% extends "layouts/app.html" %}
+{% import "components/page_hero.html" as page_hero %}
+{% import "components/action_button.html" as action_button %}
+{% import "components/table.html" as table_ui %}
+{% block title %}Runtime Preparation · Infrastructure Automation · KAORI{% endblock title %}
+{% block dashboard_content %}
+    <div class="space-y-6">
+        <section class="{{ page_hero.shell_classes() }}">
+            <div class="{{ page_hero.layout_classes() }}">
+                <div class="{{ page_hero.content_classes() }}">
+                    {% call page_hero.intro('shield-check', 'Infrastructure Automation', 'server') %}
+                        <h1 class="{{ page_hero.title_classes() }}">Runtime Preparation</h1>
+                        <p class="mt-2 {{ page_hero.description_classes() }}">Independent maker/checker review for {{ connection_name }}. Execution remains blocked.</p>
+                    {% endcall %}
+                    <a href="{{ url_for('platform_operations.infrastructure_automation.index', tab='plans', connection_id=connection_id) }}"
+                       class="{{ action_button.classes('secondary') }}">Back to Plans</a>
+                </div>
+            </div>
+        </section>
+        <section class="{{ table_ui.block_classes() }} p-5 space-y-4">
+            <h2 class="text-base font-semibold text-content-primary">Runtime Activation Request</h2>
+            {% if not fresh %}
+                <p role="status" class="text-sm text-content-secondary">Sign in again before submitting a decision.</p>
+            {% endif %}
+            {% if posture.request %}
+                <p class="text-sm text-content-secondary">Maker {{ posture.request.requested_by }} · Expires {{ posture.request.expires_at }}</p>
+                <p class="break-all text-xs text-content-secondary">Source {{ posture.request.profile_sha }} · EE {{ posture.request.execution_environment_digest }}</p>
+            {% elif not posture.selection %}
+                <p class="text-sm text-content-secondary">No eligible current request. Complete independent access preparation or wait for the existing request window to expire.</p>
+            {% endif %}
+            {% if fresh and posture.selection %}
+                <form method="post"
+                      action="{{ url_for('platform_operations.infrastructure_automation_hosts.runtime_preparation', connection_id=connection_id) }}">
+                    {{ form.csrf_token }}
+                    <input type="hidden" name="operation" value="request">
+                    <input type="hidden" name="guard" value="{{ posture.selection }}">
+                    <button type="submit" class="{{ action_button.classes('primary') }}">Request Runtime Review</button>
+                </form>
+            {% endif %}
+            {% if fresh and posture.may_ack %}
+                <form method="post"
+                      action="{{ url_for('platform_operations.infrastructure_automation_hosts.runtime_preparation', connection_id=connection_id) }}">
+                    {{ form.csrf_token }}
+                    <input type="hidden" name="operation" value="acknowledge">
+                    <input type="hidden"
+                           name="guard"
+                           value="{{ posture.request.request_fingerprint }}">
+                    <button type="submit" class="{{ action_button.classes('primary') }}">Acknowledge Request</button>
+                </form>
+            {% endif %}
+            {% if fresh and posture.withdrawal %}
+                <form method="post"
+                      action="{{ url_for('platform_operations.infrastructure_automation_hosts.runtime_preparation', connection_id=connection_id) }}">
+                    {{ form.csrf_token }}
+                    <input type="hidden" name="operation" value="withdraw">
+                    <input type="hidden" name="guard" value="{{ posture.withdrawal }}">
+                    <button type="submit" class="{{ action_button.classes('critical') }}">Withdraw Acknowledgement</button>
+                </form>
+            {% endif %}
+            {% if posture.handoff %}
+                <h2 class="text-base font-semibold text-content-primary">Independent Authority Handoff</h2>
+                <p class="text-sm text-content-secondary">Current request and acknowledgement only. Independent worker measurement and admission must still qualify.</p>
+                <textarea readonly
+                          rows="12"
+                          aria-label="Current runtime preparation handoff"
+                          class="w-full rounded-lg border border-outline-default bg-surface-default p-2 font-mono text-xs text-content-primary">{{ posture.handoff|tojson(indent=2) }}</textarea>
+            {% endif %}
+        </section>
+    </div>
+{% endblock dashboard_content %}

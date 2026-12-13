@@ -275,7 +275,7 @@ def _build_event_context_items(
             }
         )
 
-    if cluster_name and context['target_type'] != 'Cluster':
+    if cluster_name and context['target_type'] not in {'Cluster', 'Kubernetes Cluster'}:
         context_items.append(
             {
                 'label': 'Cluster',
@@ -287,43 +287,14 @@ def _build_event_context_items(
     return context_items
 
 
-def build_event_context(
+def _apply_infrastructure_context(
+    context: dict[str, Any],
     event_type: str,
     metadata: dict[str, Any],
-    title: str,
-) -> dict[str, Any]:
-    cluster_name = _string_metadata(metadata, 'cluster_name', 'submitted_name')
-    environment = _string_metadata(metadata, 'environment', 'submitted_environment')
-    endpoint = _string_metadata(metadata, 'endpoint', 'endpoint_host', 'server')
-    instance_name = _string_metadata(metadata, 'instance_name', 'submitted_name')
-    task_id = _string_metadata(metadata, 'task_id')
-    access_action = _string_metadata(metadata, 'access_action')
-    if event_type == 'authentication' and not access_action:
-        access_action = {
-            'User signed in': 'login',
-            'Sign-in attempt failed': 'login',
-            'User signed out': 'logout',
-        }.get(title)
-    auth_source = _string_metadata(metadata, 'authentication_provider', 'auth_source')
-    auth_result = _string_metadata(metadata, 'result')
-    username = _string_metadata(metadata, 'username')
-    browser = _string_metadata(metadata, 'browser')
-    operating_system = _string_metadata(metadata, 'operating_system')
-    category = event_category(event_type)
-
-    context: dict[str, Any] = {
-        'module_label': category['label'],
-        'category_key': category['key'],
-        'category_label': category['label'],
-        'category_icon': category['icon'],
-        'target_type': 'Activity',
-        'target_name': title,
-        'event_icon': category['icon'],
-        'event_tone': 'slate',
-        'source_label': 'Administrative action',
-        'source_detail': 'KAORI web runtime',
-    }
-
+    cluster_name: str | None,
+    endpoint: str | None,
+    instance_name: str | None,
+) -> bool:
     if event_type.startswith('kubernetes_configmap_'):
         context.update(
             target_type='ConfigMap',
@@ -378,6 +349,64 @@ def build_event_context(
             event_icon='key-round',
             event_tone='violet',
         )
+    else:
+        return False
+    return True
+
+
+def build_event_context(
+    event_type: str,
+    metadata: dict[str, Any],
+    title: str,
+    *,
+    recorded_message: str = '',
+) -> dict[str, Any]:
+    cluster_name = _string_metadata(metadata, 'cluster_name', 'submitted_name')
+    # Older queue receipts recorded the name in a fixed producer sentence,
+    # not structured metadata. Extract only those exact event/sentence pairs.
+    if not cluster_name:
+        prefix = {
+            'kubernetes_capability_validation_queued': 'KAORI queued full capability validation for ',
+            'kubernetes_capability_validation_already_running': 'A Kubernetes validation job is already running for ',
+            'kubernetes_capability_validation_enqueue_failed': 'KAORI could not queue capability validation for ',
+        }.get(event_type)
+        if prefix and recorded_message.startswith(prefix) and recorded_message.endswith('.'):
+            candidate = recorded_message[len(prefix) : -1].strip()
+            if candidate and len(candidate) <= 255 and '[REDACTED]' not in candidate:
+                cluster_name = candidate
+    environment = _string_metadata(metadata, 'environment', 'submitted_environment')
+    endpoint = _string_metadata(metadata, 'endpoint', 'endpoint_host', 'server')
+    instance_name = _string_metadata(metadata, 'instance_name', 'submitted_name')
+    task_id = _string_metadata(metadata, 'task_id')
+    access_action = _string_metadata(metadata, 'access_action')
+    if event_type == 'authentication' and not access_action:
+        access_action = {
+            'User signed in': 'login',
+            'Sign-in attempt failed': 'login',
+            'User signed out': 'logout',
+        }.get(title)
+    auth_source = _string_metadata(metadata, 'authentication_provider', 'auth_source')
+    auth_result = _string_metadata(metadata, 'result')
+    username = _string_metadata(metadata, 'username')
+    browser = _string_metadata(metadata, 'browser')
+    operating_system = _string_metadata(metadata, 'operating_system')
+    category = event_category(event_type)
+
+    context: dict[str, Any] = {
+        'module_label': category['label'],
+        'category_key': category['key'],
+        'category_label': category['label'],
+        'category_icon': category['icon'],
+        'target_type': 'Activity',
+        'target_name': title,
+        'event_icon': category['icon'],
+        'event_tone': 'slate',
+        'source_label': 'Administrative action',
+        'source_detail': 'KAORI web runtime',
+    }
+
+    if _apply_infrastructure_context(context, event_type, metadata, cluster_name, endpoint, instance_name):
+        pass
     elif event_type.startswith(('report_', 'generated_report_', 'generated_reports_')):
         report_name = _string_metadata(metadata, 'report_name')
         report_id = _string_metadata(metadata, 'report_id')
@@ -419,6 +448,35 @@ def build_event_context(
             event_tone='violet',
             source_label='Credential owner',
             source_detail=_string_metadata(metadata, 'credential_owner') or 'KAORI account',
+        )
+    elif event_type.startswith('kubernetes_capability_validation_'):
+        context.update(
+            module_label='Integrations',
+            target_type='Kubernetes Cluster',
+            target_name=cluster_name or 'Cluster name not recorded',
+            event_icon='server',
+            event_tone='violet',
+        )
+    elif event_type in {
+        'container_orchestrator_full_validation_completed',
+        'container_orchestrator_full_validation_failed',
+    }:
+        context.update(
+            module_label='Integrations',
+            target_type='Kubernetes Connection',
+            target_name=instance_name or cluster_name or 'Connection name not recorded',
+            event_icon='server',
+            event_tone='violet',
+        )
+    elif event_type.startswith('automation_host_'):
+        context.update(
+            module_label='Platform Operations',
+            target_type='Linux Host',
+            target_name=_string_metadata(metadata, 'host_name') or 'Host name not recorded',
+            event_icon='server',
+            event_tone='violet',
+            source_label='Infrastructure Automation',
+            source_detail='KAORI committed inventory',
         )
     elif event_type.startswith('operational_activity_'):
         context.update(

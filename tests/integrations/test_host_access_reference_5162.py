@@ -119,6 +119,60 @@ def test_invalid_ansible_connection_denied(attribute, value, reason):
     assert assess_host_access_references(**fields).reason_code == reason
 
 
+def _source_only_fields():
+    fields = _evidence()
+    connection = fields['connection']
+    connection.enabled = False
+    connection.readiness_status = 'validation_required'
+    connection.metadata_json.update(execution_enabled=False, mutation_authorized=False)
+    return fields
+
+
+def test_source_only_reference_opt_in_is_non_authorizing_and_fingerprint_stable():
+    fields = _source_only_fields()
+    assert assess_host_access_references(**fields).state == 'blocked'
+    prepared = assess_host_access_references(**fields, allow_source_only_preparation=True)
+    assert prepared.state == 'references_recorded'
+    assert prepared.execution_authorized is False
+    assert prepared.ssh_trust_verified is False
+    assert prepared.privileged_identity_verified is False
+    fields['connection'].enabled = True
+    assert assess_host_access_references(**fields).fingerprint == prepared.fingerprint
+
+
+@pytest.mark.parametrize(
+    ('attribute', 'value'),
+    [
+        ('environment', 'production'),
+        ('environment', 'staging'),
+        ('lifecycle_status', 'retired'),
+        ('readiness_status', 'ready'),
+        ('provider_key', 'other'),
+    ],
+)
+def test_source_only_reference_rejects_invalid_connection(attribute, value):
+    fields = _source_only_fields()
+    setattr(fields['connection'], attribute, value)
+    assert assess_host_access_references(**fields, allow_source_only_preparation=True).state == 'blocked'
+
+
+@pytest.mark.parametrize('flag', ['execution_enabled', 'mutation_authorized'])
+@pytest.mark.parametrize('value', [True, None, 0])
+def test_source_only_reference_requires_explicit_false_flags(flag, value):
+    fields = _source_only_fields()
+    fields['connection'].metadata_json[flag] = value
+    assert assess_host_access_references(**fields, allow_source_only_preparation=True).state == 'blocked'
+
+
+def test_source_only_reference_requires_checked_source_and_exact_ee():
+    fields = _source_only_fields()
+    fields['connection'].metadata_json['source_validation']['operation_authorized'] = True
+    assert assess_host_access_references(**fields, allow_source_only_preparation=True).state == 'blocked'
+    fields = _source_only_fields()
+    fields['connection'].metadata_json['execution_environment_digest'] = 'latest'
+    assert assess_host_access_references(**fields, allow_source_only_preparation=True).state == 'blocked'
+
+
 def test_missing_source_and_ee_attestation_rejected():
     fields = _evidence()
     fields['connection'].metadata_json['source_validation']['operation_authorized'] = True
@@ -415,3 +469,38 @@ def test_openbao_binding_fails_on_deployment_or_health_drift():
     assert _bound_review(evidence).reason_code == 'HOST_ACCESS_BINDING_STALE'
     evidence['provider'].health_status = 'disconnected'
     assert _bound_review(evidence).reason_code == 'SECRET_SOURCE_SCOPE_UNQUALIFIED'
+
+
+@pytest.mark.parametrize('provider', ['vault', 'openbao'])
+def test_bound_source_only_draft_preserves_reference_and_default_denial(provider):
+    fields = _bound_evidence()
+    binding = fields['binding']
+    if provider == 'openbao':
+        fields['provider'].provider_key = 'openbao'
+        fields['provider'].health_status = 'connected'
+        fields['provider'].readiness_status = 'degraded'
+        fields['representation'].provider_key = 'openbao'
+        fields['provider_deployment_ref'] = 'b' * 64
+        binding.reference_fingerprint = assess_scoped_host_access_references(
+            evidence=_reference_evidence(fields), host_key_digest=binding.host_key_digest
+        ).fingerprint
+    connection = fields['connection']
+    connection.enabled = False
+    connection.readiness_status = 'validation_required'
+    connection.metadata_json.update(execution_enabled=False, mutation_authorized=False)
+    assert _bound_review(fields).state == 'blocked'
+    review = assess_bound_host_access_references(
+        evidence=_reference_evidence(fields), binding=binding, allow_source_only_preparation=True
+    )
+    assert review.state == 'references_recorded'
+    assert review.fingerprint == binding.reference_fingerprint
+    assert not review.execution_authorized
+    assert not review.ssh_trust_verified
+    assert not review.privileged_identity_verified
+    connection.metadata_json['mutation_authorized'] = True
+    assert (
+        assess_bound_host_access_references(
+            evidence=_reference_evidence(fields), binding=binding, allow_source_only_preparation=True
+        ).state
+        == 'blocked'
+    )

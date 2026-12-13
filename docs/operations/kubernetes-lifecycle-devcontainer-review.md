@@ -27,6 +27,25 @@ only after confirming the database is the intended disposable development
 database and taking any required backup. Do not migrate a production or
 shared database for this review.
 
+### Local automation review debug profile
+
+Stop the existing Flask debug session before selecting **KAORI: Flask
+Automation Review** in VS Code Run and Debug. Start the selected profile
+with F5. It inherits the existing local Flask debug configuration and
+sets only `KAORI_LOCAL_AUTOMATION_SECURITY_REVIEW=1` and
+`KAORI_LOCAL_REMOTE_PREFLIGHT_REVIEW=1` for that process.
+
+Use this explicit opt-in profile for the disposable development database.
+The normal Flask Debug and Flask Auto Reload profiles remain unchanged.
+The review profile exposes existing permission-scoped draft, checker
+and runtime preparation workflows; it grants no new permissions and
+does not authorize material access, SSH, dispatch or infrastructure
+mutation. Sign in as the actual authorized operator. In Plans, select
+the Ansible connection and review Pilot Access Evidence. If draft
+actions remain unavailable, check the existing role permissions and
+exact disabled source-only connection scope. Stop this profile when
+review is complete; use the normal profile for ordinary development.
+
 ## 2. Qualify the complete review candidate without real hosts
 
 Install the existing development requirements in the disposable Dev Container.
@@ -103,6 +122,19 @@ Tests use synthetic data/mocked provider and worker boundaries. Never
 insert synthetic proofs into the running application database.
 
 ## 3. Inspect the real committed setup
+
+Before registration, review Operations Center → Infrastructure Automation.
+The canonical level-3 navigation and Hero remain visible. All eight tabs
+and the Kubernetes Lifecycle connection subview show only the shared
+provider setup blocker when no Ansible source connection is registered.
+The capability-level blocker uses profile-neutral setup guidance and links
+to Ansible Integrations, the currently supported provider. Kubespray-specific
+guidance belongs to the Kubernetes Lifecycle profile. Source registration does
+not authorize execution. The profile catalog and planned capability descriptions
+become visible after source registration.
+After registration, committed operational content replaces the setup blocker;
+execution admission remains independent. Review light/dark and responsive
+navigation and confirm no operational controls appear before setup.
 
 Start at Integrations → Orchestration → Ansible. Register or update the
 existing eligible source-only connection using Validate Source and Save
@@ -220,6 +252,113 @@ and externally signed receipt. It does not measure the worker image,
 open SSH, retrieve credentials or produce a signature. The stock
 Dev Container runServices do not start the dedicated automation worker;
 do not repurpose another queue or treat a web shell as worker attestation.
+
+### Source-only host access reference preparation (#6403)
+
+The internal create-only reference writer accepts an explicit
+`allow_source_only_preparation=True` only through the existing local
+security-review transaction gate (Development, PostgreSQL READ COMMITTED,
+explicit review flag). The selected connection must satisfy the existing
+source-only inventory predicate. Canonical actor permissions, exact active
+mount scope, observed credential version, host revision and mandatory audit
+remain required. The reference fingerprint is unchanged for equivalent
+enabled/source-only metadata. No public caller is enabled; the default
+bound-reference and credential-use checks remain enabled-only. This slice
+does not yet converge grant/trust preparation or establish material use,
+SSH trust, independent approval or runtime activation.
+
+Run the existing reference and writer regressions:
+```bash
+python -m pytest -q \
+  tests/integrations/test_host_access_reference_5162.py \
+  tests/integrations/test_governed_host_access_binding_5162.py \
+  tests/integrations/test_host_access_binding_persistence_5162.py
+```
+
+### Source-only credential draft preparation (#6408)
+
+The existing local and remote credential draft writers accept explicit
+`allow_source_only_preparation=True` only under the same local PostgreSQL
+security-review transaction gate. The exact disabled development connection,
+current host binding, complete provider observation, version, deployment
+fingerprint and operation-specific source pin must still match. This
+opt-in creates a draft and its mandatory audit only; it does not qualify
+the default grant reader, approve an active grant, establish issuer
+evidence, activate console trust, or permit material access. Do not enable
+the connection to bypass those later independent admission requirements.
+
+Run the host reference, remote credential draft and transition regression
+suites together in the Dev Container before merging the review candidate.
+
+### Independent runtime admission evidence (#4799)
+
+The internal admission reader verifies an independent signed decision against
+the current locked activation request, three-host preparation and exact worker
+measurement. The selector binds the existing profile and remote candidate
+pins, worker and runtime identities, maker/checker, and the preparation and
+measurement fingerprints. The admission key must be distinct from the
+measurement key and from a credential-transition key when present. The
+canonical receipt must be time-bounded by the current preparation and name
+source-acceptance and target-authority references. They are issuer assertions,
+not claims that the UI, a Draft or a successful QA run supplied approval.
+
+For offline Dev Container verification, run the existing activation,
+preparation and measurement suites plus
+`tests/integrations/test_remote_runtime_admission_4799.py`. Check that missing
+or rotated authority, changed preparation, wrong source and stale receipt
+produce no evidence. Even a valid fixture receipt cannot activate a
+connection, dispatch a worker, authorize SSH or allow mutation. Source
+acceptance, actual worker/target authority and a separately reviewed atomic
+consumer are prerequisites for real pilot access; do not seed a test signer
+or manually toggle the connection to bypass them.
+
+The private one-use staging boundary locks the exact existing activation
+request in a caller-owned PostgreSQL Read Committed transaction before
+checking for an earlier audit marker. It re-reads current evidence after
+locking and again after staging the marker; a withdrawn or drifted receipt
+rolls back the savepoint. Concurrent consumers serialize on the request.
+The private facts job writer pairs the marker with a canonical JobExecution
+and subscriber in the same savepoint. The new row has one attempt, a
+short expiry, no Celery task ID and an explicit not-dispatched state.
+The private worker claim revalidates independent evidence for the
+trusted worker/runtime identities, locks the exact job and compares
+its payload with the consumption audit. An existing claim, changed
+job or audit, expiry, or withdrawn authority denies. The job remains
+undispatched after the claim. The private attempt preparation revalidates
+the job, one-use marker, exact worker claim and pinned source. It derives
+a fresh nonce and the existing result binding from that same job, the
+ordered target set and current runtime measurement. The private state writer
+persists one selected nonce with the attempt audit, leaves the job queued
+without a task ID, and rejects replacing the attempt. The private start
+recorder requires the independently issued result key to sign a proof
+bound to the exact job binding, trusted task ID, and key receipt. It
+records one start in the owning transaction without launching or
+dispatching anything. Result intake re-derives the locked context and
+requires the same key receipt and start record. It stages authenticated
+output as **partial evidence** and rolls back when authority changes.
+The private atomic preparation service now composes the one-use marker,
+canonical job, exact worker claim and selected result attempt in one
+savepoint. A failed claim, attempt or final authority revalidation rolls
+back the entire preparation rather than stranding a consumed request or
+an unusable queued job. Its return is the exact result binding for the
+future independently bound result-key ceremony; the job is still queued
+and has no task ID. Existing start and signed result checks remain separate.
+The deployment-owned launcher and independently accepted runtime transition
+are still prerequisites. These helpers do not commit, launch a worker,
+issue keys, or enable the connection. Retain the audit records through the
+request lifetime.
+
+Run `tests/integrations/test_remote_runtime_consumption_4799.py` using a
+disposable PostgreSQL database with `KAORI_QA_POSTGRES_RUNTIME_ADMISSION=1`.
+The fixture verifies one winner under concurrent attempts, committed replay
+denial, and atomic rollback of marker and job on persistence failure or
+withdrawal. It also verifies worker-identity mismatch, job and audit
+drift, expired jobs, claim withdrawal and competing claims. It checks a
+synthetic Ed25519 result against the persisted binding and rejects a
+different job, task, attempt nonce, or revoked authority. Its worker
+signs the start with an ephemeral test key, then signs the result; a
+different key or missing key receipt cannot start the job. This tests
+the database lifecycle, not a live worker or SSH connection.
 
 ### Runtime activation request boundary (#5466)
 
@@ -845,8 +984,9 @@ and Compliance. Hosts and Inventories are grouped; Runs includes evidence.
 Existing connection registry stays under Profiles; legacy lifecycle and
 executions URLs remain valid. Patching (IA-10/#4802), Schedules (IA-11)
 and Compliance (IA-12) are explicitly read-only roadmap pages, not empty
-operational registries or execution admission. Profile catalog remains
-separate from Overview, with current Kubespray review and planned Linux
+operational registries or execution admission. Before source registration,
+all tabs retain navigation and Hero but show the same prerequisite blocker.
+After registration, the profile catalog remains separate from Overview, with current Kubespray review and planned Linux
 Hosts, Middleware & Database and Network profiles. Source registration
 remains in Integrations. No new operation, provider or mutation authority.
 
@@ -858,7 +998,7 @@ Infrastructure Automation uses the canonical execution-boundary status badge
 metrics. A registered source never grants execution authority. With an existing
 connection, the Hero opens the exact Ansible registry using the shared
 `Open Ansible Integrations` navigation action. Without a registered source,
-the Overview/Connections setup state owns registration; the Hero explains the
+the shared setup state on every tab owns registration; the Hero explains the
 prerequisite. Check both states, keyboard focus, light/dark and phone layout
 in DevContainer before protected admission.
 
@@ -874,6 +1014,16 @@ at exact reviewed head `9e2ca3e636a0d088eddc195fefe8733f5eee979a`
 `2159f02f5d73daeb38843bd3435984486225fae6`. This supersedes the older
 pending-source-review statements above. The operation manifest remains
 disabled; source acceptance is not execution authority.
+
+Operations #11 was subsequently accepted source-only at
+`db4986b20a0049c1b735669fa672c91e264b5376`, preserving the exact
+tree of Doni-reviewed head `9d038c2d86487647ea831b0a0730dc8fe42b60fe`
+and the content tested by Source QA 48776305862. The Application
+review pin now uses that merged revision and the exact new read-only
+playbook blob; the manifest, Ansible config and requirement blobs
+remain unchanged. This replaces the earlier remote revision for
+review only; evidence bound to the old remote revision must be
+re-issued. No remote operation is enabled.
 
 The rollback-only credential rehearsal at exact head
 `5b55e4d9c48cc0d3e503216831e53217108d9ac5` passed all four scoped jobs
@@ -957,3 +1107,170 @@ by itself. Audit retention, canonical revision ancestry, concurrent
 consumption, independent revocation and continuing admitted currentness
 must be qualified before a permanent grant transition. No new migration,
 issuer, task, provider access or live execution is introduced.
+
+## Worker artifact qualification checkpoint (#6394)
+
+A source-only diagnostic returning `ee_digest_unqualified` with a null committed
+EE digest is an artifact prerequisite, not SSH or RBAC failure. Do not install
+Docker inside the Dev Container merely to satisfy it, set a synthetic digest,
+enable the connection, remove registered hosts, or bypass dependent
+configuration revision guards.
+
+The issue-scoped Ansible Worker Pilot Preflight on
+`kaori/issue-6394-worker-artifact-qualification` reuses the existing isolated
+worker image build, non-root identity, native callback and watchdog checks,
+and the canonical CI toolchain for HIGH/CRITICAL fixable vulnerability scan
+and SPDX SBOM. It separately checks the exact reviewed Kubernetes profile
+`63db48309cbb6d261c27cf54f60bfe885a21f770`; the existing immutable localhost
+pilot source remains unchanged. It retains the actual tested Docker archive,
+SBOM, checksums and unsigned candidate JSON as a short-lived (three-day)
+Actions artifact. The candidate JSON records the image **configuration ID**,
+not the registry manifest digest. This workflow has contents-read permission
+only and does not publish an image or admit execution.
+
+Review all jobs on the exact source/run attempt, not just the artifact upload.
+The proposed separate worker package `ghcr.io/oxy7o/kaori-automation-worker`
+requires confirmed organization package policy and separately reviewed
+publication authority. Publication must independently verify the exact
+candidate, registry manifest digest, signature, SBOM and provenance; a rebuilt
+image is a different candidate and must repeat qualification. A short-lived
+Actions artifact is not durable registry evidence. If it expires, qualify a new
+candidate. Do not use the Application RC digest, archive checksum or Docker
+configuration ID as an EE digest. The exact isolated PostgreSQL activation
+cases remain required under the existing CI fixture.
+
+After artifact publication and independent verification, use governed
+configuration revision (#5453) to bind the verified manifest digest while
+preserving connection/host identity and history. Independent deployment
+measurement (#5471), provider inventory, credentials, SSH trust and runtime
+activation remain separate gates. No target SSH, provider material access,
+runtime activation or Kubernetes mutation is authorized by #6394.
+
+## Initial EE reference after host registration (#6396)
+
+For a checked, disabled, non-production source-only connection with registered
+host assignments and no access binding, trust revision, credential scope target,
+inventory receipt, job, integration binding, reservation or extra operational
+metadata, Configure Connection permits only the first EE digest reference.
+All identity and source fields are locked, and Validate Source uses the existing
+actor-bound proof. The locked write rechecks the same eligibility and archives
+the previous configuration. No host rows or assignments are changed. Any
+existing digest on a dependent connection, or additional operational evidence,
+requires separately governed revision work under #5453.
+
+Use only the independently verified registry manifest digest after publication.
+A saved reference is not evidence of registry provenance, measured runtime or
+execution admission. Never use a synthetic digest to move a diagnostic gate.
+
+
+### Pilot access evidence in Plans (#4801)
+
+Infrastructure Automation → Plans → selected three-host connection displays
+committed host access references matching the current host revision, the signed-in
+principal's current local and remote credential grant records, and the latest SSH
+trust record. It requires inventory and credential-view/use permissions. The
+projection is read-only and does not expose provider paths, fingerprints or keys.
+Record presence is not provider currentness, credential proof, SSH trust or Run
+admission. Existing independent evidence and execution gates remain authoritative.
+
+### Plans visual refinement (#5157 / #4801)
+
+Reuse the existing compact resource posture grid for current host references,
+principal-scoped draft/active credential records and active SSH trust records.
+These are counts of committed records, not qualification or execution readiness.
+Retain the precise row statuses, including missing, draft, expired and review
+required. Group the fixed eight technical and two governance gates into Source
+& Target, Technical Evidence and Execution Governance with observed ready/total
+counts. Preserve all gate reasons and the first unmet requirement. Present source,
+remote review and Plan as separate shared operational cards; remote receipt
+visibility still requires Jobs view permission, and access evidence retains its
+existing permission boundary. No provider, source, worker, authorization or
+execution policy changes. Review desktop and mobile, both themes, accessible
+row-group headings, all gate reasons and no horizontal page overflow.
+
+### Authenticated local credential draft requests (#6408 / #4801)
+
+In the existing explicitly opted-in development security review, an operator
+with explicit Access administration and automation credential permissions can
+request a 60-minute local or remote draft for their own principal from the
+selected pilot host row in Plans. Each POST is CSRF-protected, binds the
+selected host/reference revision through an opaque stale-selection digest,
+and delegates to the existing exact source-only writer with a fresh PostgreSQL
+transaction and locked permissions. Overlapping current records for the same
+principal/host/operation are rejected under the existing transaction lock.
+Draft creation commits the canonical grant and mandatory audit; it never
+approves a grant, retrieves credentials, establishes SSH trust or enables the
+connection. Independent credential proof, issuer, trust and runtime admission
+remain required. No default enablement or production route availability.
+
+### Source-only independent access preparation (#5184 / #5185)
+
+The local source-only approval and console-record services reuse the existing
+canonical writers, explicit development PostgreSQL transaction boundary,
+independent typed credential proof and console signature. The connection
+remains disabled; the local grant is active only as a canonical approved
+local-operation record, the remote grant remains draft. Default enabled-only
+readers are unchanged. Source-only target review and credential replacement
+rehearsal use the distinct preparation reader; the replacement still rolls
+back. Do not manually enable the connection or generate fixture authority.
+No public checker entrypoint or real independent issuer/console ceremony
+is supplied by this increment. Use only the reviewed authenticated
+service caller and independently issued evidence; absent evidence denies.
+Reissue activation requests against the new preparation fingerprint.
+
+### Authenticated Access Checker (#5184 / #5185)
+
+The local Plans Access Checker link lists only exact current local-operation
+records for other principals in the selected disabled connection. Sign in
+as the independent checker (explicit existing Access administration,
+inventory, integration and secret-view permissions); POST requires a fresh
+KAORI sign-in within the existing five-minute admission window and CSRF.
+This is KAORI session recency, not upstream password reauthentication.
+Approve the local draft only after independent typed issuer proof exists;
+record console trust only after the approved local grant is requalified
+and the independently signed console artifact exists. Neither action
+accepts actor IDs or proof from the browser. The writer rechecks canonical
+revisions, scope, roles and audit before commit. Source-only preparation
+remains non-executable. No synthetic issuer or console artifact is supplied.
+
+### Local Credential Issuer Preparation (#5245)
+
+In Secrets & PKI Overview, open Local Credential Issuer Preparation after
+the existing internal OpenBao inventory scope and independent deployment
+receipt are configured. Enter the opaque deployment reference from the
+operator-owned receipt. Use the existing explicit Access administrator role
+to request owner/checker issuer grants, then an independent administrator
+to approve them. The independently designated owner requests enrollment
+with the approved transient inspection token over HTTPS. Retrieve the
+pending canonical possession statement, and perform the independent
+provider signing and custody ceremony outside KAORI. The designated
+checker submits the native versioned signature and their own bounded
+inspection token over HTTPS before the challenge expires. No token or
+signature is echoed or persisted by the form; the existing service
+commits only canonical lifecycle evidence and audit. Real independent
+deployment, custody, typed credential version and SSH console evidence
+are still required. The local revoker grant is separately approved for the designated checker.
+A revoked draft invalidates its pending challenge; a new enrollment
+must use the existing canonical lifecycle and key history constraints.
+The local withdrawal action requires the same selected internal scope and
+current receipt; the existing internal issuer revocation service retains
+its broader unavailable-provider revocation behavior. Do not substitute
+fixture authority.
+
+### Runtime request and independent authority handoff (#5466 / #5562 / #4799)
+
+From Plans, open Runtime Preparation after completing actual local grant,
+remote draft and signed console trust for every pilot host. Both existing
+local review flags and the exact disabled connection are required. The
+authenticated maker requests the current source/inventory/access selector.
+A separate authenticated checker reviews and acknowledges the current
+request. Both actors must retain explicit existing permissions and a fresh
+KAORI sign-in. Request and acknowledgement expire according to their existing
+bounded windows; a participant may withdraw the acknowledgement. The
+server rederives the selection under the existing transaction lock before
+committing. The handoff shows only requalified current request and
+acknowledgement to the two participants, for independent worker measurement
+and admission. It is not a receipt or a permit. Worker/runtime identities
+and signing authority come from the deployment-owned independent process,
+not the browser. Never dispatch using the handoff alone. No connection
+enablement, credential material or SSH execution is implemented here.

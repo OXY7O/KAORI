@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from flask_wtf import FlaskForm
 from wtforms import HiddenField, IntegerField, SelectField, StringField
-from wtforms.validators import DataRequired, InputRequired, Length, NumberRange
+from wtforms.validators import AnyOf, DataRequired, InputRequired, Length, NumberRange, Regexp
 
 
 class AutomationHostEnrollmentForm(FlaskForm):
@@ -37,3 +37,20 @@ class AutomationHostEditForm(AutomationHostEnrollmentForm):
 class AutomationHostRetirementForm(FlaskForm):
     expected_revision = HiddenField(validators=[DataRequired()])
     confirm_name = StringField('Confirm Host Name', validators=[DataRequired()])
+
+
+class AutomationCredentialDraftForm(FlaskForm):
+    operation = HiddenField(validators=[DataRequired(), AnyOf(('local', 'remote'))])
+    guard = HiddenField(validators=[DataRequired(), Regexp(r'[a-f0-9]{64}\Z')])
+
+
+class AutomationCredentialCheckerForm(FlaskForm):
+    operation = HiddenField(validators=[DataRequired(), AnyOf(('approve', 'trust'))])
+    policy_id = HiddenField(validators=[DataRequired(), Regexp(r'[a-f0-9-]{36}\Z')])
+    revision = IntegerField(validators=[InputRequired(), NumberRange(min=1)])
+    trust_revision = IntegerField(validators=[InputRequired(), NumberRange(min=0)])
+
+
+class AutomationRuntimePreparationForm(FlaskForm):
+    operation = HiddenField(validators=[DataRequired(), AnyOf(('request', 'acknowledge', 'withdraw'))])
+    guard = HiddenField(validators=[DataRequired(), Regexp(r'[a-f0-9]{64}\Z')])

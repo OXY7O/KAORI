@@ -11,10 +11,11 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 
-from app.common.kubespray_contracts import committed_source_state, connection_resource
-from app.common.pagination import paginate_query
+from app.common.kubespray_contracts import KubesprayReviewContext, committed_source_state, connection_resource
+from app.common.pagination import paginate_query, paginate_sequence
 from app.extensions.db import db
 from app.integrations.orchestration.configuration_automation.providers.ansible.contract import (
+    _NONPRODUCTION,
     AnsibleConnectionInput,
     require_registration_policy,
 )
@@ -22,10 +23,16 @@ from app.integrations.orchestration.configuration_automation.providers.ansible.p
     AutomationReviewUnavailable,
     require_automation_port,
 )
-from app.models.automation import AutomationInventoryAssignment, AutomationRunTargetClaim
+from app.models.automation import (
+    AutomationHostAccessBinding,
+    AutomationHostTrustRevision,
+    AutomationInventoryAssignment,
+    AutomationRunTargetClaim,
+)
 from app.models.cluster import Cluster
 from app.models.integration import IntegrationBinding, IntegrationInstance
 from app.models.job import JobExecution
+from app.models.scope_access import AutomationCredentialScopeTarget
 
 INTEGRATION_TYPE = 'configuration_automation'
 PROVIDER_KEY = 'ansible'
@@ -144,11 +151,13 @@ def source_update_scope(connection: IntegrationInstance) -> str:
     return f'ansible-update:{connection.id}:' + sha256(payload.encode('utf-8')).hexdigest()
 
 
-def source_update_allowed(connection: IntegrationInstance) -> bool:
-    """Only an unused source-only record can activate a new revision in this slice."""
+def _source_revision_base_allowed(connection: IntegrationInstance) -> bool:
+    """Shared source-only revision fence; no admitted operational state."""
     metadata = connection.metadata_json or {}
     if (
-        not isinstance(metadata, dict)
+        connection.integration_type != INTEGRATION_TYPE
+        or connection.provider_key != PROVIDER_KEY
+        or not isinstance(metadata, dict)
         or set(metadata) - _SOURCE_FIELDS
         or connection.enabled
         or connection.lifecycle_status != 'active'
@@ -162,11 +171,69 @@ def source_update_allowed(connection: IntegrationInstance) -> bool:
     ):
         return False
     return not (
-        AutomationInventoryAssignment.query.filter_by(integration_instance_id=connection.id).first()
-        or IntegrationBinding.query.filter_by(integration_instance_id=connection.id).first()
+        IntegrationBinding.query.filter_by(integration_instance_id=connection.id).first()
         or JobExecution.query.filter_by(integration_instance_id=connection.id).first()
         or AutomationRunTargetClaim.query.filter_by(active_resource_key=connection_resource(connection.id)).first()
     )
+
+
+def source_update_allowed(connection: IntegrationInstance) -> bool:
+    """Full revision remains limited to unused source-only connections."""
+    return _source_revision_base_allowed(connection) and not bool(
+        AutomationInventoryAssignment.query.filter_by(integration_instance_id=connection.id).first()
+    )
+
+
+def initial_ee_reference_update_allowed(connection: IntegrationInstance) -> bool:
+    """Registered host intent alone is not credential, inventory or runtime evidence."""
+    if not _source_revision_base_allowed(connection):
+        return False
+    metadata = connection.metadata_json or {}
+    if (
+        connection.environment not in _NONPRODUCTION
+        or metadata.get('execution_environment_digest') is not None
+        or committed_source_state(metadata) != 'checked'
+        or metadata.get('execution_enabled') is not False
+        or metadata.get('mutation_authorized') is not False
+        or metadata.get('inventory_status') != 'not_collected'
+    ):
+        return False
+    assignments = AutomationInventoryAssignment.query.filter_by(integration_instance_id=connection.id).all()
+    if not assignments or any(
+        not assignment.enabled
+        or assignment.role not in {'control_plane', 'worker'}
+        or assignment.host is None
+        or assignment.host.environment != connection.environment
+        or assignment.host.lifecycle_status != 'registered'
+        for assignment in assignments
+    ):
+        return False
+    assignment_ids = [assignment.id for assignment in assignments]
+    return not (
+        AutomationHostAccessBinding.query.filter(AutomationHostAccessBinding.assignment_id.in_(assignment_ids)).first()
+        or AutomationHostTrustRevision.query.filter(
+            AutomationHostTrustRevision.assignment_id.in_(assignment_ids)
+        ).first()
+        or AutomationCredentialScopeTarget.query.filter_by(ansible_connection_id=connection.id).first()
+    )
+
+
+def initial_ee_reference_values_allowed(connection: IntegrationInstance, values: AnsibleConnectionInput) -> bool:
+    """Exact persisted identity and compatibility; only a first nonempty reference may differ."""
+    metadata = connection.metadata_json or {}
+    expected = {
+        'name': connection.name,
+        'description': connection.description or None,
+        'environment': connection.environment,
+        'profile_key': metadata.get('profile_key'),
+        'repository': metadata.get('source_repository'),
+        'revision': metadata.get('source_sha'),
+        'ansible_core_version': metadata.get('ansible_core_version'),
+        'ansible_runner_version': metadata.get('ansible_runner_version'),
+        'kubespray_release': metadata.get('kubespray_release'),
+        'execution_environment_digest': values.execution_environment_digest,
+    }
+    return values.execution_environment_digest is not None and values.fingerprint_fields() == expected
 
 
 def update_source_connection(
@@ -177,7 +244,7 @@ def update_source_connection(
     expected_scope: str,
     user_id: int,
 ) -> IntegrationInstance:
-    """Archive previous source and activate a newly validated unused source revision."""
+    """Archive the previous revision; a first EE reference never enables execution."""
     require_registration_policy(values)
     try:
         connection = db.session.get(IntegrationInstance, connection_id, with_for_update=True, populate_existing=True)
@@ -187,7 +254,13 @@ def update_source_connection(
             or connection.provider_key != PROVIDER_KEY
             or source_update_scope(connection) != expected_scope
             or has_active_target_claim(connection_resource(connection_id))
-            or not source_update_allowed(connection)
+            or not (
+                source_update_allowed(connection)
+                or (
+                    initial_ee_reference_update_allowed(connection)
+                    and initial_ee_reference_values_allowed(connection, values)
+                )
+            )
         ):
             raise ValueError('Connection changed or has dependent operational evidence; update is blocked.')
         if IntegrationInstance.query.filter(
@@ -365,6 +438,129 @@ def source_validation_posture(connection: IntegrationInstance) -> dict[str, Any]
         'runtime_authorized': False,
         'mutation_authorized': False,
     }
+
+
+def build_operation_registry(
+    posture: dict[str, Any],
+    *,
+    review_context: KubesprayReviewContext | None = None,
+    query: str = '',
+    page: int = 1,
+    per_page: int = 5,
+) -> dict[str, Any]:
+    """Project committed validation and review qualification, never Run authority."""
+    query = query.strip()[:200]
+    needle = query.casefold()
+    rows = [
+        {
+            'key': 'source-validation',
+            'label': 'Source Validation',
+            'scope': 'Git Source',
+            'reason': 'Reviewed Git objects and version pins match.'
+            if posture['source_checked']
+            else 'Source validation required.',
+            'status': 'ready' if posture['source_checked'] else posture['source_tone'],
+            'status_label': posture['source_label'],
+            'execution_authorized': False,
+        }
+    ]
+    preflight = review_context['kubespray_preflight'] if review_context else {}
+    compatibility = review_context['kubespray_execution_compatibility'] if review_context else {}
+    plan = review_context['kubespray_plan_currentness'] if review_context else {}
+    for label, reason in posture['capabilities']:
+        key = label.lower().replace(' ', '-')
+        search_terms = reason
+        status, status_label = 'blocked', 'Blocked'
+        if key == 'preflight' and posture['source_checked']:
+            if preflight.get('state') == 'ready_for_review' and preflight.get('facts_job_public_id'):
+                status, status_label = 'pending', 'Review Qualified'
+                reason = 'Current remote-host evidence qualifies review only.'
+            elif preflight.get('next_review_requirement'):
+                reason = preflight['next_review_requirement']
+        if key == 'plan' and posture['source_checked']:
+            operation = next(
+                (item for item in compatibility.get('operations', []) if item['operation'] == 'plan_review'),
+                None,
+            )
+            if operation and operation['state'] == 'qualified_for_review':
+                status, status_label = 'pending', 'Review Only'
+                reason = operation['reason']
+                if plan.get('state') == 'current_for_review':
+                    status_label = 'Current for Review'
+                    reason = plan['description']
+            elif operation:
+                reason = operation['reason']
+        rows.append(
+            {
+                'key': key,
+                'label': label,
+                'scope': 'Kubernetes Lifecycle',
+                'reason': reason,
+                'status': status,
+                'status_label': status_label,
+                'execution_authorized': False,
+                'search_terms': search_terms,
+            }
+        )
+    matched = [
+        row
+        for row in rows
+        if not needle or needle in f'{row["label"]} {row["reason"]} {row.get("search_terms", "")}'.casefold()
+    ]
+    paged_rows, pagination = paginate_sequence(matched, page=page, per_page=per_page)
+    return {
+        'query': query,
+        'rows': paged_rows,
+        'pagination': pagination,
+        'total_contracts': len(rows),
+    }
+
+
+def build_qualification_registry(
+    review_context: KubesprayReviewContext,
+    *,
+    view: str,
+    query: str = '',
+    page: int = 1,
+    per_page: int = 5,
+) -> dict[str, Any]:
+    """Paginate committed gate or operation projections without changing their authority."""
+    query = query.strip()[:200]
+    needle = query.casefold()
+    rows: list[dict[str, Any]] = []
+    if view == 'preflight':
+        preflight = review_context['kubespray_preflight']
+        for index, gate in enumerate(preflight.get('gates', [])):
+            rows.append(
+                {
+                    'key': gate['key'],
+                    'label': gate['title'],
+                    'scope': 'Review Evidence'
+                    if index < preflight['review_required_gates']
+                    else 'Execution Governance',
+                    'reason': gate['reason'],
+                    'status': gate['state'],
+                    'status_label': gate['state'].title(),
+                }
+            )
+    elif view == 'compatibility':
+        for operation in review_context['kubespray_execution_compatibility'].get('operations', []):
+            qualified = operation['state'] == 'qualified_for_review'
+            rows.append(
+                {
+                    'key': operation['operation'],
+                    'label': operation['label'],
+                    'scope': 'Kubernetes Lifecycle',
+                    'reason': operation['reason'],
+                    'status': 'pending' if qualified else 'blocked',
+                    'status_label': 'Review Only' if qualified else 'Blocked',
+                }
+            )
+    matched = [
+        row for row in rows if not needle or needle in f'{row["label"]} {row["scope"]} {row["reason"]}'.casefold()
+    ]
+    paged_rows, pagination = paginate_sequence(matched, page=page, per_page=per_page)
+    return {'query': query, 'rows': paged_rows, 'pagination': pagination}
 
 
 def bound_kubernetes_targets(

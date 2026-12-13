@@ -43,6 +43,10 @@ Use this style when each tab represents a peer view of the same resource scope, 
 
 The owning page supplies `activeTab`, `setTab()`, and `moveTab()` state and renders panels with matching IDs. For a page-owned above-Hero peer navigator that must retain client-side switching, use `render(..., header=true)` inside `header_band_classes()` with `data-kaori-page-navigation-header`. Kubernetes Administration retains its Alpine state, keyboard semantics, URL state and lazy HTMX hydration. Both client and server header modes share the same class macros and suppress supplementary badges; local mode remains the default.
 
+## Flat Modal Tabs
+
+Use `render(..., modal=true)` for peer views in a native dialog navigation slot directly beneath a bordered header, such as the Kubernetes RBAC setup reference. The shared component owns square tab geometry, a transparent active surface, Violet text and bottom underline. No rounded top corners, pill, raised surface or independent shadow. Inactive tabs are neutral; keep the existing 44px interaction height, inset focus ring, horizontal overflow and local Alpine keyboard controller. This is a modal presentation of Tab Style 1, not a new tab family. Do not combine with `header=true`; page, route and query-backed modes are unchanged.
+
 ## Server-owned route mode
 
 `render_navigation()` is the canonical mode for server-rendered peer routes.
