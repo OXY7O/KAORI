@@ -31,8 +31,9 @@ check_port() {
 
 # Ordinary source refreshes are limited to reviewed application paths.
 # An exceptional historical transition must have a committed exact anchor
-# and unchanged local infrastructure contracts. It grants no migration,
-# provider initialization, backup or configuration authority.
+# and unchanged local infrastructure contracts, except the exact reviewed
+# OpenBao observation-only Compose delta below. No migration, provider
+# initialization, backup or general configuration authority is granted.
 portable_editor_ordinary_diff() {
   git -C "$root" diff --quiet "$1" "$2" -- . \
     ':(exclude)docs/**' ':(exclude)tests/**' ':(exclude).github/**' \
@@ -42,8 +43,17 @@ portable_editor_ordinary_diff() {
     ':(exclude)package.json' ':(exclude)package-lock.json'
 }
 
+# #6405/#6307: exact reviewed public-CA/HTTPS observation wiring only.
+# Compare complete tree entries (including mode); never allow arbitrary
+# changes to the native overlay or any other infrastructure file.
+portable_editor_observation_compose_transition() {
+  local old_entry="$1" new_entry="$2"
+  [[ "$old_entry" = $'100644 blob b9e7c39224dd00cc3203001ff1d7ddbca6fe873d\t.devcontainer/compose.fresh-native.yml' &&
+     "$new_entry" = $'100644 blob b40b6df6a155e5c9648fb957a28acb094852c3c7\t.devcontainer/compose.fresh-native.yml' ]]
+}
+
 portable_editor_transition_anchor() {
-  local installed="$1" current="$2" policy from to extra anchor=''
+  local installed="$1" current="$2" policy from to extra anchor='' old_entry new_entry
   policy=$(git -C "$root" show "$current:scripts/devcontainer/portable-source-transitions.tsv" 2>/dev/null) ||
     return 1
   while read -r from to extra; do
@@ -69,7 +79,7 @@ portable_editor_transition_anchor() {
   # Compare immutable local storage/provider/adapter inputs, including
   # PostgreSQL assets copied into the already-installed database image.
   git -C "$root" diff --quiet "$installed" "$current" -- \
-    compose.yml '.devcontainer/compose*.yml' .devcontainer/Dockerfile.postgres \
+    compose.yml '.devcontainer/compose*.yml' ':(exclude).devcontainer/compose.fresh-native.yml' .devcontainer/Dockerfile.postgres \
     .devcontainer/postgres-init .devcontainer/postgres-ready.sh \
     .devcontainer/devcontainer.json .devcontainer/portable-operator.sh \
     .devcontainer/initialize-portable.py .env.example docker/entrypoint.sh \
@@ -79,6 +89,11 @@ portable_editor_transition_anchor() {
     deploy/server/secret-store/provision-storage-schema.sql \
     deploy/server/secret-store/verify-storage-schema.sql \
     deploy/server/secret-store/verify-storage-transport.sql || return 1
+  if ! git -C "$root" diff --quiet "$installed" "$current" -- .devcontainer/compose.fresh-native.yml; then
+    old_entry=$(git -C "$root" ls-tree "$installed" -- .devcontainer/compose.fresh-native.yml) || return 1
+    new_entry=$(git -C "$root" ls-tree "$current" -- .devcontainer/compose.fresh-native.yml) || return 1
+    portable_editor_observation_compose_transition "$old_entry" "$new_entry" || return 1
+  fi
   printf '%s\n' "$anchor"
 }
 
