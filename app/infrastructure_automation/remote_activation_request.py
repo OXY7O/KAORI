@@ -514,6 +514,7 @@ def revoke_remote_activation_acknowledgement(
         if not committed:
             db.session.rollback()
 
+
 def review_activation_handoff(*, connection_id: int, actor_id: int, now: datetime) -> dict[str, Any]:
     """Bounded local maker/checker read model; caller owns the review transaction.
 
@@ -521,7 +522,14 @@ def review_activation_handoff(*, connection_id: int, actor_id: int, now: datetim
     independent authority input. Historical data is used solely for withdrawal.
     No runtime identity, receipt, worker permit or execution is inferred here.
     """
-    if not review_enabled() or not _actor(actor_id) or not lock_explicit_permissions(actor_id, _PERMISSIONS):
+    if (
+        not review_enabled()
+        or not _actor(connection_id)
+        or not _actor(actor_id)
+        or not isinstance(now, datetime)
+        or now.utcoffset() is None
+        or not lock_explicit_permissions(actor_id, _PERMISSIONS)
+    ):
         raise _deny()
     previous = _latest_request(connection_id)
     current = None
@@ -554,12 +562,17 @@ def review_activation_handoff(*, connection_id: int, actor_id: int, now: datetim
     latest = _latest_ack(connection_id)
     historical = _previous_ack(latest, connection_id=connection_id) if latest is not None else None
     ack = None
-    may_ack = current is not None and current['requested_by'] != actor_id and (
-        latest is None or (
-            historical is not None
-            and historical['request_fingerprint'] != current['request_fingerprint']
-            and (expiry := _time(historical['expires_at'])) is not None
-            and now >= expiry
+    may_ack = (
+        current is not None
+        and current['requested_by'] != actor_id
+        and (
+            latest is None
+            or (
+                historical is not None
+                and historical['request_fingerprint'] != current['request_fingerprint']
+                and (expiry := _time(historical['expires_at'])) is not None
+                and now >= expiry
+            )
         )
     )
     if (
@@ -592,7 +605,9 @@ def review_activation_handoff(*, connection_id: int, actor_id: int, now: datetim
     )
     return {
         'selection': selection,
-        'request': current if current is not None and (may_ack or current['requested_by'] == actor_id or handoff) else None,
+        'request': current
+        if current is not None and (may_ack or current['requested_by'] == actor_id or handoff is not None)
+        else None,
         'may_ack': may_ack,
         'withdrawal': withdrawal,
         'handoff': handoff,

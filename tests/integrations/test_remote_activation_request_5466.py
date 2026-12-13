@@ -352,6 +352,7 @@ def test_new_request_can_be_acknowledged_after_revoked_request_expires(store, ac
         )
     assert _ack_review(ack_store) == current
 
+
 def test_request_preview_guard_rejects_changed_access(store):
     guard = service.payload_fingerprint(service._selector(store.intent))
     store.intent = replace(store.intent, access_fingerprint='9' * 64)

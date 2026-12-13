@@ -568,6 +568,7 @@ def access_checker(connection_id: int) -> ResponseReturnValue:
         url_for('platform_operations.infrastructure_automation_hosts.access_checker', connection_id=connection_id)
     )
 
+
 @bp.route('/<int:connection_id>/runtime-preparation', methods=['GET', 'POST'])
 @permission_required('integrations.manage')
 @permission_required('inventory.view')
@@ -598,14 +599,18 @@ def runtime_preparation(connection_id: int) -> ResponseReturnValue:
     finally:
         db.session.rollback()
     if request.method == 'GET':
-        return render_template(
-            'infrastructure_automation/runtime_preparation.html',
-            connection_id=connection_id,
-            connection_name=name,
-            posture=posture,
-            form=form,
-            fresh=login_fresh() and has_recent_kaori_admission(current_user, now=datetime.now(UTC)),
-        ), 200, {'Cache-Control': 'no-store'}
+        return (
+            render_template(
+                'infrastructure_automation/runtime_preparation.html',
+                connection_id=connection_id,
+                connection_name=name,
+                posture=posture,
+                form=form,
+                fresh=login_fresh() and has_recent_kaori_admission(current_user, now=datetime.now(UTC)),
+            ),
+            200,
+            {'Cache-Control': 'no-store'},
+        )
     action, guard = form.operation.data, str(form.guard.data or '')
     current = posture['request']
     if action == 'request' and guard != posture['selection']:
