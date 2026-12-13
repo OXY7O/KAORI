@@ -167,7 +167,8 @@ fi
 lock="$KAORI_STATE_DIR/native-lifecycle.lock"
 [[ ! -L "$lock" ]] || fail 'unsafe lifecycle lock'
 if [[ ! -e "$lock" ]]; then
-  [[ "$action" != --native-cloud-upgrade-preflight && "$action" != --native-cloud-upgrade && "$action" != --native-cloud-stable-observe ]] || fail 'existing lifecycle lock required for Cloud observation or upgrade'
+  [[ "$action" != --native-cloud-upgrade-preflight && "$action" != --native-cloud-upgrade ]] || fail 'existing lifecycle lock required for Cloud upgrade preflight'
+  [[ "$action" != --native-cloud-stable-observe ]] || fail 'existing lifecycle lock required for Cloud stable observation'
   (set -o noclobber; : > "$lock") 2>/dev/null || true
 fi
 [[ -f "$lock" && ! -L "$lock" && "$(stat -c %u:%a:%h "$lock")" = 0:600:1 ]] || fail 'unsafe lifecycle lock'

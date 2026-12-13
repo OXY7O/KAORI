@@ -1212,11 +1212,8 @@ def test_stable_observation_route_is_read_only_and_not_delegated_to_dev() -> Non
     assert 'require_qualified' in route
     assert 'observe_native_cloud_stable_runtime' in route
     assert 'verify_all' not in route
-    assert 'existing lifecycle lock required for Cloud observation or upgrade' in lifecycle
+    assert 'existing lifecycle lock required for Cloud stable observation' in lifecycle
     assert lifecycle.index('flock -n 8') < lifecycle.index('observe_native_cloud_stable_runtime')
-    assert recovery.index("flock -n 9 || fail 'source lifecycle is active'") < recovery.index(
-        'stable source transition pending; ordinary recovery cannot claim source custody'
-    )
-    assert recovery.index('stable source transition pending; ordinary recovery cannot claim source custody') < recovery.index(
-        '# Write source fence while holding its lock'
-    )
+    guard = recovery.index('stable source transition pending; ordinary recovery cannot claim source custody')
+    assert recovery.index("flock -n 9 || fail 'source lifecycle is active'") < guard
+    assert guard < recovery.index('# Write source fence while holding its lock')
