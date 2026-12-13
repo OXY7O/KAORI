@@ -913,6 +913,26 @@ def test_checkpoint_recovery_binds_an_exact_provider_version_to_the_application(
     assert "selected['metadata']['version'] == version" in provider
 
 
+def test_checkpoint_recovery_proof_does_not_take_over_source() -> None:
+    worker = read(ROOT / '.github/ci/rehearse-physical-checkpoint.sh')
+    provider = read(ROOT / 'tests/integrations/test_cloud_checkpoint_postgresql_6295.py')
+    assert "'recovered-only', phase='copy-write', restored=True" in provider
+    assert "'copy-next', phase='copy-next', restored=True" in provider
+    assert "expected=404, phase='source-excludes-copy-next'" in provider
+    assert "'PUT', 'sys/seal', token=root, expected=204, restored=True" in provider
+    assert "expected=503, phase='sealed-copy-denial', restored=True" in provider
+    assert "'source-after-seal', phase='source-after-copy-seal'" in provider
+    assert "SELECT pg_postmaster_start_time()" in provider
+    assert provider.index('_prove_restored_provider(token, cluster, path, restored_version') < provider.index(
+        "SET state = 'restored-proven'"
+    )
+    assert 'PASS: recovered-only writes isolated; restored provider sealed; source continuity verified' in worker
+    assert worker.index('pg_ctl -D "$work/data" -m fast -w -t 15 stop') < worker.index(
+        "SET state = 'verified'"
+    )
+    assert '[ ! -S "$restore_socket/.s.PGSQL.55432" ]' in worker
+
+
 def test_cloud_native_credential_rehearsal_runs_only_on_disposable_hosted_validation() -> None:
     workflow = yaml.safe_load(read(ROOT / '.github/workflows/developer-check.yml'))
     lane = workflow['jobs']['validation-check']
