@@ -246,6 +246,11 @@ def _initialize_checkpoint_provider():
             'PUT', 'sys/unseal', payload={'key': share}, restored=True, phase='original-synthetic-custody'
         )
 
+    def seal_restore():
+        # This root exists only in the disposable synthetic fixture. The
+        # fixed restored origin, not the source, is the only seal target.
+        _checkpoint_api('PUT', 'sys/seal', token=root, expected=204, restored=True, phase='seal-recovered-copy')
+
     try:
         unsealed = _checkpoint_api('PUT', 'sys/unseal', payload={'key': share})
         if unsealed.get('sealed') is not False:
@@ -276,7 +281,7 @@ def _initialize_checkpoint_provider():
             token=root,
             payload={'policies': ['checkpoint-fixture'], 'no_default_policy': True, 'ttl': '5m'},
         )
-        return scoped['auth']['client_token'], unseal_restore
+        return scoped['auth']['client_token'], unseal_restore, seal_restore
     finally:
         material.clear()
 
@@ -305,16 +310,16 @@ def checkpoint_provider_runtime():
         with engine.connect() as connection:
             assert connection.exec_driver_sql('SELECT current_database()').scalar_one() == 'checkpoint_fixture'
             assert connection.exec_driver_sql('SELECT count(*) FROM public.openbao_kv_store').scalar_one() == 0
-        token, unseal_restore = _initialize_checkpoint_provider()
+        token, unseal_restore, seal_restore = _initialize_checkpoint_provider()
         cluster = _assert_active_provider()
-        yield engine, token, cluster, unseal_restore
+        yield engine, token, cluster, unseal_restore, seal_restore
     finally:
         engine.dispose()
 
 
 def test_openbao_rejects_share_fence_continuity_when_writer_is_waiting(checkpoint_provider_runtime):
     """Negative qualification: a healthy provider can lose authenticated read availability."""
-    engine, token, cluster, _ = checkpoint_provider_runtime
+    engine, token, cluster, _, _ = checkpoint_provider_runtime
     path = 'checkpoint/fixture'
     _checkpoint_api('POST', path, token=token, payload={'value': 'before'}, expected=204)
     assert _checkpoint_api('GET', path, token=token, phase='before-fence')['data']['value'] == 'before'
@@ -368,7 +373,7 @@ def test_openbao_rejects_share_fence_continuity_when_writer_is_waiting(checkpoin
 
 def test_openbao_preserves_authenticated_operations_during_physical_backup(checkpoint_provider_runtime):
     """Require successful actual provider operations inside an observed streaming interval."""
-    engine, token, cluster, unseal_restore = checkpoint_provider_runtime
+    engine, token, cluster, unseal_restore, seal_restore = checkpoint_provider_runtime
     path = 'checkpoint-versioned/data/physical-continuity'
     witness = uuid4().hex
     application = create_engine(
@@ -380,16 +385,19 @@ def test_openbao_preserves_authenticated_operations_during_physical_backup(check
     _assert_checkpoint_version(path, token, initial_version, 'before', phase='before-physical-capture')
 
     try:
-        _assert_physical_capture_witness(engine, application, token, cluster, path, witness, unseal_restore)
+        _assert_physical_capture_witness(
+            engine, application, token, cluster, path, witness, unseal_restore, seal_restore
+        )
     finally:
         application.dispose()
 
     _assert_active_provider(cluster, phase='after-physical-capture')
 
 
-def _assert_physical_capture_witness(engine, application, token, cluster, path, witness, unseal_restore):
+def _assert_physical_capture_witness(engine, application, token, cluster, path, witness, unseal_restore, seal_restore):
     with engine.connect().execution_options(isolation_level='AUTOCOMMIT') as observer:
         observer.exec_driver_sql("SET statement_timeout = '3s'")
+        source_started = observer.exec_driver_sql('SELECT pg_postmaster_start_time()').scalar_one()
 
         def state():
             return observer.exec_driver_sql('SELECT state FROM physical_fixture.continuity WHERE id = 1').scalar_one()
@@ -456,7 +464,9 @@ def _assert_physical_capture_witness(engine, application, token, cluster, path, 
             'SELECT provider_version FROM physical_fixture.continuity WHERE id = 1'
         ).scalar_one()
         assert restored_version == version
-        _prove_restored_provider(token, cluster, path, restored_version, value, unseal_restore)
+        _prove_restored_provider(token, cluster, path, restored_version, value, unseal_restore, seal_restore)
+        assert observer.exec_driver_sql('SELECT pg_postmaster_start_time()').scalar_one() == source_started
+        assert observer.exec_driver_sql('SELECT pg_is_in_recovery()').scalar_one() is False
         assert (
             observer.exec_driver_sql(
                 "UPDATE physical_fixture.continuity SET state = 'restored-proven' "
@@ -467,6 +477,8 @@ def _assert_physical_capture_witness(engine, application, token, cluster, path, 
         deadline = monotonic() + 30
         while monotonic() < deadline:
             if state() == 'verified':
+                assert observer.exec_driver_sql('SELECT pg_postmaster_start_time()').scalar_one() == source_started
+                _assert_active_provider(cluster, phase='source-after-copy-cleanup')
                 return
             sleep(0.1)
         pytest.fail('Restore worker did not verify cleanup', pytrace=False)
@@ -491,8 +503,10 @@ def _wait_for_sealed_restore():
     pytest.fail('Restored provider did not reach sealed readiness', pytrace=False)
 
 
-def _write_checkpoint_version(path, token, value, *, phase):
-    written = _checkpoint_api('POST', path, token=token, payload={'data': {'value': value}}, phase=phase)
+def _write_checkpoint_version(path, token, value, *, phase, restored=False):
+    written = _checkpoint_api(
+        'POST', path, token=token, payload={'data': {'value': value}}, phase=phase, restored=restored
+    )
     version = written['data']['version']
     assert type(version) is int and version > 0
     return version
@@ -504,7 +518,7 @@ def _assert_checkpoint_version(path, token, version, value, *, phase, restored=F
     assert selected['data']['value'] == value, 'Provider did not return the selected fixture witness'
 
 
-def _prove_restored_provider(token, cluster, path, version, value, unseal_restore):
+def _prove_restored_provider(token, cluster, path, version, value, unseal_restore, seal_restore):
     _wait_for_sealed_restore()
     future = _write_checkpoint_version(path, token, 'after', phase='source-only')
     assert future == version + 1
@@ -517,3 +531,26 @@ def _prove_restored_provider(token, cluster, path, version, value, unseal_restor
         'GET', f'{path}?version={future}', token=token, expected=404, phase='recovered-future-absent', restored=True
     )
     _assert_checkpoint_version(path, token, future, 'after', phase='source-still-diverged')
+
+    # Both copies must be genuinely independent, not merely answering from
+    # the same restored version. The same KV version can carry different
+    # synthetic witnesses after the fork without crossing storage boundaries.
+    recovered = _write_checkpoint_version(path, token, 'recovered-only', phase='copy-write', restored=True)
+    assert recovered == future
+    _assert_checkpoint_version(path, token, recovered, 'recovered-only', phase='copy-read', restored=True)
+    _assert_checkpoint_version(path, token, future, 'after', phase='source-excludes-copy-write')
+    clone_only = _write_checkpoint_version(path, token, 'copy-next', phase='copy-next', restored=True)
+    assert clone_only == future + 1
+    _assert_checkpoint_version(path, token, clone_only, 'copy-next', phase='copy-next-read', restored=True)
+    _checkpoint_api('GET', f'{path}?version={clone_only}', token=token, expected=404, phase='source-excludes-copy-next')
+    _assert_active_provider(cluster, phase='source-during-copy-proof')
+
+    # A sealed copy cannot serve authenticated reads; the source remains
+    # available and writable without changing source custody.
+    seal_restore()
+    _wait_for_sealed_restore()
+    _checkpoint_api('GET', path, token=token, expected=503, phase='sealed-copy-denial', restored=True)
+    _assert_active_provider(cluster, phase='source-after-copy-seal')
+    source_next = _write_checkpoint_version(path, token, 'source-after-seal', phase='source-after-copy-seal')
+    assert source_next == clone_only
+    _assert_checkpoint_version(path, token, source_next, 'source-after-seal', phase='source-after-copy-seal')

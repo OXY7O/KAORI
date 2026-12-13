@@ -19,6 +19,29 @@ GitHub-hosted validation runner. It does not contact a deployment. Both
 `DISPOSABLE_PROXY_QUALIFICATION=PASS` must be emitted by the executed fixture;
 a skip, outage, TLS error, or naturally expired token is not evidence.
 
+## Non-takeover synthetic proof (#6399)
+
+The existing physical checkpoint integration fixture extends the #6304
+application-referenced version proof with an independently diverging restored
+copy. The recovered copy writes two synthetic KV versions; source reads must
+still return the source-only witness and reject the recovered-only next
+version. The fixture then seals the recovered provider through its fixed
+isolated origin using only original synthetic custody held in memory. A
+sealed-copy read must return 503, while the original provider continues to
+accept authenticated reads and writes. PostgreSQL postmaster start time
+must remain unchanged, and the replay worker must stop the copied database
+and verify its private socket is absent before marking the fixture verified.
+
+Require the actual log marker
+`PASS: recovered-only writes isolated; restored provider sealed; source continuity verified`
+from the existing CI rehearsal and a passing focused/Full Admission run.
+This is a disposable mechanism test, not independent human recovery
+qualification. It does not authorize an online production restore,
+certificate or startup-material replacement, source or target promotion,
+or weakening the existing fully stopped-source takeover fence. Hosted
+non-takeover operator recovery remains separately reviewed and qualified
+under #6295 and #5117.
+
 ## Before a native operator rehearsal
 
 | Gate | Record privately before proceeding |
