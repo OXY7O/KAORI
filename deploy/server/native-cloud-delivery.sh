@@ -16,7 +16,7 @@ if IFS= read -r extra || [[ -n "$extra" ]]; then
   exit 1
 fi
 case "$operation" in
-  deploy)
+  deploy|observe)
     [[ "$request_source" =~ ^[0-9a-f]{40}$ &&
        "$request_image" =~ ^ghcr\.io/oxy7o/kaori@sha256:[0-9a-f]{64}$ &&
        "$request_version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-rc\.[0-9]+$ ]] || exit 1
@@ -30,6 +30,119 @@ case "$operation" in
     ;;
   *) echo 'Unsupported delivery operation.' >&2; exit 1 ;;
 esac
+
+# Release-bound observation only: no stable activation or provider mutation.
+# Called under the same private qualification checks and lock as publication.
+native_observe_qualified() {
+  local service cid image_id runtime_version history candidate proof_hash parent_hash extra
+  local derived physical captured_digest system_id network old_sha old_image old_project old_profile old_cluster
+  for candidate in native-physical-checkpoint-captured native-physical-restore-proof-attempted \
+    native-physical-restore-proof-verified native-physical-recovery-pointer native-physical-recovery-lineage; do
+    [[ ! -e "$state_root/$candidate" && ! -L "$state_root/$candidate" ]] || exit 1
+  done
+  [[ "$(grep -Fxc "APP_VERSION=${request_version#v}" "$state_root/candidate-release.env")" = 1 ]] ||
+    { echo 'BLOCK: native RC runtime version differs from accepted candidate.' >&2; exit 1; }
+  [[ "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$qualified_image")" = "$qualified_sha" &&
+     "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.version"}}' "$qualified_image")" = "$request_version" ]] ||
+    { echo 'BLOCK: native RC OCI identity differs.' >&2; exit 1; }
+  image_id=$(docker image inspect --format '{{.Id}}' "$qualified_image")
+  [[ "$image_id" =~ ^sha256:[0-9a-f]{64}$ ]] || exit 1
+  for service in web worker registry-security-worker maintenance-worker runtime-worker \
+    validation-worker analytics-worker reports-worker forecasting-worker \
+    resolver-execution-worker resolver-maintenance-worker beat; do
+    cid=$(docker ps -q --filter "label=com.docker.compose.project=kaori-app-cloud" \
+      --filter "label=com.docker.compose.service=$service")
+    [[ "$cid" =~ ^[0-9a-f]{12,64}$ &&
+       "$(docker inspect --format '{{.State.Status}}' "$cid")" = running &&
+       "$(docker inspect --format '{{.Config.Image}}' "$cid")" = "$qualified_image" &&
+       "$(docker inspect --format '{{.Image}}' "$cid")" = "$image_id" ]] ||
+      { echo "BLOCK: native RC service identity differs: $service" >&2; exit 1; }
+    runtime_version=$(docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$cid" |
+      grep '^APP_VERSION=')
+    [[ "$runtime_version" = "APP_VERSION=${request_version#v}" ]] ||
+      { echo "BLOCK: native RC service version differs: $service" >&2; exit 1; }
+    [[ "$(docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$cid" |
+      grep '^APP_BUILD_SHA=')" = "APP_BUILD_SHA=$qualified_sha" ]] ||
+      { echo "BLOCK: native RC service source differs: $service" >&2; exit 1; }
+    network=$(docker inspect --format '{{range $name, $_ := .NetworkSettings.Networks}}{{println $name}}{{end}}' "$cid" |
+      sed '/^$/d' | LC_ALL=C sort)
+    if [[ "$service" = web ]]; then
+      [[ "$network" = kaori-app-cloud || "$network" = "$(printf 'edge-public\nkaori-app-cloud')" ]] || exit 1
+      [[ "$(docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{end}}' "$cid")" = healthy ]] || exit 1
+    else
+      [[ "$network" = kaori-app-cloud ]] || exit 1
+    fi
+  done
+  for service in postgres redis secret-store; do
+    cid=$(docker ps -q --filter 'label=com.docker.compose.project=kaori-app-cloud' \
+      --filter "label=com.docker.compose.service=$service")
+    [[ "$cid" =~ ^[0-9a-f]{12,64}$ &&
+       "$(docker inspect --format '{{.State.Status}}' "$cid")" = running &&
+       "$(docker inspect --format '{{json .NetworkSettings.Ports}}' "$cid")" != *HostPort* ]] || exit 1
+    network=$(docker inspect --format '{{range $name, $_ := .NetworkSettings.Networks}}{{println $name}}{{end}}' "$cid" |
+      sed '/^$/d' | LC_ALL=C sort)
+    [[ "$network" = kaori-app-cloud ]] || exit 1
+    if [[ "$service" != secret-store ]]; then
+      [[ "$(docker inspect --format '{{if .State.Health}}{{.State.Health.Status}}{{end}}' "$cid")" = healthy ]] || exit 1
+    fi
+  done
+  # Locate exactly one committed native transition, not a legacy rollback receipt.
+  history=''
+  for candidate in "$state_root"/native-cloud-upgrade-history-*; do
+    [[ -d "$candidate" && ! -L "$candidate" &&
+       "$(stat -c %u:%a "$candidate")" = 0:700 ]] || continue
+    private_file "$candidate/completed" || continue
+    private_file "$candidate/new-qualification" || continue
+    cmp -s "$candidate/completed" "$state_root/native-qualified" || continue
+    cmp -s "$candidate/new-qualification" "$state_root/native-qualified" || exit 1
+    [[ -z "$history" ]] || exit 1
+    history="$candidate"
+  done
+  [[ -n "$history" ]] ||
+    { echo 'BLOCK: committed native transition evidence unavailable.' >&2; exit 1; }
+  for candidate in previous-qualification previous-release.env transition native-upgrade-pending \
+    native-physical-checkpoint-pending native-physical-checkpoint-captured \
+    native-physical-restore-proof-attempted native-physical-restore-proof-verified \
+    native-physical-recovery-pointer native-physical-recovery-lineage; do
+    private_file "$history/$candidate" || exit 1
+  done
+  read -r old_project old_sha old_image old_profile old_cluster extra < "$history/previous-qualification"
+  [[ -z "$extra" && "$old_project" = kaori-app-cloud && "$old_sha" =~ ^[0-9a-f]{40}$ &&
+     "$old_image" =~ ^ghcr\.io/oxy7o/kaori@sha256:[0-9a-f]{64}$ &&
+     "$old_profile" =~ ^[0-9a-f]{64}$ && "$old_cluster" = "$qualified_cluster" &&
+     "$(grep -Fxc "APP_BUILD_SHA=$old_sha" "$history/previous-release.env")" = 1 &&
+     "$(grep -Fxc "KAORI_IMAGE=$old_image" "$history/previous-release.env")" = 1 &&
+     "$(cat "$history/transition")" = "$old_sha $old_image $qualified_sha $qualified_image $qualified_cluster" &&
+     "$(cat "$history/native-upgrade-pending")" = "$qualified_sha $qualified_image $qualified_cluster" ]] || exit 1
+  read -r parent_hash proof_hash extra < "$history/native-physical-recovery-lineage"
+  [[ -z "$extra" && "$parent_hash" =~ ^[0-9a-f]{64}$ &&
+     "$proof_hash" =~ ^[0-9a-f]{64}$ &&
+     "$history" = "$state_root/native-cloud-upgrade-history-$proof_hash" ]] || exit 1
+  derived=$(cat "$history/native-physical-recovery-pointer")
+  read -r physical captured_digest extra < "$history/native-physical-checkpoint-captured"
+  [[ -z "$extra" && "$captured_digest" = "$parent_hash" &&
+     "$physical" = /var/lib/kaori/targets/kaori-app-cloud/backups/physical-candidate.* &&
+     "$derived" = /var/lib/kaori/targets/kaori-app-cloud/backups/physical-recovery.* ]] || exit 1
+  for candidate in "$physical" "$derived"; do
+    [[ "$candidate" = /var/lib/kaori/targets/kaori-app-cloud/backups/physical-* &&
+       -d "$candidate" && ! -L "$candidate" &&
+       "$(readlink -f "$candidate")" = "$candidate" &&
+       "$(stat -c %u:%a "$candidate")" = 0:700 ]] || exit 1
+    private_file "$candidate/SHA256SUMS" || exit 1
+  done
+  [[ "$(sha256sum "$physical/SHA256SUMS" | cut -d ' ' -f1)" = "$parent_hash" &&
+     "$(sha256sum "$derived/SHA256SUMS" | cut -d ' ' -f1)" = "$proof_hash" ]] || exit 1
+  read -r captured_digest system_id extra < "$history/native-physical-restore-proof-verified"
+  [[ -z "$extra" && "$captured_digest" = "$parent_hash" && "$system_id" =~ ^[0-9]+$ &&
+     "$(cat "$history/native-physical-restore-proof-attempted")" = "$parent_hash $system_id" &&
+     "$(cat "$history/native-physical-checkpoint-pending")" = "$(cat "$history/previous-qualification") $system_id" ]] || exit 1
+  (cd "$physical"; sha256sum -c --status SHA256SUMS) || exit 1
+  (cd "$derived"; sha256sum -c --status SHA256SUMS) || exit 1
+  # This is a read-only receipt and runtime snapshot, not independent recovery.
+  printf '%s\n' 'NATIVE_RC_OBSERVATION=PASS; STABLE_CONVERGENCE=REQUIRED'
+  printf '%s\n' 'LIMIT: independent recovery, stable runtime convergence and production acceptance remain required.'
+  return 3
+}
 
 native_deploy() {
 requested_sha="$request_source"
@@ -196,6 +309,10 @@ if [[ -n "$expected_source$expected_image" ]]; then
     exit 1
   }
 fi
+if [[ "$operation" = observe ]]; then
+  native_observe_qualified
+  return
+fi
 printf '✅ Public-edge · native qualified release identity verified\n'
 printf '⏳ Public-edge · checking external shared-edge authority\n'
 edge_runtime=/opt/shared-edge/runtime
@@ -316,5 +433,5 @@ printf 'ℹ️ Public-edge publication PASS is not independent human UAT accepta
 
 case "$operation" in
   deploy) native_deploy ;;
-  publish) native_publish ;;
+  publish|observe) native_publish ;;
 esac

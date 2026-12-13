@@ -36,7 +36,7 @@ def _git(repo: Path, *args: str, check: bool = True) -> subprocess.CompletedProc
 @pytest.mark.parametrize(
     ('path', 'allowed'),
     [
-        ('scripts/environment-credential-preflight.sh', False),
+        ('scripts/environment-credential-preflight.sh', True),
         ('deploy/server/release-state.sh', False),
         ('deploy/server/native-preflight.sh', False),
         ('compose.production.yml', False),

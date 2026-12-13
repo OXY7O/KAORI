@@ -23,7 +23,9 @@ verify_native_upgrade_candidate() {
   git -C "$ROOT_DIR" cat-file -e "$next_sha^{commit}" &&
     git -C "$ROOT_DIR" merge-base --is-ancestor "$sha" "$next_sha" || fail 'upgrade source must descend from admitted source'
   # The Cloud transition may inspect a reviewed host-only delta. The
-  # existing isolated upgrade keeps its original strict gate.
+  # existing isolated upgrade keeps its original strict gate. The exact
+  # Environment credential preflight path is CI-only, never a host startup
+  # or image runtime script; do not exempt the scripts directory.
   if [[ "$action" = --native-cloud-upgrade-preflight || "$action" = --native-cloud-upgrade ]]; then
     [[ "$project" = kaori-app-cloud &&
        "$next_image" =~ ^ghcr\.io/oxy7o/kaori@sha256:[0-9a-f]{64}$ &&
@@ -44,6 +46,7 @@ verify_native_upgrade_candidate() {
       ':(exclude)deploy/server/native-upgrade.sh' \
       ':(exclude)deploy/server/native-cloud-delivery.sh' \
       ':(exclude)deploy/server/prepare-native-host.py' \
+      ':(exclude)scripts/environment-credential-preflight.sh' \
       ':(exclude)deploy/kaori-cloud/README.md' \
       ':(exclude)deploy/kaori-cloud/NATIVE_RECOVERY_QUALIFICATION.md' ||
       fail 'Cloud candidate changes startup or infrastructure authority; separate admission required'
