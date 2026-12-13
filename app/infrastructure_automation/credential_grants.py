@@ -33,6 +33,7 @@ from app.infrastructure_automation.credential_scope_target import (
     READ_ONLY_FACTS_OPERATION,
     exact_credential_target_current,
     exact_remote_credential_draft_current,
+    exact_source_only_credential_draft_current,
 )
 from app.infrastructure_automation.host_enrollment import get_scoped_host_assignment
 from app.infrastructure_automation.kubernetes.source_policy import PROFILE_KEY, SOURCE_CANDIDATE_SHA
@@ -63,6 +64,7 @@ def request_automation_credential_grant(
     intent: CredentialGrantIntent,
     validity: ScopeGrantValidity,
     reason_code: str,
+    allow_source_only_preparation: bool = False,
 ) -> ScopeAccessPolicy:
     """Record an exact draft and mandatory audit, never an active credential grant.
 
@@ -76,6 +78,7 @@ def request_automation_credential_grant(
         validity=validity,
         reason_code=reason_code,
         remote_candidate=False,
+        allow_source_only_preparation=allow_source_only_preparation,
     )
 
 
@@ -86,6 +89,7 @@ def request_remote_credential_grant_draft(
     intent: CredentialGrantIntent,
     validity: ScopeGrantValidity,
     reason_code: str,
+    allow_source_only_preparation: bool = False,
 ) -> ScopeAccessPolicy:
     """Record a distinct, disabled remote-operation candidate draft.
 
@@ -101,6 +105,7 @@ def request_remote_credential_grant_draft(
         validity=validity,
         reason_code=reason_code,
         remote_candidate=True,
+        allow_source_only_preparation=allow_source_only_preparation,
     )
 
 
@@ -112,9 +117,14 @@ def _request_credential_grant(
     validity: ScopeGrantValidity,
     reason_code: str,
     remote_candidate: bool,
+    allow_source_only_preparation: bool,
 ) -> ScopeAccessPolicy:
     committed = False
     try:
+        if type(allow_source_only_preparation) is not bool:
+            raise ScopedGrantRejected('Grant intent is invalid.')
+        if allow_source_only_preparation:
+            begin_security_review_transaction()
         require_scope_grant_administrator(actor_user_id)
         for permission in (CREDENTIAL_USE_PERMISSION, 'secrets_pki.view', 'inventory.view', 'jobs.execute'):
             require_scope_grant_principal(principal_user_id, permission)
@@ -171,7 +181,12 @@ def _request_credential_grant(
         target.profile_key = PROFILE_KEY
         target.operation_key = REMOTE_PLAYBOOK if remote_candidate else READ_ONLY_FACTS_OPERATION
         qualify_target = exact_remote_credential_draft_current if remote_candidate else exact_credential_target_current
-        if not qualify_target(policy, target, now=now):
+        qualified = (
+            exact_source_only_credential_draft_current(policy, target, now=now, remote_candidate=remote_candidate)
+            if allow_source_only_preparation
+            else qualify_target(policy, target, now=now)
+        )
+        if not qualified:
             raise ScopedGrantRejected('Grant target is unavailable.')
         revision = ScopeAccessPolicyRevision()
         revision.policy = policy

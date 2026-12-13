@@ -318,6 +318,7 @@ def assess_bound_host_access_references(
     *,
     binding: AutomationHostAccessBinding | None,
     evidence: HostAccessReferenceEvidence,
+    allow_source_only_preparation: bool = False,
 ) -> HostAccessReferenceReview:
     """Requalify a persisted candidate; never infer credential use or SSH trust.
 
@@ -339,6 +340,7 @@ def assess_bound_host_access_references(
     review = assess_scoped_host_access_references(
         evidence=evidence,
         host_key_digest=binding.host_key_digest,
+        allow_source_only_preparation=allow_source_only_preparation,
     )
     if review.state != 'references_recorded':
         return review

@@ -17,9 +17,11 @@ from app.infrastructure_automation.host_access_reference import (
     assess_bound_host_access_references,
 )
 from app.infrastructure_automation.host_enrollment import get_scoped_host_assignment
+from app.infrastructure_automation.kubernetes.inventory_document import is_source_only_inventory_preparation
 from app.infrastructure_automation.kubernetes.source_policy import PROFILE_KEY, SOURCE_CANDIDATE_SHA
 from app.infrastructure_automation.provider_operations import local_inventory_deployment_ref
 from app.infrastructure_automation.remote_preflight_source import REMOTE_CANDIDATE_SHA, REMOTE_PLAYBOOK
+from app.infrastructure_automation.security_review import local_security_review_enabled
 from app.models.automation import AutomationHostAccessBinding
 from app.models.integration import IntegrationInstance
 from app.models.scope_access import AutomationCredentialScopeTarget, ScopeAccessPolicy
@@ -113,8 +115,28 @@ def exact_remote_credential_draft_current(
     return _exact_reference_current(policy, target, now=now)
 
 
+def exact_source_only_credential_draft_current(
+    policy: ScopeAccessPolicy, target: AutomationCredentialScopeTarget, *, now: datetime, remote_candidate: bool
+) -> bool:
+    """Local draft preparation only; never a grant approval or evidence reader."""
+    if not local_security_review_enabled() or type(remote_candidate) is not bool:
+        return False
+    source, operation = (
+        (REMOTE_CANDIDATE_SHA, REMOTE_PLAYBOOK)
+        if remote_candidate
+        else (SOURCE_CANDIDATE_SHA, READ_ONLY_FACTS_OPERATION)
+    )
+    if target.source_revision != source or target.operation_key != operation:
+        return False
+    return _exact_reference_current(policy, target, now=now, source_only_draft=True)
+
+
 def _exact_reference_current(
-    policy: ScopeAccessPolicy, target: AutomationCredentialScopeTarget, *, now: datetime
+    policy: ScopeAccessPolicy,
+    target: AutomationCredentialScopeTarget,
+    *,
+    now: datetime,
+    source_only_draft: bool = False,
 ) -> bool:
     if (
         now.utcoffset() is None
@@ -129,6 +151,8 @@ def _exact_reference_current(
     )
     assignment = get_scoped_host_assignment(target.ansible_connection_id, target.host_id, lock=True)
     if connection is None or assignment is None or assignment.id != target.assignment_id:
+        return False
+    if source_only_draft and not is_source_only_inventory_preparation(connection):
         return False
     db.session.refresh(assignment, with_for_update=True)
     binding = db.session.get(AutomationHostAccessBinding, assignment.id, populate_existing=True, with_for_update=True)
@@ -210,5 +234,6 @@ def _exact_reference_current(
             now=now,
             provider_deployment_ref=deployment_ref,
         ),
+        allow_source_only_preparation=source_only_draft,
     )
     return review.state == 'references_recorded' and review.fingerprint == target.reference_fingerprint
