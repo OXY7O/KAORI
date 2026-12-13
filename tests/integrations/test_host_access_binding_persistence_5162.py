@@ -1257,6 +1257,8 @@ def test_authenticated_pilot_draft_handler_records_exact_self_scope(request, mon
     from types import SimpleNamespace
     from uuid import UUID
 
+    from werkzeug.exceptions import HTTPException
+
     from app.infrastructure_automation import host_routes
     from app.infrastructure_automation.pilot_access_progress import draft_selection_guard
 
@@ -1274,17 +1276,37 @@ def test_authenticated_pilot_draft_handler_records_exact_self_scope(request, mon
     connection.metadata_json = dict(connection.metadata_json, execution_enabled=False, mutation_authorized=False)
     db.session.commit()
     binding = AutomationHostAccessBinding.query.one()
-    guard = draft_selection_guard(
-        binding, actor_id=actor, connection_id=intent.connection_id, host_id=intent.host_id
-    )
+    guard = draft_selection_guard(binding, actor_id=actor, connection_id=intent.connection_id, host_id=intent.host_id)
     db.session.remove()
     monkeypatch.setattr(host_routes, 'current_user', SimpleNamespace(id=actor))
     monkeypatch.setattr(host_routes, 'url_for', lambda *args, **kwargs: '/plans')
     monkeypatch.setattr(host_routes, 'queue_transient_feedback', lambda **kwargs: None)
     handler = unwrap(host_routes.credential_draft)
-    with current_app.test_request_context(
-        '/credential-draft', method='POST', data={'operation': 'remote' if remote else 'local', 'guard': guard}
+    data = {'operation': 'remote' if remote else 'local', 'guard': guard}
+    for rejected, status in (
+        ({**data, 'operation': 'provision'}, 400),
+        ({**data, 'guard': '0' * 64}, 409),
     ):
+        with current_app.test_request_context('/credential-draft', method='POST', data=rejected):
+            with pytest.raises(HTTPException) as denial:
+                handler(intent.connection_id, UUID(intent.host_id))
+            assert denial.value.code == status
+        db.session.rollback()
+    monkeypatch.setitem(current_app.config, 'WTF_CSRF_ENABLED', True)
+    with current_app.test_request_context('/credential-draft', method='POST', data=data):
+        with pytest.raises(HTTPException) as denial:
+            handler(intent.connection_id, UUID(intent.host_id))
+        assert denial.value.code == 400
+    monkeypatch.setitem(current_app.config, 'WTF_CSRF_ENABLED', False)
+    monkeypatch.setenv('KAORI_LOCAL_AUTOMATION_SECURITY_REVIEW', '0')
+    with current_app.test_request_context('/credential-draft', method='POST', data=data):
+        with pytest.raises(HTTPException) as denial:
+            handler(intent.connection_id, UUID(intent.host_id))
+        assert denial.value.code == 404
+    monkeypatch.setenv('KAORI_LOCAL_AUTOMATION_SECURITY_REVIEW', '1')
+    assert AutomationCredentialScopeTarget.query.count() == 0
+    db.session.rollback()
+    with current_app.test_request_context('/credential-draft', method='POST', data=data):
         response = handler(intent.connection_id, UUID(intent.host_id))
     assert response.status_code == 302
     target = AutomationCredentialScopeTarget.query.one()
