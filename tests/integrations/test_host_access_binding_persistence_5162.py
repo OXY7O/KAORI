@@ -1238,12 +1238,8 @@ def test_pilot_access_grant_record_is_principal_and_operation_scoped(binding_sto
     }
     assert _grant_record(binding, actor_id=actor, **kwargs) == 'Draft Recorded'
     assert _grant_record(binding, actor_id=checker, **kwargs) == 'No Current Record'
-    assert _grant_record(
-        binding,
-        actor_id=actor,
-        **dict(kwargs, source=REMOTE_CANDIDATE_SHA, operation=REMOTE_PLAYBOOK),
-    ) == 'No Current Record'
-    assert _grant_record(
-        binding, actor_id=actor, **dict(kwargs, now=validity.effective_until + timedelta(seconds=1))
-    ) == 'No Current Record'
+    remote = dict(kwargs, source=REMOTE_CANDIDATE_SHA, operation=REMOTE_PLAYBOOK)
+    expired = dict(kwargs, now=validity.effective_until + timedelta(seconds=1))
+    assert _grant_record(binding, actor_id=actor, **remote) == 'No Current Record'
+    assert _grant_record(binding, actor_id=actor, **expired) == 'No Current Record'
     assert policy.revisions[0].lifecycle_status == 'draft'

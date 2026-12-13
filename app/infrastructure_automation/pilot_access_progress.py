@@ -14,7 +14,11 @@ from app.infrastructure_automation.host_enrollment import host_revision
 from app.infrastructure_automation.host_registry import preview_inventory_intent
 from app.infrastructure_automation.kubernetes.source_policy import PROFILE_KEY, SOURCE_CANDIDATE_SHA
 from app.infrastructure_automation.remote_preflight_source import REMOTE_CANDIDATE_SHA, REMOTE_PLAYBOOK
-from app.models.automation import AutomationHostAccessBinding, AutomationHostTrustRevision, AutomationInventoryAssignment
+from app.models.automation import (
+    AutomationHostAccessBinding,
+    AutomationHostTrustRevision,
+    AutomationInventoryAssignment,
+)
 from app.models.integration import IntegrationInstance
 from app.models.scope_access import AutomationCredentialScopeTarget, ScopeAccessPolicy, ScopeAccessPolicyRevision
 
