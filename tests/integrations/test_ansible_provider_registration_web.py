@@ -24,6 +24,7 @@ from app.integrations.source_control.source_control.providers.github.public_auto
     SOURCE_CANDIDATE_SHA,
     PublicSourceEvidence,
 )
+from app.models.automation import AutomationHostAsset, AutomationInventoryAssignment
 from app.models.integration import IntegrationBinding, IntegrationInstance
 from app.platform_operations.notifications.service import create_transient_feedback
 
@@ -451,3 +452,57 @@ def test_update_superseded_source_preserves_identity_and_rejects_replay(app):
     assert b'Register Replacement Connection' in blocked.data
     assert b'Save Changes' not in blocked.data
     assert client.post(url, data=save).status_code == 409
+
+
+def test_initial_ee_reference_preserves_registered_hosts_and_rejects_other_changes(app):
+    client = app.test_client()
+    data = _input()
+    checked = client.post('/integrations/ansible/connections/new', data={**data, 'action': 'test'})
+    proof = re.search(rb'id="ansible-proof-field"[^>]*value="([^"]+)"', checked.data)
+    assert proof
+    assert client.post(
+        '/integrations/ansible/connections/new',
+        data={**data, 'action': 'save', 'source_test_proof': proof.group(1).decode()},
+    ).status_code == 302
+    with app.app_context():
+        connection = IntegrationInstance.query.filter_by(provider_key='ansible').one()
+        identity = connection.id
+        host = AutomationHostAsset(name='lab-host', environment='laboratory', address='192.0.2.10')
+        db.session.add(host)
+        db.session.flush()
+        assignment = AutomationInventoryAssignment(
+            integration_instance_id=identity, host_id=host.id, role='control_plane', enabled=True
+        )
+        db.session.add(assignment)
+        db.session.commit()
+        host_id, assignment_id = host.id, assignment.id
+    url = f'/integrations/ansible/connections/{identity}/configure'
+    page = client.get(url)
+    scope = re.search(rb'name="configuration_scope"[^>]*value="([^"]+)"', page.data)
+    assert scope
+    proposed = {
+        **data,
+        'configuration_scope': scope.group(1).decode(),
+        'execution_environment_digest': 'sha256:' + 'a' * 64,
+    }
+    rejected = client.post(url, data={**proposed, 'name': 'Different', 'action': 'test'})
+    assert b'Only the initial Execution Environment digest may change' in rejected.data
+    checked = client.post(url, data={**proposed, 'action': 'test'})
+    proof = re.search(rb'id="ansible-proof-field"[^>]*value="([^"]+)"', checked.data)
+    assert proof and proof.group(1)
+    save = {**proposed, 'action': 'save', 'source_test_proof': proof.group(1).decode()}
+    assert client.post(url, data=save).status_code == 302
+    assert client.post(url, data=save).status_code == 409
+    with app.app_context():
+        connection = db.session.get(IntegrationInstance, identity)
+        assert connection.metadata_json['execution_environment_digest'] == proposed['execution_environment_digest']
+        previous = connection.metadata_json['configuration_history'][0]['configuration']
+        assert previous['execution_environment_digest'] is None
+        assert connection.enabled is False
+        assert connection.metadata_json['execution_enabled'] is False
+        assert connection.metadata_json['mutation_authorized'] is False
+        assignment = db.session.get(AutomationInventoryAssignment, assignment_id)
+        assert assignment.host_id == host_id
+        assert assignment.integration_instance_id == identity
+        assert assignment.role == 'control_plane'
+        assert AutomationInventoryAssignment.query.count() == 1

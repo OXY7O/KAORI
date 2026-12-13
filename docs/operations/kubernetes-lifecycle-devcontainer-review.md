@@ -1080,3 +1080,19 @@ preserving connection/host identity and history. Independent deployment
 measurement (#5471), provider inventory, credentials, SSH trust and runtime
 activation remain separate gates. No target SSH, provider material access,
 runtime activation or Kubernetes mutation is authorized by #6394.
+
+## Initial EE reference after host registration (#6396)
+
+For a checked, disabled, non-production source-only connection with registered
+host assignments and no access binding, trust revision, credential scope target,
+inventory receipt, job, integration binding, reservation or extra operational
+metadata, Configure Connection permits only the first EE digest reference.
+All identity and source fields are locked, and Validate Source uses the existing
+actor-bound proof. The locked write rechecks the same eligibility and archives
+the previous configuration. No host rows or assignments are changed. Any
+existing digest on a dependent connection, or additional operational evidence,
+requires separately governed revision work under #5453.
+
+Use only the independently verified registry manifest digest after publication.
+A saved reference is not evidence of registry provenance, measured runtime or
+execution admission. Never use a synthetic digest to move a diagnostic gate.
