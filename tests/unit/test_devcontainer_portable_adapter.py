@@ -186,6 +186,53 @@ def test_editor_only_projects_workspace_and_external_resources(model, root):
     assert result['networks']['default']['external'] is True
 
 
+def _issuer_volume_metadata():
+    return {
+        'Name': PROJECT + '_issuer_authority',
+        'Driver': 'local',
+        'Scope': 'local',
+        'Options': None,
+        'Labels': {'io.kaori.role': 'issuer-authority-public-v1', 'io.kaori.project': PROJECT},
+    }
+
+
+def test_optional_issuer_authority_is_read_only_and_target_bound(model):
+    default = TRANSPORT['workspace_model'](copy.deepcopy(model), PROJECT, SOURCE, WINDOWS)
+    assert 'kaori_issuer_authority' not in default['volumes']
+    result = TRANSPORT['workspace_model'](
+        copy.deepcopy(model), PROJECT, SOURCE, WINDOWS, issuer_authority=_issuer_volume_metadata()
+    )
+    assert result['services']['workspace']['volumes'][-1] == {
+        'type': 'volume',
+        'source': 'kaori_issuer_authority',
+        'target': '/run/kaori/issuer-authority',
+        'read_only': True,
+        'volume': {'nocopy': True},
+    }
+    assert result['volumes']['kaori_issuer_authority'] == {
+        'name': PROJECT + '_issuer_authority',
+        'external': True,
+    }
+
+
+@pytest.mark.parametrize(
+    ('field', 'value'),
+    [
+        ('Name', 'foreign_issuer_authority'),
+        ('Driver', 'foreign'),
+        ('Scope', 'global'),
+        ('Options', {'device': '/foreign'}),
+        ('Labels', {}),
+        ('Labels', {'io.kaori.role': 'issuer-authority-public-v1', 'io.kaori.project': 'foreign'}),
+    ],
+)
+def test_issuer_authority_volume_rejects_foreign_or_unreviewed_metadata(model, field, value):
+    metadata = _issuer_volume_metadata()
+    metadata[field] = value
+    with pytest.raises(ValueError):
+        TRANSPORT['workspace_model'](model, PROJECT, SOURCE, WINDOWS, issuer_authority=metadata)
+
+
 @pytest.mark.parametrize(
     'defect',
     [
