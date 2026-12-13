@@ -1204,3 +1204,27 @@ and the independently signed console artifact exists. Neither action
 accepts actor IDs or proof from the browser. The writer rechecks canonical
 revisions, scope, roles and audit before commit. Source-only preparation
 remains non-executable. No synthetic issuer or console artifact is supplied.
+
+### Local Credential Issuer Preparation (#5245)
+
+In Secrets & PKI Overview, open Local Credential Issuer Preparation after
+the existing internal OpenBao inventory scope and independent deployment
+receipt are configured. Enter the opaque deployment reference from the
+operator-owned receipt. Use the existing explicit Access administrator role
+to request owner/checker issuer grants, then an independent administrator
+to approve them. The independently designated owner requests enrollment
+with the approved transient inspection token over HTTPS. Retrieve the
+pending canonical possession statement, and perform the independent
+provider signing and custody ceremony outside KAORI. The designated
+checker submits the native versioned signature and their own bounded
+inspection token over HTTPS before the challenge expires. No token or
+signature is echoed or persisted by the form; the existing service
+commits only canonical lifecycle evidence and audit. Real independent
+deployment, custody, typed credential version and SSH console evidence
+are still required. The local revoker grant is separately approved for the designated checker.
+A revoked draft invalidates its pending challenge; a new enrollment
+must use the existing canonical lifecycle and key history constraints.
+The local withdrawal action requires the same selected internal scope and
+current receipt; the existing internal issuer revocation service retains
+its broader unavailable-provider revocation behavior. Do not substitute
+fixture authority.
