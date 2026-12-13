@@ -154,8 +154,15 @@ def test_edit_and_retire_http_routes_are_permission_guarded_and_retire_is_post_o
     assert 'GET' in edit.methods and 'POST' in edit.methods
     assert 'GET' not in retire.methods and 'POST' in retire.methods
     source = (ROOT / 'app/infrastructure_automation/host_routes.py').read_text()
-    assert source.count("@permission_required('integrations.manage')") == 5
-    assert source.count("@permission_required('inventory.view')") == 5
+    assert source.count("@permission_required('integrations.manage')") == 6
+    assert source.count("@permission_required('inventory.view')") == 6
+    preparation = endpoints['platform_operations.infrastructure_automation_hosts.runtime_preparation']
+    assert 'GET' in preparation.methods and 'POST' in preparation.methods
+    preparation_template = (ROOT / 'app/templates/infrastructure_automation/runtime_preparation.html').read_text()
+    assert 'form.csrf_token' in preparation_template
+    assert 'name="maker_id"' not in preparation_template
+    assert 'name="checker_id"' not in preparation_template
+    assert 'name="worker_identity"' not in preparation_template
     checker = endpoints['platform_operations.infrastructure_automation_hosts.access_checker']
     assert 'GET' in checker.methods and 'POST' in checker.methods
     checker_template = (ROOT / 'app/templates/infrastructure_automation/access_checker.html').read_text()
@@ -527,3 +534,58 @@ def test_host_form_and_guidance_use_same_header_geometry_and_no_redundant_field_
     assert "operational_callout.render('Plan Review Required'" in template
     assert 'detail_ui.evidence_grid(' in retirement
     assert "operational_callout.render('Retirement Impact'" in retirement
+
+
+def test_runtime_preparation_delegates_only_session_checker_and_current_request(monkeypatch):
+    from werkzeug.exceptions import HTTPException
+
+    app = create_app('testing')
+    monkeypatch.setitem(app.config, 'WTF_CSRF_ENABLED', False)
+    actor = SimpleNamespace(id=42)
+    guard = 'a' * 64
+    posture = {
+        'selection': None,
+        'request': {'requested_by': 7, 'request_fingerprint': guard},
+        'may_ack': True,
+        'withdrawal': None,
+        'handoff': None,
+    }
+    calls = []
+    monkeypatch.setattr(host_routes, 'review_enabled', lambda: True)
+    monkeypatch.setattr(host_routes, 'current_user', actor)
+    monkeypatch.setattr(host_routes, 'login_fresh', lambda: True)
+    monkeypatch.setattr(host_routes, 'has_recent_kaori_admission', lambda *args, **kwargs: True)
+    monkeypatch.setattr(host_routes, 'get_enrollment_connection', lambda connection_id: _connection())
+    monkeypatch.setattr(host_routes, 'is_source_only_inventory_preparation', lambda connection: True)
+    monkeypatch.setattr(host_routes, 'begin_security_review_transaction', lambda: None)
+    monkeypatch.setattr(host_routes, 'review_activation_handoff', lambda **kwargs: posture)
+    monkeypatch.setattr(host_routes.db.session, 'rollback', lambda: None)
+    monkeypatch.setattr(host_routes, 'queue_transient_feedback', lambda **kwargs: None)
+    monkeypatch.setattr(host_routes, 'acknowledge_remote_activation_request', lambda **kwargs: calls.append(kwargs))
+    handler = unwrap(host_routes.runtime_preparation)
+    data = {'operation': 'acknowledge', 'guard': guard}
+
+    def denied(values, status):
+        with app.test_request_context('/runtime-preparation', method='POST', data=values):
+            with pytest.raises(HTTPException) as error:
+                handler(17)
+            assert error.value.code == status
+
+    denied({**data, 'guard': 'b' * 64}, 409)
+    denied({**data, 'operation': 'execute'}, 400)
+    monkeypatch.setattr(host_routes, 'login_fresh', lambda: False)
+    denied(data, 403)
+    monkeypatch.setattr(host_routes, 'login_fresh', lambda: True)
+    posture['may_ack'] = False
+    denied(data, 409)
+    posture['may_ack'] = True
+    monkeypatch.setitem(app.config, 'WTF_CSRF_ENABLED', True)
+    denied(data, 400)
+    monkeypatch.setitem(app.config, 'WTF_CSRF_ENABLED', False)
+    assert calls == []
+    with app.test_request_context(
+        '/runtime-preparation', method='POST', data={**data, 'maker_id': '999', 'checker_id': '999'}
+    ):
+        response = handler(17)
+    assert response.status_code == 302
+    assert calls == [{'connection_id': 17, 'maker_id': 7, 'checker_id': 42, 'request_fingerprint': guard}]

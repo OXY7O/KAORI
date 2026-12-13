@@ -49,3 +49,8 @@ class AutomationCredentialCheckerForm(FlaskForm):
     policy_id = HiddenField(validators=[DataRequired(), Regexp(r'[a-f0-9-]{36}\Z')])
     revision = IntegerField(validators=[InputRequired(), NumberRange(min=1)])
     trust_revision = IntegerField(validators=[InputRequired(), NumberRange(min=0)])
+
+
+class AutomationRuntimePreparationForm(FlaskForm):
+    operation = HiddenField(validators=[DataRequired(), AnyOf(('request', 'acknowledge', 'withdraw'))])
+    guard = HiddenField(validators=[DataRequired(), Regexp(r'[a-f0-9]{64}\Z')])

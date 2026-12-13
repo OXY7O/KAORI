@@ -1228,3 +1228,21 @@ The local withdrawal action requires the same selected internal scope and
 current receipt; the existing internal issuer revocation service retains
 its broader unavailable-provider revocation behavior. Do not substitute
 fixture authority.
+
+### Runtime request and independent authority handoff (#5466 / #5562 / #4799)
+
+From Plans, open Runtime Preparation after completing actual local grant,
+remote draft and signed console trust for every pilot host. Both existing
+local review flags and the exact disabled connection are required. The
+authenticated maker requests the current source/inventory/access selector.
+A separate authenticated checker reviews and acknowledges the current
+request. Both actors must retain explicit existing permissions and a fresh
+KAORI sign-in. Request and acknowledgement expire according to their existing
+bounded windows; a participant may withdraw the acknowledgement. The
+server rederives the selection under the existing transaction lock before
+committing. The handoff shows only requalified current request and
+acknowledgement to the two participants, for independent worker measurement
+and admission. It is not a receipt or a permit. Worker/runtime identities
+and signing authority come from the deployment-owned independent process,
+not the browser. Never dispatch using the handoff alone. No connection
+enablement, credential material or SSH execution is implemented here.
