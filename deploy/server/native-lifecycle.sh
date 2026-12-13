@@ -15,7 +15,7 @@ if [[ "${!#}" = --authorized-install-target=* ]]; then
     { printf '%s\n' 'ABORT: private host administrator authorization required' >&2; exit 1; }
   set -- "${@:1:4}"
 fi
-[[ $# -eq 4 || ( $# -eq 5 && ( "$1" = --native-finalize-install || "$1" = --native-doctor || "$1" = --native-restore || "$1" = --native-restore-qualification || "$1" = --native-resume || "$1" = --native-rollback || "$1" = --native-report-database-prepare || "$1" = --native-report-database-check-prepared || "$1" = --native-report-database-activate || "$1" = --native-report-database-rollback ) ) || ( $# -eq 7 && ( "$1" = --native-upgrade || "$1" = --native-resume-install || "$1" = --native-cloud-upgrade-preflight || "$1" = --native-cloud-upgrade ) ) ]] || { echo 'Usage: deploy.sh NATIVE_ACTION IMAGE SOURCE_SHA RELEASE_VERSION [CHECKPOINT | REPORT_DATABASE_REVISION | NEW_IMAGE NEW_SHA NEW_VERSION]' >&2; exit 1; }
+[[ ( $# -eq 14 && "$1" = --native-cloud-stable-observe ) || $# -eq 4 || ( $# -eq 5 && ( "$1" = --native-finalize-install || "$1" = --native-doctor || "$1" = --native-restore || "$1" = --native-restore-qualification || "$1" = --native-resume || "$1" = --native-rollback || "$1" = --native-report-database-prepare || "$1" = --native-report-database-check-prepared || "$1" = --native-report-database-activate || "$1" = --native-report-database-rollback ) ) || ( $# -eq 7 && ( "$1" = --native-upgrade || "$1" = --native-resume-install || "$1" = --native-cloud-upgrade-preflight || "$1" = --native-cloud-upgrade ) ) ]] || { echo 'Usage: deploy.sh NATIVE_ACTION IMAGE SOURCE_SHA RELEASE_VERSION [CHECKPOINT | REPORT_DATABASE_REVISION | NEW_IMAGE NEW_SHA NEW_VERSION]' >&2; exit 1; }
 action="$1"
 fresh_install_uat=false
 fresh_install_cloud=false
@@ -36,6 +36,21 @@ identity=("$1" "$2" "$3")
 requested_checkpoint="${4:-}"
 doctor_source=''
 case "$action" in
+  --native-cloud-stable-observe)
+    [[ $# -eq 13 && "$EUID" = 0 && "$1" =~ ^ghcr\.io/oxy7o/kaori@sha256:[0-9a-f]{64}$ &&
+       "$2" =~ ^[0-9a-f]{40}$ && "$3" = "v$4" &&
+       "$4" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ &&
+       "$5" = "$3"-rc.* && "$5" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-rc\.[0-9]+$ &&
+       "$6" =~ ^[0-9a-f]{40}$ && "$7" =~ ^[0-9a-f]{64}$ && "$8" =~ ^[0-9a-f]{64}$ &&
+       "$7" != "$8" && "$9" =~ ^[1-9][0-9]*$ && "${10}" =~ ^[1-9][0-9]*$ &&
+       "${11}" =~ ^https://github\.com/OXY7O/KAORI/issues/(5117|6295)#issuecomment-[1-9][0-9]*$ &&
+       "${12}" =~ ^https://github\.com/OXY7O/KAORI/issues/(5117|6295)#issuecomment-[1-9][0-9]*$ &&
+       "${13}" =~ ^https://github\.com/OXY7O/KAORI/issues/(5117|6295)#issuecomment-[1-9][0-9]*$ &&
+       "${11}" != "${12}" && "${11}" != "${13}" && "${12}" != "${13}" &&
+       "${KAORI_DEPLOY_ENV_FILE:-}" = /etc/kaori/targets/kaori-app-cloud/deploy.env ]] ||
+      { printf '%s\n' 'ABORT: exact private Cloud stable observation identity required' >&2; exit 1; }
+    stable_observe_args=("${@:4:10}")
+    ;;
   --native-report-database-prepare|--native-report-database-check-prepared|--native-report-database-activate|--native-report-database-rollback) [[ $# -eq 4 && "$4" =~ ^[0-9a-f]{32}$ ]] || { echo "Exact Report database revision required" >&2; exit 1; }; report_database_revision="$4";;
   --native-restore|--native-restore-qualification|--native-resume|--native-rollback) [[ $# -eq 4 && -n "$requested_checkpoint" ]] || { echo "Absolute checkpoint required" >&2; exit 1; } ;;
   --native-finalize-install) [[ $# -eq 4 && "$4" =~ ^[0-9a-f]{40}$ ]] || exit 1; finalize_source="$4" ;;
@@ -81,9 +96,14 @@ if [[ "$fresh_install_cloud" = true || "$project" = kaori-app-cloud ]]; then
     fail 'Cloud target, profile or artifact differs'
   case "$action" in
     --native-install) [[ "$fresh_install_cloud" = true && "$fresh_install_authorized" = true ]] || fail 'explicit Cloud installation required' ;;
-    --native-start|--native-stop|--native-doctor|--native-finalize-install|--native-cloud-upgrade-preflight|--native-cloud-upgrade) [[ "$fresh_install_cloud" = false ]] || fail 'invalid Cloud action' ;;
+    --native-start|--native-stop|--native-doctor|--native-finalize-install|--native-cloud-upgrade-preflight|--native-cloud-upgrade|--native-cloud-stable-observe) [[ "$fresh_install_cloud" = false ]] || fail 'invalid Cloud action' ;;
     *) fail 'Cloud lifecycle action not admitted' ;;
   esac
+fi
+if [[ "$action" = --native-cloud-stable-observe ]]; then
+  [[ "$project" = kaori-app-cloud && "$external_postgres" = false && "$report_active" = false &&
+     "$archive_active" = false && "$report_database_profile" = false && -z "${KAORI_LOCAL_WEB_PORT:-}" ]] ||
+    fail 'stable observation requires the permanent bundled Local Cloud target'
 fi
 # Finalization uses a narrowly scoped reviewed host-only descendant; the
 # installed candidate image and its original source identity do not change.
@@ -148,6 +168,7 @@ lock="$KAORI_STATE_DIR/native-lifecycle.lock"
 [[ ! -L "$lock" ]] || fail 'unsafe lifecycle lock'
 if [[ ! -e "$lock" ]]; then
   [[ "$action" != --native-cloud-upgrade-preflight && "$action" != --native-cloud-upgrade ]] || fail 'existing lifecycle lock required for Cloud upgrade preflight'
+  [[ "$action" != --native-cloud-stable-observe ]] || fail 'existing lifecycle lock required for Cloud stable observation'
   (set -o noclobber; : > "$lock") 2>/dev/null || true
 fi
 [[ -f "$lock" && ! -L "$lock" && "$(stat -c %u:%a:%h "$lock")" = 0:600:1 ]] || fail 'unsafe lifecycle lock'
@@ -155,6 +176,8 @@ exec 8<>"$lock"
 flock -n 8 || fail 'another qualification lifecycle action is active'
 source "$SCRIPT_DIR/native-preflight.sh" "${preflight_identity[@]}"
 [[ "$lock" = "$KAORI_STATE_DIR/native-lifecycle.lock" ]] || fail 'locked target changed during preflight'
+[[ ! -e "$KAORI_STATE_DIR/native-stable-transition-pending" && ! -L "$KAORI_STATE_DIR/native-stable-transition-pending" ]] ||
+  fail 'pending stable transition; independent disposition required'
 [[ "$fresh_install_authorized" != true || "$authorized_install_target" = "$project" ]] ||
   fail 'Installation authorization target changed during preflight'
 fail() { printf 'ABORT: native server lifecycle: %s\n' "$*" >&2; exit 1; }
@@ -637,7 +660,7 @@ verify_service_network_identity() {
   [[ "$network" = "$KAORI_NETWORK_NAME" ]] && return 0
   if [[ "$project" = kaori-app-cloud && "$service" = web && "$KAORI_NETWORK_NAME" != edge-public ]]; then
     case "$action" in
-      --native-start|--native-stop|--native-doctor|--native-cloud-upgrade-preflight|--native-cloud-upgrade)
+      --native-start|--native-stop|--native-doctor|--native-cloud-upgrade-preflight|--native-cloud-upgrade|--native-cloud-stable-capture-internal)
         expected_networks="$(printf '%s\n' "$KAORI_NETWORK_NAME" edge-public | LC_ALL=C sort)"
         if [[ "$(printf '%s\n' "$network" | LC_ALL=C sort)" = "$expected_networks" ]]; then
           aliases="$(docker inspect --format '{{range (index .NetworkSettings.Networks "edge-public").Aliases}}{{println .}}{{end}}' "$cid")" ||
@@ -1348,6 +1371,11 @@ case "$action" in
     fi
     [[ -z "$(docker ps -q --filter "label=com.docker.compose.project=$project")" ]] || fail 'target still has running containers'
     cli_evidence 'Application services stopped' 'NATIVE_SERVER_STOP=PASS'
+    ;;
+  --native-cloud-stable-observe)
+    require_qualified
+    observe_native_cloud_stable_runtime "${stable_observe_args[@]}" ||
+      fail 'stable runtime observation rejected; independent disposition required'
     ;;
   --native-version)
     require_qualified

@@ -170,3 +170,10 @@ or change the effective production runtime for a rehearsal. Synthetic
 fixture versions are not release artifacts. Human UAT, independent
 recovery, exact implementation admission and explicit final stable release
 authorization remain separate gates.
+
+The #6389 candidate keeps the shared `deploy/server/release-state.sh`
+byte-identical to the staging baseline by locating its pure stable receipt
+renderer inside the existing native lifecycle implementation. No additional
+startup-authority exception is needed for this helper. The existing
+source-only stable fixture may exercise the renderer; no stable runtime
+action is authorized by its output.

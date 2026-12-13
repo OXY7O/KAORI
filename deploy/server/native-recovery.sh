@@ -664,6 +664,8 @@ validate_native_checkpoint() {
     fail 'same-host source state and lock required'
   exec 9<>"$source_state/native-lifecycle.lock"
   flock -n 9 || fail 'source lifecycle is active'
+  [[ ! -e "$source_state/native-stable-transition-pending" && ! -L "$source_state/native-stable-transition-pending" ]] ||
+    fail 'stable source transition pending; ordinary recovery cannot claim source custody'
   for transition in report archive; do
     [[ ! -e "$source_state/$transition-activation-pending" && ! -L "$source_state/$transition-activation-pending" ]] ||
       fail 'source has an incomplete storage activation; independent inspection required'

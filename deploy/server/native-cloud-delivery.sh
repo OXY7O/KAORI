@@ -168,7 +168,7 @@ for file in "$config/deploy.env" "$config/native-cloud-upgrade-admission" \
   "$state/candidate-release.env" "$state/native-qualified"; do
   private_file "$file" || { echo 'Native recovery/upgrade admission or installed receipt missing.' >&2; exit 1; }
 done
-for marker in native-install-pending native-upgrade-pending native-recovery-fence \
+for marker in native-install-pending native-upgrade-pending native-recovery-fence native-stable-transition-pending \
   native-physical-checkpoint-pending native-upgrade-transition archive-activation-pending report-activation-pending; do
   [[ ! -e "$state/$marker" && ! -L "$state/$marker" ]] || { echo 'Incomplete native transition; independent disposition required.' >&2; exit 1; }
 done
@@ -275,7 +275,7 @@ lock="$state_root/native-lifecycle.lock"
 private_file "$lock" || exit 1
 exec 8<>"$lock"
 flock -n 8 || { printf 'Native lifecycle is active; publication blocked.\n' >&2; exit 1; }
-for marker in native-install-pending native-upgrade-pending native-recovery-fence \
+for marker in native-install-pending native-upgrade-pending native-recovery-fence native-stable-transition-pending \
   native-physical-checkpoint-pending native-upgrade-transition \
   archive-activation-pending report-activation-pending; do
   [[ ! -e "$state_root/$marker" && ! -L "$state_root/$marker" ]] || exit 1

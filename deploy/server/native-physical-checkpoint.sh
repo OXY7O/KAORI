@@ -12,6 +12,11 @@ require_native_physical_source() {
     [[ "$project" = kaori-app-cloud && "${cloud_upgrade_authorized:-false}" = true &&
        "$(grep -Fxc 'KAORI_PUBLIC_BASE_URL=https://app.kaori.cloud' "$KAORI_APP_ENV_FILE")" = 1 ]] ||
       fail 'Cloud physical capture requires reviewed upgrade admission'
+  elif [[ "$action" = --native-cloud-stable-capture-internal ]]; then
+    [[ "$project" = kaori-app-cloud && "${cloud_stable_capture_authorized:-false}" = true &&
+       "$(grep -Fxc 'KAORI_PUBLIC_BASE_URL=https://app.kaori.cloud' "$KAORI_APP_ENV_FILE")" = 1 &&
+       -f "$KAORI_STATE_DIR/native-stable-transition-pending" && ! -L "$KAORI_STATE_DIR/native-stable-transition-pending" ]] ||
+      fail 'Cloud stable capture requires separate production intent'
   else
     [[ ( "$action" = --native-physical-checkpoint-qualification || "$action" = --native-physical-restore-proof ) &&
        "$project" =~ ^kaori-app-uat-recovery-source-[a-z0-9]{1,16}$ &&
@@ -66,7 +71,7 @@ assert_native_physical_cluster() {
 # This is only PostgreSQL recovery proof; no OpenBao or app activation.
 verify_native_physical_restore_candidate() {
   require_native_physical_source
-  [[ "$action" = --native-cloud-upgrade || ( -t 0 && -t 1 && -t 2 ) ]] || fail 'private operator terminal required'
+  [[ "$action" = --native-cloud-upgrade || "$action" = --native-cloud-stable-capture-internal || ( -t 0 && -t 1 && -t 2 ) ]] || fail 'private operator terminal required'
   require_qualified
   assert_native_physical_storage_only
   assert_native_physical_cluster
@@ -127,7 +132,7 @@ PY
   [[ "$bytes" =~ ^[1-9][0-9]*$ && "$available" =~ ^[0-9]+$ ]] || fail 'restore capacity unavailable'
   (( available > 3 * (bytes / 1024 + 1) + 1048576 )) || fail 'insufficient isolated restore storage'
   current_infra=$(physical_infrastructure_identity) || fail 'source infrastructure identity unavailable'
-  if [[ "$action" != --native-cloud-upgrade ]]; then
+  if [[ "$action" != --native-cloud-upgrade && "$action" != --native-cloud-stable-capture-internal ]]; then
     confirm 'Replay captured archive and prepare independent recovery; the disposable source will stop after proof'
   fi
   record "$KAORI_STATE_DIR/native-physical-restore-proof-attempted" "$digest $original_system"
@@ -235,7 +240,7 @@ PY
   local derived_hash
   derived_hash=$(sha256sum "$derived/SHA256SUMS" | cut -d ' ' -f1)
   # Stop only the disposable rehearsal source after live capture/replay.
-  if [[ "$action" != --native-cloud-upgrade ]]; then
+  if [[ "$action" != --native-cloud-upgrade && "$action" != --native-cloud-stable-capture-internal ]]; then
     "${compose[@]}" stop secret-store postgres redis
     [[ -z "$(docker ps -q --filter "label=com.docker.compose.project=$project")" ]] ||
       fail 'disposable source not fully stopped'
@@ -250,7 +255,7 @@ PY
 
 capture_native_physical_checkpoint_candidate() {
   require_native_physical_source
-  [[ "$action" = --native-cloud-upgrade || ( -t 0 && -t 1 && -t 2 ) ]] || fail 'private operator terminal required'
+  [[ "$action" = --native-cloud-upgrade || "$action" = --native-cloud-stable-capture-internal || ( -t 0 && -t 1 && -t 2 ) ]] || fail 'private operator terminal required'
   require_qualified
   verify_container_identity
   observe || fail 'provider unavailable'
@@ -294,7 +299,7 @@ capture_native_physical_checkpoint_candidate() {
   (( available > 8 * estimate + 1048576 && scratch > 8 * estimate + 1048576 &&
      replay_available > 8 * estimate + 1048576 )) ||
     fail 'insufficient physical checkpoint/replay capacity before drain'
-  if [[ "$action" != --native-cloud-upgrade ]]; then
+  if [[ "$action" != --native-cloud-upgrade && "$action" != --native-cloud-stable-capture-internal ]]; then
     confirm 'Capture private disposable physical archive; external writers excluded, independent test custody and approved sensitive archive storage ready; application remains stopped'
   fi
   # A durable fence exists before stopping any application writer. Never
