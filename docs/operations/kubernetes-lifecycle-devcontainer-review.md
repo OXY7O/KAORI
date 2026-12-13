@@ -256,6 +256,21 @@ python -m pytest -q \
   tests/integrations/test_host_access_binding_persistence_5162.py
 ```
 
+### Source-only credential draft preparation (#6408)
+
+The existing local and remote credential draft writers accept explicit
+`allow_source_only_preparation=True` only under the same local PostgreSQL
+security-review transaction gate. The exact disabled development connection,
+current host binding, complete provider observation, version, deployment
+fingerprint and operation-specific source pin must still match. This
+opt-in creates a draft and its mandatory audit only; it does not qualify
+the default grant reader, approve an active grant, establish issuer
+evidence, activate console trust, or permit material access. Do not enable
+the connection to bypass those later independent admission requirements.
+
+Run the host reference, remote credential draft and transition regression
+suites together in the Dev Container before merging the review candidate.
+
 ### Independent runtime admission evidence (#4799)
 
 The internal admission reader verifies an independent signed decision against

@@ -469,3 +469,38 @@ def test_openbao_binding_fails_on_deployment_or_health_drift():
     assert _bound_review(evidence).reason_code == 'HOST_ACCESS_BINDING_STALE'
     evidence['provider'].health_status = 'disconnected'
     assert _bound_review(evidence).reason_code == 'SECRET_SOURCE_SCOPE_UNQUALIFIED'
+
+
+@pytest.mark.parametrize('provider', ['vault', 'openbao'])
+def test_bound_source_only_draft_preserves_reference_and_default_denial(provider):
+    fields = _bound_evidence()
+    binding = fields['binding']
+    if provider == 'openbao':
+        fields['provider'].provider_key = 'openbao'
+        fields['provider'].health_status = 'connected'
+        fields['provider'].readiness_status = 'degraded'
+        fields['representation'].provider_key = 'openbao'
+        fields['provider_deployment_ref'] = 'b' * 64
+        binding.reference_fingerprint = assess_scoped_host_access_references(
+            evidence=_reference_evidence(fields), host_key_digest=binding.host_key_digest
+        ).fingerprint
+    connection = fields['connection']
+    connection.enabled = False
+    connection.readiness_status = 'validation_required'
+    connection.metadata_json.update(execution_enabled=False, mutation_authorized=False)
+    assert _bound_review(fields).state == 'blocked'
+    review = assess_bound_host_access_references(
+        evidence=_reference_evidence(fields), binding=binding, allow_source_only_preparation=True
+    )
+    assert review.state == 'references_recorded'
+    assert review.fingerprint == binding.reference_fingerprint
+    assert not review.execution_authorized
+    assert not review.ssh_trust_verified
+    assert not review.privileged_identity_verified
+    connection.metadata_json['mutation_authorized'] = True
+    assert (
+        assess_bound_host_access_references(
+            evidence=_reference_evidence(fields), binding=binding, allow_source_only_preparation=True
+        ).state
+        == 'blocked'
+    )
