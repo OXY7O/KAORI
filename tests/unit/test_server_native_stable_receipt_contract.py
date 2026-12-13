@@ -723,21 +723,13 @@ def test_stable_phase_classification_is_read_only_and_precedes_mutation() -> Non
     activate = source.split('activate_native_cloud_stable_candidate() {', 1)[1].split('\n}\n', 1)[0]
     commit = source.split('commit_native_cloud_stable_qualification() {', 1)[1].split('\n}\n', 1)[0]
     for helper in (phase, observer):
-        for mutation in ('record "
+        for mutation in ('record "', 'mv --', 'mv -T', 'rm --', 'docker ', 'recreate_native'):
             assert mutation not in helper
     assert 'native_cloud_stable_phase' in observer
     assert 'verify_native_cloud_stable_recovery_lineage' in observer
     assert '"$count" = 1' in observer
     assert activate.index('native_cloud_stable_phase') < activate.index('install_native_cloud_stable_receipt')
     assert commit.index('native_cloud_stable_phase') < commit.index('persist_native_cloud_stable_qualification')
-,'mv --', 'mv -T', 'rm --', 'docker ', 'recreate_native'):
-            assert mutation not in helper
-    assert 'native_cloud_stable_phase' in observer
-    assert 'verify_native_cloud_stable_recovery_lineage' in observer
-    assert '"$count" = 1' in observer
-    assert activate.index('native_cloud_stable_phase') < activate.index('install_native_cloud_stable_receipt')
-    assert commit.index('native_cloud_stable_phase') < commit.index('persist_native_cloud_stable_qualification')
-
 
 @pytest.mark.parametrize(
     'fault',
