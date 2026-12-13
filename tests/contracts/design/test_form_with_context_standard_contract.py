@@ -94,3 +94,22 @@ def test_form_with_context_contract_runs_from_canonical_contract_gate() -> None:
     assert 'tests/migrations' in quality_gate
     assert 'run_pytest_capture' in quality_gate
     assert 'verify_form_with_context_standard.py' not in quality_gate
+
+
+def test_balanced_compact_form_stretches_outer_columns_without_stretching_rail_cards() -> None:
+    from jinja2 import Environment
+
+    component = Environment(autoescape=True).from_string(
+        read('app/templates/components/form_with_context_rail.html')
+    ).module
+    assert str(component.layout_classes()).strip() == 'grid gap-6 xl:grid-cols-12 xl:items-start'
+    assert str(component.balanced_layout_classes()).strip() == 'grid gap-6 xl:grid-cols-12 xl:items-stretch'
+    assert str(component.balanced_main_classes()).strip() == 'flex min-w-0 flex-col xl:col-span-8'
+    assert str(component.balanced_rail_classes()).strip() == (
+        'flex min-w-0 flex-col gap-4 xl:col-span-4 xl:justify-between'
+    )
+    host = read('app/templates/infrastructure_automation/host_enrollment.html')
+    assert 'form_context.balanced_layout_classes() if balanced else form_context.layout_classes()' in host
+    assert 'form_context.balanced_main_classes() if balanced else form_context.main_classes()' in host
+    assert 'form_context.balanced_rail_classes() if balanced else form_context.rail_classes()' in host
+    assert 'not error and not form.errors' in host

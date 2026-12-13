@@ -14,6 +14,7 @@
     {% set edit_mode = host is defined %}
     {% set inventory_url = url_for('platform_operations.infrastructure_automation.index', tab='inventory', connection_id=connection.id) %}
     {% set environment_label = connection.environment | environment_name %}
+    {% set balanced = not error and not form.errors %}
     <div class="space-y-6"
          {% if edit_mode %}data-kaori-automation-host-edit{% else %}data-kaori-automation-host-enrollment{% endif %}>
         <section class="{{ page_hero.shell_classes() }}">
@@ -35,14 +36,14 @@
         </section>
         <form method="post"
               action="{{ url_for('platform_operations.infrastructure_automation_hosts.edit', connection_id=connection.id, host_id=host.id) if edit_mode else url_for('platform_operations.infrastructure_automation_hosts.new', connection_id=connection.id) }}"
-              class="{{ form_context.layout_classes() }}"
+              class="{{ form_context.balanced_layout_classes() if balanced else form_context.layout_classes() }}"
               autocomplete="off">
             {{ form.csrf_token }}
             {% if edit_mode %}{{ form.expected_revision }}{% endif %}
-            <section class="{{ integration_ui.section_shell_classes() }} {{ form_context.main_classes() }}"
+            <section class="{{ integration_ui.section_shell_classes() }} {{ form_context.balanced_main_classes() if balanced else form_context.main_classes() }}"
                      aria-label="Host Configuration">
                 {{ info_flow.card_header('Host Configuration', 'Update the committed host identity and Kubernetes role.' if edit_mode else 'Define the host identity and Kubernetes role for the selected inventory.', icon='settings-2') }}
-                <div class="space-y-6 border-t border-outline-default p-5 sm:p-6">
+                <div class="space-y-6 border-t border-outline-default p-5 sm:p-6 {{ 'flex-1' if balanced else '' }}">
                     {% if error %}
                         <div role="alert">
                             {{ operational_callout.render('Host Operation Unsuccessful' if edit_mode else 'Registration Unsuccessful', error, icon='circle-alert', tone='critical', variant='semantic', compact_message=true) }}
@@ -125,7 +126,7 @@
                     </button>
                 {% endcall %}
             </section>
-            <aside class="{{ form_context.rail_classes() }}"
+            <aside class="{{ form_context.balanced_rail_classes() if balanced else form_context.rail_classes() }}"
                    aria-label="{{ 'Host Edit Guidance' if edit_mode else 'Host Registration Guidance' }}">
                 {% set registration_steps = [('Define Host Identity', 'Enter the host name and private IPv4 address.'), ('Assign Inventory Role', 'Specify the SSH port and intended Kubernetes role.'), ('Register Host', 'Save the identity and membership to the selected inventory.')] %}
                 {% if edit_mode %}

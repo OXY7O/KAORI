@@ -199,3 +199,7 @@ Rules:
 This keeps Cluster, Namespace, object-name, mutability, and live-target selectors vertically aligned on desktop while preserving semantic stacking on narrow viewports.
 
 For a primary form that pairs with Info Flow and requires aligned card-header dividers, reuse `info_flow.card_header` on both surfaces with the same non-embedded geometry. Keep inline field errors and their accessible references. When subsection Guides already explain static field rules, redundant field help may be omitted; retain required operational boundaries in the primary form.
+
+### Compact Balanced Alignment
+
+For compact create/edit forms requiring precise top and bottom alignment with a short related context rail, use the opt-in `balanced_layout_classes`, `balanced_main_classes`, and `balanced_rail_classes` macros. At xl, the grid stretches the two outer columns, the primary form body grows to keep its embedded footer at the bottom, and the rail uses space-between with a minimum 16 px gap. Individual guidance and Related Page Cards retain intrinsic height; no fixed height, overflow clipping, or global Related Page Card variation is introduced. Below xl, natural stacking remains. On validation or operation errors, Host Configuration falls back to the default intrinsic/sticky layout to avoid excessive empty space. Default consumers are unchanged.
