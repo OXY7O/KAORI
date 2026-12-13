@@ -71,7 +71,7 @@
                 <section class="{{ integration_ui.section_shell_classes() }} {{ form_context.main_classes() }}">
                     {{ integration_ui.section_header("settings-2",
                                         "Connection Configuration",
-                                        "Review registered identity and immutable source. Dependent evidence prevents changes." if read_only else ("Record the first EE digest reference; registered host identities and source remain unchanged." if ee_reference_only else "Define connection identity, pinned Git source and compatibility policy. No credentials are requested.")) }}
+                                        "Review registered identity and immutable source. Dependent evidence prevents changes." if read_only else ("Record the first EE digest reference; registered host identities and source remain unchanged." if ee_reference_only else "Define connection identity, pinned Git source and compatibility policy. No credentials are requested.") ) }}
                     <div class="space-y-6 p-5 sm:p-6">
                         <section aria-labelledby="ansible-identity-heading">
                             <div class="mb-4 flex min-w-0 items-start gap-3">
