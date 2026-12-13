@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from html import escape
 from inspect import unwrap
 from pathlib import Path
@@ -225,7 +226,9 @@ def test_host_registration_form_renders_scoped_context_and_accessible_feedback(i
     assert 'Registration Boundary' in rendered
     assert rendered.count('type="submit"') == 1
     form_tag = rendered.split('<form ', 1)[1].split('>', 1)[0]
-    rail_tag = rendered.split('<aside ', 1)[1].split('>', 1)[0]
+    rail_match = re.search(r'<aside\s+class="([^"]*)"\s+aria-label="Host Registration Guidance"', rendered)
+    assert rail_match is not None
+    rail_tag = rail_match.group(1)
     assert ('xl:items-stretch' in form_tag) is not invalid_port
     assert ('xl:items-start' in form_tag) is invalid_port
     assert ('xl:justify-between' in rail_tag) is not invalid_port
