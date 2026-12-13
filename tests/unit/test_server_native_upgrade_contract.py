@@ -194,3 +194,71 @@ native_cloud_upgrade_admission_identity
     )
     assert result.returncode == 0, result.stderr
     assert result.stdout.strip() == expected
+
+
+@pytest.mark.parametrize(
+    ('path', 'expected'),
+    [
+        ('scripts/environment-credential-preflight.sh', 0),
+        ('scripts/server_database_boundary.py', 1),
+        ('scripts/server_native_migrate.py', 1),
+        ('scripts/setup/fixture.py', 1),
+        ('compose.production.yml', 1),
+        ('Dockerfile', 1),
+        ('deploy/server/native-cloud-delivery.sh', 0),
+    ],
+)
+def test_cloud_authority_pathspec_keeps_only_exact_ci_preflight_exception(tmp_path, path, expected):
+    source = (SERVER / 'native-upgrade.sh').read_text()
+    start = 'git -C "$ROOT_DIR" diff --quiet --no-renames "$sha" "$next_sha" -- '
+    guard = start + source.split(start, 1)[1].split(' ||', 1)[0]
+    subprocess.run(['git', 'init', '-q', str(tmp_path)], check=True)
+    subprocess.run(
+        [
+            'git',
+            '-C',
+            str(tmp_path),
+            '-c',
+            'user.name=Fixture',
+            '-c',
+            'user.email=fixture@example.invalid',
+            'commit',
+            '--allow-empty',
+            '-qm',
+            'baseline',
+        ],
+        check=True,
+    )
+    target = tmp_path / path
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text('fixture\n', encoding='utf-8')
+    subprocess.run(['git', '-C', str(tmp_path), 'add', '--', path], check=True)
+    subprocess.run(
+        [
+            'git',
+            '-C',
+            str(tmp_path),
+            '-c',
+            'user.name=Fixture',
+            '-c',
+            'user.email=fixture@example.invalid',
+            'commit',
+            '-qm',
+            'candidate',
+        ],
+        check=True,
+    )
+    result = subprocess.run(
+        [
+            'bash',
+            '-c',
+            'set -Eeuo pipefail\nROOT_DIR="$1"\nsha=HEAD~1\nnext_sha=HEAD\n' + guard,
+            'authority-pathspec',
+            str(tmp_path),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=5,
+    )
+    assert result.returncode == expected, result.stderr

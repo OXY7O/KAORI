@@ -141,13 +141,16 @@ source with that candidate. The original qualification still binds the
 installed runtime. The operator approval binds the candidate implementation,
 configuration and provider identity before writer drain.
 
-The current guard rejects changes to
-`scripts/environment-credential-preflight.sh` and
-`deploy/server/release-state.sh`. These are the two additional paths in
-#6383 and #6389 respectively; refreshing only the dispatcher or approval
-receipt does not make the current candidate guard accept those paths.
-Do not weaken the existing path policy or use the read-only host doctor
-as an upgrade mechanism. Any separately reviewed implementation adoption
+The installed RC.28 baseline rejects changes to both the CI credential
+preflight and shared server release-state paths. The #6383 reviewed
+candidate guard already admits the exact CI-only
+`scripts/environment-credential-preflight.sh` path; actual Git path tests
+retain the rejection of other script/startup paths and
+`deploy/server/release-state.sh`. The latter remains restricted. The
+candidate checkout owns the guard, not the installed RC script, and the
+root-owned dispatcher and separate operator admission remain required.
+Do not widen the path policy or use the read-only host doctor as an
+upgrade mechanism. Any separately reviewed implementation adoption
 must account for the exact installed and candidate identities, the changed
 paths, independent recovery custody and rollback before deployment. Pause
 automatic staging and confirm no active delivery before merging

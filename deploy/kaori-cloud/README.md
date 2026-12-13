@@ -462,3 +462,12 @@ This directory contains the first-party boundary and narrowly scoped legacy insp
 - [Shared Edge Operations](../../docs/deployment/SHARED_EDGE_OPERATIONS.md)
 - [Native installation workstream](https://github.com/OXY7O/KAORI/issues/5636)
 - [Server deployment authority](https://github.com/OXY7O/KAORI/issues/619)
+
+### CI-only credential observation boundary (#5117)
+
+The Cloud candidate startup-authority delta guard excludes the exact
+`scripts/environment-credential-preflight.sh` path because it is a CI-side
+credential and runtime observation client, not a host startup or image runtime
+script. All other existing script, Compose, Dockerfile and infrastructure
+boundaries remain enforced. This exception does not authorize stable runtime
+convergence or change the separate root-owned Cloud admission policy.
