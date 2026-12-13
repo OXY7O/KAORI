@@ -80,6 +80,10 @@
         integration_endpoint='vault.index' if can_manage_integrations else none,
         integration_permitted=can_manage_integrations
         ) }}
+        {% if can_prepare_issuer %}
+            <a href="{{ url_for('secrets_pki.issuer_preparation') }}"
+               class="text-sm font-semibold text-kaori-primary hover:underline">Local Credential Issuer Preparation</a>
+        {% endif %}
         {% if not summary.has_evidence %}
             {% set blocked_state_icon = "key-round" %}
             {% set blocked_state_label = inventory_blocker_label %}

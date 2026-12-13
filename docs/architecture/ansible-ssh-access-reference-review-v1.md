@@ -520,3 +520,22 @@ with explicit existing permissions, recent fresh KAORI session, CSRF and
 canonical revision validation. It is unavailable outside the existing local
 review gate. No general-purpose administrative or production approval route,
 caller-selected checker identity, proof upload or material access is exposed.
+
+### Local internal OpenBao issuer preparation workflow (#5245)
+
+The functional local pilot exposes the existing issuer grant and enrollment
+writers only under explicit development security review and the already
+selected internal OpenBao automation inventory scope. A deployment reference
+selects a current independently signed deployment receipt; the browser
+cannot supply provider endpoint, namespace, mount, actor identity or public
+key. Existing explicit role and exact issuer grant checks remain mandatory.
+The signed deployment owner/checker determine the grant subjects. A fresh
+authenticated KAORI session and CSRF are required for writes; native
+inspection requests require HTTPS, use the transient bounded operator token
+only for that request, and never persist or echo it. The application presents
+the canonical pending possession statement for the independent operator to
+sign outside KAORI; only the existing verifier consumes the challenge.
+No signing, provider mutation, authority publication or credential material
+retrieval is implemented. The existing independent deployment/custody and
+typed version evidence contracts remain unchanged. This is not a production
+issuer administration interface or runtime admission.

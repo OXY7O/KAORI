@@ -6,6 +6,7 @@ material retrieval, signing API or worker use. PostgreSQL is mandatory.
 
 from __future__ import annotations
 
+import os
 import re
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -20,6 +21,7 @@ from sqlalchemy.orm import load_only
 from app.access.scope_policy import CredentialIssuerScope, ScopeAdmission, evaluate_exact_issuer_scope
 from app.common.credential_version_proof import canonical_statement
 from app.extensions.db import db
+from app.infrastructure_automation.security_review import local_security_review_enabled
 from app.integrations.secrets_management.secrets_pki.providers.issuer_transit import (
     TransitIssuerObservation,
     decode_transit_signature,
@@ -27,6 +29,7 @@ from app.integrations.secrets_management.secrets_pki.providers.issuer_transit im
 )
 from app.integrations.secrets_management.secrets_pki.providers.openbao.inventory_scope import (
     current_local_inventory_source,
+    local_inventory_deployment_ref,
 )
 from app.models.integration import IntegrationInstance
 from app.models.secrets_pki import SecretCredentialIssuerChallenge, SecretCredentialIssuerRevision
@@ -155,6 +158,23 @@ def require_issuer_source(
     return source
 
 
+def require_local_issuer_preparation(scope: CredentialIssuerScope) -> None:
+    """Exact configured internal OpenBao preparation only, under the issuer transaction."""
+    if not local_security_review_enabled() or scope.provider_key != 'openbao':
+        raise _deny()
+    source = db.session.get(IntegrationInstance, scope.instance_id, with_for_update=True, populate_existing=True)
+    environment = os.getenv('KAORI_LOCAL_OPENBAO_AUTOMATION_ENVIRONMENT')
+    if environment not in ('development', 'testing', 'laboratory', 'sandbox'):
+        raise _deny()
+    if local_inventory_deployment_ref(
+        source, namespace=scope.provider_namespace, mount=scope.mount, environment=environment, lock=True
+    ) is None:
+        raise _deny()
+    local = current_local_inventory_source(source, namespace=scope.provider_namespace, mount=scope.mount, lock=True)
+    if local is None or local.ownership != 'internal':
+        raise _deny()
+
+
 def _latest(scope: CredentialIssuerScope) -> SecretCredentialIssuerRevision | None:
     return db.session.execute(
         select(SecretCredentialIssuerRevision)
@@ -192,13 +212,15 @@ def _current_deployment(scope: CredentialIssuerScope, now: datetime) -> Deployme
 
 
 def _observe(
-    scope: CredentialIssuerScope, token: str, *, actor: int, permission: str
+    scope: CredentialIssuerScope, token: str, *, actor: int, permission: str, local_preparation: bool = False
 ) -> tuple[DeploymentAuthority, TransitIssuerObservation]:
     # No provider request occurs under the protected writer's SQL locks.
     if db.session().in_transaction():
         raise _deny()
     try:
         begin_issuer_transaction()
+        if local_preparation:
+            require_local_issuer_preparation(scope)
         _scope_admission(actor, scope, permission, datetime.now(UTC))
         authority = _current_deployment(scope, datetime.now(UTC))
         expected_actor = authority.source_owner_id if permission == _REQUEST else authority.checker_id
@@ -349,15 +371,22 @@ def _new_challenge(
 
 
 def request_issuer_enrollment(
-    *, actor_id: int, intent: IssuerEnrollmentIntent, inspection_token: str
+    *, actor_id: int, intent: IssuerEnrollmentIntent, inspection_token: str, local_preparation: bool = False
 ) -> IssuedChallenge:
     """Append draft and issue its one-time approval challenge in one audit transaction."""
     committed = False
     try:
         if not isinstance(intent, IssuerEnrollmentIntent) or not isinstance(intent.scope, CredentialIssuerScope):
             raise _deny()
-        authority, observation = _observe(intent.scope, inspection_token, actor=actor_id, permission=_REQUEST)
+        if local_preparation:
+            authority, observation = _observe(
+                intent.scope, inspection_token, actor=actor_id, permission=_REQUEST, local_preparation=True
+            )
+        else:
+            authority, observation = _observe(intent.scope, inspection_token, actor=actor_id, permission=_REQUEST)
         begin_issuer_transaction()
+        if local_preparation:
+            require_local_issuer_preparation(intent.scope)
         now = datetime.now(UTC)
         grant = _scope_admission(actor_id, intent.scope, _REQUEST, now)
         now = datetime.now(UTC)
@@ -455,7 +484,9 @@ def _approve_challenge(
     return row, custody.evidence_ref, possession
 
 
-def approve_issuer_enrollment(*, actor_id: int, intent: IssuerApprovalIntent, inspection_token: str) -> int:
+def approve_issuer_enrollment(
+    *, actor_id: int, intent: IssuerApprovalIntent, inspection_token: str, local_preparation: bool = False
+) -> int:
     committed = False
     try:
         if (
@@ -466,8 +497,15 @@ def approve_issuer_enrollment(*, actor_id: int, intent: IssuerApprovalIntent, in
             or intent.expected_revision <= 0
         ):
             raise _deny()
-        authority, observation = _observe(intent.scope, inspection_token, actor=actor_id, permission=_APPROVE)
+        if local_preparation:
+            authority, observation = _observe(
+                intent.scope, inspection_token, actor=actor_id, permission=_APPROVE, local_preparation=True
+            )
+        else:
+            authority, observation = _observe(intent.scope, inspection_token, actor=actor_id, permission=_APPROVE)
         begin_issuer_transaction()
+        if local_preparation:
+            require_local_issuer_preparation(intent.scope)
         now = datetime.now(UTC)
         grant = _scope_admission(actor_id, intent.scope, _APPROVE, now)
         owner_grant = _scope_admission(authority.source_owner_id, intent.scope, _REQUEST, now)

@@ -23,7 +23,11 @@ from app.extensions.db import db
 from app.models.integration import IntegrationInstance
 from app.models.scope_access import ScopeAccessPolicy, ScopeAccessPolicyRevision
 from app.secrets_pki.issuer_authority import resolve_deployment_authority
-from app.secrets_pki.issuer_lifecycle import begin_issuer_transaction, require_issuer_source
+from app.secrets_pki.issuer_lifecycle import (
+    begin_issuer_transaction,
+    require_issuer_source,
+    require_local_issuer_preparation,
+)
 
 _REQUEST = 'secrets_pki.request_credential_issuer'
 _APPROVE = 'secrets_pki.approve_credential_issuer'
@@ -72,7 +76,7 @@ def _require_principal(principal: int, permission: str, scope: CredentialIssuerS
         raise _deny()
 
 
-def request_issuer_grant(*, actor_user_id: int, intent: IssuerGrantIntent) -> str:
+def request_issuer_grant(*, actor_user_id: int, intent: IssuerGrantIntent, local_preparation: bool = False) -> str:
     committed = False
     try:
         begin_issuer_transaction()
@@ -81,8 +85,35 @@ def request_issuer_grant(*, actor_user_id: int, intent: IssuerGrantIntent) -> st
         if not isinstance(intent, IssuerGrantIntent) or not isinstance(intent.scope, CredentialIssuerScope):
             raise _deny()
         now = datetime.now(UTC)
+        if local_preparation:
+            require_local_issuer_preparation(intent.scope)
         _require_principal(intent.principal_user_id, intent.permission_key, intent.scope, now)
         starts, ends = qualify_scope_grant_validity(intent.validity, intent.reason_code, now=now)
+        if local_preparation:
+            policy_model, revision_model = ScopeAccessPolicy, ScopeAccessPolicyRevision
+            overlap = db.session.scalar(
+                select(policy_model.id)
+                .join(
+                    revision_model,
+                    (revision_model.policy_id == policy_model.id)
+                    & (revision_model.revision_number == policy_model.current_revision),
+                )
+                .where(
+                    policy_model.scope_level == 'credential_issuer',
+                    policy_model.principal_user_id == intent.principal_user_id,
+                    policy_model.permission_key == intent.permission_key,
+                    policy_model.integration_instance_id == intent.scope.instance_id,
+                    policy_model.provider_namespace == intent.scope.provider_namespace,
+                    policy_model.mount == intent.scope.mount,
+                    policy_model.issuer_deployment_ref == intent.scope.deployment_ref,
+                    revision_model.lifecycle_status.in_(('draft', 'active')),
+                    revision_model.effective_from < ends,
+                    revision_model.effective_until > starts,
+                )
+                .limit(1)
+            )
+            if overlap is not None:
+                raise _deny()
         policy = ScopeAccessPolicy()
         policy.principal_user_id = intent.principal_user_id
         policy.permission_key = intent.permission_key
@@ -155,7 +186,9 @@ def _policy_scope(policy: ScopeAccessPolicy) -> CredentialIssuerScope:
     )
 
 
-def approve_issuer_grant(*, actor_user_id: int, policy_id: str, expected_revision: int) -> None:
+def approve_issuer_grant(
+    *, actor_user_id: int, policy_id: str, expected_revision: int, local_preparation: bool = False
+) -> None:
     committed = False
     try:
         begin_issuer_transaction()
@@ -172,7 +205,10 @@ def approve_issuer_grant(*, actor_user_id: int, policy_id: str, expected_revisio
             or current.effective_until <= now
         ):
             raise _deny()
-        _require_principal(policy.principal_user_id, policy.permission_key, _policy_scope(policy), now)
+        scope = _policy_scope(policy)
+        if local_preparation:
+            require_local_issuer_preparation(scope)
+        _require_principal(policy.principal_user_id, policy.permission_key, scope, now)
         revision = ScopeAccessPolicyRevision()
         revision.policy_id = policy.id
         revision.revision_number = expected_revision + 1
