@@ -4,6 +4,7 @@ import runpy
 from pathlib import Path
 
 import pytest
+import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
 BINDING = runpy.run_path(str(ROOT / '.devcontainer/render-native-compose.py'))
@@ -45,6 +46,48 @@ def test_render_exact_native_fragments_without_secret_values(checkout):
     inode = native.stat().st_ino
     BINDING['main'](root, state, PROJECT, IMAGE)
     assert native.stat().st_ino == inode
+
+
+def test_native_observation_workers_receive_only_deployment_trust(checkout):
+    root, state = checkout
+    BINDING['main'](root, state, PROJECT, IMAGE)
+    native = (root / 'secrets/devcontainer/compose.vscode-native.yml').read_text()
+    # Parse the ordinary YAML anchors and service blocks; the DB overlay uses
+    # Compose-specific !override and the operator jobs are out of this scope.
+    anchors, services = native.split('services:\n', 1)
+    application_services = services.split('  workspace:\n', 1)[1].split('  db-first-run:\n', 1)[0]
+    config = yaml.safe_load(anchors + 'services:\n  workspace:\n' + application_services)
+    workers = config['services']
+    for name in ('runtime-worker', 'validation-worker'):
+        worker = workers[name]
+        assert worker['environment'] == {
+            **config['x-runtime-env'],
+            'KAORI_INTERNAL_SECRET_STORE_PROVIDER': 'openbao',
+            'KAORI_INTERNAL_SECRET_STORE_ENDPOINT': 'https://secret-store:8200',
+            'INTEGRATION_OPENBAO_ALLOWED_ORIGINS': 'https://secret-store:8200',
+            'INTEGRATION_OPENBAO_CA_BUNDLE': '/run/kaori/openbao-ca.crt',
+        }
+        assert worker['volumes'][0] == {
+            'type': 'bind',
+            'source': str(state / 'public-ca.crt'),
+            'target': '/run/kaori/openbao-ca.crt',
+            'read_only': True,
+            'bind': {'create_host_path': False},
+        }
+        assert worker['volumes'][1:] == workers['inventory-worker']['volumes']
+    for name in (
+        'inventory-worker',
+        'registry-security-worker',
+        'maintenance-worker',
+        'analytics-worker',
+        'reports-worker',
+        'forecasting-worker',
+        'resolver-execution-worker',
+        'resolver-maintenance-worker',
+        'beat',
+    ):
+        assert workers[name]['environment'] == config['x-runtime-env']
+        assert config['x-openbao-observation-ca'] not in workers[name]['volumes']
 
 
 def test_reject_foreign_receipt(checkout):
