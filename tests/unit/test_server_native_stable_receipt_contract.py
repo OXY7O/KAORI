@@ -731,6 +731,7 @@ def test_stable_phase_classification_is_read_only_and_precedes_mutation() -> Non
     assert activate.index('native_cloud_stable_phase') < activate.index('install_native_cloud_stable_receipt')
     assert commit.index('native_cloud_stable_phase') < commit.index('persist_native_cloud_stable_qualification')
 
+
 @pytest.mark.parametrize(
     'fault',
     [
