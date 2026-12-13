@@ -1189,3 +1189,18 @@ No public checker entrypoint or real independent issuer/console ceremony
 is supplied by this increment. Use only the reviewed authenticated
 service caller and independently issued evidence; absent evidence denies.
 Reissue activation requests against the new preparation fingerprint.
+
+### Authenticated Access Checker (#5184 / #5185)
+
+The local Plans Access Checker link lists only exact current local-operation
+records for other principals in the selected disabled connection. Sign in
+as the independent checker (explicit existing Access administration,
+inventory, integration and secret-view permissions); POST requires a fresh
+KAORI sign-in within the existing five-minute admission window and CSRF.
+This is KAORI session recency, not upstream password reauthentication.
+Approve the local draft only after independent typed issuer proof exists;
+record console trust only after the approved local grant is requalified
+and the independently signed console artifact exists. Neither action
+accepts actor IDs or proof from the browser. The writer rechecks canonical
+revisions, scope, roles and audit before commit. Source-only preparation
+remains non-executable. No synthetic issuer or console artifact is supplied.

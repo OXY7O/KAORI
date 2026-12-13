@@ -488,7 +488,11 @@ def review_current_credential_grant(
     *, actor_user_id: int, connection_id: int, assignment_id: int, now: datetime
 ) -> CurrentCredentialGrant | None:
     return _review_current_credential_grant(
-        actor_user_id=actor_user_id, connection_id=connection_id, assignment_id=assignment_id, now=now, source_only=False
+        actor_user_id=actor_user_id,
+        connection_id=connection_id,
+        assignment_id=assignment_id,
+        now=now,
+        source_only=False,
     )
 
 
@@ -597,7 +601,11 @@ def review_remote_credential_draft(
     *, actor_user_id: int, connection_id: int, assignment_id: int, now: datetime
 ) -> RemoteCredentialDraftReview | None:
     return _review_remote_credential_draft(
-        actor_user_id=actor_user_id, connection_id=connection_id, assignment_id=assignment_id, now=now, source_only=False
+        actor_user_id=actor_user_id,
+        connection_id=connection_id,
+        assignment_id=assignment_id,
+        now=now,
+        source_only=False,
     )
 
 

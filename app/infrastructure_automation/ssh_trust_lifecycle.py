@@ -11,6 +11,7 @@ from datetime import UTC, datetime
 from app.access.scope_policy import lock_explicit_permissions
 from app.access.scoped_grants import require_scope_grant_administrator
 from app.extensions.db import db
+from app.infrastructure_automation.credential_grants import _latest_revision, review_source_only_credential_grant
 from app.infrastructure_automation.credential_scope_target import (
     exact_credential_target_current,
     exact_source_only_credential_draft_current,
@@ -286,7 +287,12 @@ def activate_host_console_trust(*, policy_id: str, requester_id: int, verifier_i
 
 
 def record_source_only_console_trust(
-    *, policy_id: str, requester_id: int, verifier_id: int, expected_revision: int
+    *,
+    policy_id: str,
+    requester_id: int,
+    verifier_id: int,
+    expected_revision: int,
+    expected_policy_revision: int | None = None,
 ) -> int:
     """Persist independently verified trust for disabled local preparation only."""
     return _activate_host_console_trust(
@@ -295,11 +301,18 @@ def record_source_only_console_trust(
         verifier_id=verifier_id,
         expected_revision=expected_revision,
         source_only=True,
+        expected_policy_revision=expected_policy_revision,
     )
 
 
 def _activate_host_console_trust(
-    *, policy_id: str, requester_id: int, verifier_id: int, expected_revision: int, source_only: bool
+    *,
+    policy_id: str,
+    requester_id: int,
+    verifier_id: int,
+    expected_revision: int,
+    source_only: bool,
+    expected_policy_revision: int | None = None,
 ) -> int:
     """Append local active trust only from exact independently signed console evidence.
 
@@ -315,6 +328,27 @@ def _activate_host_console_trust(
         )
         if policy is None or target is None:
             raise SSHTrustTransitionDenied('SSH trust activation is unavailable.')
+        if expected_policy_revision is not None:
+            revision = _latest_revision(policy.id)
+            if (
+                not source_only
+                or type(expected_policy_revision) is not int
+                or expected_policy_revision <= 0
+                or policy.current_revision != expected_policy_revision
+                or revision is None
+                or revision.revision_number != expected_policy_revision
+                or revision.requested_by_user_id != requester_id
+                or verifier_id == policy.principal_user_id
+            ):
+                raise SSHTrustTransitionDenied('SSH trust activation is unavailable.')
+            approved = review_source_only_credential_grant(
+                actor_user_id=policy.principal_user_id,
+                connection_id=target.ansible_connection_id,
+                assignment_id=target.assignment_id,
+                now=datetime.now(UTC),
+            )
+            if approved is None or approved.policy_id != policy.id or approved.revision != expected_policy_revision:
+                raise SSHTrustTransitionDenied('SSH trust activation is unavailable.')
         evidence = review_console_trust_activation(
             policy,
             target,

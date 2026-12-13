@@ -513,3 +513,10 @@ public approval writer, worker dispatch or cluster mutation is admitted.
 Real independent issuer and console custody and authenticated checker
 ceremony remain prerequisites. Prior activation-request fingerprints
 must be rederived; stale receipts cannot be reused.
+
+The subsequent local checker workflow exposes only the exact disabled
+development preparation services to an authenticated independent checker,
+with explicit existing permissions, recent fresh KAORI session, CSRF and
+canonical revision validation. It is unavailable outside the existing local
+review gate. No general-purpose administrative or production approval route,
+caller-selected checker identity, proof upload or material access is exposed.
