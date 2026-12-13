@@ -174,6 +174,14 @@ registration Proxy custody or credential authority. Other workers retain the
 existing default provider fence. Existing observation workers must be recreated
 from the reviewed Compose model to load this deployment wiring; a process restart
 alone does not change container configuration.
+For the previously reviewed portable installed source (#6307), the historical
+source-transition guard admits only the exact pre/post observation-overlay
+blob pair and unchanged remaining infrastructure inputs. The existing private
+editor lifecycle retains operator confirmation, application-only recreation,
+provider identity and protected material requalification, and workers-before-Beat
+ordering. This is not general Compose upgrade authority, nor permission to
+modify an installed-source receipt. Actual same-target reopen and worker UAT
+remain required.
 No generic client.build, credential onboarding, secret read/write, issuer
 activation, worker material delivery, live policy change or production activation
 is admitted. OpenBao-specific runtime history uses the canonical identity to

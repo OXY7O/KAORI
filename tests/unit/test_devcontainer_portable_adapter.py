@@ -92,6 +92,7 @@ def test_translate_actual_canonical_fragments(name):
     assert 'volume-subpath=' not in translated  # Compose uses volume.subpath, not CLI syntax.
     if name.endswith('compose.fresh-native.yml'):
         assert 'subpath: ' + PROJECT + '/startup/flask-signing.json' in translated
+        assert 'subpath: ' + PROJECT + '/public-ca.crt' in translated
         assert 'subpath: ' + PROJECT + '/proxy-identities/registration' in translated
         assert 'subpath: ' + PROJECT + '/postgres-credentials/postgres-bootstrap.env' in translated
         assert 'source: ' + KEY in translated
@@ -761,7 +762,34 @@ def test_portable_dependency_pending_receipt_is_exclusive(tmp_path):
     assert receipt.read_text() == f'{"a" * 40} {"b" * 40}\n'
 
 
-@pytest.mark.parametrize('storage_drift', [False, True])
+@pytest.mark.parametrize(
+    ('old_mode', 'old_blob', 'new_mode', 'new_blob', 'expected'),
+    [
+        ('100644', 'b9e7c39224dd00cc3203001ff1d7ddbca6fe873d', '100644', 'b40b6df6a155e5c9648fb957a28acb094852c3c7', 0),
+        ('100644', 'a' * 40, '100644', 'b40b6df6a155e5c9648fb957a28acb094852c3c7', 1),
+        ('100644', 'b9e7c39224dd00cc3203001ff1d7ddbca6fe873d', '100644', 'a' * 40, 1),
+        ('100644', 'b9e7c39224dd00cc3203001ff1d7ddbca6fe873d', '100755', 'b40b6df6a155e5c9648fb957a28acb094852c3c7', 1),
+    ],
+)
+def test_portable_native_observation_exact_blob_boundary(old_mode, old_blob, new_mode, new_blob, expected):
+    path = '.devcontainer/compose.fresh-native.yml'
+    result = subprocess.run(
+        [
+            'bash',
+            '-c',
+            'source "$1"; portable_editor_observation_compose_transition "$2" "$3"',
+            'observation-check',
+            str(ROOT / 'scripts/devcontainer/fresh-common.sh'),
+            f'{old_mode} blob {old_blob}\t{path}',
+            f'{new_mode} blob {new_blob}\t{path}',
+        ],
+        capture_output=True,
+        check=False,
+    )
+    assert result.returncode == expected
+
+
+@pytest.mark.parametrize('storage_drift', [None, 'compose.yml', '.devcontainer/compose.fresh-native.yml'])
 def test_historical_portable_transition_requires_exact_reviewed_anchor(tmp_path, storage_drift):
     root = tmp_path / 'checkout'
     root.mkdir()
@@ -781,11 +809,14 @@ def test_historical_portable_transition_requires_exact_reviewed_anchor(tmp_path,
     git('config', 'user.email', 'fixture@example.invalid')
     compose = root / 'compose.yml'
     compose.write_text('installed storage')
+    native_compose = root / '.devcontainer/compose.fresh-native.yml'
+    native_compose.parent.mkdir()
+    native_compose.write_text('installed native overlay')
     (root / 'Dockerfile').write_text('installed app image')
     installed = commit('installed')
     (root / 'Dockerfile').write_text('reviewed app image')
     if storage_drift:
-        compose.write_text('changed storage')
+        (root / storage_drift).write_text('changed storage')
     anchor = commit('reviewed anchor')
     policy = root / 'scripts/devcontainer/portable-source-transitions.tsv'
     policy.parent.mkdir(parents=True)
