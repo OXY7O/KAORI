@@ -1,0 +1,5 @@
+# #6307: reviewed historical local same-schema transition candidate.
+# installed-source reviewed-anchor (not a deployment, migration or backup approval)
+# Successor includes holding review work and exact OpenBao observation-only Compose transition (#6405).
+# The guard still denies every other infrastructure delta; runtime UAT is separate.
+430d633ff2c472cf0132fd0468c84f6413f5fbd4	48d58e71af5f25d2ccf3ffeb88b74256929ec36b

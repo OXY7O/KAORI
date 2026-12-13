@@ -105,8 +105,55 @@ or historical fixed-project Compose commands against these targets.
 
 Reopen inspects the same target; rebuild must reuse the same database,
 provider and startup envelopes. Stopped/sealed infrastructure uses the
-existing guarded start path and original recovery shares. Incomplete
+existing guarded start path and original recovery shares. For an existing
+portable target, a clean descendant checkout whose net changes are limited
+to `docs/`, `tests/`, `.github/`, `app/templates/`, `app/static/js/`,
+`frontend/`, `app/kubernetes/`, `app/artifact_registry/`,
+`requirements/base.txt`, `requirements/dev.txt`, `package.json` and
+`package-lock.json` may use the same guarded editor start without rewriting
+the installed-source receipt. For allowed application changes, the existing
+private startup verifies schema, registration and storage, prepares frontend
+assets, and recreates application workers before Beat using existing images.
+For Python lock updates, the operator first builds only workspace, ten workers
+and Beat, then records `portable-editor-rebuild-pending` before stopping Beat
+and the application processes. The workspace is recreated and `pip check`
+passes before worker and editor admission. Infrastructure containers and
+persistent volumes are retained. Frontend lock updates use the existing
+frontend asset builder and do not trigger Python image rebuilds. Stop the
+debugger and drain jobs before confirming startup. The private
+`portable-editor-source` receipt is written only after worker and editor
+admission; subsequent non-runtime changes need no worker refresh. It is not
+an installation or backup receipt. An interrupted dependency replacement
+retains its pending receipt and refuses ordinary reopen; preserve the target
+for operator investigation rather than deleting the marker or replaying.
+All other paths (including Dockerfile, model/migration, provider, startup and
+deployment changes) require a separately reviewed native transition. The
+committed `scripts/devcontainer/portable-source-transitions.tsv` permits an
+exceptional exact historical same-schema source transition for #6307, and
+ordinary descendants of its reviewed anchor only. The reviewed Kubespray
+candidate uses a successor anchor rather than broadening ordinary source
+paths. Each successor anchor requires a fresh guarded application rebuild;
+an editor receipt for an earlier anchor does not suppress it. The original
+installation receipt stays unchanged. The operator requires the local Compose, storage
+bootstrap and adapter inputs to remain identical, rebuilds the application
+images, checks the current database head and runtime role, and verifies
+registration plus protected startup material against the original provider
+before admitting workers and Beat. The transition never runs a schema upgrade
+or initializes a provider. Any interrupted rebuild remains fenced. This is a
+bounded review candidate, not arbitrary portable upgrade or recovery support. An already-running
+unqualified checkout reports `KAORI_PORTABLE_SOURCE_COMPATIBILITY=UNVERIFIED`;
+this is not upgrade admission. Backup, recovery and configuration retain exact-source
+admission. Incomplete
 transactions fail closed; no implicit schema upgrade or provider init.
+
+For local Infrastructure Automation review, the optional VS Code
+**KAORI: Flask Automation Review** profile adds only the two explicit
+review flags to **KAORI: Flask Debug**. Normal debug and auto-reload
+profiles retain their existing environment. Use a disposable development
+database: the review flags expose scoped preparation only, not worker,
+credential-use, SSH, or infrastructure-mutation authority. The historical
+review anchor is not a staging approval: a different lineage cannot reuse
+the reviewed transition or rewrite the installed-source receipt.
 Actual first-run, reopen/rebuild, Fontconfig rendering and login require
 human UAT. Portable backup/restore and upgrade orchestration are not yet
 exposed; do not operate these through historical fixed-project or direct Linux host CLI commands.

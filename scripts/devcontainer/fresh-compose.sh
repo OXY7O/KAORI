@@ -27,6 +27,13 @@ fi
 # Reject Compose global flags that could escape the reviewed target.
 case "$1" in
   ps|exec|logs|config|up|stop|restart|run|start) ;;
+  editor-build)
+    [[ $# = 1 && -n "${KAORI_PORTABLE_PROJECT:-}" ]] ||
+      abort 'portable editor build requires the bound operator'
+    set -- build workspace inventory-worker registry-security-worker maintenance-worker runtime-worker \
+      validation-worker analytics-worker reports-worker forecasting-worker resolver-execution-worker \
+      resolver-maintenance-worker beat
+    ;;
   build)
     [[ $# = 1 && -n "${KAORI_PORTABLE_PROJECT:-}" ]] ||
       abort 'portable image prebuild accepts no additional arguments'

@@ -2,7 +2,7 @@
 x-runtime-env: &runtime-env
   KAORI_CONFIG_ENV_MODE: process
   FLASK_SKIP_DOTENV: "1"
-  # Only the explicit workspace/operator override selects internal provider access.
+  # Only explicitly scoped workspace/operator and observation workers select the internal provider.
   KAORI_INTERNAL_SECRET_STORE_PROVIDER: ""
   KAORI_INTERNAL_SECRET_STORE_ENDPOINT: ""
   REPORT_S3_CREDENTIAL_SOURCE: env
@@ -40,6 +40,23 @@ x-runtime-env: &runtime-env
   CELERY_BROKER_URL: ""
   CELERY_RESULT_BACKEND: ""
   RATELIMIT_STORAGE_URI: ""
+
+# Runtime observation is limited to the two existing integration workers.
+# Public trust and the deployment-owned origin do not grant credential authority.
+x-openbao-observation-env: &openbao-observation-env
+  <<: *runtime-env
+  KAORI_INTERNAL_SECRET_STORE_PROVIDER: openbao
+  KAORI_INTERNAL_SECRET_STORE_ENDPOINT: https://secret-store:8200
+  INTEGRATION_OPENBAO_ALLOWED_ORIGINS: https://secret-store:8200
+  INTEGRATION_OPENBAO_CA_BUNDLE: /run/kaori/openbao-ca.crt
+
+x-openbao-observation-ca: &openbao-observation-ca
+  type: bind
+  source: ${KAORI_FRESH_PUBLIC_CA_FILE:?Supply fresh public CA}
+  target: /run/kaori/openbao-ca.crt
+  read_only: true
+  bind:
+    create_host_path: false
 
 x-flask-signing: &flask-signing
   type: bind
@@ -140,16 +157,18 @@ services:
       - *postgresql-runtime
       - *redis-clients
   runtime-worker:
-    environment: *runtime-env
+    environment: *openbao-observation-env
     volumes:
+      - *openbao-observation-ca
       - *flask-signing
       - *integration-keyring
       - *resolver-signing
       - *postgresql-runtime
       - *redis-clients
   validation-worker:
-    environment: *runtime-env
+    environment: *openbao-observation-env
     volumes:
+      - *openbao-observation-ca
       - *flask-signing
       - *integration-keyring
       - *resolver-signing

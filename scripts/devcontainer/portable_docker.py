@@ -394,7 +394,54 @@ def translate_mount(mount: str, project: str, source: str) -> str:
     raise ValueError('unreviewed operator bind path')
 
 
-def workspace_model(model: dict, project: str, source: str, host_root: str) -> dict:
+def issuer_authority_volume(project: str, metadata: dict) -> str:
+    """Admit only an explicitly designated target-local public receipt volume."""
+    require(PROJECT.fullmatch(project) is not None, 'invalid issuer authority target')
+    name = project + '_issuer_authority'
+    labels = metadata.get('Labels') or {}
+    require(
+        metadata.get('Name') == name
+        and metadata.get('Driver') == 'local'
+        and metadata.get('Scope') == 'local'
+        and not metadata.get('Options')
+        and labels.get('io.kaori.role') == 'issuer-authority-public-v1'
+        and labels.get('io.kaori.project') == project,
+        'unreviewed issuer authority volume',
+    )
+    return name
+
+
+def observe_issuer_authority_volume(project: str) -> dict | None:
+    """Absence is normal; an unavailable daemon or foreign volume is not."""
+    require(PROJECT.fullmatch(project) is not None, 'invalid issuer authority target')
+    name = project + '_issuer_authority'
+    result = subprocess.run(
+        ['docker', 'volume', 'ls', '--filter', 'name=^' + name + '$', '--format', '{{.Name}}'],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    require(result.returncode == 0, 'issuer authority volume observation failed')
+    names = result.stdout.splitlines()
+    if not names:
+        return None
+    require(names == [name], 'ambiguous issuer authority volume')
+    inspected = subprocess.run(
+        ['docker', 'volume', 'inspect', '--format', '{{json .}}', name],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    require(inspected.returncode == 0, 'issuer authority volume inspection failed')
+    metadata = json.loads(inspected.stdout)
+    require(isinstance(metadata, dict), 'invalid issuer authority volume metadata')
+    issuer_authority_volume(project, metadata)
+    return metadata
+
+
+def workspace_model(
+    model: dict, project: str, source: str, host_root: str, *, issuer_authority: dict | None = None
+) -> dict:
     host = PureWindowsPath(host_root) if re.match(r'^[A-Za-z]:[\\/]', host_root) else PurePosixPath(host_root)
     require(
         host.is_absolute() and not any(char in host_root for char in ('$', ',', '\n', '\r')),
@@ -464,6 +511,20 @@ def workspace_model(model: dict, project: str, source: str, host_root: str) -> d
                 )
             volume_names[key] = {'name': expected, 'external': True}
     require(private_targets == set(WORKSPACE_PRIVATE), 'incomplete editor material delivery')
+    # The independent operator publishes only public pins and signed receipts.
+    if issuer_authority is not None:
+        name = issuer_authority_volume(project, issuer_authority)
+        key = 'kaori_issuer_authority'
+        workspace['volumes'].append(
+            {
+                'type': 'volume',
+                'source': key,
+                'target': '/run/kaori/issuer-authority',
+                'read_only': True,
+                'volume': {'nocopy': True},
+            }
+        )
+        volume_names[key] = {'name': name, 'external': True}
     require(
         set(workspace.get('networks', {})) == {'default'}
         and model['networks']['default']['name'] == project + '_default',
@@ -531,8 +592,24 @@ def split_compose_command(args: list[str], project: str) -> tuple[list[str], lis
         'unreviewed Compose operation',
     )
     if suffix[0] == 'build':
+        editor_build = [
+            'build',
+            'workspace',
+            'inventory-worker',
+            'registry-security-worker',
+            'maintenance-worker',
+            'runtime-worker',
+            'validation-worker',
+            'analytics-worker',
+            'reports-worker',
+            'forecasting-worker',
+            'resolver-execution-worker',
+            'resolver-maintenance-worker',
+            'beat',
+        ]
         require(
-            profile == ['--profile', 'operator-bootstrap'] and suffix == ['build'], 'unreviewed portable image prebuild'
+            profile == ['--profile', 'operator-bootstrap'] and suffix in (['build'], editor_build),
+            'unreviewed portable image prebuild',
         )
     return profile, suffix
 
@@ -563,7 +640,13 @@ def compose(args: list[str], project: str, source: str) -> int:
             process = subprocess.run(command, capture_output=True, text=True, check=False)
             require(process.returncode == 0, 'editor Compose model unavailable')
             write_editor(
-                workspace_model(json.loads(process.stdout), project, source, os.environ['KAORI_PORTABLE_HOST_ROOT'])
+                workspace_model(
+                    json.loads(process.stdout),
+                    project,
+                    source,
+                    os.environ['KAORI_PORTABLE_HOST_ROOT'],
+                    issuer_authority=observe_issuer_authority_volume(project),
+                )
             )
             return 0
         return subprocess.call(command)
