@@ -20,8 +20,12 @@ from app.infrastructure_automation.remote_facts_attempt_binding import (
     _prepare_remote_facts_attempt,
     _prepared_targets,
 )
-from app.infrastructure_automation.remote_facts_job_admission import _staged_parameters
-from app.infrastructure_automation.remote_facts_worker_claim import _consume_fingerprint, _qualify_job
+from app.infrastructure_automation.remote_facts_job_admission import _stage_remote_facts_job, _staged_parameters
+from app.infrastructure_automation.remote_facts_worker_claim import (
+    _consume_fingerprint,
+    _qualify_job,
+    _stage_remote_facts_worker_claim,
+)
 from app.infrastructure_automation.remote_preflight_source import (
     REMOTE_CANDIDATE_SHA,
     RemoteSourceReview,
@@ -149,6 +153,65 @@ def _stage_remote_facts_attempt(
                 or _prepared_targets(current.preparation) != prepared.targets
             ):
                 raise AutomationPilotDenied('Prepared attempt authority changed')
+        return prepared
+    except Exception:
+        return None
+
+
+def _stage_remote_facts_preparation(*, source_path: str, **scope: Unpack[_Scope]) -> PreparedRemoteFactsAttempt | None:
+    """Prepare one canonical job, claim and result binding as a single unit.
+
+    The deployment-owned caller must own a clean transaction and trusted
+    source/worker/runtime context. No receipt, task ID, result key, transport
+    authority or commit is supplied here. A denial of any later stage
+    rolls back the entire preparation, including the one-use marker.
+    """
+    try:
+        session = db.session()
+        if (
+            not session.in_transaction()
+            or session.new
+            or session.dirty
+            or session.deleted
+            or session.get_bind().dialect.name != 'postgresql'
+            or session.execute(text('SHOW transaction_isolation')).scalar_one() != 'read committed'
+        ):
+            return None
+        initial = _authority(scope, source_path)
+        if initial is None:
+            return None
+        with session.begin_nested():
+            staged = _stage_remote_facts_job(**scope)
+            if staged is None or staged.expires_at != initial.evidence.expires_at:
+                raise AutomationPilotDenied('Remote facts job preparation denied')
+            claim = _stage_remote_facts_worker_claim(job_public_id=staged.job_public_id, **scope)
+            if (
+                claim is None
+                or claim.job_public_id != staged.job_public_id
+                or claim.expires_at != staged.expires_at
+            ):
+                raise AutomationPilotDenied('Remote facts claim preparation denied')
+            prepared = _stage_remote_facts_attempt(
+                job_public_id=staged.job_public_id,
+                claim_fingerprint=claim.fingerprint,
+                source_path=source_path,
+                **scope,
+            )
+            if (
+                prepared is None
+                or prepared.binding.job_public_id != staged.job_public_id
+                or prepared.admission_fingerprint != initial.evidence.fingerprint
+                or prepared.expires_at != initial.evidence.expires_at
+                or prepared.attempt.source_review_fingerprint != initial.source.fingerprint
+                or prepared.attempt.worker_review_fingerprint != claim.fingerprint
+                or prepared.attempt.target_review_fingerprint != initial.preparation.fingerprint
+                or prepared.measurement != initial.preparation.measurement
+                or prepared.targets != _prepared_targets(initial.preparation)
+                or prepared.execution_authorized is not False
+                or _authority(scope, source_path) != initial
+                or datetime.now(UTC) >= prepared.expires_at
+            ):
+                raise AutomationPilotDenied('Remote facts preparation authority changed')
         return prepared
     except Exception:
         return None
