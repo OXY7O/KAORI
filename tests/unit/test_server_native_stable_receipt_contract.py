@@ -205,7 +205,9 @@ def test_pending_stable_transition_blocks_existing_entrypoints() -> None:
     assert 'begin_native_cloud_stable_transition' not in lifecycle + dispatcher
 
 
-@pytest.mark.parametrize('fault', ['valid', 'rc-profile', 'config-drift', 'stable-digest', 'stable-date', 'stable-mode'])
+@pytest.mark.parametrize(
+    'fault', ['valid', 'rc-profile', 'config-drift', 'stable-digest', 'stable-date', 'stable-mode']
+)
 def test_stable_qualification_rebinds_only_receipt(tmp_path: Path, fault: str) -> None:
     script = r"""
 set -Eeuo pipefail
@@ -422,3 +424,30 @@ verify_native_cloud_stable_recovery_lineage "$records" "$prior" "$fresh" "$rc_bi
         timeout=10,
     )
     assert result.returncode == (0 if fault == 'valid' else 1), result.stderr
+
+
+def test_stable_commit_preserves_history_and_releases_fence_last() -> None:
+    source = (ROOT / 'deploy/server/native-upgrade.sh').read_text(encoding='utf-8')
+    commit = source.split('commit_native_cloud_stable_qualification() {', 1)[1].split('\n}\n', 1)[0]
+    begin = source.split('begin_native_cloud_stable_transition() {', 1)[1].split('\n}\n', 1)[0]
+    assert 'native-cloud-upgrade-history-$3/completed' in begin
+    assert begin.index('native-cloud-upgrade-history-$3/completed') < begin.index('record ')
+    for gate in (
+        'native-cloud-stable-admission',
+        'native-cloud-stable-recovery-admission',
+        'native-cloud-stable-edge-admission',
+        'verify_native_cloud_stable_recovery_lineage',
+        'render_native_cloud_stable_qualification',
+        'verify_native_application_release_env',
+        'verify_all',
+    ):
+        assert commit.index(gate) < commit.index('record "$history/production-intent"')
+    assert commit.index('record "$history/new-qualification"') < commit.index('mv -T -- "$receipt" "$qualified"')
+    assert commit.index('mv -T -- "$receipt" "$qualified"') < commit.index('record "$history/completed"')
+    assert commit.index('record "$history/completed"') < commit.index('mv -T -- "$pending_stable"')
+    assert 'rm -- "$pending_stable"' not in commit
+    assert 'native-cloud-upgrade-history-' not in commit
+    assert ' migrate' not in commit
+    assert 'commit_native_cloud_stable_qualification' not in (
+        ROOT / 'deploy/server/native-lifecycle.sh'
+    ).read_text(encoding='utf-8')

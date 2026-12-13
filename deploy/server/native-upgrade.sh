@@ -212,7 +212,7 @@ recreate_native_cloud_application() {
 # until supply-chain, release approval and recovery verification are integrated.
 native_cloud_stable_intent_identity() {
   [[ $# -eq 5 ]] || return 1
-  local stable_version="$1" main_sha="$2" checkpoint_hash="$3" run_id="$4" run_attempt="$5"
+  local stable_version="$1" main_sha="$2" prior_proof="$3" run_id="$4" run_attempt="$5"
   [[ "$project" = kaori-app-cloud &&
      "$sha" =~ ^[0-9a-f]{40}$ &&
      "$image" =~ ^ghcr\.io/oxy7o/kaori@sha256:[0-9a-f]{64}$ &&
@@ -222,10 +222,10 @@ native_cloud_stable_intent_identity() {
      "$main_sha" =~ ^[0-9a-f]{40}$ &&
      "$profile" =~ ^[0-9a-f]{64}$ &&
      "$cluster" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ &&
-     "$checkpoint_hash" =~ ^[0-9a-f]{64}$ &&
+     "$prior_proof" =~ ^[0-9a-f]{64}$ &&
      "$run_id" =~ ^[1-9][0-9]*$ && "$run_attempt" =~ ^[1-9][0-9]*$ ]] || return 1
   printf 'production %s %s %s %s %s %s %s %s %s %s %s\n' \
-    "$project" "$sha" "$image" "$version" "$stable_version" "$main_sha" "$profile" "$cluster" "$checkpoint_hash" "$run_id" "$run_attempt"
+    "$project" "$sha" "$image" "$version" "$stable_version" "$main_sha" "$profile" "$cluster" "$prior_proof" "$run_id" "$run_attempt"
 }
 
 # The policy is an operator admission record, not proof of the linked evidence.
@@ -261,6 +261,10 @@ begin_native_cloud_stable_transition() {
     [[ ! -e "$KAORI_STATE_DIR/$marker" && ! -L "$KAORI_STATE_DIR/$marker" ]] ||
       fail 'unresolved native transition; preserve state'
   done
+  native_cloud_stable_private_dir "$KAORI_STATE_DIR/native-cloud-upgrade-history-$3" &&
+    native_cloud_stable_private_file "$KAORI_STATE_DIR/native-cloud-upgrade-history-$3/completed" &&
+    cmp -s "$qualified" "$KAORI_STATE_DIR/native-cloud-upgrade-history-$3/completed" ||
+    fail 'committed RC upgrade proof required before stable transition'
   record "$KAORI_STATE_DIR/native-stable-transition-pending" "$intent $evidence"
 }
 
@@ -388,6 +392,91 @@ render_native_cloud_stable_qualification() {
      "$old_profile" != "$new_profile" ]] || return 1
   cmp -s "$rc_qualified" <(printf '%s %s %s %s %s\n' "$project" "$sha" "$image" "$old_profile" "$cluster") || return 1
   printf '%s %s %s %s %s\n' "$project" "$sha" "$image" "$new_profile" "$cluster"
+}
+
+# Finalization is deliberately separate from capture. The production intent
+# binds the already committed RC upgrade proof; fresh proof is only known
+# after capture and must receive distinct independent recovery admission.
+# The caller must hold the lifecycle lock and have established fresh recovery,
+# exact runtime verification and independent edge evidence. No public action
+# invokes this helper. Never replay a partially committed transaction.
+commit_native_cloud_stable_qualification() {
+  [[ $# -eq 8 ]] || fail 'exact stable commit inputs required'
+  local stable_version="$1" rc_tag="$2" main_sha="$3" prior_proof="$4" fresh_proof="$5"
+  local run_id="$6" run_attempt="$7" evidence="$8"
+  local marker history rc_binding stable_binding intent rc_profile receipt file
+  local pending_stable="$KAORI_STATE_DIR/native-stable-transition-pending"
+  [[ "$EUID" = 0 && "$project" = kaori-app-cloud &&
+     "$KAORI_STATE_DIR" = /var/lib/kaori/targets/kaori-app-cloud/deploy-state &&
+     "$KAORI_RELEASE_ENV_FILE" = "$KAORI_STATE_DIR/candidate-release.env" &&
+     "$qualified" = "$KAORI_STATE_DIR/native-qualified" &&
+     "$(readlink -- "/proc/$$/fd/8")" = "$KAORI_STATE_DIR/native-lifecycle.lock" ]] &&
+    flock -n 8 || fail 'private Cloud lifecycle lock required'
+  [[ "$version" = "v$stable_version" && "$prior_proof" =~ ^[0-9a-f]{64}$ &&
+     "$fresh_proof" =~ ^[0-9a-f]{64}$ && "$prior_proof" != "$fresh_proof" ]] ||
+    fail 'stable commit identity differs'
+  history="$KAORI_STATE_DIR/native-cloud-stable-history-$fresh_proof"
+  native_cloud_stable_private_dir "$history" || fail 'prepared stable history required'
+  for file in "$pending_stable" "$qualified" "$history/previous-release.env" "$history/previous-qualification"; do
+    native_cloud_stable_private_file "$file" || fail 'private stable transition receipt required'
+  done
+  cmp -s "$qualified" "$history/previous-qualification" || fail 'original qualification no longer active'
+  rc_profile=$(native_cloud_profile_for_receipt "$history/previous-release.env") || fail 'original profile unavailable'
+  rc_binding="$project $sha $image $rc_profile $cluster"
+  intent=$(version="$rc_tag" profile="$rc_profile" native_cloud_stable_intent_identity \
+    "$stable_version" "$main_sha" "$prior_proof" "$run_id" "$run_attempt") || fail 'stable commit intent differs'
+  verify_native_cloud_stable_admission_file \
+    /etc/kaori/targets/kaori-app-cloud/native-cloud-stable-admission "$intent" "$evidence" ||
+    fail 'production admission differs at commit'
+  cmp -s "$pending_stable" <(printf '%s %s\n' "$intent" "$evidence") ||
+    fail 'pending production intent differs'
+  # This separate root-owned policy binds the actual fresh proof. A matching
+  # line is not evidence of recovery by itself; the caller must verify the
+  # linked independent recovery and edge acceptance before invoking commit.
+  verify_native_cloud_stable_admission_file \
+    /etc/kaori/targets/kaori-app-cloud/native-cloud-stable-recovery-admission \
+    "$intent $fresh_proof" "$evidence" || fail 'fresh independent recovery admission required'
+  verify_native_cloud_stable_admission_file \
+    /etc/kaori/targets/kaori-app-cloud/native-cloud-stable-edge-admission \
+    "$intent $fresh_proof" "$evidence" || fail 'independent edge admission required'
+  verify_native_cloud_stable_recovery_lineage "$history" "$prior_proof" "$fresh_proof" "$rc_binding" ||
+    fail 'fresh recovery lineage differs'
+  local -a markers=(native-physical-checkpoint-pending native-physical-checkpoint-captured
+    native-physical-restore-proof-attempted native-physical-restore-proof-verified
+    native-physical-recovery-pointer native-physical-recovery-lineage)
+  for marker in "${markers[@]}"; do
+    native_cloud_stable_private_file "$KAORI_STATE_DIR/$marker" &&
+      cmp -s "$KAORI_STATE_DIR/$marker" "$history/$marker" ||
+      fail 'live physical marker differs from committed history'
+  done
+  stable_binding=$(render_native_cloud_stable_qualification "$history/previous-release.env" \
+    "$history/previous-qualification" "$rc_tag" "$stable_version") || fail 'stable qualification differs'
+  # Recheck actual local runtime and provider before committing. External
+  # edge readiness and independent restore remain caller-owned authorities.
+  verify_container_identity
+  verify_native_application_release_env "${app[@]}"
+  observe || fail 'provider unavailable before stable commit'
+  verify_all
+  for marker in new-qualification completed production-intent; do
+    [[ ! -e "$history/$marker" && ! -L "$history/$marker" ]] || fail 'stable commit already attempted'
+  done
+  record "$history/production-intent" "$intent $evidence"
+  record "$history/new-qualification" "$stable_binding"
+  receipt=$(mktemp "$KAORI_STATE_DIR/.native-qualified.XXXXXX") || fail 'qualification temp unavailable'
+  printf '%s\n' "$stable_binding" > "$receipt"
+  chmod 600 "$receipt"
+  mv -T -- "$receipt" "$qualified"
+  for marker in "${markers[@]}"; do
+    cmp -s "$KAORI_STATE_DIR/$marker" "$history/$marker" || fail 'physical marker changed during commit'
+    rm -- "$KAORI_STATE_DIR/$marker"
+  done
+  record "$history/completed" "$stable_binding"
+  # The pending fence is released last, by moving the original intent into
+  # immutable history. Any interrupted step before this remains fenced.
+  cmp -s "$pending_stable" "$history/production-intent" || fail 'pending intent changed during commit'
+  [[ ! -e "$history/native-stable-transition-pending" && ! -L "$history/native-stable-transition-pending" ]] ||
+    fail 'stable pending history already exists'
+  mv -T -- "$pending_stable" "$history/native-stable-transition-pending"
 }
 
 upgrade_native_cloud_candidate() {
