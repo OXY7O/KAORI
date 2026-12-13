@@ -64,7 +64,7 @@
                             {% for field in [form.name, form.address] %}
                                 <div class="min-w-0">
                                     <label for="{{ field.id }}" class="block">{{ form_field.label_row(field.label.text) }}</label>
-                                    {{ field(class=form_field.input_classes() , aria_invalid="true" if field.errors else "false", aria_describedby=field.id ~ '-help' if field.errors else none) }}
+                                    {{ field(class=form_field.input_classes() , aria_invalid="true" if field.errors else "false", aria_describedby=field.id ~ '-help' if field.errors else false) }}
                                     {% if field.errors %}
                                         <div id="{{ field.id }}-help">
                                             {% for field_error in field.errors %}
@@ -93,7 +93,7 @@
                             {% for field in [form.ssh_port, form.role] %}
                                 <div class="min-w-0">
                                     <label for="{{ field.id }}" class="block">{{ form_field.label_row(field.label.text) }}</label>
-                                    {{ field(class=form_field.select_classes() if field.name == 'role' else form_field.input_classes(), aria_invalid="true" if field.errors else "false", aria_describedby=field.id ~ '-help' if field.errors else none) }}
+                                    {{ field(class=form_field.select_classes() if field.name == 'role' else form_field.input_classes(), aria_invalid="true" if field.errors else "false", aria_describedby=field.id ~ '-help' if field.errors else false) }}
                                     {% if field.errors %}
                                         <div id="{{ field.id }}-help">
                                             {% for field_error in field.errors %}
