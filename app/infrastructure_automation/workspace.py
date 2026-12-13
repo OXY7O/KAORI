@@ -21,6 +21,7 @@ from app.infrastructure_automation.kubernetes.inventory_receipt import committed
 from app.infrastructure_automation.kubernetes.plan_currentness import committed_kubespray_plan_currentness
 from app.infrastructure_automation.kubernetes.source_policy import committed_source_state
 from app.infrastructure_automation.remote_review_posture import committed_remote_review_posture
+from app.kubernetes.cluster.constants import ENVIRONMENTS
 from app.models.automation import AutomationInventoryAssignment
 from app.models.cluster import Cluster
 from app.models.integration import IntegrationBinding, IntegrationInstance
@@ -207,12 +208,19 @@ def _committed_host_assets(
     return projection
 
 
+def _implicit_scope_allowed(connection_total: int, *, selection_only: bool) -> bool:
+    """Never infer a target from a filtered page in a multi-connection estate."""
+    return connection_total == 1 and not selection_only
+
+
 def build_automation_workspace(
     *,
     query: str = '',
     page: int = 1,
     per_page: int = 5,
     connection_id: int | None = None,
+    environment_filter: str = '',
+    selection_only: bool = False,
     asset_page: int = 1,
     asset_per_page: int = _ASSET_PAGE_SIZE,
     asset_query: str = '',
@@ -228,6 +236,10 @@ def build_automation_workspace(
         provider_key=PROVIDER_KEY,
     )
     connection_total = statement.count()
+    if environment_filter and environment_filter not in {value for value, _ in ENVIRONMENTS}:
+        raise ValueError('Unsupported automation environment filter.')
+    if environment_filter:
+        statement = statement.filter(IntegrationInstance.environment == environment_filter)
     if search:
         escaped = search.replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_')
         statement = statement.filter(IntegrationInstance.name.ilike(f'%{escaped}%', escape='\\'))
@@ -241,11 +253,11 @@ def build_automation_workspace(
         selected = db.session.get(IntegrationInstance, connection_id)
         if selected is None or selected.integration_type != INTEGRATION_TYPE or selected.provider_key != PROVIDER_KEY:
             raise ValueError('Automation connection is outside the permitted provider scope.')
-    elif connections:
+    elif connections and _implicit_scope_allowed(connection_total, selection_only=selection_only):
         selected = connections[0]
 
     details: dict[str, Any] | None = None
-    if selected is not None:
+    if selected is not None and not selection_only:
         metadata = selected.metadata_json if type(selected.metadata_json) is dict else {}
         preflight = committed_kubespray_preflight(selected)
         current_plan = committed_kubespray_plan_currentness(selected, preflight=preflight)
@@ -289,6 +301,9 @@ def build_automation_workspace(
         'connections': connections,
         'pagination': pagination,
         'selected_query': search,
+        'selected_environment': environment_filter,
+        'environment_options': ENVIRONMENTS,
+        'selected_connection': selected,
         'selected_connection_id': selected.id if selected is not None else None,
         'total_connections': connection_total,
         'details': details,
