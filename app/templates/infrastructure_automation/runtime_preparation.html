@@ -10,7 +10,7 @@
                 <div class="{{ page_hero.content_classes() }}">
                     {% call page_hero.intro('shield-check', 'Infrastructure Automation', 'server') %}
                         <h1 class="{{ page_hero.title_classes() }}">Runtime Preparation</h1>
-                        <p class="mt-2 {{ page_hero.description_classes() }}">Independent maker/checker review for {{ connection_name }}. Execution remains blocked.</p>
+                        <p class="mt-2 {{ page_hero.description_classes() }}">Review runtime readiness independently. Execution remains blocked.</p>
                     {% endcall %}
                     <a href="{{ url_for('platform_operations.infrastructure_automation.index', tab='plans', connection_id=connection_id) }}"
                        class="{{ action_button.classes('secondary') }}">Back to Plans</a>
@@ -19,6 +19,7 @@
         </section>
         <section class="{{ table_ui.block_classes() }} p-5 space-y-4">
             <h2 class="text-base font-semibold text-content-primary">Runtime Activation Request</h2>
+            <p class="text-sm text-content-secondary">Connection: {{ connection_name }}</p>
             {% if not fresh %}
                 <p role="status" class="text-sm text-content-secondary">Sign in again before submitting a decision.</p>
             {% endif %}
