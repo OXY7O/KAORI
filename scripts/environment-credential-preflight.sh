@@ -76,15 +76,23 @@ fi
 [[ "$DEPLOY_USER" =~ ^[a-zA-Z0-9._-]+$ ]] || fail 'invalid SSH user'
 [[ "$DEPLOY_PORT" =~ ^[0-9]{1,5}$ ]] || fail 'SSH port must be a number'
 (( 10#$DEPLOY_PORT > 0 && 10#$DEPLOY_PORT < 65536 )) || fail 'SSH port out of range'
-if [[ "$DEPLOY_ROOT" != /opt/kaori ]]; then
+if [[ "$DEPLOY_ROOT" = /opt/kaori/targets/kaori-app-cloud ]]; then
+  [[ "$REGISTRY_IMAGE" = ghcr.io/oxy7o/kaori ]] ||
+    fail 'native Cloud preflight requires canonical Application registry'
+  if [[ "${RELEASE_GATE:-false}" = false && "${TARGET_INVENTORY:-false}" = true ]]; then
+    fail 'native Cloud inventory requires separately admitted exact RC identity and fixed observer; credential preflight cannot qualify runtime'
+  fi
+elif [[ "$DEPLOY_ROOT" != /opt/kaori ]]; then
   [[ "$DEPLOY_ROOT" =~ ^/opt/kaori/targets/kaori-app-[a-z0-9]+(-[a-z0-9]+)*$ ]] || fail 'invalid App target root'
   project="$DEPLOY_ROOT"
   project="${project##*/}"
   RECEIPT_PATH="/var/lib/kaori/targets/$project/deploy-state/release.env"
   HOST_ENV_PATH="/etc/kaori/targets/$project/deploy.env"
 fi
-[[ "$RECEIPT_PATH" == /* && "$RECEIPT_PATH" != *'..'* ]] || fail 'unsafe receipt path'
-printf '%s\n' "RECEIPT_PATH=$RECEIPT_PATH" "HOST_ENV_PATH=$HOST_ENV_PATH" >> "$GITHUB_ENV"
+if [[ "$DEPLOY_ROOT" != /opt/kaori/targets/kaori-app-cloud ]]; then
+  [[ "$RECEIPT_PATH" == /* && "$RECEIPT_PATH" != *'..'* ]] || fail 'unsafe receipt path'
+  printf '%s\n' "RECEIPT_PATH=$RECEIPT_PATH" "HOST_ENV_PATH=$HOST_ENV_PATH" >> "$GITHUB_ENV"
+fi
 echo 'PASS: approved branch, Environment and target syntax'
 
 set -Eeuo pipefail
@@ -156,6 +164,25 @@ if [[ "$DEPLOY_ROOT" = /opt/kaori/targets/kaori-app-cloud && "${RELEASE_GATE:-fa
       "$DEPLOY_USER@$DEPLOY_HOST" 'sudo -n -- /usr/local/sbin/kaori-cloud-delivery'
   # Even a zero exit from a mismatched/older host adapter must not publish stable.
   fail 'native stable convergence is not admitted'
+fi
+
+# Generic native credential preflight proves transport only. It must not
+# inspect private state, request sudo or use the legacy Docker/receipt probe.
+if [[ "$DEPLOY_ROOT" = /opt/kaori/targets/kaori-app-cloud ]]; then
+  ssh -n -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes \
+    -o UserKnownHostsFile="$tmp/known_hosts" -o ConnectTimeout=15 \
+    -o ConnectionAttempts=1 -p "$DEPLOY_PORT" -i "$tmp/id" \
+    "$DEPLOY_USER@$DEPLOY_HOST" 'true' >/dev/null ||
+    fail 'native Cloud pinned SSH transport failed'
+  echo 'PASS: native Cloud registry and pinned SSH transport; read-only'
+  echo 'LIMIT: native runtime, receipt, dispatcher and recovery qualification not inspected'
+  {
+    echo '### Native Cloud Environment credential preflight — PASS (transport only)'
+    echo 'Canonical immutable registry manifest and pinned SSH transport verified.'
+    echo 'No native receipt, runtime inventory, privileged dispatcher, recovery or release qualification verified.'
+    echo 'No host mutation, deployment or publication authorized.'
+  } >> "$GITHUB_STEP_SUMMARY"
+  exit 0
 fi
 
 {
