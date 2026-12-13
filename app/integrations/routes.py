@@ -46,6 +46,8 @@ from app.integrations.orchestration.configuration_automation.providers.ansible.s
     commit_source_revalidation,
     connection_jobs,
     get_connection,
+    initial_ee_reference_update_allowed,
+    initial_ee_reference_values_allowed,
     save_source_connection,
     source_update_allowed,
     source_update_scope,
@@ -268,7 +270,8 @@ def ansible_connection_configure(instance_id: int) -> ResponseReturnValue:
 
 def _ansible_source_form(connection: IntegrationInstance | None = None) -> ResponseReturnValue:
     scope = source_update_scope(connection) if connection is not None else ''
-    editable = connection is None or source_update_allowed(connection)
+    ee_reference_only = connection is not None and initial_ee_reference_update_allowed(connection)
+    editable = connection is None or source_update_allowed(connection) or ee_reference_only
     form = AnsibleSourceConnectionForm(
         data=_ansible_connection_form_values(connection) if connection is not None else None
     )
@@ -296,12 +299,18 @@ def _ansible_source_form(connection: IntegrationInstance | None = None) -> Respo
         else:
             try:
                 values = form.to_input()
+                if ee_reference_only and connection is not None and not initial_ee_reference_values_allowed(connection, values):
+                    raise ValueError('Only the initial EE reference may change.')
             except ValueError:
                 _ansible_registration_feedback(
                     event_type='ansible_source_registration_policy_rejected',
                     status='warning',
                     title='Ansible Source Policy Rejected',
-                    message='The automation profile, Git source or version does not match the reviewed candidate.',
+                    message=(
+                        'Only the initial Execution Environment digest may change for this registered-host connection.'
+                        if ee_reference_only
+                        else 'The automation profile, Git source or version does not match the reviewed candidate.'
+                    ),
                 )
             else:
                 if action == 'test':
@@ -395,6 +404,7 @@ def _ansible_source_form(connection: IntegrationInstance | None = None) -> Respo
         source_test_proof=proof,
         configure_mode=connection is not None,
         edit_allowed=editable,
+        ee_reference_only=ee_reference_only,
         configuration_scope=scope,
         approved_source_revision=SOURCE_CANDIDATE_SHA,
         connection=connection,
