@@ -801,6 +801,7 @@ render_native_cloud_stable_qualification "$history/previous-release.env" "$histo
   > "$qualified"
 for marker in completed new-qualification activation-verified; do cp "$qualified" "$history/$marker"; done
 # Full archive integrity is exercised by the separate physical lineage fixtures.
+verify_native_cloud_stable_prior_history() { [[ "$1" = "$prior" && "$2" = "$project $sha $image $profile $cluster" ]]; }
 verify_native_cloud_stable_recovery_lineage() {
   [[ "$fault" != lineage && "$1" = "$history" && "$2" = "$prior" && "$3" = "$fresh" &&
      "$4" = "$project $sha $image $profile $cluster" ]]
@@ -954,3 +955,25 @@ def test_stable_runtime_observer_requires_committed_state_and_only_inspects() ->
     for helper in (observer, inventory):
         for mutation in ('verify_all', 'record "', 'docker run', 'docker network connect', 'recreate_native', 'rm --'):
             assert mutation not in helper
+
+
+def test_stable_source_and_historical_authorities_precede_mutation() -> None:
+    source = (ROOT / 'deploy/server/native-upgrade.sh').read_text(encoding='utf-8')
+    prior = source.split('verify_native_cloud_stable_prior_history() (', 1)[1].split('\n)\n', 1)[0]
+    authority = source.split('verify_native_cloud_stable_source_identity() (', 1)[1].split('\n)\n', 1)[0]
+    assert 'verify_native_cloud_stable_archive "$physical" "$parent"' in prior
+    assert 'verify_native_cloud_stable_archive "$derived" "$proof"' in prior
+    assert '"$count" = 1' in prior
+    assert 'refs/heads/main' in authority
+    assert 'merge-base --is-ancestor' in authority
+    assert 'status --porcelain --untracked-files=all' in authority
+    assert '"$implementation" = "$main_implementation"' in authority
+    assert 'cmp -s /usr/local/sbin/kaori-cloud-delivery' in authority
+    for phase, boundary in (
+        ('begin_native_cloud_stable_transition', 'record "$KAORI_STATE_DIR/native-stable-transition-pending"'),
+        ('activate_native_cloud_stable_candidate', 'install_native_cloud_stable_receipt'),
+        ('commit_native_cloud_stable_qualification', 'persist_native_cloud_stable_qualification'),
+    ):
+        body = source.split(f'{phase}() {{', 1)[1].split('\n}\n', 1)[0]
+        assert body.index('verify_native_cloud_stable_source_identity') < body.index(boundary)
+        assert body.index('verify_native_cloud_stable_prior_history') < body.index(boundary)
