@@ -168,6 +168,8 @@ The job fails closed on a wrong branch, absent credentials, mismatched registry/
 A PASS proves credential transport and target access **at the time of the run**, not an accepted image digest, independent browser UAT, recovery, public-edge authority, or stable release. A failed check is an operational blocker; do not bypass it by switching to repository-level fallback secrets or running the normal deploy workflow as a test. Retain existing repository credentials until Environment-scoped preflight and required release checks are independently accepted.
 
 
+**Native stable receipt preparation (#5117, source-only):** The existing server release-state helper `render_native_stable_release_receipt` accepts only an exact canonical first-party RC receipt and the matching stable version line, source SHA, immutable digest and original OCI creation date. It renders a proposed receipt to stdout without replacing state, changing the original RC artifact, or granting authorization. The native lifecycle must independently verify supply-chain evidence, production intent, root custody, recovery, and the existing target lock before using that output. A separate reviewed transition must commit linked stable qualification and verify real services and edge before publication; an already stable receipt is not an input to this transformation. No dispatcher or workflow calls this helper yet.
+
 ## Intentional stable publication and readable change notes
 
 Protected `main` source promotion is **not** a production release event. The existing `.github/workflows/release-image.yml` accepts only an explicit `workflow_dispatch` request for a stable version and an independently Human-UAT-accepted RC tag; no ordinary `push` or changelog commit requests production approval.

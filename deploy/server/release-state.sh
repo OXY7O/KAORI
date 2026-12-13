@@ -167,3 +167,24 @@ load_current_release_identity() {
   validate_release_identity || return 1
   export KAORI_IMAGE APP_VERSION APP_BUILD_SHA APP_BUILD_DATE
 }
+
+# Render only the proposed same-digest stable runtime receipt. The caller must
+# independently verify the accepted RC artifact and hold the lifecycle lock
+# before any later activation. This function neither authorizes nor commits it.
+render_native_stable_release_receipt() (
+  [[ $# -eq 6 ]] || return 1
+  local receipt="$1" image="$2" source_sha="$3" rc_tag="$4" stable_version="$5" build_date="$6"
+  [[ "$image" =~ ^ghcr\.io/oxy7o/kaori@sha256:[0-9a-f]{64}$ &&
+     "$source_sha" =~ ^[0-9a-f]{40}$ &&
+     "$stable_version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ &&
+     "$rc_tag" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)-rc\.(0|[1-9][0-9]*)$ &&
+     "$rc_tag" = "v$stable_version"-rc.* &&
+     "$build_date" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?Z$ ]] || return 1
+  [[ -f "$receipt" && ! -L "$receipt" && -r "$receipt" ]] || return 1
+  # Exact canonical native receipt: reject duplicates, extra assignments,
+  # missing fields and metadata drift, without sourcing receipt contents.
+  cmp -s -- "$receipt" <(printf 'KAORI_IMAGE=%s\nAPP_VERSION=%s\nAPP_BUILD_SHA=%s\nAPP_BUILD_DATE=%s\n' \
+    "$image" "${rc_tag#v}" "$source_sha" "$build_date") || return 1
+  printf 'KAORI_IMAGE=%s\nAPP_VERSION=%s\nAPP_BUILD_SHA=%s\nAPP_BUILD_DATE=%s\n' \
+    "$image" "$stable_version" "$source_sha" "$build_date"
+)
