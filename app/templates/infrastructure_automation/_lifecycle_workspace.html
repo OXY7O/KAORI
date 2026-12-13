@@ -98,11 +98,11 @@
                         </div>
                     </header>
                     {% set selector_metrics = [
-                                                    ('server', 'Registered Connections', total_connections, 'All registered Ansible connections', 'info'),
-                                                    ('list-filter', 'Matching Connections', pagination.total_items, 'Current search and environment filters', 'info'),
-                                                    ('layers', 'Current Environment', (selected_connection.environment | environment_name) if selected_connection else 'Not Selected', 'Previous scope during selection', 'info' if selected_connection else 'unknown'),
-                                                    ('shield-check', 'Execution Admission', 'Not Admitted', 'Selection does not authorize execution', 'warning')
-                                                ] %}
+                                            ('server', 'Registered Connections', total_connections, 'All registered Ansible connections', 'info'),
+                                            ('list-filter', 'Matching Connections', pagination.total_items, 'Current search and environment filters', 'info'),
+                                            ('layers', 'Current Environment', (selected_connection.environment | environment_name) if selected_connection else 'Not Selected', 'Previous scope during selection', 'info' if selected_connection else 'unknown'),
+                                            ('shield-check', 'Execution Admission', 'Not Admitted', 'Selection does not authorize execution', 'warning')
+                                        ] %}
                     <div class="border-t border-outline-subtle"
                          data-kaori-automation-selector-posture>
                         {{ resource_posture_grid.render(selector_metrics, columns=4) }}
