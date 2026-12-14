@@ -14,6 +14,7 @@ from app.integrations.secrets_management.secrets_pki.providers.openbao.service i
     local_provider_enabled,
     verify_connection,
     verify_health,
+    verify_registered_native_health,
 )
 from app.models.openbao import OpenBaoInstance
 from app.security.credentials import CredentialEncryptionError
@@ -24,7 +25,11 @@ def record_failure(row: OpenBaoInstance, _error: Exception) -> None:
     identity.health_status = 'disconnected'
     identity.readiness_status = 'blocked'
     identity.last_checked_at = datetime.now(UTC)
-    identity.last_error = 'OpenBao connection unavailable; review TLS, pinned cluster and scoped AppRole.'
+    identity.last_error = (
+        'OpenBao connection unavailable; review TLS, pinned cluster and native registration identity.'
+        if row.ownership == 'internal'
+        else 'OpenBao connection unavailable; review TLS, pinned cluster and scoped AppRole.'
+    )
 
 
 class OpenBaoRuntimeAdapter:
@@ -38,7 +43,7 @@ class OpenBaoRuntimeAdapter:
             return self.refresh_health(row)
         if operation == 'connection.test':
             self._guard(row)
-            verify_connection(connection_values(row))
+            self._verify_connection_observation(row)
             return {'connected': True, 'version': '2.7.3'}
         if operation == 'runtime.state':
             return self.get_state(row, validation_result=kwargs.get('validation_result'))
@@ -54,12 +59,19 @@ class OpenBaoRuntimeAdapter:
         ):
             raise ValueError('OpenBao runtime operations are restricted to local development.')
 
+    @staticmethod
+    def _verify_connection_observation(row: OpenBaoInstance) -> None:
+        if row.ownership == 'internal':
+            verify_registered_native_health(row)
+        else:
+            verify_connection(connection_values(row))
+
     def refresh(self, instance: OpenBaoInstance) -> dict[str, Any]:
         row = instance
         self._guard(row)
         identity = row.integration_instance
         try:
-            verify_connection(connection_values(row))
+            self._verify_connection_observation(row)
         except (ValueError, CredentialEncryptionError) as exc:
             record_failure(row, exc)
         else:
@@ -76,11 +88,17 @@ class OpenBaoRuntimeAdapter:
         self._guard(row)
         identity = row.integration_instance
         try:
-            verify_health(row)
-        except ValueError as exc:
+            if row.ownership == 'internal':
+                verify_registered_native_health(row)
+            else:
+                verify_health(row)
+        except (ValueError, CredentialEncryptionError) as exc:
             record_failure(row, exc)
         else:
             identity.health_status = 'connected'
+            if row.ownership == 'internal':
+                # Native health never establishes current credential authority.
+                identity.readiness_status = 'degraded'
             identity.last_checked_at = datetime.now(UTC)
             identity.last_error = None
         db.session.commit()

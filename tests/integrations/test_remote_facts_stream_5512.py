@@ -213,6 +213,7 @@ def test_cancel_discards_facts_and_cannot_be_reversed():
         ('9', '9', 'Stream', 'dnf', False),
         ('10', '9', 'Stream', 'dnf', False),
         ('10', '10', 'Stream', 'apt', False),
+        ('10', '10', 'Stream', 'yum', False),
     ],
 )
 def test_centos_stream_requires_native_release_evidence(release, major, stream_release, manager, expected):

@@ -18,15 +18,15 @@ from app.common.credential_version_proof import canonical_statement
 from app.extensions.db import db
 from app.infrastructure_automation.credential_grants import (
     _latest_revision,
-    review_current_credential_grant,
-    review_remote_credential_draft,
+    review_source_only_credential_grant,
+    review_source_only_remote_credential_draft,
 )
 from app.infrastructure_automation.credential_scope_target import (
     CREDENTIAL_USE_PERMISSION,
     READ_ONLY_FACTS_OPERATION,
 )
 from app.infrastructure_automation.kubernetes.source_policy import PROFILE_KEY, SOURCE_CANDIDATE_SHA
-from app.infrastructure_automation.remote_access_evidence import review_remote_access_evidence
+from app.infrastructure_automation.remote_access_evidence import review_source_only_access_preparation
 from app.infrastructure_automation.remote_preflight_facts import RemoteFactsTarget, _qualified_targets
 from app.infrastructure_automation.remote_preflight_source import REMOTE_CANDIDATE_SHA, REMOTE_PLAYBOOK
 from app.infrastructure_automation.remote_runtime_preparation import resolve_current_runtime_preparation
@@ -136,13 +136,13 @@ def _review_member(
     *, actor_id: int, checker_id: int, connection_id: int, member: RemoteFactsTarget, now: datetime
 ) -> _ReplacementMember | None:
     assignment_id = int(member.alias.removeprefix('kaori-'))
-    access = review_remote_access_evidence(
+    access = review_source_only_access_preparation(
         actor_user_id=actor_id, connection_id=connection_id, assignment_id=assignment_id, now=now
     )
-    local = review_current_credential_grant(
+    local = review_source_only_credential_grant(
         actor_user_id=actor_id, connection_id=connection_id, assignment_id=assignment_id, now=now
     )
-    remote = review_remote_credential_draft(
+    remote = review_source_only_remote_credential_draft(
         actor_user_id=actor_id, connection_id=connection_id, assignment_id=assignment_id, now=now
     )
     if (

@@ -122,7 +122,7 @@ def test_domain_template_uses_shared_capability_registry_provider_registry_and_b
     assert 'Core Validation' in workspace
     assert 'Consumer Contract' in workspace
     assert 'url_for(row.workspace_endpoint)' in workspace
-    assert 'Open {{ item.runtime_label }}' in workspace
+    assert 'provider_workspaces.render(domain, integration_types' in workspace
     assert 'hx_target="#domain-workspace"' in workspace
     assert 'hx_select="#domain-workspace"' in workspace
     assert 'hx_indicator="#integration-domain-workspace-loading"' in workspace
@@ -184,11 +184,13 @@ def test_domain_provider_open_is_read_first_and_add_is_registration_only() -> No
     domain_service = read('app/integrations/domain_service.py')
     tabs = read('app/templates/components/integration_workspace_tabs.html')
 
-    assert 'url_for(item.workspace_endpoint)' in workspace
-    assert 'Open {{ item.runtime_label }}' in workspace
-    assert "url_for('integrations.choose_integration_provider', integration_type=item.key)" in workspace
-    assert 'Add Connection' in workspace
-    assert 'aria-label="{{ item.runtime_label }} navigation"' in workspace
+    actions = read('app/templates/integrations/components/_provider_workspace_actions.html')
+    assert 'provider_workspaces.render(domain, integration_types' in workspace
+    assert 'url_for(item.workspace_endpoint)' in actions
+    assert 'Open Workspace' in actions
+    assert "url_for('integrations.choose_integration_provider', integration_type=item.key)" in actions
+    assert 'Add Connection' in actions
+    assert 'aria-label="{{ item.runtime_label }} navigation"' in actions
     assert 'Review GitHub App installations and committed repository evidence.' in workspace
     assert "'workspace_endpoint': module.workspace_endpoint" in domain_service
     assert 'integration_ui.section_header(' in tabs

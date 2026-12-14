@@ -266,3 +266,16 @@ Use ordinary metadata on Delivery Overview, Channel Registry and Delivery Eviden
 ### Table title label order — application-wide (#5345, 2026-11-28)
 
 When a table title has ordinary metadata or filtered Results and a Guide, render every ordinary label before Guide in the actual template order. Shared `inventory_block_header` renders Results before the backward-compatible `title_extra` and trailing `guide` slots. Prefer `guide` for newly authored table help, and keep any ordinary metadata in `title_extra` before it. Integration `provider_registry.registry_header` follows the same rule, and direct table title rows use Results/metadata before `info_tip.render(..., variant='guide')`. This does not move actions into title rows, add counts where evidence is absent, change field-level help, or alter the shared popover behavior.
+
+### Integration Capability Registry Guide parity (#6349)
+
+Each provider connection detail Capability Registry has one title-adjacent
+Guide explaining the committed provider capability scope, View More evidence,
+and independent authorization boundaries. Use the shared Info Tip macro with
+`variant='guide'` and `placement='right'`, unique local IDs, and the existing
+flex-wrapped title row. Keep Clear Filters leading in the right-side header
+actions; do not place the Guide there. Ansible uses the equivalent shared
+registry header in all three validation views (#4842). OpenBao uses its
+existing Connection and Readiness heading, without inventing a capability
+registry. This rule does not add duplicate Guides to provider Overview or
+inner workspace shells, table rows, or ordinary status labels.

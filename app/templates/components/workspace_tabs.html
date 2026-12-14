@@ -18,11 +18,11 @@
 {% macro header_band_classes() -%}
     -mx-5 -mt-5 min-w-0 border-b border-outline-subtle bg-surface-shell px-5 py-2 lg:-mx-6 lg:-mt-6 lg:px-6 2xl:-mx-7 2xl:-mt-7 2xl:px-7 group-has-[#global-flash-messages]/page-content:mt-0
 {%- endmacro %}
-{% macro item_classes() -%}
-    inline-flex min-h-11 shrink-0 items-center justify-center gap-2 rounded-t-lg border-b-2 px-3.5 text-sm font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-outline-focus focus-visible:ring-inset
+{% macro item_classes(modal=false) -%}
+    inline-flex min-h-11 shrink-0 items-center justify-center gap-2 {{ 'rounded-none' if modal else 'rounded-t-lg' }} border-b-2 px-3.5 text-sm font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-outline-focus focus-visible:ring-inset
 {%- endmacro %}
-{% macro active_classes() -%}
-    border-kaori-primary bg-kaori-soft text-kaori-primary-dark dark:text-kaori-accent
+{% macro active_classes(modal=false) -%}
+    border-kaori-primary {{ '' if modal else 'bg-kaori-soft' }} text-kaori-primary-dark dark:text-kaori-accent
 {%- endmacro %}
 {% macro inactive_classes() -%}
     border-transparent text-content-secondary hover:bg-surface-hover hover:text-content-primary
@@ -36,7 +36,7 @@
 {% macro inactive_badge_classes() -%}
     bg-kaori-soft text-kaori-primary dark:text-kaori-accent
 {%- endmacro %}
-{% macro render(tabs, prefix='workspace', aria_label='Workspace Sections', header=false) -%}
+{% macro render(tabs, prefix='workspace', aria_label='Workspace Sections', header=false, modal=false) -%}
     <nav class="{{ rail_classes(header) }}"
          aria-label="{{ aria_label }}"
          data-kaori-tab-variant="integrated-workspace">
@@ -56,9 +56,9 @@
                        aria-controls="{{ prefix }}-panel-{{ tab_key }}"
                        :aria-selected="activeTab === '{{ tab_key }}' ? 'true' : 'false'"
                        :tabindex="activeTab === '{{ tab_key }}' ? '0' : '-1'"
-                       :class="activeTab === '{{ tab_key }}' ? '{{ header_active_classes() if header else active_classes() }}' : '{{ header_inactive_classes() if header else inactive_classes() }}'"
+                       :class="activeTab === '{{ tab_key }}' ? '{{ header_active_classes() if header else active_classes(modal) }}' : '{{ header_inactive_classes() if header else inactive_classes() }}'"
                        data-kaori-tab-fallback="server-navigation"
-                       class="{{ header_item_classes() if header else item_classes() }}"
+                       class="{{ header_item_classes() if header else item_classes(modal) }}"
                        @click.prevent="setTab('{{ tab_key }}')"
                        @keydown.arrow-right.prevent="moveTab('{{ tab_key }}', 1, '{{ prefix }}')"
                        @keydown.arrow-left.prevent="moveTab('{{ tab_key }}', -1, '{{ prefix }}')"
@@ -79,8 +79,8 @@
                             aria-controls="{{ prefix }}-panel-{{ tab_key }}"
                             :aria-selected="activeTab === '{{ tab_key }}' ? 'true' : 'false'"
                             :tabindex="activeTab === '{{ tab_key }}' ? '0' : '-1'"
-                            :class="activeTab === '{{ tab_key }}' ? '{{ header_active_classes() if header else active_classes() }}' : '{{ header_inactive_classes() if header else inactive_classes() }}'"
-                            class="{{ header_item_classes() if header else item_classes() }}"
+                            :class="activeTab === '{{ tab_key }}' ? '{{ header_active_classes() if header else active_classes(modal) }}' : '{{ header_inactive_classes() if header else inactive_classes() }}'"
+                            class="{{ header_item_classes() if header else item_classes(modal) }}"
                             @click="setTab('{{ tab_key }}')"
                             @keydown.arrow-right.prevent="moveTab('{{ tab_key }}', 1, '{{ prefix }}')"
                             @keydown.arrow-left.prevent="moveTab('{{ tab_key }}', -1, '{{ prefix }}')"

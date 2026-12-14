@@ -7,6 +7,7 @@ single owners of their respective records; no duplicate execution ledger.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import Any
 
 from sqlalchemy import select
@@ -14,12 +15,16 @@ from sqlalchemy.orm import joinedload
 
 from app.common.pagination import paginate_query, paginate_sequence
 from app.extensions.db import db
+from app.infrastructure_automation.host_enrollment import host_revision
 from app.infrastructure_automation.host_registry import preview_inventory_intent
 from app.infrastructure_automation.kubernetes.committed_preflight import committed_kubespray_preflight
+from app.infrastructure_automation.kubernetes.inventory_document import is_source_only_inventory_preparation
 from app.infrastructure_automation.kubernetes.inventory_receipt import committed_inventory_receipt_review
 from app.infrastructure_automation.kubernetes.plan_currentness import committed_kubespray_plan_currentness
 from app.infrastructure_automation.kubernetes.source_policy import committed_source_state
+from app.infrastructure_automation.pilot_access_progress import committed_pilot_access_progress
 from app.infrastructure_automation.remote_review_posture import committed_remote_review_posture
+from app.kubernetes.cluster.constants import ENVIRONMENTS
 from app.models.automation import AutomationInventoryAssignment
 from app.models.cluster import Cluster
 from app.models.integration import IntegrationBinding, IntegrationInstance
@@ -76,6 +81,9 @@ def project_host_assets(
     *,
     page: int = 1,
     per_page: int = _ASSET_PAGE_SIZE,
+    query: str = '',
+    role_filter: str = '',
+    ssh_filter: str = '',
 ) -> dict[str, Any]:
     """Project only qualified committed inventory, never SSH or Run readiness.
 
@@ -83,6 +91,9 @@ def project_host_assets(
     Missing, inconsistent, cross-scope, inactive and excessive membership fails
     closed without disclosing any endpoint in an unqualified scope.
     """
+    search = _bounded_query(query)
+    if role_filter not in {'', 'control_plane', 'worker'} or ssh_filter not in {'', 'default', 'custom'}:
+        raise ValueError('Unsupported host registry filter.')
     empty_rows, empty_pagination = paginate_sequence([], page=page, per_page=per_page)
     if len(assignments) > _ASSET_LIMIT:
         return {
@@ -91,6 +102,9 @@ def project_host_assets(
             'reason': 'Inventory exceeds the approved review limit.',
             'fingerprint': None,
             'rows': empty_rows,
+            'query': search,
+            'role_filter': role_filter,
+            'ssh_filter': ssh_filter,
             'pagination': empty_pagination,
             'execution_authorized': False,
         }
@@ -102,6 +116,9 @@ def project_host_assets(
             'reason': review.reason,
             'fingerprint': None,
             'rows': empty_rows,
+            'query': search,
+            'role_filter': role_filter,
+            'ssh_filter': ssh_filter,
             'pagination': empty_pagination,
             'execution_authorized': False,
         }
@@ -118,12 +135,38 @@ def project_host_assets(
         }
         for assignment in ordered
     ]
-    rows, pagination = paginate_sequence(records, page=page, per_page=per_page)
+    needle = search.casefold()
+    matching = [
+        record
+        for record in records
+        if (not role_filter or record['role'] == role_filter)
+        and (not ssh_filter or (record['ssh_port'] == 22) == (ssh_filter == 'default'))
+        and (
+            not needle
+            or any(
+                needle in value.casefold()
+                for value in (
+                    str(record['name']),
+                    str(record['role']).replace('_', ' '),
+                    f'{record["address"]}:{record["ssh_port"]}',
+                )
+            )
+        )
+    ]
+    rows, pagination = paginate_sequence(matching, page=page, per_page=per_page)
     return {
         'is_empty': False,
         'state': review.state,
         'reason': review.reason,
         'fingerprint': review.inventory_fingerprint,
+        'registered_count': len(records),
+        'query': search,
+        'role_filter': role_filter,
+        'ssh_filter': ssh_filter,
+        'role_counts': {
+            'control_plane': sum(record['role'] == 'control_plane' for record in records),
+            'worker': sum(record['role'] == 'worker' for record in records),
+        },
         'rows': rows,
         'pagination': pagination,
         'execution_authorized': False,
@@ -135,6 +178,9 @@ def _committed_host_assets(
     *,
     page: int = 1,
     per_page: int = _ASSET_PAGE_SIZE,
+    query: str = '',
+    role_filter: str = '',
+    ssh_filter: str = '',
 ) -> dict[str, Any]:
     """Bound all-member qualification to the chosen Ansible instance."""
     assignments = (
@@ -144,7 +190,65 @@ def _committed_host_assets(
         .limit(_ASSET_LIMIT + 1)
         .all()
     )
-    return project_host_assets(connection, assignments, page=page, per_page=per_page)
+    projection = project_host_assets(
+        connection,
+        assignments,
+        page=page,
+        per_page=per_page,
+        query=query,
+        role_filter=role_filter,
+        ssh_filter=ssh_filter,
+    )
+    # Only visible, qualified rows receive a committed optimistic revision.
+    visible_ids = {row['id'] for row in projection['rows']}
+    revisions = {
+        assignment.host.id: host_revision(assignment)
+        for assignment in assignments
+        if assignment.host is not None and assignment.host.id in visible_ids
+    }
+    for row in projection['rows']:
+        row['revision'] = revisions[row['id']]
+    return projection
+
+
+def _implicit_scope_allowed(connection_total: int, *, selection_only: bool) -> bool:
+    """Never infer a target from a filtered page in a multi-connection estate."""
+    return connection_total == 1 and not selection_only
+
+
+@dataclass(frozen=True, slots=True)
+class AutomationAssetFilters:
+    page: int = 1
+    per_page: int = _ASSET_PAGE_SIZE
+    query: str = ''
+    role: str = ''
+    ssh: str = ''
+
+
+@dataclass(frozen=True, slots=True)
+class AutomationWorkspaceAccess:
+    can_jobs: bool = False
+    can_inventory: bool = False
+    actor_id: int | None = None
+    can_request_drafts: bool = False
+    can_check_access: bool = False
+    can_prepare_runtime: bool = False
+
+
+def _selected_connection(
+    connection_id: int | None, connections: list[IntegrationInstance], connection_total: int, *, selection_only: bool
+) -> IntegrationInstance | None:
+    selected = None
+    if connection_id is not None:
+        if type(connection_id) is not int or connection_id <= 0:
+            raise ValueError('Invalid automation connection identity.')
+        selected = db.session.get(IntegrationInstance, connection_id)
+        if selected is None or selected.integration_type != INTEGRATION_TYPE or selected.provider_key != PROVIDER_KEY:
+            raise ValueError('Automation connection is outside the permitted provider scope.')
+    elif connections and _implicit_scope_allowed(connection_total, selection_only=selection_only):
+        selected = connections[0]
+
+    return selected
 
 
 def build_automation_workspace(
@@ -153,10 +257,10 @@ def build_automation_workspace(
     page: int = 1,
     per_page: int = 5,
     connection_id: int | None = None,
-    asset_page: int = 1,
-    asset_per_page: int = _ASSET_PAGE_SIZE,
-    can_jobs: bool = False,
-    can_inventory: bool = False,
+    environment_filter: str = '',
+    selection_only: bool = False,
+    assets: AutomationAssetFilters = AutomationAssetFilters(),
+    access: AutomationWorkspaceAccess = AutomationWorkspaceAccess(),
 ) -> dict[str, Any]:
     """Return a permission-scoped, server-paginated operational projection."""
     search = _bounded_query(query)
@@ -165,24 +269,20 @@ def build_automation_workspace(
         provider_key=PROVIDER_KEY,
     )
     connection_total = statement.count()
+    if environment_filter and environment_filter not in {value for value, _ in ENVIRONMENTS}:
+        raise ValueError('Unsupported automation environment filter.')
+    if environment_filter:
+        statement = statement.filter(IntegrationInstance.environment == environment_filter)
     if search:
         escaped = search.replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_')
         statement = statement.filter(IntegrationInstance.name.ilike(f'%{escaped}%', escape='\\'))
     statement = statement.order_by(IntegrationInstance.name.asc(), IntegrationInstance.id.asc())
     connections, pagination = paginate_query(statement, page=page, per_page=per_page)
 
-    selected = None
-    if connection_id is not None:
-        if type(connection_id) is not int or connection_id <= 0:
-            raise ValueError('Invalid automation connection identity.')
-        selected = db.session.get(IntegrationInstance, connection_id)
-        if selected is None or selected.integration_type != INTEGRATION_TYPE or selected.provider_key != PROVIDER_KEY:
-            raise ValueError('Automation connection is outside the permitted provider scope.')
-    elif connections:
-        selected = connections[0]
+    selected = _selected_connection(connection_id, connections, connection_total, selection_only=selection_only)
 
     details: dict[str, Any] | None = None
-    if selected is not None:
+    if selected is not None and not selection_only:
         metadata = selected.metadata_json if type(selected.metadata_json) is dict else {}
         preflight = committed_kubespray_preflight(selected)
         current_plan = committed_kubespray_plan_currentness(selected, preflight=preflight)
@@ -192,7 +292,7 @@ def build_automation_workspace(
         )
         jobs = (
             scoped_jobs.order_by(JobExecution.created_at.desc(), JobExecution.id.desc()).limit(_HISTORY_LIMIT).all()
-            if can_jobs
+            if access.can_jobs
             else []
         )
         details = {
@@ -204,26 +304,46 @@ def build_automation_workspace(
             'preflight': preflight.presentation(),
             'plan': current_plan.presentation(),
             'jobs': jobs,
-            'job_total': scoped_jobs.count() if can_jobs else None,
-            'remote_review': committed_remote_review_posture(selected).presentation() if can_jobs else None,
-            'cluster_bindings': _cluster_bindings(selected) if can_inventory else [],
-            'assets': _committed_host_assets(selected, page=asset_page, per_page=asset_per_page)
-            if can_inventory
+            'job_total': scoped_jobs.count() if access.can_jobs else None,
+            'remote_review': committed_remote_review_posture(selected).presentation() if access.can_jobs else None,
+            'cluster_bindings': _cluster_bindings(selected) if access.can_inventory else [],
+            'assets': _committed_host_assets(
+                selected,
+                page=assets.page,
+                per_page=assets.per_page,
+                query=assets.query,
+                role_filter=assets.role,
+                ssh_filter=assets.ssh,
+            )
+            if access.can_inventory
             else None,
-            'inventory_store': committed_inventory_receipt_review(selected).presentation() if can_inventory else None,
-            'can_jobs': can_jobs,
-            'can_inventory': can_inventory,
+            'inventory_store': committed_inventory_receipt_review(selected).presentation()
+            if access.can_inventory
+            else None,
+            'checker_available': access.can_check_access and is_source_only_inventory_preparation(selected),
+            'runtime_preparation_available': access.can_prepare_runtime
+            and is_source_only_inventory_preparation(selected),
+            'pilot_access': committed_pilot_access_progress(
+                selected, actor_id=access.actor_id, can_request_drafts=access.can_request_drafts
+            )
+            if access.can_inventory and access.actor_id is not None
+            else None,
+            'can_jobs': access.can_jobs,
+            'can_inventory': access.can_inventory,
             'execution_authorized': False,
         }
     return {
         'connections': connections,
         'pagination': pagination,
         'selected_query': search,
+        'selected_environment': environment_filter,
+        'environment_options': ENVIRONMENTS,
+        'selected_connection': selected,
         'selected_connection_id': selected.id if selected is not None else None,
         'total_connections': connection_total,
         'details': details,
-        'can_jobs': can_jobs,
-        'can_inventory': can_inventory,
+        'can_jobs': access.can_jobs,
+        'can_inventory': access.can_inventory,
         'execution_authorized': False,
     }
 

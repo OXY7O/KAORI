@@ -18,7 +18,7 @@ from tempfile import TemporaryDirectory
 
 from app.infrastructure_automation.source import AutomationPilotDenied, _git
 
-REMOTE_CANDIDATE_SHA = '9e2ca3e636a0d088eddc195fefe8733f5eee979a'
+REMOTE_CANDIDATE_SHA = 'db4986b20a0049c1b735669fa672c91e264b5376'
 REMOTE_OPERATION = 'linux.remote_preflight.v1'
 REMOTE_PLAYBOOK = 'ansible/playbooks/linux_remote_preflight.yml'
 REMOTE_MANIFEST = 'automation/remote_preflight_candidate.json'
@@ -32,7 +32,7 @@ _ALLOWED_ORIGINS = frozenset(
     }
 )
 _EXPECTED_BLOBS = {
-    REMOTE_PLAYBOOK: '0a7882fa033c92cc87dcffbbd45f0beb15fc396a',
+    REMOTE_PLAYBOOK: '79216363a5cb2bd821b94c36d850cafc4c8cffab',
     REMOTE_MANIFEST: '103972e2bc91d6aff70f154f29c3f532bb1e26d1',
     'ansible/ansible.cfg': '8373b2c91bc416cfd46c10069d12780d78e48f91',
     'execution-environments/requirements.txt': '1765812c981fc4bca9acd782a4f6584c7ce0e8bb',

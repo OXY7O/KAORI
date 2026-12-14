@@ -244,6 +244,36 @@ def _metadata_value(value: Any) -> str:
     return redact_operational_text(value) or '-'
 
 
+def _render_metadata_value(key: str, value: Any, event_type: str) -> str:
+    if key in {'reason', 'error', 'error_message'}:
+        rendered_value = (
+            standardize_activity_text(
+                _metadata_value(value),
+                event_type=event_type,
+                status='error',
+            )
+            or 'The operation did not complete successfully.'
+        )
+    elif key == 'duration_seconds':
+        rendered_value = f'{_metadata_value(value)} seconds'
+    elif key == 'response_time_ms':
+        rendered_value = f'{_metadata_value(value)} ms'
+    elif key == 'timeout_seconds':
+        rendered_value = f'{_metadata_value(value)} seconds'
+    elif key == 'size_bytes':
+        try:
+            size_value = int(value)
+            rendered_value = (
+                f'{size_value / 1024:.1f} KiB' if size_value < 1024 * 1024 else f'{size_value / (1024 * 1024):.1f} MiB'
+            )
+        except (TypeError, ValueError):
+            rendered_value = _metadata_value(value)
+    else:
+        rendered_value = _metadata_value(value)
+
+    return rendered_value
+
+
 def metadata_items(
     metadata: dict[str, Any],
     *,
@@ -323,6 +353,9 @@ def metadata_items(
         'new_common_name': 'New Common Name',
         'new_expiry': 'New expiry',
         'cluster_id': 'Cluster ID',
+        'host_id': 'Host ID',
+        'connection_id': 'Connection ID',
+        'integration_instance_id': 'Integration Instance ID',
         'operation_mode': 'Operation mode',
         'total_count': 'Total resources',
         'synced_count': 'Synchronized',
@@ -354,6 +387,7 @@ def metadata_items(
         'submitted_name',
         'submitted_environment',
         'audit_schema',
+        'feedback_delivery',
         'access_action',
         'username',
         'auth_source',
@@ -377,34 +411,7 @@ def metadata_items(
     items: list[dict[str, Any]] = []
     for key in keys:
         value = visible_metadata[key]
-        if key in {'reason', 'error', 'error_message'}:
-            rendered_value = (
-                standardize_activity_text(
-                    _metadata_value(value),
-                    event_type=event_type,
-                    status='error',
-                )
-                or 'The operation did not complete successfully.'
-            )
-        elif key == 'duration_seconds':
-            rendered_value = f'{_metadata_value(value)} seconds'
-        elif key == 'response_time_ms':
-            rendered_value = f'{_metadata_value(value)} ms'
-        elif key == 'timeout_seconds':
-            rendered_value = f'{_metadata_value(value)} seconds'
-        elif key == 'size_bytes':
-            try:
-                size_value = int(value)
-                rendered_value = (
-                    f'{size_value / 1024:.1f} KiB'
-                    if size_value < 1024 * 1024
-                    else f'{size_value / (1024 * 1024):.1f} MiB'
-                )
-            except (TypeError, ValueError):
-                rendered_value = _metadata_value(value)
-        else:
-            rendered_value = _metadata_value(value)
-
+        rendered_value = _render_metadata_value(key, value, event_type)
         is_identifier = key.endswith('_id') or key in {'event_key', 'task_id', 'checksum_sha256'}
         is_error_metadata = key in {
             'failed_count',

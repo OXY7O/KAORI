@@ -6,25 +6,14 @@ Access review remain separate; do not reuse this gate for worker execution.
 
 from __future__ import annotations
 
-import os
-
-from flask import current_app, has_app_context
 from sqlalchemy import text
 
 from app.extensions.db import db
+from app.security.local_automation_review import local_security_review_enabled as local_security_review_enabled
 
 
 class AutomationSecurityReviewDenied(ValueError):
     """Candidate local security write is not available."""
-
-
-def local_security_review_enabled() -> bool:
-    return (
-        has_app_context()
-        and os.getenv('APP_ENV') == 'development'
-        and current_app.config.get('APP_ENV') == 'development'
-        and os.getenv('KAORI_LOCAL_AUTOMATION_SECURITY_REVIEW') == '1'
-    )
 
 
 def begin_security_review_transaction() -> None:
@@ -45,3 +34,8 @@ def begin_security_review_transaction() -> None:
     # Serialize the rare local grant/trust activation writers. Existing
     # revocation writers coordinate through policy/assignment row locks.
     session.execute(text('SELECT pg_advisory_xact_lock(:key)'), {'key': 0x4B414F5249415554})
+
+
+def rollback_security_review_transaction() -> None:
+    """Release review locks before governed writers or discard a failed review action."""
+    db.session.rollback()

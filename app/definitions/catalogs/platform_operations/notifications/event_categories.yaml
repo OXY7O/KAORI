@@ -38,6 +38,7 @@ routes:
       - kubernetes_secret_reveal_cluster_readiness_
       - kubernetes_secret_reveal_namespace_policy_
       - data_lifecycle_
+      - automation_host_
       - job_
       - report_
       - generated_report_
@@ -45,7 +46,7 @@ routes:
   - category: secret_management
     prefixes: [kubernetes_secret_, openbao_runtime_expiry_]
   - category: integrations
-    exact: [kubernetes_inventory_sync]
+    exact: [kubernetes_inventory_sync, container_orchestrator_full_validation_completed, container_orchestrator_full_validation_failed]
     prefixes:
       - metrics_source_
       - alertmanager_

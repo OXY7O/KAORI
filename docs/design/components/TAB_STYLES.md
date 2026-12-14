@@ -48,6 +48,8 @@ Use Tab Style 1 for operational dashboards and other peer workspace domains wher
 
 For server-rendered peer workspaces that need URL persistence, use `render_navigation()` as the canonical URL-backed workspace contract. For page-owned client-side peers above the Hero, use `render(..., header=true)` with the same shared header band and visual tokens, retaining the existing Alpine controller. Do not duplicate tab styling or introduce a second page-local state owner.
 
+For dialog-local peer sections attached directly beneath a bordered modal header, use the shared `render(..., modal=true)` mode: **Flat Modal Tabs**. This opt-in presentation within Tab Style 1 uses square edges, transparent selected surface, Violet selected text and a bottom underline, with a single shared rail divider. It retains local state and existing keyboard/ARIA behavior without affecting page navigation. Do not combine it with `header=true`.
+
 ## Tab Style 2 — Framed Workspace Tabs
 
 | Property | Contract |

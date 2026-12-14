@@ -16,7 +16,7 @@ from sqlalchemy import select, text
 from app.access.scope_policy import lock_explicit_permissions
 from app.common.credential_version_proof import canonical_statement
 from app.extensions.db import db
-from app.infrastructure_automation.credential_evidence import resolve_remote_draft_credential_evidence
+from app.infrastructure_automation.credential_evidence import resolve_source_only_credential_evidence
 from app.infrastructure_automation.credential_grants import _latest_revision
 from app.infrastructure_automation.credential_scope_target import CREDENTIAL_USE_PERMISSION, READ_ONLY_FACTS_OPERATION
 from app.infrastructure_automation.kubernetes.source_policy import PROFILE_KEY, SOURCE_CANDIDATE_SHA
@@ -28,7 +28,7 @@ from app.infrastructure_automation.remote_credential_transition import (
     _ReplacementMember,
 )
 from app.infrastructure_automation.remote_preflight_source import REMOTE_CANDIDATE_SHA, REMOTE_PLAYBOOK
-from app.infrastructure_automation.ssh_trust_lifecycle import review_current_console_trust
+from app.infrastructure_automation.ssh_trust_lifecycle import review_source_only_console_trust
 from app.models.scope_access import AutomationCredentialScopeTarget, ScopeAccessPolicy, ScopeAccessPolicyRevision
 
 
@@ -185,10 +185,10 @@ def _review_replaced_member(
         return None
     # The draft proof reader qualifies only the fixed remote selector and
     # independent typed provider evidence, not the policy's lifecycle state.
-    proof = resolve_remote_draft_credential_evidence(remote, remote_target, now=now)
+    proof = resolve_source_only_credential_evidence(remote, remote_target, now=now, remote_candidate=True)
     # Console trust is independent of local grant activation. The local
     # predecessor is used only for its exact immutable reference selector.
-    trust = review_current_console_trust(local, local_target, now=now)
+    trust = review_source_only_console_trust(local, local_target, now=now)
     if (
         proof is None
         or trust is None

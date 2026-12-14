@@ -16,6 +16,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from app.infrastructure_automation.host_enrollment import host_revision
+from app.infrastructure_automation.kubernetes.inventory_document import is_source_only_inventory_preparation
 from app.infrastructure_automation.kubernetes.source_policy import committed_source_state
 from app.models.automation import AutomationHostAccessBinding, AutomationInventoryAssignment
 from app.models.integration import IntegrationInstance
@@ -66,12 +67,15 @@ def _blocked(reason: str) -> HostAccessReferenceReview:
     return HostAccessReferenceReview('blocked', reason, None, False, False)
 
 
-def _eligible_ansible_connection(connection: object) -> bool:
+def _eligible_ansible_connection(connection: object, *, allow_source_only_preparation: bool = False) -> bool:
     return (
         isinstance(connection, IntegrationInstance)
         and type(connection.id) is int
         and connection.id > 0
-        and connection.enabled
+        and (
+            connection.enabled is True
+            or (allow_source_only_preparation is True and is_source_only_inventory_preparation(connection))
+        )
         and connection.integration_type == 'configuration_automation'
         and connection.provider_key == 'ansible'
         and connection.lifecycle_status == 'active'
@@ -108,13 +112,14 @@ def assess_host_access_references(
     secret_representation: SecretProviderRepresentation | None,
     host_key_digest: str | None,
     provider_deployment_ref: str | None = None,
+    allow_source_only_preparation: bool = False,
 ) -> HostAccessReferenceReview:
     """Interpret canonical committed references without reading secrets or probing SSH.
 
     A caller must first enforce its normal RBAC and asset/tenant scope. This
     pure function is never an HTTP action, signed proof, or target allowance.
     """
-    if not _eligible_ansible_connection(connection):
+    if not _eligible_ansible_connection(connection, allow_source_only_preparation=allow_source_only_preparation):
         return _blocked('ANSIBLE_CONNECTION_SCOPE_UNQUALIFIED')
     metadata = connection.metadata_json if type(connection.metadata_json) is dict else {}
     if committed_source_state(metadata) != 'checked':
@@ -279,6 +284,7 @@ def assess_scoped_host_access_references(
     *,
     evidence: HostAccessReferenceEvidence,
     host_key_digest: str | None,
+    allow_source_only_preparation: bool = False,
 ) -> HostAccessReferenceReview:
     """Qualify reference metadata only, after caller-enforced exact resource policy.
 
@@ -304,6 +310,7 @@ def assess_scoped_host_access_references(
         secret_representation=representation,
         host_key_digest=host_key_digest,
         provider_deployment_ref=evidence.provider_deployment_ref,
+        allow_source_only_preparation=allow_source_only_preparation,
     )
 
 
@@ -311,6 +318,7 @@ def assess_bound_host_access_references(
     *,
     binding: AutomationHostAccessBinding | None,
     evidence: HostAccessReferenceEvidence,
+    allow_source_only_preparation: bool = False,
 ) -> HostAccessReferenceReview:
     """Requalify a persisted candidate; never infer credential use or SSH trust.
 
@@ -332,6 +340,7 @@ def assess_bound_host_access_references(
     review = assess_scoped_host_access_references(
         evidence=evidence,
         host_key_digest=binding.host_key_digest,
+        allow_source_only_preparation=allow_source_only_preparation,
     )
     if review.state != 'references_recorded':
         return review

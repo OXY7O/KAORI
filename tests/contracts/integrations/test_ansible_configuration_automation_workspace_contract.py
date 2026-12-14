@@ -13,7 +13,11 @@ from app.common.pagination import build_pagination_window, pagination_payload
 from app.infrastructure_automation.kubernetes.committed_preflight import build_kubespray_preflight
 from app.integrations.orchestration.configuration_automation import frontpage, integration_module
 from app.integrations.orchestration.configuration_automation.providers.ansible import provider_implementation
-from app.integrations.orchestration.configuration_automation.providers.ansible.service import source_validation_posture
+from app.integrations.orchestration.configuration_automation.providers.ansible.service import (
+    build_operation_registry,
+    build_qualification_registry,
+    source_validation_posture,
+)
 from app.integrations.provider_matrix import provider_kind
 from app.integrations.taxonomy import get_capability_definition
 
@@ -106,12 +110,22 @@ def test_frontpage_choose_form_and_four_tab_detail_render_with_violet_components
     # A detail page requires a path-bound canonical instance ID for the
     # shared pagination component to construct its full/HTMX navigation URLs.
     with app.test_request_context('/integrations/ansible/connections/1'):
+        preflight = build_kubespray_preflight(connection).presentation()
         detail = render_template(
             DETAIL,
             connection=connection,
             source=connection.metadata_json,
             source_posture=source_validation_posture(connection),
-            kubespray_preflight=build_kubespray_preflight(connection).presentation(),
+            operation_registry=build_operation_registry(source_validation_posture(connection)),
+            kubespray_preflight=preflight,
+            preflight_registry=build_qualification_registry(
+                {
+                    'kubespray_preflight': preflight,
+                    'kubespray_execution_compatibility': {},
+                    'kubespray_plan_currentness': {},
+                },
+                view='preflight',
+            ),
             inventory_targets=[],
             inventory_pagination=pagination_payload(build_pagination_window(total_items=0)),
             jobs=[],
@@ -140,26 +154,17 @@ def test_frontpage_choose_form_and_four_tab_detail_render_with_violet_components
     assert 'href="/integrations/ansible/connections/1/configure"' in allowed_configuration
     assert 'Configure Connection' in allowed_configuration
     assert 'ansible-configure-connection-dialog' not in allowed_configuration
-    assert 'data-dialog-target="ansible-minimum-validation-setup-dialog"' in allowed_configuration
-    assert 'id="ansible-minimum-validation-setup-dialog"' in allowed_configuration
-    assert allowed_configuration.count('data-kaori-compact-evidence-value') == 3
-    assert 'ansible-evidence-' not in allowed_configuration
-    assert 'truncate font-mono' in allowed_configuration
+    assert 'ansible-minimum-validation-setup-dialog' not in allowed_configuration
+    assert 'data-kaori-provider-setup-reference' not in allowed_configuration
+    assert 'data-kaori-compact-evidence-value' not in allowed_configuration
+    assert 'font-mono text-xs break-all' in allowed_configuration
+    assert 'lg:grid-cols-4' in allowed_configuration
+    assert 'lg:grid-cols-[minmax(20rem,1.4fr)_repeat(3,minmax(12rem,0.75fr))]' not in allowed_configuration
+    assert (
+        'no GitHub token, SSH credential or Kubernetes RBAC is required for source validation' in allowed_configuration
+    )
     for character in ('a', 'b'):
         assert character * 40 in allowed_configuration
-    assert allowed_configuration.count('Copy Evidence') >= 1
-    assert f'Git Commit SHA: {"a" * 40}' in allowed_configuration
-    assert f'Git Tree SHA: {"b" * 40}' in allowed_configuration
-    assert 'data-kaori-dialog-integrated-navigation' in allowed_configuration
-    assert 'id="ansible-setup-tab-source"' in allowed_configuration
-    assert 'id="ansible-setup-tab-execution"' in allowed_configuration
-    assert 'aria-controls="ansible-setup-panel-source"' in allowed_configuration
-    assert 'aria-controls="ansible-setup-panel-execution"' in allowed_configuration
-    guide = allowed_configuration.split('id="ansible-minimum-validation-setup-dialog"', 1)[1].split('</dialog>', 1)[0]
-    assert guide.count('data-kaori-provider-capability-technical-check') == 1
-    assert guide.count('Registered Source Evidence') == 1
-    assert 'x-show="activeTab === \'source\'"' in guide
-    assert 'x-show="activeTab === \'execution\'"' in guide
     assert 'Source &amp; Versions' not in detail
     assert 'Source & Versions' not in detail
     configuration_tab = detail.split('id="ansible-tab-configuration"', 1)[1].split('</button>', 1)[0]
@@ -284,22 +289,41 @@ def test_frontpage_choose_form_and_four_tab_detail_render_with_violet_components
     assert 'data-dialog-target="ansible-configure-connection-dialog"' not in configuration
     assert 'id="ansible-configure-connection-dialog"' not in configuration
     assert 'href="/integrations/ansible/connections/1/configure"' not in configuration
-    assert 'data-kaori-ansible-minimum-validation-setup' in configuration
-    assert 'Open Setup Guide' in configuration
-    assert (
-        configuration.index('data-kaori-provider-operational-context')
-        < configuration.index('data-kaori-ansible-minimum-validation-setup')
-        < configuration.index('data-kaori-provider-immutable-connection')
+    assert 'data-kaori-provider-setup-reference' not in configuration
+    assert 'Open Setup Guide' not in configuration
+    assert configuration.index('data-kaori-provider-operational-context') < configuration.index(
+        'data-kaori-provider-immutable-connection'
     )
     assert 'data-kaori-authority-boundary-metadata' in configuration
     assert 'Execution · Blocked' in configuration
     assert 'Source validation does not authorize SSH or Kubernetes mutation.' in configuration
+    assert 'Stable identity for audit and resource binding' in configuration
+    assert 'Environment scope for coverage and policy' in configuration
+    assert 'Canonical identity, source trust, access boundaries, and operational ownership' in configuration
+    assert 'Git defines; Ansible executes; KAORI governs evidence and audit.' in configuration
+    assert 'Set identity, Git source, and toolchain pins.' in configuration
+    assert 'Verify Git objects, versions, and source policy.' in configuration
+    assert 'Qualify runtime, host access, and approvals.' in configuration
+    assert 'Record execution history and lifecycle evidence.' in configuration
+    assert 'Image reference; qualify runtime separately.' in configuration
     assert 'Kubespray Preflight &amp; Plan Readiness' in detail
-    assert '10 Gates' in detail
+    assert 'id="ansible-validation-preflight-nav-badge"' in detail
+    assert re.search(r'Showing 1–5 of 10\s+Gates', detail)
+    assert detail.count('data-kaori-ansible-compact-plan') == 1
+    assert 'id="ansible-review-plan"' in detail
+    assert 'id="ansible-review-plan" class="mt-5"' not in detail
+    assert (
+        detail.index('id="ansible-panel-validation"')
+        < detail.index('id="ansible-review-plan"')
+        < detail.index('id="ansible-validation-workspace"')
+        < detail.index('id="ansible-panel-runtime"')
+    )
+    assert 'data-kaori-tab-variant="content-tabs-server"' in detail
+    assert 'data-kaori-readiness-explanation' not in detail
     assert 'Review-Only Plan Evidence' in detail
     assert 'No approved Kubespray Plan exists. Execution remains blocked.' in detail
     assert 'Generate Review-Only Plan' in detail
-    assert 'No operation can be queued yet.' in detail
+    assert 'Current, qualified remote-host evidence required.' in detail
     assert 'ansible_plan_review' not in detail  # Rendered URL, never a Python endpoint label.
     assert '/plan-review' in detail
     assert 'disabled aria-disabled="true"' in detail
@@ -316,8 +340,8 @@ def test_registry_does_not_read_live_runner_or_fabricate_inventory() -> None:
         for banned in ('ansible_runner.run', 'requests.get(', 'subprocess.run', '.apply_async('):
             assert banned not in source
     assert 'integration_instance_id=connection.id' in service
-    detail = (ROOT / 'app/templates/' / DETAIL).read_text()
+    detail = (ROOT / 'app/templates/' / DETAIL.replace('detail.html', '_detail_workspace.html')).read_text()
     assert 'framed_workspace_tabs' in detail
     assert 'integrationWorkspaceTabs' in detail
-    assert re.search(r'</section>\s*<section id="ansible-detail-tabs"', detail)
+    assert re.search(r'_detail_hero.html" %}\s*<section id="ansible-detail-tabs"', detail)
     assert 'Open Infrastructure Automation' not in detail

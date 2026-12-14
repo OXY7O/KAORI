@@ -416,6 +416,14 @@ Operational semantics are explicit:
 
 Top-level workspace switching uses `framed_workspace_tabs.render_navigation(...)` with URL/HTMX ownership. Client-hidden copies of all three deep workspaces are prohibited.
 
+Human UAT #6356: the Portfolio Snapshot leads into an icon-free shared
+`section_intro` titled **Integration Workspace**, with concise supporting copy
+outside the framed-tab HTMX replacement boundary. The single administrative
+**Origin Approvals** section link belongs on the right of that introduction,
+not as a loose control below Hero. Render it only with both `integrations.manage`
+and `system.manage`; the existing independent exact-origin decision route,
+network admission, audit and provider-specific qualification remain unchanged.
+
 Integration Overview reads committed, canonical state with **SQL-first
 portfolio aggregation** across registered provider types and a scoped Runtime
 candidate/observation projection. The initial Catalog or Domain Coverage
@@ -1233,6 +1241,26 @@ Before final lock, Integrations use the following canonical composition rules:
 
 ## Domain workspace visual and runtime feedback contract
 
+**Provider Workspaces header action (Human UAT #6326):** all six Integration
+domain workspaces use one `Provider Workspaces` launcher regardless of the
+number of supported integration types. The shared
+`integrations/components/_provider_workspace_actions.html` composes the
+existing native Integration record dialog, canonical buttons, form field,
+palette icon and empty-state primitives. Capability-labelled workspace rows
+expose the existing read-first workspace and provider-selection registration
+destinations; local search matches workspace and capability names without
+provider requests. Preserve the existing conditional OpenBao workspace link;
+its registration still uses the capability-owned provider chooser. The
+shared domain partial owns the launcher/dialog within its HTMX replacement
+boundary. Keep native focus/close behavior, responsive wrapping and light/dark
+parity. No per-provider header buttons, duplicate registration flow, or
+invented availability. Dialog row descriptions use concise, presentation-only
+sentences (at most 50 characters for current workspace copy) with a one-line
+desktop target and natural mobile wrapping; never truncate or replace the
+underlying module descriptions. The portfolio Overview and provider-specific
+registration/detail workspaces retain their own existing action contracts.
+
+
 Orchestration, Observability, and Storage MUST use the same domain workspace shell and interaction hierarchy. The **Provider Registry** / **Bindings** tab rail is visually separated from the registry table surface; a table header must never appear as a continuation of the active tab strip. Provider and binding rows must preserve readable identity text when the application sidebar is open: prefer wrapping with bounded minimum table width and horizontal overflow over truncating operational identity or contract text.
 
 Metrics is presented to operators through the canonical **Metrics Source** category. Product identity is shown from `provider_key` metadata (for example the currently registered provider labels), while route ownership, registry filtering, binding ownership, runtime keys, and shared workspace copy remain provider-neutral. A product label must never become a separate integration category or compatibility wrapper.
@@ -1406,13 +1434,124 @@ Integration provider registry, detail, edit, registration, domain and portfolio 
 **Ansible provider detail visual parity (#5427).** The canonical provider-detail Hero uses a compact committed Git source-state helper; full source diagnostics remain in Validation & Capabilities. Execution remains independently blocked regardless of the Git source check. The Hero transitions directly into the shared four-tab framed connection workspace, matching the post-Hero rule (#4835/#4839). The exact-connection Open Infrastructure Automation link belongs to the Inventory & Lifecycle section header and is shown only with the destination permission. Configuration retains the shared provider configuration contract and operational context macros, with compact evidence helpers and complete immutable values; no local alternate design or additional action strip.
 
 
-**Ansible immutable configuration and setup reference (#5431).** The existing shared Configuration Contract optionally renders compact immutable identifiers, rendering complete committed values with width-driven single-line truncation and a copy-capable shared verification panel in the setup reference dialog. The Ansible Minimum Validation & Execution Prerequisites reference occupies the canonical setup slot after Operational Context and before the footer. Authorized Configure Connection opens the full-page shared connection form. #5448/#5449 allows a validated update for unused source-only records; dependent records stay read-only with a replacement path. No transfer of old operational evidence. Other providers keep their existing editable connection action and evidence presentation unless they explicitly opt in. Source-only validation requires no Kubernetes RBAC or GitHub credentials; worker, inventory, SSH, credentials and approval remain independent.
+**Ansible immutable configuration (#5431, #6330).** The shared Configuration Contract renders full immutable source identifiers with responsive monospace wrapping. Authorized Configure Connection opens the full-page shared connection form. #5448/#5449 allows a validated update for unused source-only records; dependent records stay read-only with a replacement path. No transfer of old operational evidence. Source-only validation requires no Kubernetes RBAC, GitHub credentials or SSH credentials; worker, inventory, SSH, credentials and approval belong to the governed Infrastructure Automation workspace. No redundant setup-reference modal.
 
 
-**Setup Reference visual parity (#5434).** The compact reference summary uses the existing Kubernetes/Harbor geometry: neutral border without a section-card shadow, subtle header, compact icon and secondary action, and two equal summary cells. The shared `integrations/components/_provider_setup_reference.html::summary` owns this geometry for Harbor and Ansible. Ansible's Setup Guide uses the shared native dialog with its optional integrated navigation slot and `components/workspace_tabs.html`: Source Validation and Execution Admission are separate panels, not a stacked record-detail layout. Registered source identifiers are grouped into one copyable shared verification panel within Source Validation. Full immutable values remain available; the guide does not grant permissions or execution admission. Existing provider-specific guide contents and non-tabbed native dialogs remain unchanged.
+**Setup Reference visual parity (#5434, #6330).** The Kubernetes RBAC reference is the canonical visual reference: compact shared summary, standard native dialog, integrated workspace tabs (when multiple distinct policy/configuration examples exist), one selected example with scope facts, copy action, bounded code viewport and concise provider-owned boundary. Do not use a setup modal for source evidence, plain-text workflow instructions or duplicate prerequisites.
 
 
-**Configuration badge and compact evidence parity (#5438).** Ansible's Configuration tab uses the connection environment, consistent with Kubernetes, Harbor and Metrics Source. Opt-in compact evidence fields render the complete committed value in a one-line CSS truncation container; never impose a fixed character preview or add a field-level Info Tip. Full values are available in the existing copyable Setup Guide evidence panel. Other provider defaults remain unchanged.
+**Configuration badge and immutable evidence parity (#5438, #6330).** Ansible's Configuration tab uses the connection environment, consistent with Kubernetes, Harbor and Metrics Source. Complete immutable Git commit/tree and execution image references remain directly readable and selectable in Configuration with responsive wrapping; no dependence on a setup-guide dialog. Other provider defaults remain unchanged.
 
+**Ansible Configuration content parity (#4834).** Kubernetes Connection Contract is the reference for common identity and environment copy, canonical description, Connection Evidence, authority boundary, lifecycle step phrasing and footer. Ansible uses the same shared layout and concise wording for equivalent concepts, while source revision, toolchain, execution environment and independent admission remain provider-specific. Lifecycle stages describe the controlled workflow, not current completion. Do not introduce Kubernetes API readiness claims or a redundant setup-reference modal.
 
 **Provider configuration revision parity (#5446/#5449).** Configure Connection follows the same full-page Add/Edit navigation and shared form/context rail as other Integration providers. Eligible Ansible source-only connections use the shared Edit Hero, Validate Source and Save Changes with exact current policy and a connection/state-bound proof. Dependent connections retain immutable-source posture and a separate replacement path. Both methods use existing destination permission; no automatic operational evidence or binding transfer.
+
+**Minimum-access setup reference standard (#6330).** Setup references are
+conditional, not a required section for every integration. Render one only
+when an administrator must prepare a concrete external permission, access
+policy, role or provider configuration to use an integration capability.
+Use Kubernetes RBAC as the canonical visual reference. The six existing
+reference providers (Kubernetes, Metrics Source, Harbor, MinIO, GitHub,
+Vault) use the shared setup-specific summary, standard native dialog,
+integrated workspace navigation and example macros. For multiple distinct
+examples, use shared Flat Modal Tabs (`workspace_tabs.render(..., modal=true)`):
+content-width square controls, neutral background, Violet active text and
+bottom underline; no rounded top corners or filled selected surface.
+A single example does not require tabs. Each example contains a concise
+purpose, baseline/optional scope and access facts, a copyable provider
+policy/configuration or exact permission specification, and an access
+boundary when applicable. Preserve provider-owned policy semantics and
+literal example bytes. Code surfaces are for technical artifacts, never
+general workflow prose. Do not duplicate persisted evidence, validation
+results or operational steps. No guide creates a grant or attests execution
+readiness. Ansible source-only Configuration has no setup modal; remote
+access prerequisites are governed at the relevant operational step.
+Other record-detail dialogs and page-level tab styles remain unchanged.
+Validate all six guides in desktop/mobile, light/dark and keyboard UAT.
+
+**Ansible Configuration evidence width (#4834).** The four evidence cells use the shared contract's opt-in balanced desktop grid to allocate more width to immutable Git commit/tree identifiers; full SHA values remain rendered and selectable, with natural wrapping when necessary. Shorten Ansible authority and lifecycle helper sentences at source, not through CSS truncation. Other provider layouts and copy remain unchanged. Visual acceptance requires both sidebar states.
+
+**Ansible Validation & Capabilities parity (#4842).** Reuse the canonical connection validation header, provider capability readiness, readiness explanation, shared evidence fields, capability registry table, View More native dialog and server-filtered pagination (5/10/25/50). The primary action is Run Full Validation, scoped to the complete registered Git source contract: the existing CSRF-protected Git-only action commits source evidence and returns to Validation. The capability registry reads the source-only eligibility projection, never infers execution readiness; search/pagination use the same permission-protected detail endpoint and return only the registry for HTMX. Review and governance gate tables retain their independently computed 8+2 counts, Plan currentness and approved review-only dispatch. Runtime/SSH/Kubernetes mutation stays independently governed by Infrastructure Automation. No hidden execution action or live provider request on GET.
+
+**Ansible validation content navigation (#4842).** Retain the four main
+Integration domains and use shared Tab Style 4 Content Tabs inside Validation
+with independent URL key `validation_view` (Capabilities, Preflight & Plan,
+Compatibility). Preserve the existing local workspace controller, keyboard
+navigation, browser history restoration and registry HTMX search/pagination.
+The conditional attention panel follows Kubernetes validation; source
+verification evidence belongs to the Source Validation capability detail,
+not an additional overview card. The registry includes the actual committed
+source status and review-only qualification from canonical preflight,
+compatibility and Plan-currentness projections. It never grants execution.
+Preflight displays the fixed 8+2 gates in a paginated shared table and a separate
+review-only Plan action section. Compatibility displays target candidate,
+registered release, policy and operation qualification. Do not manufacture
+permission or ready states for unimplemented operation admission. This is
+provider validation and review, not an execution workspace.
+
+**Ansible validation Access parity (#4842).** The primary detail frame uses
+Framed Workspace Tabs; its secondary validation views use shared Content Tabs
+server navigation with independent `validation_view` and HTMX workspace
+selection. Run Full Validation uses the existing CSRF-protected POST,
+shared loading bar, disabled submit and operational-feedback OOB response.
+Replace only the Validation workspace; update the committed source badge,
+Hero and Configuration through scoped OOB fragments. Preserve the primary tab
+controller and active validation view, filters and pagination. Plain POST
+retains the existing redirect fallback. Shorten or expand marked helper copy
+within its available space; no CSS clipping or permanent SHA abbreviation.
+
+**Ansible qualification registry parity (#4842).** Capabilities, Preflight &
+Plan, and Compatibility use the canonical table/filter/loading/pagination
+and View More native record-detail dialog contracts. Preflight retains the
+8 review + 2 governance gate counts and separately governed review-only Plan
+action. Compatibility exposes target, release, API support and policy in
+operation detail dialogs. Status and evidence are read from committed
+projections; no execution authority is inferred. Default page size is five.
+
+
+**Ansible validation registry header parity (#4842, #2317).** The source-only
+action uses Run Full Validation, the shared validation-header loading
+bar, and request-scoped Activity Center progress. Full refers to the complete registered source contract, never worker admission. Capabilities,
+Preflight & Plan, and Compatibility use the shared table block header,
+one title-adjacent Guide, header-owned loading indicator and conditional
+Clear Filters immediately before right-side status or metadata. The filter
+row contains the search field; header actions are refreshed with each owning
+registry HTMX response. Gate counts remain in readiness and the tab badge.
+Do not repeat execution boundaries in registry footers; the readiness
+decision, title Guide and per-record evidence retain them. Preserve the
+independent Review-Only Plan section and its existing authorization checks.
+
+**Ansible validation surface consolidation (#4842).** The primary detail
+frame and full validation workspace own their visible surfaces; secondary
+server-tab content remains an unframed HTMX boundary. The full validation
+section uses the same shell and body padding as Kubernetes. The
+shared readiness summary contains a concise gate-specific prerequisite and
+next action, without a duplicate explanation card or repeated gate badges.
+Full reasons remain in the committed registry evidence. Review-Only Plan is
+a separate compact section inside the primary Validation tab, immediately
+above the full validation workspace, matching Kubernetes Capsule RBAC
+Bootstrap placement and spacing. It retains committed status/currentness,
+guarded submit and disabled reason. Its OOB innerHTML refresh follows source
+validation and secondary-tab navigation without replacing the tab controller. Its operation does not grant execution or replace Infrastructure
+Automation ownership. No global component geometry is changed.
+
+The synchronous source validation request uses the shared request-submit
+running state and header loading bar; it does not fabricate a worker job or
+poller. The spinner and Validation Running label reset on completion or
+transport failure. Secondary Content Tabs retain real URL/HTMX navigation.
+
+**Provider validation presentation parity (#6353).** Connection-detail validation
+uses `action_button.validation_submit` (Run Full Validation / Validation Running)
+with the Kubernetes Violet running treatment and canonical header loading bar.
+Provider scope remains explicit in the title, description and Guide. Real
+worker state owns polling and task identity; Ansible uses the same status strip
+with request-owned progress, no invented task ID. OpenBao retains its existing
+native observation flow. Registration checks and binding/runtime actions remain
+separate operations. Review-Only Plan uses an independent compact operational section with the
+Capsule RBAC Bootstrap disclosure pattern. Show committed status, connection,
+blocked reason and guarded action in the header; the collapsed summary shows
+review coverage and generation eligibility, with three-column evidence and
+currentness details on demand. Match the Kubernetes reference five-unit gap
+between the compact operational card and Full Validation. No execution policy is changed.
+
+Ansible's first Review-Only Plan card uses only the primary tab content padding; no additional top margin is added. The five-unit gap applies only between the Plan and Full Validation. Compact Plan generation copy remains gate-specific without truncation.

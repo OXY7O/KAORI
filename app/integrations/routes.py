@@ -20,6 +20,9 @@ from app.integrations.observability.metrics_source.application.registration_web 
 )
 from app.integrations.observability.metrics_source.providers import provider_definitions
 from app.integrations.orchestration.configuration_automation.frontpage import build_ansible_frontpage
+from app.integrations.orchestration.configuration_automation.providers.ansible.detail_web import (
+    _render_ansible_connection_detail,
+)
 from app.integrations.orchestration.configuration_automation.providers.ansible.forms import (
     AnsibleSourceConnectionForm,
     _ansible_connection_form_values,
@@ -27,7 +30,6 @@ from app.integrations.orchestration.configuration_automation.providers.ansible.f
     preserve_historical_source_choices,
 )
 from app.integrations.orchestration.configuration_automation.providers.ansible.preflight import (
-    committed_automation_review_context,
     dispatch_kubespray_plan_review,
 )
 from app.integrations.orchestration.configuration_automation.providers.ansible.proof import (
@@ -35,15 +37,15 @@ from app.integrations.orchestration.configuration_automation.providers.ansible.p
     verified_source_proof,
 )
 from app.integrations.orchestration.configuration_automation.providers.ansible.service import (
+    AnsibleConnectionInput,
     SourceRevalidationDenied,
-    bound_kubernetes_targets,
     commit_source_revalidation,
-    connection_jobs,
     get_connection,
+    initial_ee_reference_update_allowed,
+    initial_ee_reference_values_allowed,
     save_source_connection,
     source_update_allowed,
     source_update_scope,
-    source_validation_posture,
     update_source_connection,
 )
 from app.integrations.orchestration.container_orchestrator.routes import (
@@ -260,9 +262,71 @@ def ansible_connection_configure(instance_id: int) -> ResponseReturnValue:
     return _ansible_source_form(connection)
 
 
+def _save_verified_ansible_source(
+    connection: IntegrationInstance | None, values: AnsibleConnectionInput, *, scope: str, source_test_proof: str
+) -> ResponseReturnValue | None:
+    evidence = verified_source_proof(source_test_proof, values, int(current_user.id), scope=scope)
+    if evidence is None:
+        _ansible_registration_feedback(
+            event_type='ansible_source_registration_proof_rejected',
+            status='warning',
+            title='Ansible Source Verification Required',
+            message='Re-run Validate Source after changes; a current proof is required to register.',
+        )
+    else:
+        try:
+            if connection is None:
+                connection = save_source_connection(values, evidence=evidence)
+            else:
+                connection = update_source_connection(
+                    connection.id,
+                    values,
+                    evidence=evidence,
+                    expected_scope=scope,
+                    user_id=int(current_user.id),
+                )
+        except SQLAlchemyError:
+            current_app.logger.exception('Ansible source connection registration failed.')
+            _ansible_registration_feedback(
+                event_type='ansible_source_registration_failed',
+                status='error',
+                title='Ansible Source Registration Failed',
+                message='Unable to commit the connection. Review the registry and retry.',
+            )
+        except ValueError as exc:
+            duplicate = str(exc) == 'An automation connection with this name already exists.'
+            _ansible_registration_feedback(
+                event_type='ansible_source_registration_rejected',
+                status='warning',
+                title='Ansible Source Registration Rejected',
+                message=(
+                    'An automation connection with this name already exists. Choose another name.'
+                    if duplicate
+                    else 'Configuration changed, has dependent evidence, or failed source policy. '
+                    'Reload the connection and review before retrying.'
+                ),
+            )
+        else:
+            record_operational_activity(
+                user_id=int(current_user.id),
+                event_type=('ansible_source_connection_updated' if scope else 'ansible_source_connection_registered'),
+                status='success',
+                title='Ansible Source Connection Updated' if scope else 'Ansible Source Connection Registered',
+                message='Git source was checked; remote execution and provider readiness are not enabled.',
+                action_url=url_for('integrations.ansible_connection_detail', instance_id=connection.id),
+                action_label='Open Ansible Connection',
+                action_icon='workflow',
+                metadata={'provider': 'ansible', 'instance_id': connection.id},
+                queue_feedback=True,
+            )
+            return redirect(url_for('integrations.ansible_connection_detail', instance_id=connection.id))
+    return None
+
+
 def _ansible_source_form(connection: IntegrationInstance | None = None) -> ResponseReturnValue:
     scope = source_update_scope(connection) if connection is not None else ''
-    editable = connection is None or source_update_allowed(connection)
+    ee_reference_only = connection is not None and initial_ee_reference_update_allowed(connection)
+    editable = connection is None or source_update_allowed(connection) or ee_reference_only
     form = AnsibleSourceConnectionForm(
         data=_ansible_connection_form_values(connection) if connection is not None else None
     )
@@ -290,12 +354,22 @@ def _ansible_source_form(connection: IntegrationInstance | None = None) -> Respo
         else:
             try:
                 values = form.to_input()
+                if (
+                    ee_reference_only
+                    and connection is not None
+                    and not initial_ee_reference_values_allowed(connection, values)
+                ):
+                    raise ValueError('Only the initial EE reference may change.')
             except ValueError:
                 _ansible_registration_feedback(
                     event_type='ansible_source_registration_policy_rejected',
                     status='warning',
                     title='Ansible Source Policy Rejected',
-                    message='The automation profile, Git source or version does not match the reviewed candidate.',
+                    message=(
+                        'Only the initial Execution Environment digest may change for this registered-host connection.'
+                        if ee_reference_only
+                        else 'The automation profile, Git source or version does not match the reviewed candidate.'
+                    ),
                 )
             else:
                 if action == 'test':
@@ -318,77 +392,18 @@ def _ansible_source_form(connection: IntegrationInstance | None = None) -> Respo
                             'Host and cluster readiness remain blocked.',
                         )
                 else:
-                    evidence = verified_source_proof(
-                        str(form.source_test_proof.data or ''), values, int(current_user.id), scope=scope
+                    response = _save_verified_ansible_source(
+                        connection, values, scope=scope, source_test_proof=str(form.source_test_proof.data or '')
                     )
-                    if evidence is None:
-                        _ansible_registration_feedback(
-                            event_type='ansible_source_registration_proof_rejected',
-                            status='warning',
-                            title='Ansible Source Verification Required',
-                            message='Re-run Validate Source after changes; a current proof is required to register.',
-                        )
-                    else:
-                        try:
-                            if connection is None:
-                                connection = save_source_connection(values, evidence=evidence)
-                            else:
-                                connection = update_source_connection(
-                                    connection.id,
-                                    values,
-                                    evidence=evidence,
-                                    expected_scope=scope,
-                                    user_id=int(current_user.id),
-                                )
-                        except SQLAlchemyError:
-                            current_app.logger.exception('Ansible source connection registration failed.')
-                            _ansible_registration_feedback(
-                                event_type='ansible_source_registration_failed',
-                                status='error',
-                                title='Ansible Source Registration Failed',
-                                message='Unable to commit the connection. Review the registry and retry.',
-                            )
-                        except ValueError as exc:
-                            duplicate = str(exc) == 'An automation connection with this name already exists.'
-                            _ansible_registration_feedback(
-                                event_type='ansible_source_registration_rejected',
-                                status='warning',
-                                title='Ansible Source Registration Rejected',
-                                message=(
-                                    'An automation connection with this name already exists. Choose another name.'
-                                    if duplicate
-                                    else 'Configuration changed, has dependent evidence, or failed source policy. '
-                                    'Reload the connection and review before retrying.'
-                                ),
-                            )
-                        else:
-                            record_operational_activity(
-                                user_id=int(current_user.id),
-                                event_type=(
-                                    'ansible_source_connection_updated'
-                                    if scope
-                                    else 'ansible_source_connection_registered'
-                                ),
-                                status='success',
-                                title='Ansible Source Connection Updated'
-                                if scope
-                                else 'Ansible Source Connection Registered',
-                                message='Git source was checked; remote execution and provider readiness are not enabled.',
-                                action_url=url_for('integrations.ansible_connection_detail', instance_id=connection.id),
-                                action_label='Open Ansible Connection',
-                                action_icon='workflow',
-                                metadata={'provider': 'ansible', 'instance_id': connection.id},
-                                queue_feedback=True,
-                            )
-                            return redirect(
-                                url_for('integrations.ansible_connection_detail', instance_id=connection.id)
-                            )
+                    if response is not None:
+                        return response
     return render_template(
         'integrations/orchestration/configuration_automation/providers/ansible/form.html',
         form=form,
         source_test_proof=proof,
         configure_mode=connection is not None,
         edit_allowed=editable,
+        ee_reference_only=ee_reference_only,
         configuration_scope=scope,
         approved_source_revision=SOURCE_CANDIDATE_SHA,
         connection=connection,
@@ -400,39 +415,7 @@ def _ansible_source_form(connection: IntegrationInstance | None = None) -> Respo
 @permission_required('integrations.manage')
 def ansible_connection_detail(instance_id: int) -> ResponseReturnValue:
     """Four reusable provider tabs; only committed facts, no host/provider calls."""
-    connection = get_connection(instance_id)
-    if connection is None:
-        abort(404)
-    jobs, pagination = connection_jobs(
-        connection,
-        page=request.args.get('page', 1, type=int) or 1,
-        per_page=request.args.get('per_page', 5, type=int) or 5,
-    )
-    inventory_targets, inventory_pagination = bound_kubernetes_targets(
-        connection,
-        page=request.args.get('inventory_page', 1, type=int) or 1,
-        per_page=request.args.get('inventory_per_page', 5, type=int) or 5,
-    )
-    template = (
-        'integrations/orchestration/configuration_automation/providers/ansible/_detail_inventory.html'
-        if is_htmx_request() and htmx_target() == 'ansible-inventory-registry'
-        else 'integrations/orchestration/configuration_automation/providers/ansible/detail.html'
-    )
-    review_context = committed_automation_review_context(connection)
-    return render_template(
-        template,
-        connection=connection,
-        source=connection.metadata_json or {},
-        source_posture=source_validation_posture(connection),
-        **review_context,
-        can_generate_review_plan=bool(
-            connection.enabled and getattr(current_user, 'has_permission', lambda _: False)('jobs.execute')
-        ),
-        jobs=jobs,
-        pagination=pagination,
-        inventory_targets=inventory_targets,
-        inventory_pagination=inventory_pagination,
-    )
+    return _render_ansible_connection_detail(instance_id)
 
 
 @integrations_bp.post('/ansible/connections/<int:instance_id>/plan-review')
@@ -489,7 +472,15 @@ def ansible_plan_review(instance_id: int) -> ResponseReturnValue:
         queue_feedback=True,
         delivery_policy=OperationalDeliveryPolicy.AUDIT_ONLY,
     )
-    return redirect(url_for('integrations.ansible_connection_detail', instance_id=connection.id) + '#validation')
+    return redirect(
+        url_for(
+            'integrations.ansible_connection_detail',
+            instance_id=connection.id,
+            tab='validation',
+            validation_view='preflight',
+        )
+        + '#validation'
+    )
 
 
 @integrations_bp.post('/ansible/connections/<int:instance_id>/validate-source')
@@ -529,7 +520,7 @@ def ansible_revalidate_source(instance_id: int) -> ResponseReturnValue:
         state = 'warning'
         message = str(exc)
         event_type = 'ansible_source_revalidation_blocked'
-    record_operational_activity(
+    feedback = record_operational_activity(
         user_id=int(current_user.id),
         event_type=event_type,
         status=state,
@@ -539,8 +530,10 @@ def ansible_revalidate_source(instance_id: int) -> ResponseReturnValue:
         action_label='Review Validation',
         action_icon='scan-search',
         metadata={'provider': 'ansible', 'instance_id': instance_id},
-        queue_feedback=True,
+        queue_feedback=not is_htmx_request(),
     )
+    if is_htmx_request():
+        return _render_ansible_connection_detail(instance_id, operation_feedback=feedback)
     return redirect(url_for('integrations.ansible_connection_detail', instance_id=instance_id) + '#validation')
 
 

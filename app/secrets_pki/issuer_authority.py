@@ -216,6 +216,23 @@ def resolve_deployment_authority(scope: CredentialIssuerScope, *, now: datetime)
     return DeploymentAuthority(scope, transit, owner, checker, issued, expires, evidence_ref)
 
 
+def resolve_deployment_reference(deployment_ref: str, *, now: datetime) -> DeploymentAuthority | None:
+    """Resolve an opaque selector through the existing independent signed authority."""
+    if not _digest(deployment_ref):
+        return None
+    result = _signed_payload(f'deployment-{deployment_ref}.json', _DEPLOYMENT_SCHEMA, now)
+    if result is None:
+        return None
+    fields = result[0].get('scope')
+    if not isinstance(fields, dict) or fields.get('deployment_ref') != deployment_ref:
+        return None
+    try:
+        scope = CredentialIssuerScope(**fields)
+        return resolve_deployment_authority(scope, now=now)
+    except (TypeError, ValueError, AttributeError):
+        return None
+
+
 def _challenge_window_current(expected: IssuerPossessionChallenge, now: datetime) -> bool:
     """Reject malformed or expired challenge context before resolving authority."""
     return not (
