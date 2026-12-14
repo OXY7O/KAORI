@@ -15,6 +15,7 @@ def test_onboarding_reuses_shared_kaori_components_not_new_css() -> None:
     landing = _source('app/templates/integrations/source_control/github/index.html')
     form = _source('app/templates/integrations/source_control/github/form.html')
     workspace = _source('app/templates/integrations/partials/_domain_workspace.html')
+    actions = _source('app/templates/integrations/components/_provider_workspace_actions.html')
     provider_hero = _source('app/templates/integrations/components/_provider_frontpage.html')
     assert 'provider_front.hero(' in landing
     assert 'components/page_hero.html' in provider_hero
@@ -23,7 +24,9 @@ def test_onboarding_reuses_shared_kaori_components_not_new_css() -> None:
     assert 'integrations/components/_workspace.html' in form
     assert 'integration_ui.section_shell_classes()' in form
     assert "domain.key == 'source_control'" in workspace
-    assert "url_for('integrations.choose_integration_provider', integration_type=item.key)" in workspace
+    assert 'integrations/components/_provider_workspace_actions.html' in workspace
+    assert 'provider_workspaces.render(domain, integration_types,' in workspace
+    assert "url_for('integrations.choose_integration_provider', integration_type=item.key)" in actions
     kernel = _source('app/integrations/source_control/source_control/providers/github/kernel_contract.py')
     assert "workspace_endpoint='github_source.index'" in kernel
     assert '<style' not in landing and '<style' not in form
