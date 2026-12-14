@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
-from typing import Literal
+from typing import Literal, TypeGuard
 
 _NAME = re.compile(r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?')
 
@@ -38,7 +38,7 @@ class ProvisionApplyOutcomeStream:
         self._qualified = False
         self._closed = False
 
-    def _count_map(self, value: object) -> bool:
+    def _count_map(self, value: object) -> TypeGuard[dict[str, int]]:
         return (
             type(value) is dict
             and len(value) <= len(self._targets)
@@ -52,7 +52,13 @@ class ProvisionApplyOutcomeStream:
         processed, ok, changed, failures, dark = (
             value.get(name) for name in ('processed', 'ok', 'changed', 'failures', 'dark')
         )
-        if not all(self._count_map(items) for items in (processed, ok, changed, failures, dark)):
+        if not (
+            self._count_map(processed)
+            and self._count_map(ok)
+            and self._count_map(changed)
+            and self._count_map(failures)
+            and self._count_map(dark)
+        ):
             return False
         if set(processed) != self._targets or any(count != 1 for count in processed.values()):
             return False
