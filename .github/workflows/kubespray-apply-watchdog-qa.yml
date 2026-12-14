@@ -1,0 +1,28 @@
+name: Kubespray apply deadline QA
+on:
+  push:
+    branches:
+      - kaori/task-4801-apply-watchdog-qa-20261215
+permissions: {}
+jobs:
+  watchdog:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - name: Verify exact-source watchdog contract
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = OXY7O/KAORI
+          git init -q qa
+          cd qa
+          git fetch --quiet --depth=1 "https://github.com/$GITHUB_REPOSITORY.git" "$GITHUB_SHA"
+          git checkout --quiet --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test -f app/infrastructure_automation/kubernetes/provision_watchdog.py
+          python3 -m venv "$RUNNER_TEMP/watchdog-venv"
+          . "$RUNNER_TEMP/watchdog-venv/bin/activate"
+          python -m pip install --quiet --disable-pip-version-check -r requirements/dev.txt
+          python -m pytest -q tests/integrations/test_kubespray_provision_watchdog_4801.py
+          ruff check app/infrastructure_automation/kubernetes/provision_watchdog.py tests/integrations/test_kubespray_provision_watchdog_4801.py
+          ruff format --check app/infrastructure_automation/kubernetes/provision_watchdog.py tests/integrations/test_kubespray_provision_watchdog_4801.py
