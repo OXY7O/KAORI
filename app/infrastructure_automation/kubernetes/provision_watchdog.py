@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from math import isfinite
+from time import monotonic
+from typing import Never
 
 from app.infrastructure_automation.kubernetes.provision_runner_profile import PROVISION_RUNNER_JOB_SECONDS
+from app.infrastructure_automation.remote_execution_watchdog import _require_namespace_init, _run_namespace_child
 from app.infrastructure_automation.source import AutomationPilotDenied
 
 
@@ -47,3 +51,14 @@ def provision_watchdog_window(*, expires_at: datetime, wall: datetime, started: 
     if not isfinite(deadline) or deadline <= started:
         raise AutomationPilotDenied('Kubespray watchdog window is unqualified')
     return ProvisionWatchdogWindow(started=started, deadline=deadline, expires_at=expires_at)
+
+def _run_provision_watchdog(run: Callable[[], int], *, expires_at: datetime) -> Never:
+    """Enforce time bounds from the disposable namespace init.
+
+    The caller owns grant validation, per-run isolation, and hard outer
+    teardown. The child still rechecks durable claim and revocation.
+    Exiting this namespace does not certify remote process cessation.
+    """
+    _require_namespace_init()
+    window = provision_watchdog_window(expires_at=expires_at, wall=datetime.now(UTC), started=monotonic())
+    _run_namespace_child(run, active=lambda: window.live(wall=datetime.now(UTC), tick=monotonic()))
