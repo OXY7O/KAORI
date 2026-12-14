@@ -236,7 +236,8 @@ jobs:
           umask 077
           cd "$RUNNER_TEMP/kaori-vm-lab"
           stage="$RUNNER_TEMP/kubespray-offline-package-stage"
-          lab="kaori-bootstrap-$"
+          lab="kaori-bootstrap-$$"
+          mux=""
           dispose() {
             if [ -n "${lab_ticker:-}" ]; then
               kill "$lab_ticker" 2>/dev/null || true
@@ -250,7 +251,8 @@ jobs:
               sudo kill -KILL "$pid" 2>/dev/null || true
             done
             sudo ip netns del "$lab" 2>/dev/null || true
-            rm -rf -- "$mux" "$stage" "$RUNNER_TEMP/kaori-install-payloads" repo release.key bootstrap.tar bootstrap.sha client client.pub known_hosts host-*.key host-*.key.pub seed-*.img user-*.yaml net-*.yaml disk-*.qcow2 serial-*.log
+            if [ -n "$mux" ]; then rm -rf -- "$mux"; fi
+            rm -rf -- "$stage" "$RUNNER_TEMP/kaori-install-payloads" repo release.key bootstrap.tar bootstrap.sha client client.pub known_hosts host-*.key host-*.key.pub seed-*.img user-*.yaml net-*.yaml disk-*.qcow2 serial-*.log
           }
           available=$(awk '/^MemAvailable:/{print $2}' /proc/meminfo)
           free=$(df -B1 --output=avail . | tail -n 1)
@@ -259,8 +261,11 @@ jobs:
           ssh-keygen -q -t ed25519 -N '' -f client
           user_id=$(id -u); group_id=$(id -g)
           host_home=$PWD
-          sudo ip netns add "$lab"
           trap dispose EXIT
+          mux="$(mktemp -d /tmp/kaori-mux.XXXXXX)"
+          test "$(stat -c %a "$mux")" = 700
+          printf "private_ssh_socket_directory_ready\n"
+          sudo ip netns add "$lab"
           sudo ip -n "$lab" link set lo up
           sudo ip -n "$lab" link add testbridge type bridge
           sudo ip -n "$lab" addr add 172.31.251.1/24 dev testbridge
