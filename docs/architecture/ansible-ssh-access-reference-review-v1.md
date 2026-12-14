@@ -489,3 +489,62 @@ native exact-version reader belongs to the Secrets & PKI domain service at
 adapters and independently resolved issuer authority without a reverse domain dependency.
 It remains unregistered and cannot independently authorize credential use. The composed
 metadata-only deployment resolver does not acquire material or grant execution permission.
+
+### Disabled source-only access preparation (maintainer decision, #5184/#5185/#4801)
+
+The disabled non-production connection must not depend on enabled-only
+access review before independent runtime admission. The maintainer approved
+a separate preparation path on 2026-12-13. Reuse the canonical local
+credential approval and independent console trust revision writers under
+the existing explicit development PostgreSQL transaction gate. Only the
+exact source-only predicate may qualify the preparation proof; the
+existing enabled-only evidence and access readers retain their original
+scope. The canonical local active grant is approval evidence for the
+local facts operation, not remote material delivery or runtime admission.
+Remote credential records remain draft. Maker/checker, issuer custody,
+typed version proof, signed console evidence, latest revisions, expiry,
+revocation, overlap checks and mandatory audit remain required. No new
+role, lifecycle status, secret storage or signing authority.
+
+Use a distinct source-only access fingerprint for activation preparation
+and the rollback-only credential replacement/readback path. Do not reuse
+that fingerprint as enabled runtime evidence. No connection enablement,
+public approval writer, worker dispatch or cluster mutation is admitted.
+Real independent issuer and console custody and authenticated checker
+ceremony remain prerequisites. Prior activation-request fingerprints
+must be rederived; stale receipts cannot be reused.
+
+The subsequent local checker workflow exposes only the exact disabled
+development preparation services to an authenticated independent checker,
+with explicit existing permissions, recent fresh KAORI session, CSRF and
+canonical revision validation. It is unavailable outside the existing local
+review gate. No general-purpose administrative or production approval route,
+caller-selected checker identity, proof upload or material access is exposed.
+
+### Local internal OpenBao issuer preparation workflow (#5245)
+
+The functional local pilot exposes the existing issuer grant and enrollment
+writers only under explicit development security review and the already
+selected internal OpenBao automation inventory scope. A deployment reference
+selects a current independently signed deployment receipt; the browser
+cannot supply provider endpoint, namespace, mount, actor identity or public
+key. Existing explicit role and exact issuer grant checks remain mandatory.
+The signed deployment owner/checker determine the grant subjects. A fresh
+authenticated KAORI session and CSRF are required for writes; native
+inspection requests require HTTPS, use the transient bounded operator token
+only for that request, and never persist or echo it. The application presents
+the canonical pending possession statement for the independent operator to
+sign outside KAORI; only the existing verifier consumes the challenge.
+No signing, provider mutation, authority publication or credential material
+retrieval is implemented. The existing independent deployment/custody and
+typed version evidence contracts remain unchanged. This is not a production
+issuer administration interface or runtime admission.
+
+The local runtime preparation workflow connects the canonical activation
+request and acknowledgement ledgers to authenticated maker/checker
+submissions. An opaque selection fingerprint binds a new request to its
+reviewed source, inventory, host registry and prepared access; the writer
+requalifies it under the existing security transaction. The participant-only
+handoff contains current canonical request and acknowledgement inputs for
+independent measurement and runtime admission. It does not choose worker
+identity, manufacture receipts or convey transport/dispatch authority.

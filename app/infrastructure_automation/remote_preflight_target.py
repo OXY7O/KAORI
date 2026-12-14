@@ -19,7 +19,10 @@ from app.infrastructure_automation.host_registry import preview_inventory_intent
 from app.infrastructure_automation.kubernetes.inventory_document import is_source_only_inventory_preparation
 from app.infrastructure_automation.kubernetes.inventory_receipt import committed_inventory_receipt_review
 from app.infrastructure_automation.kubernetes.source_policy import committed_source_state
-from app.infrastructure_automation.remote_access_evidence import review_remote_access_evidence
+from app.infrastructure_automation.remote_access_evidence import (
+    review_remote_access_evidence,
+    review_source_only_access_preparation,
+)
 from app.infrastructure_automation.remote_preflight_facts import RemoteFactsTarget
 from app.models.automation import AutomationInventoryAssignment
 from app.models.integration import IntegrationInstance
@@ -184,8 +187,9 @@ def _evaluate_remote_preflight_target(
     members = []
     targets = []
     expiries = [now + timedelta(minutes=15)]
+    access_reader = review_source_only_access_preparation if source_only else review_remote_access_evidence
     for assignment in assignments:
-        access = review_remote_access_evidence(
+        access = access_reader(
             actor_user_id=actor_id, connection_id=connection_id, assignment_id=assignment.id, now=now
         )
         if access is None or access.execution_authorized is not False or access.expires_at <= now:

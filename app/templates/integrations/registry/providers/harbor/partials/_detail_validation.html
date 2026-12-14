@@ -1,3 +1,4 @@
+{% import "components/action_button.html" as action_button %}
 {% import "components/info_tip.html" as info_tip %}
 {% import "integrations/components/_provider_detail_posture.html" as provider_detail_posture %}
 {% import "components/connection_validation_header.html" as connection_validation_header %}
@@ -74,14 +75,7 @@
               hx-disabled-elt="button"
               hx-indicator="#harbor-validation-loading">
             {% if csrf_token is defined %}<input type="hidden" name="csrf_token" value="{{ csrf_token() }}">{% endif %}
-            <button type="submit"
-                    {% if validation_job and validation_job.is_active %}disabled{% endif %}
-                    class="inline-flex h-10 items-center justify-center gap-2 rounded-lg bg-kaori-primary px-4 text-sm font-semibold text-white transition hover:bg-kaori-primary-hover disabled:cursor-wait disabled:opacity-70">
-                <i data-lucide="{{ 'loader-circle' if validation_job and validation_job.is_active else 'scan-line' }}"
-                   class="h-4 w-4{% if validation_job and validation_job.is_active %} animate-spin{% endif %}"
-                   aria-hidden="true"></i>
-                {{ "Validation Running" if validation_job and validation_job.is_active else "Run Full Validation" }}
-            </button>
+            {{ action_button.validation_submit(active=validation_job and validation_job.is_active) }}
         </form>
     {% endcall %}
     {{ validation_poller.render(validation_job and validation_job.is_active,

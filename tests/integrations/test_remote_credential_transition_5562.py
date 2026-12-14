@@ -83,9 +83,9 @@ def pair(monkeypatch):
     state = SimpleNamespace(
         now=now, policies=policies, targets=targets, revisions=revisions, local=local, remote=remote, access=access
     )
-    monkeypatch.setattr(service, 'review_current_credential_grant', lambda **kwargs: state.local)
-    monkeypatch.setattr(service, 'review_remote_credential_draft', lambda **kwargs: state.remote)
-    monkeypatch.setattr(service, 'review_remote_access_evidence', lambda **kwargs: state.access)
+    monkeypatch.setattr(service, 'review_source_only_credential_grant', lambda **kwargs: state.local)
+    monkeypatch.setattr(service, 'review_source_only_remote_credential_draft', lambda **kwargs: state.remote)
+    monkeypatch.setattr(service, 'review_source_only_access_preparation', lambda **kwargs: state.access)
     monkeypatch.setattr(service, '_latest_revision', revisions.get)
     monkeypatch.setattr(
         service,

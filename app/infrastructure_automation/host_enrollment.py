@@ -215,3 +215,8 @@ def retire_host_for_connection(
         db.session.rollback()
         raise
     return host
+
+
+def rollback_host_inventory_transaction() -> None:
+    """Reset failed inventory work before recording separate operational feedback."""
+    db.session.rollback()

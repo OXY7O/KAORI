@@ -258,7 +258,18 @@ def test_level_three_integrated_workspace_tabs_do_not_float() -> None:
     assert 'content_tabs.render_links(' not in layout
     assert 'data-kaori-tab-variant="integrated-workspace-server"' in workspace_tabs
     assert 'w-full min-w-0 overflow-x-auto' in workspace_tabs
-    assert 'border-kaori-primary bg-kaori-soft text-kaori-primary-dark dark:text-kaori-accent' in workspace_tabs
+    # Header peers use the approved minimal focus; local and modal tabs retain their underline.
+    from jinja2 import Environment
+
+    component = Environment(autoescape=True).from_string(workspace_tabs).module
+    header = str(component.header_active_classes()).strip().split()
+    local = str(component.active_classes()).strip().split()
+    modal = str(component.active_classes(True)).strip().split()
+    assert header == ['bg-kaori-soft', 'text-kaori-primary-dark', 'dark:text-kaori-accent']
+    assert local == ['border-kaori-primary', *header]
+    assert modal == ['border-kaori-primary', 'text-kaori-primary-dark', 'dark:text-kaori-accent']
+    assert 'border-b-2' not in str(component.header_item_classes())
+    assert 'border-b-2' in str(component.item_classes())
     assert 'border-transparent text-content-secondary hover:bg-surface-hover' in workspace_tabs
     assert 'workspace_tabs.header_band_classes()' in layout
     assert 'data-kaori-page-navigation-header' in layout

@@ -1,0 +1,129 @@
+{% extends "layouts/app.html" %}
+{% import "components/page_hero.html" as page_hero %}
+{% import "components/action_button.html" as action_button %}
+{% import "components/table.html" as table_ui %}
+{% block title %}Local Credential Issuer Preparation · KAORI{% endblock title %}
+{% block dashboard_content %}
+    <div class="space-y-6">
+        <section class="{{ page_hero.shell_classes() }}">
+            <div class="{{ page_hero.layout_classes() }}">
+                <div class="{{ page_hero.content_classes() }}">
+                    {% call page_hero.intro('shield-check', 'Secrets & PKI', 'key-round') %}
+                        <h1 class="{{ page_hero.title_classes() }}">Local Credential Issuer Preparation</h1>
+                        <p class="mt-2 {{ page_hero.description_classes() }}">Review OpenBao issuer enrollment. No credential use or execution.</p>
+                    {% endcall %}
+                </div>
+            </div>
+        </section>
+        <section class="{{ table_ui.block_classes() }} p-5 space-y-4">
+            <form method="get"
+                  action="{{ url_for('secrets_pki.issuer_preparation') }}"
+                  class="space-y-3">
+                <label for="deployment-ref"
+                       class="text-sm font-semibold text-content-primary">Independent Deployment Reference</label>
+                <input id="deployment-ref"
+                       name="deployment_ref"
+                       type="text"
+                       value="{{ deployment_ref }}"
+                       required
+                       maxlength="64"
+                       pattern="[a-f0-9]{64}"
+                       class="w-full rounded-lg border border-outline-default bg-surface-default p-2 text-content-primary">
+                <button type="submit" class="{{ action_button.classes('secondary') }}">Review Deployment</button>
+            </form>
+            {% if message %}<p role="alert" class="text-sm text-content-secondary">{{ message }}</p>{% endif %}
+            {% if projection %}
+                <p class="text-sm text-content-secondary">Issuer state: {{ projection.state|replace('_', ' ') |title }} · Revision {{ projection.revision }}</p>
+                {% if not fresh %}
+                    <p role="status" class="text-sm text-content-secondary">Sign in again before submitting a decision.</p>
+                {% endif %}
+                {% if projection.admin and fresh %}
+                    {% for operation, label in [('grant_owner', 'Request Owner Grant'), ('grant_checker', 'Request Checker Grant'), ('grant_revoker', 'Request Revoker Grant')] %}
+                        <form method="post"
+                              action="{{ url_for('secrets_pki.issuer_preparation') }}">
+                            {{ form.csrf_token }}
+                            <input type="hidden" name="deployment_ref" value="{{ deployment_ref }}">
+                            <input type="hidden" name="operation" value="{{ operation }}">
+                            <button type="submit" class="{{ action_button.classes('secondary') }}">{{ label }}</button>
+                        </form>
+                    {% endfor %}
+                {% endif %}
+                {% for grant in projection.grants %}
+                    <div class="border-t border-outline-default py-3">
+                        <p class="text-sm text-content-primary">{{ grant.permission }} · Principal {{ grant.principal }} · {{ grant.state|title }} · Revision {{ grant.revision }}</p>
+                        <p class="text-xs text-content-secondary">Expires {{ grant.expires }}</p>
+                        {% if fresh and grant.approve %}
+                            <form method="post"
+                                  action="{{ url_for('secrets_pki.issuer_preparation') }}">
+                                {{ form.csrf_token }}
+                                <input type="hidden" name="deployment_ref" value="{{ deployment_ref }}">
+                                <input type="hidden" name="operation" value="grant_approve">
+                                <input type="hidden" name="policy_id" value="{{ grant.id }}">
+                                <input type="hidden" name="revision" value="{{ grant.revision }}">
+                                <button type="submit" class="{{ action_button.classes('secondary') }}">Approve Scoped Grant</button>
+                            </form>
+                        {% endif %}
+                    </div>
+                {% endfor %}
+                {% if projection.challenge %}
+                    <h2 class="text-sm font-semibold text-content-primary">Pending Possession Statement</h2>
+                    <p class="text-xs text-content-secondary">Expires {{ projection.challenge.expires }}. Independent provider signing and custody evidence are required.</p>
+                    <textarea readonly
+                              rows="8"
+                              aria-label="Canonical possession statement"
+                              class="w-full rounded-lg border border-outline-default bg-surface-default p-2 font-mono text-xs text-content-primary">{{ projection.challenge.statement }}</textarea>
+                {% endif %}
+                {% if fresh and projection.revoker and projection.state in ('draft', 'active') %}
+                    <form method="post"
+                          action="{{ url_for('secrets_pki.issuer_preparation') }}">
+                        {{ form.csrf_token }}
+                        <input type="hidden" name="deployment_ref" value="{{ deployment_ref }}">
+                        <input type="hidden" name="revision" value="{{ projection.revision }}">
+                        <input type="hidden" name="operation" value="revoke">
+                        <button type="submit" class="{{ action_button.classes('critical') }}">Revoke Issuer Revision</button>
+                    </form>
+                {% endif %}
+                {% if not secure and (projection.owner or projection.checker) %}
+                    <p role="status" class="text-sm text-content-secondary">HTTPS is required for the transient inspection token.</p>
+                {% endif %}
+                {% if fresh and secure and ((projection.owner and projection.state in ('not_recorded', 'revoked')) or (projection.checker and projection.challenge)) %}
+                    <form method="post"
+                          action="{{ url_for('secrets_pki.issuer_preparation') }}"
+                          autocomplete="off"
+                          class="space-y-3">
+                        {{ form.csrf_token }}
+                        <input type="hidden" name="deployment_ref" value="{{ deployment_ref }}">
+                        <input type="hidden" name="revision" value="{{ projection.revision }}">
+                        <input type="hidden"
+                               name="operation"
+                               value="{{ 'approve' if projection.challenge else 'enroll' }}">
+                        <label for="inspection-token"
+                               class="text-sm font-semibold text-content-primary">Transient Inspection Token</label>
+                        <input id="inspection-token"
+                               name="inspection_token"
+                               type="password"
+                               required
+                               maxlength="4096"
+                               autocomplete="off"
+                               class="w-full rounded-lg border border-outline-default bg-surface-default p-2 text-content-primary">
+                        {% if projection.challenge %}
+                            <input type="hidden"
+                                   name="challenge"
+                                   value="{{ projection.challenge.digest }}">
+                            <label for="issuer-signature"
+                                   class="text-sm font-semibold text-content-primary">Native Versioned Signature</label>
+                            <input id="issuer-signature"
+                                   name="signature"
+                                   type="text"
+                                   required
+                                   maxlength="512"
+                                   autocomplete="off"
+                                   class="w-full rounded-lg border border-outline-default bg-surface-default p-2 text-content-primary">
+                        {% endif %}
+                        <button type="submit" class="{{ action_button.classes('primary') }}">{{ 'Approve Issuer' if projection.challenge else 'Request Enrollment Challenge' }}</button>
+                    </form>
+                {% endif %}
+            {% endif %}
+        </section>
+    </div>
+{% endblock dashboard_content %}

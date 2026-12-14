@@ -22,7 +22,9 @@ from app.infrastructure_automation.host_access_reference import (
     assess_scoped_host_access_references,
 )
 from app.infrastructure_automation.host_enrollment import get_scoped_host_assignment, host_revision
+from app.infrastructure_automation.kubernetes.inventory_document import is_source_only_inventory_preparation
 from app.infrastructure_automation.provider_operations import local_inventory_deployment_ref
+from app.infrastructure_automation.security_review import begin_security_review_transaction
 from app.models.automation import AutomationHostAccessBinding
 from app.models.integration import IntegrationInstance
 from app.models.scope_access import ScopeAccessPolicy
@@ -203,22 +205,29 @@ def _selected_version(representation: SecretProviderRepresentation, expected_ver
     return version
 
 
-def record_host_access_reference(*, actor_id: int, intent: HostAccessBindingIntent) -> HostAccessReferenceReview:
+def record_host_access_reference(
+    *, actor_id: int, intent: HostAccessBindingIntent, allow_source_only_preparation: bool = False
+) -> HostAccessReferenceReview:
     """Own the transaction: verify canonical scope, stage audit, commit or deny.
 
     Create-only metadata selection; no replacement, grant, secret-use policy
-    or trusted host-key verification. No HTTP caller is enabled in this slice.
+    or trusted host-key verification. Explicit source-only preparation is
+    local-security-review gated; no HTTP caller is enabled in this slice.
     """
     committed = False
     try:
-        if not _valid_intent(intent, actor_id):
+        if not _valid_intent(intent, actor_id) or type(allow_source_only_preparation) is not bool:
             raise _deny()
+        if allow_source_only_preparation:
+            begin_security_review_transaction()
         _require_actor(actor_id)
         instant = datetime.now(UTC)
         policy = _require_scope(actor_id, intent.scope_ref, instant)
         connection = db.session.get(IntegrationInstance, intent.connection_id, with_for_update=True)
         assignment = get_scoped_host_assignment(intent.connection_id, intent.host_id, lock=True)
         if connection is None or assignment is None or host_revision(assignment) != intent.expected_host_revision:
+            raise _deny()
+        if allow_source_only_preparation and not is_source_only_inventory_preparation(connection):
             raise _deny()
         if db.session.get(AutomationHostAccessBinding, assignment.id) is not None:
             raise _deny()
@@ -254,6 +263,7 @@ def record_host_access_reference(*, actor_id: int, intent: HostAccessBindingInte
                 provider_deployment_ref=deployment_ref,
             ),
             host_key_digest=intent.host_key_digest,
+            allow_source_only_preparation=allow_source_only_preparation,
         )
         if review.state != 'references_recorded' or review.fingerprint is None:
             raise _deny()

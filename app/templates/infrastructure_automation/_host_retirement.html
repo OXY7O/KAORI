@@ -1,0 +1,84 @@
+{% import "components/action_button.html" as action_button %}
+{% import "components/form_field.html" as form_field %}
+{% import "components/details/_detail_content.html" as detail_ui %}
+{% import "components/operational_callout.html" as operational_callout %}
+<dialog id="automation-host-retirement-{{ host.id }}"
+        data-kaori-native-dialog
+        data-kaori-dialog-reset-forms
+        aria-labelledby="automation-host-retirement-title-{{ host.id }}"
+        aria-describedby="automation-host-retirement-description-{{ host.id }}"
+        class="kaori-native-dialog m-auto w-[calc(100vw-1.5rem)] max-w-3xl overflow-hidden rounded-2xl border border-outline-default bg-surface-card p-0 shadow-2xl sm:w-[calc(100vw-3rem)]">
+    <section class="flex max-h-[calc(100dvh-2rem)] min-h-0 flex-col overflow-hidden">
+        <header class="shrink-0 border-b border-outline-subtle bg-surface-card px-5 py-4 sm:px-6">
+            <div class="flex items-start justify-between gap-3">
+                <div class="flex min-w-0 items-start gap-3">
+                    <span class="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-status-critical-soft text-status-critical-text"
+                          aria-hidden="true">
+                        <i data-lucide="archive-x" class="h-5 w-5"></i>
+                    </span>
+                    <div class="min-w-0">
+                        <h2 id="automation-host-retirement-title-{{ host.id }}"
+                            tabindex="-1"
+                            autofocus
+                            class="text-lg font-semibold leading-6 text-content-primary">Retire Linux Host?</h2>
+                        <p id="automation-host-retirement-description-{{ host.id }}"
+                           class="mt-1 break-words text-sm leading-5 text-content-secondary">Review the inventory membership before confirming retirement.</p>
+                    </div>
+                </div>
+                <button type="button"
+                        data-kaori-dialog-close
+                        class="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-outline-default bg-surface-card text-content-muted transition-colors hover:border-brand-outline hover:bg-kaori-soft hover:text-kaori-primary-dark focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-outline-focus"
+                        aria-label="Close Retire Host confirmation">
+                    <i data-lucide="x" class="h-4 w-4" aria-hidden="true"></i>
+                </button>
+            </div>
+        </header>
+        <form method="post"
+              action="{{ url_for('platform_operations.infrastructure_automation_hosts.retire', connection_id=connection.id, host_id=host.id) }}"
+              class="flex min-h-0 flex-1 flex-col"
+              autocomplete="off">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <input type="hidden" name="expected_revision" value="{{ host.revision }}">
+            <div class="min-h-0 flex-1 space-y-5 overflow-y-auto bg-surface-page p-5 sm:p-6">
+                <section aria-label="Selected Host">
+                    <h3 class="mb-3 text-sm font-semibold text-content-primary">Selected Host</h3>
+                    {{ detail_ui.evidence_grid([('Host Name', host.name, 'Linux Host') , ('Connection', connection.name, connection.environment | environment_name), ('Management Endpoint', host.address ~ ':' ~ host.ssh_port, 'Private IPv4 · SSH'), ('Inventory Role', host.role | replace('_', ' ') | title, 'Committed membership')], columns=2, compact=false) }}
+                </section>
+                {{ operational_callout.render('Retirement Impact', 'Retires inventory only; audit retained, host unchanged; re-review Plans.', icon='shield-alert', tone='warning', variant='semantic', compact_message=true) }}
+                <section aria-label="Confirm Retirement"
+                         class="rounded-xl border border-outline-default bg-surface-card p-4">
+                    <h3 class="text-sm font-semibold text-content-primary">Confirm Retirement</h3>
+                    <p class="mt-1 break-words text-sm leading-5 text-content-secondary">
+                        Type <strong class="font-semibold text-content-primary">{{ host.name }}</strong> to confirm.
+                    </p>
+                    <div class="mt-3">
+                        <label for="retire-confirm-name-{{ host.id }}" class="block">{{ form_field.label_row("Confirm Host Name") }}</label>
+                        <input type="text"
+                               id="retire-confirm-name-{{ host.id }}"
+                               name="confirm_name"
+                               class="{{ form_field.input_classes() }}"
+                               placeholder="Enter host name"
+                               pattern="{{ host.name }}"
+                               required
+                               aria-describedby="retire-confirm-help-{{ host.id }}">
+                        <p id="retire-confirm-help-{{ host.id }}"
+                           class="mt-1 text-xs text-content-muted">The name must exactly match the committed host.</p>
+                    </div>
+                </section>
+            </div>
+            <footer class="flex shrink-0 flex-wrap items-center justify-end gap-3 border-t border-outline-subtle bg-surface-card px-5 py-4 sm:px-6"
+                    aria-label="Host Retirement Actions">
+                <button type="button"
+                        data-kaori-dialog-close
+                        class="{{ action_button.classes('secondary') }}">Cancel</button>
+                <button type="submit"
+                        class="{{ action_button.classes('critical') }}"
+                        data-operation-submit
+                        data-loading-label="Retiring Host">
+                    <i data-lucide="archive-x" class="h-4 w-4" aria-hidden="true"></i>
+                    <span data-operation-submit-label>Retire Host</span>
+                </button>
+            </footer>
+        </form>
+    </section>
+</dialog>

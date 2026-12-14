@@ -14,9 +14,19 @@ def test_minimum_validation_rbac_remains_modal() -> None:
 
     assert 'Minimum Validation RBAC Example' in source
     assert 'Open RBAC Examples' in source
-    assert 'x-teleport="body"' in source
-    assert 'role="dialog"' in source
-    assert 'aria-modal="true"' in source
+    dialog = read('app/templates/integrations/components/_record_detail_modal.html')
+    setup = read('app/templates/integrations/components/_provider_setup_reference.html')
+    controller = read('app/static/js/native_dialogs.js')
+
+    assert 'x-teleport="body"' not in source
+    assert 'record_modal.render(' in source
+    assert '<dialog id="{{ modal_id }}"' in dialog
+    assert 'aria-labelledby="{{ modal_id }}-title"' in dialog
+    assert 'aria-describedby="{{ modal_id }}-description"' in dialog
+    assert 'dialog.showModal()' in controller
+    assert "size='standard'" in source
+    assert 'setup_reference.navigation(' in source
+    assert 'modal=true' in setup
     assert 'data-kaori-rbac-modal-tabs' in source
     assert 'data-kaori-rbac-tabs-integrated' in source
     assert 'mb-4 rounded-xl border border-outline-subtle bg-surface-card' not in source
@@ -24,11 +34,11 @@ def test_minimum_validation_rbac_remains_modal() -> None:
     assert 'id="minimum-rbac-panel-secret"' in source
     assert "activeTab: 'baseline'" in source
     assert "activeTab === 'secret'" in source
-    assert 'components/workspace_tabs.html' in source
-    assert 'max-w-5xl' in source
+    assert 'components/workspace_tabs.html' in setup
+    assert 'max-w-5xl' in dialog
     assert 'data-kaori-rbac-modal-tab-panels' in source
-    assert 'max-h-[26rem]' in source
-    assert 'max-h-[22rem]' in source
+    assert 'max-h-[24rem] overflow-auto' in setup
+    assert 'setup_reference.example(' in source
     assert 'xl:grid-cols-2' not in source
     assert '<details' not in source
 

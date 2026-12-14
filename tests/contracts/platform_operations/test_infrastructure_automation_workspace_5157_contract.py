@@ -42,35 +42,55 @@ def test_automation_workspace_is_an_operations_center_capability():
     )
 
 
-def test_workspace_empty_state_renders_canonical_ui_without_provision_actions():
+def test_zero_connections_keep_navigation_and_hero_but_block_operational_content():
     app = create_app('testing')
+    principal = _principal()
     with app.test_request_context('/platform-operations/infrastructure-automation/'):
-        rendered = render_template(
-            PARTIAL,
-            active_tab='connections',
-            connections=[],
-            pagination=pagination_payload(build_pagination_window(total_items=0)),
-            selected_query='',
-            selected_connection_id=None,
-            total_connections=0,
-            details=None,
-            can_jobs=False,
-            can_inventory=False,
-        )
-    assert 'Ansible Connections' in rendered
-    assert 'No Ansible Connections' in rendered
-    assert 'data-kaori-canonical-registry-filter' in rendered
-    assert 'data-kaori-canonical-registry-footer' in rendered
-    assert 'data-kaori-info-tip-variant="guide"' in rendered
-    assert 'Setup Required' in rendered
-    assert 'Register Connection' in rendered
-    assert 'data-kaori-empty-state' in rendered
-    assert 'Cluster Mutation Not Admitted' not in rendered
-    assert 'data-kaori-infrastructure-automation-detail' not in rendered
-    assert 'name="per_page"' in rendered
-    assert 'value="5"' in rendered
-    assert '<form method="POST"' not in rendered
-    assert 'Run Kubespray' not in rendered
+        for tab, active_key in (
+            ('overview', 'overview'),
+            ('inventory', 'inventory'),
+            ('profiles', 'profiles'),
+            ('connections', 'profiles'),
+            ('patching', 'patching'),
+            ('lifecycle', 'plans'),
+            ('executions', 'runs-evidence'),
+            ('schedules', 'schedules'),
+            ('compliance', 'compliance'),
+        ):
+            rendered = render_template(
+                PARTIAL,
+                active_tab=tab,
+                total_connections=0,
+                selected_connection_id=None,
+                details=None,
+                current_user=principal,
+            )
+            assert 'data-kaori-page-navigation-header' in rendered
+            assert f'id="infrastructure-automation-nav-{active_key}"' in rendered
+            assert 'aria-current="page"' in rendered
+            assert 'Infrastructure Automation</h1>' in rendered
+            assert rendered.count('data-kaori-blocked-state') == 1
+            assert 'Connect Your First Automation Source' in rendered
+            assert 'Setup Required' in rendered
+            assert 'href="/integrations/ansible"' in rendered
+            assert 'Choose Automation Profile' in rendered
+            assert 'Register an automation source to access infrastructure automation workspaces.' in rendered
+            assert 'Kubespray' not in rendered
+            assert 'Kubernetes Lifecycle' not in rendered
+            assert 'Not Admitted' in rendered
+            for prohibited in (
+                'Automation Estate',
+                'Operational Oversight',
+                'No Automation Executions',
+                'data-kaori-automation-profiles',
+                'data-kaori-automation-planned',
+                'data-kaori-canonical-registry-filter',
+                'data-kaori-canonical-registry-footer',
+                'data-kaori-infrastructure-automation-detail',
+                'Run Kubespray',
+                '<form method="POST"',
+            ):
+                assert prohibited not in rendered
 
 
 def test_domain_read_model_preserves_provider_boundary_and_execution_denial():
@@ -100,8 +120,8 @@ def test_provider_inventory_evidence_is_permission_scoped_and_non_executable():
     projection = (ROOT / 'app/infrastructure_automation/kubernetes/inventory_receipt.py').read_text()
     template = (ROOT / 'app/templates/infrastructure_automation/_lifecycle_workspace.html').read_text()
     assert (
-        "'inventory_store': committed_inventory_receipt_review(selected).presentation() if can_inventory else None"
-        in workspace
+        "'inventory_store':committed_inventory_receipt_review(selected).presentation()ifaccess.can_inventoryelseNone"
+        in ''.join(workspace.split())
     )
     assert 'data-kaori-inventory-store-evidence' in template
     assert '{% if not details.can_inventory %}' in template
@@ -119,7 +139,8 @@ def test_remote_review_posture_is_jobs_permission_scoped_and_non_authorizing():
     projection = (ROOT / 'app/infrastructure_automation/remote_review_posture.py').read_text()
     template = (ROOT / 'app/templates/infrastructure_automation/_lifecycle_workspace.html').read_text()
     assert (
-        "'remote_review': committed_remote_review_posture(selected).presentation() if can_jobs else None" in workspace
+        "'remote_review':committed_remote_review_posture(selected).presentation()ifaccess.can_jobselseNone"
+        in ''.join(workspace.split())
     )
     assert '{% if details.can_jobs and details.remote_review %}' in template
     assert 'data-kaori-remote-review-evidence' in template
@@ -151,6 +172,10 @@ def test_filtered_connections_are_not_initial_setup():
             can_inventory=False,
         )
     assert 'No Matching Connections' in rendered
+    assert 'data-kaori-canonical-registry-filter' in rendered
+    assert 'data-kaori-canonical-registry-footer' in rendered
+    assert 'value="5"' in rendered
+    assert 'data-kaori-blocked-state' not in rendered
     assert 'No Results' in rendered
     assert 'Clear Filters' in rendered
     assert 'No Ansible Connections' not in rendered
@@ -189,11 +214,35 @@ def test_selected_source_only_connection_renders_lifecycle_only():
             'governance_verified_gates': 0,
             'governance_required_gates': 2,
             'next_review_requirement': 'Revalidate the exact approved source.',
+            'gates': [
+                {'title': f'Fixture Gate {index}', 'state': 'blocked', 'reason': f'Fixture evidence {index}'}
+                for index in range(1, 11)
+            ],
         },
         'plan': {'state': 'not_generated', 'description': 'No review-only Plan.'},
         'can_inventory': True,
-        'assets': {'is_empty': True, 'state': 'blocked'},
+        'assets': {
+            'is_empty': True,
+            'state': 'blocked',
+            'rows': [],
+            'pagination': pagination_payload(build_pagination_window(total_items=0)),
+        },
         'inventory_store': {'state': 'not_recorded', 'description': 'No provider receipt.', 'fingerprint': None},
+        'pilot_access': {
+            'reference_count': 3,
+            'rows': [
+                {
+                    'name': f'pilot-{index}',
+                    'role': 'control_plane' if index == 1 else 'worker',
+                    'reference': 'Recorded',
+                    'local_grant': 'No Current Record',
+                    'remote_grant': 'No Current Record',
+                    'trust': 'No Record',
+                }
+                for index in range(1, 4)
+            ],
+            'execution_authorized': False,
+        },
         'cluster_bindings': [],
         'can_jobs': True,
         'remote_review': {'tone': 'unknown', 'label': 'Not Recorded', 'description': 'No review receipt.'},
@@ -212,6 +261,21 @@ def test_selected_source_only_connection_renders_lifecycle_only():
             can_jobs=True,
             can_inventory=True,
         )
+        restricted = render_template(
+            PARTIAL,
+            active_tab='lifecycle',
+            connections=[connection],
+            pagination=pagination_payload(build_pagination_window(total_items=1)),
+            selected_query='',
+            selected_connection_id=11,
+            total_connections=1,
+            details=dict(details, can_jobs=False),
+            can_jobs=False,
+            can_inventory=True,
+        )
+    assert 'data-kaori-remote-review-evidence' not in restricted
+    assert 'No review receipt.' not in restricted
+    assert 'aria-label="Immutable Plan"' in restricted
     for label in (
         'Kubespray Fixture',
         'Validation Required',
@@ -225,6 +289,42 @@ def test_selected_source_only_connection_renders_lifecycle_only():
     assert 'Run Kubespray' not in rendered
     assert 'No Registered Hosts' not in rendered
     assert 'No Automation Executions' not in rendered
+    assert 'data-kaori-automation-lifecycle-posture' in rendered
+    assert 'automation-readiness-heading' in rendered
+    assert 'automation-readiness-gates-guide' in rendered
+    assert 'automation-readiness-evidence-heading' in rendered
+    assert 'data-kaori-table-header-actions' in rendered
+    assert rendered.count('scope="rowgroup"') == 3
+    assert 'Source &amp; Target' in rendered
+    assert 'Technical Evidence' in rendered
+    assert 'Execution Governance' in rendered
+    assert rendered.count('0/4 Ready') == 2
+    assert '0/2 Ready' in rendered
+    assert rendered.index('Source &amp; Target') < rendered.index('Fixture Gate 1')
+    assert rendered.index('Fixture Gate 4') < rendered.index('Technical Evidence')
+    assert rendered.index('Fixture Gate 8') < rendered.index('Execution Governance', rendered.index('Fixture Gate 8'))
+    assert rendered.count('Fixture evidence ') == 10
+    assert 'Fixture evidence 10' in rendered
+    assert 'Revalidate the exact approved source.' in rendered
+    assert 'View Inventory' in rendered
+    assert 'connection_id=11' in rendered
+    assert 'No review receipt.' in rendered
+    assert 'a' * 40 in rendered
+    assert 'data-kaori-pilot-access-progress' in rendered
+    assert '3/3 host references recorded' in rendered
+    assert 'data-kaori-pilot-access-summary' in rendered
+    assert rendered.count('0/3') == 3
+    assert 'Draft or active records' in rendered
+    assert 'Active records only' in rendered
+    assert 'No Current Record' in rendered
+    assert 'No Record' in rendered
+    assert (
+        rendered.index('aria-label="Immutable Git Source"')
+        < rendered.index('aria-label="Remote Preflight Review"')
+        < rendered.index('aria-label="Immutable Plan"')
+    )
+    assert 'pilot-3' in rendered
+    assert 'Execution Not Admitted' in rendered
 
 
 def test_automation_hero_uses_compact_description_and_three_metadata_items():
@@ -264,18 +364,49 @@ def test_tabs_preserve_scope_and_isolate_inventory_from_execution_history():
         'connection': connection,
         'repository': 'OXY7O/kaori-operations',
         'can_inventory': True,
-        'assets': {'is_empty': True, 'state': 'blocked'},
+        'assets': {
+            'is_empty': True,
+            'state': 'blocked',
+            'rows': [],
+            'pagination': pagination_payload(build_pagination_window(total_items=0)),
+        },
         'inventory_store': {'state': 'not_recorded', 'description': 'No provider receipt.', 'fingerprint': None},
         'cluster_bindings': [],
         'can_jobs': True,
         'jobs': [],
     }
     with app.test_request_context('/platform-operations/infrastructure-automation/'):
-        context = dict(total_connections=1, selected_connection_id=11, details=details)
+        details['source_state'] = 'checked'
+        context = dict(
+            total_connections=1,
+            selected_connection_id=11,
+            details=details,
+            pagination=pagination_payload(build_pagination_window(total_items=1)),
+            selected_query='',
+        )
         inventory = render_template(PARTIAL, active_tab='inventory', **context)
         executions = render_template(PARTIAL, active_tab='executions', **context)
     assert 'No Registered Hosts' in inventory
     assert 'No Cluster Associations' in inventory
+    assert 'Host Registry' in inventory
+    assert inventory.count('Register Host &amp; Role') == 1
+    assert 'data-kaori-table-header-actions' in inventory
+    assert 'automation-host-registry-guide' in inventory
+    assert 'data-kaori-automation-inventory-posture' in inventory
+    assert 'data-kaori-host-registration-onboarding' not in inventory
+    assert 'Before You Register' not in inventory
+    assert 'automation-hosts-heading' in inventory
+    assert 'automation-inventory-evidence-heading' in inventory
+    assert 'Source Checked' in inventory
+    assert 'No Provider Inventory Receipt' in inventory
+    assert 'data-kaori-canonical-registry-filter' in inventory
+    assert 'data-kaori-canonical-registry-footer' in inventory
+    assert 'name="asset_q"' in inventory
+    assert 'name="asset_role"' in inventory
+    assert 'name="asset_ssh"' in inventory
+    assert 'Clear Filters' not in inventory
+    assert 'Management Endpoint' in inventory
+    assert 'Inventory Evidence' in inventory
     assert 'No Automation Executions' not in inventory
     assert 'No Automation Executions' in executions
     assert 'No Registered Hosts' not in executions
@@ -290,7 +421,7 @@ def test_profile_catalog_distinguishes_available_and_planned_workspaces():
         rendered = render_template(
             PARTIAL,
             active_tab='profiles',
-            total_connections=0,
+            total_connections=1,
             selected_connection_id=None,
             details=None,
         )
@@ -324,6 +455,9 @@ def test_primary_navigation_precedes_hero_and_covers_foundation_surfaces():
     )
     assert 'class="min-w-0 space-y-6"' in workspace
     assert 'data-kaori-automation-navigation' in workspace
+    assert 'workspace_tabs.header_band_classes()' in workspace
+    assert 'data-kaori-page-navigation-header' in workspace
+    assert 'header=true' in workspace
     assert 'class="pointer-events-none absolute inset-x-0 top-full"' in workspace
     navigation_index = workspace.index('data-kaori-automation-navigation')
     loading_index = workspace.index("loading_bar.render('infrastructure-automation-loading'")
@@ -344,7 +478,7 @@ def test_primary_navigation_precedes_hero_and_covers_foundation_surfaces():
     assert '_profiles.html' not in overview
 
 
-def test_planned_capabilities_are_read_only_and_do_not_require_a_connection():
+def test_planned_capabilities_remain_read_only_after_source_registration():
     app = create_app('testing')
     with app.test_request_context('/platform-operations/infrastructure-automation/'):
         for tab, label in (
@@ -353,7 +487,7 @@ def test_planned_capabilities_are_read_only_and_do_not_require_a_connection():
             ('compliance', 'Baseline Evaluation'),
         ):
             rendered = render_template(
-                PARTIAL, active_tab=tab, total_connections=0, selected_connection_id=None, details=None
+                PARTIAL, active_tab=tab, total_connections=1, selected_connection_id=None, details=None
             )
             assert f'data-kaori-automation-planned="{tab}"' in rendered
             assert label in rendered
@@ -428,3 +562,85 @@ def test_automation_hero_keeps_registration_and_execution_admission_independent(
     assert 'Register a source connection to begin.' in empty
     assert 'Open Ansible Integrations' not in empty
     assert 'data-kaori-hero-cta="integration-navigation"' not in empty
+
+
+def test_host_registry_keeps_actions_and_endpoint_evidence_permission_scoped() -> None:
+    app = create_app('testing')
+    connection = SimpleNamespace(id=11, name='Kubespray Fixture', environment='development')
+    details = {
+        'connection': connection,
+        'repository': 'OXY7O/kaori-operations',
+        'can_inventory': False,
+        'assets': {
+            'is_empty': False,
+            'state': 'requires_trust_admission',
+            'fingerprint': 'a' * 64,
+            'role_counts': {'control_plane': 1, 'worker': 0},
+            'pagination': pagination_payload(build_pagination_window(total_items=1)),
+            'rows': [
+                {
+                    'id': '11111111-1111-4111-8111-111111111111',
+                    'name': 'control-01',
+                    'role': 'control_plane',
+                    'address': '10.1.2.3',
+                    'ssh_port': 22,
+                }
+            ],
+        },
+        'inventory_store': {'state': 'not_recorded', 'description': 'No provider receipt.', 'fingerprint': None},
+        'cluster_bindings': [],
+        'can_jobs': False,
+    }
+    with app.test_request_context('/platform-operations/infrastructure-automation/'):
+        context = {
+            'total_connections': 1,
+            'selected_connection_id': 11,
+            'details': details,
+            'pagination': pagination_payload(build_pagination_window(total_items=1)),
+            'selected_query': '',
+        }
+        restricted = render_template(PARTIAL, active_tab='inventory', **context)
+        details['can_inventory'] = True
+        populated = render_template(PARTIAL, active_tab='inventory', **context)
+        details['assets'].update(
+            registered_count=1,
+            query='missing',
+            role_filter='worker',
+            ssh_filter='custom',
+            rows=[],
+            pagination=pagination_payload(build_pagination_window(total_items=0)),
+        )
+        filtered = render_template(PARTIAL, active_tab='inventory', **context)
+        details['assets']['state'] = 'blocked'
+        details['assets']['reason'] = 'Inventory is not qualified.'
+        blocked = render_template(PARTIAL, active_tab='inventory', **context)
+    assert 'Inventory view permission is required' in restricted
+    for rendered in (restricted, blocked):
+        assert '10.1.2.3' not in rendered
+        assert 'control-01' not in rendered
+    assert 'Register Host &amp; Role' not in restricted
+    assert 'Inventory Not Qualified' in blocked
+    assert populated.count('Register Host &amp; Role') == 1
+    assert 'control-01' in populated
+    assert '10.1.2.3:22' in populated
+    assert 'SSH Trust Required' in populated
+    assert 'data-kaori-canonical-registry-footer' in populated
+    assert 'Run Kubespray' not in populated
+    assert 'No Matching Hosts' in filtered
+    assert 'No Registered Hosts' not in filtered
+    assert 'Clear Filters' in filtered
+    header = filtered.split('data-kaori-table-header-actions', 1)[1].split('</header>', 1)[0]
+    assert header.index('Clear Filters') < header.index('Register Host &amp; Role')
+    assert 'name="asset_role" value="worker"' in filtered
+    assert 'name="asset_ssh" value="custom"' in filtered
+    assert 'Clear Filters' not in restricted
+    assert 'Clear Filters' not in blocked
+    assert 'name="asset_q" value="missing"' in filtered
+    assert 'data-kaori-canonical-registry-footer' in filtered
+    assert 'Registered Hosts' in filtered
+    assert 'control-01' not in filtered
+    assert '10.1.2.3' not in filtered
+    assert 'data-kaori-host-registration-onboarding' not in populated
+    assert 'data-kaori-host-registration-onboarding' not in blocked
+    assert 'Not Qualified' in blocked
+    assert 'Restricted' in restricted

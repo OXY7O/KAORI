@@ -71,8 +71,8 @@ def replaced(request, monkeypatch):
     monkeypatch.setattr(service, '_latest_revision', prior.revisions.get)
     monkeypatch.setattr(service, '_revision', lambda policy_id, revision: old.get((policy_id, revision)))
     monkeypatch.setattr(service, 'lock_explicit_permissions', lambda *args: state.permitted)
-    monkeypatch.setattr(service, 'resolve_remote_draft_credential_evidence', lambda *args, **kwargs: state.proof)
-    monkeypatch.setattr(service, 'review_current_console_trust', lambda *args, **kwargs: state.trust)
+    monkeypatch.setattr(service, 'resolve_source_only_credential_evidence', lambda *args, **kwargs: state.proof)
+    monkeypatch.setattr(service, 'review_source_only_console_trust', lambda *args, **kwargs: state.trust)
     return state
 
 

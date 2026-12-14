@@ -27,12 +27,14 @@ from app.extensions.db import db
 from app.infrastructure_automation.credential_evidence import (
     resolve_current_credential_evidence,
     resolve_remote_draft_credential_evidence,
+    resolve_source_only_credential_evidence,
 )
 from app.infrastructure_automation.credential_scope_target import (
     CREDENTIAL_USE_PERMISSION,
     READ_ONLY_FACTS_OPERATION,
     exact_credential_target_current,
     exact_remote_credential_draft_current,
+    exact_source_only_credential_draft_current,
 )
 from app.infrastructure_automation.host_enrollment import get_scoped_host_assignment
 from app.infrastructure_automation.kubernetes.source_policy import PROFILE_KEY, SOURCE_CANDIDATE_SHA
@@ -63,6 +65,7 @@ def request_automation_credential_grant(
     intent: CredentialGrantIntent,
     validity: ScopeGrantValidity,
     reason_code: str,
+    allow_source_only_preparation: bool = False,
 ) -> ScopeAccessPolicy:
     """Record an exact draft and mandatory audit, never an active credential grant.
 
@@ -76,6 +79,7 @@ def request_automation_credential_grant(
         validity=validity,
         reason_code=reason_code,
         remote_candidate=False,
+        allow_source_only_preparation=allow_source_only_preparation,
     )
 
 
@@ -86,6 +90,7 @@ def request_remote_credential_grant_draft(
     intent: CredentialGrantIntent,
     validity: ScopeGrantValidity,
     reason_code: str,
+    allow_source_only_preparation: bool = False,
 ) -> ScopeAccessPolicy:
     """Record a distinct, disabled remote-operation candidate draft.
 
@@ -101,6 +106,7 @@ def request_remote_credential_grant_draft(
         validity=validity,
         reason_code=reason_code,
         remote_candidate=True,
+        allow_source_only_preparation=allow_source_only_preparation,
     )
 
 
@@ -112,9 +118,24 @@ def _request_credential_grant(
     validity: ScopeGrantValidity,
     reason_code: str,
     remote_candidate: bool,
+    allow_source_only_preparation: bool,
 ) -> ScopeAccessPolicy:
     committed = False
     try:
+        if type(allow_source_only_preparation) is not bool:
+            raise ScopedGrantRejected('Grant intent is invalid.')
+        if allow_source_only_preparation:
+            begin_security_review_transaction()
+        if allow_source_only_preparation:
+            required = {
+                actor_user_id: {'roles.manage', 'users.manage'},
+            }
+            required.setdefault(principal_user_id, set()).update(
+                {CREDENTIAL_USE_PERMISSION, 'secrets_pki.view', 'inventory.view', 'jobs.execute'}
+            )
+            for user_id, permissions in sorted(required.items()):
+                if not lock_explicit_permissions(user_id, permissions):
+                    raise ScopedGrantRejected('Grant actors are unavailable.')
         require_scope_grant_administrator(actor_user_id)
         for permission in (CREDENTIAL_USE_PERMISSION, 'secrets_pki.view', 'inventory.view', 'jobs.execute'):
             require_scope_grant_principal(principal_user_id, permission)
@@ -171,8 +192,42 @@ def _request_credential_grant(
         target.profile_key = PROFILE_KEY
         target.operation_key = REMOTE_PLAYBOOK if remote_candidate else READ_ONLY_FACTS_OPERATION
         qualify_target = exact_remote_credential_draft_current if remote_candidate else exact_credential_target_current
-        if not qualify_target(policy, target, now=now):
+        qualified = (
+            exact_source_only_credential_draft_current(policy, target, now=now, remote_candidate=remote_candidate)
+            if allow_source_only_preparation
+            else qualify_target(policy, target, now=now)
+        )
+        if not qualified:
             raise ScopedGrantRejected('Grant target is unavailable.')
+        if allow_source_only_preparation:
+            # The local advisory lock and exact target locks are already held.
+            # Reject overlapping current records, including older host revisions.
+            existing = db.session.scalar(
+                select(ScopeAccessPolicy.id)
+                .join(
+                    AutomationCredentialScopeTarget, AutomationCredentialScopeTarget.policy_id == ScopeAccessPolicy.id
+                )
+                .join(
+                    ScopeAccessPolicyRevision,
+                    (ScopeAccessPolicyRevision.policy_id == ScopeAccessPolicy.id)
+                    & (ScopeAccessPolicyRevision.revision_number == ScopeAccessPolicy.current_revision),
+                )
+                .where(
+                    ScopeAccessPolicy.principal_user_id == principal_user_id,
+                    ScopeAccessPolicy.permission_key == CREDENTIAL_USE_PERMISSION,
+                    ScopeAccessPolicy.scope_level == 'automation_credential',
+                    AutomationCredentialScopeTarget.ansible_connection_id == intent.connection_id,
+                    AutomationCredentialScopeTarget.assignment_id == assignment.id,
+                    AutomationCredentialScopeTarget.source_revision == target.source_revision,
+                    AutomationCredentialScopeTarget.operation_key == target.operation_key,
+                    ScopeAccessPolicyRevision.lifecycle_status.in_(('draft', 'active')),
+                    ScopeAccessPolicyRevision.effective_from < ends,
+                    ScopeAccessPolicyRevision.effective_until > starts,
+                )
+                .limit(1)
+            )
+            if existing is not None:
+                raise ScopedGrantRejected('An overlapping credential record already exists.')
         revision = ScopeAccessPolicyRevision()
         revision.policy = policy
         revision.revision_number = 1
@@ -243,6 +298,18 @@ def _no_conflicting_active_grant(
 def review_credential_grant_approval(
     *, policy_id: str, approver_user_id: int, expected_revision: int, now: datetime
 ) -> TypedCredentialEvidence | None:
+    return _review_credential_grant_approval(
+        policy_id=policy_id,
+        approver_user_id=approver_user_id,
+        expected_revision=expected_revision,
+        now=now,
+        source_only=False,
+    )
+
+
+def _review_credential_grant_approval(
+    *, policy_id: str, approver_user_id: int, expected_revision: int, now: datetime, source_only: bool
+) -> TypedCredentialEvidence | None:
     """Locked maker/checker precondition for the audited approval writer.
 
     Does not append an active revision or establish runtime permission. The
@@ -256,6 +323,10 @@ def review_credential_grant_approval(
         or type(expected_revision) is not int
         or expected_revision <= 0
         or not lock_explicit_permissions(approver_user_id, {'roles.manage', 'users.manage'})
+    ):
+        return None
+    if source_only and not lock_explicit_permissions(
+        approver_user_id, {'integrations.manage', 'inventory.view', 'secrets_pki.view'}
     ):
         return None
     policy = db.session.execute(
@@ -291,9 +362,14 @@ def review_credential_grant_approval(
     ):
         return None
     target = db.session.get(AutomationCredentialScopeTarget, policy.id, populate_existing=True, with_for_update=True)
-    if target is None or not exact_credential_target_current(policy, target, now=now):
+    if target is None:
         return None
-    evidence = resolve_current_credential_evidence(policy, target, now=now)
+    if source_only:
+        evidence = resolve_source_only_credential_evidence(policy, target, now=now, remote_candidate=False)
+    else:
+        if not exact_credential_target_current(policy, target, now=now):
+            return None
+        evidence = resolve_current_credential_evidence(policy, target, now=now)
     if evidence is None or current.effective_until > evidence.expires_at:
         return None
     if not _no_conflicting_active_grant(policy, target, current):
@@ -321,6 +397,21 @@ def _latest_revision(policy_id: str) -> ScopeAccessPolicyRevision | None:
 
 
 def approve_automation_credential_grant(*, policy_id: str, approver_user_id: int, expected_revision: int) -> int:
+    return _approve_automation_credential_grant(
+        policy_id=policy_id, approver_user_id=approver_user_id, expected_revision=expected_revision, source_only=False
+    )
+
+
+def approve_source_only_credential_grant(*, policy_id: str, approver_user_id: int, expected_revision: int) -> int:
+    """Record independently approved local preparation; never activate the connection."""
+    return _approve_automation_credential_grant(
+        policy_id=policy_id, approver_user_id=approver_user_id, expected_revision=expected_revision, source_only=True
+    )
+
+
+def _approve_automation_credential_grant(
+    *, policy_id: str, approver_user_id: int, expected_revision: int, source_only: bool
+) -> int:
     """Append independently approved active revision in local review only.
 
     This does not permit material retrieval or dispatch. All inputs are opaque
@@ -330,11 +421,12 @@ def approve_automation_credential_grant(*, policy_id: str, approver_user_id: int
     try:
         begin_security_review_transaction()
         now = datetime.now(UTC)
-        evidence = review_credential_grant_approval(
+        evidence = _review_credential_grant_approval(
             policy_id=policy_id,
             approver_user_id=approver_user_id,
             expected_revision=expected_revision,
             now=now,
+            source_only=source_only,
         )
         if evidence is None:
             raise ScopedGrantRejected('Credential grant approval is unavailable.')
@@ -373,11 +465,20 @@ def approve_automation_credential_grant(*, policy_id: str, approver_user_id: int
                 'scope_level': policy.scope_level,
                 'integration_instance_id': policy.integration_instance_id,
                 'audit_contract': 'scoped_policy.v1',
+                'source_only_preparation': source_only,
                 'execution_authorized': False,
             },
         )
         target = db.session.get(AutomationCredentialScopeTarget, policy.id)
-        if target is None or resolve_current_credential_evidence(policy, target, now=datetime.now(UTC)) != evidence:
+        if target is None:
+            raise ScopedGrantRejected('Credential grant evidence changed.')
+        final_now = datetime.now(UTC)
+        final_evidence = (
+            resolve_source_only_credential_evidence(policy, target, now=final_now, remote_candidate=False)
+            if source_only
+            else resolve_current_credential_evidence(policy, target, now=final_now)
+        )
+        if final_evidence != evidence or final_now >= current.effective_until:
             raise ScopedGrantRejected('Credential grant evidence changed.')
         db.session.commit()
         committed = True
@@ -389,6 +490,27 @@ def approve_automation_credential_grant(*, policy_id: str, approver_user_id: int
 
 def review_current_credential_grant(
     *, actor_user_id: int, connection_id: int, assignment_id: int, now: datetime
+) -> CurrentCredentialGrant | None:
+    return _review_current_credential_grant(
+        actor_user_id=actor_user_id,
+        connection_id=connection_id,
+        assignment_id=assignment_id,
+        now=now,
+        source_only=False,
+    )
+
+
+def review_source_only_credential_grant(
+    *, actor_user_id: int, connection_id: int, assignment_id: int, now: datetime
+) -> CurrentCredentialGrant | None:
+    """Resolve the exact prepared local grant; not runtime authority."""
+    return _review_current_credential_grant(
+        actor_user_id=actor_user_id, connection_id=connection_id, assignment_id=assignment_id, now=now, source_only=True
+    )
+
+
+def _review_current_credential_grant(
+    *, actor_user_id: int, connection_id: int, assignment_id: int, now: datetime, source_only: bool
 ) -> CurrentCredentialGrant | None:
     """Resolve one current approved exact grant, never a transferable permit.
 
@@ -456,7 +578,11 @@ def review_current_credential_grant(
     target = db.session.get(AutomationCredentialScopeTarget, policy.id, populate_existing=True, with_for_update=True)
     if target is None:
         return None
-    evidence = resolve_current_credential_evidence(policy, target, now=now)
+    evidence = (
+        resolve_source_only_credential_evidence(policy, target, now=now, remote_candidate=False)
+        if source_only
+        else resolve_current_credential_evidence(policy, target, now=now)
+    )
     if (
         evidence is None
         or evidence.evidence_ref != current.credential_evidence_ref
@@ -477,6 +603,27 @@ class RemoteCredentialDraftReview:
 
 def review_remote_credential_draft(
     *, actor_user_id: int, connection_id: int, assignment_id: int, now: datetime
+) -> RemoteCredentialDraftReview | None:
+    return _review_remote_credential_draft(
+        actor_user_id=actor_user_id,
+        connection_id=connection_id,
+        assignment_id=assignment_id,
+        now=now,
+        source_only=False,
+    )
+
+
+def review_source_only_remote_credential_draft(
+    *, actor_user_id: int, connection_id: int, assignment_id: int, now: datetime
+) -> RemoteCredentialDraftReview | None:
+    """Resolve the remote draft only in the disabled preparation scope."""
+    return _review_remote_credential_draft(
+        actor_user_id=actor_user_id, connection_id=connection_id, assignment_id=assignment_id, now=now, source_only=True
+    )
+
+
+def _review_remote_credential_draft(
+    *, actor_user_id: int, connection_id: int, assignment_id: int, now: datetime, source_only: bool
 ) -> RemoteCredentialDraftReview | None:
     """Qualify one exact current remote draft without activating or using it.
 
@@ -543,7 +690,11 @@ def review_remote_credential_draft(
     target = db.session.get(AutomationCredentialScopeTarget, policy.id, populate_existing=True, with_for_update=True)
     if target is None:
         return None
-    evidence = resolve_remote_draft_credential_evidence(policy, target, now=now)
+    evidence = (
+        resolve_source_only_credential_evidence(policy, target, now=now, remote_candidate=True)
+        if source_only
+        else resolve_remote_draft_credential_evidence(policy, target, now=now)
+    )
     if evidence is None or not evidence.issued_at <= now < revision.effective_until <= evidence.expires_at:
         return None
     return RemoteCredentialDraftReview(policy.id, revision.revision_number, evidence, revision.effective_until)

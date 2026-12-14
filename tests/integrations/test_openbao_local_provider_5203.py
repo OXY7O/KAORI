@@ -179,3 +179,85 @@ def test_internal_direct_authentication_is_retired(local_context, monkeypatch, m
         service.authenticate_connection(values)
     with pytest.raises(ValueError, match='installer authority'):
         service.register_connection(values, actor_id=None)
+
+
+def _registered_native_row():
+    identity = IntegrationInstance(
+        integration_type='secrets_pki',
+        provider_key='openbao',
+        adapter_key='openbao_http_v1',
+        name='KAORI Internal Secret Store',
+        enabled=True,
+        lifecycle_status='active',
+        health_status='disconnected',
+        readiness_status='blocked',
+        metadata_json={'ownership': 'internal', 'auth_type': 'native_proxy'},
+    )
+    return OpenBaoInstance(
+        integration_instance=identity,
+        ownership='internal',
+        internal_slot='bundled',
+        endpoint='https://secret-store:8200',
+        cluster_id=_VALUES.cluster_id,
+        auth_mount=service.REGISTRATION_AUTH_MOUNT,
+        role_id=service.REGISTRATION_ROLE,
+        secret_id='',
+    )
+
+
+@pytest.mark.parametrize('operation', ['runtime.validate', 'runtime.health'])
+def test_native_runtime_recovers_degraded_without_direct_auth(local_context, monkeypatch, operation):
+    from app.extensions.db import db
+
+    row = _registered_native_row()
+    calls = []
+    monkeypatch.setattr(service, 'verify_health', lambda candidate: calls.append(candidate))
+    monkeypatch.setattr(service, 'authenticate_connection', lambda values: pytest.fail('Direct authentication'))
+    monkeypatch.setattr(db.session, 'commit', lambda: None)
+
+    result = runtime_adapter.execute(operation, row)
+
+    assert calls == [row]
+    assert result == {'connected': True, 'readiness_status': 'degraded'}
+    assert row.integration_instance.last_error is None
+
+
+@pytest.mark.parametrize(
+    ('attribute', 'value'),
+    [('auth_mount', 'approle'), ('role_id', 'other'), ('internal_slot', None), ('secret_id', 'legacy')],
+)
+def test_native_runtime_rejects_non_native_identity(local_context, monkeypatch, attribute, value):
+    row = _registered_native_row()
+    setattr(row, attribute, value)
+    monkeypatch.setattr(service, 'verify_health', lambda candidate: pytest.fail('Unqualified identity reached health'))
+
+    with pytest.raises(ValueError, match='native registration identity'):
+        service.verify_registered_native_health(row)
+
+
+@pytest.mark.parametrize('operation', ['runtime.validate', 'runtime.health'])
+def test_native_runtime_health_failure_remains_blocked(local_context, monkeypatch, operation):
+    from app.extensions.db import db
+
+    row = _registered_native_row()
+
+    def unavailable(candidate):
+        raise ValueError('Unavailable health')
+
+    monkeypatch.setattr(service, 'verify_health', unavailable)
+    monkeypatch.setattr(db.session, 'commit', lambda: None)
+    result = runtime_adapter.execute(operation, row)
+    assert result == {'connected': False, 'readiness_status': 'blocked'}
+
+
+def test_external_runtime_validation_retains_authenticated_check(local_context, monkeypatch):
+    from app.extensions.db import db
+    from app.integrations.secrets_management.secrets_pki.providers.openbao import adapter
+
+    row = _registered_native_row()
+    row.ownership = 'external'
+    calls = []
+    monkeypatch.setattr(adapter, 'verify_connection', lambda values: calls.append(values.ownership))
+    monkeypatch.setattr(db.session, 'commit', lambda: None)
+    assert runtime_adapter.refresh(row)['connected'] is True
+    assert calls == ['external']

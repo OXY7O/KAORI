@@ -336,3 +336,16 @@ def test_version_issuer_and_deployment_rotation_invalidate_typed_evidence(typed_
     assert _resolve_typed(typed_evidence, now=_NOW + timedelta(minutes=3)) is None
     del files[f'deployment-{deployment.scope.deployment_ref}.json']
     assert _resolve_typed(typed_evidence) is None
+
+
+def test_opaque_deployment_reference_resolves_only_current_signed_scope(authority_files):
+    files, scope, deployment_file, deployment, _, _, _, _ = authority_files
+    result = issuer_authority.resolve_deployment_reference(scope.deployment_ref, now=_NOW)
+    assert result == issuer_authority.resolve_deployment_authority(scope, now=_NOW)
+    assert result is not None and result.scope == scope
+    assert issuer_authority.resolve_deployment_reference('../root.pub', now=_NOW) is None
+    changed = dict(deployment, scope=dict(deployment['scope'], mount='other'))
+    files[deployment_file] = _envelope(changed)
+    assert issuer_authority.resolve_deployment_reference(scope.deployment_ref, now=_NOW) is None
+    del files[deployment_file]
+    assert issuer_authority.resolve_deployment_reference(scope.deployment_ref, now=_NOW) is None

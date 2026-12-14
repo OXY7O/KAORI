@@ -43,13 +43,17 @@ def test_github_provider_action_uses_shared_provider_selector():
     taxonomy = _read('app/definitions/catalogs/integrations/taxonomy.yaml')
     assert "domain.key == 'source_control'" in workspace
     module = _read('app/integrations/source_control/source_control/providers/github/kernel_contract.py')
-    assert 'url_for(item.workspace_endpoint)' in workspace
-    assert 'Open {{ item.runtime_label }}' in workspace
-    assert "url_for('integrations.choose_integration_provider', integration_type=item.key)" in workspace
-    assert 'Add Connection' in workspace
+    actions = _read('app/templates/integrations/components/_provider_workspace_actions.html')
+    assert 'integrations/components/_provider_workspace_actions.html' in workspace
+    assert 'provider_workspaces.render(domain, integration_types,' in workspace
+    assert 'url_for(item.workspace_endpoint)' in actions
+    assert 'aria-label="Open {{ workspace_label }} workspace"' in actions
+    assert "url_for('integrations.choose_integration_provider', integration_type=item.key)" in actions
+    assert 'aria-label="Add Connection for {{ workspace_label }}"' in actions
+    assert 'Open Workspace' in actions and 'Add Connection' in actions
     assert "workspace_endpoint='github_source.index'" in module
-    assert 'GitHub · First Provider' not in workspace
-    assert 'GitHub · Open Provider' not in workspace
+    assert 'GitHub · First Provider' not in workspace + actions
+    assert 'GitHub · Open Provider' not in workspace + actions
     assert 'workspace_endpoint: integrations.source_control' in taxonomy
 
 

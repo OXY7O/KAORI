@@ -87,3 +87,46 @@ def test_cluster_event_does_not_duplicate_target_as_context_item():
         {'label': 'Module', 'value': 'Integrations', 'tone': 'blue'},
         {'label': 'Environment', 'value': 'Staging', 'tone': 'amber'},
     ]
+
+
+@pytest.mark.parametrize(
+    ('event_type', 'metadata', 'message', 'expected_type', 'expected_name'),
+    [
+        ('automation_host_registered', {'host_name': 'control-01'}, '', 'Linux Host', 'control-01'),
+        ('automation_host_registered', {'host_id': 'host-17'}, '', 'Linux Host', 'Host name not recorded'),
+        (
+            'kubernetes_capability_validation_queued',
+            {'cluster_name': 'Kubernetes X300'},
+            '',
+            'Kubernetes Cluster',
+            'Kubernetes X300',
+        ),
+        (
+            'kubernetes_capability_validation_queued',
+            {'cluster_id': 'cluster-17'},
+            'KAORI queued full capability validation for Kubernetes X300.',
+            'Kubernetes Cluster',
+            'Kubernetes X300',
+        ),
+        (
+            'kubernetes_capability_validation_queued',
+            {'cluster_id': 'cluster-17'},
+            'Unrecognized historical message.',
+            'Kubernetes Cluster',
+            'Cluster name not recorded',
+        ),
+        (
+            'container_orchestrator_full_validation_completed',
+            {'instance_name': 'Kubernetes X300 Kubernetes API'},
+            '',
+            'Kubernetes Connection',
+            'Kubernetes X300 Kubernetes API',
+        ),
+    ],
+)
+def test_resource_target_uses_recorded_identity_not_event_title(
+    event_type, metadata, message, expected_type, expected_name
+):
+    context = build_event_context(event_type, metadata, 'Repeated event title', recorded_message=message)
+    assert context['target_type'] == expected_type
+    assert context['target_name'] == expected_name

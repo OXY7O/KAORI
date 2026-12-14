@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+import json
+import re
+from html import unescape
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 from flask import Flask
+from jinja2 import Environment, FileSystemLoader, select_autoescape
 from werkzeug.exceptions import Forbidden, NotFound
 
 from app.common.workspace_authorization import local_super_admin as shared_local_super_admin
@@ -291,18 +295,42 @@ def test_github_minimum_validation_permissions_reuse_kubernetes_modal_family() -
 
     assert 'partials/_minimum_validation_permissions.html' in detail
     assert 'data-kaori-github-minimum-validation-permissions' in github
-    assert 'data-kaori-github-permission-modal' in github
-    assert 'components/workspace_tabs.html' in github
-    assert 'components/workspace_tabs.html' in kubernetes
+    for source in (github, kubernetes):
+        assert 'integrations/components/_record_detail_modal.html' in source
+        assert 'integrations/components/_provider_setup_reference.html' in source
+        assert 'record_modal.render(' in source
+        assert 'setup_reference.navigation(' in source
+        assert 'setup_reference.example(' in source
     assert "prefix='github-minimum-permissions'" in github
     assert "('baseline', 'Baseline Validation Permissions', 'shield-check')" in github
     assert "('governance', 'Optional Governance Permissions', 'key-round')" in github
-    assert "copyText('baselinePermissions', 'baseline')" in github
-    assert "copyText('governancePermissions', 'governance')" in github
-    assert 'aria-modal="true"' in github
-    assert 'aria-labelledby="github-minimum-permissions-title"' in github
-    assert 'closeModal()' in github
-    assert 'navigator.clipboard?.writeText' in github
+
+    env = Environment(loader=FileSystemLoader(root / 'app/templates'), autoescape=select_autoescape(('html',)))
+    rendered = env.get_template(
+        'integrations/source_control/github/partials/_minimum_validation_permissions.html'
+    ).render()
+    dialog_id = 'github-minimum-permissions-setup-dialog'
+    assert f'<dialog id="{dialog_id}"' in rendered
+    assert f'aria-labelledby="{dialog_id}-title"' in rendered
+    assert 'method="dialog"' in rendered
+    assert 'data-kaori-dialog-close' in rendered
+    assert 'navigator.clipboard.writeText' in rendered
+    assert 'Copy Baseline JSON' in rendered and 'Copy Optional JSON' in rendered
+    examples = [
+        json.loads(unescape(example))['permissions']
+        for example in re.findall(r'<code x-ref="example">(.*?)</code>', rendered, re.DOTALL)
+    ]
+    assert examples == [
+        {'metadata': 'read', 'contents': 'read'},
+        {
+            'metadata': 'read',
+            'contents': 'read',
+            'pull_requests': 'read',
+            'actions': 'read',
+            'checks': 'read',
+            'deployments': 'read',
+        },
+    ]
     assert '"metadata": "read"' in github
     assert '"contents": "read"' in github
     for capability in ('pull_requests', 'actions', 'checks', 'deployments'):

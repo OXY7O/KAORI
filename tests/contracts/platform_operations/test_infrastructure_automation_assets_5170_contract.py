@@ -50,6 +50,7 @@ def test_five_row_pages_share_one_all_member_fingerprint():
     second = project_host_assets(_connection(), assignments, page=2)
     assert first['state'] == second['state'] == 'requires_trust_admission'
     assert first['fingerprint'] == second['fingerprint']
+    assert first['role_counts'] == second['role_counts'] == {'control_plane': 1, 'worker': 6}
     assert first['pagination']['per_page'] == 5
     assert len(first['rows']) == 5
     assert len(second['rows']) == 2
@@ -74,6 +75,7 @@ def test_unqualified_cross_connection_and_oversized_memberships_show_no_host_end
         assert view['state'] == 'blocked'
         assert view['rows'] == []
         assert view['fingerprint'] is None
+        assert 'role_counts' not in view
         assert view['execution_authorized'] is False
 
 
@@ -131,9 +133,57 @@ def test_permission_denial_template_never_discloses_endpoint():
             can_inventory=False,
             can_jobs=False,
         )
-    assert 'Assets &amp; Inventories' in rendered
+    assert 'Host Registry' in rendered
+    assert 'Restricted' in rendered
+    assert 'Register Host &amp; Role' not in rendered
+    assert 'data-kaori-host-registration-onboarding' not in rendered
     assert 'Host inventory pages' not in rendered
     assert 'Inventory view permission is required' in rendered
     assert '10.11.12.' not in rendered
     assert 'Run Kubespray' not in rendered
     assert '<form method="POST"' not in rendered
+
+
+def test_host_search_preserves_all_member_qualification_and_totals():
+    assignments = [_assignment(i, role='control_plane' if i == 1 else 'worker') for i in range(1, 8)]
+    all_hosts = project_host_assets(_connection(), assignments)
+    filtered = project_host_assets(_connection(), assignments, query='LAB-01')
+    assert filtered['registered_count'] == 7
+    assert filtered['role_counts'] == all_hosts['role_counts']
+    assert filtered['fingerprint'] == all_hosts['fingerprint']
+    assert filtered['pagination']['total_items'] == 1
+    assert filtered['rows'][0]['name'] == 'lab-01'
+    assert not filtered['is_empty']
+    assert project_host_assets(_connection(), assignments, query='control plane')['pagination']['total_items'] == 1
+    missing = project_host_assets(_connection(), assignments, query='missing')
+    assert missing['rows'] == []
+    assert not missing['is_empty']
+    assert missing['registered_count'] == 7
+    blocked = project_host_assets(_connection(), assignments + [_assignment(8, connection_id=18)], query='LAB-01')
+    assert blocked['rows'] == []
+    assert 'registered_count' not in blocked
+    assert 'role_counts' not in blocked
+
+
+def test_host_filters_compose_before_pagination_without_changing_inventory_authority():
+    assignments = [_assignment(i, role='control_plane' if i == 1 else 'worker') for i in range(1, 8)]
+    assignments[2].host.ssh_port = 2222
+    full = project_host_assets(_connection(), assignments)
+    workers = project_host_assets(_connection(), assignments, role_filter='worker', page=2)
+    assert workers['pagination']['total_items'] == 6
+    assert len(workers['rows']) == 1
+    custom = project_host_assets(_connection(), assignments, role_filter='worker', ssh_filter='custom', query='lab')
+    assert [row['name'] for row in custom['rows']] == ['lab-03']
+    default = project_host_assets(_connection(), assignments, ssh_filter='default')
+    assert default['pagination']['total_items'] == 6
+    for view in (workers, custom, default):
+        assert view['registered_count'] == 7
+        assert view['role_counts'] == full['role_counts']
+        assert view['fingerprint'] == full['fingerprint']
+        assert view['execution_authorized'] is False
+    missing = project_host_assets(_connection(), assignments, role_filter='control_plane', ssh_filter='custom')
+    assert missing['rows'] == []
+    assert not missing['is_empty']
+    blocked = project_host_assets(_connection(), assignments + [_assignment(8, connection_id=18)], role_filter='worker')
+    assert blocked['rows'] == []
+    assert 'role_counts' not in blocked
