@@ -1,0 +1,38 @@
+name: Kubespray disposable lab capacity QA
+
+on:
+  push:
+    branches:
+      - kaori/task-4801-lab-capacity-qa-20261214
+
+permissions: {}
+
+jobs:
+  capacity:
+    name: Measure disposable Linux host capacity
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - name: Measure CPU, memory, storage and local virtualization
+        shell: bash
+        run: |
+          set -euo pipefail
+          printf 'logical_cpus=%s\n' "$(nproc)"
+          awk '/^MemTotal:/{printf "mem_total_kib=%s\n",$2} /^MemAvailable:/{printf "mem_available_kib=%s\n",$2}' /proc/meminfo
+          printf 'scratch_free_bytes=%s\n' "$(df -B1 --output=avail "$RUNNER_TEMP" | tail -n 1 | tr -d ' ')"
+          if [[ -c /dev/kvm && -r /dev/kvm && -w /dev/kvm ]]; then
+            echo 'kvm_available=yes'
+          else
+            echo 'kvm_available=no'
+          fi
+          if [[ -c /dev/net/tun ]]; then
+            echo 'tun_device_present=yes'
+          else
+            echo 'tun_device_present=no'
+          fi
+          layout="$(mktemp -d "$RUNNER_TEMP/kaori-sparse.XXXXXXXX")"
+          trap 'rm -rf -- "$layout"' EXIT
+          truncate -s 50G "$layout/disk"
+          printf 'sparse_apparent_bytes=%s\n' "$(stat -c %s "$layout/disk")"
+          printf 'sparse_allocated_blocks=%s\n' "$(stat -c %b "$layout/disk")"
+          echo 'capacity-probe-complete'
