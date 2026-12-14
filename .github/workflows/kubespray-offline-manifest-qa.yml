@@ -1,0 +1,59 @@
+name: Kubespray pinned offline manifest QA
+on:
+  push:
+    branches:
+      - kaori/task-4801-kubespray-offline-manifest-qa-20261214
+permissions: {}
+jobs:
+  upstream-manifest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - name: Render public artifact candidates from exact Kubespray source
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          root="$(mktemp -d "$RUNNER_TEMP/kubespray-manifest.XXXXXXXX")"
+          trap 'rm -rf -- "$root"' EXIT
+          git init -q "$root/source"
+          cd "$root/source"
+          git fetch --quiet --depth=1 https://github.com/kubernetes-sigs/kubespray.git 9751ea6f63244e433a7a6263d9ecf381e57bb8e9
+          git checkout --quiet --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = 9751ea6f63244e433a7a6263d9ecf381e57bb8e9
+          test "$(git rev-parse HEAD^{tree})" = b9569034f0bd7b044bc508d8b1cbfc5ef29b2c61
+          python3 -m venv "$root/venv"
+          export PATH="$root/venv/bin:$PATH"
+          python -m pip --disable-pip-version-check --quiet install -r requirements.txt
+          cat > "$root/profile.yml" <<'PROFILE'
+          kube_version: '1.36.4'
+          container_manager: containerd
+          kube_network_plugin: calico
+          kube_network_plugin_multus: false
+          kube_proxy_mode: ipvs
+          etcd_deployment_type: host
+          PROFILE
+          mkdir -m 700 "$root/home"
+          env -i HOME="$root/home" PATH="$PATH" LANG=C.UTF-8 ANSIBLE_HOST_KEY_CHECKING=True \
+            bash contrib/offline/generate_list.sh -i localhost, -c local -e "@$root/profile.yml"
+          python - <<'PY'
+          from pathlib import Path
+          from urllib.parse import urlsplit
+
+          root = Path('contrib/offline/temp')
+          files = sorted(set(root.joinpath('files.list').read_text().splitlines()))
+          images = sorted(set(root.joinpath('images.list').read_text().splitlines()))
+          files = [item.strip() for item in files if item.strip()]
+          images = [item.strip() for item in images if item.strip()]
+          assert files and images
+          assert all(urlsplit(item).scheme == 'https' and urlsplit(item).hostname
+                     and not urlsplit(item).username and not urlsplit(item).password for item in files)
+          assert all('{' not in item and ' ' not in item and '/' in item for item in images)
+          assert 'registry.k8s.io/kube-apiserver:v1.36.4' in images
+          assert any('kubeadm' in item and 'v1.36.4' in item for item in files)
+          print('binary_candidate_count=' + str(len(files)))
+          print('image_candidate_count=' + str(len(images)))
+          print('binary_source_domains=' + ','.join(sorted({urlsplit(item).hostname for item in files})))
+          print('image_source_domains=' + ','.join(sorted({item.split('/', 1)[0] for item in images})))
+          print('pinned-offline-candidate-manifest-qualified')
+          PY
