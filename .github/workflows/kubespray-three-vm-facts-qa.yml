@@ -1,0 +1,97 @@
+name: Kubespray three disposable guests facts QA
+on:
+  push:
+    branches:
+      - kaori/task-4801-three-vm-facts-qa-20261214
+permissions: {}
+jobs:
+  isolated-guests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 24
+    steps:
+      - name: Install public VM tooling and verify pinned image
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils cloud-image-utils
+          mkdir -m 700 "$RUNNER_TEMP/kaori-vm-lab"
+          cd "$RUNNER_TEMP/kaori-vm-lab"
+          curl --proto '=https' --tlsv1.2 -fSL --silent --show-error --retry 2 --max-time 180 -o base.img https://cloud-images.ubuntu.com/releases/noble/release-20261017/ubuntu-24.04-server-cloudimg-amd64.img
+          echo '04e8f2461a16a44e78a370284471f29616cdd9baf1893df25807b71f985b6c94  base.img' | sha256sum --check --strict
+          chmod a-w base.img
+      - name: Boot exactly three guests on a network with no uplink
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          cd "$RUNNER_TEMP/kaori-vm-lab"
+          lab="kaori-facts-$$"
+          dispose() {
+            for pid in $(sudo ip netns pids "$lab" 2>/dev/null); do
+              sudo kill -TERM "$pid" 2>/dev/null || true
+            done
+            sleep 1
+            for pid in $(sudo ip netns pids "$lab" 2>/dev/null); do
+              sudo kill -KILL "$pid" 2>/dev/null || true
+            done
+            sudo ip netns del "$lab" 2>/dev/null || true
+            rm -f -- client client.pub known_hosts host-*.key host-*.key.pub seed-*.img user-*.yaml net-*.yaml disk-*.qcow2 serial-*.log
+          }
+          available=$(awk '/^MemAvailable:/{print $2}' /proc/meminfo)
+          free=$(df -B1 --output=avail . | tail -n 1)
+          test "$available" -ge 14680064
+          test "$free" -ge 17179869184
+          ssh-keygen -q -t ed25519 -N '' -f client
+          user_id=$(id -u); group_id=$(id -g)
+          host_home=$PWD
+          sudo ip netns add "$lab"
+          trap dispose EXIT
+          sudo ip -n "$lab" link set lo up
+          sudo ip -n "$lab" link add testbridge type bridge
+          sudo ip -n "$lab" addr add 172.31.251.1/24 dev testbridge
+          sudo ip -n "$lab" link set testbridge up
+          test -z "$(sudo ip -n "$lab" route show default)"
+          for i in 1 2 3; do
+            addr="172.31.251.$((10+i))"
+            mac="52:54:00:24:00:0$i"
+            ssh-keygen -q -t ed25519 -N '' -f "host-$i.key"
+            printf '%s %s\n' "$addr" "$(cut -d' ' -f1,2 "host-$i.key.pub")" >> known_hosts
+            {
+              printf '#cloud-config\nhostname: lab-%s\nssh_pwauth: false\ndisable_root: true\n' "$i"
+              printf 'ssh_deletekeys: true\nssh_genkeytypes: []\nssh_keys:\n  ed25519_private: |\n'
+              sed 's/^/    /' "host-$i.key"
+              printf '  ed25519_public: "%s"\n' "$(cut -d' ' -f1,2 "host-$i.key.pub")"
+              printf 'users:\n  - name: lab\n    groups: [adm]\n    shell: /bin/bash\n    lock_passwd: true\n    sudo: ["ALL=(ALL) NOPASSWD:ALL"]\n    ssh_authorized_keys:\n      - "%s"\n' "$(cut -d' ' -f1,2 client.pub)"
+            } > "user-$i.yaml"
+            printf 'version: 2\nethernets:\n  lan:\n    match:\n      macaddress: "%s"\n    dhcp4: false\n    dhcp6: false\n    accept-ra: false\n    addresses: [%s/24]\n' "$mac" "$addr" > "net-$i.yaml"
+            cloud-localds --network-config="net-$i.yaml" "seed-$i.img" "user-$i.yaml"
+            qemu-img create -q -f qcow2 -F qcow2 -b "$PWD/base.img" "disk-$i.qcow2" 50G
+            sudo ip netns exec "$lab" ip tuntap add dev "labtap$i" mode tap user "$user_id"
+            sudo ip -n "$lab" link set "labtap$i" master testbridge
+            sudo ip -n "$lab" link set "labtap$i" up
+            sudo -n ip netns exec "$lab" setpriv --reuid="$user_id" --regid="$group_id" --clear-groups --no-new-privs env -i PATH=/usr/bin:/bin HOME="$host_home" \
+              qemu-system-x86_64 -nodefaults -machine q35,accel=tcg -cpu max -m 4352 -smp 2 -display none -monitor none -serial "file:serial-$i.log" \
+              -drive "file=disk-$i.qcow2,format=qcow2,if=virtio" -drive "file=seed-$i.img,format=raw,if=virtio,readonly=on" \
+              -netdev "tap,id=nic,ifname=labtap$i,script=no,downscript=no" -device "virtio-net-pci,netdev=nic,mac=$mac" -daemonize
+          done
+          test "$(cut -d' ' -f2,3 known_hosts | sort -u | wc -l)" -eq 3
+          deadline=$((SECONDS+720))
+          for i in 1 2 3; do
+            addr="172.31.251.$((10+i))"
+            readback() {
+              sudo -n ip netns exec "$lab" setpriv --reuid="$user_id" --regid="$group_id" --clear-groups --no-new-privs env -i PATH=/usr/bin:/bin HOME="$host_home" \
+                ssh -F /dev/null -o BatchMode=yes -o IdentityAgent=none -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes \
+                -o GlobalKnownHostsFile=/dev/null -o "UserKnownHostsFile=$PWD/known_hosts" -o ConnectTimeout=5 -i "$PWD/client" "lab@$addr" "$1"
+            }
+            until readback true >/dev/null 2>&1; do
+              if ((SECONDS >= deadline)); then
+                printf 'guest %s SSH readiness timed out\n' "$i"
+                exit 1
+              fi
+              sleep 5
+            done
+            readback 'cloud-init status --wait >/dev/null; set -eu; test "$(id -u)" != 0; sudo -n true; . /etc/os-release; test "$ID:$VERSION_ID" = ubuntu:24.04; test "$(nproc)" -ge 2; m=$(grep "^MemTotal:" /proc/meminfo | tr -s " " | cut -d" " -f2); test "$m" -ge 4194304; f=$(df -B1 --output=avail / | tail -n1); test "$f" -ge 42949672960; test -z "$(ip route show default)"'
+            printf 'isolated_guest_%s_facts_pass\n' "$i"
+          done
+          echo 'three-isolated-guests-facts-qualified'
