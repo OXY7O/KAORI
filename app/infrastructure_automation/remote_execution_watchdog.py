@@ -71,6 +71,7 @@ def _run_namespace_child(run: Callable[[], int], *, active: Callable[[], bool]) 
         # No exception details or raw child output cross this boundary.
         os._exit(_DENIED)
 
+
 def _run_isolated_watchdog(run: Callable[[], int], *, timeout_seconds: int = _MAX_SECONDS) -> Never:
     """Exit the disposable namespace, never return to a long-lived caller.
 

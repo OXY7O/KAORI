@@ -52,6 +52,7 @@ def provision_watchdog_window(*, expires_at: datetime, wall: datetime, started: 
         raise AutomationPilotDenied('Kubespray watchdog window is unqualified')
     return ProvisionWatchdogWindow(started=started, deadline=deadline, expires_at=expires_at)
 
+
 def _run_provision_watchdog(run: Callable[[], int], *, expires_at: datetime) -> Never:
     """Enforce time bounds from the disposable namespace init.
 
