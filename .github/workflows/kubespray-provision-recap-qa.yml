@@ -41,7 +41,7 @@ jobs:
           cd qa
           python3 -m venv "$RUNNER_TEMP/recap-venv"
           . "$RUNNER_TEMP/recap-venv/bin/activate"
-          python -m pip --disable-pip-version-check -r requirements/dev.txt -r requirements/automation-worker.txt
+          python -m pip install --disable-pip-version-check -r requirements/dev.txt -r requirements/automation-worker.txt
       - name: Qualify exact recap using real pinned Runner in networkless namespace
         run: |
           set -eu
