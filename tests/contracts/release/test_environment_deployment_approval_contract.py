@@ -296,3 +296,117 @@ def test_public_registry_probe_fails_closed_before_ssh(tmp_path: Path) -> None:
         )
         assert trace.read_text(encoding='utf-8').splitlines() == expected, result.stderr
         assert (result.returncode == 0) == success, result.stderr
+
+
+def test_native_cloud_credential_preflight_never_falls_back_to_legacy(tmp_path: Path) -> None:
+    script = ROOT / 'scripts/environment-credential-preflight.sh'
+    binary = tmp_path / 'bin'
+    binary.mkdir()
+    trace = tmp_path / 'trace'
+    fixtures = {
+        'docker': 'echo manifest >> "$TRACE"; exit "$PROBE_STATUS"',
+        'ssh-keygen': 'echo host-key >> "$TRACE"; exit "$HOST_KEY_STATUS"',
+        'ssh-agent': 'exit 0',
+        'setsid': 'echo key-load >> "$TRACE"; exit "$KEY_STATUS"',
+        'ssh': (
+            '[[ " $* " == *" -o StrictHostKeyChecking=yes "* ]] || exit 87\n'
+            'echo "ssh:${!#}" >> "$TRACE"\n'
+            'if [[ "${!#}" == "sudo -n -- /usr/local/sbin/kaori-cloud-delivery" ]]; then\n'
+            '  cat >> "$TRACE"\n'
+            'elif [[ "${!#}" == "bash -s" ]]; then\n'
+            '  cat >/dev/null\n'
+            'fi\n'
+            'exit "$SSH_STATUS"'
+        ),
+    }
+    for name, body in fixtures.items():
+        path = binary / name
+        path.write_text(f'#!/usr/bin/env bash\nset -euo pipefail\n{body}\n', encoding='utf-8')
+        path.chmod(0o700)
+
+    digest = 'sha256:' + 'a' * 64
+    env = {
+        **os.environ,
+        'PATH': f'{binary}:{os.environ.get("PATH", "")}',
+        'GITHUB_EVENT_NAME': 'push',
+        'GITHUB_REF': 'refs/heads/kaori/staging',
+        'GITHUB_REF_PROTECTED': 'true',
+        'TARGET_ENV': 'staging',
+        'TARGET_INVENTORY': 'false',
+        'RELEASE_GATE': 'false',
+        'REGISTRY_HOST': 'ghcr.io',
+        'REGISTRY_IMAGE': 'ghcr.io/oxy7o/kaori',
+        'REGISTRY_PROBE_DIGEST': digest,
+        'GHCR_READ_USER': '',
+        'GHCR_READ_TOKEN': '',
+        'DEPLOY_HOST': 'fixture',
+        'DEPLOY_PORT': '22',
+        'DEPLOY_USER': 'fixture',
+        'DEPLOY_ROOT': '/opt/kaori/targets/kaori-app-cloud',
+        'DEPLOY_SSH_KEY': 'fixture',
+        'DEPLOY_SSH_PASSPHRASE': 'fixture',
+        'DEPLOY_KNOWN_HOSTS': 'fixture',
+        'RECEIPT_PATH': '/var/lib/kaori/deploy-state/release.env',
+        'HOST_ENV_PATH': '/etc/kaori/deploy.env',
+        'GITHUB_ENV': str(tmp_path / 'github-env'),
+        'GITHUB_STEP_SUMMARY': str(tmp_path / 'summary'),
+        'TRACE': str(trace),
+        'PROBE_STATUS': '0',
+        'HOST_KEY_STATUS': '0',
+        'KEY_STATUS': '0',
+        'SSH_STATUS': '0',
+    }
+    release = {
+        'GITHUB_EVENT_NAME': 'workflow_dispatch',
+        'GITHUB_REF': 'refs/heads/main',
+        'TARGET_ENV': 'production',
+        'TARGET_INVENTORY': 'true',
+        'RELEASE_GATE': 'true',
+        'EXPECTED_RC_SOURCE_SHA': 'b' * 40,
+        'EXPECTED_RC_IMAGE_DIGEST': digest,
+        'EXPECTED_RELEASE_VERSION': '0.3.0',
+        'EXPECTED_RC_TAG': 'v0.3.0-rc.29',
+        'EXPECTED_RUNTIME_VERSION': '0.3.0',
+    }
+    transport = ['manifest', 'host-key', 'key-load', 'ssh:true']
+    observe = [
+        'manifest',
+        'host-key',
+        'key-load',
+        'ssh:sudo -n -- /usr/local/sbin/kaori-cloud-delivery',
+        'observe',
+        'b' * 40,
+        f'ghcr.io/oxy7o/kaori@{digest}',
+        'v0.3.0-rc.29',
+    ]
+    for overrides, expected, status in (
+        ({}, transport, 0),
+        ({'SSH_STATUS': '255'}, transport, 1),
+        ({'PROBE_STATUS': '1'}, ['manifest'], 1),
+        ({'HOST_KEY_STATUS': '1'}, ['manifest', 'host-key'], 1),
+        ({'KEY_STATUS': '1'}, ['manifest', 'host-key', 'key-load'], 1),
+        ({'GITHUB_EVENT_NAME': 'workflow_dispatch', 'TARGET_INVENTORY': 'true'}, [], 1),
+        ({'TARGET_INVENTORY': 'true'}, [], 1),
+        ({**release, 'GITHUB_REF_PROTECTED': 'false'}, transport[:-1], 1),
+        ({**release, 'SSH_STATUS': '3'}, observe, 3),
+        (release, observe, 1),
+        ({'DEPLOY_ROOT': '/opt/kaori'}, [*transport[:-1], 'ssh:bash -s'], 0),
+    ):
+        trace.write_text('', encoding='utf-8')
+        summary = tmp_path / 'summary'
+        summary.write_text('', encoding='utf-8')
+        result = subprocess.run(
+            ['bash', str(script)],
+            env={**env, **overrides},
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=10,
+        )
+        assert trace.read_text(encoding='utf-8').splitlines() == expected, result.stderr
+        assert result.returncode == status, result.stderr
+        if expected == transport and status == 0:
+            assert 'PASS (transport only)' in summary.read_text(encoding='utf-8')
+            assert 'qualification not inspected' in result.stdout
+        elif status != 0:
+            assert not summary.read_text(encoding='utf-8')
