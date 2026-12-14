@@ -6,6 +6,7 @@ on:
   push:
     branches:
       - kaori/issue-4799-ansible-localhost-worker-pilot
+      - kaori/task-4801-synthetic-apply-qa-20261214
       - kaori/issue-5515-native-runner-callback-qa
       - kaori/issue-5530-native-runner-settings
       - kaori/issue-5545-native-runner-lifecycle
@@ -598,3 +599,29 @@ jobs:
             /bin/sh -eu -c "$namespace_script" sh "$uid_num" "$gid_num" "$python_bin")
           printf '%s\n' "$output"
           test "$output" = 'supervised-native-facts-qualified'
+      - name: Qualify synthetic local apply in disposable networkless namespace
+        if: github.ref == 'refs/heads/kaori/task-4801-synthetic-apply-qa-20261214'
+        run: |
+          set -eu
+          # Hosted ephemeral VM only. Root prepares namespaces and private tmpfs,
+          # then drops identity, capabilities and privilege elevation BEFORE
+          # loading repository Python. No provider/SSH or production credentials.
+          python_bin="$(command -v python)"
+          uid_num="$(id -u)"
+          gid_num="$(id -g)"
+          test "$uid_num" != 0
+          # Keep positional arguments for expansion only inside the isolated shell.
+          namespace_script=$(cat <<'NAMESPACE_SCRIPT'
+          umount /dev/shm
+          mount -t tmpfs -o rw,nosuid,nodev,mode=1777,size=128m tmpfs /dev/shm
+          exec setpriv --reuid="$1" --regid="$2" --clear-groups \
+            --bounding-set=-all --inh-caps=-all --ambient-caps=-all --no-new-privs \
+            env -i PATH="$(dirname "$3"):/usr/bin:/bin" LANG=C.UTF-8 HOME=/tmp \
+            "$3" -I -c "import runpy, sys; from pathlib import Path; sys.path.insert(0, str(Path.cwd())); runpy.run_path(str(Path.cwd() / \"tests/integrations/kubespray_native_apply_probe_4801.py\"))[\"run_probe\"]()"
+          NAMESPACE_SCRIPT
+          )
+          output=$(timeout --kill-after=5s 90s sudo -n unshare \
+            --mount --pid --net --fork --kill-child=SIGKILL --mount-proc \
+            /bin/sh -eu -c "$namespace_script" sh "$uid_num" "$gid_num" "$python_bin")
+          printf '%s\n' "$output"
+          test "$output" = 'supervised-synthetic-apply-qualified'
