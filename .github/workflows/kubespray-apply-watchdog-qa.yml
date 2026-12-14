@@ -26,3 +26,23 @@ jobs:
           python -m pytest -q tests/integrations/test_kubespray_provision_watchdog_4801.py
           ruff check app/infrastructure_automation/kubernetes/provision_watchdog.py tests/integrations/test_kubespray_provision_watchdog_4801.py
           ruff format --check app/infrastructure_automation/kubernetes/provision_watchdog.py tests/integrations/test_kubespray_provision_watchdog_4801.py
+      - name: Exercise actual bounded PID 1 watchdog without network
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd qa
+          python="$RUNNER_TEMP/watchdog-venv/bin/python"
+          uid_num=$(id -u)
+          gid_num=$(id -g)
+          for scenario in success deadline stranded; do
+            code=0
+            timeout --kill-after=3s 15s sudo -n unshare --mount --pid --net --fork --kill-child=SIGKILL --mount-proc \
+              setpriv --reuid="$uid_num" --regid="$gid_num" --clear-groups \
+                --bounding-set=-all --inh-caps=-all --ambient-caps=-all --no-new-privs \
+                env -i PATH=/usr/bin:/bin LANG=C.UTF-8 HOME=/tmp "$python" -I -c \
+                'import runpy, sys; from pathlib import Path; sys.path.insert(0, str(Path.cwd())); runpy.run_path("tests/integrations/kubespray_watchdog_probe_4801.py")["run_probe"](sys.argv[1])' "$scenario" || code=$?
+            case "$scenario:$code" in
+              success:0|deadline:124|stranded:125) printf 'bounded_watchdog_%s_pass\n' "$scenario";;
+              *) printf 'unexpected_watchdog_exit=%s:%s\n' "$scenario" "$code"; exit 1;;
+            esac
+          done
