@@ -89,9 +89,25 @@ def test_devcontainer_debugger_preserves_compose_runtime_environment() -> None:
     assert settings['python.terminal.useEnvFile'] is False
     assert settings['terminal.integrated.inheritEnv'] is True
     config = json.loads((ROOT / '.vscode/launch.json').read_text(encoding='utf-8'))
-    assert {launch['name'] for launch in config['configurations']} == {
+    profiles = {launch['name']: launch for launch in config['configurations']}
+    assert len(config['configurations']) == len(profiles) == 3
+    assert set(profiles) == {
         'KAORI: Flask Debug',
         'KAORI: Flask Auto Reload',
+        'KAORI: Flask Automation Review',
+    }
+    review_flags = {
+        'KAORI_LOCAL_AUTOMATION_SECURITY_REVIEW': '1',
+        'KAORI_LOCAL_REMOTE_PREFLIGHT_REVIEW': '1',
+    }
+    debug = profiles['KAORI: Flask Debug']
+    auto_reload = profiles['KAORI: Flask Auto Reload']
+    assert not review_flags.keys() & debug['env'].keys()
+    assert not review_flags.keys() & auto_reload['env'].keys()
+    assert profiles['KAORI: Flask Automation Review'] == {
+        **debug,
+        'name': 'KAORI: Flask Automation Review',
+        'env': {**debug['env'], **review_flags},
     }
     for launch in config['configurations']:
         assert launch['envFile'] == '${workspaceFolder}/.vscode/compose-debug.env'
