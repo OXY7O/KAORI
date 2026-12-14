@@ -27,6 +27,7 @@ def _binding() -> ProvisionLaunchBinding:
         source_sha='c' * 40,
         environment_digest='sha256:' + 'd' * 64,
         worker_fingerprint='e' * 64,
+        apply_source_fingerprint='f' * 64,
     )
 
 
@@ -58,6 +59,7 @@ def test_matches_independent_current_provision_grant() -> None:
         ('source_sha', '3' * 40),
         ('environment_digest', 'sha256:' + '4' * 64),
         ('worker_fingerprint', '5' * 64),
+        ('apply_source_fingerprint', '6' * 64),
     ],
 )
 def test_single_drift_invalidates_sealed_binding(field: str, value: str | int) -> None:

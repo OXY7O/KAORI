@@ -127,6 +127,7 @@ def _stage_provision_launch_claim(
         'run_public_id': run.public_id,
         'plan_public_id': current.plan_public_id,
         'grant_fingerprint': verified.fingerprint,
+        'apply_source_fingerprint': current.apply_source_fingerprint,
         'parameter_fingerprint': run.parameter_fingerprint,
         'attempt': 1,
         'execution_authorized': False,

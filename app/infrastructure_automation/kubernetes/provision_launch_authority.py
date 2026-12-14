@@ -25,7 +25,7 @@ from app.infrastructure_automation.kubernetes.provision_launch_binding import (
 from app.security.authority_files import read_authority_file
 
 _DIRECTORY = Path('/run/kaori/automation-worker-authority')
-_SCHEMA = 'kaori.kubespray.provision_launch_grant.v1'
+_SCHEMA = 'kaori.kubespray.provision_launch_grant.v2'
 _KEY = re.compile(r'[a-f0-9]{64}')
 _SIGNATURE = re.compile(r'[a-f0-9]{128}')
 

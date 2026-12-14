@@ -23,6 +23,7 @@ class ProvisionLaunchBinding:
     source_sha: str
     environment_digest: str
     worker_fingerprint: str
+    apply_source_fingerprint: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -58,6 +59,7 @@ def _well_formed(binding: object) -> bool:
                 (binding.source_sha, r'[a-f0-9]{40}'),
                 (binding.environment_digest, r'sha256:[a-f0-9]{64}'),
                 (binding.worker_fingerprint, r'[a-f0-9]{64}'),
+                (binding.apply_source_fingerprint, r'[a-f0-9]{64}'),
             )
         )
     )
