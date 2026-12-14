@@ -1,0 +1,68 @@
+"""Stage credential-free Kubespray apply inputs in an isolated private workspace."""
+
+from __future__ import annotations
+
+import stat
+from collections.abc import Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from typing import Literal
+
+from app.infrastructure_automation.ephemeral_ssh import EphemeralSSHError, _worker_tmpfs_root, _write_private_file
+from app.infrastructure_automation.kubernetes.provision_inventory import _render_provision_inventory
+from app.infrastructure_automation.kubernetes.provision_runner_profile import (
+    ProvisionRunnerProfile,
+    write_provision_runner_profile,
+)
+from app.infrastructure_automation.kubernetes.verification import ExpectedPilotNode
+from app.infrastructure_automation.remote_preflight_facts import RemoteFactsTarget
+from app.infrastructure_automation.source import AutomationPilotDenied
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class StagedProvisionRunnerInputs:
+    inventory: Path
+    profile: ProvisionRunnerProfile
+    execution_authorized: Literal[False] = False
+
+
+def _deny() -> AutomationPilotDenied:
+    return AutomationPilotDenied('Kubespray staged Runner inputs are unavailable or unqualified')
+
+
+@contextmanager
+def stage_provision_runner_inputs(
+    *,
+    snapshot: Path,
+    targets: tuple[RemoteFactsTarget, ...],
+    nodes: tuple[ExpectedPilotNode, ...],
+    pod_cidr: str,
+    service_cidr: str,
+) -> Iterator[StagedProvisionRunnerInputs]:
+    """Stage only the fixed profile and canonical inventory, never transport.
+
+    A future isolated caller must independently recheck the signed Plan and
+    source measurement. These files provide neither credential nor execution
+    authority and must not outlive the private workspace.
+    """
+    rendered = _render_provision_inventory(targets=targets, nodes=nodes, pod_cidr=pod_cidr, service_cidr=service_cidr)
+    try:
+        playbook = snapshot / 'cluster.yml'
+        if playbook.resolve(strict=True) != playbook or not stat.S_ISREG(playbook.lstat().st_mode):
+            raise _deny()
+        private = TemporaryDirectory(prefix='kaori-provision-', dir=_worker_tmpfs_root())
+    except (EphemeralSSHError, OSError, ValueError, RuntimeError):
+        raise _deny() from None
+
+    with private as directory:
+        root = Path(directory)
+        try:
+            root.chmod(0o700)
+            profile = write_provision_runner_profile(root, snapshot)
+            inventory = root / 'inventory.yaml'
+            _write_private_file(inventory, rendered)
+        except OSError:
+            raise _deny() from None
+        yield StagedProvisionRunnerInputs(inventory, profile)
