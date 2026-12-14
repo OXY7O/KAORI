@@ -468,32 +468,7 @@ jobs:
             ticks=0
             previous=''
             while sleep 25; do
-              task="$(grep -E '^TASK \[[A-Za-z0-9 ._/|:(){}+-]+\] \*+ --signal=TERM --kill-after=20s 150m sudo -n ip netns exec "$lab" \
-            setpriv --reuid="$user_id" --regid="$group_id" --clear-groups --no-new-privs env -i \
-            HOME="$stage/home" PATH="$stage/venv/bin:/usr/bin:/bin" LANG=C.UTF-8 \
-            ANSIBLE_HOST_KEY_CHECKING=True ANSIBLE_SSH_USETTY=False \
-            "ANSIBLE_SSH_ARGS=-F /dev/null -o BatchMode=yes -o IdentityAgent=none -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o GlobalKnownHostsFile=/dev/null -o UserKnownHostsFile=$host_home/known_hosts -o ConnectTimeout=10" \
-            ansible-playbook -i "$stage/real-inventory" -u lab -b --private-key "$host_home/client" --forks 3 \
-            -e "@$stage/profile.yml" -e "@$stage/offline-mirrors.json" cluster.yml > "$stage/actual-cluster.log" 2>&1 || {
-              status=$?
-              printf 'cluster_apply_exit=%s\n' "$status"
-              grep -E '^TASK \[[A-Za-z0-9 ._/|:(){}+-]+\] \*+$' "$stage/actual-cluster.log" | tail -n 12 || true
-              grep -E '^lab-[123] +: ok=[0-9]+ +changed=[0-9]+ +unreachable=[0-9]+ +failed=[0-9]+ +skipped=[0-9]+ +rescued=[0-9]+ +ignored=[0-9]+ *$' "$stage/actual-cluster.log" || true
-              grep -E '^lab_unmirrored_path=/(v2/[a-zA-Z0-9/._:-]+|files/[a-z_]+)$' "$stage/mirror.log" | sort -u | head -n 30 || true
-              exit "$status"
-            }
-          kill "$lab_ticker" 2>/dev/null || true
-          wait "$lab_ticker" 2>/dev/null || true
-          echo 'pinned-kubespray-cluster-yml-completed'
-          cd "$host_home"
-          addr=172.31.251.11
-          readback 'sudo -n /usr/local/bin/kubectl --kubeconfig=/etc/kubernetes/admin.conf wait --for=condition=Ready nodes/lab-1 nodes/lab-2 nodes/lab-3 --timeout=600s' >/dev/null
-          readback 'sudo -n /usr/local/bin/kubectl --kubeconfig=/etc/kubernetes/admin.conf get --raw=/readyz' | grep -qx ok
-          readback 'sudo -n /usr/local/bin/kubectl --kubeconfig=/etc/kubernetes/admin.conf get nodes -o json' \
-            | python3 -c 'import json,sys; rows={x["metadata"]["name"]:x for x in json.load(sys.stdin)["items"]}; assert set(rows)=={"lab-1","lab-2","lab-3"}; assert all(any(c["type"]=="Ready" and c["status"]=="True" for c in x["status"]["conditions"]) for x in rows.values()); assert [n for n,x in rows.items() if "node-role.kubernetes.io/control-plane" in x["metadata"]["labels"]]==["lab-1"]; assert set(x["status"]["nodeInfo"]["kubeletVersion"] for x in rows.values())=={"v1.36.4"}; print("api_verified_control_planes=1\napi_verified_workers=2\napi_verified_ready_nodes=3")'
-          readback 'sudo -n /usr/local/bin/kubectl --kubeconfig=/etc/kubernetes/admin.conf -n kube-system rollout status deployment/coredns --timeout=300s' >/dev/null
-          echo 'three-offline-kubernetes-guests-api-qualified'
- "$stage/actual-cluster.log" 2>/dev/null | tail -n 1 || true)"
+              task="$(grep -E '^TASK \[[A-Za-z0-9 ._/|:(){}+-]+\] \*+$' "$stage/actual-cluster.log" 2>/dev/null | tail -n 1 || true)"
               if [ -n "$task" ] && [ "$task" != "$previous" ]; then
                 printf 'apply_phase=%s\n' "$task"
                 previous=$task
