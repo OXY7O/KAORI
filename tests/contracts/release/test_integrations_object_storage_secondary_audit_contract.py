@@ -25,6 +25,7 @@ def test_object_storage_validation_behavior_binds_available_minio_evidence() -> 
             'adapter_key': 's3',
             'lifecycle': 'available',
             'protocol': 's3',
+            'destination_admission_modes': ['configurable_origin'],
         }
     ]
 
