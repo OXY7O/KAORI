@@ -1,0 +1,244 @@
+"""Provision grant consumption uses real PostgreSQL and never starts a worker."""
+
+import os
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
+from threading import Barrier
+from uuid import uuid4
+
+import pytest
+from sqlalchemy import select
+
+from app import create_app
+from app.common.job_execution_contract import KUBESPRAY_APPLY_OPERATION
+from app.extensions.db import db
+from app.infrastructure_automation.kubernetes import provision_launch_claim as service
+from app.infrastructure_automation.kubernetes.provision_launch_authority import VerifiedProvisionGrant
+from app.infrastructure_automation.kubernetes.provision_launch_binding import (
+    ProvisionLaunchBinding,
+    ProvisionLaunchGrant,
+)
+from app.models.audit import AuditEvent
+from app.models.integration import IntegrationInstance
+from app.models.job import JobExecution
+from app.models.user import User
+from app.platform_operations.jobs.fingerprint import payload_fingerprint
+
+
+@pytest.fixture
+def prepared_claim(monkeypatch):
+    if os.getenv('KAORI_QA_POSTGRES_RUNTIME_ADMISSION') != '1':
+        pytest.skip('Requires disposable PostgreSQL runtime admission fixture')
+    app = create_app('testing')
+    unique, run_id, plan_id, reservation = (str(uuid4()) for _ in range(4))
+    now = datetime.now(UTC)
+    task_id = f'qa-{unique}'
+    with app.app_context(), db.session.begin():
+        assert db.engine.dialect.name == 'postgresql'
+        maker = User(username=f'maker-{unique}', email=f'maker-{unique}@example.invalid')
+        checker = User(username=f'checker-{unique}', email=f'checker-{unique}@example.invalid')
+        connection = IntegrationInstance(
+            integration_type='configuration_automation',
+            provider_key='ansible',
+            adapter_key='ansible',
+            name=f'qa-{unique}',
+            enabled=False,
+        )
+        db.session.add_all([maker, checker, connection])
+        db.session.flush()
+        current = ProvisionLaunchBinding(
+            connection.id,
+            run_id,
+            plan_id,
+            reservation,
+            maker.id,
+            'a' * 64,
+            'b' * 64,
+            'c' * 40,
+            'sha256:' + 'd' * 64,
+            'e' * 64,
+        )
+        permit = VerifiedProvisionGrant(
+            ProvisionLaunchGrant(current, checker.id, now - timedelta(minutes=1), now, now + timedelta(minutes=5)),
+            'f' * 64,
+        )
+        plan = JobExecution(
+            public_id=plan_id,
+            job_type='infrastructure_automation',
+            operation='automation_kubespray_plan_review',
+            queue_name='automation',
+            status='succeeded',
+            requested_by_user_id=maker.id,
+            integration_instance_id=connection.id,
+            deduplication_key=plan_id,
+            parameter_fingerprint='a' * 64,
+        )
+        db.session.add(plan)
+        db.session.flush()
+        payload = {'reservation_id': reservation, 'plan_job_public_id': plan_id, 'plan_fingerprint': 'a' * 64}
+        db.session.add(
+            JobExecution(
+                public_id=run_id,
+                job_type='infrastructure_automation',
+                operation=KUBESPRAY_APPLY_OPERATION,
+                queue_name='automation',
+                workload_class='validation',
+                status='running',
+                attempt_count=1,
+                max_attempts=1,
+                requested_by_user_id=maker.id,
+                integration_instance_id=connection.id,
+                integration_type='configuration_automation',
+                scope_type='ansible_source_connection',
+                scope_key=str(connection.id),
+                celery_task_id=task_id,
+                parent_job_id=plan.id,
+                deduplication_key=run_id,
+                active_deduplication_key=run_id,
+                started_at=now,
+                payload_json=payload,
+                parameter_fingerprint=payload_fingerprint(payload),
+            )
+        )
+    monkeypatch.setattr(
+        service,
+        'read_verified_provision_grant',
+        lambda *, current, now: permit if current == permit.grant.binding else None,
+    )
+    return app, current, task_id, permit
+
+
+def _audit(current):
+    return list(
+        db.session.execute(
+            select(AuditEvent).where(
+                AuditEvent.target_type == 'automation_kubespray_provision_launch_claim',
+                AuditEvent.target_id == current.run_public_id,
+            )
+        ).scalars()
+    )
+
+
+def test_same_run_has_one_committed_claim_even_with_concurrent_delivery(prepared_claim):
+    app, current, task_id, permit = prepared_claim
+    barrier = Barrier(2, timeout=5)
+
+    def claim():
+        with app.app_context(), db.session.begin():
+            barrier.wait()
+            return service._stage_provision_launch_claim(
+                current=current, task_id=task_id, expected_approver=permit.grant.approved_by
+            )
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = [job.result(timeout=15) for job in (pool.submit(claim), pool.submit(claim))]
+    assert sum(result is not None for result in results) == 1
+    with app.app_context(), db.session.begin():
+        (event,) = _audit(current)
+        assert event.metadata_json['execution_authorized'] is False
+        assert (
+            service._stage_provision_launch_claim(
+                current=current, task_id=task_id, expected_approver=permit.grant.approved_by
+            )
+            is None
+        )
+
+
+def test_revocation_after_staging_does_not_leave_consumption(prepared_claim, monkeypatch):
+    app, current, task_id, permit = prepared_claim
+    replies = iter((permit, None))
+    monkeypatch.setattr(service, 'read_verified_provision_grant', lambda **_: next(replies))
+    with app.app_context(), db.session.begin():
+        assert (
+            service._stage_provision_launch_claim(
+                current=current, task_id=task_id, expected_approver=permit.grant.approved_by
+            )
+            is None
+        )
+        assert _audit(current) == []
+
+
+def test_rollback_leaves_claim_available(prepared_claim):
+    app, current, task_id, permit = prepared_claim
+    with app.app_context():
+        transaction = db.session.begin()
+        assert (
+            service._stage_provision_launch_claim(
+                current=current, task_id=task_id, expected_approver=permit.grant.approved_by
+            )
+            is not None
+        )
+        transaction.rollback()
+        with db.session.begin():
+            assert _audit(current) == []
+            assert (
+                service._stage_provision_launch_claim(
+                    current=current, task_id=task_id, expected_approver=permit.grant.approved_by
+                )
+                is not None
+            )
+
+
+@pytest.mark.parametrize('drift', ['cancel', 'attempt', 'task', 'parameter', 'target'])
+def test_wrong_attempt_cancelled_run_or_changed_authority_cannot_write(prepared_claim, drift):
+    app, current, task_id, permit = prepared_claim
+    with app.app_context(), db.session.begin():
+        job = db.session.execute(
+            select(JobExecution).where(JobExecution.public_id == current.run_public_id)
+        ).scalar_one()
+        if drift == 'cancel':
+            job.cancel_requested_at = datetime.now(UTC)
+        elif drift == 'attempt':
+            job.attempt_count = 2
+        elif drift == 'task':
+            task_id = 'wrong-task'
+        elif drift == 'parameter':
+            job.parameter_fingerprint = '0' * 64
+        else:
+            current = replace(current, targets_fingerprint='0' * 64)
+        db.session.flush()
+        assert (
+            service._stage_provision_launch_claim(
+                current=current, task_id=task_id, expected_approver=permit.grant.approved_by
+            )
+            is None
+        )
+        assert _audit(current) == []
+
+
+@pytest.mark.parametrize('drift', ['plan_operation', 'plan_owner', 'plan_status', 'plan_scope'])
+def test_claim_denies_a_changed_parent_plan(prepared_claim, drift):
+    app, current, task_id, permit = prepared_claim
+    with app.app_context(), db.session.begin():
+        plan = db.session.execute(
+            select(JobExecution).where(JobExecution.public_id == current.plan_public_id)
+        ).scalar_one()
+        if drift == 'plan_operation':
+            plan.operation = 'other'
+        elif drift == 'plan_owner':
+            plan.requested_by_user_id = permit.grant.approved_by
+        elif drift == 'plan_status':
+            plan.status = 'failed'
+        else:
+            plan.integration_instance_id = None
+        db.session.flush()
+        assert (
+            service._stage_provision_launch_claim(
+                current=current, task_id=task_id, expected_approver=permit.grant.approved_by
+            )
+            is None
+        )
+        assert _audit(current) == []
+
+
+def test_signed_grant_from_different_checker_cannot_be_consumed(prepared_claim):
+    app, current, task_id, permit = prepared_claim
+    with app.app_context(), db.session.begin():
+        assert (
+            service._stage_provision_launch_claim(
+                current=current, task_id=task_id, expected_approver=permit.grant.approved_by + 1
+            )
+            is None
+        )
+        assert _audit(current) == []
