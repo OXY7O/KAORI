@@ -8,16 +8,23 @@ stages an audit receipt in the caller's transaction, never execution authority.
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass
 from datetime import UTC, datetime
+from typing import Literal
 
 from sqlalchemy import select
 
 from app.common.job_execution_contract import KUBESPRAY_APPLY_OPERATION
 from app.extensions.db import db
 from app.infrastructure_automation.kubernetes.plan_approval import review_current_plan_acknowledgement
+from app.infrastructure_automation.kubernetes.provision_launch_authority import (
+    VerifiedProvisionGrant,
+    read_verified_provision_grant,
+)
 from app.infrastructure_automation.kubernetes.provision_launch_binding import ProvisionLaunchBinding
 from app.infrastructure_automation.kubernetes.provision_launch_claim import (
     StagedProvisionLaunchClaim,
+    _observe_committed_provision_claim,
     _stage_provision_launch_claim,
 )
 from app.infrastructure_automation.kubernetes.provision_source import (
@@ -42,9 +49,17 @@ from app.platform_operations.jobs.fingerprint import payload_fingerprint
 _HEX = re.compile(r'[a-f0-9]{64}')
 
 
-def _stage_current_provision_launch(
+@dataclass(frozen=True, slots=True, repr=False)
+class CommittedProvisionEvidence:
+    claim: StagedProvisionLaunchClaim
+    binding: ProvisionLaunchBinding
+    grant: VerifiedProvisionGrant
+    execution_authorized: Literal[False] = False
+
+
+def _current_provision_launch_binding(
     *, run_public_id: str, task_id: str, worker_fingerprint: str, provision_source: ProvisionSourceCandidate
-) -> StagedProvisionLaunchClaim | None:
+) -> tuple[ProvisionLaunchBinding, int] | None:
     """Derive current inputs under policy/resource/Plan/reservation locks before locking the child."""
     apply_source = provision_source_fingerprint(provision_source)
     if apply_source is None:
@@ -124,4 +139,55 @@ def _stage_current_provision_launch(
         worker_fingerprint=worker_fingerprint,
         apply_source_fingerprint=apply_source,
     )
-    return _stage_provision_launch_claim(current=current, task_id=task_id, expected_approver=approval['approved_by'])
+    return current, approval['approved_by']
+
+
+def _stage_current_provision_launch(
+    *, run_public_id: str, task_id: str, worker_fingerprint: str, provision_source: ProvisionSourceCandidate
+) -> StagedProvisionLaunchClaim | None:
+    bound = _current_provision_launch_binding(
+        run_public_id=run_public_id,
+        task_id=task_id,
+        worker_fingerprint=worker_fingerprint,
+        provision_source=provision_source,
+    )
+    if bound is None:
+        return None
+    current, approver = bound
+    return _stage_provision_launch_claim(current=current, task_id=task_id, expected_approver=approver)
+
+
+def _commit_current_provision_launch(
+    *, run_public_id: str, task_id: str, worker_fingerprint: str, provision_source: ProvisionSourceCandidate
+) -> CommittedProvisionEvidence | None:
+    """Compose fresh target qualification, a one-use commit, and independent readback.
+
+    Caller must be the independently measured isolated worker, and own its
+    original task delivery and qualified source context. This returns evidence
+    only; no credentials, transport, release of resource locks, or Run status
+    change. A consumed claim is never retried if post-commit readback fails.
+    """
+    session = db.session()
+    if session.in_transaction() or session.new or session.dirty or session.deleted:
+        return None
+
+    with session.begin():
+        bound = _current_provision_launch_binding(
+            run_public_id=run_public_id,
+            task_id=task_id,
+            worker_fingerprint=worker_fingerprint,
+            provision_source=provision_source,
+        )
+        if bound is None:
+            return None
+        current, approver = bound
+        verified = read_verified_provision_grant(current=current, now=datetime.now(UTC))
+        if verified is None or verified.grant.approved_by != approver:
+            return None
+        staged = _stage_provision_launch_claim(current=current, task_id=task_id, expected_approver=approver)
+        if staged is None:
+            return None
+
+    if not _observe_committed_provision_claim(claim=staged, current=current, task_id=task_id, expected_grant=verified):
+        return None
+    return CommittedProvisionEvidence(staged, current, verified)
