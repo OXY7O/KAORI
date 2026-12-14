@@ -14,10 +14,11 @@ from app.infrastructure_automation.ephemeral_ssh import _write_private_file
 from app.infrastructure_automation.source import AutomationPilotDenied
 
 _PATH = re.compile(r'/(?:[A-Za-z0-9_.-]+/)*[A-Za-z0-9_.-]+')
+PROVISION_RUNNER_JOB_SECONDS = 3600
 _SETTINGS: tuple[tuple[str, bool | int], ...] = (
     ('suppress_output_file', True),
     ('suppress_ansible_output', True),
-    ('job_timeout', 3600),
+    ('job_timeout', PROVISION_RUNNER_JOB_SECONDS),
     ('idle_timeout', 600),
 )
 

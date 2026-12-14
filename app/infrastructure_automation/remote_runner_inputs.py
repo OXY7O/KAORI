@@ -109,6 +109,27 @@ def _check_inputs(
             raise _deny()
 
 
+def _runner_replacement_environment(root: Path, config: Path, ssh: EphemeralSSHFiles) -> tuple[tuple[str, str], ...]:
+    env = {
+        'PATH': '/usr/local/bin:/usr/bin:/bin',
+        'HOME': str(root / 'home'),
+        'LANG': 'C.UTF-8',
+        'TMPDIR': str(root / 'tmp'),
+        'ANSIBLE_CONFIG': str(config),
+        'ANSIBLE_LOCAL_TEMP': str(root / 'local'),
+        'ANSIBLE_HOST_KEY_CHECKING': 'True',
+        'ANSIBLE_SSH_ARGS': ssh.ssh_args,
+        'ANSIBLE_SSH_COMMON_ARGS': '',
+        'ANSIBLE_SSH_EXTRA_ARGS': '',
+        # The pinned SSH plugin otherwise adds -tt to some commands,
+        # overriding RequestTTY=no and failing restricted logins.
+        'ANSIBLE_SSH_USETTY': 'False',
+        'ANSIBLE_PIPELINING': 'False',
+        'ANSIBLE_RETRY_FILES_ENABLED': 'False',
+    }
+    return tuple(sorted(env.items()))
+
+
 @contextmanager
 def prepare_remote_runner_inputs(
     source: RemoteSourceSnapshot,
@@ -141,30 +162,13 @@ def prepare_remote_runner_inputs(
                 path.mkdir(mode=0o700)
                 path.chmod(0o700)
             write_remote_runner_settings(root)
-            env = {
-                'PATH': '/usr/local/bin:/usr/bin:/bin',
-                'HOME': str(home),
-                'LANG': 'C.UTF-8',
-                'TMPDIR': str(tmp),
-                'ANSIBLE_CONFIG': str(source.root / 'ansible/ansible.cfg'),
-                'ANSIBLE_LOCAL_TEMP': str(local),
-                'ANSIBLE_HOST_KEY_CHECKING': 'True',
-                'ANSIBLE_SSH_ARGS': ssh.ssh_args,
-                'ANSIBLE_SSH_COMMON_ARGS': '',
-                'ANSIBLE_SSH_EXTRA_ARGS': '',
-                # The pinned SSH plugin otherwise adds -tt to some commands,
-                # overriding RequestTTY=no and failing restricted logins.
-                'ANSIBLE_SSH_USETTY': 'False',
-                'ANSIBLE_PIPELINING': 'False',
-                'ANSIBLE_RETRY_FILES_ENABLED': 'False',
-            }
             inputs = RemoteRunnerInputs(
                 root,
                 (source.root / REMOTE_PLAYBOOK).parent,
                 ssh.inventory,
                 Path(REMOTE_PLAYBOOK).name,
                 REMOTE_GROUP,
-                tuple(sorted(env.items())),
+                _runner_replacement_environment(root, source.root / 'ansible/ansible.cfg', ssh),
             )
         except (OSError, ValueError, TypeError, RuntimeError):
             raise _deny() from None
