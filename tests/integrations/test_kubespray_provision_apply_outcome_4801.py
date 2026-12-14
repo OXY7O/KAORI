@@ -69,6 +69,11 @@ class ProvisionApplyOutcomeTest(unittest.TestCase):
                 self.assertIsNone(stream.finish(status=status, rc=rc))
 
     def test_requested_hosts_must_be_three_unique_canonical_names(self):
-        for hosts in (('lab-1', 'lab-1', 'lab-3'), ('lab-1', 'lab-2', 'a b'), ('lab-1', 'lab-2'), ('lab-1', 'lab-2', 3)):
+        for hosts in (
+            ('lab-1', 'lab-1', 'lab-3'),
+            ('lab-1', 'lab-2', 'a b'),
+            ('lab-1', 'lab-2'),
+            ('lab-1', 'lab-2', 3),
+        ):
             with self.subTest(hosts=hosts), self.assertRaises(ValueError):
                 ProvisionApplyOutcomeStream(hosts)
