@@ -1,0 +1,254 @@
+name: Kubespray offline Ubuntu guest bootstrap QA
+on:
+  push:
+    branches:
+      - kaori/task-4801-offline-guest-bootstrap-qa-20261214
+permissions: {}
+jobs:
+  isolated-bootstrap:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    steps:
+      - name: Resolve and retain signed Ubuntu lab package dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          root="$RUNNER_TEMP/kubespray-offline-package-stage"
+          mkdir -m 700 "$root"
+          git init -q "$root/source"
+          cd "$root/source"
+          git fetch --quiet --depth=1 https://github.com/kubernetes-sigs/kubespray.git 9751ea6f63244e433a7a6263d9ecf381e57bb8e9
+          git checkout --quiet --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = 9751ea6f63244e433a7a6263d9ecf381e57bb8e9
+          test "$(git rev-parse HEAD^{tree})" = b9569034f0bd7b044bc508d8b1cbfc5ef29b2c61
+          python3 -m venv "$root/venv"
+          export PATH="$root/venv/bin:$PATH"
+          python -m pip --disable-pip-version-check --quiet install -r requirements.txt
+          cat > "$root/profile.yml" <<'PROFILE'
+          kube_version: '1.36.4'
+          container_manager: containerd
+          kube_network_plugin: calico
+          kube_network_plugin_multus: false
+          kube_proxy_mode: ipvs
+          etcd_deployment_type: host
+          PROFILE
+          mkdir -m 700 "$root/home"
+          cat > "$root/inventory" <<'INVENTORY'
+          [kube_control_plane]
+          lab-cp ansible_connection=local
+          [etcd]
+          lab-cp
+          [kube_node]
+          lab-worker-1 ansible_connection=local
+          lab-worker-2 ansible_connection=local
+          [k8s_cluster:children]
+          kube_control_plane
+          kube_node
+          INVENTORY
+          cat > .kaori-qa-packages.yml <<'PLAY'
+          ---
+          - name: Resolve upstream operating system packages without installation
+            hosts: lab-cp
+            become: false
+            gather_facts: true
+            roles:
+              - role: kubespray_defaults
+                when: false
+              - role: system_packages
+                when: false
+            tasks:
+              - name: Save selected present package names to disposable directory
+                ansible.builtin.copy:
+                  content: "{{ (pkgs | dict2items | selectattr('value', 'ansible.builtin.all') | map(attribute='key') | list) | to_json }}"
+                  dest: "{{ lookup('ansible.builtin.env', 'QA_ROOT') }}/packages.json"
+                  mode: '0600'
+          PLAY
+          env -i HOME="$root/home" PATH="$PATH" LANG=C.UTF-8 QA_ROOT="$root" \
+            ansible-playbook -i "$root/inventory" -e "@$root/profile.yml" .kaori-qa-packages.yml
+
+          # Do not add any machine-wide sources or install anything on the runner.
+          mkdir -p "$root/apt/lists/partial" "$root/apt/archives/partial"
+          touch "$root/apt/status"
+          cat > "$root/apt/ubuntu.sources" <<'SOURCES'
+          Types: deb
+          URIs: https://archive.ubuntu.com/ubuntu
+          Suites: noble noble-updates
+          Components: main restricted universe multiverse
+          Architectures: amd64
+          Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
+
+          Types: deb
+          URIs: https://security.ubuntu.com/ubuntu
+          Suites: noble-security
+          Components: main restricted universe multiverse
+          Architectures: amd64
+          Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
+          SOURCES
+          cat > "$root/apt/apt.conf" <<CONFIG
+          Dir::Etc::sourcelist "$root/apt/ubuntu.sources";
+          Dir::Etc::sourceparts "-";
+          Dir::Etc::parts "-";
+          Dir::State::lists "$root/apt/lists";
+          Dir::State::status "$root/apt/status";
+          Dir::Cache::archives "$root/apt/archives";
+          Dir::Cache::pkgcache "";
+          Dir::Cache::srcpkgcache "";
+          Acquire::AllowInsecureRepositories "false";
+          Acquire::AllowDowngradeToInsecureRepositories "false";
+          Acquire::Check-Valid-Until "true";
+          Acquire::Languages "none";
+          Acquire::Retries "2";
+          APT::Get::AllowUnauthenticated "false";
+          APT::Architecture "amd64";
+          CONFIG
+          mapfile -t packages < <(python3 - "$root/packages.json" <<'PY'
+          import json
+          import re
+          import sys
+          from pathlib import Path
+          selected = sorted(set(json.loads(Path(sys.argv[1]).read_bytes())))
+          assert selected and 'ipvsadm' in selected
+          assert all(re.fullmatch(r'[a-z0-9][a-z0-9+.-]+', name) for name in selected)
+          print(*selected, sep='\n')
+          PY
+          )
+          test "${#packages[@]}" -gt 0
+          apt-get -c "$root/apt/apt.conf" update
+          apt-get -c "$root/apt/apt.conf" --download-only --no-install-recommends -y install "${packages[@]}"
+          printf 'selected_os_packages=%s\n' "${#packages[@]}"
+          printf 'cached_dependency_payloads=%s\n' "$(find "$root/apt/archives" -maxdepth 1 -name '*.deb' -type f | wc -l)"
+          test "$(find "$root/apt/archives" -maxdepth 1 -name '*.deb' -type f | wc -l)" -ge "${#packages[@]}"
+          echo 'signed-ubuntu-package-cache-qualified'
+      - name: Install public VM tooling and verify pinned image
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils cloud-image-utils dpkg-dev gnupg apt-utils
+          mkdir -m 700 "$RUNNER_TEMP/kaori-vm-lab"
+          cd "$RUNNER_TEMP/kaori-vm-lab"
+          curl --proto '=https' --tlsv1.2 -fSL --silent --show-error --retry 2 --max-time 180 -o base.img https://cloud-images.ubuntu.com/releases/noble/release-20261017/ubuntu-24.04-server-cloudimg-amd64.img
+          echo '04e8f2461a16a44e78a370284471f29616cdd9baf1893df25807b71f985b6c94  base.img' | sha256sum --check --strict
+          chmod a-w base.img
+      - name: Boot exactly three guests on a network with no uplink
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          cd "$RUNNER_TEMP/kaori-vm-lab"
+          stage="$RUNNER_TEMP/kubespray-offline-package-stage"
+          lab="kaori-bootstrap-$"
+          dispose() {
+            for pid in $(sudo ip netns pids "$lab" 2>/dev/null); do
+              sudo kill -TERM "$pid" 2>/dev/null || true
+            done
+            sleep 1
+            for pid in $(sudo ip netns pids "$lab" 2>/dev/null); do
+              sudo kill -KILL "$pid" 2>/dev/null || true
+            done
+            sudo ip netns del "$lab" 2>/dev/null || true
+            rm -rf -- "$stage" repo release.key bootstrap.tar bootstrap.sha client client.pub known_hosts host-*.key host-*.key.pub seed-*.img user-*.yaml net-*.yaml disk-*.qcow2 serial-*.log
+          }
+          available=$(awk '/^MemAvailable:/{print $2}' /proc/meminfo)
+          free=$(df -B1 --output=avail . | tail -n 1)
+          test "$available" -ge 14680064
+          test "$free" -ge 17179869184
+          ssh-keygen -q -t ed25519 -N '' -f client
+          user_id=$(id -u); group_id=$(id -g)
+          host_home=$PWD
+          sudo ip netns add "$lab"
+          trap dispose EXIT
+          sudo ip -n "$lab" link set lo up
+          sudo ip -n "$lab" link add testbridge type bridge
+          sudo ip -n "$lab" addr add 172.31.251.1/24 dev testbridge
+          sudo ip -n "$lab" link set testbridge up
+          test -z "$(sudo ip -n "$lab" route show default)"
+          for i in 1 2 3; do
+            addr="172.31.251.$((10+i))"
+            mac="52:54:00:24:00:0$i"
+            ssh-keygen -q -t ed25519 -N '' -f "host-$i.key"
+            printf '%s %s\n' "$addr" "$(cut -d' ' -f1,2 "host-$i.key.pub")" >> known_hosts
+            {
+              printf '#cloud-config\nhostname: lab-%s\nssh_pwauth: false\ndisable_root: true\n' "$i"
+              printf 'ssh_deletekeys: true\nssh_genkeytypes: []\nssh_keys:\n  ed25519_private: |\n'
+              sed 's/^/    /' "host-$i.key"
+              printf '  ed25519_public: "%s"\n' "$(cut -d' ' -f1,2 "host-$i.key.pub")"
+              printf 'users:\n  - name: lab\n    groups: [adm]\n    shell: /bin/bash\n    lock_passwd: true\n    sudo: ["ALL=(ALL) NOPASSWD:ALL"]\n    ssh_authorized_keys:\n      - "%s"\n' "$(cut -d' ' -f1,2 client.pub)"
+            } > "user-$i.yaml"
+            printf 'version: 2\nethernets:\n  lan:\n    match:\n      macaddress: "%s"\n    dhcp4: false\n    dhcp6: false\n    accept-ra: false\n    addresses: [%s/24]\n' "$mac" "$addr" > "net-$i.yaml"
+            cloud-localds --network-config="net-$i.yaml" "seed-$i.img" "user-$i.yaml"
+            qemu-img create -q -f qcow2 -F qcow2 -b "$PWD/base.img" "disk-$i.qcow2" 50G
+            sudo ip netns exec "$lab" ip tuntap add dev "labtap$i" mode tap user "$user_id"
+            sudo ip -n "$lab" link set "labtap$i" master testbridge
+            sudo ip -n "$lab" link set "labtap$i" up
+            sudo -n ip netns exec "$lab" setpriv --reuid="$user_id" --regid="$group_id" --clear-groups --no-new-privs env -i PATH=/usr/bin:/bin HOME="$host_home" \
+              qemu-system-x86_64 -nodefaults -machine q35,accel=tcg -cpu max -m 4352 -smp 2 -display none -monitor none -serial "file:serial-$i.log" \
+              -drive "file=disk-$i.qcow2,format=qcow2,if=virtio" -drive "file=seed-$i.img,format=raw,if=virtio,readonly=on" \
+              -netdev "tap,id=nic,ifname=labtap$i,script=no,downscript=no" -device "virtio-net-pci,netdev=nic,mac=$mac" -daemonize
+          done
+          test "$(cut -d' ' -f2,3 known_hosts | sort -u | wc -l)" -eq 3
+          mkdir -m 700 repo
+          cp "$stage"/apt/archives/*.deb repo/
+          (
+            cd repo
+            dpkg-scanpackages . /dev/null > Packages
+            gzip -n -c Packages > Packages.gz
+            apt-ftparchive release . > Release
+          )
+          export GNUPGHOME="$stage/gnupg"
+          mkdir -m 700 "$GNUPGHOME"
+          gpg --batch --passphrase '' --quick-gen-key 'KAORI disposable package mirror' ed25519 sign 1d
+          gpg --batch --export > release.key
+          gpg --batch --yes --clearsign --output repo/InRelease repo/Release
+          gpgconf --kill all
+          tar -cf bootstrap.tar repo release.key -C "$stage" packages.json
+          sha256sum bootstrap.tar > bootstrap.sha
+          bundle_sha=$(cut -d' ' -f1 bootstrap.sha)
+          test "$(wc -c < bootstrap.tar)" -lt 2147483648
+          deadline=$((SECONDS+720))
+          for i in 1 2 3; do
+            addr="172.31.251.$((10+i))"
+            readback() {
+              sudo -n ip netns exec "$lab" setpriv --reuid="$user_id" --regid="$group_id" --clear-groups --no-new-privs env -i PATH=/usr/bin:/bin HOME="$host_home" \
+                ssh -F /dev/null -o BatchMode=yes -o IdentityAgent=none -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes \
+                -o GlobalKnownHostsFile=/dev/null -o "UserKnownHostsFile=$PWD/known_hosts" -o ConnectTimeout=5 -i "$PWD/client" "lab@$addr" "$1"
+            }
+            until readback true >/dev/null 2>&1; do
+              if ((SECONDS >= deadline)); then
+                printf 'guest %s SSH readiness timed out\n' "$i"
+                exit 1
+              fi
+              sleep 5
+            done
+            readback 'cloud-init status --wait >/dev/null; set -eu; test "$(id -u)" != 0; sudo -n true; . /etc/os-release; test "$ID:$VERSION_ID" = ubuntu:24.04; test "$(nproc)" -ge 2; m=$(grep "^MemTotal:" /proc/meminfo | tr -s " " | cut -d" " -f2); test "$m" -ge 4194304; f=$(df -B1 --output=avail / | tail -n1); test "$f" -ge 42949672960; test -z "$(ip route show default)"'
+            sudo -n ip netns exec "$lab" setpriv --reuid="$user_id" --regid="$group_id" --clear-groups --no-new-privs env -i PATH=/usr/bin:/bin HOME="$host_home" \
+              scp -q -F /dev/null -o BatchMode=yes -o IdentityAgent=none -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes \
+              -o GlobalKnownHostsFile=/dev/null -o "UserKnownHostsFile=$PWD/known_hosts" -i "$PWD/client" bootstrap.tar "lab@$addr:bootstrap.tar"
+            readback "printf '%s  bootstrap.tar\n' '$bundle_sha' | sha256sum -c >/dev/null"
+            readback 'sudo -n mkdir -m 755 /srv/kaori-offline; sudo -n tar -xf bootstrap.tar -C /srv/kaori-offline; rm bootstrap.tar; sudo -n chmod -R a+rX /srv/kaori-offline'
+            readback 'sudo -n bash -s' <<'GUEST'
+          set -euo pipefail
+          cd /srv/kaori-offline
+          mkdir -p /var/lib/apt/kaori-offline/lists/partial
+          printf 'deb [signed-by=/srv/kaori-offline/release.key] file:/srv/kaori-offline/repo ./\n' > /srv/kaori-offline/sources.list
+          opts=(-o Dir::Etc::sourcelist=/srv/kaori-offline/sources.list -o Dir::Etc::sourceparts=- -o Dir::State::lists=/var/lib/apt/kaori-offline/lists -o Acquire::AllowInsecureRepositories=false -o APT::Get::AllowUnauthenticated=false)
+          test -z "$(ip route show default)"
+          apt-get "${opts[@]}" update -qq
+          mapfile -t packages < <(python3 -c 'import json; print(*json.load(open("packages.json")),sep="\n")')
+          test "${#packages[@]}" -eq 19
+          DEBIAN_FRONTEND=noninteractive apt-get "${opts[@]}" install -y -qq --no-install-recommends "${packages[@]}" >/tmp/kaori-apt.log 2>&1 || { tail -n 35 /tmp/kaori-apt.log; exit 1; }
+          for pkg in "${packages[@]}"; do
+            dpkg-query -W -f='${db:Status-Status}' "$pkg" | grep -qx installed
+          done
+          printf 'all_offline_packages_installed\n'
+          for module in overlay br_netfilter ip_vs; do
+            modprobe "$module"
+            test -d "/sys/module/$module"
+          done
+          printf 'required_kernel_modules_loaded\n'
+          test -z "$(ip route show default)"
+          GUEST
+            printf 'isolated_guest_%s_bootstrap_pass\n' "$i"
+          done
+          echo 'three-isolated-guests-offline-bootstrap-qualified'
