@@ -19,4 +19,18 @@ jobs:
           git fetch --quiet --depth=1 "https://github.com/$GITHUB_REPOSITORY.git" "$GITHUB_SHA"
           git checkout --quiet --detach FETCH_HEAD
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          python3 -m unittest discover -s tests/integrations -p test_kubespray_provision_apply_outcome_4801.py -v
+          python3 - <<'PY'
+          import importlib.util
+          import sys
+          import unittest
+
+          name = 'app.infrastructure_automation.kubernetes.provision_apply_outcome'
+          path = 'app/infrastructure_automation/kubernetes/provision_apply_outcome.py'
+          spec = importlib.util.spec_from_file_location(name, path)
+          module = importlib.util.module_from_spec(spec)
+          sys.modules[name] = module
+          spec.loader.exec_module(module)
+          suite = unittest.defaultTestLoader.discover('tests/integrations', pattern='test_kubespray_provision_apply_outcome_4801.py')
+          assert suite.countTestCases() == 4
+          sys.exit(not unittest.TextTestRunner(verbosity=2).run(suite).wasSuccessful())
+          PY
