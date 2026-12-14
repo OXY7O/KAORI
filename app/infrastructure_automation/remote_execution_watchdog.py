@@ -37,12 +37,7 @@ def _completion_code(status: int, active: Callable[[], bool]) -> int:
 
 
 def _require_namespace_init() -> None:
-    if (
-        os.getpid() != 1
-        or os.geteuid() == 0
-        or signal.getsignal(signal.SIGCHLD) != signal.SIG_DFL
-        or _owned_children()
-    ):
+    if os.getpid() != 1 or os.geteuid() == 0 or signal.getsignal(signal.SIGCHLD) != signal.SIG_DFL or _owned_children():
         raise AutomationPilotDenied('Isolated watchdog boundary unqualified')
 
 
