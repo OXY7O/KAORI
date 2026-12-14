@@ -1,0 +1,96 @@
+name: Kubespray pinned artifact receipts QA
+on:
+  push:
+    branches:
+      - kaori/task-4801-pinned-artifact-receipts-qa-20261214
+permissions: {}
+jobs:
+  verify-artifacts:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - name: Verify enabled file contents and resolve image manifests
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends skopeo
+          root="$(mktemp -d "$RUNNER_TEMP/kaori-pinned-artifacts.XXXXXXXX")"
+          trap 'rm -rf -- "$root"' EXIT
+          cd "$root"
+          cat > selectors.json <<'PUBLIC_SELECTORS'
+          {"calico_cni":{"checksum":null,"id":"calico_cni","kind":"image","repo":"quay.io/calico/cni","tag":"v3.31.7"},"calico_crds":{"checksum":"sha256:1d6d5e523f92ee1e8227a48c016229c668f94035431b82f19139affeb45dbeff","id":"calico_crds","kind":"file","ref":"https://github.com/projectcalico/calico/raw/v3.31.7/manifests/crds.yaml"},"calico_node":{"checksum":null,"id":"calico_node","kind":"image","repo":"quay.io/calico/node","tag":"v3.31.7"},"calico_policy":{"checksum":null,"id":"calico_policy","kind":"image","repo":"quay.io/calico/kube-controllers","tag":"v3.31.7"},"calicoctl":{"checksum":"sha256:1b91928adc39861ba5e04d8d15c4ce489731269b07a8e7444c0fdf677f041113","id":"calicoctl","kind":"file","ref":"https://github.com/projectcalico/calico/releases/download/v3.31.7/calicoctl-linux-amd64"},"cni":{"checksum":"sha256:b98f74a0f8522f0a83867178729c1aa70f2158f90c45a2ca8fa791db1c76b303","id":"cni","kind":"file","ref":"https://github.com/containernetworking/plugins/releases/download/v1.9.1/cni-plugins-linux-amd64-v1.9.1.tgz"},"containerd":{"checksum":"sha256:2f0a095a71e3262d0d91ff0e50e2e4ae73c3866c4d1ff6a15f341097fba3dd44","id":"containerd","kind":"file","ref":"https://github.com/containerd/containerd/releases/download/v2.3.5/containerd-2.3.5-linux-amd64.tar.gz"},"coredns":{"checksum":null,"id":"coredns","kind":"image","repo":"registry.k8s.io/coredns/coredns","tag":"v1.14.2"},"crictl":{"checksum":"sha256:83855e114566a8a8c44c548d515670f51de3a5e1da8b2effb59870e2f10c25a3","id":"crictl","kind":"file","ref":"https://github.com/kubernetes-sigs/cri-tools/releases/download/v1.36.0/crictl-v1.36.0-linux-amd64.tar.gz"},"dnsautoscaler":{"checksum":null,"id":"dnsautoscaler","kind":"image","repo":"registry.k8s.io/cpa/cluster-proportional-autoscaler","tag":"v1.10.3"},"etcd":{"checksum":"sha256:ffe840ff9295808e88cce2794a18a5ac87f12a5203c8314d0bf6aa119b41bac5","id":"etcd","kind":"file","ref":"https://github.com/etcd-io/etcd/releases/download/v3.6.14/etcd-v3.6.14-linux-amd64.tar.gz"},"kubeadm":{"checksum":"sha256:10d054585907f2c8bb823c84f6a66b3bd2a474c3d795475f04e9a44f78650fe6","id":"kubeadm","kind":"file","ref":"https://dl.k8s.io/release/v1.36.4/bin/linux/amd64/kubeadm"},"kubectl":{"checksum":"sha256:8b8f088da2dab964f853b38464033b1be15ede2839eca751482357c45abdd05a","id":"kubectl","kind":"file","ref":"https://dl.k8s.io/release/v1.36.4/bin/linux/amd64/kubectl"},"kubelet":{"checksum":"sha256:cf2562db46c48ab84cc3791540778ee7fb1a0a008529adbb434723dd02ed8b4b","id":"kubelet","kind":"file","ref":"https://dl.k8s.io/release/v1.36.4/bin/linux/amd64/kubelet"},"nerdctl":{"checksum":"sha256:de3206aeb7cbd5f20f5fb1f55c1e3bf2db1be567812a8a3f5e65eba2488347ee","id":"nerdctl","kind":"file","ref":"https://github.com/containerd/nerdctl/releases/download/v2.3.5/nerdctl-2.3.5-linux-amd64.tar.gz"},"nginx":{"checksum":null,"id":"nginx","kind":"image","repo":"docker.io/library/nginx","tag":"1.30.1-alpine"},"nodelocaldns":{"checksum":null,"id":"nodelocaldns","kind":"image","repo":"registry.k8s.io/dns/k8s-dns-node-cache","tag":"1.25.0"},"pod_infra":{"checksum":null,"id":"pod_infra","kind":"image","repo":"registry.k8s.io/pause","tag":"3.10.2"},"runc":{"checksum":"sha256:f6ae8efc0fa40079e1475e97cbe9d1bd3f106a28d6af78a11d9f1bd565515e60","id":"runc","kind":"file","ref":"https://github.com/opencontainers/runc/releases/download/v1.4.3/runc.amd64"}}
+          PUBLIC_SELECTORS
+          python3 - <<'PY'
+          import concurrent.futures
+          import hashlib
+          import json
+          import re
+          import subprocess
+          from pathlib import Path
+
+          rows = json.loads(Path('selectors.json').read_text())
+          def fetch_file(item):
+              key = item['id']
+              assert re.fullmatch(r'[a-z][a-z0-9_]*', key)
+              expected = item['checksum'].removeprefix('sha256:')
+              assert re.fullmatch(r'[0-9a-f]{64}', expected)
+              subprocess.run(['curl', '--proto', '=https', '--proto-redir', '=https', '--tlsv1.2',
+                              '-fsSL', '--retry', '2', '--max-time', '150',
+                              '--output', key, item['ref']], check=True)
+              with Path(key).open('rb') as stream:
+                  actual = hashlib.file_digest(stream, 'sha256').hexdigest()
+              if actual != expected:
+                  raise RuntimeError('binary checksum mismatch: ' + key)
+              print('binary_verified=' + key, flush=True)
+
+          files = [v for v in rows.values() if v['kind'] == 'file']
+          with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
+              list(pool.map(fetch_file, files))
+          print('all_enabled_binary_payloads_verified=' + str(len(files)), flush=True)
+          Path('kubeadm').chmod(0o700)
+          Path('kubeadm.yaml').write_text(
+              'apiVersion: kubeadm.k8s.io/v1beta4\nkind: ClusterConfiguration\n'
+              'imageRepository: registry.k8s.io\nkubernetesVersion: v1.36.4\n'
+              'etcd:\n  external:\n    endpoints: ["https://127.0.0.1:2379"]\n'
+              'dns:\n  imageRepository: registry.k8s.io\n  imageTag: v1.14.2\n'
+          )
+          kubeadm_images = subprocess.check_output(
+              ['./kubeadm', 'config', 'images', 'list', '--config=kubeadm.yaml'],
+              text=True, timeout=30
+          ).splitlines()
+          filters = ('/kube-apiserver:', '/kube-controller-manager:', '/kube-scheduler:', '/kube-proxy:')
+          kubeadm_images = [x for x in kubeadm_images if any(k in x for k in filters)]
+          assert len(set(kubeadm_images)) == 4, 'unexpected kubeadm image set'
+          refs = sorted(set(kubeadm_images + [v['repo'] + ':' + str(v['tag']) for v in rows.values() if v['kind'] == 'image']))
+          print('enabled_oci_reference_count=' + str(len(refs)), flush=True)
+
+          def skopeo(ref):
+              return subprocess.check_output(
+                  ['skopeo', 'inspect', '--tls-verify=true', '--raw', 'docker://' + ref],
+                  timeout=90
+              )
+
+          def bind_manifest(ref):
+              raw = skopeo(ref)
+              manifest = json.loads(raw)
+              top = 'sha256:' + hashlib.sha256(raw).hexdigest()
+              if 'manifests' in manifest:
+                  eligible = [desc for desc in manifest['manifests']
+                              if desc.get('platform', {}).get('os') == 'linux'
+                              and desc.get('platform', {}).get('architecture') == 'amd64'
+                              and desc.get('platform', {}).get('variant') in (None, 'v1')]
+                  assert len(eligible) == 1, 'ambiguous amd64 manifest: ' + ref
+                  digest = eligible[0]['digest']
+                  assert re.fullmatch(r'sha256:[0-9a-f]{64}', digest)
+                  selected = skopeo(ref.rsplit(':', 1)[0] + '@' + digest)
+                  assert 'sha256:' + hashlib.sha256(selected).hexdigest() == digest, 'manifest digest mismatch: ' + ref
+              else:
+                  raise RuntimeError('single manifest needs independent platform config verification: ' + ref)
+              print('oci_manifest_verified=' + ref + ' ' + top + ' ' + digest, flush=True)
+
+          with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+              list(pool.map(bind_manifest, refs))
+          print('pinned-binaries-and-oci-manifests-qualified', flush=True)
+          PY
