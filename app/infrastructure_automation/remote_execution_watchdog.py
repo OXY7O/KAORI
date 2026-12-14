@@ -21,14 +21,14 @@ _TIMEOUT = 124
 _DENIED = 125
 
 
-def _completion_code(status: int, deadline: float) -> int:
+def _completion_code(status: int, active: Callable[[], bool]) -> int:
     if not os.WIFEXITED(status) or os.WEXITSTATUS(status) != 0:
         return _DENIED
-    while time.monotonic() < deadline:
+    while active():
         try:
             pid, _ = os.waitpid(-1, os.WNOHANG)
         except ChildProcessError:
-            return 0
+            return 0 if active() else _TIMEOUT
         if pid == 0:
             # PID 1 has adopted at least one surviving child. Never report
             # success; exiting the dedicated namespace terminates it.
@@ -36,24 +36,15 @@ def _completion_code(status: int, deadline: float) -> int:
     return _TIMEOUT
 
 
-def _run_isolated_watchdog(run: Callable[[], int], *, timeout_seconds: int = _MAX_SECONDS) -> Never:
-    """Exit the disposable namespace, never return to a long-lived caller.
-
-    The outer runtime must independently enforce private PID namespace,
-    per-execution mounts, a deadline and teardown even if this init hangs.
-    The callback is internal, not an arbitrary user-supplied operation.
-    """
-    if (
-        os.getpid() != 1
-        or os.geteuid() == 0
-        or signal.getsignal(signal.SIGCHLD) != signal.SIG_DFL
-        or type(timeout_seconds) is not int
-        or not 0 < timeout_seconds <= _MAX_SECONDS
-        or _owned_children()
-    ):
+def _require_namespace_init() -> None:
+    if os.getpid() != 1 or os.geteuid() == 0 or signal.getsignal(signal.SIGCHLD) != signal.SIG_DFL or _owned_children():
         raise AutomationPilotDenied('Isolated watchdog boundary unqualified')
 
-    deadline = time.monotonic() + timeout_seconds
+
+def _run_namespace_child(run: Callable[[], int], *, active: Callable[[], bool]) -> Never:
+    """Use only from a checked disposable PID init with an external watchdog."""
+    if not active():
+        os._exit(_TIMEOUT)
     try:
         child = os.fork()
         if child == 0:
@@ -63,10 +54,10 @@ def _run_isolated_watchdog(run: Callable[[], int], *, timeout_seconds: int = _MA
             except BaseException:
                 os._exit(_DENIED)
 
-        while time.monotonic() < deadline:
+        while active():
             pid, status = os.waitpid(child, os.WNOHANG)
             if pid == child:
-                os._exit(_completion_code(status, deadline))
+                os._exit(_completion_code(status, active))
             time.sleep(0.05)
         # Linux kills all remaining processes in this private PID namespace
         # when its init exits, including separate process groups/sessions.
@@ -74,3 +65,17 @@ def _run_isolated_watchdog(run: Callable[[], int], *, timeout_seconds: int = _MA
     except BaseException:
         # No exception details or raw child output cross this boundary.
         os._exit(_DENIED)
+
+
+def _run_isolated_watchdog(run: Callable[[], int], *, timeout_seconds: int = _MAX_SECONDS) -> Never:
+    """Exit the disposable namespace, never return to a long-lived caller.
+
+    The outer runtime must independently enforce private PID namespace,
+    per-execution mounts, a deadline and teardown even if this init hangs.
+    The callback is internal, not an arbitrary user-supplied operation.
+    """
+    if type(timeout_seconds) is not int or not 0 < timeout_seconds <= _MAX_SECONDS:
+        raise AutomationPilotDenied('Isolated watchdog boundary unqualified')
+    _require_namespace_init()
+    deadline = time.monotonic() + timeout_seconds
+    _run_namespace_child(run, active=lambda: time.monotonic() < deadline)
