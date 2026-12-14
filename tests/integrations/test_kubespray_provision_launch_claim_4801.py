@@ -311,3 +311,54 @@ def test_committed_claim_denies_audit_type_substitution(prepared_claim):
         assert not service._observe_committed_provision_claim(
             claim=claim, current=current, task_id=task_id, expected_grant=permit
         )
+
+
+def test_worker_boundary_commits_and_observes_without_permitting_execution(prepared_claim, monkeypatch):
+    from app.infrastructure_automation.kubernetes import provision_launch_coordinator as coordinator
+
+    app, current, task_id, permit = prepared_claim
+    commit = coordinator._commit_current_provision_launch
+    monkeypatch.setattr(
+        coordinator, '_current_provision_launch_binding', lambda **kwargs: (current, permit.grant.approved_by)
+    )
+    monkeypatch.setattr(coordinator, 'read_verified_provision_grant', service.read_verified_provision_grant)
+    args = dict(
+        run_public_id=current.run_public_id,
+        task_id=task_id,
+        worker_fingerprint=current.worker_fingerprint,
+        provision_source=None,
+    )
+    with app.app_context():
+        with db.session.begin():
+            assert commit(**args) is None
+        committed = commit(**args)
+        assert committed is not None
+        assert committed.binding == current
+        assert committed.grant == permit
+        assert committed.execution_authorized is False
+        assert not db.session().in_transaction()
+        assert commit(**args) is None
+
+
+def test_worker_boundary_does_not_return_a_claim_if_readback_fails(prepared_claim, monkeypatch):
+    from app.infrastructure_automation.kubernetes import provision_launch_coordinator as coordinator
+
+    app, current, task_id, permit = prepared_claim
+    commit = coordinator._commit_current_provision_launch
+    monkeypatch.setattr(
+        coordinator, '_current_provision_launch_binding', lambda **kwargs: (current, permit.grant.approved_by)
+    )
+    monkeypatch.setattr(coordinator, 'read_verified_provision_grant', service.read_verified_provision_grant)
+    monkeypatch.setattr(coordinator, '_observe_committed_provision_claim', lambda **kwargs: False)
+    with app.app_context():
+        assert (
+            commit(
+                run_public_id=current.run_public_id,
+                task_id=task_id,
+                worker_fingerprint=current.worker_fingerprint,
+                provision_source=None,
+            )
+            is None
+        )
+        with db.session.begin():
+            assert len(_audit(current)) == 1
