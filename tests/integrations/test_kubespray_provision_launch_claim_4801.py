@@ -8,7 +8,7 @@ from threading import Barrier
 from uuid import uuid4
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from app import create_app
 from app.common.job_execution_contract import KUBESPRAY_APPLY_OPERATION
@@ -243,3 +243,71 @@ def test_signed_grant_from_different_checker_cannot_be_consumed(prepared_claim):
             is None
         )
         assert _audit(current) == []
+
+
+def test_launch_claim_must_be_committed_before_independent_observation(prepared_claim):
+    app, current, task_id, permit = prepared_claim
+    observe = service._observe_committed_provision_claim
+    with app.app_context():
+        with db.session.begin():
+            claim = service._stage_provision_launch_claim(
+                current=current, task_id=task_id, expected_approver=permit.grant.approved_by
+            )
+            assert claim is not None
+            assert not observe(claim=claim, current=current, task_id=task_id, expected_grant=permit)
+        assert observe(claim=claim, current=current, task_id=task_id, expected_grant=permit)
+        assert not observe(
+            claim=replace(claim, fingerprint='0' * 64), current=current, task_id=task_id, expected_grant=permit
+        )
+        with db.session.begin():
+            run = db.session.execute(
+                select(JobExecution).where(JobExecution.public_id == current.run_public_id)
+            ).scalar_one()
+            run.cancel_requested_at = datetime.now(UTC)
+        assert not observe(claim=claim, current=current, task_id=task_id, expected_grant=permit)
+
+
+def test_observation_denies_rolled_back_or_revoked_claim(prepared_claim, monkeypatch):
+    app, current, task_id, permit = prepared_claim
+    observe = service._observe_committed_provision_claim
+    with app.app_context():
+        transaction = db.session.begin()
+        claim = service._stage_provision_launch_claim(
+            current=current, task_id=task_id, expected_approver=permit.grant.approved_by
+        )
+        assert claim is not None
+        transaction.rollback()
+        assert not observe(claim=claim, current=current, task_id=task_id, expected_grant=permit)
+        with db.session.begin():
+            claim = service._stage_provision_launch_claim(
+                current=current, task_id=task_id, expected_approver=permit.grant.approved_by
+            )
+        assert claim is not None
+        monkeypatch.setattr(service, 'read_verified_provision_grant', lambda **kwargs: None)
+        assert not observe(claim=claim, current=current, task_id=task_id, expected_grant=permit)
+
+
+def test_committed_claim_denies_audit_type_substitution(prepared_claim):
+    app, current, task_id, permit = prepared_claim
+    with app.app_context():
+        with db.session.begin():
+            claim = service._stage_provision_launch_claim(
+                current=current, task_id=task_id, expected_approver=permit.grant.approved_by
+            )
+        assert claim is not None
+        with db.session.begin():
+            (receipt,) = _audit(current)
+            # ORM change detection also treats 1 and True as equal. Force
+            # the persisted type drift through a Core UPDATE and read it back.
+            db.session.execute(
+                update(AuditEvent)
+                .where(AuditEvent.id == receipt.id)
+                .values(metadata_json={**(receipt.metadata_json or {}), 'attempt': True})
+            )
+        with db.session.begin():
+            (receipt,) = _audit(current)
+            assert isinstance(receipt.metadata_json, dict)
+            assert type(receipt.metadata_json['attempt']) is bool
+        assert not service._observe_committed_provision_claim(
+            claim=claim, current=current, task_id=task_id, expected_grant=permit
+        )
