@@ -58,6 +58,7 @@ def prepared_claim(monkeypatch):
             'c' * 40,
             'sha256:' + 'd' * 64,
             'e' * 64,
+            '1' * 64,
         )
         permit = VerifiedProvisionGrant(
             ProvisionLaunchGrant(current, checker.id, now - timedelta(minutes=1), now, now + timedelta(minutes=5)),

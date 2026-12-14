@@ -30,6 +30,7 @@ def _binding() -> ProvisionLaunchBinding:
         source_sha='c' * 40,
         environment_digest='sha256:' + 'd' * 64,
         worker_fingerprint='e' * 64,
+        apply_source_fingerprint='f' * 64,
     )
 
 
@@ -60,7 +61,7 @@ def authority(monkeypatch: pytest.MonkeyPatch) -> tuple[dict[str, object], Any]:
 
     monkeypatch.setattr(service, 'read_authority_file', lambda directory, name: files.get(name))
     return {
-        'schema': 'kaori.kubespray.provision_launch_grant.v1',
+        'schema': 'kaori.kubespray.provision_launch_grant.v2',
         'binding': asdict(binding),
         'approved_by': grant.approved_by,
         'approved_at': grant.approved_at.isoformat(),
@@ -82,6 +83,7 @@ def test_independently_signed_exact_permit_is_verified(authority: tuple[dict[str
     ('field', 'value'),
     [
         ('schema', 'kaori.kubespray.run_cessation_claim.v1'),
+        ('schema', 'kaori.kubespray.provision_launch_grant.v1'),
         ('approved_by', 41),
         ('approved_at', '2026-12-14T03:45:00Z'),
         ('expires_at', NOW.isoformat()),
@@ -115,4 +117,10 @@ def test_noncanonical_evidence_is_denied(authority: tuple[dict[str, object], Any
 
 
 def test_no_signed_file_is_denied(authority: tuple[dict[str, object], Any]) -> None:
+    assert service.read_verified_provision_grant(current=_binding(), now=NOW) is None
+
+
+def test_same_plan_source_does_not_allow_another_apply_bundle(authority):
+    payload, put = authority
+    put({**payload, 'binding': {**asdict(_binding()), 'apply_source_fingerprint': '7' * 64}})
     assert service.read_verified_provision_grant(current=_binding(), now=NOW) is None

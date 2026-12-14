@@ -20,6 +20,10 @@ from app.infrastructure_automation.kubernetes.provision_launch_claim import (
     StagedProvisionLaunchClaim,
     _stage_provision_launch_claim,
 )
+from app.infrastructure_automation.kubernetes.provision_source import (
+    ProvisionSourceCandidate,
+    provision_source_fingerprint,
+)
 from app.infrastructure_automation.kubernetes.run_recovery import (
     RunRecoveryDenied,
     _historical_fingerprint,
@@ -39,9 +43,12 @@ _HEX = re.compile(r'[a-f0-9]{64}')
 
 
 def _stage_current_provision_launch(
-    *, run_public_id: str, task_id: str, worker_fingerprint: str
+    *, run_public_id: str, task_id: str, worker_fingerprint: str, provision_source: ProvisionSourceCandidate
 ) -> StagedProvisionLaunchClaim | None:
     """Derive current inputs under policy/resource/Plan/reservation locks before locking the child."""
+    apply_source = provision_source_fingerprint(provision_source)
+    if apply_source is None:
+        return None
     session = db.session()
     if (
         not _uuid(run_public_id)
@@ -115,5 +122,6 @@ def _stage_current_provision_launch(
         source_sha=approval['source_sha'],
         environment_digest=approval['execution_environment_digest'],
         worker_fingerprint=worker_fingerprint,
+        apply_source_fingerprint=apply_source,
     )
     return _stage_provision_launch_claim(current=current, task_id=task_id, expected_approver=approval['approved_by'])

@@ -1,11 +1,13 @@
 """Canonical provision coordinator denies drift before handing off to the claim."""
 
+from dataclasses import replace
 from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
 
 from app.infrastructure_automation.kubernetes import provision_launch_coordinator as service
+from app.infrastructure_automation.kubernetes import provision_source as source_service
 from app.platform_operations.jobs.fingerprint import payload_fingerprint
 
 
@@ -73,6 +75,12 @@ def scope(monkeypatch):
         keys=keys,
         approval=approval,
         state=state,
+        provision=source_service.ProvisionSourceCandidate(
+            source_service._OPERATIONS_REVISION,
+            source_service._PROFILE_SHA256,
+            source_service._UPSTREAM_COMMIT,
+            source_service._UPSTREAM_TREE,
+        ),
         order=order,
         passed=passed,
     )
@@ -80,7 +88,10 @@ def scope(monkeypatch):
 
 def _stage(scope):
     return service._stage_current_provision_launch(
-        run_public_id=scope.run, task_id='trusted-delivery', worker_fingerprint='d' * 64
+        run_public_id=scope.run,
+        task_id='trusted-delivery',
+        worker_fingerprint='d' * 64,
+        provision_source=scope.provision,
     )
 
 
@@ -97,6 +108,9 @@ def test_builds_binding_from_current_plan_and_reserved_targets(scope):
     ]
     (handoff,) = scope.passed
     assert handoff['expected_approver'] == 4
+    expected_apply_bundle = source_service.provision_source_fingerprint(scope.provision)
+    assert expected_apply_bundle is not None
+    assert handoff['current'].apply_source_fingerprint == expected_apply_bundle
     binding = handoff['current']
     assert (binding.connection_id, binding.run_public_id, binding.plan_public_id) == (21, scope.run, scope.plan)
     assert (binding.reservation_id, binding.requested_by, binding.plan_fingerprint) == (scope.reservation, 3, 'a' * 64)
@@ -127,3 +141,9 @@ def test_acknowledgement_revoked_while_locks_are_held(scope, monkeypatch):
     monkeypatch.setattr(service, 'review_current_plan_acknowledgement', lambda **_: next(reviews))
     assert _stage(scope) is None
     assert not scope.passed
+
+
+def test_unqualified_apply_source_stops_before_reading_the_run(scope):
+    scope.provision = replace(scope.provision, operations_revision='0' * 40)
+    assert _stage(scope) is None
+    assert scope.order == []
