@@ -1,0 +1,122 @@
+name: Kubespray Ubuntu package cache QA
+on:
+  push:
+    branches:
+      - kaori/task-4801-ubuntu-package-cache-qa-20261214
+permissions: {}
+jobs:
+  upstream-manifest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - name: Resolve and download signed Ubuntu lab package dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          root="$(mktemp -d "$RUNNER_TEMP/kubespray-manifest.XXXXXXXX")"
+          trap 'rm -rf -- "$root"' EXIT
+          git init -q "$root/source"
+          cd "$root/source"
+          git fetch --quiet --depth=1 https://github.com/kubernetes-sigs/kubespray.git 9751ea6f63244e433a7a6263d9ecf381e57bb8e9
+          git checkout --quiet --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = 9751ea6f63244e433a7a6263d9ecf381e57bb8e9
+          test "$(git rev-parse HEAD^{tree})" = b9569034f0bd7b044bc508d8b1cbfc5ef29b2c61
+          python3 -m venv "$root/venv"
+          export PATH="$root/venv/bin:$PATH"
+          python -m pip --disable-pip-version-check --quiet install -r requirements.txt
+          cat > "$root/profile.yml" <<'PROFILE'
+          kube_version: '1.36.4'
+          container_manager: containerd
+          kube_network_plugin: calico
+          kube_network_plugin_multus: false
+          kube_proxy_mode: ipvs
+          etcd_deployment_type: host
+          PROFILE
+          mkdir -m 700 "$root/home"
+          cat > "$root/inventory" <<'INVENTORY'
+          [kube_control_plane]
+          lab-cp ansible_connection=local
+          [etcd]
+          lab-cp
+          [kube_node]
+          lab-worker-1 ansible_connection=local
+          lab-worker-2 ansible_connection=local
+          [k8s_cluster:children]
+          kube_control_plane
+          kube_node
+          INVENTORY
+          cat > .kaori-qa-packages.yml <<'PLAY'
+          ---
+          - name: Resolve upstream operating system packages without installation
+            hosts: lab-cp
+            become: false
+            gather_facts: true
+            roles:
+              - role: kubespray_defaults
+                when: false
+              - role: system_packages
+                when: false
+            tasks:
+              - name: Save selected present package names to disposable directory
+                ansible.builtin.copy:
+                  content: "{{ (pkgs | dict2items | selectattr('value', 'ansible.builtin.all') | map(attribute='key') | list) | to_json }}"
+                  dest: "{{ lookup('ansible.builtin.env', 'QA_ROOT') }}/packages.json"
+                  mode: '0600'
+          PLAY
+          env -i HOME="$root/home" PATH="$PATH" LANG=C.UTF-8 QA_ROOT="$root" \
+            ansible-playbook -i "$root/inventory" -e "@$root/profile.yml" .kaori-qa-packages.yml
+
+          # Do not add any machine-wide sources or install anything on the runner.
+          mkdir -p "$root/apt/lists/partial" "$root/apt/archives/partial"
+          touch "$root/apt/status"
+          cat > "$root/apt/ubuntu.sources" <<'SOURCES'
+          Types: deb
+          URIs: https://archive.ubuntu.com/ubuntu
+          Suites: noble noble-updates
+          Components: main restricted universe multiverse
+          Architectures: amd64
+          Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
+
+          Types: deb
+          URIs: https://security.ubuntu.com/ubuntu
+          Suites: noble-security
+          Components: main restricted universe multiverse
+          Architectures: amd64
+          Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
+          SOURCES
+          cat > "$root/apt/apt.conf" <<CONFIG
+          Dir::Etc::sourcelist "$root/apt/ubuntu.sources";
+          Dir::Etc::sourceparts "-";
+          Dir::Etc::parts "-";
+          Dir::State::lists "$root/apt/lists";
+          Dir::State::status "$root/apt/status";
+          Dir::Cache::archives "$root/apt/archives";
+          Dir::Cache::pkgcache "";
+          Dir::Cache::srcpkgcache "";
+          Acquire::AllowInsecureRepositories "false";
+          Acquire::AllowDowngradeToInsecureRepositories "false";
+          Acquire::Check-Valid-Until "true";
+          Acquire::Languages "none";
+          Acquire::Retries "2";
+          APT::Get::AllowUnauthenticated "false";
+          APT::Architecture "amd64";
+          CONFIG
+          mapfile -t packages < <(python3 - "$root/packages.json" <<'PY'
+          import json
+          import re
+          import sys
+          from pathlib import Path
+          selected = sorted(set(json.loads(Path(sys.argv[1]).read_bytes())))
+          assert selected and 'ipvsadm' in selected
+          assert all(re.fullmatch(r'[a-z0-9][a-z0-9+.-]+', name) for name in selected)
+          print(*selected, sep='\n')
+          PY
+          )
+          test "${#packages[@]}" -gt 0
+          apt-get -c "$root/apt/apt.conf" update
+          apt-get -c "$root/apt/apt.conf" --download-only --no-install-recommends -y install "${packages[@]}"
+          printf 'selected_os_packages=%s\n' "${#packages[@]}"
+          printf 'cached_dependency_payloads=%s\n' "$(find "$root/apt/archives" -maxdepth 1 -name '*.deb' -type f | wc -l)"
+          test "$(find "$root/apt/archives" -maxdepth 1 -name '*.deb' -type f | wc -l)" -ge "${#packages[@]}"
+          echo 'signed-ubuntu-package-cache-qualified'
