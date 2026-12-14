@@ -1,0 +1,123 @@
+name: Kubespray enabled artifact selector QA
+on:
+  push:
+    branches:
+      - kaori/task-4801-enabled-artifacts-qa-20261214
+permissions: {}
+jobs:
+  upstream-manifest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - name: Render public artifact candidates from exact Kubespray source
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          root="$(mktemp -d "$RUNNER_TEMP/kubespray-manifest.XXXXXXXX")"
+          trap 'rm -rf -- "$root"' EXIT
+          git init -q "$root/source"
+          cd "$root/source"
+          git fetch --quiet --depth=1 https://github.com/kubernetes-sigs/kubespray.git 9751ea6f63244e433a7a6263d9ecf381e57bb8e9
+          git checkout --quiet --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = 9751ea6f63244e433a7a6263d9ecf381e57bb8e9
+          test "$(git rev-parse HEAD^{tree})" = b9569034f0bd7b044bc508d8b1cbfc5ef29b2c61
+          python3 -m venv "$root/venv"
+          export PATH="$root/venv/bin:$PATH"
+          python -m pip --disable-pip-version-check --quiet install -r requirements.txt
+          cat > "$root/profile.yml" <<'PROFILE'
+          kube_version: '1.36.4'
+          container_manager: containerd
+          kube_network_plugin: calico
+          kube_network_plugin_multus: false
+          kube_proxy_mode: ipvs
+          etcd_deployment_type: host
+          PROFILE
+          mkdir -m 700 "$root/home"
+          cat > "$root/inventory" <<'INVENTORY'
+          [kube_control_plane]
+          lab-cp ansible_connection=local
+          [etcd]
+          lab-cp
+          [kube_node]
+          lab-worker-1 ansible_connection=local
+          lab-worker-2 ansible_connection=local
+          [k8s_cluster:children]
+          kube_control_plane
+          kube_node
+          INVENTORY
+          cat > .kaori-qa-select.yml <<'PLAY'
+          ---
+          - name: Render upstream download rules for lab topology
+            hosts: k8s_cluster
+            become: false
+            gather_facts: true
+            roles:
+              - role: kubespray_defaults
+                when: false
+            tasks:
+              - name: Initialize artifact list
+                ansible.builtin.set_fact:
+                  qa_artifacts: []
+              - name: Render enabled binary rules only
+                ansible.builtin.set_fact:
+                  qa_artifacts: "{{ qa_artifacts + [{'id': item.key, 'kind': 'file', 'ref': candidate.url, 'checksum': candidate.checksum | default('')}] }}"
+                vars:
+                  candidate: "{{ download_defaults | combine(item.value) }}"
+                loop: "{{ downloads | dict2items }}"
+                no_log: true
+                when:
+                  - not skip_downloads
+                  - item.value.enabled
+                  - not candidate.container
+                  - group_names | intersect(candidate.groups) | length > 0
+              - name: Render enabled image rules only
+                ansible.builtin.set_fact:
+                  qa_artifacts: "{{ qa_artifacts + [{'id': item.key, 'kind': 'image', 'repo': candidate.repo, 'tag': candidate.tag, 'checksum': candidate.checksum | default('')}] }}"
+                vars:
+                  candidate: "{{ download_defaults | combine(item.value) }}"
+                loop: "{{ downloads | dict2items }}"
+                no_log: true
+                when:
+                  - not skip_downloads
+                  - item.value.enabled
+                  - candidate.container
+                  - download_container
+                  - group_names | intersect(candidate.groups) | length > 0
+              - name: Record sanitized public artifact selectors
+                ansible.builtin.copy:
+                  content: "{{ qa_artifacts | to_nice_json }}"
+                  dest: "{{ lookup('ansible.builtin.env', 'QA_ROOT') }}/{{ inventory_hostname }}.json"
+                  mode: '0600'
+          PLAY
+          env -i HOME="$root/home" PATH="$PATH" LANG=C.UTF-8 QA_ROOT="$root" ANSIBLE_HOST_KEY_CHECKING=True \
+            ansible-playbook -i "$root/inventory" -e "@$root/profile.yml" .kaori-qa-select.yml
+          python - "$root" <<'PY'
+          import json
+          import re
+          import sys
+          from pathlib import Path
+          from urllib.parse import urlsplit
+
+          root = Path(sys.argv[1])
+          rows = {}
+          for name in ('lab-cp', 'lab-worker-1', 'lab-worker-2'):
+              for item in json.loads((root / (name + '.json')).read_text()):
+                  if item['id'] in rows:
+                      assert rows[item['id']] == item
+                  rows[item['id']] = item
+          files = [i for i in rows.values() if i['kind'] == 'file']
+          images = [i for i in rows.values() if i['kind'] == 'image']
+          assert files and images and 'kubeadm' in rows
+          for item in files:
+              url = urlsplit(item['ref'])
+              assert url.scheme == 'https' and url.hostname and not url.username and not url.password
+          for item in images:
+              assert re.fullmatch(r'[a-z0-9./:_-]+', item['repo'])
+              assert re.fullmatch(r'[A-Za-z0-9_.:-]+', str(item['tag']))
+          print('enabled_binary_rules=' + str(len(files)))
+          print('enabled_image_rules_before_kubeadm=' + str(len(images)))
+          print('binary_rules_missing_sha256=' + str(sum(not re.fullmatch(r'(?:sha256:)?[0-9a-f]{64}', str(i['checksum'])) for i in files)))
+          print('enabled_selector_report=' + json.dumps(rows, sort_keys=True, separators=(',', ':')))
+          print('enabled-artifact-selector-qualified')
+          PY
