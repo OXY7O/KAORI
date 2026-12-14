@@ -1,0 +1,22 @@
+name: Kubespray safe apply recap QA
+on:
+  push:
+    branches:
+      - kaori/task-4801-provision-recap-qa-20261214
+permissions: {}
+jobs:
+  recap:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Verify exact-source outcome contract
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = OXY7O/KAORI
+          git init -q qa
+          cd qa
+          git fetch --quiet --depth=1 "https://github.com/$GITHUB_REPOSITORY.git" "$GITHUB_SHA"
+          git checkout --quiet --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          python3 -m unittest discover -s tests/integrations -p test_kubespray_provision_apply_outcome_4801.py -v
