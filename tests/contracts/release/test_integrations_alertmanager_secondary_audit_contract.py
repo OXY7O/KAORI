@@ -23,6 +23,7 @@ def test_alertmanager_secondary_behaviors_bind_canonical_runtime_recovery_eviden
             'adapter_key': 'alertmanager_api_v2',
             'lifecycle': 'available',
             'protocol': 'alertmanager_api_v2',
+            'destination_admission_modes': ['configurable_origin'],
         }
     ]
 

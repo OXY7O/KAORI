@@ -25,6 +25,7 @@ def test_prometheus_validation_behavior_binds_canonical_metrics_source_evidence(
             'adapter_key': 'prometheus_http',
             'lifecycle': 'available',
             'protocol': 'prometheus_http',
+            'destination_admission_modes': ['configurable_origin'],
         }
     ]
 

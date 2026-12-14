@@ -26,6 +26,14 @@ Scheduled Monitoring
 Historical Tracking
 ```
 
+## Destination admission prerequisite (#6361)
+
+Every provider declares its destination admission mechanisms in the canonical
+provider matrix. Classification does not authorize a connection or attest to
+implemented enforcement. Follow the [Outbound Security Governance](outbound-security-governance.md)
+standard for independent admission before credential-bearing I/O and for
+provider-specific qualification and staged enforcement.
+
 ## 1. Registration
 
 An external provider deployment is registered once as a reusable integration instance. Registration identifies the deployment; it does not imply that every asset domain may consume it.
