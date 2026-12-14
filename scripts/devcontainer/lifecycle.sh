@@ -115,12 +115,25 @@ require_installed() {
   [[ "$installed_sha" =~ ^[0-9a-f]{40}$ &&
      "$cluster_id" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] ||
     abort 'invalid installed source or cluster receipt'
+  if [[ -e "$state/portable-editor-rebuild-pending" || -L "$state/portable-editor-rebuild-pending" ]]; then
+    case "$action" in
+      resume|editor) require_portable_rebuild_pending ;;
+      *) abort 'pending portable dependency rebuild; preserve target and inspect before reopening' ;;
+    esac
+  fi
 }
 
 require_same_source() {
   require_installed
   require_clean
-  [[ "$source_sha" = "$installed_sha" ]] || abort 'source changed; use explicit upgrade or exact recovery source'
+  if [[ "$source_sha" != "$installed_sha" ]]; then
+    case "$action" in
+      start|stop|resume|editor)
+        portable_editor_source_compatible "$installed_sha" "$source_sha" ||
+          abort 'source changed; use explicit upgrade or exact recovery source' ;;
+      *) abort 'source changed; use explicit upgrade or exact recovery source' ;;
+    esac
+  fi
 }
 
 query() {
@@ -624,7 +637,31 @@ except Exception:
     "${compose[@]}" up -d --no-recreate --wait db redis
     verify_local_redis
     verify_storage
-    "${compose[@]}" up -d --no-deps --no-recreate workspace secret-store
+    if portable_editor_rebuild_required "$installed_sha" "$source_sha"; then
+      [[ -t 0 && -t 1 && -t 2 ]] || abort 'portable dependency rebuild requires private terminal'
+      printf 'Installed source: %s\nCandidate source: %s\n' "$installed_sha" "$source_sha"
+      if ! portable_editor_ordinary_diff "$installed_sha" "$source_sha"; then
+        portable_editor_transition_anchor "$installed_sha" "$source_sha" >/dev/null ||
+          abort 'unapproved historical source transition'
+        confirm 'Confirm debugger stopped, queues drained and reviewed historical same-schema transition'
+      else
+        confirm 'Confirm debugger stopped, queues drained and reviewed dependency rebuild'
+      fi
+      # Build application images first. No infrastructure image is rebuilt.
+      "${compose[@]}" editor-build
+      require_clean
+      [[ "$(git -C "$root" rev-parse HEAD)" = "$source_sha" ]] ||
+        abort 'source changed during dependency image build'
+      begin_portable_rebuild
+      "${compose[@]}" stop beat
+      "${compose[@]}" stop workspace "${workers[@]:0:${#workers[@]}-1}"
+      "${compose[@]}" up -d --no-deps --no-build --pull never --force-recreate workspace
+      "${compose[@]}" up -d --no-deps --no-recreate secret-store
+      "${compose[@]}" exec -T -u vscode workspace python -m pip check
+      echo 'PORTABLE_EDITOR_IMAGE_REBUILD=PASS; worker and editor admission pending'
+    else
+      "${compose[@]}" up -d --no-deps --no-recreate workspace secret-store
+    fi
     prepare_frontend
     echo 'EXISTING_STARTED: inspect native seal status; unseal if required, then resume.'
     ;;
@@ -650,11 +687,28 @@ except Exception:
     # Beat remains stopped until all ten worker replies have been verified.
     "${compose[@]}" stop beat
     queue_workers=("${workers[@]:0:${#workers[@]}-1}")
-    if [[ -f "$state/worker-recreate-pending" ]]; then
+    if [[ -e "$state/portable-editor-rebuild-pending" || -L "$state/portable-editor-rebuild-pending" ]]; then
+      require_portable_rebuild_pending
+      if ! portable_editor_ordinary_diff "$installed_sha" "$source_sha"; then
+        portable_editor_transition_anchor "$installed_sha" "$source_sha" >/dev/null ||
+          abort 'unapproved historical source transition'
+        qualify_native_checkpoint_material
+        echo 'PORTABLE_HISTORICAL_MATERIAL=PASS; original provider and protected versions verified'
+      fi
+      "${compose[@]}" up -d --no-deps --no-build --pull never --force-recreate "${queue_workers[@]}"
+      verify_worker_replies
+      "${compose[@]}" up -d --no-deps --no-build --pull never --force-recreate beat
+    elif [[ -f "$state/worker-recreate-pending" ]]; then
       "${compose[@]}" up -d --no-deps --build --force-recreate "${queue_workers[@]}"
       verify_worker_replies
       "${compose[@]}" up -d --no-deps --build --force-recreate beat
       rm -f -- "$state/worker-recreate-pending"
+    elif portable_editor_refresh_required "$installed_sha" "$source_sha"; then
+      # Bind-mounted application source changed; restart processes to load
+      # it without rebuilding images, running migrations or restarting providers.
+      "${compose[@]}" up -d --no-deps --no-build --pull never --force-recreate "${queue_workers[@]}"
+      verify_worker_replies
+      "${compose[@]}" up -d --no-deps --no-build --pull never --force-recreate beat
     else
       "${compose[@]}" up -d --no-deps --no-recreate "${queue_workers[@]}"
       verify_worker_replies
@@ -690,6 +744,14 @@ with socket.socket() as listener:
       [[ "$workspace_id" =~ ^[0-9a-f]{64}$ ]] || abort 'exact running workspace unavailable'
       workspace_name=$(docker_local inspect --format '{{.Name}}' "$workspace_id")
       [[ "$workspace_name" =~ ^/[a-zA-Z0-9][a-zA-Z0-9_.-]*$ ]] || abort 'workspace name unavailable'
+      if [[ -n "${KAORI_PORTABLE_PROJECT:-}" ]]; then
+        record_portable_editor_source "$installed_sha" "$source_sha"
+        if [[ -e "$state/portable-editor-rebuild-pending" || -L "$state/portable-editor-rebuild-pending" ]]; then
+          require_portable_rebuild_pending
+          rm -- "$state/portable-editor-rebuild-pending"
+          echo 'PORTABLE_EDITOR_DEPENDENCY_ADMISSION=PASS'
+        fi
+      fi
       echo "EDITOR_WORKSPACE=${workspace_name#/}"
       cli_evidence 'Development workspace ready; press F5 and verify application health' 'EDITOR_HANDOFF=PASS; no Flask process launched; F5 and doctor required'
       exit 0

@@ -29,6 +29,182 @@ check_port() {
   fi
 }
 
+# Ordinary source refreshes are limited to reviewed application paths.
+# An exceptional historical transition must have a committed exact anchor
+# and unchanged local infrastructure contracts, except the exact reviewed
+# OpenBao observation-only Compose delta below. No migration, provider
+# initialization, backup or general configuration authority is granted.
+portable_editor_ordinary_diff() {
+  git -C "$root" diff --quiet "$1" "$2" -- . \
+    ':(exclude)docs/**' ':(exclude)tests/**' ':(exclude).github/**' \
+    ':(exclude)app/templates/**' ':(exclude)app/static/js/**' ':(exclude)frontend/**' \
+    ':(exclude)app/kubernetes/**' ':(exclude)app/artifact_registry/**' \
+    ':(exclude)requirements/base.txt' ':(exclude)requirements/dev.txt' \
+    ':(exclude)package.json' ':(exclude)package-lock.json'
+}
+
+# #6405/#6307: exact reviewed public-CA/HTTPS observation wiring only.
+# Compare complete tree entries (including mode); never allow arbitrary
+# changes to the native overlay or any other infrastructure file.
+portable_editor_observation_compose_transition() {
+  local old_entry="$1" new_entry="$2"
+  [[ "$old_entry" = $'100644 blob b9e7c39224dd00cc3203001ff1d7ddbca6fe873d\t.devcontainer/compose.fresh-native.yml' &&
+     "$new_entry" = $'100644 blob b40b6df6a155e5c9648fb957a28acb094852c3c7\t.devcontainer/compose.fresh-native.yml' ]]
+}
+
+portable_editor_transition_anchor() {
+  local installed="$1" current="$2" policy from to extra anchor='' old_entry new_entry
+  policy=$(git -C "$root" show "$current:scripts/devcontainer/portable-source-transitions.tsv" 2>/dev/null) ||
+    return 1
+  while read -r from to extra; do
+    [[ -z "$from" || "$from" = \#* ]] && continue
+    [[ "$from" =~ ^[a-f0-9]{40}$ && "$to" =~ ^[a-f0-9]{40}$ && -z "$extra" ]] || return 1
+    if [[ "$from" = "$installed" ]]; then
+      [[ -z "$anchor" ]] || return 1
+      anchor="$to"
+    fi
+  done <<< "$policy"
+  [[ -n "$anchor" && "$anchor" != "$installed" ]] || return 1
+  git -C "$root" merge-base --is-ancestor "$installed" "$anchor" &&
+    git -C "$root" merge-base --is-ancestor "$anchor" "$current" || return 1
+  # Only the policy itself may be added after the reviewed implementation
+  # anchor, along with the ordinary source-refresh paths.
+  git -C "$root" diff --quiet "$anchor" "$current" -- . \
+    ':(exclude)scripts/devcontainer/portable-source-transitions.tsv' \
+    ':(exclude)docs/**' ':(exclude)tests/**' ':(exclude).github/**' \
+    ':(exclude)app/templates/**' ':(exclude)app/static/js/**' ':(exclude)frontend/**' \
+    ':(exclude)app/kubernetes/**' ':(exclude)app/artifact_registry/**' \
+    ':(exclude)requirements/base.txt' ':(exclude)requirements/dev.txt' \
+    ':(exclude)package.json' ':(exclude)package-lock.json' || return 1
+  # Compare immutable local storage/provider/adapter inputs, including
+  # PostgreSQL assets copied into the already-installed database image.
+  git -C "$root" diff --quiet "$installed" "$current" -- \
+    compose.yml '.devcontainer/compose*.yml' ':(exclude).devcontainer/compose.fresh-native.yml' .devcontainer/Dockerfile.postgres \
+    .devcontainer/postgres-init .devcontainer/postgres-ready.sh \
+    .devcontainer/devcontainer.json .devcontainer/portable-operator.sh \
+    .devcontainer/initialize-portable.py .env.example docker/entrypoint.sh \
+    scripts/devcontainer/fresh-install.sh scripts/devcontainer/bootstrap-db.sh \
+    scripts/devcontainer/grant_postgres_runtime.sql scripts/init_db.sh \
+    deploy/server/secret-store/prepare-storage-database.sql \
+    deploy/server/secret-store/provision-storage-schema.sql \
+    deploy/server/secret-store/verify-storage-schema.sql \
+    deploy/server/secret-store/verify-storage-transport.sql || return 1
+  if ! git -C "$root" diff --quiet "$installed" "$current" -- .devcontainer/compose.fresh-native.yml; then
+    old_entry=$(git -C "$root" ls-tree "$installed" -- .devcontainer/compose.fresh-native.yml) || return 1
+    new_entry=$(git -C "$root" ls-tree "$current" -- .devcontainer/compose.fresh-native.yml) || return 1
+    portable_editor_observation_compose_transition "$old_entry" "$new_entry" || return 1
+  fi
+  printf '%s\n' "$anchor"
+}
+
+portable_editor_source_compatible() {
+  local installed="$1" current="$2"
+  [[ -n "${KAORI_PORTABLE_PROJECT:-}" && "$KAORI_PORTABLE_PROJECT" = "$project" &&
+     "$installed" =~ ^[a-f0-9]{40}$ && "$current" =~ ^[a-f0-9]{40}$ ]] || return 1
+  [[ "$installed" = "$current" ]] && return 0
+  git -C "$root" merge-base --is-ancestor "$installed" "$current" || return 1
+  git -C "$root" diff --quiet && git -C "$root" diff --cached --quiet || return 1
+  portable_editor_ordinary_diff "$installed" "$current" ||
+    portable_editor_transition_anchor "$installed" "$current" >/dev/null
+}
+
+# Only source-refresh evidence, not a backup, migration or installation
+# receipt. Bind it to the original installation and the verified source.
+portable_editor_baseline() {
+  local installed="$1" current="$2" recorded_installed recorded_source extra
+  local receipt="$state/portable-editor-source"
+  portable_editor_source_compatible "$installed" "$current" || return 1
+  if [[ -e "$receipt" || -L "$receipt" ]]; then
+    [[ -f "$receipt" && ! -L "$receipt" &&
+       "$(stat -c %u:%a:%h "$receipt")" = "$(id -u):600:1" ]] ||
+      abort 'unsafe portable editor source receipt'
+    read -r recorded_installed recorded_source extra < "$receipt" ||
+      abort 'invalid portable editor source receipt'
+    [[ "$recorded_installed" = "$installed" && -z "$extra" ]] &&
+      portable_editor_source_compatible "$installed" "$recorded_source" ||
+      abort 'portable editor source receipt differs from installed authority'
+    printf '%s\n' "$recorded_source"
+  else
+    printf '%s\n' "$installed"
+  fi
+}
+
+portable_editor_diff_required() {
+  local installed="$1" current="$2" baseline current_anchor baseline_anchor
+  shift 2
+  portable_editor_source_compatible "$installed" "$current" || return 1
+  baseline=$(portable_editor_baseline "$installed" "$current") ||
+    abort 'portable editor source baseline unavailable'
+  # Each newly reviewed historical anchor requires its own rebuild.
+  # A receipt for an earlier anchor must not suppress that rebuild.
+  if ! portable_editor_ordinary_diff "$installed" "$current"; then
+    current_anchor=$(portable_editor_transition_anchor "$installed" "$current") ||
+      abort 'historical source transition is not approved'
+    if [[ "$baseline" = "$installed" ]] ||
+       portable_editor_ordinary_diff "$installed" "$baseline"; then
+      return 0
+    fi
+    baseline_anchor=$(portable_editor_transition_anchor "$installed" "$baseline") ||
+      abort 'historical editor baseline is not approved'
+    if [[ "$baseline_anchor" != "$current_anchor" ]]; then
+      git -C "$root" merge-base --is-ancestor "$baseline" "$current" ||
+        abort 'reviewed historical transition must advance the editor baseline'
+      return 0
+    fi
+  fi
+  if git -C "$root" diff --quiet "$baseline" "$current" -- "$@"; then
+    return 1
+  else
+    [[ $? = 1 ]] || abort 'portable source comparison failed'
+    return 0
+  fi
+}
+
+portable_editor_refresh_required() {
+  portable_editor_diff_required "$@" app/templates app/static/js frontend app/kubernetes app/artifact_registry \
+    requirements/base.txt requirements/dev.txt package.json package-lock.json
+}
+
+portable_editor_rebuild_required() {
+  portable_editor_diff_required "$@" requirements/base.txt requirements/dev.txt
+}
+
+# Private, exact pending evidence prevents automatic replay of a partially
+# replaced application runtime. It is never used to admit schema changes.
+require_portable_rebuild_pending() {
+  local receipt="$state/portable-editor-rebuild-pending"
+  [[ -n "${KAORI_PORTABLE_PROJECT:-}" && "$KAORI_PORTABLE_PROJECT" = "$project" &&
+     -f "$receipt" && ! -L "$receipt" &&
+     "$(stat -c %u:%a:%h "$receipt")" = "$(id -u):600:1" ]] &&
+    cmp -s "$receipt" <(printf '%s %s\n' "$installed_sha" "$source_sha") ||
+    abort 'invalid portable dependency rebuild receipt; preserve target'
+}
+
+begin_portable_rebuild() {
+  local temporary
+  temporary=$(mktemp "$state/.portable-editor-rebuild.XXXXXXXX")
+  printf '%s %s\n' "$installed_sha" "$source_sha" > "$temporary"
+  chmod 0600 "$temporary"
+  ln -- "$temporary" "$state/portable-editor-rebuild-pending" ||
+    abort 'portable dependency rebuild already pending; preserve target'
+  rm -- "$temporary"
+}
+
+record_portable_editor_source() {
+  local installed="$1" current="$2" temporary
+  portable_editor_source_compatible "$installed" "$current" ||
+    abort 'portable editor source is not compatible'
+  [[ "$(git -C "$root" rev-parse HEAD)" = "$current" ]] &&
+    git -C "$root" diff --quiet && git -C "$root" diff --cached --quiet ||
+    abort 'checkout changed during portable editor refresh'
+  # Validate any existing receipt before replacement.
+  if portable_editor_refresh_required "$installed" "$current"; then :; fi
+  temporary=$(mktemp "$state/.portable-editor-source.XXXXXXXX")
+  printf '%s %s\n' "$installed" "$current" > "$temporary"
+  chmod 0600 "$temporary"
+  mv -T -- "$temporary" "$state/portable-editor-source"
+}
+
 # Common read-only target identity guard. A receipt proves local target binding,
 # not runtime readiness; callers still own source, cluster and lifecycle checks.
 require_native_target() {

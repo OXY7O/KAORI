@@ -92,6 +92,7 @@ def test_translate_actual_canonical_fragments(name):
     assert 'volume-subpath=' not in translated  # Compose uses volume.subpath, not CLI syntax.
     if name.endswith('compose.fresh-native.yml'):
         assert 'subpath: ' + PROJECT + '/startup/flask-signing.json' in translated
+        assert 'subpath: ' + PROJECT + '/public-ca.crt' in translated
         assert 'subpath: ' + PROJECT + '/proxy-identities/registration' in translated
         assert 'subpath: ' + PROJECT + '/postgres-credentials/postgres-bootstrap.env' in translated
         assert 'source: ' + KEY in translated
@@ -183,6 +184,53 @@ def test_editor_only_projects_workspace_and_external_resources(model, root):
     assert 'depends_on' not in workspace
     assert all(volume['external'] for volume in result['volumes'].values())
     assert result['networks']['default']['external'] is True
+
+
+def _issuer_volume_metadata():
+    return {
+        'Name': PROJECT + '_issuer_authority',
+        'Driver': 'local',
+        'Scope': 'local',
+        'Options': None,
+        'Labels': {'io.kaori.role': 'issuer-authority-public-v1', 'io.kaori.project': PROJECT},
+    }
+
+
+def test_optional_issuer_authority_is_read_only_and_target_bound(model):
+    default = TRANSPORT['workspace_model'](copy.deepcopy(model), PROJECT, SOURCE, WINDOWS)
+    assert 'kaori_issuer_authority' not in default['volumes']
+    result = TRANSPORT['workspace_model'](
+        copy.deepcopy(model), PROJECT, SOURCE, WINDOWS, issuer_authority=_issuer_volume_metadata()
+    )
+    assert result['services']['workspace']['volumes'][-1] == {
+        'type': 'volume',
+        'source': 'kaori_issuer_authority',
+        'target': '/run/kaori/issuer-authority',
+        'read_only': True,
+        'volume': {'nocopy': True},
+    }
+    assert result['volumes']['kaori_issuer_authority'] == {
+        'name': PROJECT + '_issuer_authority',
+        'external': True,
+    }
+
+
+@pytest.mark.parametrize(
+    ('field', 'value'),
+    [
+        ('Name', 'foreign_issuer_authority'),
+        ('Driver', 'foreign'),
+        ('Scope', 'global'),
+        ('Options', {'device': '/foreign'}),
+        ('Labels', {}),
+        ('Labels', {'io.kaori.role': 'issuer-authority-public-v1', 'io.kaori.project': 'foreign'}),
+    ],
+)
+def test_issuer_authority_volume_rejects_foreign_or_unreviewed_metadata(model, field, value):
+    metadata = _issuer_volume_metadata()
+    metadata[field] = value
+    with pytest.raises(ValueError):
+        TRANSPORT['workspace_model'](model, PROJECT, SOURCE, WINDOWS, issuer_authority=metadata)
 
 
 @pytest.mark.parametrize(
@@ -520,3 +568,366 @@ def test_portable_prebuild_is_exact_and_precedes_provider_initialization():
     assert progress.count('application-image-build') == 2
     wrapper = (ROOT / 'scripts/devcontainer/fresh-compose.sh').read_text(encoding='utf-8')
     assert 'portable image prebuild accepts no additional arguments' in wrapper
+
+
+@pytest.mark.parametrize(
+    ('path', 'expected'),
+    [
+        ('docs/notes.md', 0),
+        ('tests/test_example.py', 0),
+        ('.github/workflows/check.yml', 0),
+        ('app/templates/example.html', 0),
+        ('app/static/js/example.js', 0),
+        ('frontend/styles.css', 0),
+        ('app/kubernetes/example.py', 0),
+        ('app/artifact_registry/example.py', 0),
+        ('app/models/example.py', 1),
+        ('app/security/example.py', 1),
+        ('requirements/base.txt', 0),
+        ('requirements/dev.txt', 0),
+        ('requirements/automation-worker.txt', 1),
+        ('package.json', 0),
+        ('package-lock.json', 0),
+        ('migrations/versions/old.py', 1),
+        ('Dockerfile', 1),
+        ('.devcontainer/initialize-native.sh', 1),
+        ('scripts/devcontainer/fresh-common.sh', 1),
+        ('unknown-runtime-input', 1),
+    ],
+)
+def test_portable_editor_source_compatibility(tmp_path, path, expected):
+    root = tmp_path / 'checkout'
+    root.mkdir()
+    subprocess.run(['git', 'init', '-q', str(root)], check=True)
+
+    def git(*args):
+        return subprocess.check_output(['git', '-C', str(root), *args], text=True).strip()
+
+    git('config', 'user.name', 'Fixture')
+    git('config', 'user.email', 'fixture@example.invalid')
+    (root / 'tracked').write_text('original')
+    git('add', '.')
+    git('commit', '-qm', 'installed')
+    installed = git('rev-parse', 'HEAD')
+    changed = root / path
+    changed.parent.mkdir(parents=True, exist_ok=True)
+    changed.write_text('candidate')
+    git('add', '.')
+    git('commit', '-qm', 'candidate')
+    current = git('rev-parse', 'HEAD')
+    script = ROOT / 'scripts/devcontainer/fresh-common.sh'
+
+    def probe(portable_project=PROJECT, old=installed, new=current):
+        return subprocess.run(
+            [
+                'bash',
+                '-c',
+                'source "$1"; root="$2"; project="$3"; portable_editor_source_compatible "$4" "$5"',
+                'source-check',
+                str(script),
+                str(root),
+                PROJECT,
+                old,
+                new,
+            ],
+            env={**os.environ, 'KAORI_PORTABLE_PROJECT': portable_project},
+            check=False,
+        ).returncode
+
+    assert probe() == expected
+    assert probe(portable_project='') != 0
+    assert probe(portable_project='another-project') != 0
+    assert probe(old=current, new=installed) != 0
+    (root / 'tracked').write_text('dirty')
+    assert probe() != 0
+    assert git('rev-parse', 'HEAD') == current
+
+
+def test_portable_editor_refresh_receipt_tracks_app_changes_without_repinning_install(tmp_path):
+    root = tmp_path / 'checkout'
+    root.mkdir()
+    state = tmp_path / 'state'
+    state.mkdir()
+
+    def git(*args):
+        return subprocess.check_output(['git', '-C', str(root), *args], text=True).strip()
+
+    git('init', '-q')
+    git('config', 'user.name', 'Fixture')
+    git('config', 'user.email', 'fixture@example.invalid')
+    (root / 'app/templates').mkdir(parents=True)
+    template = root / 'app/templates/example.html'
+    template.write_text('installed')
+    git('add', '.')
+    git('commit', '-qm', 'installed')
+    installed = git('rev-parse', 'HEAD')
+    (state / 'installed-source').write_text(installed + '\n')
+    template.write_text('candidate')
+    git('add', '.')
+    git('commit', '-qm', 'candidate')
+    current = git('rev-parse', 'HEAD')
+    script = ROOT / 'scripts/devcontainer/fresh-common.sh'
+
+    def probe(operation, source=current):
+        return subprocess.run(
+            [
+                'bash',
+                '-c',
+                'source "$1"; root="$2"; state="$3"; project="$4"; "$5" "$6" "$7"',
+                'refresh-check',
+                str(script),
+                str(root),
+                str(state),
+                PROJECT,
+                operation,
+                installed,
+                source,
+            ],
+            env={**os.environ, 'KAORI_PORTABLE_PROJECT': PROJECT},
+            check=False,
+        ).returncode
+
+    assert probe('portable_editor_refresh_required') == 0
+    assert probe('record_portable_editor_source') == 0
+    assert (state / 'portable-editor-source').read_text() == f'{installed} {current}\n'
+    assert (state / 'installed-source').read_text() == installed + '\n'
+    assert probe('portable_editor_refresh_required') == 1
+    (root / 'docs').mkdir()
+    (root / 'docs/notes.md').write_text('documentation only')
+    git('add', '.')
+    git('commit', '-qm', 'docs')
+    assert probe('portable_editor_refresh_required', git('rev-parse', 'HEAD')) == 1
+    template.write_text('second candidate')
+    git('add', '.')
+    git('commit', '-qm', 'second candidate')
+    assert probe('portable_editor_refresh_required', git('rev-parse', 'HEAD')) == 0
+    assert probe('record_portable_editor_source', git('rev-parse', 'HEAD')) == 0
+    (root / 'requirements').mkdir()
+    (root / 'requirements/base.txt').write_text('example==1.0')
+    git('add', '.')
+    git('commit', '-qm', 'dependency update')
+    dependency = git('rev-parse', 'HEAD')
+    assert probe('portable_editor_refresh_required', dependency) == 0
+    assert probe('portable_editor_rebuild_required', dependency) == 0
+    assert probe('record_portable_editor_source', dependency) == 0
+    assert probe('portable_editor_rebuild_required', dependency) == 1
+    (root / 'package-lock.json').write_text('{}')
+    git('add', '.')
+    git('commit', '-qm', 'frontend dependency update')
+    frontend = git('rev-parse', 'HEAD')
+    assert probe('portable_editor_refresh_required', frontend) == 0
+    assert probe('portable_editor_rebuild_required', frontend) == 1
+    (state / 'portable-editor-source').chmod(0o644)
+    assert probe('record_portable_editor_source', git('rev-parse', 'HEAD')) != 0
+    assert (state / 'installed-source').read_text() == installed + '\n'
+
+
+def test_portable_editor_refresh_uses_existing_private_start_and_worker_order():
+    initializer = (ROOT / '.devcontainer/initialize-native.sh').read_text()
+    lifecycle = (ROOT / 'scripts/devcontainer/lifecycle.sh').read_text()
+    assert 'elif portable_editor_refresh_required "$installed_sha" "$current_sha"; then' in initializer
+    refresh = lifecycle.split('elif portable_editor_refresh_required "$installed_sha" "$source_sha"; then', 1)[1]
+    refresh = refresh.split('    else', 1)[0]
+    assert refresh.index('"${queue_workers[@]}"') < refresh.index('verify_worker_replies') < refresh.index('beat')
+    assert '--no-build --pull never --force-recreate' in refresh
+    assert 'db-bootstrap' not in refresh
+    assert 'secret-store' not in refresh
+    editor = lifecycle.split('  web|editor)', 1)[1].split('  config-apply', 1)[0]
+    assert editor.index('verify_workers') < editor.index('record_portable_editor_source')
+
+
+def test_portable_editor_build_scope_and_pending_admission():
+    services = [
+        'workspace',
+        'inventory-worker',
+        'registry-security-worker',
+        'maintenance-worker',
+        'runtime-worker',
+        'validation-worker',
+        'analytics-worker',
+        'reports-worker',
+        'forecasting-worker',
+        'resolver-execution-worker',
+        'resolver-maintenance-worker',
+        'beat',
+    ]
+    prefix = [*TRANSPORT['compose_prefix'](PROJECT), '--profile', 'operator-bootstrap']
+    build = ['build', *services]
+    assert TRANSPORT['split_compose_command']([*prefix, *build], PROJECT) == (
+        ['--profile', 'operator-bootstrap'],
+        build,
+    )
+    for invalid in (['build', 'db'], [*build, 'secret-store'], [*build, '--no-cache'], build[:-1]):
+        with pytest.raises(ValueError, match='prebuild'):
+            TRANSPORT['split_compose_command']([*prefix, *invalid], PROJECT)
+
+    lifecycle = (ROOT / 'scripts/devcontainer/lifecycle.sh').read_text()
+    initializer = (ROOT / '.devcontainer/initialize-native.sh').read_text()
+    start = lifecycle.split('  start)\n', 1)[1].split('  resume)\n', 1)[0]
+    assert start.index('editor-build') < start.index('begin_portable_rebuild') < start.index('stop beat')
+    assert start.index('stop beat') < start.index('--force-recreate workspace') < start.index('python -m pip check')
+    assert 'portable-editor-rebuild-pending' in initializer
+    resume = lifecycle.split('  resume)\n', 1)[1].split('  web|editor)', 1)[0]
+    rebuild = resume.split('require_portable_rebuild_pending', 1)[1].split('elif', 1)[0]
+    assert rebuild.index('"${queue_workers[@]}"') < rebuild.index('verify_worker_replies') < rebuild.index('beat')
+    assert 'db-bootstrap' not in rebuild
+    editor = lifecycle.split('  web|editor)', 1)[1].split('  config-apply', 1)[0]
+    assert editor.index('verify_workers') < editor.index('record_portable_editor_source')
+    pending_clear = 'rm -- "$state/portable-editor-rebuild-pending"'
+    assert editor.index('record_portable_editor_source') < editor.index(pending_clear)
+
+
+def test_portable_dependency_pending_receipt_is_exclusive(tmp_path):
+    script = ROOT / 'scripts/devcontainer/fresh-common.sh'
+
+    def probe(operation, current='b' * 40):
+        return subprocess.run(
+            [
+                'bash',
+                '-c',
+                'set -eu; umask 077; source "$1"; state="$2"; project="$3"; installed_sha="$4"; source_sha="$5"; "$6"',
+                'pending-check',
+                str(script),
+                str(tmp_path),
+                PROJECT,
+                'a' * 40,
+                current,
+                operation,
+            ],
+            env={**os.environ, 'KAORI_PORTABLE_PROJECT': PROJECT},
+            capture_output=True,
+            check=False,
+        ).returncode
+
+    assert probe('begin_portable_rebuild') == 0
+    receipt = tmp_path / 'portable-editor-rebuild-pending'
+    assert receipt.read_text() == f'{"a" * 40} {"b" * 40}\n'
+    assert receipt.stat().st_mode & 0o777 == 0o600
+    assert probe('require_portable_rebuild_pending') == 0
+    assert probe('require_portable_rebuild_pending', 'c' * 40) != 0
+    assert probe('begin_portable_rebuild', 'c' * 40) != 0
+    assert receipt.read_text() == f'{"a" * 40} {"b" * 40}\n'
+
+
+@pytest.mark.parametrize(
+    ('old_mode', 'old_blob', 'new_mode', 'new_blob', 'expected'),
+    [
+        ('100644', 'b9e7c39224dd00cc3203001ff1d7ddbca6fe873d', '100644', 'b40b6df6a155e5c9648fb957a28acb094852c3c7', 0),
+        ('100644', 'a' * 40, '100644', 'b40b6df6a155e5c9648fb957a28acb094852c3c7', 1),
+        ('100644', 'b9e7c39224dd00cc3203001ff1d7ddbca6fe873d', '100644', 'a' * 40, 1),
+        ('100644', 'b9e7c39224dd00cc3203001ff1d7ddbca6fe873d', '100755', 'b40b6df6a155e5c9648fb957a28acb094852c3c7', 1),
+    ],
+)
+def test_portable_native_observation_exact_blob_boundary(old_mode, old_blob, new_mode, new_blob, expected):
+    path = '.devcontainer/compose.fresh-native.yml'
+    result = subprocess.run(
+        [
+            'bash',
+            '-c',
+            'source "$1"; portable_editor_observation_compose_transition "$2" "$3"',
+            'observation-check',
+            str(ROOT / 'scripts/devcontainer/fresh-common.sh'),
+            f'{old_mode} blob {old_blob}\t{path}',
+            f'{new_mode} blob {new_blob}\t{path}',
+        ],
+        capture_output=True,
+        check=False,
+    )
+    assert result.returncode == expected
+
+
+@pytest.mark.parametrize('storage_drift', [None, 'compose.yml', '.devcontainer/compose.fresh-native.yml'])
+def test_historical_portable_transition_requires_exact_reviewed_anchor(tmp_path, storage_drift):
+    root = tmp_path / 'checkout'
+    root.mkdir()
+    state = tmp_path / 'state'
+    state.mkdir()
+
+    def git(*args):
+        return subprocess.check_output(['git', '-C', str(root), *args], text=True).strip()
+
+    def commit(message):
+        git('add', '.')
+        git('commit', '-qm', message)
+        return git('rev-parse', 'HEAD')
+
+    git('init', '-q')
+    git('config', 'user.name', 'Fixture')
+    git('config', 'user.email', 'fixture@example.invalid')
+    compose = root / 'compose.yml'
+    compose.write_text('installed storage')
+    native_compose = root / '.devcontainer/compose.fresh-native.yml'
+    native_compose.parent.mkdir()
+    native_compose.write_text('installed native overlay')
+    (root / 'Dockerfile').write_text('installed app image')
+    installed = commit('installed')
+    (root / 'Dockerfile').write_text('reviewed app image')
+    if storage_drift:
+        (root / storage_drift).write_text('changed storage')
+    anchor = commit('reviewed anchor')
+    policy = root / 'scripts/devcontainer/portable-source-transitions.tsv'
+    policy.parent.mkdir(parents=True)
+    policy.write_text(f'{installed} {anchor}\n')
+    current = commit('exact transition policy')
+    script = ROOT / 'scripts/devcontainer/fresh-common.sh'
+
+    def probe(operation, source=current):
+        return subprocess.run(
+            [
+                'bash',
+                '-c',
+                'source "$1"; root="$2"; state="$3"; project="$4"; "$5" "$6" "$7"',
+                'historical-check',
+                str(script),
+                str(root),
+                str(state),
+                PROJECT,
+                operation,
+                installed,
+                source,
+            ],
+            env={**os.environ, 'KAORI_PORTABLE_PROJECT': PROJECT},
+            capture_output=True,
+            check=False,
+        ).returncode
+
+    if storage_drift:
+        assert probe('portable_editor_source_compatible') != 0
+        return
+
+    assert probe('portable_editor_source_compatible') == 0
+    assert probe('portable_editor_source_compatible', anchor) != 0
+    assert probe('portable_editor_refresh_required') == 0
+    assert probe('portable_editor_rebuild_required') == 0
+    assert probe('record_portable_editor_source') == 0
+    assert probe('portable_editor_rebuild_required') == 1
+    (root / 'docs').mkdir()
+    (root / 'docs/note.md').write_text('follow-up')
+    followup = commit('ordinary descendant')
+    assert probe('portable_editor_source_compatible', followup) == 0
+    assert probe('portable_editor_refresh_required', followup) == 1
+    (root / 'Dockerfile').write_text('unreviewed app image')
+    unsupported = commit('unreviewed descendant')
+    assert probe('portable_editor_source_compatible', unsupported) != 0
+    assert probe('record_portable_editor_source', unsupported) != 0
+    assert (state / 'portable-editor-source').read_text() == f'{installed} {current}\n'
+
+    # A newly reviewed anchor must rebuild even with an earlier editor receipt.
+    policy.write_text(f'{installed} {unsupported}\n')
+    successor = commit('reviewed successor policy')
+    assert probe('portable_editor_source_compatible', successor) == 0
+    assert probe('portable_editor_refresh_required', successor) == 0
+    assert probe('portable_editor_rebuild_required', successor) == 0
+    assert probe('record_portable_editor_source', successor) == 0
+    assert probe('portable_editor_rebuild_required', successor) == 1
+    assert (state / 'portable-editor-source').read_text() == f'{installed} {successor}\n'
+
+
+def test_historical_material_verification_precedes_worker_admission():
+    lifecycle = (ROOT / 'scripts/devcontainer/lifecycle.sh').read_text()
+    resume = lifecycle.split('  resume)\n', 1)[1].split('  web|editor)', 1)[0]
+    assert resume.index('verify_app') < resume.index('qualify_native_checkpoint_material')
+    assert resume.index('verify_registration') < resume.index('qualify_native_checkpoint_material')
+    pending = resume.split('require_portable_rebuild_pending', 1)[1].split('elif', 1)[0]
+    assert pending.index('qualify_native_checkpoint_material') < pending.index('force-recreate')
+    assert pending.index('PORTABLE_HISTORICAL_MATERIAL=PASS') < pending.index('verify_worker_replies')
