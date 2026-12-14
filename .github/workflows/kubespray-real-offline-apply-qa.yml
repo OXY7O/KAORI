@@ -250,7 +250,7 @@ jobs:
               sudo kill -KILL "$pid" 2>/dev/null || true
             done
             sudo ip netns del "$lab" 2>/dev/null || true
-            rm -rf -- "$stage" "$RUNNER_TEMP/kaori-install-payloads" repo release.key bootstrap.tar bootstrap.sha client client.pub known_hosts host-*.key host-*.key.pub seed-*.img user-*.yaml net-*.yaml disk-*.qcow2 serial-*.log
+            rm -rf -- "$mux" "$stage" "$RUNNER_TEMP/kaori-install-payloads" repo release.key bootstrap.tar bootstrap.sha client client.pub known_hosts host-*.key host-*.key.pub seed-*.img user-*.yaml net-*.yaml disk-*.qcow2 serial-*.log
           }
           available=$(awk '/^MemAvailable:/{print $2}' /proc/meminfo)
           free=$(df -B1 --output=avail . | tail -n 1)
@@ -497,8 +497,8 @@ jobs:
           timeout --signal=TERM --kill-after=20s "$budget" sudo -n ip netns exec "$lab" \
             setpriv --reuid="$user_id" --regid="$group_id" --clear-groups --no-new-privs env -i \
             HOME="$stage/home" PATH="$stage/venv/bin:/usr/bin:/bin" LANG=C.UTF-8 \
-            ANSIBLE_HOST_KEY_CHECKING=True ANSIBLE_SSH_USETTY=False \
-            "ANSIBLE_SSH_ARGS=-F /dev/null -o BatchMode=yes -o IdentityAgent=none -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o GlobalKnownHostsFile=/dev/null -o UserKnownHostsFile=$host_home/known_hosts -o ConnectTimeout=10" \
+            ANSIBLE_HOST_KEY_CHECKING=True ANSIBLE_SSH_USETTY=False ANSIBLE_PIPELINING=True \
+            "ANSIBLE_SSH_ARGS=-F /dev/null -o BatchMode=yes -o IdentityAgent=none -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o GlobalKnownHostsFile=/dev/null -o UserKnownHostsFile=$host_home/known_hosts -o ConnectTimeout=10 -o ControlMaster=auto -o ControlPersist=60s -o ControlPath=$mux/%C" \
             ansible-playbook -i "$stage/real-inventory" -u lab -b --private-key "$host_home/client" --forks 3 \
             -e "@$stage/profile.yml" -e "@$stage/offline-mirrors.json" cluster.yml "$@" > "$stage/actual-cluster.log" 2>&1
           }
@@ -516,20 +516,26 @@ jobs:
           log = re.sub(r'\x1b\[[0-9;]*m', '', log)
           tasks = re.split(r'(?m)^TASK \[([^\n]+)\] \*+\s*$', log)
           for i in range(len(tasks) - 2, 0, -2):
-              if "Create ipamconfig resources" not in tasks[i]:
+              phase = ("ipam" if "Create ipamconfig resources" in tasks[i] else
+                       "kubeadm_init" if "Initialize first control plane node" in tasks[i] else None)
+              if phase is None or not re.search(r"(?m)^fatal:", tasks[i + 1]):
                   continue
               tail = tasks[i + 1].lower()
               labels = {
                   "api_network_transient": r"context deadline exceeded|connection refused|i/o timeout|tls handshake timeout|etcdserver: request timed out|an error on the server .* prevented",
                   "api_validation": r"no matches for kind|could not find the requested resource|is invalid|forbidden|unauthorized",
                   "api_webhook": r"admission webhook|failed calling webhook",
+                  "etcd_unavailable": r"etcdserver|etcd.*unhealthy",
+                  "image_pull": r"failed to pull image|imagepull|failed to resolve reference",
+                  "kubelet_unhealthy": r"kubelet is not running|kubelet is unhealthy|kubelet-check",
+                  "preflight": r"preflight checks|error execution phase preflight",
                   "api_certificate": r"certificate signed by unknown authority|certificate has expired|certificate is valid for",
               }
               hits = [name for name, pattern in labels.items() if re.search(pattern, tail)]
-              print(hits[0] if len(hits) == 1 else "unknown")
+              print(phase + ":" + ("+".join(hits) if hits else "unknown"))
               break
           else:
-              print("outside_ipam")
+              print("outside_known_phases")
           PY
             )
             printf 'kubectl_failure_class=%s\n' "$diagnosis"
@@ -540,7 +546,7 @@ jobs:
             probe_api() {
               readback 'sudo -n /usr/local/bin/kubectl --kubeconfig=/etc/kubernetes/admin.conf --request-timeout=5s get --raw=/readyz' 2>/dev/null | grep -qx ok
             }
-            if [ "$diagnosis" != api_network_transient ]; then exit 2; fi
+            if [ "$diagnosis" != ipam:api_network_transient ]; then exit 2; fi
             for attempt in $(seq 1 12); do
               if probe_api; then break; fi
               sleep 10
