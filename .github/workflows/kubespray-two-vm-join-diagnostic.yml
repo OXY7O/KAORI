@@ -482,28 +482,13 @@ jobs:
           (stage / "offline-mirrors.json").write_text(json.dumps(profile))
           PY
           (
-            addr=172.31.251.11
-            ticks=0
+            # Keep in-apply observation on the host; probe both nodes after Ansible.
             previous=''
             while sleep 25; do
               task="$(grep -E '^TASK \[[A-Za-z0-9 ._/|:(){}+-]+\] \*+$' "$stage/actual-cluster.log" 2>/dev/null | tail -n 1 || true)"
               if [ -n "$task" ] && [ "$task" != "$previous" ]; then
                 printf 'apply_phase=%s\n' "$task"
                 previous=$task
-              fi
-              ticks=$((ticks+1))
-              if ((ticks % 5 == 0)); then
-                  # A bounded SSH exec probes only the disposable control plane, without copying its kubeconfig.
-                  if sudo -n ip netns exec "$lab" setpriv --reuid="$user_id" --regid="$group_id" --clear-groups --no-new-privs \
-                    env -i PATH=/usr/bin:/bin HOME="$host_home" timeout 12s \
-                    ssh -F /dev/null -o BatchMode=yes -o IdentityAgent=none -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes \
-                    -o GlobalKnownHostsFile=/dev/null -o "UserKnownHostsFile=$host_home/known_hosts" -o ConnectTimeout=5 \
-                    -i "$host_home/client" "lab@$addr" \
-                    'sudo -n /usr/local/bin/kubectl --kubeconfig=/etc/kubernetes/admin.conf --request-timeout=5s get --raw=/readyz' 2>/dev/null | grep -qx ok; then
-                    echo 'progress_control_plane_readyz=pass'
-                  else
-                    echo 'progress_control_plane_readyz=not_yet'
-                  fi
               fi
             done
           ) &
