@@ -524,7 +524,41 @@ jobs:
           run_apply 45m || apply_exit=$?
           printf 'two_vm_apply_exit=%s\n' "$apply_exit"
           grep -E '^TASK \[[A-Za-z0-9 ._/|:(){}+-]+\] \*+$' "$stage/actual-cluster.log" | tail -n 12 || true
-          test "$apply_exit" -eq 0
+          if ((apply_exit != 0)); then
+            python3 - "$stage/actual-cluster.log" <<'FAIL_CLASS' || true
+          import re
+          import sys
+          from pathlib import Path
+
+          log = re.sub(r"\x1b\[[0-9;]*m", "", Path(sys.argv[1]).read_text(errors="replace"))
+          blocks = re.split(r"(?m)^TASK \[([^\n]+)\] \*+$", log)
+          failures = [i for i in range(1, len(blocks) - 1, 2)
+                      if re.search(r"(?m)^(?:fatal:|UNREACHABLE!)", blocks[i + 1])]
+          print(f"two_vm_fatal_blocks={len(failures)}")
+          if failures:
+              last = failures[-1]
+              title = blocks[last]
+              payload = blocks[last + 1].split("\nPLAY RECAP", 1)[0].lower()
+              phase = "kubeadm_init" if "Initialize first control plane node" in title else "other"
+              signals = {
+                  "etcd": r"etcdserver|etcd.{0,35}(timed out|unhealthy|unavailable)",
+                  "kubelet": r"kubelet-check|kubelet is not running|kubelet is unhealthy",
+                  "api_check": r"api-server-check|api server is not healthy",
+                  "preflight": r"error execution phase preflight|\[error ",
+                  "image": r"failed to pull image|failed to resolve reference|imagepull",
+                  "cert": r"certificate signed by unknown authority|certificate has expired",
+                  "timeout": r"timed out|context deadline exceeded|timeout",
+                  "refused": r"connection refused",
+              }
+              labels = [name for name, pattern in signals.items() if re.search(pattern, payload)]
+              print(f"two_vm_failure_phase={phase}")
+              print("two_vm_failure_signals=" + ("+".join(labels) or "unclassified"))
+          FAIL_CLASS
+            for pressure in cpu io memory; do
+              awk -v p="$pressure" '/^some / && $2 ~ /^avg10=[0-9.]+$/ {print "two_vm_host_pressure_" p "_" $2}' "/proc/pressure/$pressure" || true
+            done
+            exit "$apply_exit"
+          fi
           kill "$lab_ticker" 2>/dev/null || true
           wait "$lab_ticker" 2>/dev/null || true
           cd "$host_home"
