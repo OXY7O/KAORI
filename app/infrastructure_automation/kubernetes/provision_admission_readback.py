@@ -265,3 +265,34 @@ def _read_canonical_locked_plan_access(
         )
     except (AutomationPilotDenied, TargetReservationDenied, SQLAlchemyError):
         return None
+
+
+def _read_canonical_provision_admission(
+    prepared: PreparedProvisionWorker, *, task_id: str, provision_source: ProvisionSourceCandidate
+) -> ProvisionAdmissionReadback | None:
+    """Use the canonical offline Plan reader; no caller-selected metadata callback."""
+    if (
+        type(prepared) is not PreparedProvisionWorker
+        or prepared.credentials_authorized is not False
+        or prepared.execution_authorized is not False
+        or prepared.evidence.execution_authorized is not False
+        or type(task_id) is not str
+        or not 1 <= len(task_id) <= 64
+    ):
+        return None
+    evidence = prepared.evidence
+    if evidence.grant.grant.binding != evidence.binding:
+        return None
+
+    def read_access(current: ProvisionLaunchBinding, now: datetime) -> ProvisionAccessBinding | None:
+        if current != evidence.binding:
+            return None
+        return _read_current_plan_access_from_locked_transaction(
+            expected_grant=evidence.grant,
+            task_id=task_id,
+            provision_source=provision_source,
+            now=now,
+            read_locked=_read_canonical_locked_plan_access,
+        )
+
+    return read_current_provision_admission(prepared, read_access=read_access)
