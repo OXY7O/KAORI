@@ -1,0 +1,46 @@
+name: Kubespray disposable lab capacity QA
+on:
+  push:
+    branches:
+      - kaori/task-4801-lab-capacity-qa-20261215
+permissions: {}
+jobs:
+  capacity:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    steps:
+      - name: Measure hosted runner without booting any VM
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = OXY7O/KAORI
+          python3 - <<'PY'
+          import fcntl
+          import os
+          import shutil
+
+          print(f"runner_available_cpus={len(os.sched_getaffinity(0))}")
+          with open("/proc/meminfo", encoding="utf-8") as info:
+              memory = {row.split(":")[0]: int(row.split()[1]) for row in info if row.startswith(("MemTotal:", "MemAvailable:"))}
+          print(f"runner_memory_total_kib={memory['MemTotal']}")
+          print(f"runner_memory_available_kib={memory['MemAvailable']}")
+          print(f"runner_temp_free_mib={shutil.disk_usage(os.environ['RUNNER_TEMP']).free // 2**20}")
+          try:
+              dev = os.open("/dev/kvm", os.O_RDWR | os.O_CLOEXEC)
+          except FileNotFoundError:
+              print("runner_kvm=absent")
+          except PermissionError:
+              print("runner_kvm=not_accessible")
+          else:
+              try:
+                  if fcntl.ioctl(dev, 0xAE00, 0) != 12:
+                      print("runner_kvm=unexpected_api")
+                  else:
+                      vm = fcntl.ioctl(dev, 0xAE01, 0)
+                      os.close(vm)
+                      print("runner_kvm=empty_vm_created")
+              except OSError as exc:
+                  print(f"runner_kvm=unusable_errno_{exc.errno}")
+              finally:
+                  os.close(dev)
+          PY
