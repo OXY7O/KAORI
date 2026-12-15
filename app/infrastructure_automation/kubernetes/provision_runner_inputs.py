@@ -147,7 +147,8 @@ def _initialize_staged_provision_runner(
             or staged.profile.config != root / 'ansible.cfg'
             or staged.profile.settings != env / 'settings'
             or staged.profile.execution_authorized is not False
-            or {path.name for path in root.iterdir()} != {'inventory.yaml', 'ansible.cfg', 'env', 'home', 'local', 'tmp'}
+            or {path.name for path in root.iterdir()}
+            != {'inventory.yaml', 'ansible.cfg', 'env', 'home', 'local', 'tmp'}
             or {path.name for path in env.iterdir()} != {'settings'}
             or snapshot.resolve(strict=True) != snapshot
             or snapshot.is_relative_to(root)
@@ -182,7 +183,8 @@ def _initialize_staged_provision_runner(
         if (
             runner.status != 'unstarted'
             or config.cwd != str(snapshot)
-            or config.command != ['ansible-playbook', '-i', str(staged.inventory), '--limit', 'k8s_cluster', 'cluster.yml']
+            or config.command
+            != ['ansible-playbook', '-i', str(staged.inventory), '--limit', 'k8s_cluster', 'cluster.yml']
             or config.fact_cache_type != 'memory'
             or 'ANSIBLE_CACHE_PLUGIN_CONNECTION' in config.env
             or any(config.env.get(key) != value for key, value in expected_env.items())
