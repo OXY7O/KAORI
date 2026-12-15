@@ -60,6 +60,10 @@ def stage_provision_runner_inputs(
         root = Path(directory)
         try:
             root.chmod(0o700)
+            for name in ('home', 'local', 'tmp'):
+                work_dir = root / name
+                work_dir.mkdir(mode=0o700)
+                work_dir.chmod(0o700)
             profile = write_provision_runner_profile(root, snapshot)
             inventory = root / 'inventory.yaml'
             _write_private_file(inventory, rendered)
