@@ -68,7 +68,9 @@ def test_exact_cohort_is_canonical_and_does_not_authorize_ssh(current):
     assert not hasattr(result, 'members')
 
 
-@pytest.mark.parametrize('mismatch', ['fewer', 'duplicate_alias', 'host_replacement', 'role_drift', 'expired', 'untrusted'])
+@pytest.mark.parametrize(
+    'mismatch', ['fewer', 'duplicate_alias', 'host_replacement', 'role_drift', 'expired', 'untrusted']
+)
 def test_wrong_or_stale_host_access_is_denied(current, mismatch):
     service, binding, targets, members = _inputs(current)
     first, second, third = members
