@@ -44,3 +44,24 @@ jobs:
               finally:
                   os.close(dev)
           PY
+      - name: Check existing KVM access under the disposable runner administrator
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = OXY7O/KAORI
+          sudo -n python3 - <<'PY'
+          import fcntl
+          import os
+
+          try:
+              dev = os.open("/dev/kvm", os.O_RDWR | os.O_CLOEXEC)
+              try:
+                  assert fcntl.ioctl(dev, 0xAE00, 0) == 12
+                  vm = fcntl.ioctl(dev, 0xAE01, 0)
+                  os.close(vm)
+                  print("runner_admin_kvm=empty_vm_created")
+              finally:
+                  os.close(dev)
+          except OSError as exc:
+              print(f"runner_admin_kvm=unusable_errno_{exc.errno}")
+          PY
