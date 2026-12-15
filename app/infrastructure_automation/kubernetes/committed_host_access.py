@@ -106,24 +106,59 @@ def _member_reference(
     )
 
 
+_MemberReference = tuple[str, str, str, str]
+_AccessSnapshot = tuple[tuple[int, _MemberReference], ...]
+
+
+def _committed_access_snapshot(
+    connection: IntegrationInstance, assignments: list[AutomationInventoryAssignment], *, now: datetime
+) -> _AccessSnapshot | None:
+    if len(assignments) != 3 or now.tzinfo is None:
+        return None
+    members: list[tuple[int, _MemberReference]] = []
+    for assignment in assignments:
+        if (
+            assignment.integration_instance_id != connection.id
+            or assignment.enabled is not True
+            or type(assignment.id) is not int
+            or assignment.id <= 0
+        ):
+            return None
+        reference = _member_reference(connection, assignment, now)
+        if reference is None or reference[0] != assignment.host_id:
+            return None
+        members.append((assignment.id, reference))
+    if len({item[0] for item in members}) != 3 or len({item[1][0] for item in members}) != 3:
+        return None
+    return tuple(members)
+
+
+def _access_fingerprint(connection_id: int, snapshot: _AccessSnapshot) -> str:
+    material = {'schema_version': 1, 'connection_id': connection_id, 'members': sorted(row for _, row in snapshot)}
+    return hashlib.sha256(json.dumps(material, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+
+
 def committed_pilot_access_fingerprint(
     connection: IntegrationInstance, assignments: list[AutomationInventoryAssignment], *, now: datetime
 ) -> str | None:
-    """Hash exact committed metadata only, never grant credential use or SSH trust.
+    """Hash exact committed metadata only, never grant credential use or SSH trust."""
+    snapshot = _committed_access_snapshot(connection, assignments, now=now)
+    return _access_fingerprint(connection.id, snapshot) if snapshot is not None else None
 
-    Caller owns exact canonical connection scope. No Secret metadata is returned.
+
+def _match_committed_pilot_access_references(
+    connection: IntegrationInstance,
+    assignments: list[AutomationInventoryAssignment],
+    *,
+    expected_fingerprint: str,
+    now: datetime,
+) -> tuple[tuple[int, str], ...] | None:
+    """Return only assignment/reference digests from the Plan-matched read.
+
+    Caller owns canonical connection and target locks. This is metadata only:
+    it neither acquires credential authority nor permits SSH or provisioning.
     """
-    if len(assignments) != 3 or now.tzinfo is None:
+    snapshot = _committed_access_snapshot(connection, assignments, now=now)
+    if snapshot is None or _access_fingerprint(connection.id, snapshot) != expected_fingerprint:
         return None
-    members: list[tuple[str, str, str, str]] = []
-    for assignment in assignments:
-        if assignment.integration_instance_id != connection.id or assignment.enabled is not True:
-            return None
-        reference = _member_reference(connection, assignment, now)
-        if reference is None:
-            return None
-        members.append(reference)
-    if len({member[0] for member in members}) != 3:
-        return None
-    material = {'schema_version': 1, 'connection_id': connection.id, 'members': sorted(members)}
-    return hashlib.sha256(json.dumps(material, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
+    return tuple(sorted((assignment_id, reference[2]) for assignment_id, reference in snapshot))
