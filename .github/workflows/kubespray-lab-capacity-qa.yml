@@ -6,8 +6,12 @@ on:
 permissions: {}
 jobs:
   capacity:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 4
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-22.04, ubuntu-26.04]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 7
     steps:
       - name: Measure hosted runner without booting any VM
         shell: bash
