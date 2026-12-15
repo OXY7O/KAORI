@@ -141,7 +141,7 @@ def test_staged_environment_rejects_nontarget_ssh_files(layout, tmp_path, mismat
         inputs.build_staged_provision_environment(staged, ssh=ssh)
 
 
-@pytest.mark.parametrize('artifact', ('inventory', 'config', 'settings'))
+@pytest.mark.parametrize('artifact', ('inventory', 'config', 'settings', 'oversized', 'symlink'))
 def test_staged_environment_denies_changed_private_inputs(layout, tmp_path, artifact):
     _, params = layout
     ssh_root = tmp_path / 'synthetic-ssh'
@@ -153,8 +153,18 @@ def test_staged_environment_denies_changed_private_inputs(layout, tmp_path, arti
         path.chmod(0o600)
     ssh.inventory.write_text('[kaori_remote_pilot]\n' + '\n'.join(aliases) + '\n', encoding='ascii')
     with inputs.stage_provision_runner_inputs(**params) as staged:
-        path = staged.inventory if artifact == 'inventory' else getattr(staged.profile, artifact)
-        path.write_bytes(path.read_bytes() + b'\n# test-only changed bytes\n')
+        path = getattr(staged.profile, artifact) if artifact in ('config', 'settings') else staged.inventory
+        original = path.read_bytes()
+        if artifact == 'oversized':
+            path.write_bytes(b' ' * (inputs._MAX_PRIVATE_INPUT_BYTES + 1))
+        elif artifact == 'symlink':
+            same_bytes = tmp_path / 'duplicate-fixture'
+            same_bytes.write_bytes(original)
+            same_bytes.chmod(0o600)
+            path.unlink()
+            path.symlink_to(same_bytes)
+        else:
+            path.write_bytes(original + b'\n# test-only changed bytes\n')
         assert stat.S_IMODE(path.stat().st_mode) == 0o600
         with pytest.raises(AutomationPilotDenied):
             inputs.build_staged_provision_environment(staged, ssh=ssh)
