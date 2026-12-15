@@ -1,0 +1,633 @@
+name: Kubespray disposable two-VM worker join diagnostic
+on:
+  push:
+    branches:
+      - kaori/task-4801-two-vm-join-diagnostic-20261215
+permissions: {}
+jobs:
+  isolated-bootstrap:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    steps:
+      - name: Stage and rehash exact Linux amd64 manifests, config and layers
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends skopeo
+          root="$RUNNER_TEMP/kaori-install-payloads"
+          mkdir -m 700 "$root"
+          cd "$root"
+          cat > images.json <<'PUBLIC_IMAGE_DIGESTS'
+          [{"ref":"quay.io/calico/cni:v3.31.7","index":"sha256:22d9307335b89f759de5a9a76dc6c0dfb0ca83cc4ca6eeae6d3960ce8d4a2b69","digest":"sha256:15e845ee25dde711aa3ec5021f62652388bebd865542c79b4d11985bd79fdd59"},{"ref":"docker.io/library/nginx:1.30.1-alpine","index":"sha256:c819f83c54b0361f5557601bf5eb4943d09360e7a7fdf426afc466570f45874d","digest":"sha256:c97ddadf7d610991aded1178ca552543d835f1c4e28284caf46c9f98f66c4a7a"},{"ref":"quay.io/calico/kube-controllers:v3.31.7","index":"sha256:948db31bfcdcfae9fa3cc3f1b466cc157223406980edd35b5a7bdd2892a16081","digest":"sha256:3211ac2da4e26f5af95b14d781dee46d3614fbfbf1fef5bbfb27d516c8011e96"},{"ref":"quay.io/calico/node:v3.31.7","index":"sha256:dc2697811e14ff3a26bf1129daa8e9b48fc8bc5ae9fa92cd9e2aefe138873bad","digest":"sha256:d4ae62adfdbd2d3b3c45e5c7036c5bc3a095a688c813e3b18e4940ac869dd61a"},{"ref":"registry.k8s.io/coredns/coredns:v1.14.2","index":"sha256:e7e6440cfd1e919280958f5b5a6ab2b184d385bba774c12ad2a9e1e4183f90d9","digest":"sha256:fd5079792b93909db3adefa91e41c3995455013394f0197c7346786ae19079fc"},{"ref":"registry.k8s.io/cpa/cluster-proportional-autoscaler:v1.10.3","index":"sha256:a4d0ab78d5e2ec356c981f361a5ff7012b21ad353b4a980e1ca30c11dda6564b","digest":"sha256:13091b498487da5cec9fa62fa3c47b4b37a3667458714e95962736ea53bce5c9"},{"ref":"registry.k8s.io/dns/k8s-dns-node-cache:1.25.0","index":"sha256:c10362235fc2a5c4cd8f2c4cd4b79221026ba4f69005b1c640a6ba48410f7fa4","digest":"sha256:926add157b0563f30bdf49a6299f4401a1a4b007814fc41fe903a685166cfc0a"},{"ref":"registry.k8s.io/kube-apiserver:v1.36.4","index":"sha256:cfcdb01653308b975d589b528bfafe54011dfae925d85059177d95963a622748","digest":"sha256:feb6509b541379d76b37cf6e7a5c1e3767458f7468288525f75574672fee1b18"},{"ref":"registry.k8s.io/kube-controller-manager:v1.36.4","index":"sha256:232878d552ad5395562c8a9091a6c963f897ffbcf08f39be8f57ba8776bb3821","digest":"sha256:ff4b86d6ed3cb2a8ef22c2fea31054bdc16099e583c343aabf3d54d212480c8e"},{"ref":"registry.k8s.io/kube-proxy:v1.36.4","index":"sha256:b33fcdd8319290736e566f5fc2225ca07d3c2dfc025fb006342791aa31be4603","digest":"sha256:70f5e02ebce27a7a3b1bc9b164f64e1982acf46f4ed68348c9a7b94a43d6d014"},{"ref":"registry.k8s.io/kube-scheduler:v1.36.4","index":"sha256:7d84d58f091f16399673c87ccf579de50ac6ede39a2d6b82946c2dd5d7838ffc","digest":"sha256:883d4d505bf015f73cea8bfead8b9d9d1ec3a9f19bcad6c004f929d666102c2a"},{"ref":"registry.k8s.io/pause:3.10.2","index":"sha256:f548e0e8e3dc1896ca956272154dde3314e8cc4fde0a57577ee9fa1c63f5baf4","digest":"sha256:412c4a7219cb8a299a37337f3d87810c5340095322e15594a1637785adad0f17"}]
+          PUBLIC_IMAGE_DIGESTS
+          python3 - <<'PY'
+          import concurrent.futures
+          import hashlib
+          import json
+          import re
+          import subprocess
+          from pathlib import Path
+
+          images = json.loads(Path('images.json').read_text())
+          digest_pattern = r'sha256:[0-9a-f]{64}'
+
+          def verify_digest(path, digest, size=None):
+              assert re.fullmatch(digest_pattern, digest)
+              if size is not None:
+                  assert path.stat().st_size == size
+              with path.open('rb') as stream:
+                  actual = 'sha256:' + hashlib.file_digest(stream, 'sha256').hexdigest()
+              if actual != digest:
+                  raise RuntimeError('OCI payload digest mismatch')
+
+          def stage(item):
+              ref, digest = item['ref'], item['digest']
+              assert re.fullmatch(digest_pattern, digest)
+              repo = ref.rsplit(':', 1)[0]
+              out = Path(digest.removeprefix('sha256:'))
+              subprocess.run(['skopeo', 'copy', '--src-tls-verify=true', '--preserve-digests',
+                              'docker://' + repo + '@' + digest, 'dir:' + str(out)],
+                             check=True, timeout=180, stdout=subprocess.DEVNULL)
+              manifest_file = out / 'manifest.json'
+              verify_digest(manifest_file, digest)
+              manifest = json.loads(manifest_file.read_bytes())
+              descriptors = [manifest['config'], *manifest['layers']]
+              assert descriptors and manifest['layers']
+              for descriptor in descriptors:
+                  blob_digest = descriptor['digest']
+                  assert re.fullmatch(digest_pattern, blob_digest)
+                  verify_digest(out / blob_digest.removeprefix('sha256:'), blob_digest, descriptor['size'])
+              config_digest = manifest['config']['digest'].removeprefix('sha256:')
+              config = json.loads((out / config_digest).read_bytes())
+              assert config['os'] == 'linux' and config['architecture'] == 'amd64'
+              print('oci_payload_verified=' + ref + ' ' + digest, flush=True)
+
+          assert len({item['digest'] for item in images}) == len(images) == 12
+          with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+              list(pool.map(stage, images))
+          print('all-twelve-oci-image-payloads-qualified', flush=True)
+          PY
+      - name: Recheck every pinned upstream installation file
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          cd "$RUNNER_TEMP/kaori-install-payloads"
+          cat > selectors.json <<'PUBLIC_SELECTORS'
+          {"calico_cni":{"checksum":null,"id":"calico_cni","kind":"image","repo":"quay.io/calico/cni","tag":"v3.31.7"},"calico_crds":{"checksum":"sha256:1d6d5e523f92ee1e8227a48c016229c668f94035431b82f19139affeb45dbeff","id":"calico_crds","kind":"file","ref":"https://github.com/projectcalico/calico/raw/v3.31.7/manifests/crds.yaml"},"calico_node":{"checksum":null,"id":"calico_node","kind":"image","repo":"quay.io/calico/node","tag":"v3.31.7"},"calico_policy":{"checksum":null,"id":"calico_policy","kind":"image","repo":"quay.io/calico/kube-controllers","tag":"v3.31.7"},"calicoctl":{"checksum":"sha256:1b91928adc39861ba5e04d8d15c4ce489731269b07a8e7444c0fdf677f041113","id":"calicoctl","kind":"file","ref":"https://github.com/projectcalico/calico/releases/download/v3.31.7/calicoctl-linux-amd64"},"cni":{"checksum":"sha256:b98f74a0f8522f0a83867178729c1aa70f2158f90c45a2ca8fa791db1c76b303","id":"cni","kind":"file","ref":"https://github.com/containernetworking/plugins/releases/download/v1.9.1/cni-plugins-linux-amd64-v1.9.1.tgz"},"containerd":{"checksum":"sha256:2f0a095a71e3262d0d91ff0e50e2e4ae73c3866c4d1ff6a15f341097fba3dd44","id":"containerd","kind":"file","ref":"https://github.com/containerd/containerd/releases/download/v2.3.5/containerd-2.3.5-linux-amd64.tar.gz"},"coredns":{"checksum":null,"id":"coredns","kind":"image","repo":"registry.k8s.io/coredns/coredns","tag":"v1.14.2"},"crictl":{"checksum":"sha256:83855e114566a8a8c44c548d515670f51de3a5e1da8b2effb59870e2f10c25a3","id":"crictl","kind":"file","ref":"https://github.com/kubernetes-sigs/cri-tools/releases/download/v1.36.0/crictl-v1.36.0-linux-amd64.tar.gz"},"dnsautoscaler":{"checksum":null,"id":"dnsautoscaler","kind":"image","repo":"registry.k8s.io/cpa/cluster-proportional-autoscaler","tag":"v1.10.3"},"etcd":{"checksum":"sha256:ffe840ff9295808e88cce2794a18a5ac87f12a5203c8314d0bf6aa119b41bac5","id":"etcd","kind":"file","ref":"https://github.com/etcd-io/etcd/releases/download/v3.6.14/etcd-v3.6.14-linux-amd64.tar.gz"},"kubeadm":{"checksum":"sha256:10d054585907f2c8bb823c84f6a66b3bd2a474c3d795475f04e9a44f78650fe6","id":"kubeadm","kind":"file","ref":"https://dl.k8s.io/release/v1.36.4/bin/linux/amd64/kubeadm"},"kubectl":{"checksum":"sha256:8b8f088da2dab964f853b38464033b1be15ede2839eca751482357c45abdd05a","id":"kubectl","kind":"file","ref":"https://dl.k8s.io/release/v1.36.4/bin/linux/amd64/kubectl"},"kubelet":{"checksum":"sha256:cf2562db46c48ab84cc3791540778ee7fb1a0a008529adbb434723dd02ed8b4b","id":"kubelet","kind":"file","ref":"https://dl.k8s.io/release/v1.36.4/bin/linux/amd64/kubelet"},"nerdctl":{"checksum":"sha256:de3206aeb7cbd5f20f5fb1f55c1e3bf2db1be567812a8a3f5e65eba2488347ee","id":"nerdctl","kind":"file","ref":"https://github.com/containerd/nerdctl/releases/download/v2.3.5/nerdctl-2.3.5-linux-amd64.tar.gz"},"nginx":{"checksum":null,"id":"nginx","kind":"image","repo":"docker.io/library/nginx","tag":"1.30.1-alpine"},"nodelocaldns":{"checksum":null,"id":"nodelocaldns","kind":"image","repo":"registry.k8s.io/dns/k8s-dns-node-cache","tag":"1.25.0"},"pod_infra":{"checksum":null,"id":"pod_infra","kind":"image","repo":"registry.k8s.io/pause","tag":"3.10.2"},"runc":{"checksum":"sha256:f6ae8efc0fa40079e1475e97cbe9d1bd3f106a28d6af78a11d9f1bd565515e60","id":"runc","kind":"file","ref":"https://github.com/opencontainers/runc/releases/download/v1.4.3/runc.amd64"}}
+          PUBLIC_SELECTORS
+          python3 - <<'PY'
+          import concurrent.futures
+          import hashlib
+          import json
+          import re
+          import subprocess
+          from pathlib import Path
+
+          rows = json.loads(Path('selectors.json').read_text())
+          def fetch_file(item):
+              key = item['id']
+              assert re.fullmatch(r'[a-z][a-z0-9_]*', key)
+              expected = item['checksum'].removeprefix('sha256:')
+              assert re.fullmatch(r'[0-9a-f]{64}', expected)
+              subprocess.run(['curl', '--proto', '=https', '--proto-redir', '=https', '--tlsv1.2',
+                              '-fsSL', '--retry', '2', '--max-time', '150',
+                              '--output', key, item['ref']], check=True)
+              with Path(key).open('rb') as stream:
+                  actual = hashlib.file_digest(stream, 'sha256').hexdigest()
+              if actual != expected:
+                  raise RuntimeError('binary checksum mismatch: ' + key)
+              print('binary_verified=' + key, flush=True)
+
+          files = [v for v in rows.values() if v['kind'] == 'file']
+          with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
+              list(pool.map(fetch_file, files))
+          print('all_enabled_binary_payloads_verified=' + str(len(files)), flush=True)
+          assert len(files) == 11
+          PY
+      - name: Resolve and retain signed Ubuntu lab package dependencies
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          root="$RUNNER_TEMP/kubespray-offline-package-stage"
+          mkdir -m 700 "$root"
+          git init -q "$root/source"
+          cd "$root/source"
+          git fetch --quiet --depth=1 https://github.com/kubernetes-sigs/kubespray.git 9751ea6f63244e433a7a6263d9ecf381e57bb8e9
+          git checkout --quiet --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = 9751ea6f63244e433a7a6263d9ecf381e57bb8e9
+          test "$(git rev-parse HEAD^{tree})" = b9569034f0bd7b044bc508d8b1cbfc5ef29b2c61
+          python3 -m venv "$root/venv"
+          export PATH="$root/venv/bin:$PATH"
+          python -m pip --disable-pip-version-check --quiet install -r requirements.txt
+          cat > "$root/profile.yml" <<'PROFILE'
+          kube_version: '1.36.4'
+          container_manager: containerd
+          kube_network_plugin: calico
+          kube_network_plugin_multus: false
+          kube_proxy_mode: ipvs
+          etcd_deployment_type: host
+          PROFILE
+          mkdir -m 700 "$root/home"
+          cat > "$root/inventory" <<'INVENTORY'
+          [kube_control_plane]
+          lab-cp ansible_connection=local
+          [etcd]
+          lab-cp
+          [kube_node]
+          lab-worker-1 ansible_connection=local
+          lab-worker-2 ansible_connection=local
+          [k8s_cluster:children]
+          kube_control_plane
+          kube_node
+          INVENTORY
+          cat > .kaori-qa-packages.yml <<'PLAY'
+          ---
+          - name: Resolve upstream operating system packages without installation
+            hosts: lab-cp
+            become: false
+            gather_facts: true
+            roles:
+              - role: kubespray_defaults
+                when: false
+              - role: system_packages
+                when: false
+            tasks:
+              - name: Save selected present package names to disposable directory
+                ansible.builtin.copy:
+                  content: "{{ (pkgs | dict2items | selectattr('value', 'ansible.builtin.all') | map(attribute='key') | list) | to_json }}"
+                  dest: "{{ lookup('ansible.builtin.env', 'QA_ROOT') }}/packages.json"
+                  mode: '0600'
+          PLAY
+          env -i HOME="$root/home" PATH="$PATH" LANG=C.UTF-8 QA_ROOT="$root" \
+            ansible-playbook -i "$root/inventory" -e "@$root/profile.yml" .kaori-qa-packages.yml
+
+          # Do not add any machine-wide sources or install anything on the runner.
+          mkdir -p "$root/apt/lists/partial" "$root/apt/archives/partial"
+          touch "$root/apt/status"
+          cat > "$root/apt/ubuntu.sources" <<'SOURCES'
+          Types: deb
+          URIs: https://archive.ubuntu.com/ubuntu
+          Suites: noble noble-updates
+          Components: main restricted universe multiverse
+          Architectures: amd64
+          Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
+
+          Types: deb
+          URIs: https://security.ubuntu.com/ubuntu
+          Suites: noble-security
+          Components: main restricted universe multiverse
+          Architectures: amd64
+          Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
+          SOURCES
+          cat > "$root/apt/apt.conf" <<CONFIG
+          Dir::Etc::sourcelist "$root/apt/ubuntu.sources";
+          Dir::Etc::sourceparts "-";
+          Dir::Etc::parts "-";
+          Dir::State::lists "$root/apt/lists";
+          Dir::State::status "$root/apt/status";
+          Dir::Cache::archives "$root/apt/archives";
+          Dir::Cache::pkgcache "";
+          Dir::Cache::srcpkgcache "";
+          Acquire::AllowInsecureRepositories "false";
+          Acquire::AllowDowngradeToInsecureRepositories "false";
+          Acquire::Check-Valid-Until "true";
+          Acquire::Languages "none";
+          Acquire::Retries "2";
+          APT::Get::AllowUnauthenticated "false";
+          APT::Architecture "amd64";
+          CONFIG
+          mapfile -t packages < <(python3 - "$root/packages.json" <<'PY'
+          import json
+          import re
+          import sys
+          from pathlib import Path
+          selected = sorted(set(json.loads(Path(sys.argv[1]).read_bytes())))
+          assert selected and 'ipvsadm' in selected
+          assert all(re.fullmatch(r'[a-z0-9][a-z0-9+.-]+', name) for name in selected)
+          print(*selected, sep='\n')
+          PY
+          )
+          test "${#packages[@]}" -gt 0
+          apt-get -c "$root/apt/apt.conf" update
+          apt-get -c "$root/apt/apt.conf" --download-only --no-install-recommends -y install "${packages[@]}"
+          printf 'selected_os_packages=%s\n' "${#packages[@]}"
+          printf 'cached_dependency_payloads=%s\n' "$(find "$root/apt/archives" -maxdepth 1 -name '*.deb' -type f | wc -l)"
+          test "$(find "$root/apt/archives" -maxdepth 1 -name '*.deb' -type f | wc -l)" -ge "${#packages[@]}"
+          echo 'signed-ubuntu-package-cache-qualified'
+      - name: Install public VM tooling and verify pinned image
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils cloud-image-utils dpkg-dev gnupg apt-utils
+          mkdir -m 700 "$RUNNER_TEMP/kaori-vm-lab"
+          cd "$RUNNER_TEMP/kaori-vm-lab"
+          curl --proto '=https' --tlsv1.2 -fSL --silent --show-error --retry 2 --max-time 180 -o base.img https://cloud-images.ubuntu.com/releases/noble/release-20261017/ubuntu-24.04-server-cloudimg-amd64.img
+          echo '04e8f2461a16a44e78a370284471f29616cdd9baf1893df25807b71f985b6c94  base.img' | sha256sum --check --strict
+          chmod a-w base.img
+      - name: Diagnose one control plane and one worker without uplink
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          cd "$RUNNER_TEMP/kaori-vm-lab"
+          qemu_platform=(-nodefaults -machine q35 -accel tcg,thread=multi -cpu max)
+          printf '%s\n' '{"execute":"qmp_capabilities"}' '{"execute":"query-status"}' '{"execute":"quit"}' |
+            timeout 15s qemu-system-x86_64 "${qemu_platform[@]}" -m 128 -smp 2 -S -display none -monitor none -nic none -qmp stdio |
+            grep -E '"status": "(prelaunch|paused)"'
+          echo 'lab_tcg_q35_smp_initialized'
+          stage="$RUNNER_TEMP/kubespray-offline-package-stage"
+          lab="kaori-bootstrap-$$"
+          mux=""
+          dispose() {
+            if [ -n "${lab_ticker:-}" ]; then
+              kill "$lab_ticker" 2>/dev/null || true
+              wait "$lab_ticker" 2>/dev/null || true
+            fi
+            for pid in $(sudo ip netns pids "$lab" 2>/dev/null); do
+              sudo kill -TERM "$pid" 2>/dev/null || true
+            done
+            sleep 1
+            for pid in $(sudo ip netns pids "$lab" 2>/dev/null); do
+              sudo kill -KILL "$pid" 2>/dev/null || true
+            done
+            sudo ip netns del "$lab" 2>/dev/null || true
+            if [ -n "$mux" ]; then rm -rf -- "$mux"; fi
+            rm -rf -- "$stage" "$RUNNER_TEMP/kaori-install-payloads" repo release.key bootstrap.tar bootstrap.sha client client.pub known_hosts host-*.key host-*.key.pub seed-*.img user-*.yaml net-*.yaml disk-*.qcow2 serial-*.log
+          }
+          available=$(awk '/^MemAvailable:/{print $2}' /proc/meminfo)
+          free=$(df -B1 --output=avail . | tail -n 1)
+          test "$available" -ge 11534336
+          test "$free" -ge 17179869184
+          ssh-keygen -q -t ed25519 -N '' -f client
+          user_id=$(id -u); group_id=$(id -g)
+          host_home=$PWD
+          trap dispose EXIT
+          mux="$(mktemp -d /tmp/kaori-mux.XXXXXX)"
+          test "$(stat -c %a "$mux")" = 700
+          printf "private_ssh_socket_directory_ready\n"
+          sudo ip netns add "$lab"
+          sudo ip -n "$lab" link set lo up
+          sudo ip -n "$lab" link add testbridge type bridge
+          sudo ip -n "$lab" addr add 172.31.251.1/24 dev testbridge
+          sudo ip -n "$lab" link set testbridge up
+          test -z "$(sudo ip -n "$lab" route show default)"
+          mapfile -t guest_affinity < <(python3 - <<'CPU'
+          import os
+          cores = sorted(os.sched_getaffinity(0))
+          assert len(cores) >= 4
+          print(','.join(map(str, cores[:2])))
+          print(','.join(map(str, cores[2:])))
+          CPU
+          )
+          test "${#guest_affinity[@]}" -eq 2
+          echo 'two_vm_diagnostic_only'
+          for i in 1 2; do
+            addr="172.31.251.$((10+i))"
+            mac="52:54:00:24:00:0$i"
+            ssh-keygen -q -t ed25519 -N '' -f "host-$i.key"
+            printf '%s %s\n' "$addr" "$(cut -d' ' -f1,2 "host-$i.key.pub")" >> known_hosts
+            {
+              printf '#cloud-config\nhostname: lab-%s\nssh_pwauth: false\ndisable_root: true\n' "$i"
+              printf 'ssh_deletekeys: true\nssh_genkeytypes: []\nssh_keys:\n  ed25519_private: |\n'
+              sed 's/^/    /' "host-$i.key"
+              printf '  ed25519_public: "%s"\n' "$(cut -d' ' -f1,2 "host-$i.key.pub")"
+              printf 'users:\n  - name: lab\n    groups: [adm]\n    shell: /bin/bash\n    lock_passwd: true\n    sudo: ["ALL=(ALL) NOPASSWD:ALL"]\n    ssh_authorized_keys:\n      - "%s"\n' "$(cut -d' ' -f1,2 client.pub)"
+            } > "user-$i.yaml"
+            printf 'version: 2\nethernets:\n  lan:\n    match:\n      macaddress: "%s"\n    dhcp4: false\n    dhcp6: false\n    accept-ra: false\n    addresses: [%s/24]\n' "$mac" "$addr" > "net-$i.yaml"
+            cloud-localds --network-config="net-$i.yaml" "seed-$i.img" "user-$i.yaml"
+            qemu-img create -q -f qcow2 -F qcow2 -b "$PWD/base.img" "disk-$i.qcow2" 50G
+            sudo ip netns exec "$lab" ip tuntap add dev "labtap$i" mode tap user "$user_id"
+            sudo ip -n "$lab" link set "labtap$i" master testbridge
+            sudo ip -n "$lab" link set "labtap$i" up
+            sudo -n ip netns exec "$lab" setpriv --reuid="$user_id" --regid="$group_id" --clear-groups --no-new-privs env -i PATH=/usr/bin:/bin HOME="$host_home" \
+              taskset -c "${guest_affinity[$((i-1))]}" qemu-system-x86_64 "${qemu_platform[@]}" -m "$((i == 1 ? 5120 : 4352))" -smp 2 -display none -monitor none -serial "file:serial-$i.log" \
+              -drive "file=disk-$i.qcow2,format=qcow2,if=virtio" -drive "file=seed-$i.img,format=raw,if=virtio,readonly=on" \
+              -netdev "tap,id=nic,ifname=labtap$i,script=no,downscript=no" -device "virtio-net-pci,netdev=nic,mac=$mac" -daemonize
+          done
+          test "$(cut -d' ' -f2,3 known_hosts | sort -u | wc -l)" -eq 2
+          mkdir -m 700 repo
+          cp "$stage"/apt/archives/*.deb repo/
+          (
+            cd repo
+            dpkg-scanpackages . /dev/null > Packages
+            gzip -n -c Packages > Packages.gz
+            apt-ftparchive release . > Release
+          )
+          export GNUPGHOME="$stage/gnupg"
+          mkdir -m 700 "$GNUPGHOME"
+          gpg --batch --passphrase '' --quick-gen-key 'KAORI disposable package mirror' ed25519 sign 1d
+          gpg --batch --export > release.key
+          gpg --batch --yes --clearsign --output repo/InRelease repo/Release
+          gpgconf --kill all
+          tar -cf bootstrap.tar repo release.key -C "$stage" packages.json
+          sha256sum bootstrap.tar > bootstrap.sha
+          bundle_sha=$(cut -d' ' -f1 bootstrap.sha)
+          test "$(wc -c < bootstrap.tar)" -lt 2147483648
+          cat > "$stage/mirror.py" <<'PY'
+          import json, re, shutil, ssl, sys
+          from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+          from pathlib import Path
+          from urllib.parse import urlsplit
+
+          root = Path(sys.argv[1])
+          routes = {}
+          for item in json.loads((root / "selectors.json").read_text()).values():
+              if item["kind"] == "file":
+                  routes["/files/" + item["id"]] = (root / item["id"], "application/octet-stream", None)
+          for image in json.loads((root / "images.json").read_text()):
+              ref, digest = image["ref"], image["digest"]
+              name, tag = ref.split("/", 1)[1].rsplit(":", 1)
+              data = root / digest.split(":", 1)[1]
+              mf = data / "manifest.json"
+              doc = json.loads(mf.read_bytes())
+              for alias in ([name, "coredns"] if name == "coredns/coredns" else [name]):
+                  for selector in (tag, digest):
+                      routes[f"/v2/{alias}/manifests/{selector}"] = (mf, doc.get("mediaType", "application/vnd.docker.distribution.manifest.v2+json"), digest)
+                  for blob in (doc["config"], *doc["layers"]):
+                      key = blob["digest"]
+                      assert re.fullmatch("sha256:[a-f0-9]{64}", key)
+                      routes[f"/v2/{alias}/blobs/{key}"] = (data / key.split(":", 1)[1], "application/octet-stream", key)
+
+          class Mirror(BaseHTTPRequestHandler):
+              def do_HEAD(self):
+                  self.serve(False)
+              def do_GET(self):
+                  self.serve(True)
+              def serve(self, body):
+                  path = urlsplit(self.path).path
+                  if path in ("/v2", "/v2/"):
+                      self.send_response(200)
+                      self.send_header("Docker-Distribution-API-Version", "registry/2.0")
+                      self.send_header("Content-Length", "0")
+                      self.end_headers()
+                      return
+                  if path not in routes:
+                      if re.fullmatch("[/a-zA-Z0-9:._-]{1,240}", path):
+                          print("lab_unmirrored_path=" + path, flush=True)
+                      self.send_error(404)
+                      return
+                  file, mime, digest = routes[path]
+                  self.send_response(200)
+                  self.send_header("Content-Type", mime)
+                  self.send_header("Content-Length", str(file.stat().st_size))
+                  if digest:
+                      self.send_header("Docker-Content-Digest", digest)
+                  self.end_headers()
+                  if body:
+                      with file.open("rb") as source:
+                          shutil.copyfileobj(source, self.wfile)
+              def log_message(self, *args):
+                  pass
+
+          service = ThreadingHTTPServer(("172.31.251.1", 5443), Mirror)
+          ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+          ctx.load_cert_chain(sys.argv[2], sys.argv[3])
+          service.socket = ctx.wrap_socket(service.socket, server_side=True)
+          service.serve_forever()
+          PY
+          openssl req -new -x509 -newkey ed25519 -noenc -days 1 -subj '/CN=KAORI ephemeral lab CA' \
+            -addext 'basicConstraints=critical,CA:TRUE' -addext 'keyUsage=critical,keyCertSign,cRLSign' \
+            -keyout "$stage/ca.key" -out "$stage/ca.crt" >/dev/null 2>&1
+          openssl req -new -newkey ed25519 -noenc -subj '/CN=KAORI lab package server' \
+            -keyout "$stage/server.key" -out "$stage/server.csr" >/dev/null 2>&1
+          printf 'basicConstraints=critical,CA:FALSE\nkeyUsage=digitalSignature\nextendedKeyUsage=serverAuth\nsubjectAltName=IP:172.31.251.1\n' > "$stage/server.ext"
+          openssl x509 -req -in "$stage/server.csr" -CA "$stage/ca.crt" -CAkey "$stage/ca.key" \
+            -CAcreateserial -days 1 -extfile "$stage/server.ext" -out "$stage/server.crt" >/dev/null 2>&1
+          sudo -n ip netns exec "$lab" setpriv --reuid="$user_id" --regid="$group_id" --clear-groups --no-new-privs \
+            env -i HOME="$stage/home" PATH=/usr/bin:/bin python3 -u "$stage/mirror.py" \
+            "$RUNNER_TEMP/kaori-install-payloads" "$stage/server.crt" "$stage/server.key" > "$stage/mirror.log" 2>&1 &
+          deadline=$((SECONDS+720))
+          for i in 1 2; do
+            addr="172.31.251.$((10+i))"
+            readback() {
+              sudo -n ip netns exec "$lab" setpriv --reuid="$user_id" --regid="$group_id" --clear-groups --no-new-privs env -i PATH=/usr/bin:/bin HOME="$host_home" \
+                ssh -F /dev/null -o BatchMode=yes -o IdentityAgent=none -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes \
+                -o GlobalKnownHostsFile=/dev/null -o "UserKnownHostsFile=$PWD/known_hosts" -o ConnectTimeout=5 -i "$PWD/client" "lab@$addr" "$1"
+            }
+            until readback true >/dev/null 2>&1; do
+              if ((SECONDS >= deadline)); then
+                printf 'guest %s SSH readiness timed out\n' "$i"
+                exit 1
+              fi
+              sleep 5
+            done
+            readback 'cloud-init status --wait >/dev/null; set -eu; test "$(id -u)" != 0; sudo -n true; . /etc/os-release; test "$ID:$VERSION_ID" = ubuntu:24.04; test "$(nproc)" -ge 2; m=$(grep "^MemTotal:" /proc/meminfo | tr -s " " | cut -d" " -f2); test "$m" -ge 4194304; f=$(df -B1 --output=avail / | tail -n1); test "$f" -ge 42949672960; test -z "$(ip route show default)"'
+            sudo -n ip netns exec "$lab" setpriv --reuid="$user_id" --regid="$group_id" --clear-groups --no-new-privs env -i PATH=/usr/bin:/bin HOME="$host_home" \
+              scp -q -F /dev/null -o BatchMode=yes -o IdentityAgent=none -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes \
+              -o GlobalKnownHostsFile=/dev/null -o "UserKnownHostsFile=$PWD/known_hosts" -i "$PWD/client" bootstrap.tar "lab@$addr:bootstrap.tar"
+            readback "printf '%s  bootstrap.tar\n' '$bundle_sha' | sha256sum -c >/dev/null"
+            readback 'sudo -n mkdir -m 755 /srv/kaori-offline; sudo -n tar -xf bootstrap.tar -C /srv/kaori-offline; rm bootstrap.tar; sudo -n chmod -R a+rX /srv/kaori-offline'
+            readback 'sudo -n bash -s' <<'GUEST'
+          set -euo pipefail
+          cd /srv/kaori-offline
+          mkdir -p /var/lib/apt/kaori-offline/lists/partial
+          printf 'deb [signed-by=/srv/kaori-offline/release.key] file:/srv/kaori-offline/repo ./\n' > /srv/kaori-offline/sources.list
+          opts=(-o Dir::Etc::sourcelist=/srv/kaori-offline/sources.list -o Dir::Etc::sourceparts=- -o Dir::State::lists=/var/lib/apt/kaori-offline/lists -o Acquire::AllowInsecureRepositories=false -o APT::Get::AllowUnauthenticated=false)
+          test -z "$(ip route show default)"
+          apt-get "${opts[@]}" update -qq
+          mapfile -t packages < <(python3 -c 'import json; print(*json.load(open("packages.json")),sep="\n")')
+          test "${#packages[@]}" -eq 19
+          DEBIAN_FRONTEND=noninteractive apt-get "${opts[@]}" install -y -qq --no-install-recommends "${packages[@]}" >/tmp/kaori-apt.log 2>&1 || { tail -n 35 /tmp/kaori-apt.log; exit 1; }
+          for pkg in "${packages[@]}"; do
+            dpkg-query -W -f='${db:Status-Status}' "$pkg" | grep -qx installed
+          done
+          printf 'all_offline_packages_installed\n'
+          for module in overlay br_netfilter ip_vs; do
+            modprobe "$module"
+            test -d "/sys/module/$module"
+          done
+          printf 'required_kernel_modules_loaded\n'
+          test -z "$(ip route show default)"
+          GUEST
+            sudo -n ip netns exec "$lab" setpriv --reuid="$user_id" --regid="$group_id" --clear-groups --no-new-privs env -i PATH=/usr/bin:/bin HOME="$host_home" \
+              scp -q -F /dev/null -o BatchMode=yes -o IdentityAgent=none -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes \
+              -o GlobalKnownHostsFile=/dev/null -o "UserKnownHostsFile=$PWD/known_hosts" -i "$PWD/client" "$stage/ca.crt" "lab@$addr:lab-ca.crt"
+            readback 'sudo -n install -m644 lab-ca.crt /usr/local/share/ca-certificates/kaori-ephemeral-lab.crt; sudo -n update-ca-certificates >/dev/null; rm -f lab-ca.crt'
+            readback 'curl -fsS --max-time 8 https://172.31.251.1:5443/v2/ >/dev/null'
+            readback 'printf "%s\n" "Dir::Etc::sourcelist \"/srv/kaori-offline/sources.list\";" "Dir::Etc::sourceparts \"-\";" "Acquire::AllowInsecureRepositories \"false\";" "APT::Get::AllowUnauthenticated \"false\";" | sudo -n tee /etc/apt/apt.conf.d/99kaori-offline >/dev/null; sudo -n apt-get update -qq'
+            printf 'isolated_guest_%s_bootstrap_pass\n' "$i"
+          done
+          echo 'two-disposable-guests-offline-bootstrap-pass'
+
+          cat > "$stage/real-inventory" <<'INVENTORY'
+          [all]
+          lab-1 ansible_host=172.31.251.11 ip=172.31.251.11 access_ip=172.31.251.11
+          lab-2 ansible_host=172.31.251.12 ip=172.31.251.12 access_ip=172.31.251.12
+          [kube_control_plane]
+          lab-1
+          [etcd]
+          lab-1
+          [kube_node]
+          lab-2
+          [k8s_cluster:children]
+          kube_control_plane
+          kube_node
+          INVENTORY
+          python3 - "$stage" "$RUNNER_TEMP/kaori-install-payloads" <<'PY'
+          from pathlib import Path
+          import json, sys
+          stage, payload = (Path(s) for s in sys.argv[1:])
+          repos = ("kube_image_repo", "gcr_image_repo", "docker_image_repo", "quay_image_repo")
+          profile = dict.fromkeys(repos, "172.31.251.1:5443")
+          profile["download_validate_certs"] = True
+          for row in json.loads((payload / "selectors.json").read_text()).values():
+              if row["kind"] == "file":
+                  key = row["id"]
+                  profile[key + "_download_url"] = "https://172.31.251.1:5443/files/" + key
+          (stage / "offline-mirrors.json").write_text(json.dumps(profile))
+          PY
+          (
+            addr=172.31.251.11
+            ticks=0
+            previous=''
+            while sleep 25; do
+              task="$(grep -E '^TASK \[[A-Za-z0-9 ._/|:(){}+-]+\] \*+$' "$stage/actual-cluster.log" 2>/dev/null | tail -n 1 || true)"
+              if [ -n "$task" ] && [ "$task" != "$previous" ]; then
+                printf 'apply_phase=%s\n' "$task"
+                previous=$task
+              fi
+              ticks=$((ticks+1))
+              if ((ticks % 5 == 0)); then
+                  # A bounded SSH exec probes only the disposable control plane, without copying its kubeconfig.
+                  if sudo -n ip netns exec "$lab" setpriv --reuid="$user_id" --regid="$group_id" --clear-groups --no-new-privs \
+                    env -i PATH=/usr/bin:/bin HOME="$host_home" timeout 12s \
+                    ssh -F /dev/null -o BatchMode=yes -o IdentityAgent=none -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes \
+                    -o GlobalKnownHostsFile=/dev/null -o "UserKnownHostsFile=$host_home/known_hosts" -o ConnectTimeout=5 \
+                    -i "$host_home/client" "lab@$addr" \
+                    'sudo -n /usr/local/bin/kubectl --kubeconfig=/etc/kubernetes/admin.conf --request-timeout=5s get --raw=/readyz' 2>/dev/null | grep -qx ok; then
+                    echo 'progress_control_plane_readyz=pass'
+                  else
+                    echo 'progress_control_plane_readyz=not_yet'
+                  fi
+              fi
+            done
+          ) &
+          lab_ticker=$!
+          cd "$stage/source"
+          run_apply() {
+            local budget="$1"
+            shift
+          timeout --signal=TERM --kill-after=20s "$budget" sudo -n ip netns exec "$lab" \
+            setpriv --reuid="$user_id" --regid="$group_id" --clear-groups --no-new-privs env -i \
+            HOME="$stage/home" PATH="$stage/venv/bin:/usr/bin:/bin" LANG=C.UTF-8 \
+            ANSIBLE_HOST_KEY_CHECKING=True ANSIBLE_SSH_USETTY=False ANSIBLE_PIPELINING=True \
+            "ANSIBLE_SSH_ARGS=-F /dev/null -o BatchMode=yes -o IdentityAgent=none -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o GlobalKnownHostsFile=/dev/null -o UserKnownHostsFile=$host_home/known_hosts -o ConnectTimeout=10 -o ControlMaster=auto -o ControlPersist=60s -o ControlPath=$mux/%C" \
+            ansible-playbook -i "$stage/real-inventory" -u lab -b --private-key "$host_home/client" --forks 2 \
+            -e "@$stage/profile.yml" -e "@$stage/offline-mirrors.json" cluster.yml "$@" > "$stage/actual-cluster.log" 2>&1
+          }
+          apply_exit=0
+          run_apply 45m || apply_exit=$?
+          printf 'two_vm_apply_exit=%s\n' "$apply_exit"
+          grep -E '^TASK \[[A-Za-z0-9 ._/|:(){}+-]+\] \*+$' "$stage/actual-cluster.log" | tail -n 12 || true
+          test "$apply_exit" -eq 0
+          kill "$lab_ticker" 2>/dev/null || true
+          wait "$lab_ticker" 2>/dev/null || true
+          cd "$host_home"
+          addr=172.31.251.11
+          timeout --kill-after=10s 390s sudo -n ip netns exec "$lab" setpriv --reuid="$user_id" --regid="$group_id" --clear-groups --no-new-privs \
+            env -i PATH=/usr/bin:/bin HOME="$host_home" \
+            ssh -F /dev/null -o BatchMode=yes -o IdentityAgent=none -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes \
+              -o GlobalKnownHostsFile=/dev/null -o "UserKnownHostsFile=$host_home/known_hosts" -o ConnectTimeout=10 \
+              -i "$host_home/client" "lab@$addr" 'sudo -n bash -s' <<'VERIFY'
+          set -euo pipefail
+          umask 077
+          scratch="$(mktemp -d /dev/shm/kaori-api-observation.XXXXXX)"
+          trap 'rm -rf -- "$scratch"' EXIT
+          k=(/usr/local/bin/kubectl --kubeconfig=/etc/kubernetes/admin.conf --request-timeout=12s)
+          stage_name=readyz
+          check_once() {
+            stage_name=readyz
+            "${k[@]}" get --raw=/readyz >"$scratch/ready" 2>"$scratch/error" || return 1
+            grep -qx ok "$scratch/ready" || return 1
+            stage_name=readyz_etcd
+            "${k[@]}" get --raw=/readyz/etcd >"$scratch/etcd" 2>"$scratch/error" || return 1
+            grep -qx ok "$scratch/etcd" || return 1
+            stage_name=nodes_query
+            "${k[@]}" get --raw=/api/v1/nodes >"$scratch/nodes.json" 2>"$scratch/error" || return 1
+            stage_name=nodes_identity_and_readiness
+            python3 - "$scratch/nodes.json" 2>"$scratch/error" <<'NODE_CHECK' || return 1
+          import json
+          import sys
+
+          with open(sys.argv[1], encoding="utf-8") as stream:
+              items = json.load(stream)["items"]
+          assert len(items) == 2
+          nodes = {item["metadata"]["name"]: item for item in items}
+          assert set(nodes) == {"lab-1", "lab-2"}
+          for index, name in enumerate(("lab-1", "lab-2"), start=1):
+              node = nodes[name]
+              status = node["status"]
+              assert [x["status"] for x in status["conditions"] if x["type"] == "Ready"] == ["True"]
+              assert [x["address"] for x in status["addresses"] if x["type"] == "InternalIP"] == [f"172.31.251.{10 + index}"]
+              assert status["nodeInfo"]["kubeletVersion"] == "v1.36.4"
+              assert ("node-role.kubernetes.io/control-plane" in node["metadata"]["labels"]) == (index == 1)
+          NODE_CHECK
+            stage_name=calico_rollout
+            "${k[@]}" -n kube-system rollout status daemonset/calico-node --timeout=12s >"$scratch/calico" 2>"$scratch/error" || return 1
+            stage_name=coredns_query
+            "${k[@]}" get --raw=/apis/apps/v1/namespaces/kube-system/deployments/coredns >"$scratch/dns.json" 2>"$scratch/error" || return 1
+            stage_name=coredns_rollout
+            python3 - "$scratch/dns.json" 2>"$scratch/error" <<'DNS_CHECK' || return 1
+          import json
+          import sys
+
+          with open(sys.argv[1], encoding="utf-8") as stream:
+              dns = json.load(stream)
+          desired = dns["spec"]["replicas"]
+          assert type(desired) is int and desired > 0
+          assert dns["status"]["observedGeneration"] >= dns["metadata"]["generation"]
+          assert all(dns["status"].get(key) == desired for key in ("updatedReplicas", "readyReplicas", "availableReplicas"))
+          DNS_CHECK
+          }
+          error_class() {
+            if grep -Eqi 'etcd|storage is initializing' "$scratch/error"; then
+              printf 'etcd_unavailable'
+            elif grep -Eqi 'timeout|deadline|connection refused' "$scratch/error"; then
+              printf 'api_transport_or_timeout'
+            elif grep -Eqi 'certificate|unauthorized|forbidden' "$scratch/error"; then
+              printf 'trust_or_auth'
+            else
+              printf 'not_ready_or_unclassified'
+            fi
+          }
+          deadline=$((SECONDS + 300))
+          attempt=0
+          consecutive=0
+          while ((SECONDS < deadline)); do
+            attempt=$((attempt + 1))
+            if check_once; then
+              consecutive=$((consecutive + 1))
+              printf 'lab_api_readback_attempt=%s complete=%s\n' "$attempt" "$consecutive"
+              if ((consecutive >= 2)); then
+                printf '%s\n' 'isolated_api_readyz_and_etcd_pass' 'api_verified_control_planes=1' 'diagnostic_ready_workers=1' 'diagnostic_ready_nodes=2' 'two_vm_join_diagnostic_pass_not_e2e'
+                exit 0
+              fi
+            else
+              consecutive=0
+              printf 'lab_api_readback_attempt=%s stage=%s result=%s\n' "$attempt" "$stage_name" "$(error_class)"
+              if [ "$(error_class)" = trust_or_auth ]; then break; fi
+            fi
+            sleep 12
+          done
+          for service in etcd kubelet containerd; do
+            state="$(systemctl is-active "$service" || true)"
+            case "$state" in active|activating|inactive|failed|deactivating) ;; *) state=unknown;; esac
+            printf 'lab_service_%s=%s\n' "$service" "$state"
+          done
+          awk '/^MemAvailable:/{printf "lab_cp_available_kib=%s\n",$2}' /proc/meminfo
+          for pressure in cpu io memory; do
+            awk -v type="$pressure" '/^some /{printf "lab_%s_pressure_%s\n",type,$2}' "/proc/pressure/$pressure" 2>/dev/null || true
+          done
+          if dmesg | grep -Eqi 'oom-kill|Out of memory|Killed process [0-9]+'; then
+            echo 'lab_guest_oom_marker=present'
+          else
+            echo 'lab_guest_oom_marker=not_observed'
+          fi
+          echo 'two_vm_join_diagnostic_not_qualified'
+          exit 3
+          VERIFY
