@@ -1,0 +1,61 @@
+name: Kubespray isolated resume contract QA
+on:
+  push:
+    branches:
+      - kaori/task-4801-lab-resume-contract-qa-20261215
+permissions: {}
+jobs:
+  classifier:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - name: Execute the exact embedded classifier and shell allowlist
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = OXY7O/KAORI
+          git init -q qa
+          cd qa
+          git fetch --quiet --depth=1 "https://github.com/$GITHUB_REPOSITORY.git" "$GITHUB_SHA"
+          git checkout --quiet --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          python3 - <<'PY'
+          import subprocess
+          import tempfile
+          import textwrap
+          from pathlib import Path
+
+          source = Path(".github/workflows/kubespray-real-offline-apply-qa.yml").read_text()
+          lines = source.split("diagnosis=$(python3 - ", 1)[1].splitlines()
+          marker = lines.index("          PY")
+          classifier = textwrap.dedent("\n".join(lines[1:marker]))
+          guard = "case \"$diagnosis\" in" + source.split('case "$diagnosis" in', 1)[1].split("esac", 1)[0] + "esac"
+          guard += '\nprintf "%s" "$resume_tags"'
+
+          def task(title, error):
+              return f"TASK [{title}] ****\nfatal: [lab-1]: FAILED! => {error}\n"
+
+          coredns = "kubernetes-apps/ansible : Kubernetes Apps | CoreDNS"
+          fixtures = {
+              "network": (task(coredns, "context deadline exceeded"), "apps"),
+              "network_with_etcd": (task(coredns, "etcdserver: request timed out"), "apps"),
+              "unknown": (task(coredns, "unclassified"), ""),
+              "authority": (task(coredns, "forbidden; context deadline exceeded"), ""),
+              "foreign": (task("Other validation", "connection refused"), ""),
+              "foreign_after_known": (
+                  task(coredns, "context deadline exceeded") + task("Other validation", "fatal scope failure"),
+                  "",
+              ),
+          }
+          failures = []
+          with tempfile.TemporaryDirectory() as directory:
+              log = Path(directory) / "fixture.log"
+              for name, (payload, expected) in fixtures.items():
+                  log.write_text(payload)
+                  label = subprocess.check_output(["python3", "-c", classifier, str(log)], text=True).strip()
+                  actual = subprocess.check_output(["bash", "-c", "diagnosis=$1\n" + guard, "qa", label], text=True)
+                  if actual != expected:
+                      failures.append(name)
+                  print(f"resume_contract_{name}={'pass' if actual == expected else 'fail'}", flush=True)
+          assert not failures, failures
+          PY
