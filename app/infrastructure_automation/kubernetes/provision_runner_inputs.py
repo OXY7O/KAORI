@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import os
 import stat
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
+from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Literal
@@ -35,10 +37,46 @@ class StagedProvisionRunnerInputs:
     profile: ProvisionRunnerProfile
     ssh_aliases: tuple[str, ...]
     execution_authorized: Literal[False] = False
+    private_input_digests: tuple[str, ...] = ()
 
 
 def _deny() -> AutomationPilotDenied:
     return AutomationPilotDenied('Kubespray staged Runner inputs are unavailable or unqualified')
+
+
+_MAX_PRIVATE_INPUT_BYTES = 16_384
+
+
+def _private_input_digests(inventory: Path, profile: ProvisionRunnerProfile) -> tuple[str, ...]:
+    root = inventory.parent
+    if (
+        type(profile) is not ProvisionRunnerProfile
+        or profile.execution_authorized is not False
+        or profile.playbook != 'cluster.yml'
+        or profile.limit != 'k8s_cluster'
+        or inventory != root / 'inventory.yaml'
+        or profile.config != root / 'ansible.cfg'
+        or profile.settings != root / 'env' / 'settings'
+    ):
+        raise _deny()
+    _private(root, directory=True)
+    _private(root / 'env', directory=True)
+    digests = []
+    for path in (inventory, profile.config, profile.settings):
+        flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+        with os.fdopen(os.open(path, flags), 'rb') as stream:
+            info = os.fstat(stream.fileno())
+            if (
+                not stat.S_ISREG(info.st_mode)
+                or info.st_uid != os.geteuid()
+                or stat.S_IMODE(info.st_mode) != 0o600
+            ):
+                raise _deny()
+            data = stream.read(_MAX_PRIVATE_INPUT_BYTES + 1)
+        if not 0 < len(data) <= _MAX_PRIVATE_INPUT_BYTES:
+            raise _deny()
+        digests.append(sha256(data).hexdigest())
+    return tuple(digests)
 
 
 @contextmanager
@@ -76,9 +114,12 @@ def stage_provision_runner_inputs(
             profile = write_provision_runner_profile(root, snapshot)
             inventory = root / 'inventory.yaml'
             _write_private_file(inventory, rendered)
+            digests = _private_input_digests(inventory, profile)
         except OSError:
             raise _deny() from None
-        yield StagedProvisionRunnerInputs(inventory, profile, tuple(sorted(target.alias for target in targets)))
+        yield StagedProvisionRunnerInputs(
+            inventory, profile, tuple(sorted(target.alias for target in targets)), private_input_digests=digests
+        )
 
 
 def build_staged_provision_environment(
@@ -93,6 +134,8 @@ def build_staged_provision_environment(
         raise _deny()
     try:
         root = staged.inventory.parent
+        if _private_input_digests(staged.inventory, staged.profile) != staged.private_input_digests:
+            raise _deny()
         environment = build_provision_environment(root, ssh)
         aliases = staged.ssh_aliases
         ssh_root = ssh.config.parent
@@ -105,7 +148,6 @@ def build_staged_provision_environment(
         with ssh.inventory.open('rb') as stream:
             if stream.read(len(expected) + 1) != expected:
                 raise _deny()
-        _private(staged.inventory, directory=False)
         return environment
     except (OSError, UnicodeError, ValueError, TypeError, RuntimeError):
         raise _deny() from None
