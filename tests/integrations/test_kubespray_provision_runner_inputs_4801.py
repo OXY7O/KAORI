@@ -139,3 +139,22 @@ def test_staged_environment_rejects_nontarget_ssh_files(layout, tmp_path, mismat
         keys[2].chmod(0o644)
     with inputs.stage_provision_runner_inputs(**params) as staged, pytest.raises(AutomationPilotDenied):
         inputs.build_staged_provision_environment(staged, ssh=ssh)
+
+
+@pytest.mark.parametrize('artifact', ('inventory', 'config', 'settings'))
+def test_staged_environment_denies_changed_private_inputs(layout, tmp_path, artifact):
+    _, params = layout
+    ssh_root = tmp_path / 'synthetic-ssh'
+    ssh_root.mkdir(mode=0o700)
+    ssh = EphemeralSSHFiles(ssh_root / 'ssh_config', ssh_root / 'known_hosts', ssh_root / 'inventory.ini')
+    aliases = ('kaori-1', 'kaori-2', 'kaori-3')
+    for path in (ssh.config, ssh.known_hosts, ssh.inventory, *(ssh_root / (a + '.key') for a in aliases)):
+        path.write_bytes(b'fixture only\n')
+        path.chmod(0o600)
+    ssh.inventory.write_text('[kaori_remote_pilot]\n' + '\n'.join(aliases) + '\n', encoding='ascii')
+    with inputs.stage_provision_runner_inputs(**params) as staged:
+        path = staged.inventory if artifact == 'inventory' else getattr(staged.profile, artifact)
+        path.write_bytes(path.read_bytes() + b'\n# test-only changed bytes\n')
+        assert stat.S_IMODE(path.stat().st_mode) == 0o600
+        with pytest.raises(AutomationPilotDenied):
+            inputs.build_staged_provision_environment(staged, ssh=ssh)
