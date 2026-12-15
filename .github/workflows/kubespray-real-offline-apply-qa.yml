@@ -540,7 +540,8 @@ jobs:
           for i in range(len(tasks) - 2, 0, -2):
               phase = ("ipam" if "Create ipamconfig resources" in tasks[i] else
                        "kubeadm_init" if "Initialize first control plane node" in tasks[i] else
-                       "kube_proxy_patch" if "Apply nodeselector patch for kube-proxy daemonset" in tasks[i] else None)
+                       "kube_proxy_patch" if "Apply nodeselector patch for kube-proxy daemonset" in tasks[i] else
+                       "coredns_apply" if tasks[i].strip() == "kubernetes-apps/ansible : Kubernetes Apps | CoreDNS" else None)
               if phase is None or not re.search(r"(?m)^fatal:", tasks[i + 1]):
                   continue
               tail = tasks[i + 1].lower()
@@ -570,7 +571,13 @@ jobs:
             probe_api() {
               readback 'sudo -n /usr/local/bin/kubectl --kubeconfig=/etc/kubernetes/admin.conf --request-timeout=5s get --raw=/readyz' 2>/dev/null | grep -qx ok
             }
-            if [ "$diagnosis" != ipam:api_network_transient ]; then
+            case "$diagnosis" in
+              ipam:api_network_transient) resume_tags=network,apps,resolvconf ;;
+              coredns_apply:api_network_transient|coredns_apply:api_network_transient+etcd_unavailable)
+                resume_tags=apps ;;
+              *) resume_tags='' ;;
+            esac
+            if [ -z "$resume_tags" ]; then
               readback 'for unit in etcd kubelet containerd; do state=$(systemctl is-active "$unit" || true); case "$state" in active|activating|inactive|failed|deactivating) ;; *) state=unknown;; esac; printf "apply_failure_service_%s=%s\n" "$unit" "$state"; done' || true
               if probe_api; then echo 'apply_failure_readyz=pass'; else echo 'apply_failure_readyz=not_ready'; fi
               exit 2
@@ -580,13 +587,20 @@ jobs:
               sleep 10
             done
             probe_api
+            if [ "$resume_tags" = apps ]; then
+              for sample in 1 2; do
+                probe_api
+                readback 'sudo -n /usr/local/bin/kubectl --kubeconfig=/etc/kubernetes/admin.conf --request-timeout=5s get --raw=/readyz/etcd' 2>/dev/null | grep -qx ok
+                if [ "$sample" -eq 1 ]; then sleep 12; fi
+              done
+            fi
             cd "$stage/source"
-            echo 'cluster_apply_resume_after_verified_transient'
-            run_apply 35m --tags network,apps,resolvconf || {
+            printf 'cluster_apply_resume_after_verified_transient=%s\n' "$resume_tags"
+            run_apply 35m --tags "$resume_tags" || {
               grep -E '^TASK \[[A-Za-z0-9 ._/|:(){}+-]+\] \*+$' "$stage/actual-cluster.log" | tail -n 12 || true
               exit 2
             }
-            echo 'pinned-kubespray-network-resume-completed'
+            printf 'pinned-kubespray-scoped-resume-completed=%s\n' "$resume_tags"
           else
             echo 'pinned-kubespray-clean-apply-completed'
           fi
