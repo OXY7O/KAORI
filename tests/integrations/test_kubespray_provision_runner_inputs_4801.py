@@ -6,6 +6,7 @@ from dataclasses import replace
 
 import pytest
 
+from app.infrastructure_automation.ephemeral_ssh import EphemeralSSHFiles
 from app.infrastructure_automation.kubernetes import provision_runner_inputs as inputs
 from app.infrastructure_automation.kubernetes.verification import ExpectedPilotNode
 from app.infrastructure_automation.remote_preflight_facts import RemoteFactsTarget
@@ -45,7 +46,11 @@ def test_exact_inventory_and_profile_are_private_and_inert(layout):
         tree = staged.inventory.parent
         assert tree.parent == scratch
         assert stat.S_IMODE(tree.stat().st_mode) == 0o700
-        assert {p.name for p in tree.iterdir()} == {'inventory.yaml', 'ansible.cfg', 'env'}
+        assert {p.name for p in tree.iterdir()} == {'inventory.yaml', 'ansible.cfg', 'env', 'home', 'local', 'tmp'}
+        for name in ('home', 'local', 'tmp'):
+            work_dir = tree / name
+            assert work_dir.is_dir() and stat.S_IMODE(work_dir.stat().st_mode) == 0o700
+            assert list(work_dir.iterdir()) == []
         for path in (staged.inventory, staged.profile.config, staged.profile.settings):
             assert stat.S_IMODE(path.stat().st_mode) == 0o600
         assert staged.profile.playbook == 'cluster.yml'
@@ -83,3 +88,54 @@ def test_context_preserves_caller_error_and_removes_files(layout):
     with pytest.raises(ValueError, match='caller error'), inputs.stage_provision_runner_inputs(**params):
         raise ValueError('caller error')
     assert list(scratch.iterdir()) == []
+
+
+def test_staged_root_accepts_only_private_replacement_environment(layout, tmp_path, monkeypatch):
+    _, params = layout
+    monkeypatch.setenv('SSH_AUTH_SOCK', '/untrusted/agent')
+    monkeypatch.setenv('ANSIBLE_SSH_ARGS', '-o StrictHostKeyChecking=no')
+    ssh_root = tmp_path / 'synthetic-ssh'
+    ssh_root.mkdir(mode=0o700)
+    ssh = EphemeralSSHFiles(ssh_root / 'ssh_config', ssh_root / 'known_hosts', ssh_root / 'inventory.ini')
+    aliases = ('kaori-1', 'kaori-2', 'kaori-3')
+    keys = tuple(ssh_root / (alias + '.key') for alias in aliases)
+    for path in (ssh.config, ssh.known_hosts, ssh.inventory, *keys):
+        path.write_bytes(b'fixture only\n')
+        path.chmod(0o600)
+    ssh.inventory.write_text('[kaori_remote_pilot]\n' + '\n'.join(aliases) + '\n', encoding='ascii')
+    with inputs.stage_provision_runner_inputs(**params) as staged:
+        root = staged.inventory.parent
+        env = dict(inputs.build_staged_provision_environment(staged, ssh=ssh))
+        assert env['HOME'] == str(root / 'home')
+        assert env['ANSIBLE_LOCAL_TEMP'] == str(root / 'local')
+        assert env['TMPDIR'] == str(root / 'tmp')
+        assert env['ANSIBLE_SSH_ARGS'] == ssh.ssh_args
+        assert 'SSH_AUTH_SOCK' not in env
+        assert 'StrictHostKeyChecking=no' not in env['ANSIBLE_SSH_ARGS']
+        assert staged.execution_authorized is False
+    assert not root.exists()
+
+
+@pytest.mark.parametrize('mismatch', ('inventory', 'extra_key', 'missing_key', 'key_mode'))
+def test_staged_environment_rejects_nontarget_ssh_files(layout, tmp_path, mismatch):
+    _, params = layout
+    ssh_root = tmp_path / 'synthetic-scoped-ssh'
+    ssh_root.mkdir(mode=0o700)
+    ssh = EphemeralSSHFiles(ssh_root / 'ssh_config', ssh_root / 'known_hosts', ssh_root / 'inventory.ini')
+    aliases = ('kaori-1', 'kaori-2', 'kaori-3')
+    keys = tuple(ssh_root / (alias + '.key') for alias in aliases)
+    for path in (ssh.config, ssh.known_hosts, ssh.inventory, *keys):
+        path.write_bytes(b'fixture only\n')
+        path.chmod(0o600)
+    ssh.inventory.write_text('[kaori_remote_pilot]\n' + '\n'.join(aliases) + '\n', encoding='ascii')
+    if mismatch == 'inventory':
+        ssh.inventory.write_text('[kaori_remote_pilot]\nkaori-1\nkaori-2\nkaori-4\n', encoding='ascii')
+    elif mismatch == 'extra_key':
+        path = ssh_root / 'kaori-4.key'
+        path.touch(mode=0o600)
+    elif mismatch == 'missing_key':
+        keys[2].unlink()
+    else:
+        keys[2].chmod(0o644)
+    with inputs.stage_provision_runner_inputs(**params) as staged, pytest.raises(AutomationPilotDenied):
+        inputs.build_staged_provision_environment(staged, ssh=ssh)

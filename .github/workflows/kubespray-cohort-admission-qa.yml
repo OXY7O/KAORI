@@ -1,0 +1,25 @@
+name: Kubespray integrated admission cohort QA
+on:
+  push:
+    branches:
+      - kaori/task-4801-cohort-admission-qa-20261215
+permissions: {}
+jobs:
+  cohort:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Validate exact source cohort without opening a transport
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = OXY7O/KAORI
+          git init -q qa
+          cd qa
+          git fetch --quiet --depth=1 "https://github.com/$GITHUB_REPOSITORY.git" "$GITHUB_SHA"
+          git checkout --quiet --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          python3 -m venv "$RUNNER_TEMP/kubespray-cohort-venv"
+          . "$RUNNER_TEMP/kubespray-cohort-venv/bin/activate"
+          python -m pip install --quiet --disable-pip-version-check -r requirements/dev.txt
+          python -m pytest -q tests/integrations/test_kubespray_provision_watchdog_4801.py tests/integrations/test_kubespray_provision_runner_inputs_4801.py tests/integrations/test_kubespray_provision_runtime_authority_4801.py tests/integrations/test_kubespray_provision_access_binding_4801.py tests/integrations/test_kubespray_provision_admission_readback_4801.py tests/integrations/test_kubespray_provision_apply_outcome_4801.py tests/integrations/test_kubespray_provision_runner_profile_4801.py tests/integrations/test_kubespray_provision_launch_authority_4801.py tests/integrations/test_kubespray_independent_verification_4801.py tests/integrations/test_kubespray_verification_target_5479.py
