@@ -6,7 +6,9 @@ from dataclasses import replace
 
 import pytest
 
+from app.infrastructure_automation.ephemeral_ssh import EphemeralSSHFiles
 from app.infrastructure_automation.kubernetes import provision_runner_inputs as inputs
+from app.infrastructure_automation.kubernetes.provision_runtime_guard import build_provision_environment
 from app.infrastructure_automation.kubernetes.verification import ExpectedPilotNode
 from app.infrastructure_automation.remote_preflight_facts import RemoteFactsTarget
 from app.infrastructure_automation.source import AutomationPilotDenied
@@ -45,7 +47,11 @@ def test_exact_inventory_and_profile_are_private_and_inert(layout):
         tree = staged.inventory.parent
         assert tree.parent == scratch
         assert stat.S_IMODE(tree.stat().st_mode) == 0o700
-        assert {p.name for p in tree.iterdir()} == {'inventory.yaml', 'ansible.cfg', 'env'}
+        assert {p.name for p in tree.iterdir()} == {'inventory.yaml', 'ansible.cfg', 'env', 'home', 'local', 'tmp'}
+        for name in ('home', 'local', 'tmp'):
+            work_dir = tree / name
+            assert work_dir.is_dir() and stat.S_IMODE(work_dir.stat().st_mode) == 0o700
+            assert list(work_dir.iterdir()) == []
         for path in (staged.inventory, staged.profile.config, staged.profile.settings):
             assert stat.S_IMODE(path.stat().st_mode) == 0o600
         assert staged.profile.playbook == 'cluster.yml'
@@ -83,3 +89,25 @@ def test_context_preserves_caller_error_and_removes_files(layout):
     with pytest.raises(ValueError, match='caller error'), inputs.stage_provision_runner_inputs(**params):
         raise ValueError('caller error')
     assert list(scratch.iterdir()) == []
+
+def test_staged_root_accepts_only_private_replacement_environment(layout, tmp_path, monkeypatch):
+    _, params = layout
+    monkeypatch.setenv('SSH_AUTH_SOCK', '/untrusted/agent')
+    monkeypatch.setenv('ANSIBLE_SSH_ARGS', '-o StrictHostKeyChecking=no')
+    ssh_root = tmp_path / 'synthetic-ssh'
+    ssh_root.mkdir(mode=0o700)
+    ssh = EphemeralSSHFiles(ssh_root / 'ssh_config', ssh_root / 'known_hosts', ssh_root / 'inventory.ini')
+    for path in (ssh.config, ssh.known_hosts, ssh.inventory):
+        path.write_bytes(b'fixture only\n')
+        path.chmod(0o600)
+    with inputs.stage_provision_runner_inputs(**params) as staged:
+        root = staged.inventory.parent
+        env = dict(build_provision_environment(root, ssh))
+        assert env['HOME'] == str(root / 'home')
+        assert env['ANSIBLE_LOCAL_TEMP'] == str(root / 'local')
+        assert env['TMPDIR'] == str(root / 'tmp')
+        assert env['ANSIBLE_SSH_ARGS'] == ssh.ssh_args
+        assert 'SSH_AUTH_SOCK' not in env
+        assert 'StrictHostKeyChecking=no' not in env['ANSIBLE_SSH_ARGS']
+        assert staged.execution_authorized is False
+    assert not root.exists()
