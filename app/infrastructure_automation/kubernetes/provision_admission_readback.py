@@ -14,12 +14,21 @@ from sqlalchemy.exc import SQLAlchemyError
 from app.common.credential_version_proof import canonical_statement
 from app.extensions.db import db
 from app.infrastructure_automation.kubernetes.provision_access_binding import ProvisionAccessBinding
-from app.infrastructure_automation.kubernetes.provision_launch_binding import ProvisionLaunchBinding
+from app.infrastructure_automation.kubernetes.provision_launch_authority import (
+    VerifiedProvisionGrant,
+    read_verified_provision_grant,
+)
+from app.infrastructure_automation.kubernetes.provision_launch_binding import (
+    ProvisionLaunchBinding,
+    matches_provision_launch_grant,
+)
+from app.infrastructure_automation.kubernetes.provision_launch_coordinator import _current_provision_launch_binding
 from app.infrastructure_automation.kubernetes.provision_runtime_authority import (
     ProvisionRuntimeMeasurement,
     read_provision_runtime_measurement,
 )
 from app.infrastructure_automation.kubernetes.provision_runtime_guard import _utc_now
+from app.infrastructure_automation.kubernetes.provision_source import ProvisionSourceCandidate
 from app.infrastructure_automation.kubernetes.provision_worker_prepare import PreparedProvisionWorker
 from app.infrastructure_automation.source import AutomationPilotDenied
 
@@ -132,3 +141,47 @@ def read_current_provision_admission(
         return ProvisionAdmissionReadback(sha256(canonical_statement(material)).hexdigest(), expires)
     except (AutomationPilotDenied, SQLAlchemyError, OSError, TypeError, ValueError, RuntimeError):
         return None
+
+
+def _read_current_plan_access_from_locked_transaction(
+    *,
+    expected_grant: VerifiedProvisionGrant,
+    task_id: str,
+    provision_source: ProvisionSourceCandidate,
+    now: datetime,
+    read_locked: Callable[..., ProvisionAccessBinding | None],
+) -> ProvisionAccessBinding | None:
+    """Requalify a current Plan and independent grant around offline access metadata.
+
+    The internal caller owns the transaction. The callback may only inspect
+    canonical records under its locks. This is not a credential or launch permit.
+    """
+    if type(expected_grant) is not VerifiedProvisionGrant or type(now) is not datetime or now.tzinfo is not UTC:
+        return None
+    binding = expected_grant.grant.binding
+    if not matches_provision_launch_grant(expected_grant.grant, current=binding, now=now):
+        return None
+    current = _current_provision_launch_binding(
+        run_public_id=binding.run_public_id,
+        task_id=task_id,
+        worker_fingerprint=binding.worker_fingerprint,
+        provision_source=provision_source,
+    )
+    if current != (binding, expected_grant.grant.approved_by):
+        return None
+    initial = _utc_now()
+    if initial < now or read_verified_provision_grant(current=binding, now=initial) != expected_grant:
+        return None
+    observed = read_locked(binding=binding, now=initial, grant_expires_at=expected_grant.grant.expires_at)
+    final = _utc_now()
+    if (
+        type(observed) is not ProvisionAccessBinding
+        or observed.credentials_authorized is not False
+        or observed.execution_authorized is not False
+        or final < initial
+        or not _live(observed.expires_at, final)
+        or observed.expires_at > expected_grant.grant.expires_at
+        or read_verified_provision_grant(current=binding, now=final) != expected_grant
+    ):
+        return None
+    return observed
