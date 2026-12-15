@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 from app import create_app
 from app.extensions.db import db
 from app.infrastructure_automation.kubernetes.verification_target import canonical_pilot_target
-from app.kubernetes.cluster.service import _sync_kubernetes_runtime
+from app.kubernetes.cluster import service
 from app.models.cluster import Cluster
 from app.models.integration import IntegrationBinding, IntegrationInstance
 from app.models.kubernetes import KubernetesConnection
@@ -24,17 +24,15 @@ def test_registration_row_visibility_is_atomic(persist):
         assert db.engine.dialect.name == 'postgresql'
         assert db.engine.url.host == '127.0.0.1'
         transaction = db.session.begin()
-        cluster = Cluster(name=f'qa-{uuid4()}', environment='laboratory')
-        db.session.add(cluster)
-        db.session.flush()
-        connection = _sync_kubernetes_runtime(
-            cluster,
-            kubeconfig='synthetic-test-data-not-a-kubeconfig',
-            server='https://kubespray-registration.invalid:6443',
-            verify_ssl=True,
-            allow_weak_tls=False,
+        cluster = service._stage_cluster_registration(
+            name=f'qa-{uuid4()}',
+            environment='laboratory',
+            kubeconfig='clusters: [{cluster: {server: "https://kubespray-registration.invalid:6443"}}]',
         )
         db.session.flush()
+        connection = cluster.kubernetes_connection
+        assert connection is not None
+        assert connection.verify_ssl is True and connection.allow_weak_tls is False
         cluster_id, connection_id = cluster.id, connection.id
         instance_id = connection.integration_instance_id
         binding_id = db.session.scalar(
