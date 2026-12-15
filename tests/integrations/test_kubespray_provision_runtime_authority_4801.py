@@ -10,7 +10,10 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from app.common.credential_version_proof import canonical_statement
 from app.infrastructure_automation.kubernetes.provision_launch_authority import VerifiedProvisionGrant
-from app.infrastructure_automation.kubernetes.provision_launch_binding import ProvisionLaunchBinding, ProvisionLaunchGrant
+from app.infrastructure_automation.kubernetes.provision_launch_binding import (
+    ProvisionLaunchBinding,
+    ProvisionLaunchGrant,
+)
 from app.infrastructure_automation.kubernetes.provision_launch_claim import StagedProvisionLaunchClaim
 
 NOW = datetime(2026, 12, 15, 3, tzinfo=UTC)
