@@ -517,3 +517,31 @@ def test_unqualified_network_intent_denies_before_provider(provider, monkeypatch
     monkeypatch.setattr(service, 'build_kubernetes_client', lambda *_: pytest.fail('Provider must not be called'))
     with pytest.raises(service.PilotVerificationDenied):
         service.observe_independent_pilot_api(connection, replace(_INTENT, pod_cidr=pod, service_cidr=service_cidr))
+
+
+@pytest.mark.parametrize(
+    'drift',
+    ('missing_cluster', 'missing_instance', 'missing_binding', 'duplicate_binding', 'foreign_asset', 'foreign_instance'),
+)
+def test_partial_or_ambiguous_registration_cannot_open_pilot_transport(provider, monkeypatch, drift):
+    connection, *_ = provider
+    instance = connection.integration_instance
+    binding = instance.bindings[0]
+    if drift == 'missing_cluster':
+        connection.cluster = None
+    elif drift == 'missing_instance':
+        connection.integration_instance = None
+    elif drift == 'missing_binding':
+        instance.bindings.clear()
+    elif drift == 'duplicate_binding':
+        instance.bindings.append(Obj(**{**vars(binding), 'id': binding.id + 1}))
+    elif drift == 'foreign_asset':
+        binding.asset_key = '00000000-0000-4000-8000-000000000099'
+    else:
+        binding.integration_instance_id += 1
+
+    calls = []
+    monkeypatch.setattr(service, 'build_kubernetes_client', lambda *_: calls.append('unexpected'))
+    with pytest.raises(service.PilotVerificationDenied):
+        service.observe_independent_pilot_api(connection, _INTENT)
+    assert calls == []
