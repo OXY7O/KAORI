@@ -50,7 +50,7 @@ jobs:
               assert db.engine.url.host == '127.0.0.1'
               db.create_all()
           PY
-          python -m pytest -q -rA tests/integrations/test_kubespray_provision_launch_claim_4801.py tests/integrations/test_kubespray_provision_admission_readback_4801.py tests/integrations/test_kubespray_independent_verification_4801.py tests/integrations/test_kubespray_registration_transaction_4801.py tests/kubernetes/cluster/test_cluster_deletion_transaction.py tests/integrations/test_committed_pilot_access_5163.py tests/integrations/test_kubespray_plan_access_match_4801.py tests/integrations/test_kubespray_resolve_locked_plan_access_4801.py | tee "$RUNNER_TEMP/claim-qa.log"
+          python -m pytest -q -rA tests/integrations/test_kubespray_provision_launch_claim_4801.py tests/integrations/test_kubespray_provision_admission_readback_4801.py tests/integrations/test_kubespray_independent_verification_4801.py tests/integrations/test_kubespray_registration_transaction_4801.py tests/kubernetes/cluster/test_cluster_deletion_transaction.py tests/integrations/test_committed_pilot_access_5163.py tests/integrations/test_kubespray_plan_access_match_4801.py tests/integrations/test_kubespray_resolve_locked_plan_access_4801.py tests/integrations/test_kubespray_committed_plan_access_4801.py | tee "$RUNNER_TEMP/claim-qa.log"
           grep -q 'PASSED .*test_same_run_has_one_committed_claim_even_with_concurrent_delivery' "$RUNNER_TEMP/claim-qa.log"
           grep -q 'PASSED .*test_revocation_after_staging_does_not_leave_consumption' "$RUNNER_TEMP/claim-qa.log"
           grep -q 'PASSED .*test_combined_readback_owns_fresh_access_transactions_between_claim_checks' "$RUNNER_TEMP/claim-qa.log"
