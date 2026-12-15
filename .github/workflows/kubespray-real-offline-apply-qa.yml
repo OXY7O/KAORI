@@ -223,7 +223,7 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils cloud-image-utils dpkg-dev gnupg apt-utils
+          sudo apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils cloud-image-utils dpkg-dev gnupg apt-utils acl
           mkdir -m 700 "$RUNNER_TEMP/kaori-vm-lab"
           cd "$RUNNER_TEMP/kaori-vm-lab"
           curl --proto '=https' --tlsv1.2 -fSL --silent --show-error --retry 2 --max-time 180 -o base.img https://cloud-images.ubuntu.com/releases/noble/release-20261017/ubuntu-24.04-server-cloudimg-amd64.img
@@ -238,6 +238,7 @@ jobs:
           stage="$RUNNER_TEMP/kubespray-offline-package-stage"
           lab="kaori-bootstrap-$$"
           mux=""
+          kvm_acl=""
           dispose() {
             if [ -n "${lab_ticker:-}" ]; then
               kill "$lab_ticker" 2>/dev/null || true
@@ -252,6 +253,10 @@ jobs:
             done
             sudo ip netns del "$lab" 2>/dev/null || true
             if [ -n "$mux" ]; then rm -rf -- "$mux"; fi
+            if [ -n "$kvm_acl" ]; then
+              sudo setfacl --restore="$kvm_acl"
+              rm -f -- "$kvm_acl"
+            fi
             rm -rf -- "$stage" "$RUNNER_TEMP/kaori-install-payloads" repo release.key bootstrap.tar bootstrap.sha client client.pub known_hosts host-*.key host-*.key.pub seed-*.img user-*.yaml net-*.yaml disk-*.qcow2 serial-*.log
           }
           available=$(awk '/^MemAvailable:/{print $2}' /proc/meminfo)
@@ -262,6 +267,25 @@ jobs:
           user_id=$(id -u); group_id=$(id -g)
           host_home=$PWD
           trap dispose EXIT
+          test -c /dev/kvm
+          test "$user_id" -ne 0
+          kvm_acl="$(mktemp "$RUNNER_TEMP/kaori-kvm-acl.XXXXXX")"
+          getfacl --absolute-names /dev/kvm > "$kvm_acl"
+          sudo setfacl -m "u:$user_id:rw" /dev/kvm
+          sudo -n setpriv --reuid="$user_id" --regid="$group_id" --clear-groups --no-new-privs python3 - <<'KVM'
+          import fcntl
+          import os
+
+          assert os.geteuid() != 0
+          dev = os.open("/dev/kvm", os.O_RDWR | os.O_CLOEXEC)
+          try:
+              assert fcntl.ioctl(dev, 0xAE00, 0) == 12
+              vm = fcntl.ioctl(dev, 0xAE01, 0)
+              os.close(vm)
+          finally:
+              os.close(dev)
+          print("lab_kvm_rootless_empty_vm_qualified", flush=True)
+          KVM
           mux="$(mktemp -d /tmp/kaori-mux.XXXXXX)"
           test "$(stat -c %a "$mux")" = 700
           printf "private_ssh_socket_directory_ready\n"
@@ -301,7 +325,7 @@ jobs:
             sudo ip -n "$lab" link set "labtap$i" master testbridge
             sudo ip -n "$lab" link set "labtap$i" up
             sudo -n ip netns exec "$lab" setpriv --reuid="$user_id" --regid="$group_id" --clear-groups --no-new-privs env -i PATH=/usr/bin:/bin HOME="$host_home" \
-              taskset -c "${guest_affinity[$((i-1))]}" qemu-system-x86_64 -nodefaults -machine q35,accel=tcg -cpu max -m 4352 -smp 2 -display none -monitor none -serial "file:serial-$i.log" \
+              taskset -c "${guest_affinity[$((i-1))]}" qemu-system-x86_64 -nodefaults -machine q35,accel=kvm -cpu host -m 4352 -smp 2 -display none -monitor none -serial "file:serial-$i.log" \
               -drive "file=disk-$i.qcow2,format=qcow2,if=virtio" -drive "file=seed-$i.img,format=raw,if=virtio,readonly=on" \
               -netdev "tap,id=nic,ifname=labtap$i,script=no,downscript=no" -device "virtio-net-pci,netdev=nic,mac=$mac" -daemonize
           done
