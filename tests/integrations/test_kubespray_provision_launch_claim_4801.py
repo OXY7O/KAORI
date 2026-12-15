@@ -378,3 +378,47 @@ def test_committed_claim_observer_also_denies_unrelated_outer_transaction(prepar
             db.session.execute(select(1))
             assert not service._observe_committed_provision_claim(**args)
         assert service._observe_committed_provision_claim(**args)
+
+
+def test_combined_readback_owns_fresh_access_transactions_between_claim_checks(prepared_claim, monkeypatch):
+    from pathlib import Path
+
+    from app.infrastructure_automation.kubernetes import provision_admission_readback as admission
+    from app.infrastructure_automation.kubernetes.provision_access_binding import ProvisionAccessBinding
+    from app.infrastructure_automation.kubernetes.provision_launch_coordinator import CommittedProvisionEvidence
+    from app.infrastructure_automation.kubernetes.provision_runtime_authority import ProvisionRuntimeMeasurement
+    from app.infrastructure_automation.kubernetes.provision_worker_prepare import PreparedProvisionWorker
+
+    app, current, task_id, permit = prepared_claim
+    with app.app_context():
+        with db.session.begin():
+            claim = service._stage_provision_launch_claim(
+                current=current, task_id=task_id, expected_approver=permit.grant.approved_by
+            )
+        assert claim is not None
+        expires = permit.grant.expires_at
+        runtime = ProvisionRuntimeMeasurement('3' * 64, datetime.now(UTC), expires)
+        monkeypatch.setattr(admission, 'read_provision_runtime_measurement', lambda **kwargs: runtime)
+        access_transactions = []
+
+        def cancel():
+            return not service._observe_committed_provision_claim(
+                claim=claim, current=current, task_id=task_id, expected_grant=permit
+            )
+
+        def read_access(binding, now):
+            assert binding == current and now < expires
+            transaction = db.session().get_transaction()
+            assert transaction is not None
+            access_transactions.append(transaction)
+            assert db.session.execute(select(1)).scalar_one() == 1
+            return ProvisionAccessBinding('4' * 64, expires)
+
+        prepared = PreparedProvisionWorker(
+            Path('/disposable-fixture'), CommittedProvisionEvidence(claim, current, permit), cancel
+        )
+        result = admission.read_current_provision_admission(prepared, read_access=read_access)
+        assert result is not None
+        assert result.credentials_authorized is False and result.execution_authorized is False
+        assert len(access_transactions) == 2 and access_transactions[0] is not access_transactions[1]
+        assert not db.session().in_transaction()
