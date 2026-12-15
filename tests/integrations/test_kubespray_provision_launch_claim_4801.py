@@ -380,7 +380,8 @@ def test_committed_claim_observer_also_denies_unrelated_outer_transaction(prepar
         assert service._observe_committed_provision_claim(**args)
 
 
-def test_combined_readback_owns_fresh_access_transactions_between_claim_checks(prepared_claim, monkeypatch):
+@pytest.mark.parametrize('reject', [None, 'stale_access', 'open_caller_transaction'])
+def test_combined_readback_owns_fresh_access_transactions_between_claim_checks(prepared_claim, monkeypatch, reject):
     from pathlib import Path
 
     from app.infrastructure_automation.kubernetes import provision_admission_readback as admission
@@ -412,13 +413,22 @@ def test_combined_readback_owns_fresh_access_transactions_between_claim_checks(p
             assert transaction is not None
             access_transactions.append(transaction)
             assert db.session.execute(select(1)).scalar_one() == 1
-            return ProvisionAccessBinding('4' * 64, expires)
+            digest = '5' if reject == 'stale_access' and len(access_transactions) == 2 else '4'
+            return ProvisionAccessBinding(digest * 64, expires)
 
         prepared = PreparedProvisionWorker(
             Path('/disposable-fixture'), CommittedProvisionEvidence(claim, current, permit), cancel
         )
+        if reject == 'open_caller_transaction':
+            with db.session.begin():
+                assert admission.read_current_provision_admission(prepared, read_access=read_access) is None
+                assert not access_transactions
+            return
         result = admission.read_current_provision_admission(prepared, read_access=read_access)
-        assert result is not None
-        assert result.credentials_authorized is False and result.execution_authorized is False
+        if reject == 'stale_access':
+            assert result is None
+        else:
+            assert result is not None
+            assert result.credentials_authorized is False and result.execution_authorized is False
         assert len(access_transactions) == 2 and access_transactions[0] is not access_transactions[1]
         assert not db.session().in_transaction()

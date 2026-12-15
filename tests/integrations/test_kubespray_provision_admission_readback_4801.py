@@ -58,6 +58,7 @@ def test_rechecks_both_evidence_sources_and_current_claim(monkeypatch, scenario)
 
     monkeypatch.setattr(module, 'read_provision_runtime_measurement', read_runtime)
     monkeypatch.setattr(module, '_utc_now', lambda: NOW)
+    monkeypatch.setattr(module, '_read_access_in_transaction', lambda reader, current, now: reader(current, now))
     observed = module.read_current_provision_admission(
         prepared, read_access=lambda current, now: next(access_reads) if current == binding and now == NOW else None
     )

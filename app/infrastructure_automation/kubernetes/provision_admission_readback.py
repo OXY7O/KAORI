@@ -12,6 +12,7 @@ from typing import Literal
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.common.credential_version_proof import canonical_statement
+from app.extensions.db import db
 from app.infrastructure_automation.kubernetes.provision_access_binding import ProvisionAccessBinding
 from app.infrastructure_automation.kubernetes.provision_launch_binding import ProvisionLaunchBinding
 from app.infrastructure_automation.kubernetes.provision_runtime_authority import (
@@ -54,16 +55,36 @@ def _qualifies(runtime: object, access: object, now: datetime) -> bool:
     )
 
 
+def _read_access_in_transaction(
+    read_access: Callable[[ProvisionLaunchBinding, datetime], ProvisionAccessBinding | None],
+    binding: ProvisionLaunchBinding,
+    now: datetime,
+) -> ProvisionAccessBinding | None:
+    """Keep evidence locks local to one observation and leave no writes."""
+    session = db.session()
+    if session.in_transaction() or session.new or session.dirty or session.deleted:
+        return None
+    transaction = session.begin()
+    try:
+        observed = read_access(binding, now)
+        if session.get_transaction() is not transaction or session.new or session.dirty or session.deleted:
+            return None
+        return observed
+    finally:
+        if session.in_transaction():
+            session.rollback()
+
+
 def read_current_provision_admission(
     prepared: PreparedProvisionWorker,
     *,
     read_access: Callable[[ProvisionLaunchBinding, datetime], ProvisionAccessBinding | None],
 ) -> ProvisionAdmissionReadback | None:
-    """Re-observe both proofs around the committed claim, within caller-owned locks.
+    """Re-observe both proofs around the committed claim without sharing a transaction.
 
-    The access callback is internal and must resolve canonical locked records,
-    never take evidence from the request. This only correlates evidence; it is
-    not a durable permit, provider credential consumer, or Runner entrypoint.
+    The internal access callback resolves canonical locked records and must not
+    commit or close the observation transaction. Locks do not survive either
+    observation. Agreement is not a permit, a credential read, or a launch.
     """
     if (
         type(prepared) is not PreparedProvisionWorker
@@ -83,7 +104,7 @@ def read_current_provision_admission(
             return None
         initial = _utc_now()
         runtime = read_provision_runtime_measurement(claim=claim, grant=grant, now=initial)
-        access = read_access(binding, initial)
+        access = _read_access_in_transaction(read_access, binding, initial)
         if not _qualifies(runtime, access, initial) or prepared.cancel() is not False:
             return None
         if runtime is None or access is None:
@@ -92,7 +113,7 @@ def read_current_provision_admission(
         if current < initial:
             return None
         runtime_check = read_provision_runtime_measurement(claim=claim, grant=grant, now=current)
-        access_check = read_access(binding, current)
+        access_check = _read_access_in_transaction(read_access, binding, current)
         if runtime_check != runtime or access_check != access or prepared.cancel() is not False:
             return None
         final = _utc_now()
