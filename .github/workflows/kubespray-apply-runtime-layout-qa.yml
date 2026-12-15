@@ -22,6 +22,8 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/layout-venv"
           . "$RUNNER_TEMP/layout-venv/bin/activate"
           python -m pip install --quiet --disable-pip-version-check -r requirements/dev.txt
+          python -m pip install --quiet --disable-pip-version-check -r requirements/automation-worker.txt
+          python -c 'from importlib.metadata import version; assert (version("ansible-runner"), version("ansible-core")) == ("2.4.3", "2.19.15")'
           python -m pytest -q tests/integrations/test_kubespray_provision_runner_inputs_4801.py tests/integrations/test_kubespray_provision_runner_profile_4801.py
           ruff check app/infrastructure_automation/kubernetes/provision_runner_inputs.py tests/integrations/test_kubespray_provision_runner_inputs_4801.py
           ruff format --check app/infrastructure_automation/kubernetes/provision_runner_inputs.py tests/integrations/test_kubespray_provision_runner_inputs_4801.py
