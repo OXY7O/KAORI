@@ -362,3 +362,19 @@ def test_worker_boundary_does_not_return_a_claim_if_readback_fails(prepared_clai
         )
         with db.session.begin():
             assert len(_audit(current)) == 1
+
+
+def test_committed_claim_observer_also_denies_unrelated_outer_transaction(prepared_claim):
+    app, current, task_id, permit = prepared_claim
+    with app.app_context():
+        with db.session.begin():
+            claim = service._stage_provision_launch_claim(
+                current=current, task_id=task_id, expected_approver=permit.grant.approved_by
+            )
+        assert claim is not None
+        args = dict(claim=claim, current=current, task_id=task_id, expected_grant=permit)
+        assert service._observe_committed_provision_claim(**args)
+        with db.session.begin():
+            db.session.execute(select(1))
+            assert not service._observe_committed_provision_claim(**args)
+        assert service._observe_committed_provision_claim(**args)
