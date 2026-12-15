@@ -65,3 +65,38 @@ jobs:
           except OSError as exc:
               print(f"runner_admin_kvm=unusable_errno_{exc.errno}")
           PY
+      - name: Diagnose actual QEMU without a guest disk or NIC
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = OXY7O/KAORI
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends qemu-system-x86 acl strace
+          test -c /dev/kvm
+          uid=$(id -u); gid=$(id -g)
+          test "$uid" -ne 0
+          acl=$(mktemp "$RUNNER_TEMP/kvm-acl.XXXXXX")
+          trace=$(mktemp "$RUNNER_TEMP/kvm-trace.XXXXXX")
+          ns=kvm-qa-$$
+          getfacl --absolute-names /dev/kvm > "$acl"
+          trap 'sudo ip netns del "$ns" 2>/dev/null || true; sudo setfacl --restore="$acl"; rm -f "$acl" "$trace"' EXIT
+          sudo setfacl -m "u:$uid:rw" /dev/kvm
+          sudo ip netns add "$ns"
+          test -z "$(sudo ip -n "$ns" route show default)"
+          run_as=(setpriv --reuid="$uid" --regid="$gid" --clear-groups --no-new-privs env -i PATH=/usr/bin:/bin HOME="$RUNNER_TEMP")
+          probe() {
+            local phase=$1
+            shift
+            "$@" python3 -c 'import fcntl, os; fd = os.open("/dev/kvm", os.O_RDWR); assert fcntl.ioctl(fd, 0xAE00, 0) == 12; os.close(fcntl.ioctl(fd, 0xAE01, 0)); os.close(fd)' && echo "kvm_ioctl_${phase}=pass" || echo "kvm_ioctl_${phase}=blocked"
+            args=(qemu-system-x86_64 -nodefaults -machine q35,accel=kvm -cpu host -m 128 -smp 1 -S -display none -monitor none -nic none -qmp stdio)
+            if printf '%s\n' '{"execute":"qmp_capabilities"}' '{"execute":"query-kvm"}' '{"execute":"quit"}' | timeout 12s "$@" "${args[@]}" | grep -E '"enabled": true.*"present": true|"present": true.*"enabled": true'; then
+              echo "qemu_kvm_${phase}=pass"
+            else
+              echo "qemu_kvm_${phase}=blocked"
+              printf '%s\n' '{"execute":"qmp_capabilities"}' '{"execute":"quit"}' | timeout 12s "$@" strace -o "$trace" -e trace=openat,ioctl "${args[@]}" >/dev/null 2>&1 || true
+              grep -E '/dev/kvm|KVM_.*= -1' "$trace" | tail -n 10 || true
+            fi
+          }
+          probe outside sudo -n "${run_as[@]}"
+          probe isolated sudo -n ip netns exec "$ns" "${run_as[@]}"
+          sudo dmesg | grep -E 'apparmor="DENIED".*(qemu|/dev/kvm)' | tail -n 4 || true
