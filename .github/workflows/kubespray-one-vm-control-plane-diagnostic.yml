@@ -519,7 +519,7 @@ jobs:
             -e "@$stage/profile.yml" -e "@$stage/offline-mirrors.json" cluster.yml "$@" > "$stage/actual-cluster.log" 2>&1
           }
           apply_exit=0
-          run_apply 35m || apply_exit=$?
+          run_apply 45m || apply_exit=$?
           printf 'one_vm_apply_exit=%s\n' "$apply_exit"
           grep -E '^TASK \[[A-Za-z0-9 ._/|:(){}+-]+\] \*+$' "$stage/actual-cluster.log" | tail -n 12 || true
           grep -E '^lab-1 +: ok=[0-9]+ +changed=[0-9]+ +unreachable=[0-9]+ +failed=[0-9]+ +skipped=[0-9]+ +rescued=[0-9]+ +ignored=[0-9]+ *$' "$stage/actual-cluster.log" || true
