@@ -25,8 +25,17 @@ NOW = datetime(2026, 12, 15, 4, tzinfo=UTC)
 def test_rechecks_both_evidence_sources_and_current_claim(monkeypatch, scenario):
     module = import_module('app.infrastructure_automation.kubernetes.provision_admission_readback')
     binding = ProvisionLaunchBinding(
-        21, str(UUID(int=1)), str(UUID(int=2)), str(UUID(int=3)), 41,
-        'a' * 64, 'b' * 64, 'c' * 40, 'sha256:' + 'd' * 64, 'e' * 64, 'f' * 64,
+        21,
+        str(UUID(int=1)),
+        str(UUID(int=2)),
+        str(UUID(int=3)),
+        41,
+        'a' * 64,
+        'b' * 64,
+        'c' * 40,
+        'sha256:' + 'd' * 64,
+        'e' * 64,
+        'f' * 64,
     )
     end = NOW + timedelta(minutes=4)
     grant = VerifiedProvisionGrant(ProvisionLaunchGrant(binding, 42, NOW, NOW, end), '1' * 64)

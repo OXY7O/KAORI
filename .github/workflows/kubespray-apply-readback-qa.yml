@@ -23,5 +23,5 @@ jobs:
           . "$RUNNER_TEMP/apply-readback-venv/bin/activate"
           python -m pip install --quiet --disable-pip-version-check -r requirements/dev.txt
           python -m pytest -q tests/integrations/test_kubespray_provision_admission_readback_4801.py
-          ruff check tests/integrations/test_kubespray_provision_admission_readback_4801.py
-          ruff format --check tests/integrations/test_kubespray_provision_admission_readback_4801.py
+          ruff check tests/integrations/test_kubespray_provision_admission_readback_4801.py app/infrastructure_automation/kubernetes/provision_admission_readback.py
+          ruff format --check tests/integrations/test_kubespray_provision_admission_readback_4801.py app/infrastructure_automation/kubernetes/provision_admission_readback.py
