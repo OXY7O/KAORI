@@ -42,6 +42,14 @@ jobs:
               "unknown": (task(coredns, "unclassified"), ""),
               "authority": (task(coredns, "forbidden; context deadline exceeded"), ""),
               "foreign": (task("Other validation", "connection refused"), ""),
+              "foreign_before_known": (
+                  task("Other validation", "fatal scope failure") + task(coredns, "context deadline exceeded"),
+                  "",
+              ),
+              "multiple_known": (
+                  task(coredns, "context deadline exceeded") + task(coredns, "context deadline exceeded"),
+                  "",
+              ),
               "foreign_after_known": (
                   task(coredns, "context deadline exceeded") + task("Other validation", "fatal scope failure"),
                   "",
