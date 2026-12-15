@@ -64,3 +64,20 @@ def test_registration_row_visibility_is_atomic(persist):
                 assert observed[1].readiness_status is None
             else:
                 assert observed == (None, None, None, None)
+
+
+def test_manual_registration_preserves_commit_and_duplicate_rejection():
+    if os.getenv('KAORI_QA_POSTGRES_RUNTIME_ADMISSION') != '1':
+        pytest.skip('Requires disposable PostgreSQL runtime admission fixture')
+    with create_app('testing').app_context():
+        assert db.engine.dialect.name == 'postgresql'
+        assert db.engine.url.host == '127.0.0.1'
+        name = f'qa-{uuid4()}'
+        config = 'clusters: [{cluster: {server: "https://manual-registration.invalid:6443"}}]'
+        cluster = service.create_cluster(name, 'laboratory', config, description='QA fixture')
+        with Session(db.engine) as observer:
+            existing = observer.get(Cluster, cluster.id)
+            assert existing is not None and existing.description == 'QA fixture'
+            assert canonical_pilot_target(existing.kubernetes_connection, cluster_id=existing.id) is not None
+        with pytest.raises(ValueError, match='Cluster name already exists'):
+            service.create_cluster(name, 'laboratory', config)
