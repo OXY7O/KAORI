@@ -23,5 +23,5 @@ jobs:
           . "$RUNNER_TEMP/layout-venv/bin/activate"
           python -m pip install --quiet --disable-pip-version-check -r requirements/dev.txt
           python -m pytest -q tests/integrations/test_kubespray_provision_runtime_authority_4801.py
-          ruff check tests/integrations/test_kubespray_provision_runtime_authority_4801.py
-          ruff format --check tests/integrations/test_kubespray_provision_runtime_authority_4801.py
+          ruff check tests/integrations/test_kubespray_provision_runtime_authority_4801.py app/infrastructure_automation/kubernetes/provision_runtime_authority.py
+          ruff format --check tests/integrations/test_kubespray_provision_runtime_authority_4801.py app/infrastructure_automation/kubernetes/provision_runtime_authority.py

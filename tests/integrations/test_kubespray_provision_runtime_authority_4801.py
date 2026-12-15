@@ -33,7 +33,9 @@ def signed_runtime():
         apply_source_fingerprint='f' * 64,
     )
     grant = VerifiedProvisionGrant(
-        ProvisionLaunchGrant(binding, 42, NOW - timedelta(minutes=10), NOW - timedelta(minutes=5), NOW + timedelta(minutes=4)),
+        ProvisionLaunchGrant(
+            binding, 42, NOW - timedelta(minutes=10), NOW - timedelta(minutes=5), NOW + timedelta(minutes=4)
+        ),
         '1' * 64,
     )
     claim = StagedProvisionLaunchClaim(binding.run_public_id, '2' * 64)
