@@ -235,6 +235,11 @@ jobs:
           set -euo pipefail
           umask 077
           cd "$RUNNER_TEMP/kaori-vm-lab"
+          qemu_platform=(-nodefaults -machine q35 -accel tcg,thread=multi -cpu max)
+          printf '%s\n' '{"execute":"qmp_capabilities"}' '{"execute":"query-status"}' '{"execute":"quit"}' |
+            timeout 15s qemu-system-x86_64 "${qemu_platform[@]}" -m 128 -smp 2 -S -display none -monitor none -nic none -qmp stdio |
+            grep -E '"status": "(prelaunch|paused)"'
+          echo 'lab_tcg_q35_smp_initialized'
           stage="$RUNNER_TEMP/kubespray-offline-package-stage"
           lab="kaori-bootstrap-$$"
           mux=""
@@ -302,7 +307,7 @@ jobs:
             sudo ip -n "$lab" link set "labtap$i" master testbridge
             sudo ip -n "$lab" link set "labtap$i" up
             sudo -n ip netns exec "$lab" setpriv --reuid="$user_id" --regid="$group_id" --clear-groups --no-new-privs env -i PATH=/usr/bin:/bin HOME="$host_home" \
-              taskset -c "${guest_affinity[$((i-1))]}" qemu-system-x86_64 -nodefaults -machine q35,accel=tcg,thread=multi -cpu max -m 4352 -smp 2 -display none -monitor none -serial "file:serial-$i.log" \
+              taskset -c "${guest_affinity[$((i-1))]}" qemu-system-x86_64 "${qemu_platform[@]}" -m 4352 -smp 2 -display none -monitor none -serial "file:serial-$i.log" \
               -drive "file=disk-$i.qcow2,format=qcow2,if=virtio" -drive "file=seed-$i.img,format=raw,if=virtio,readonly=on" \
               -netdev "tap,id=nic,ifname=labtap$i,script=no,downscript=no" -device "virtio-net-pci,netdev=nic,mac=$mac" -daemonize
           done
