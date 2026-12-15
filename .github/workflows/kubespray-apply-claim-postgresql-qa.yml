@@ -39,6 +39,8 @@ jobs:
           python -m pip install --quiet --disable-pip-version-check -r requirements/dev.txt
           export TEST_DATABASE_URL="postgresql://postgres:postgres@127.0.0.1:$PORT/kaori_test"
           export DATABASE_URL="$TEST_DATABASE_URL"
+          export INTEGRATION_CREDENTIAL_KEY="$(python -c 'from cryptography.fernet import Fernet; print(Fernet.generate_key().decode("ascii"))')"
+          printf '::add-mask::%s\n' "$INTEGRATION_CREDENTIAL_KEY"
           python - <<'PY'
           from app import create_app
           from app.extensions.db import db
