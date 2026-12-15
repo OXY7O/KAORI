@@ -1,0 +1,22 @@
+name: Kubespray isolated API receipt contract QA
+on:
+  push:
+    branches:
+      - kaori/task-4801-api-receipt-contract-qa-20261215
+permissions: {}
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    steps:
+      - name: Exercise exact embedded API checks with fixtures
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = OXY7O/KAORI
+          git init -q qa
+          cd qa
+          git fetch --quiet --depth=1 "https://github.com/$GITHUB_REPOSITORY.git" "$GITHUB_SHA"
+          git checkout --quiet --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          python3 tests/integrations/kubespray_api_receipt_probe_4801.py
