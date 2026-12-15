@@ -572,25 +572,103 @@ jobs:
           wait "$lab_ticker" 2>/dev/null || true
           cd "$host_home"
           addr=172.31.251.11
-          timeout 900s sudo -n ip netns exec "$lab" setpriv --reuid="$user_id" --regid="$group_id" --clear-groups --no-new-privs \
+          timeout --kill-after=10s 960s sudo -n ip netns exec "$lab" setpriv --reuid="$user_id" --regid="$group_id" --clear-groups --no-new-privs \
             env -i PATH=/usr/bin:/bin HOME="$host_home" \
             ssh -F /dev/null -o BatchMode=yes -o IdentityAgent=none -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes \
               -o GlobalKnownHostsFile=/dev/null -o "UserKnownHostsFile=$host_home/known_hosts" -o ConnectTimeout=10 \
               -i "$host_home/client" "lab@$addr" 'sudo -n bash -s' <<'VERIFY'
           set -euo pipefail
-          k=(/usr/local/bin/kubectl --kubeconfig=/etc/kubernetes/admin.conf --request-timeout=30s)
-          for n in $(seq 1 24); do
-            if "${k[@]}" get --raw=/readyz 2>/dev/null | grep -qx ok &&
-               "${k[@]}" get --raw=/readyz/etcd 2>/dev/null | grep -qx ok; then
-              break
+          umask 077
+          scratch="$(mktemp -d /dev/shm/kaori-api-observation.XXXXXX)"
+          trap 'rm -rf -- "$scratch"' EXIT
+          k=(/usr/local/bin/kubectl --kubeconfig=/etc/kubernetes/admin.conf --request-timeout=12s)
+          stage_name=readyz
+          check_once() {
+            stage_name=readyz
+            "${k[@]}" get --raw=/readyz >"$scratch/ready" 2>"$scratch/error" || return 1
+            grep -qx ok "$scratch/ready" || return 1
+            stage_name=readyz_etcd
+            "${k[@]}" get --raw=/readyz/etcd >"$scratch/etcd" 2>"$scratch/error" || return 1
+            grep -qx ok "$scratch/etcd" || return 1
+            stage_name=nodes_query
+            "${k[@]}" get --raw=/api/v1/nodes >"$scratch/nodes.json" 2>"$scratch/error" || return 1
+            stage_name=nodes_identity_and_readiness
+            python3 - "$scratch/nodes.json" 2>"$scratch/error" <<'NODE_CHECK' || return 1
+          import json
+          import sys
+
+          with open(sys.argv[1], encoding="utf-8") as stream:
+              items = json.load(stream)["items"]
+          assert len(items) == 3
+          nodes = {item["metadata"]["name"]: item for item in items}
+          assert set(nodes) == {"lab-1", "lab-2", "lab-3"}
+          for index, name in enumerate(("lab-1", "lab-2", "lab-3"), start=1):
+              node = nodes[name]
+              status = node["status"]
+              assert [x["status"] for x in status["conditions"] if x["type"] == "Ready"] == ["True"]
+              assert [x["address"] for x in status["addresses"] if x["type"] == "InternalIP"] == [f"172.31.251.{10 + index}"]
+              assert status["nodeInfo"]["kubeletVersion"] == "v1.36.4"
+              assert ("node-role.kubernetes.io/control-plane" in node["metadata"]["labels"]) == (index == 1)
+          NODE_CHECK
+            stage_name=coredns_query
+            "${k[@]}" get --raw=/apis/apps/v1/namespaces/kube-system/deployments/coredns >"$scratch/dns.json" 2>"$scratch/error" || return 1
+            stage_name=coredns_rollout
+            python3 - "$scratch/dns.json" 2>"$scratch/error" <<'DNS_CHECK' || return 1
+          import json
+          import sys
+
+          with open(sys.argv[1], encoding="utf-8") as stream:
+              dns = json.load(stream)
+          desired = dns["spec"]["replicas"]
+          assert type(desired) is int and desired > 0
+          assert dns["status"]["observedGeneration"] >= dns["metadata"]["generation"]
+          assert all(dns["status"].get(key) == desired for key in ("updatedReplicas", "readyReplicas", "availableReplicas"))
+          DNS_CHECK
+          }
+          error_class() {
+            if grep -Eqi 'etcd|storage is initializing' "$scratch/error"; then
+              printf 'etcd_unavailable'
+            elif grep -Eqi 'timeout|deadline|connection refused' "$scratch/error"; then
+              printf 'api_transport_or_timeout'
+            elif grep -Eqi 'certificate|unauthorized|forbidden' "$scratch/error"; then
+              printf 'trust_or_auth'
+            else
+              printf 'not_ready_or_unclassified'
             fi
-            sleep 10
+          }
+          deadline=$((SECONDS + 780))
+          attempt=0
+          consecutive=0
+          while ((SECONDS < deadline)); do
+            attempt=$((attempt + 1))
+            if check_once; then
+              consecutive=$((consecutive + 1))
+              printf 'lab_api_readback_attempt=%s complete=%s\n' "$attempt" "$consecutive"
+              if ((consecutive >= 2)); then
+                printf '%s\n' 'isolated_api_readyz_and_etcd_pass' 'api_verified_control_planes=1' 'api_verified_workers=2' 'api_verified_ready_nodes=3' 'three-offline-kubernetes-guests-api-qualified'
+                exit 0
+              fi
+            else
+              consecutive=0
+              printf 'lab_api_readback_attempt=%s stage=%s result=%s\n' "$attempt" "$stage_name" "$(error_class)"
+              if [ "$(error_class)" = trust_or_auth ]; then break; fi
+            fi
+            sleep 12
           done
-          "${k[@]}" get --raw=/readyz | grep -qx ok
-          "${k[@]}" get --raw=/readyz/etcd | grep -qx ok
-          echo 'isolated_api_readyz_and_etcd_pass'
-          "${k[@]}" wait --for=condition=Ready nodes/lab-1 nodes/lab-2 nodes/lab-3 --timeout=300s >/dev/null
-          "${k[@]}" get nodes -o json | python3 -c 'import json,sys; rows={x["metadata"]["name"]:x for x in json.load(sys.stdin)["items"]}; assert set(rows)=={"lab-1","lab-2","lab-3"}; assert all(any(c["type"]=="Ready" and c["status"]=="True" for c in x["status"]["conditions"]) for x in rows.values()); assert [n for n,x in rows.items() if "node-role.kubernetes.io/control-plane" in x["metadata"]["labels"]]==["lab-1"]; assert set(x["status"]["nodeInfo"]["kubeletVersion"] for x in rows.values())=={"v1.36.4"}; print("api_verified_control_planes=1\napi_verified_workers=2\napi_verified_ready_nodes=3")'
-          "${k[@]}" -n kube-system rollout status deployment/coredns --timeout=180s >/dev/null
-          echo 'three-offline-kubernetes-guests-api-qualified'
+          for service in etcd kubelet containerd; do
+            state="$(systemctl is-active "$service" || true)"
+            case "$state" in active|activating|inactive|failed|deactivating) ;; *) state=unknown;; esac
+            printf 'lab_service_%s=%s\n' "$service" "$state"
+          done
+          awk '/^MemAvailable:/{printf "lab_cp_available_kib=%s\n",$2}' /proc/meminfo
+          for pressure in cpu io memory; do
+            awk -v type="$pressure" '/^some /{printf "lab_%s_pressure_%s\n",type,$2}' "/proc/pressure/$pressure" 2>/dev/null || true
+          done
+          if dmesg | grep -Eqi 'oom-kill|Out of memory|Killed process [0-9]+'; then
+            echo 'lab_guest_oom_marker=present'
+          else
+            echo 'lab_guest_oom_marker=not_observed'
+          fi
+          echo 'three-offline-kubernetes-guests-api-not-qualified'
+          exit 3
           VERIFY
