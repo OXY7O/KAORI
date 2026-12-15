@@ -9,17 +9,23 @@ from datetime import UTC, datetime
 from hashlib import sha256
 from typing import Literal
 
+from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.common.credential_version_proof import canonical_statement
 from app.extensions.db import db
-from app.infrastructure_automation.kubernetes.provision_access_binding import ProvisionAccessBinding
+from app.infrastructure_automation.kubernetes.plan_approval import review_current_plan_acknowledgement
+from app.infrastructure_automation.kubernetes.provision_access_binding import (
+    ProvisionAccessBinding,
+    _resolve_locked_plan_access_members,
+)
 from app.infrastructure_automation.kubernetes.provision_launch_authority import (
     VerifiedProvisionGrant,
     read_verified_provision_grant,
 )
 from app.infrastructure_automation.kubernetes.provision_launch_binding import (
     ProvisionLaunchBinding,
+    _well_formed,
     matches_provision_launch_grant,
 )
 from app.infrastructure_automation.kubernetes.provision_launch_coordinator import _current_provision_launch_binding
@@ -30,7 +36,11 @@ from app.infrastructure_automation.kubernetes.provision_runtime_authority import
 from app.infrastructure_automation.kubernetes.provision_runtime_guard import _utc_now
 from app.infrastructure_automation.kubernetes.provision_source import ProvisionSourceCandidate
 from app.infrastructure_automation.kubernetes.provision_worker_prepare import PreparedProvisionWorker
+from app.infrastructure_automation.kubernetes.run_reservation import TargetReservationDenied, _plan_targets, _resource_keys
 from app.infrastructure_automation.source import AutomationPilotDenied
+from app.models.automation import AutomationInventoryAssignment
+from app.models.integration import IntegrationInstance
+from app.platform_operations.jobs.fingerprint import payload_fingerprint
 
 _HEX = re.compile(r'[a-f0-9]{64}')
 
@@ -185,3 +195,73 @@ def _read_current_plan_access_from_locked_transaction(
     ):
         return None
     return observed
+
+
+def _read_locked_connection_and_assignments(
+    connection_id: int,
+) -> tuple[IntegrationInstance, list[AutomationInventoryAssignment]] | None:
+    session = db.session()
+    if not session.in_transaction() or session.new or session.dirty or session.deleted:
+        return None
+    connection = session.get(IntegrationInstance, connection_id, with_for_update=True, populate_existing=True)
+    if connection is None:
+        return None
+    assignments = list(
+        session.execute(
+            select(AutomationInventoryAssignment)
+            .where(
+                AutomationInventoryAssignment.integration_instance_id == connection_id,
+                AutomationInventoryAssignment.enabled.is_(True),
+            )
+            .order_by(AutomationInventoryAssignment.host_id)
+            .limit(4)
+            .with_for_update(of=AutomationInventoryAssignment)
+            .execution_options(populate_existing=True)
+        )
+        .scalars()
+        .all()
+    )
+    if len(assignments) != 3:
+        return None
+    return connection, assignments
+
+
+def _read_canonical_locked_plan_access(
+    *, binding: ProvisionLaunchBinding, now: datetime, grant_expires_at: datetime
+) -> ProvisionAccessBinding | None:
+    """Read offline access only for the exact current Plan, never permit execution."""
+    if not _well_formed(binding) or type(now) is not datetime or now.tzinfo is not UTC or not _live(grant_expires_at, now):
+        return None
+    try:
+        approval = review_current_plan_acknowledgement(
+            connection_id=binding.connection_id, plan_fingerprint=binding.plan_fingerprint, now=now
+        )
+        if approval is None:
+            return None
+        expected = approval.get('host_access_fingerprint')
+        if type(expected) is not str or _HEX.fullmatch(expected) is None:
+            return None
+        plan, resource_keys = _plan_targets(binding.connection_id, approval)
+        if plan.public_id != binding.plan_public_id or payload_fingerprint(
+            {
+                'active_resource_keys': list(resource_keys),
+                'plan_acknowledgement_fingerprint': payload_fingerprint(approval),
+            }
+        ) != binding.targets_fingerprint:
+            return None
+        locked = _read_locked_connection_and_assignments(binding.connection_id)
+        if locked is None:
+            return None
+        connection, assignments = locked
+        if _resource_keys(binding.connection_id, assignments) != resource_keys:
+            return None
+        return _resolve_locked_plan_access_members(
+            binding=binding,
+            connection=connection,
+            assignments=assignments,
+            expected_host_access_fingerprint=expected,
+            now=now,
+            grant_expires_at=grant_expires_at,
+        )
+    except (AutomationPilotDenied, TargetReservationDenied, SQLAlchemyError):
+        return None
