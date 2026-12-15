@@ -90,6 +90,7 @@ def test_context_preserves_caller_error_and_removes_files(layout):
         raise ValueError('caller error')
     assert list(scratch.iterdir()) == []
 
+
 def test_staged_root_accepts_only_private_replacement_environment(layout, tmp_path, monkeypatch):
     _, params = layout
     monkeypatch.setenv('SSH_AUTH_SOCK', '/untrusted/agent')
