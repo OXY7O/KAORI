@@ -8,7 +8,6 @@ import pytest
 
 from app.infrastructure_automation.ephemeral_ssh import EphemeralSSHFiles
 from app.infrastructure_automation.kubernetes import provision_runner_inputs as inputs
-from app.infrastructure_automation.kubernetes.provision_runtime_guard import build_provision_environment
 from app.infrastructure_automation.kubernetes.verification import ExpectedPilotNode
 from app.infrastructure_automation.remote_preflight_facts import RemoteFactsTarget
 from app.infrastructure_automation.source import AutomationPilotDenied
@@ -98,12 +97,15 @@ def test_staged_root_accepts_only_private_replacement_environment(layout, tmp_pa
     ssh_root = tmp_path / 'synthetic-ssh'
     ssh_root.mkdir(mode=0o700)
     ssh = EphemeralSSHFiles(ssh_root / 'ssh_config', ssh_root / 'known_hosts', ssh_root / 'inventory.ini')
-    for path in (ssh.config, ssh.known_hosts, ssh.inventory):
+    aliases = ('kaori-1', 'kaori-2', 'kaori-3')
+    keys = tuple(ssh_root / (alias + '.key') for alias in aliases)
+    for path in (ssh.config, ssh.known_hosts, ssh.inventory, *keys):
         path.write_bytes(b'fixture only\n')
         path.chmod(0o600)
+    ssh.inventory.write_text('[kaori_remote_pilot]\n' + '\n'.join(aliases) + '\n', encoding='ascii')
     with inputs.stage_provision_runner_inputs(**params) as staged:
         root = staged.inventory.parent
-        env = dict(build_provision_environment(root, ssh))
+        env = dict(inputs.build_staged_provision_environment(staged, ssh=ssh))
         assert env['HOME'] == str(root / 'home')
         assert env['ANSIBLE_LOCAL_TEMP'] == str(root / 'local')
         assert env['TMPDIR'] == str(root / 'tmp')
@@ -112,3 +114,28 @@ def test_staged_root_accepts_only_private_replacement_environment(layout, tmp_pa
         assert 'StrictHostKeyChecking=no' not in env['ANSIBLE_SSH_ARGS']
         assert staged.execution_authorized is False
     assert not root.exists()
+
+
+@pytest.mark.parametrize('mismatch', ('inventory', 'extra_key', 'missing_key', 'key_mode'))
+def test_staged_environment_rejects_nontarget_ssh_files(layout, tmp_path, mismatch):
+    _, params = layout
+    ssh_root = tmp_path / 'synthetic-scoped-ssh'
+    ssh_root.mkdir(mode=0o700)
+    ssh = EphemeralSSHFiles(ssh_root / 'ssh_config', ssh_root / 'known_hosts', ssh_root / 'inventory.ini')
+    aliases = ('kaori-1', 'kaori-2', 'kaori-3')
+    keys = tuple(ssh_root / (alias + '.key') for alias in aliases)
+    for path in (ssh.config, ssh.known_hosts, ssh.inventory, *keys):
+        path.write_bytes(b'fixture only\n')
+        path.chmod(0o600)
+    ssh.inventory.write_text('[kaori_remote_pilot]\n' + '\n'.join(aliases) + '\n', encoding='ascii')
+    if mismatch == 'inventory':
+        ssh.inventory.write_text('[kaori_remote_pilot]\nkaori-1\nkaori-2\nkaori-4\n', encoding='ascii')
+    elif mismatch == 'extra_key':
+        path = ssh_root / 'kaori-4.key'
+        path.touch(mode=0o600)
+    elif mismatch == 'missing_key':
+        keys[2].unlink()
+    else:
+        keys[2].chmod(0o644)
+    with inputs.stage_provision_runner_inputs(**params) as staged, pytest.raises(AutomationPilotDenied):
+        inputs.build_staged_provision_environment(staged, ssh=ssh)
