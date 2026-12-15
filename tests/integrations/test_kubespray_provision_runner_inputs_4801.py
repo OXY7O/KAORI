@@ -167,7 +167,9 @@ def test_pinned_runner_initialization_is_inert_and_rejects_ambient_environment(l
             monkeypatch.setenv(key, value)
         monkeypatch.setenv('SSH_AUTH_SOCK', '/untrusted/agent')
         with pytest.raises(AutomationPilotDenied):
-            inputs._initialize_staged_provision_runner(staged, snapshot=params['snapshot'], ssh=ssh, on_event=discard, cancel=cancelled)
+            inputs._initialize_staged_provision_runner(
+                staged, snapshot=params['snapshot'], ssh=ssh, on_event=discard, cancel=cancelled
+            )
         monkeypatch.delenv('SSH_AUTH_SOCK')
         runner = inputs._initialize_staged_provision_runner(
             staged, snapshot=params['snapshot'], ssh=ssh, on_event=discard, cancel=cancelled
@@ -181,5 +183,7 @@ def test_pinned_runner_initialization_is_inert_and_rejects_ambient_environment(l
         assert command[command.index('-i') + 1] == str(staged.inventory)
         assert runner.config.job_timeout == 3600
         assert runner.config.idle_timeout == 600
+        assert runner.config.fact_cache_type == 'memory'
+        assert 'ANSIBLE_CACHE_PLUGIN_CONNECTION' not in runner.config.env
         assert all(runner.config.env[key] == value for key, value in expected.items())
         assert 'SSH_AUTH_SOCK' not in runner.config.env

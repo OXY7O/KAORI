@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import os
 import stat
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
+from importlib import import_module
+from importlib.metadata import version
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import Literal
+from typing import Any, Literal
 
 from app.infrastructure_automation.ephemeral_ssh import (
     EphemeralSSHError,
@@ -19,6 +22,7 @@ from app.infrastructure_automation.ephemeral_ssh import (
 from app.infrastructure_automation.kubernetes.provision_inventory import _render_provision_inventory
 from app.infrastructure_automation.kubernetes.provision_runner_profile import (
     ProvisionRunnerProfile,
+    require_effective_provision_settings,
     write_provision_runner_profile,
 )
 from app.infrastructure_automation.kubernetes.provision_runtime_guard import build_provision_environment
@@ -108,4 +112,84 @@ def build_staged_provision_environment(
         _private(staged.inventory, directory=False)
         return environment
     except (OSError, UnicodeError, ValueError, TypeError, RuntimeError):
+        raise _deny() from None
+
+
+def _initialize_staged_provision_runner(
+    staged: StagedProvisionRunnerInputs,
+    *,
+    snapshot: Path,
+    ssh: EphemeralSSHFiles,
+    on_event: Callable[[dict[str, Any]], bool],
+    cancel: Callable[[], bool],
+) -> Any:
+    """Initialize inert Runner in a caller-owned disposable process.
+
+    The caller must independently admit the signed source, claim, target,
+    credentials and worker runtime and replace the process environment. This
+    internal configuration primitive must not start Runner or grant execution.
+    """
+    try:
+        expected_env = dict(build_staged_provision_environment(staged, ssh=ssh))
+        if (
+            os.geteuid() == 0
+            or dict(os.environ) != expected_env
+            or version('ansible-core') != '2.19.15'
+            or version('ansible-runner') != '2.4.3'
+            or cancel()
+        ):
+            raise _deny()
+        root = staged.inventory.parent
+        env = root / 'env'
+        _private(env, directory=True)
+        if (
+            staged.inventory != root / 'inventory.yaml'
+            or staged.profile.config != root / 'ansible.cfg'
+            or staged.profile.settings != env / 'settings'
+            or staged.profile.execution_authorized is not False
+            or {path.name for path in root.iterdir()} != {'inventory.yaml', 'ansible.cfg', 'env', 'home', 'local', 'tmp'}
+            or {path.name for path in env.iterdir()} != {'settings'}
+            or snapshot.resolve(strict=True) != snapshot
+            or snapshot.is_relative_to(root)
+            or root.is_relative_to(snapshot)
+        ):
+            raise _deny()
+        _private(staged.profile.config, directory=False)
+        _private(staged.profile.settings, directory=False)
+        playbook = snapshot / 'cluster.yml'
+        if playbook.resolve(strict=True) != playbook or not stat.S_ISREG(playbook.lstat().st_mode):
+            raise _deny()
+
+        def discard_event(event: dict[str, Any]) -> bool:
+            on_event(event)
+            return False
+
+        runner = import_module('ansible_runner.interface').init_runner(
+            private_data_dir=str(root),
+            project_dir=str(snapshot),
+            playbook='cluster.yml',
+            inventory=str(staged.inventory),
+            limit='k8s_cluster',
+            ident='native-kubespray-apply',
+            quiet=True,
+            suppress_env_files=True,
+            fact_cache_type='memory',
+            event_handler=discard_event,
+            cancel_callback=cancel,
+        )
+        config = runner.config
+        require_effective_provision_settings(config)
+        if (
+            runner.status != 'unstarted'
+            or config.cwd != str(snapshot)
+            or config.command != ['ansible-playbook', '-i', str(staged.inventory), '--limit', 'k8s_cluster', 'cluster.yml']
+            or config.fact_cache_type != 'memory'
+            or 'ANSIBLE_CACHE_PLUGIN_CONNECTION' in config.env
+            or any(config.env.get(key) != value for key, value in expected_env.items())
+            or cancel()
+        ):
+            raise _deny()
+        return runner
+    except Exception:
+        # Runner exceptions can contain environment, filesystem or credential details.
         raise _deny() from None
