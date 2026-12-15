@@ -1,0 +1,62 @@
+name: Kubespray isolated Runner composition QA
+on:
+  push:
+    branches:
+      - kaori/task-4801-runner-composition-qa-20261215
+permissions: {}
+jobs:
+  composition:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - name: Install exact-source qualification toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = OXY7O/KAORI
+          git init -q qa
+          cd qa
+          git fetch --quiet --depth=1 "https://github.com/$GITHUB_REPOSITORY.git" "$GITHUB_SHA"
+          git checkout --quiet --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          python3 -m venv "$RUNNER_TEMP/composed-venv"
+          . "$RUNNER_TEMP/composed-venv/bin/activate"
+          python -m pip install --quiet --disable-pip-version-check -r requirements/dev.txt -r requirements/automation-worker.txt
+      - name: Verify local-only success and partial failure under Linux supervision
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd qa
+          python_bin="$RUNNER_TEMP/composed-venv/bin/python"
+          uid_num="$(id -u)"
+          gid_num="$(id -g)"
+          test "$uid_num" != 0
+          namespace_script=$(cat <<'NAMESPACE_SCRIPT'
+          umount /dev/shm
+          mount -t tmpfs -o rw,nosuid,nodev,mode=1777,size=128m tmpfs /dev/shm
+          mount --bind "$(dirname "$3")" /usr/local/bin
+          mount -o remount,bind,ro /usr/local/bin
+          exec setpriv --reuid="$1" --regid="$2" --clear-groups \
+            --bounding-set=-all --inh-caps=-all --ambient-caps=-all --no-new-privs \
+            env -i PATH=/usr/bin:/bin LANG=C.UTF-8 HOME=/tmp "$3" -I -c \
+            'import runpy, sys; from pathlib import Path; sys.path.insert(0, str(Path.cwd())); runpy.run_path("tests/integrations/kubespray_apply_composition_probe_4801.py")["run_probe"](sys.argv[1])' "$4"
+          NAMESPACE_SCRIPT
+          )
+          for scenario in success negative; do
+            code=0
+            output=$(timeout --kill-after=5s 55s sudo -n unshare \
+              --mount --pid --net --fork --kill-child=SIGKILL --mount-proc \
+              /bin/sh -eu -c "$namespace_script" sh "$uid_num" "$gid_num" "$python_bin" "$scenario") || code=$?
+            printf '%s\n' "$output"
+            test "$code" = 0
+            expected=$(printf 'composed_%s_initialized\ncomposed_%s_qualified\n' "$scenario" "$scenario")
+            test "$output" = "$expected"
+          done
+      - name: Verify QA lint and formatting
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd qa
+          . "$RUNNER_TEMP/composed-venv/bin/activate"
+          ruff check tests/integrations/kubespray_apply_composition_probe_4801.py
+          ruff format --check tests/integrations/kubespray_apply_composition_probe_4801.py
