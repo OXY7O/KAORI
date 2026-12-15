@@ -1,0 +1,54 @@
+name: Kubespray one-use Apply claim PostgreSQL QA
+on:
+  push:
+    branches:
+      - kaori/task-4801-claim-postgresql-qa-20261215
+permissions: {}
+jobs:
+  claim:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: kaori_test
+        ports:
+          - 5432/tcp
+        options: --health-cmd "pg_isready -U postgres -d kaori_test" --health-interval 2s --health-timeout 3s --health-retries 20
+    steps:
+      - name: Exercise actual durable claim contention and rollback
+        shell: bash
+        env:
+          APP_ENV: testing
+          PORT: ${{ job.services.postgres.ports[5432] }}
+          TEST_SECRET_KEY: synthetic-claim-qa
+          SECRET_KEY: synthetic-claim-qa
+          KAORI_QA_POSTGRES_RUNTIME_ADMISSION: '1'
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = OXY7O/KAORI
+          git init -q qa
+          cd qa
+          git fetch --quiet --depth=1 "https://github.com/$GITHUB_REPOSITORY.git" "$GITHUB_SHA"
+          git checkout --quiet --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          python3 -m venv "$RUNNER_TEMP/kubespray-claim-venv"
+          . "$RUNNER_TEMP/kubespray-claim-venv/bin/activate"
+          python -m pip install --quiet --disable-pip-version-check -r requirements/dev.txt
+          export TEST_DATABASE_URL="postgresql://postgres:postgres@127.0.0.1:$PORT/kaori_test"
+          export DATABASE_URL="$TEST_DATABASE_URL"
+          python - <<'PY'
+          from app import create_app
+          from app.extensions.db import db
+
+          with create_app('testing').app_context():
+              assert db.engine.dialect.name == 'postgresql'
+              assert db.engine.url.host == '127.0.0.1'
+              db.create_all()
+          PY
+          python -m pytest -q -rA tests/integrations/test_kubespray_provision_launch_claim_4801.py | tee "$RUNNER_TEMP/claim-qa.log"
+          grep -q 'PASSED .*test_same_run_has_one_committed_claim_even_with_concurrent_delivery' "$RUNNER_TEMP/claim-qa.log"
+          grep -q 'PASSED .*test_revocation_after_staging_does_not_leave_consumption' "$RUNNER_TEMP/claim-qa.log"
+          ! grep -q 'SKIPPED ' "$RUNNER_TEMP/claim-qa.log"
