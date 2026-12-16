@@ -1,0 +1,59 @@
+name: Full Validation isolated browser QA
+on:
+  push:
+    branches:
+      - kaori/task-6353-validation-browser-qa-20261216
+permissions: {}
+jobs:
+  qa:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: kaori_test
+        ports:
+          - 5432/tcp
+        options: --health-cmd "pg_isready -U postgres -d kaori_test" --health-interval 2s --health-timeout 3s --health-retries 20
+    steps:
+      - name: Exercise exact held App source using local HTTP fixtures
+        shell: bash
+        env:
+          APP_ENV: testing
+          PORT: ${{ job.services.postgres.ports[5432] }}
+          TEST_SECRET_KEY: synthetic-ui-qa
+          SECRET_KEY: synthetic-ui-qa
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = OXY7O/KAORI
+          git init -q qa
+          cd qa
+          git fetch --quiet --depth=4 "https://github.com/$GITHUB_REPOSITORY.git" "$GITHUB_SHA"
+          git checkout --quiet --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git diff --name-only d24302c353a340ba7c29ce7164d10d50118bbe3c HEAD | paste -sd,)" = ".github/workflows/full-validation-isolated-browser-qa.yml,scripts/qa_full_validation_browser.py"
+          python3 -m venv "$RUNNER_TEMP/full-validation-venv"
+          . "$RUNNER_TEMP/full-validation-venv/bin/activate"
+          python -m pip install --quiet --disable-pip-version-check -r requirements/dev.txt
+          export TEST_DATABASE_URL="postgresql://postgres:postgres@127.0.0.1:$PORT/kaori_test"
+          export DATABASE_URL="$TEST_DATABASE_URL"
+          export INTEGRATION_CREDENTIAL_KEY="$(python -c 'from cryptography.fernet import Fernet; print(Fernet.generate_key().decode("ascii"))')"
+          printf '::add-mask::%s\n' "$INTEGRATION_CREDENTIAL_KEY"
+          python -m pytest -q -rA \
+            tests/contracts/design/test_application_shell_interaction_contract.py \
+            tests/contracts/integrations/test_ansible_configuration_automation_workspace_contract.py \
+            tests/contracts/integrations/test_ansible_source_posture_contract.py \
+            tests/contracts/integrations/test_provider_capability_registry_loading_contract.py \
+            tests/contracts/integrations/test_provider_detail_lifecycle_parity_contract.py \
+            tests/contracts/integrations/test_provider_capability_detail_alignment_contract.py \
+            tests/integrations/test_ansible_provider_registration_web.py | tee "$RUNNER_TEMP/full-validation-tests.log"
+          ! grep -q 'SKIPPED ' "$RUNNER_TEMP/full-validation-tests.log"
+          if command -v google-chrome >/dev/null; then
+            export KAORI_QA_CHROMIUM_PATH="$(command -v google-chrome)"
+          else
+            python -m playwright install --with-deps chromium
+          fi
+          python scripts/qa_full_validation_browser.py | tee "$RUNNER_TEMP/full-validation-browser.log"
+          test "$(grep -c '^PASS ' "$RUNNER_TEMP/full-validation-browser.log")" -eq 8
