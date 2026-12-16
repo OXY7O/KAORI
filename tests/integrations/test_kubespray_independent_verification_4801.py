@@ -545,3 +545,30 @@ def test_partial_or_ambiguous_registration_cannot_open_pilot_transport(provider,
     with pytest.raises(service.PilotVerificationDenied):
         service.observe_independent_pilot_api(connection, _INTENT)
     assert calls == []
+
+
+@pytest.mark.parametrize('namespace_matches', (True, False))
+def test_health_read_kernel_requires_exact_namespace_and_reobserves_readiness(provider, namespace_matches):
+    connection, _, _, _, _, _, calls = provider
+    client = service.build_kubernetes_client(connection)
+    pod, network = service.pilot_networks(_INTENT.pod_cidr, _INTENT.service_cidr)
+    kwargs = {
+        'core': client.core_api(),
+        'apps': client.apps_api(),
+        'version': client.version_api(),
+        'discovery': client.discovery_api(),
+        'expected': service._qualified_nodes(_INTENT),
+        'namespace_uid': _NAMESPACE if namespace_matches else _CLUSTER,
+        'pod_network': pod,
+        'service_network': network,
+    }
+    if not namespace_matches:
+        with pytest.raises(service.PilotVerificationDenied):
+            service._observe_pilot_health_reads(**kwargs)
+        assert not calls
+        return
+    result = service._observe_pilot_health_reads(**kwargs)
+    assert type(result) is tuple and len(result) == 3
+    assert all(len(value) == 64 and int(value, 16) >= 0 for value in result)
+    assert calls.count(('GET', '/readyz')) == 2
+    assert calls.count(('GET', '/readyz/etcd')) == 2
