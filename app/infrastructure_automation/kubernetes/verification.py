@@ -499,6 +499,54 @@ def _require_current_pilot_connection(
         raise _deny()
 
 
+def _observe_pilot_health_reads(
+    *,
+    core: Any,
+    apps: Any,
+    version: Any,
+    discovery: Any,
+    expected: dict[str, ExpectedPilotNode],
+    namespace_uid: str,
+    pod_network: IPv4Network,
+    service_network: IPv4Network,
+) -> tuple[str, str, str]:
+    """Check exact health via already-authorized clients without binding or writing a Cluster."""
+    uid = _namespace_uid(core)
+    if uid != namespace_uid:
+        raise _deny()
+    info = version.get_code(_request_timeout=_TIMEOUT)
+    if f'{info.major}.{info.minor}' != KUBESPRAY_KUBERNETES_MINOR:
+        raise _deny()
+    _require_ready_endpoint(core.api_client, '/readyz')
+    _require_ready_endpoint(core.api_client, '/readyz/etcd')
+    observed_nodes = core.list_node(limit=4, _request_timeout=_TIMEOUT)
+    nodes = _node_identity(observed_nodes, expected)
+    runtime = _node_runtime(observed_nodes, expected)
+    cp = next(node.name for node in expected.values() if node.role == 'control_plane')
+    for component in _CORE_COMPONENTS:
+        _core_component(core, component, cp)
+    desired_dns = _dns_ready(apps)
+    dns_endpoints = _dns_endpoint_identity(core, discovery, expected, desired_dns, pod_network, service_network)
+    # Re-observe exact identity and runtime, component health and DNS
+    # service endpoints, not stale Runner facts or deployment counts alone.
+    if _namespace_uid(core) != uid:
+        raise _deny()
+    observed_nodes = core.list_node(limit=4, _request_timeout=_TIMEOUT)
+    if _node_identity(observed_nodes, expected) != nodes or _node_runtime(observed_nodes, expected) != runtime:
+        raise _deny()
+    for component in _CORE_COMPONENTS:
+        _core_component(core, component, cp)
+    if (
+        _dns_ready(apps) != desired_dns
+        or _dns_endpoint_identity(core, discovery, expected, desired_dns, pod_network, service_network)
+        != dns_endpoints
+    ):
+        raise _deny()
+    _require_ready_endpoint(core.api_client, '/readyz')
+    _require_ready_endpoint(core.api_client, '/readyz/etcd')
+    return nodes, runtime, dns_endpoints
+
+
 def observe_independent_pilot_api(
     connection: KubernetesConnection,
     intent: PilotVerificationIntent,
@@ -537,39 +585,16 @@ def observe_independent_pilot_api(
             config = api.api_client.configuration
             if config.verify_ssl is not True or config.host != origin:
                 raise _deny()
-        uid = _namespace_uid(core)
-        if uid != intent.namespace_uid:
-            raise _deny()
-        info = version.get_code(_request_timeout=_TIMEOUT)
-        if f'{info.major}.{info.minor}' != KUBESPRAY_KUBERNETES_MINOR:
-            raise _deny()
-        _require_ready_endpoint(core.api_client, '/readyz')
-        _require_ready_endpoint(core.api_client, '/readyz/etcd')
-        observed_nodes = core.list_node(limit=4, _request_timeout=_TIMEOUT)
-        nodes = _node_identity(observed_nodes, expected)
-        runtime = _node_runtime(observed_nodes, expected)
-        cp = next(node.name for node in expected.values() if node.role == 'control_plane')
-        for component in _CORE_COMPONENTS:
-            _core_component(core, component, cp)
-        desired_dns = _dns_ready(apps)
-        dns_endpoints = _dns_endpoint_identity(core, discovery, expected, desired_dns, pod_network, service_network)
-        # Re-observe exact identity and runtime, component health and DNS
-        # service endpoints, not stale Runner facts or deployment counts alone.
-        if _namespace_uid(core) != uid:
-            raise _deny()
-        observed_nodes = core.list_node(limit=4, _request_timeout=_TIMEOUT)
-        if _node_identity(observed_nodes, expected) != nodes or _node_runtime(observed_nodes, expected) != runtime:
-            raise _deny()
-        for component in _CORE_COMPONENTS:
-            _core_component(core, component, cp)
-        if (
-            _dns_ready(apps) != desired_dns
-            or _dns_endpoint_identity(core, discovery, expected, desired_dns, pod_network, service_network)
-            != dns_endpoints
-        ):
-            raise _deny()
-        _require_ready_endpoint(core.api_client, '/readyz')
-        _require_ready_endpoint(core.api_client, '/readyz/etcd')
+        nodes, runtime, dns_endpoints = _observe_pilot_health_reads(
+            core=core,
+            apps=apps,
+            version=version,
+            discovery=discovery,
+            expected=expected,
+            namespace_uid=intent.namespace_uid,
+            pod_network=pod_network,
+            service_network=service_network,
+        )
         _require_current_pilot_connection(
             connection, intent.cluster_id, target, origin, (core, apps, version, discovery)
         )
@@ -577,7 +602,7 @@ def observe_independent_pilot_api(
             {
                 'schema': 'kaori.kubespray.native_cluster_identity.v2',
                 'cluster_id': connection.cluster_id,
-                'namespace_uid': uid,
+                'namespace_uid': intent.namespace_uid,
                 'kubernetes_connection_id': target[0],
                 'integration_instance_id': target[1],
                 'primary_binding_id': target[2],
