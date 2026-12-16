@@ -639,3 +639,26 @@ def test_concurrent_preregistration_commits_exactly_one_cluster_and_receipt(prep
         ).all()
         assert len(clusters) == len(audits) == 1
         assert audits[0].metadata_json['cluster_id'] == clusters[0].id
+
+
+def test_receipt_audit_denies_snapshot_isolation_without_durable_unique_constraint(prepared_claim):
+    from app.infrastructure_automation.kubernetes import verification_evidence
+    from app.kubernetes.cluster import service as cluster_service
+
+    app, current, _, permit = prepared_claim
+    with app.app_context(), db.session.begin():
+        db.session.connection().exec_driver_sql('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ')
+        cluster = cluster_service._stage_cluster_registration(
+            name=f'qa-repeatable-{uuid4()}',
+            environment='laboratory',
+            kubeconfig='clusters: [{cluster: {server: "https://kubespray-consumption.invalid:6443"}}]',
+        )
+        db.session.flush()
+        with pytest.raises(verification_evidence.VerificationEvidenceDenied):
+            verification_evidence.stage_preregistration_consumption_audit(
+                run_public_id=current.run_public_id,
+                actor_id=permit.grant.approved_by,
+                receipt_fingerprint='9' * 64,
+                cluster_id=cluster.id,
+            )
+        db.session.rollback()
