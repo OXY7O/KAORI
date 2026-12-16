@@ -7,13 +7,18 @@ or IntegrationBinding creation is accepted as verification.
 
 from __future__ import annotations
 
+import json
 import re
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
+from hashlib import sha256
 from ipaddress import IPv4Address, IPv4Network
 from typing import Any
 from uuid import UUID
 
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+
+from app.common.credential_version_proof import canonical_statement, verify_statement
 from app.infrastructure_automation.kubernetes.inventory_document import digest, pilot_networks
 from app.infrastructure_automation.kubernetes.kubespray_preflight import KUBESPRAY_KUBERNETES_MINOR
 from app.infrastructure_automation.kubernetes.verification_target import canonical_pilot_target
@@ -112,6 +117,66 @@ def _uuid(value: object) -> bool:
         return str(UUID(value)) == value
     except ValueError:
         return False
+
+
+def verify_preregistration_identity(
+    statement: bytes,
+    *,
+    signature: bytes,
+    verification_key: Ed25519PublicKey,
+    current: dict[str, str],
+    now: datetime,
+) -> str | None:
+    """Verify offline identity metadata against independently trusted current values.
+
+    Internal callers must resolve the signer and current scope independently.
+    A successful match is not registration, replay prevention, or I/O authority.
+    """
+    digests = ('plan', 'claim', 'runtime', 'origin', 'ca', 'credential')
+    identifiers = ('run', 'namespace')
+    if (
+        type(statement) is not bytes
+        or not 0 < len(statement) <= 2048
+        or type(now) is not datetime
+        or now.tzinfo is not UTC
+        or type(current) is not dict
+        or set(current) != {*digests, *identifiers}
+        or any(type(current[k]) is not str or _HEX.fullmatch(current[k]) is None for k in digests)
+        or any(not _uuid(current[k]) or UUID(current[k]).int == 0 for k in identifiers)
+    ):
+        return None
+    try:
+        payload = json.loads(statement.decode('ascii'))
+        if type(payload) is not dict:
+            return None
+        issued_at = datetime.fromisoformat(payload['issued_at'])
+        expires_at = datetime.fromisoformat(payload['expires_at'])
+        if (
+            issued_at.tzinfo is not UTC
+            or expires_at.tzinfo is not UTC
+            or not timedelta(0) < expires_at - issued_at <= timedelta(minutes=5)
+        ):
+            return None
+        expected = canonical_statement(
+            {
+                'schema': 'kaori.kubespray.preregistration_identity.v1',
+                'scope': current,
+                'issued_at': issued_at.isoformat(),
+                'expires_at': expires_at.isoformat(),
+            }
+        )
+        if statement != expected or not verify_statement(
+            expected,
+            issued_at=issued_at,
+            expires_at=expires_at,
+            signature=signature,
+            verification_key=verification_key,
+            now=now,
+        ):
+            return None
+        return sha256(expected).hexdigest()
+    except (KeyError, TypeError, ValueError, RecursionError):
+        return None
 
 
 def _qualified_nodes(intent: PilotVerificationIntent) -> dict[str, ExpectedPilotNode]:
