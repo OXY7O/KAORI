@@ -1,0 +1,2 @@
+# Opt-in Kubespray syntax parity; separate from the read-only facts worker.
+ansible==12.3.0
