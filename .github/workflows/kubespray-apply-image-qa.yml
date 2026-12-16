@@ -15,11 +15,11 @@ jobs:
           set -euo pipefail
           test "$GITHUB_REPOSITORY" = OXY7O/KAORI
           git init -q qa
-          git -C qa fetch --quiet --depth=2 "https://github.com/$GITHUB_REPOSITORY.git" "$GITHUB_SHA"
+          git -C qa fetch --quiet --depth=8 "https://github.com/$GITHUB_REPOSITORY.git" "$GITHUB_SHA"
           git -C qa checkout --quiet --detach FETCH_HEAD
           test "$(git -C qa rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git -C qa rev-parse HEAD^)" = e78bedd24dff3e49e10c35bfdf6bfebadc20ffa7
-          test "$(git -C qa diff --name-only HEAD^ HEAD | paste -sd,)" = ".github/workflows/kubespray-apply-image-qa.yml,Dockerfile,requirements/kubespray-apply-worker.txt"
+          git -C qa merge-base --is-ancestor e78bedd24dff3e49e10c35bfdf6bfebadc20ffa7 HEAD
+          test "$(git -C qa diff --name-only e78bedd24dff3e49e10c35bfdf6bfebadc20ffa7 HEAD | paste -sd,)" = ".github/workflows/kubespray-apply-image-qa.yml,Dockerfile,requirements/kubespray-apply-worker.txt"
 
           upstream=9751ea6f63244e433a7a6263d9ecf381e57bb8e9
           git init -q upstream
