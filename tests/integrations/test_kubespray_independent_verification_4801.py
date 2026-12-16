@@ -573,6 +573,7 @@ def test_health_read_kernel_requires_exact_namespace_and_reobserves_readiness(pr
     assert calls.count(('GET', '/readyz')) == 2
     assert calls.count(('GET', '/readyz/etcd')) == 2
 
+
 @pytest.mark.parametrize('drift', ('namespace', 'etcd'))
 def test_observer_never_returns_evidence_after_late_api_identity_or_health_drift(provider, drift):
     connection, core, _, namespace, _, api_client, calls = provider
@@ -604,9 +605,29 @@ def test_observer_never_returns_evidence_after_late_api_identity_or_health_drift
     assert calls.count(('GET', '/readyz')) == (1 if drift == 'namespace' else 2)
     assert calls.count(('GET', '/readyz/etcd')) == (1 if drift == 'namespace' else 2)
 
+
 @pytest.mark.parametrize(
     'change',
-    ('none', 'plan', 'run', 'claim', 'runtime', 'origin', 'ca', 'namespace', 'credential', 'signer', 'expiry'),
+    (
+        'none',
+        'plan',
+        'run',
+        'claim',
+        'runtime',
+        'origin',
+        'ca',
+        'namespace',
+        'credential',
+        'signer',
+        'expiry',
+        'noncanonical',
+        'unknown_field',
+        'duplicate_field',
+        'malformed',
+        'oversized',
+        'long_lived',
+        'future',
+    ),
 )
 def test_preregistration_identity_receipt_matches_independent_pin_and_exact_run(change):
     from datetime import UTC, datetime, timedelta
@@ -618,6 +639,10 @@ def test_preregistration_identity_receipt_matches_independent_pin_and_exact_run(
     now = datetime(2026, 12, 16, 3, 30, tzinfo=UTC)
     issued = now - timedelta(seconds=30)
     expires = now + timedelta(seconds=30)
+    if change == 'long_lived':
+        expires = now + timedelta(minutes=6)
+    elif change == 'future':
+        issued = now + timedelta(seconds=1)
     scope = {
         'plan': 'a' * 64,
         'run': _CLUSTER,
@@ -638,6 +663,16 @@ def test_preregistration_identity_receipt_matches_independent_pin_and_exact_run(
             'expires_at': expires.isoformat(),
         }
     )
+    if change == 'noncanonical':
+        statement += b' '
+    elif change == 'unknown_field':
+        statement = b'{"extra":true,' + statement[1:]
+    elif change == 'duplicate_field':
+        statement = b'{"schema":"kaori.kubespray.preregistration_identity.v1",' + statement[1:]
+    elif change == 'malformed':
+        statement = b'{'
+    elif change == 'oversized':
+        statement += b' ' * 2048
     current = dict(scope)
     if change in current:
         current[change] = '00000000-0000-4000-8000-000000000003' if change in ('run', 'namespace') else '1' * 64
