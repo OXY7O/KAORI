@@ -6,7 +6,7 @@ import re
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import select, text
 
 from app.access.scope_policy import lock_explicit_permissions
 from app.common.job_execution_contract import KUBESPRAY_APPLY_OPERATION
@@ -72,7 +72,11 @@ def stage_preregistration_consumption_audit(
     ):
         raise _deny()
     session = db.session()
-    if not session.in_transaction() or session.get_bind().dialect.name != 'postgresql':
+    if (
+        not session.in_transaction()
+        or session.get_bind().dialect.name != 'postgresql'
+        or session.execute(text('SHOW transaction_isolation')).scalar_one() != 'read committed'
+    ):
         raise _deny()
     run = session.scalar(
         select(JobExecution)
