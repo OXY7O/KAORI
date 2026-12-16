@@ -9,11 +9,13 @@ from datetime import UTC, datetime
 from hashlib import sha256
 from typing import Literal
 
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.common.credential_version_proof import canonical_statement
 from app.extensions.db import db
+from app.infrastructure_automation.kubernetes import verification
 from app.infrastructure_automation.kubernetes.plan_approval import review_current_plan_acknowledgement
 from app.infrastructure_automation.kubernetes.provision_access_binding import (
     ProvisionAccessBinding,
@@ -78,6 +80,41 @@ def read_preregistration_claim_scope(
     except SQLAlchemyError:
         return None
     return evidence.binding.plan_fingerprint, evidence.binding.run_public_id, evidence.claim.fingerprint
+
+
+def read_claim_bound_api_identity(
+    evidence: CommittedProvisionEvidence,
+    *,
+    task_id: str,
+    statement: bytes,
+    signature: bytes,
+    verification_key: Ed25519PublicKey,
+    independently_resolved_identity: dict[str, str],
+) -> str | None:
+    """Correlate offline evidence, never select a signer or authorize provider I/O.
+
+    The internal caller must qualify the signer and identity from independent
+    authorities, rederive the Run binding, and enforce freshness at use.
+    """
+    if type(independently_resolved_identity) is not dict:
+        return None
+    identity = independently_resolved_identity.copy()
+    if set(identity) != {'runtime', 'origin', 'ca', 'namespace', 'credential'}:
+        return None
+    first = read_preregistration_claim_scope(evidence, task_id=task_id)
+    if first is None:
+        return None
+    plan, run, claim = first
+    receipt = verification.verify_preregistration_identity(
+        statement,
+        signature=signature,
+        verification_key=verification_key,
+        current={**identity, 'plan': plan, 'run': run, 'claim': claim},
+        now=datetime.now(UTC),
+    )
+    if receipt is None or read_preregistration_claim_scope(evidence, task_id=task_id) != first:
+        return None
+    return receipt
 
 
 def _live(expiry: datetime, now: datetime) -> bool:
