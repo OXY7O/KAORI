@@ -467,3 +467,73 @@ def test_preregistration_uses_only_a_current_committed_apply_claim(prepared_clai
         assert not db.session().in_transaction()
         with db.session.begin():
             assert len(_audit(current)) == (0 if state == 'rolled_back' else 1)
+
+
+@pytest.mark.parametrize('state', ('current', 'different_run', 'cancelled_after_signature'))
+def test_signed_api_pin_is_bound_to_current_persisted_apply_claim(prepared_claim, monkeypatch, state):
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+    from app.common.credential_version_proof import canonical_statement
+    from app.infrastructure_automation.kubernetes import provision_admission_readback as admission
+    from app.infrastructure_automation.kubernetes import verification
+    from app.infrastructure_automation.kubernetes.provision_launch_coordinator import CommittedProvisionEvidence
+
+    app, current, task_id, permit = prepared_claim
+    with app.app_context():
+        with db.session.begin():
+            claim = service._stage_provision_launch_claim(
+                current=current, task_id=task_id, expected_approver=permit.grant.approved_by
+            )
+        assert claim is not None
+        evidence = CommittedProvisionEvidence(claim, current, permit)
+        identity = {
+            'runtime': '3' * 64,
+            'origin': '4' * 64,
+            'ca': '5' * 64,
+            'namespace': str(uuid4()),
+            'credential': '6' * 64,
+        }
+        now = datetime.now(UTC)
+        private_key = Ed25519PrivateKey.generate()
+        statement = canonical_statement(
+            {
+                'schema': 'kaori.kubespray.preregistration_identity.v1',
+                'scope': {
+                    **identity,
+                    'plan': current.plan_fingerprint,
+                    'run': str(uuid4()) if state == 'different_run' else current.run_public_id,
+                    'claim': claim.fingerprint,
+                },
+                'issued_at': (now - timedelta(seconds=1)).isoformat(),
+                'expires_at': (now + timedelta(seconds=30)).isoformat(),
+            }
+        )
+        real_verify = verification.verify_preregistration_identity
+
+        def verify(*args, **kwargs):
+            receipt = real_verify(*args, **kwargs)
+            if receipt is not None and state == 'cancelled_after_signature':
+                with db.session.begin():
+                    db.session.execute(
+                        update(JobExecution)
+                        .where(JobExecution.public_id == current.run_public_id)
+                        .values(cancel_requested_at=datetime.now(UTC))
+                    )
+            return receipt
+
+        monkeypatch.setattr(verification, 'verify_preregistration_identity', verify)
+        receipt = admission.read_claim_bound_api_identity(
+            evidence,
+            task_id=task_id,
+            statement=statement,
+            signature=private_key.sign(statement),
+            verification_key=private_key.public_key(),
+            independently_resolved_identity=identity,
+        )
+        if state == 'current':
+            assert type(receipt) is str and len(receipt) == 64
+        else:
+            assert receipt is None
+        assert not db.session().in_transaction()
+        with db.session.begin():
+            assert len(_audit(current)) == 1
