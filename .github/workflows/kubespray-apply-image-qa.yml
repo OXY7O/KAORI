@@ -55,7 +55,14 @@ jobs:
 
           baseline=kaori-kubespray-syntax:baseline
           experiment=kaori-kubespray-syntax:distribution
-          trap 'docker image rm "$baseline" "$experiment" >/dev/null 2>&1 || true' EXIT
+          builder=kaori-apply-oci-qa
+          bundle="$(mktemp -d "$RUNNER_TEMP/kaori-oci.XXXXXX")"
+          cleanup() {
+            docker image rm "$baseline" "$experiment" >/dev/null 2>&1 || true
+            docker buildx rm "$builder" >/dev/null 2>&1 || true
+            rm -rf -- "$bundle"
+          }
+          trap cleanup EXIT
           docker build --target automation-worker --tag "$baseline" qa
           run_syntax() {
             docker run --rm --network=none --read-only --tmpfs /tmp:rw,noexec,nosuid,nodev,size=32m \
@@ -65,7 +72,13 @@ jobs:
               --workdir /src --env HOME=/tmp --env ANSIBLE_CONFIG=/fixture/ansible.cfg \
               --entrypoint ansible-playbook "$1" --syntax-check -i /fixture/hosts.yaml cluster.yml
           }
-          docker build --target automation-kubespray-worker --tag "$experiment" qa
+          docker buildx create --name "$builder" --driver docker-container
+          docker buildx build --builder "$builder" --platform linux/amd64 --provenance=false --sbom=false \
+            --target automation-kubespray-worker --tag "$experiment" \
+            --output "type=oci,dest=$bundle/apply.oci.tar" \
+            --output "type=docker,dest=$bundle/apply.docker.tar" qa
+          docker load --input "$bundle/apply.docker.tar"
+          rm -- "$bundle/apply.docker.tar"
           test "$(docker image inspect --format '{{.Config.User}}' "$baseline")" = kaori
           test "$(docker image inspect --format '{{.Config.User}}' "$experiment")" = kaori
           docker image inspect --format '{{json .Config.Cmd}}' "$baseline" | grep -q '"--queues=automation"'
@@ -163,3 +176,44 @@ jobs:
           assert not root.exists()
           print("kaori_staged_runner_workspace_removed")
           RUNNER_QA
+
+          loaded_config="$(docker image inspect --format '{{.Id}}' "$experiment")"
+          python3 - "$bundle/apply.oci.tar" "$loaded_config" <<'OCI_QA'
+          import hashlib
+          import json
+          import re
+          import sys
+          import tarfile
+
+          path, expected_config = sys.argv[1:]
+          with tarfile.open(path, "r") as archive:
+              def read_descriptor(item, parse=False):
+                  identity = item["digest"]
+                  assert re.fullmatch(r"sha256:[0-9a-f]{64}", identity)
+                  member = archive.getmember("blobs/sha256/" + identity.split(":", 1)[1])
+                  assert member.isfile() and member.size == item["size"]
+                  with archive.extractfile(member) as stream:
+                      if parse:
+                          assert member.size <= 1024 * 1024
+                          data = stream.read()
+                          checksum = hashlib.sha256(data).hexdigest()
+                      else:
+                          checksum = hashlib.file_digest(stream, "sha256").hexdigest()
+                  assert identity == "sha256:" + checksum
+                  return json.loads(data) if parse else None
+
+              index = json.load(archive.extractfile("index.json"))
+              assert index["schemaVersion"] == 2
+              (descriptor,) = index["manifests"]
+              assert descriptor["mediaType"] == "application/vnd.oci.image.manifest.v1+json"
+              manifest = read_descriptor(descriptor, parse=True)
+              assert manifest["schemaVersion"] == 2 and manifest["layers"]
+              assert manifest["config"]["digest"] == expected_config
+              config = read_descriptor(manifest["config"], parse=True)
+              assert config["os"] == "linux" and config["architecture"] == "amd64"
+              for layer in manifest["layers"]:
+                  read_descriptor(layer)
+              print("isolated_apply_oci_manifest=" + descriptor["digest"])
+              print("isolated_apply_loaded_config=" + expected_config)
+              print("isolated_apply_oci_checksums_verified_no_publish")
+          OCI_QA
