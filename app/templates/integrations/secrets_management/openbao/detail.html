@@ -38,8 +38,10 @@
                     <p class="{{ table_ui.block_description_classes() }}">Committed provider observations; not secret or issuer authority.</p>
                 </div>
             </header>
+            {% set health_label = (row.integration_instance.health_status or 'unknown')|replace('_', ' ')|title %}
+            {% set readiness_label = (row.integration_instance.readiness_status or 'validation_required')|replace('_', ' ')|title %}
             <dl class="grid gap-4 p-5 sm:grid-cols-2">
-                {% for label, value in [("Provider", "OpenBao"), ("Ownership", row.ownership|title), ("Version", row.detected_version or "Unknown"), ("Health", row.integration_instance.health_status or "Unknown"), ("Readiness", row.integration_instance.readiness_status or "Validation required"), ("Last Validation", row.last_validated_at|user_datetime if row.last_validated_at else "Not validated"), ("Credential Authority", "Pending independent qualification")] %}
+                {% for label, value in [("Provider", "OpenBao"), ("Ownership", row.ownership|title), ("Version", row.detected_version or "Unknown"), ("Health", health_label), ("Readiness", readiness_label), ("Last Validation", row.last_validated_at|user_datetime if row.last_validated_at else "Not validated"), ("Credential Authority", "Pending independent qualification")] %}
                     <div>
                         <dt class="text-xs text-content-muted">{{ label }}</dt>
                         <dd class="mt-1 text-sm font-semibold text-content-primary">
@@ -54,7 +56,11 @@
             <div class="flex flex-wrap items-center gap-3 border-t border-outline-subtle p-5"
                  id="runtime">
                 {% if active.full_validation or active.runtime_refresh %}
-                    <p class="text-sm text-content-secondary" role="status">Observation in progress. Refresh this page after the worker completes.</p>
+                    <p class="text-sm text-content-secondary" role="status">
+                        {% if active.full_validation %}Full Validation in progress.{% endif %}
+                        {% if active.runtime_refresh %}Runtime Refresh in progress.{% endif %}
+                        Refresh this page after the worker completes.
+                    </p>
                 {% endif %}
                 {% for operation, label in [("validate", "Run Full Validation"), ("refresh", "Runtime Refresh")] %}
                     <form method="post"
