@@ -432,3 +432,38 @@ def test_combined_readback_owns_fresh_access_transactions_between_claim_checks(p
             assert result.credentials_authorized is False and result.execution_authorized is False
         assert len(access_transactions) == 2 and access_transactions[0] is not access_transactions[1]
         assert not db.session().in_transaction()
+
+
+@pytest.mark.parametrize('state', ('current', 'cancelled', 'expired', 'rolled_back', 'wrong_attempt'))
+def test_preregistration_uses_only_a_current_committed_apply_claim(prepared_claim, state):
+    from app.infrastructure_automation.kubernetes import provision_admission_readback as admission
+    from app.infrastructure_automation.kubernetes.provision_launch_coordinator import CommittedProvisionEvidence
+
+    app, current, task_id, permit = prepared_claim
+    with app.app_context():
+        with db.session.begin():
+            claim = service._stage_provision_launch_claim(
+                current=current, task_id=task_id, expected_approver=permit.grant.approved_by
+            )
+            assert claim is not None
+            if state == 'rolled_back':
+                db.session.rollback()
+        changes = {
+            'cancelled': {'cancel_requested_at': datetime.now(UTC)},
+            'expired': {'expires_at': datetime.now(UTC) - timedelta(seconds=1)},
+            'wrong_attempt': {'attempt_count': 0},
+        }
+        if state in changes:
+            with db.session.begin():
+                db.session.execute(
+                    update(JobExecution).where(JobExecution.public_id == current.run_public_id).values(**changes[state])
+                )
+        evidence = CommittedProvisionEvidence(claim, current, permit)
+        actual = admission.read_preregistration_claim_scope(evidence, task_id=task_id)
+        if state == 'current':
+            assert actual == (current.plan_fingerprint, current.run_public_id, claim.fingerprint)
+        else:
+            assert actual is None
+        assert not db.session().in_transaction()
+        with db.session.begin():
+            assert len(_audit(current)) == (0 if state == 'rolled_back' else 1)
