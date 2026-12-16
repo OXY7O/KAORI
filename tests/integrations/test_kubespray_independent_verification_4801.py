@@ -603,3 +603,52 @@ def test_observer_never_returns_evidence_after_late_api_identity_or_health_drift
 
     assert calls.count(('GET', '/readyz')) == (1 if drift == 'namespace' else 2)
     assert calls.count(('GET', '/readyz/etcd')) == (1 if drift == 'namespace' else 2)
+
+@pytest.mark.parametrize(
+    'change',
+    ('none', 'plan', 'run', 'claim', 'runtime', 'origin', 'ca', 'namespace', 'credential', 'signer', 'expiry'),
+)
+def test_preregistration_identity_receipt_matches_independent_pin_and_exact_run(change):
+    from datetime import UTC, datetime, timedelta
+
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+    from app.common.credential_version_proof import canonical_statement
+
+    now = datetime(2026, 12, 16, 3, 30, tzinfo=UTC)
+    issued = now - timedelta(seconds=30)
+    expires = now + timedelta(seconds=30)
+    scope = {
+        'plan': 'a' * 64,
+        'run': _CLUSTER,
+        'claim': 'b' * 64,
+        'runtime': 'c' * 64,
+        'origin': 'd' * 64,
+        'ca': 'e' * 64,
+        'namespace': _NAMESPACE,
+        'credential': 'f' * 64,
+    }
+    independent_key = Ed25519PrivateKey.generate()
+    signer = Ed25519PrivateKey.generate() if change == 'signer' else independent_key
+    statement = canonical_statement(
+        {
+            'schema': 'kaori.kubespray.preregistration_identity.v1',
+            'scope': scope,
+            'issued_at': issued.isoformat(),
+            'expires_at': expires.isoformat(),
+        }
+    )
+    current = dict(scope)
+    if change in current:
+        current[change] = '00000000-0000-4000-8000-000000000003' if change in ('run', 'namespace') else '1' * 64
+    receipt = service.verify_preregistration_identity(
+        statement,
+        signature=signer.sign(statement),
+        verification_key=independent_key.public_key(),
+        current=current,
+        now=expires if change == 'expiry' else now,
+    )
+    if change == 'none':
+        assert type(receipt) is str and len(receipt) == 64
+    else:
+        assert receipt is None
