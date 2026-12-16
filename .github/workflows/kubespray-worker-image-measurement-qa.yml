@@ -1,0 +1,46 @@
+name: Kubespray Worker Image Measurement QA
+on:
+  push:
+    branches:
+      - kaori/task-4801-worker-image-measurement-qa-20261216
+permissions: {}
+jobs:
+  local-measurement:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Build and inspect isolated local worker image without starting Celery
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = OXY7O/KAORI
+          git init -q qa
+          cd qa
+          git fetch --quiet --depth=2 "https://github.com/$GITHUB_REPOSITORY.git" "$GITHUB_SHA"
+          git checkout --quiet --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD^)" = e78bedd24dff3e49e10c35bfdf6bfebadc20ffa7
+          test "$(git diff --name-only HEAD^ HEAD)" = .github/workflows/kubespray-worker-image-measurement-qa.yml
+          image=kaori-kubespray-measurement:local
+          trap 'docker image rm "$image" >/dev/null 2>&1 || true' EXIT
+          docker build --target automation-worker --tag "$image" .
+          local_id="$(docker image inspect --format '{{.Id}}' "$image")"
+          [[ "$local_id" =~ ^sha256:[0-9a-f]{64}$ ]]
+          test "$(docker image inspect --format '{{.Config.User}}' "$image")" = kaori
+          docker run --rm --interactive --network=none --read-only --tmpfs /tmp:rw,noexec,nosuid,nodev,size=8m \
+            --cap-drop=ALL --security-opt=no-new-privileges --entrypoint python "$local_id" - <<'PY'
+          import os
+          from importlib.metadata import PackageNotFoundError, version
+
+          assert os.geteuid() != 0
+          for package, expected in (("ansible-core", "2.19.15"), ("ansible-runner", "2.4.3")):
+              assert version(package) == expected
+              print(f"{package}={expected}")
+          try:
+              distribution = version("ansible")
+          except PackageNotFoundError:
+              distribution = "not_installed"
+          print(f"ansible_distribution={distribution}")
+          PY
+          printf 'local_image_configuration_id=%s\n' "$local_id"
+          printf '%s\n' 'local_measurement_only_no_registry_no_runtime_admission'
