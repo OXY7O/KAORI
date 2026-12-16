@@ -105,3 +105,61 @@ jobs:
           METADATA
           run_syntax "$experiment"
           echo 'separate_apply_image_syntax_pass_no_apply'
+          docker run --rm --interactive --network=none --read-only \
+            --tmpfs /tmp:rw,noexec,nosuid,nodev,size=32m \
+            --cap-drop=ALL --security-opt=no-new-privileges \
+            --mount "type=bind,src=$PWD/upstream,dst=/src,readonly" \
+            --env HOME=/tmp --entrypoint python "$experiment" - <<'RUNNER_QA'
+          import json
+          import os
+          import subprocess
+          from pathlib import Path
+
+          from ansible_runner.config.runner import RunnerConfig
+          from app.infrastructure_automation.kubernetes.provision_runner_inputs import stage_provision_runner_inputs
+          from app.infrastructure_automation.kubernetes.provision_runner_profile import require_effective_provision_settings
+          from app.infrastructure_automation.kubernetes.verification import ExpectedPilotNode
+          from app.infrastructure_automation.remote_preflight_facts import RemoteFactsTarget
+
+          assert os.geteuid() != 0
+          roles = ("control_plane", "worker", "worker")
+          targets = tuple(RemoteFactsTarget(f"kaori-{i}", f"00000000-0000-4000-8000-{i:012d}", role)
+                          for i, role in enumerate(roles, 1))
+          nodes = tuple(ExpectedPilotNode(target.asset_id, f"node-{i}", f"172.19.30.{i}", target.role)
+                        for i, target in enumerate(targets, 1))
+          source = Path("/src")
+          with stage_provision_runner_inputs(
+              snapshot=source, targets=targets, nodes=nodes,
+              pod_cidr="10.233.64.0/18", service_cidr="10.233.0.0/18",
+          ) as staged:
+              root = staged.inventory.parent
+              env = {
+                  "HOME": str(root / "home"),
+                  "ANSIBLE_LOCAL_TEMP": str(root / "local"),
+                  "TMPDIR": str(root / "tmp"),
+                  "ANSIBLE_CONFIG": str(staged.profile.config),
+              }
+              assert staged.execution_authorized is False
+              data = json.loads(staged.inventory.read_text(encoding="ascii"))["all"]
+              assert set(data["hosts"]) == {"kaori-1", "kaori-2", "kaori-3"}
+              assert set(data["children"]["kube_control_plane"]["hosts"]) == {"kaori-1"}
+              assert set(data["children"]["kube_node"]["hosts"]) == {"kaori-2", "kaori-3"}
+              cfg = RunnerConfig(
+                  private_data_dir=str(root), project_dir=str(source), playbook=staged.profile.playbook,
+                  inventory=str(staged.inventory), limit=staged.profile.limit, envvars=env,
+              )
+              cfg.prepare()
+              require_effective_provision_settings(cfg)
+              command = list(cfg.command)
+              assert len(command) == 6 and command[0] == "ansible-playbook" and command[-1] == "cluster.yml"
+              assert command[command.index("-i") + 1] == str(staged.inventory)
+              assert command[command.index("--limit") + 1] == "k8s_cluster"
+              assert Path(cfg.cwd) == source
+              assert cfg.env["ANSIBLE_CONFIG"] == str(staged.profile.config)
+              assert "SSH_AUTH_SOCK" not in cfg.env
+              for flag in ("--syntax-check", "--list-hosts"):
+                  subprocess.run([*command, flag], cwd=cfg.cwd, env=cfg.env, check=True, timeout=60)
+              print("kaori_staged_inventory_runner_syntax_and_hostlist_pass_no_apply")
+          assert not root.exists()
+          print("kaori_staged_runner_workspace_removed")
+          RUNNER_QA
