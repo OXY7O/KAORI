@@ -589,3 +589,53 @@ def test_preregistration_receipt_audit_is_atomic_with_canonical_rows(prepared_cl
         if persist:
             with db.session.begin(), pytest.raises(verification_evidence.VerificationEvidenceDenied):
                 verification_evidence.stage_preregistration_consumption_audit(**kwargs)
+
+
+def test_concurrent_preregistration_commits_exactly_one_cluster_and_receipt(prepared_claim):
+    from sqlalchemy.orm import Session
+
+    from app.infrastructure_automation.kubernetes import verification_evidence
+    from app.kubernetes.cluster import service as cluster_service
+    from app.models.cluster import Cluster
+
+    app, current, _, permit = prepared_claim
+    barrier = Barrier(2, timeout=10)
+    names = [f'qa-contention-{uuid4()}' for _ in range(2)]
+
+    def register(name):
+        with app.app_context():
+            try:
+                with db.session.begin():
+                    mode = db.session.connection().exec_driver_sql('SHOW transaction_isolation').scalar_one()
+                    assert mode == 'read committed'
+                    cluster = cluster_service._stage_cluster_registration(
+                        name=name,
+                        environment='laboratory',
+                        kubeconfig='clusters: [{cluster: {server: "https://kubespray-consumption.invalid:6443"}}]',
+                    )
+                    db.session.flush()
+                    barrier.wait()
+                    verification_evidence.stage_preregistration_consumption_audit(
+                        run_public_id=current.run_public_id,
+                        actor_id=permit.grant.approved_by,
+                        receipt_fingerprint='9' * 64,
+                        cluster_id=cluster.id,
+                    )
+                return True
+            except verification_evidence.VerificationEvidenceDenied:
+                return False
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(register, names))
+    assert sorted(results) == [False, True]
+    with app.app_context(), Session(db.engine) as independent:
+        clusters = independent.scalars(select(Cluster).where(Cluster.name.in_(names))).all()
+        audits = independent.scalars(
+            select(AuditEvent).where(
+                AuditEvent.target_type == 'job_execution',
+                AuditEvent.target_id == current.run_public_id,
+                AuditEvent.action == 'kubespray_preregistration_receipt_consumed',
+            )
+        ).all()
+        assert len(clusters) == len(audits) == 1
+        assert audits[0].metadata_json['cluster_id'] == clusters[0].id
