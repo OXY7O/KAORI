@@ -1,0 +1,82 @@
+name: Kubespray worker-only syntax parity QA
+on:
+  push:
+    branches:
+      - kaori/task-4801-kubespray-syntax-parity-qa-20261216
+permissions: {}
+jobs:
+  syntax:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Compare source syntax on isolated QA-only worker images
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = OXY7O/KAORI
+          git init -q qa
+          git -C qa fetch --quiet --depth=2 "https://github.com/$GITHUB_REPOSITORY.git" "$GITHUB_SHA"
+          git -C qa checkout --quiet --detach FETCH_HEAD
+          test "$(git -C qa rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git -C qa rev-parse HEAD^)" = e78bedd24dff3e49e10c35bfdf6bfebadc20ffa7
+          test "$(git -C qa diff --name-only HEAD^ HEAD)" = .github/workflows/kubespray-worker-syntax-parity-qa.yml
+
+          upstream=9751ea6f63244e433a7a6263d9ecf381e57bb8e9
+          git init -q upstream
+          git -C upstream fetch --quiet --depth=1 https://github.com/kubernetes-sigs/kubespray.git "$upstream"
+          git -C upstream checkout --quiet --detach FETCH_HEAD
+          test "$(git -C upstream rev-parse HEAD)" = "$upstream"
+          test "$(git -C upstream rev-parse 'HEAD^{tree}')" = b9569034f0bd7b044bc508d8b1cbfc5ef29b2c61
+          rm -rf upstream/.git
+          mkdir -p fixture
+          cat > fixture/hosts.yaml <<'YAML'
+          all:
+            hosts:
+              fixture-cp: {ansible_host: 192.0.2.11}
+              fixture-w1: {ansible_host: 192.0.2.12}
+              fixture-w2: {ansible_host: 192.0.2.13}
+            children:
+              kube_control_plane: {hosts: {fixture-cp: {}}}
+              kube_node: {hosts: {fixture-w1: {}, fixture-w2: {}}}
+              etcd: {hosts: {fixture-cp: {}}}
+              k8s_cluster: {children: {kube_control_plane: {}, kube_node: {}}}
+          YAML
+          cat > fixture/ansible.cfg <<'CFG'
+          [defaults]
+          roles_path = /src/roles
+          library = /src/library
+          host_key_checking = True
+          retry_files_enabled = False
+          [inventory]
+          enable_plugins = yaml
+          [ssh_connection]
+          ssh_args = -o ProxyCommand=/bin/false
+          CFG
+
+          baseline=kaori-kubespray-syntax:baseline
+          experiment=kaori-kubespray-syntax:distribution
+          trap 'docker image rm "$baseline" "$experiment" >/dev/null 2>&1 || true' EXIT
+          docker build --target automation-worker --tag "$baseline" qa
+          run_syntax() {
+            docker run --rm --network=none --read-only --tmpfs /tmp:rw,noexec,nosuid,nodev,size=32m \
+              --cap-drop=ALL --security-opt=no-new-privileges \
+              --mount "type=bind,src=$PWD/upstream,dst=/src,readonly" \
+              --mount "type=bind,src=$PWD/fixture,dst=/fixture,readonly" \
+              --workdir /src --env HOME=/tmp --env ANSIBLE_CONFIG=/fixture/ansible.cfg \
+              --entrypoint ansible-playbook "$1" --syntax-check -i /fixture/hosts.yaml cluster.yml
+          }
+          baseline_rc=0
+          run_syntax "$baseline" || baseline_rc=$?
+          printf 'baseline_syntax_exit=%s\n' "$baseline_rc"
+          if ((baseline_rc == 0)); then
+            echo 'baseline_syntax_pass_not_apply'
+            exit 0
+          fi
+          printf '\nansible==12.3.0\n' >> qa/requirements/automation-worker.txt
+          test "$(git -C qa diff --name-only)" = requirements/automation-worker.txt
+          docker build --target automation-worker --tag "$experiment" qa
+          candidate_rc=0
+          run_syntax "$experiment" || candidate_rc=$?
+          printf 'distribution_syntax_exit=%s\n' "$candidate_rc"
+          test "$candidate_rc" -eq 0
+          echo 'distribution_syntax_pass_not_apply'
