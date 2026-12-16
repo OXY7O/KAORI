@@ -572,3 +572,34 @@ def test_health_read_kernel_requires_exact_namespace_and_reobserves_readiness(pr
     assert all(len(value) == 64 and int(value, 16) >= 0 for value in result)
     assert calls.count(('GET', '/readyz')) == 2
     assert calls.count(('GET', '/readyz/etcd')) == 2
+
+@pytest.mark.parametrize('drift', ('namespace', 'etcd'))
+def test_observer_never_returns_evidence_after_late_api_identity_or_health_drift(provider, drift):
+    connection, core, _, namespace, _, api_client, calls = provider
+    if drift == 'namespace':
+        reads = 0
+
+        def read_namespace(*args, **kwargs):
+            nonlocal reads
+            reads += 1
+            if reads == 2:
+                namespace.metadata.uid = _CLUSTER
+            return namespace
+
+        core.read_namespace = read_namespace
+    else:
+        original = api_client.call_api
+
+        def call_api(path, method, *args, **kwargs):
+            if path == '/readyz/etcd' and ('GET', path) in calls:
+                calls.append((method, path))
+                return 'failed'
+            return original(path, method, *args, **kwargs)
+
+        api_client.call_api = call_api
+
+    with pytest.raises(service.PilotVerificationDenied):
+        service.observe_independent_pilot_api(connection, _INTENT)
+
+    assert calls.count(('GET', '/readyz')) == (1 if drift == 'namespace' else 2)
+    assert calls.count(('GET', '/readyz/etcd')) == (1 if drift == 'namespace' else 2)
