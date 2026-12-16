@@ -1,0 +1,292 @@
+name: Kubespray local UAT sync QA
+on:
+  push:
+    branches:
+      - kaori/task-5172-local-uat-sync-qa-20261216
+permissions: {}
+jobs:
+  claim:
+    env:
+      QA_SOURCE_SHA: "d24302c353a340ba7c29ce7164d10d50118bbe3c"
+      QA_SOURCE_TREE: "53d9e5b85e3822fffb0896413417c25f1129b0b0"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: kaori_test
+        ports:
+          - 5432/tcp
+        options: --health-cmd "pg_isready -U postgres -d kaori_test" --health-interval 2s --health-timeout 3s --health-retries 20
+    steps:
+      - name: Exercise actual durable claim contention and rollback
+        shell: bash
+        env:
+          APP_ENV: testing
+          PORT: ${{ job.services.postgres.ports[5432] }}
+          TEST_SECRET_KEY: synthetic-claim-qa
+          SECRET_KEY: synthetic-claim-qa
+          KAORI_QA_POSTGRES_RUNTIME_ADMISSION: '1'
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = OXY7O/KAORI
+          git init -q qa
+          cd qa
+          git fetch --quiet --depth=1 "https://github.com/$GITHUB_REPOSITORY.git" "$QA_SOURCE_SHA"
+          git checkout --quiet --detach FETCH_HEAD
+          test "$(git rev-parse HEAD)" = "$QA_SOURCE_SHA"
+          test "$(git rev-parse 'HEAD^{tree}')" = "$QA_SOURCE_TREE"
+          python3 -m venv "$RUNNER_TEMP/kubespray-claim-venv"
+          . "$RUNNER_TEMP/kubespray-claim-venv/bin/activate"
+          python -m pip install --quiet --disable-pip-version-check -r requirements/dev.txt
+          export TEST_DATABASE_URL="postgresql://postgres:postgres@127.0.0.1:$PORT/kaori_test"
+          export DATABASE_URL="$TEST_DATABASE_URL"
+          export INTEGRATION_CREDENTIAL_KEY="$(python -c 'from cryptography.fernet import Fernet; print(Fernet.generate_key().decode("ascii"))')"
+          printf '::add-mask::%s\n' "$INTEGRATION_CREDENTIAL_KEY"
+          python - <<'PY'
+          from app import create_app
+          from app.extensions.db import db
+
+          with create_app('testing').app_context():
+              assert db.engine.dialect.name == 'postgresql'
+              assert db.engine.url.host == '127.0.0.1'
+              db.create_all()
+          PY
+          python -m pytest -q -rA tests/integrations/test_kubespray_provision_launch_claim_4801.py tests/integrations/test_kubespray_provision_admission_readback_4801.py tests/integrations/test_kubespray_independent_verification_4801.py tests/integrations/test_kubespray_registration_transaction_4801.py tests/kubernetes/cluster/test_cluster_deletion_transaction.py tests/integrations/test_committed_pilot_access_5163.py tests/integrations/test_kubespray_plan_access_match_4801.py tests/integrations/test_kubespray_resolve_locked_plan_access_4801.py tests/integrations/test_kubespray_committed_plan_access_4801.py tests/integrations/test_kubespray_canonical_plan_resolver_4801.py tests/integrations/test_kubespray_canonical_admission_4801.py tests/integrations/test_kubespray_provision_runner_inputs_4801.py | tee "$RUNNER_TEMP/claim-qa.log"
+          grep -q 'PASSED .*test_same_run_has_one_committed_claim_even_with_concurrent_delivery' "$RUNNER_TEMP/claim-qa.log"
+          grep -q 'PASSED .*test_revocation_after_staging_does_not_leave_consumption' "$RUNNER_TEMP/claim-qa.log"
+          grep -q 'PASSED .*test_combined_readback_owns_fresh_access_transactions_between_claim_checks' "$RUNNER_TEMP/claim-qa.log"
+          ! grep -q 'SKIPPED ' "$RUNNER_TEMP/claim-qa.log"
+  syntax:
+    env:
+      QA_SOURCE_SHA: "d24302c353a340ba7c29ce7164d10d50118bbe3c"
+      QA_SOURCE_TREE: "53d9e5b85e3822fffb0896413417c25f1129b0b0"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Verify separate Apply image, inert default, and pinned Kubespray syntax
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = OXY7O/KAORI
+          git init -q qa
+          git -C qa fetch --quiet --depth=8 "https://github.com/$GITHUB_REPOSITORY.git" "$QA_SOURCE_SHA"
+          git -C qa checkout --quiet --detach FETCH_HEAD
+          test "$(git -C qa rev-parse HEAD)" = "$QA_SOURCE_SHA"
+          test "$(git -C qa rev-parse 'HEAD^{tree}')" = "$QA_SOURCE_TREE"
+
+          upstream=9751ea6f63244e433a7a6263d9ecf381e57bb8e9
+          git init -q upstream
+          git -C upstream fetch --quiet --depth=1 https://github.com/kubernetes-sigs/kubespray.git "$upstream"
+          git -C upstream checkout --quiet --detach FETCH_HEAD
+          test "$(git -C upstream rev-parse HEAD)" = "$upstream"
+          test "$(git -C upstream rev-parse 'HEAD^{tree}')" = b9569034f0bd7b044bc508d8b1cbfc5ef29b2c61
+          rm -rf upstream/.git
+          mkdir -p fixture
+          cat > fixture/hosts.yaml <<'YAML'
+          all:
+            hosts:
+              fixture-cp: {ansible_host: 192.0.2.11}
+              fixture-w1: {ansible_host: 192.0.2.12}
+              fixture-w2: {ansible_host: 192.0.2.13}
+            children:
+              kube_control_plane: {hosts: {fixture-cp: {}}}
+              kube_node: {hosts: {fixture-w1: {}, fixture-w2: {}}}
+              etcd: {hosts: {fixture-cp: {}}}
+              k8s_cluster: {children: {kube_control_plane: {}, kube_node: {}}}
+          YAML
+          cat > fixture/ansible.cfg <<'CFG'
+          [defaults]
+          roles_path = /src/roles
+          library = /src/library
+          host_key_checking = True
+          retry_files_enabled = False
+          [inventory]
+          enable_plugins = yaml
+          [ssh_connection]
+          ssh_args = -o ProxyCommand=/bin/false
+          CFG
+
+          baseline=kaori-kubespray-syntax:baseline
+          experiment=kaori-kubespray-syntax:distribution
+          builder=kaori-apply-oci-qa
+          bundle="$(mktemp -d "$RUNNER_TEMP/kaori-oci.XXXXXX")"
+          cleanup() {
+            docker image rm "$baseline" "$experiment" >/dev/null 2>&1 || true
+            docker buildx rm "$builder" >/dev/null 2>&1 || true
+            rm -rf -- "$bundle"
+          }
+          trap cleanup EXIT
+          python_base=sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64
+          python3 - "$bundle/Dockerfile.qa" "$python_base" <<'PIN_BASE'
+          import hashlib
+          import re
+          import sys
+          from pathlib import Path
+
+          target, digest = sys.argv[1:]
+          assert re.fullmatch(r"sha256:[a-f0-9]{64}", digest)
+          dockerfile = Path("qa/Dockerfile").read_bytes()
+          marker = b"FROM python:3.12-slim-bookworm AS base\n"
+          assert dockerfile.count(marker) == 1
+          recipe = dockerfile.replace(marker, b"FROM python:3.12-slim-bookworm@" + digest.encode() + b" AS base\n")
+          Path(target).write_bytes(recipe)
+          print("isolated_apply_python_base=" + digest)
+          print("isolated_apply_pinned_recipe_sha256=" + hashlib.sha256(recipe).hexdigest())
+          PIN_BASE
+          docker build --file "$bundle/Dockerfile.qa" --target automation-worker --tag "$baseline" qa
+          run_syntax() {
+            docker run --rm --network=none --read-only --tmpfs /tmp:rw,noexec,nosuid,nodev,size=32m \
+              --cap-drop=ALL --security-opt=no-new-privileges \
+              --mount "type=bind,src=$PWD/upstream,dst=/src,readonly" \
+              --mount "type=bind,src=$PWD/fixture,dst=/fixture,readonly" \
+              --workdir /src --env HOME=/tmp --env ANSIBLE_CONFIG=/fixture/ansible.cfg \
+              --entrypoint ansible-playbook "$1" --syntax-check -i /fixture/hosts.yaml cluster.yml
+          }
+          docker buildx create --name "$builder" --driver docker-container
+          docker buildx build --builder "$builder" --platform linux/amd64 --provenance=false --sbom=false \
+            --file "$bundle/Dockerfile.qa" --target automation-kubespray-worker --tag "$experiment" \
+            --output "type=oci,dest=$bundle/apply.oci.tar" \
+            --output "type=docker,dest=$bundle/apply.docker.tar" qa
+          docker load --input "$bundle/apply.docker.tar"
+          rm -- "$bundle/apply.docker.tar"
+          test "$(docker image inspect --format '{{.Config.User}}' "$baseline")" = kaori
+          test "$(docker image inspect --format '{{.Config.User}}' "$experiment")" = kaori
+          docker image inspect --format '{{json .Config.Cmd}}' "$baseline" | grep -q '"--queues=automation"'
+          docker run --rm --network=none --read-only --cap-drop=ALL \
+            --security-opt=no-new-privileges --entrypoint python "$baseline" \
+            -c 'import importlib.metadata as m; assert "ansible" not in {d.metadata["Name"].lower() for d in m.distributions()}; assert m.version("cryptography") == "50.0.0"'
+          default_rc=0
+          docker run --rm --network=none --read-only --cap-drop=ALL --security-opt=no-new-privileges \
+            "$experiment" || default_rc=$?
+          printf 'apply_image_default_exit=%s\n' "$default_rc"
+          test "$default_rc" -eq 78
+          docker run --rm --network=none --read-only --cap-drop=ALL \
+            --security-opt=no-new-privileges --interactive --entrypoint python "$experiment" \
+            - <<'METADATA'
+          import os
+          from importlib.metadata import version
+          import bcrypt
+          import jmespath
+          from netaddr import IPNetwork
+          from passlib.hash import sha512_crypt
+
+          assert os.geteuid() != 0
+          expected = {
+              "ansible": "12.3.0", "ansible-core": "2.19.15", "ansible-runner": "2.4.3",
+              "bcrypt": "5.1.0", "cryptography": "50.0.1", "jmespath": "1.1.0",
+              "netaddr": "1.3.0", "passlib": "1.7.4",
+          }
+          for name, pin in expected.items():
+              assert version(name) == pin, name
+              print(f"apply_toolchain={name}:{pin}")
+          fixture = b"qa-only"
+          assert bcrypt.checkpw(fixture, bcrypt.hashpw(fixture, bcrypt.gensalt(rounds=4)))
+          assert sha512_crypt.verify("qa-only", sha512_crypt.using(rounds=1000).hash("qa-only"))
+          assert jmespath.search("items[0]", {"items": [1]}) == 1
+          assert IPNetwork("192.0.2.0/24").prefixlen == 24
+          print("apply_toolchain_functional_smoke_pass")
+          METADATA
+          run_syntax "$experiment"
+          echo 'separate_apply_image_syntax_pass_no_apply'
+          docker run --rm --interactive --network=none --read-only \
+            --tmpfs /tmp:rw,noexec,nosuid,nodev,size=32m \
+            --cap-drop=ALL --security-opt=no-new-privileges \
+            --mount "type=bind,src=$PWD/upstream,dst=/src,readonly" \
+            --env HOME=/tmp --entrypoint python "$experiment" - <<'RUNNER_QA'
+          import json
+          import os
+          import subprocess
+          from pathlib import Path
+
+          from ansible_runner.config.runner import RunnerConfig
+          from app.infrastructure_automation.kubernetes.provision_runner_inputs import stage_provision_runner_inputs
+          from app.infrastructure_automation.kubernetes.provision_runner_profile import require_effective_provision_settings
+          from app.infrastructure_automation.kubernetes.verification import ExpectedPilotNode
+          from app.infrastructure_automation.remote_preflight_facts import RemoteFactsTarget
+
+          assert os.geteuid() != 0
+          roles = ("control_plane", "worker", "worker")
+          targets = tuple(RemoteFactsTarget(f"kaori-{i}", f"00000000-0000-4000-8000-{i:012d}", role)
+                          for i, role in enumerate(roles, 1))
+          nodes = tuple(ExpectedPilotNode(target.asset_id, f"node-{i}", f"172.19.30.{i}", target.role)
+                        for i, target in enumerate(targets, 1))
+          source = Path("/src")
+          with stage_provision_runner_inputs(
+              snapshot=source, targets=targets, nodes=nodes,
+              pod_cidr="10.233.64.0/18", service_cidr="10.233.0.0/18",
+          ) as staged:
+              root = staged.inventory.parent
+              env = {
+                  "HOME": str(root / "home"),
+                  "ANSIBLE_LOCAL_TEMP": str(root / "local"),
+                  "TMPDIR": str(root / "tmp"),
+                  "ANSIBLE_CONFIG": str(staged.profile.config),
+              }
+              assert staged.execution_authorized is False
+              data = json.loads(staged.inventory.read_text(encoding="ascii"))["all"]
+              assert set(data["hosts"]) == {"kaori-1", "kaori-2", "kaori-3"}
+              assert set(data["children"]["kube_control_plane"]["hosts"]) == {"kaori-1"}
+              assert set(data["children"]["kube_node"]["hosts"]) == {"kaori-2", "kaori-3"}
+              cfg = RunnerConfig(
+                  private_data_dir=str(root), project_dir=str(source), playbook=staged.profile.playbook,
+                  inventory=str(staged.inventory), limit=staged.profile.limit, envvars=env,
+              )
+              cfg.prepare()
+              require_effective_provision_settings(cfg)
+              command = list(cfg.command)
+              assert len(command) == 6 and command[0] == "ansible-playbook" and command[-1] == "cluster.yml"
+              assert command[command.index("-i") + 1] == str(staged.inventory)
+              assert command[command.index("--limit") + 1] == "k8s_cluster"
+              assert Path(cfg.cwd) == source
+              assert cfg.env["ANSIBLE_CONFIG"] == str(staged.profile.config)
+              assert "SSH_AUTH_SOCK" not in cfg.env
+              for flag in ("--syntax-check", "--list-hosts"):
+                  subprocess.run([*command, flag], cwd=cfg.cwd, env=cfg.env, check=True, timeout=60)
+              print("kaori_staged_inventory_runner_syntax_and_hostlist_pass_no_apply")
+          assert not root.exists()
+          print("kaori_staged_runner_workspace_removed")
+          RUNNER_QA
+
+          loaded_config="$(docker image inspect --format '{{.Id}}' "$experiment")"
+          python3 - "$bundle/apply.oci.tar" "$loaded_config" <<'OCI_QA'
+          import hashlib
+          import json
+          import re
+          import sys
+          import tarfile
+
+          path, expected_config = sys.argv[1:]
+          with tarfile.open(path, "r") as archive:
+              def read_descriptor(item, parse=False):
+                  identity = item["digest"]
+                  assert re.fullmatch(r"sha256:[0-9a-f]{64}", identity)
+                  member = archive.getmember("blobs/sha256/" + identity.split(":", 1)[1])
+                  assert member.isfile() and member.size == item["size"]
+                  with archive.extractfile(member) as stream:
+                      if parse:
+                          assert member.size <= 1024 * 1024
+                          data = stream.read()
+                          checksum = hashlib.sha256(data).hexdigest()
+                      else:
+                          checksum = hashlib.file_digest(stream, "sha256").hexdigest()
+                  assert identity == "sha256:" + checksum
+                  return json.loads(data) if parse else None
+
+              index = json.load(archive.extractfile("index.json"))
+              assert index["schemaVersion"] == 2
+              (descriptor,) = index["manifests"]
+              assert descriptor["mediaType"] == "application/vnd.oci.image.manifest.v1+json"
+              manifest = read_descriptor(descriptor, parse=True)
+              assert manifest["schemaVersion"] == 2 and manifest["layers"]
+              assert manifest["config"]["digest"] == expected_config
+              config = read_descriptor(manifest["config"], parse=True)
+              assert config["os"] == "linux" and config["architecture"] == "amd64"
+              for layer in manifest["layers"]:
+                  read_descriptor(layer)
+              print("isolated_apply_oci_manifest=" + descriptor["digest"])
+              print("isolated_apply_loaded_config=" + expected_config)
+              print("isolated_apply_oci_checksums_verified_no_publish")
+          OCI_QA
