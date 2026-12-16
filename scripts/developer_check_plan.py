@@ -236,6 +236,32 @@ def _route_template(plan: ValidationPlan, path: str) -> None:
         plan.add_test_glob('tests/contracts/kubernetes/test_tenant_*.py')
 
 
+def _select_standalone_unit_module(plan: ValidationPlan, path: str) -> None:
+    if not re.fullmatch(r'tests/unit/(?:[A-Za-z0-9_]+/)*test_[A-Za-z0-9_]+[.]py', path):
+        return
+    module = ROOT / path
+    if module.is_file() and module.resolve() == module:
+        plan.add_test_path(path)
+
+
+def _select_native_server_contracts(plan: ValidationPlan, path: str) -> None:
+    if path not in {
+        'deploy/server/deploy.sh',
+        'deploy/server/verify.sh',
+        'deploy/server/release-state.sh',
+        'deploy/server/compose.native-startup.yml',
+        'deploy/server/prepare-native-host.py',
+        'deploy/server/secret-store/init-native-postgres-tls.sh',
+        'deploy/server/secret-store/native-storage.sh',
+    } and not re.fullmatch(r'deploy/server/native-[a-z0-9-]+[.]sh', path):
+        return
+    plan.capabilities.add('release')
+    plan.contracts = True
+    plan.add_test_path('tests/contracts/release')
+    for module in (ROOT / 'tests/unit').glob('test_server_native_*.py'):
+        _select_standalone_unit_module(plan, module.relative_to(ROOT).as_posix())
+
+
 def build_plan(changed_paths: list[str]) -> ValidationPlan:
     plan = ValidationPlan()
 
@@ -244,6 +270,8 @@ def build_plan(changed_paths: list[str]) -> ValidationPlan:
             continue
 
         _select_early_visual_regression(plan, path)
+        _select_standalone_unit_module(plan, path)
+        _select_native_server_contracts(plan, path)
 
         if _is_wide_authority(path):
             plan.wide = True

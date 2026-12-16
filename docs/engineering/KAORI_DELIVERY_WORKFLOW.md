@@ -299,6 +299,8 @@ It routes changed paths once into the minimum safe focused checks using existing
 - **Python & Governance** -> workflow lint when widened, Ruff format/check, code-health, Pyright/type safety, migration graph, and report verification when selected;
 - **Frontend & Focused Validation** -> djlint, existing npm/frontend checks, and only the routed domain/contract/migration pytest paths when selected.
 
+Changed standalone unit modules are selected by existing, canonical repo-relative test paths, even on wide-authority changes. Native server entry points select the server-native unit family and release contracts without selecting all unit tests. Focused PASS establishes only the selected scope; Full Admission remains comprehensive.
+
 Redundant parent/child focused-test selections are normalized before execution. The final `Developer Check` aggregate fails closed if any required selected lane fails, is cancelled, or is unexpectedly skipped. Unselected lanes may skip without weakening the aggregate.
 
 Representative domain routing includes Vault Management/access, tenant/user/settings, Intelligence, Reports, Kubernetes, Object Storage/storage, Integrations, Platform Operations, and Welcome/shared application surfaces.

@@ -150,3 +150,44 @@ def test_kubernetes_tenant_planner_file_selectors_prepare_generated_css() -> Non
         capture_output=True,
     )
     assert result.returncode == 0
+
+
+def test_standalone_unit_selector_survives_wide_authority_change() -> None:
+    planner = load_planner()
+    module = 'tests/unit/test_server_native_physical_checkpoint_contract.py'
+    plan = planner.build_plan(['scripts/developer_check_plan.py', module])
+    assert plan.wide
+    assert module in plan.normalized_test_paths()
+    assert 'tests/unit' not in plan.normalized_test_paths()
+
+
+def test_native_server_source_routes_to_owned_unit_and_release_contracts() -> None:
+    planner = load_planner()
+    paths = planner.build_plan(['deploy/server/native-physical-checkpoint.sh']).normalized_test_paths()
+    assert 'tests/unit/test_server_native_physical_checkpoint_contract.py' in paths
+    assert 'tests/contracts/release' in paths
+    assert 'tests/unit' not in paths
+
+
+def test_missing_and_noncanonical_unit_selectors_are_not_emitted() -> None:
+    planner = load_planner()
+    paths = planner.build_plan(
+        [
+            'tests/unit/test_removed_native_contract.py',
+            'tests/unit/../unit/test_server_native_physical_checkpoint_contract.py',
+        ]
+    ).normalized_test_paths()
+    assert paths == []
+
+
+def test_native_unit_routing_excludes_linked_and_nonportable_modules(tmp_path, monkeypatch) -> None:
+    planner = load_planner()
+    monkeypatch.setattr(planner, 'ROOT', tmp_path)
+    units = tmp_path / 'tests' / 'unit'
+    units.mkdir(parents=True)
+    regular = units / 'test_server_native_real.py'
+    regular.touch()
+    (units / 'test_server_native_link.py').symlink_to(regular)
+    (units / 'test_server_native_invalid name.py').touch()
+    plan = planner.build_plan(['deploy/server/native-lifecycle.sh'])
+    assert plan.normalized_test_paths() == ['tests/unit/test_server_native_real.py']
