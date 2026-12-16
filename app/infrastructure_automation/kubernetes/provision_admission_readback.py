@@ -28,7 +28,11 @@ from app.infrastructure_automation.kubernetes.provision_launch_binding import (
     _well_formed,
     matches_provision_launch_grant,
 )
-from app.infrastructure_automation.kubernetes.provision_launch_coordinator import _current_provision_launch_binding
+from app.infrastructure_automation.kubernetes.provision_launch_claim import _observe_committed_provision_claim
+from app.infrastructure_automation.kubernetes.provision_launch_coordinator import (
+    CommittedProvisionEvidence,
+    _current_provision_launch_binding,
+)
 from app.infrastructure_automation.kubernetes.provision_runtime_authority import (
     ProvisionRuntimeMeasurement,
     read_provision_runtime_measurement,
@@ -51,6 +55,29 @@ class ProvisionAdmissionReadback:
     expires_at: datetime
     credentials_authorized: Literal[False] = field(default=False, init=False)
     execution_authorized: Literal[False] = field(default=False, init=False)
+
+
+def read_preregistration_claim_scope(
+    evidence: CommittedProvisionEvidence, *, task_id: str
+) -> tuple[str, str, str] | None:
+    """Read exact current Run metadata for the internal identity verifier.
+
+    The caller must separately rederive the binding and qualify runtime, API
+    identity and access. This does not start or consume an Apply or permit I/O.
+    """
+    if type(evidence) is not CommittedProvisionEvidence or evidence.execution_authorized is not False:
+        return None
+    try:
+        if not _observe_committed_provision_claim(
+            claim=evidence.claim,
+            current=evidence.binding,
+            task_id=task_id,
+            expected_grant=evidence.grant,
+        ):
+            return None
+    except SQLAlchemyError:
+        return None
+    return evidence.binding.plan_fingerprint, evidence.binding.run_public_id, evidence.claim.fingerprint
 
 
 def _live(expiry: datetime, now: datetime) -> bool:
