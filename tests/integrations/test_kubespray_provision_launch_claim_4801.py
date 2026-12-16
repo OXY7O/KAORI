@@ -537,3 +537,55 @@ def test_signed_api_pin_is_bound_to_current_persisted_apply_claim(prepared_claim
         assert not db.session().in_transaction()
         with db.session.begin():
             assert len(_audit(current)) == 1
+
+
+@pytest.mark.parametrize('persist', (False, True))
+def test_preregistration_receipt_audit_is_atomic_with_canonical_rows(prepared_claim, persist):
+    from sqlalchemy.orm import Session
+
+    from app.infrastructure_automation.kubernetes import verification_evidence
+    from app.kubernetes.cluster import service as cluster_service
+    from app.models.cluster import Cluster
+
+    app, current, _, permit = prepared_claim
+    receipt = '9' * 64
+    with app.app_context():
+        transaction = db.session.begin()
+        cluster = cluster_service._stage_cluster_registration(
+            name=f'qa-consumption-{uuid4()}',
+            environment='laboratory',
+            kubeconfig='clusters: [{cluster: {server: "https://kubespray-consumption.invalid:6443"}}]',
+        )
+        db.session.flush()
+        cluster_id = cluster.id
+        kwargs = dict(
+            run_public_id=current.run_public_id,
+            actor_id=permit.grant.approved_by,
+            receipt_fingerprint=receipt,
+            cluster_id=cluster_id,
+        )
+        verification_evidence.stage_preregistration_consumption_audit(**kwargs)
+        with pytest.raises(verification_evidence.VerificationEvidenceDenied):
+            verification_evidence.stage_preregistration_consumption_audit(**kwargs)
+        query = select(AuditEvent).where(
+            AuditEvent.target_type == 'job_execution',
+            AuditEvent.target_id == current.run_public_id,
+            AuditEvent.action == 'kubespray_preregistration_receipt_consumed',
+        )
+        with Session(db.engine) as independent:
+            assert independent.get(Cluster, cluster_id) is None
+            assert independent.scalars(query).all() == []
+        if persist:
+            transaction.commit()
+        else:
+            transaction.rollback()
+        with Session(db.engine) as independent:
+            audits = independent.scalars(query).all()
+            assert (independent.get(Cluster, cluster_id) is not None) == persist
+            assert len(audits) == int(persist)
+            if persist:
+                assert audits[0].metadata_json['receipt_fingerprint'] == receipt
+                assert audits[0].metadata_json['cluster_id'] == cluster_id
+        if persist:
+            with db.session.begin(), pytest.raises(verification_evidence.VerificationEvidenceDenied):
+                verification_evidence.stage_preregistration_consumption_audit(**kwargs)
