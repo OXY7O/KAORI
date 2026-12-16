@@ -500,7 +500,7 @@ def test_cluster_draft_connection(
     )
 
 
-def create_cluster(
+def _stage_cluster_registration(
     name: str,
     environment: str,
     kubeconfig: str,
@@ -508,6 +508,7 @@ def create_cluster(
     kube_verify_ssl: bool = True,
     kube_allow_weak_tls: bool = False,
 ) -> Cluster:
+    """Stage manual registration records without committing or validating remote access."""
     existing = Cluster.query.filter_by(
         name=name,
     ).first()
@@ -535,8 +536,27 @@ def create_cluster(
         verify_ssl=kube_verify_ssl,
         allow_weak_tls=kube_allow_weak_tls,
     )
-    db.session.commit()
 
+    return cluster
+
+
+def create_cluster(
+    name: str,
+    environment: str,
+    kubeconfig: str,
+    description: str | None = None,
+    kube_verify_ssl: bool = True,
+    kube_allow_weak_tls: bool = False,
+) -> Cluster:
+    cluster = _stage_cluster_registration(
+        name=name,
+        environment=environment,
+        kubeconfig=kubeconfig,
+        description=description,
+        kube_verify_ssl=kube_verify_ssl,
+        kube_allow_weak_tls=kube_allow_weak_tls,
+    )
+    db.session.commit()
     return cluster
 
 

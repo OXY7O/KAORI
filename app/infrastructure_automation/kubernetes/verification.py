@@ -7,13 +7,18 @@ or IntegrationBinding creation is accepted as verification.
 
 from __future__ import annotations
 
+import json
 import re
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
+from hashlib import sha256
 from ipaddress import IPv4Address, IPv4Network
 from typing import Any
 from uuid import UUID
 
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+
+from app.common.credential_version_proof import canonical_statement, verify_statement
 from app.infrastructure_automation.kubernetes.inventory_document import digest, pilot_networks
 from app.infrastructure_automation.kubernetes.kubespray_preflight import KUBESPRAY_KUBERNETES_MINOR
 from app.infrastructure_automation.kubernetes.verification_target import canonical_pilot_target
@@ -112,6 +117,66 @@ def _uuid(value: object) -> bool:
         return str(UUID(value)) == value
     except ValueError:
         return False
+
+
+def verify_preregistration_identity(
+    statement: bytes,
+    *,
+    signature: bytes,
+    verification_key: Ed25519PublicKey,
+    current: dict[str, str],
+    now: datetime,
+) -> str | None:
+    """Verify offline identity metadata against independently trusted current values.
+
+    Internal callers must resolve the signer and current scope independently.
+    A successful match is not registration, replay prevention, or I/O authority.
+    """
+    digests = ('plan', 'claim', 'runtime', 'origin', 'ca', 'credential')
+    identifiers = ('run', 'namespace')
+    if (
+        type(statement) is not bytes
+        or not 0 < len(statement) <= 2048
+        or type(now) is not datetime
+        or now.tzinfo is not UTC
+        or type(current) is not dict
+        or set(current) != {*digests, *identifiers}
+        or any(type(current[k]) is not str or _HEX.fullmatch(current[k]) is None for k in digests)
+        or any(not _uuid(current[k]) or UUID(current[k]).int == 0 for k in identifiers)
+    ):
+        return None
+    try:
+        payload = json.loads(statement.decode('ascii'))
+        if type(payload) is not dict:
+            return None
+        issued_at = datetime.fromisoformat(payload['issued_at'])
+        expires_at = datetime.fromisoformat(payload['expires_at'])
+        if (
+            issued_at.tzinfo is not UTC
+            or expires_at.tzinfo is not UTC
+            or not timedelta(0) < expires_at - issued_at <= timedelta(minutes=5)
+        ):
+            return None
+        expected = canonical_statement(
+            {
+                'schema': 'kaori.kubespray.preregistration_identity.v1',
+                'scope': current,
+                'issued_at': issued_at.isoformat(),
+                'expires_at': expires_at.isoformat(),
+            }
+        )
+        if statement != expected or not verify_statement(
+            expected,
+            issued_at=issued_at,
+            expires_at=expires_at,
+            signature=signature,
+            verification_key=verification_key,
+            now=now,
+        ):
+            return None
+        return sha256(expected).hexdigest()
+    except (KeyError, TypeError, ValueError, RecursionError):
+        return None
 
 
 def _qualified_nodes(intent: PilotVerificationIntent) -> dict[str, ExpectedPilotNode]:
@@ -499,6 +564,54 @@ def _require_current_pilot_connection(
         raise _deny()
 
 
+def _observe_pilot_health_reads(
+    *,
+    core: Any,
+    apps: Any,
+    version: Any,
+    discovery: Any,
+    expected: dict[str, ExpectedPilotNode],
+    namespace_uid: str,
+    pod_network: IPv4Network,
+    service_network: IPv4Network,
+) -> tuple[str, str, str]:
+    """Check exact health via already-authorized clients without binding or writing a Cluster."""
+    uid = _namespace_uid(core)
+    if uid != namespace_uid:
+        raise _deny()
+    info = version.get_code(_request_timeout=_TIMEOUT)
+    if f'{info.major}.{info.minor}' != KUBESPRAY_KUBERNETES_MINOR:
+        raise _deny()
+    _require_ready_endpoint(core.api_client, '/readyz')
+    _require_ready_endpoint(core.api_client, '/readyz/etcd')
+    observed_nodes = core.list_node(limit=4, _request_timeout=_TIMEOUT)
+    nodes = _node_identity(observed_nodes, expected)
+    runtime = _node_runtime(observed_nodes, expected)
+    cp = next(node.name for node in expected.values() if node.role == 'control_plane')
+    for component in _CORE_COMPONENTS:
+        _core_component(core, component, cp)
+    desired_dns = _dns_ready(apps)
+    dns_endpoints = _dns_endpoint_identity(core, discovery, expected, desired_dns, pod_network, service_network)
+    # Re-observe exact identity and runtime, component health and DNS
+    # service endpoints, not stale Runner facts or deployment counts alone.
+    if _namespace_uid(core) != uid:
+        raise _deny()
+    observed_nodes = core.list_node(limit=4, _request_timeout=_TIMEOUT)
+    if _node_identity(observed_nodes, expected) != nodes or _node_runtime(observed_nodes, expected) != runtime:
+        raise _deny()
+    for component in _CORE_COMPONENTS:
+        _core_component(core, component, cp)
+    if (
+        _dns_ready(apps) != desired_dns
+        or _dns_endpoint_identity(core, discovery, expected, desired_dns, pod_network, service_network)
+        != dns_endpoints
+    ):
+        raise _deny()
+    _require_ready_endpoint(core.api_client, '/readyz')
+    _require_ready_endpoint(core.api_client, '/readyz/etcd')
+    return nodes, runtime, dns_endpoints
+
+
 def observe_independent_pilot_api(
     connection: KubernetesConnection,
     intent: PilotVerificationIntent,
@@ -537,39 +650,16 @@ def observe_independent_pilot_api(
             config = api.api_client.configuration
             if config.verify_ssl is not True or config.host != origin:
                 raise _deny()
-        uid = _namespace_uid(core)
-        if uid != intent.namespace_uid:
-            raise _deny()
-        info = version.get_code(_request_timeout=_TIMEOUT)
-        if f'{info.major}.{info.minor}' != KUBESPRAY_KUBERNETES_MINOR:
-            raise _deny()
-        _require_ready_endpoint(core.api_client, '/readyz')
-        _require_ready_endpoint(core.api_client, '/readyz/etcd')
-        observed_nodes = core.list_node(limit=4, _request_timeout=_TIMEOUT)
-        nodes = _node_identity(observed_nodes, expected)
-        runtime = _node_runtime(observed_nodes, expected)
-        cp = next(node.name for node in expected.values() if node.role == 'control_plane')
-        for component in _CORE_COMPONENTS:
-            _core_component(core, component, cp)
-        desired_dns = _dns_ready(apps)
-        dns_endpoints = _dns_endpoint_identity(core, discovery, expected, desired_dns, pod_network, service_network)
-        # Re-observe exact identity and runtime, component health and DNS
-        # service endpoints, not stale Runner facts or deployment counts alone.
-        if _namespace_uid(core) != uid:
-            raise _deny()
-        observed_nodes = core.list_node(limit=4, _request_timeout=_TIMEOUT)
-        if _node_identity(observed_nodes, expected) != nodes or _node_runtime(observed_nodes, expected) != runtime:
-            raise _deny()
-        for component in _CORE_COMPONENTS:
-            _core_component(core, component, cp)
-        if (
-            _dns_ready(apps) != desired_dns
-            or _dns_endpoint_identity(core, discovery, expected, desired_dns, pod_network, service_network)
-            != dns_endpoints
-        ):
-            raise _deny()
-        _require_ready_endpoint(core.api_client, '/readyz')
-        _require_ready_endpoint(core.api_client, '/readyz/etcd')
+        nodes, runtime, dns_endpoints = _observe_pilot_health_reads(
+            core=core,
+            apps=apps,
+            version=version,
+            discovery=discovery,
+            expected=expected,
+            namespace_uid=intent.namespace_uid,
+            pod_network=pod_network,
+            service_network=service_network,
+        )
         _require_current_pilot_connection(
             connection, intent.cluster_id, target, origin, (core, apps, version, discovery)
         )
@@ -577,7 +667,7 @@ def observe_independent_pilot_api(
             {
                 'schema': 'kaori.kubespray.native_cluster_identity.v2',
                 'cluster_id': connection.cluster_id,
-                'namespace_uid': uid,
+                'namespace_uid': intent.namespace_uid,
                 'kubernetes_connection_id': target[0],
                 'integration_instance_id': target[1],
                 'primary_binding_id': target[2],

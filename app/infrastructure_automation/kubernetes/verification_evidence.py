@@ -6,7 +6,10 @@ import re
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from sqlalchemy import select, text
+
 from app.access.scope_policy import lock_explicit_permissions
+from app.common.job_execution_contract import KUBESPRAY_APPLY_OPERATION
 from app.extensions.db import db
 from app.infrastructure_automation.host_registry import preview_inventory_intent
 from app.infrastructure_automation.kubernetes.inventory_document import digest, network_intent_fingerprint
@@ -24,6 +27,7 @@ from app.infrastructure_automation.security_review import local_security_review_
 from app.infrastructure_automation.target_claims import connection_resource, endpoint_resource, host_resource
 from app.models.audit import AuditEvent
 from app.models.automation import AutomationInventoryAssignment
+from app.models.cluster import Cluster
 from app.models.integration import IntegrationInstance
 from app.models.job import JobExecution
 from app.models.kubernetes import KubernetesConnection
@@ -49,6 +53,80 @@ def _aware(value: object) -> bool:
 
 def _digest(value: object) -> bool:
     return type(value) is str and _HEX.fullmatch(value) is not None
+
+
+def stage_preregistration_consumption_audit(
+    *, run_public_id: str, actor_id: int, receipt_fingerprint: str, cluster_id: str
+) -> None:
+    """Stage an audit alongside caller-owned canonical rows, not an authorization.
+
+    The internal caller owns independent receipt, actor, and cluster provenance.
+    No caller is enabled. No provider I/O, Run status change, or commit occurs here.
+    """
+    if (
+        not _uuid(run_public_id)
+        or not _uuid(cluster_id)
+        or type(actor_id) is not int
+        or actor_id <= 0
+        or not _digest(receipt_fingerprint)
+    ):
+        raise _deny()
+    session = db.session()
+    if (
+        not session.in_transaction()
+        or session.get_bind().dialect.name != 'postgresql'
+        or session.execute(text('SHOW transaction_isolation')).scalar_one() != 'read committed'
+    ):
+        raise _deny()
+    run = session.scalar(
+        select(JobExecution)
+        .where(JobExecution.public_id == run_public_id, JobExecution.operation == KUBESPRAY_APPLY_OPERATION)
+        .with_for_update(of=JobExecution)
+        .execution_options(populate_existing=True)
+    )
+    now = datetime.now(UTC)
+    if (
+        run is None
+        or run.status != 'running'
+        or run.started_at is None
+        or run.completed_at is not None
+        or run.cancel_requested_at is not None
+        or run.attempt_count != 1
+        or run.requested_by_user_id == actor_id
+        or (run.expires_at is not None and (not _aware(run.expires_at) or now >= run.expires_at))
+    ):
+        raise _deny()
+    cluster = session.get(Cluster, cluster_id)
+    if cluster is None or canonical_pilot_target(cluster.kubernetes_connection, cluster_id=cluster_id) is None:
+        raise _deny()
+    action = 'kubespray_preregistration_receipt_consumed'
+    already_recorded = session.scalar(
+        select(AuditEvent.id)
+        .where(
+            AuditEvent.target_type == 'job_execution',
+            AuditEvent.target_id == run_public_id,
+            AuditEvent.action == action,
+        )
+        .limit(1)
+    )
+    if already_recorded is not None:
+        raise _deny()
+    session.add(
+        AuditEvent(
+            actor_user_id=actor_id,
+            target_type='job_execution',
+            target_id=run_public_id,
+            action=action,
+            summary='Preregistration receipt audit staged with canonical cluster rows.',
+            metadata_json={
+                'receipt_fingerprint': receipt_fingerprint,
+                'cluster_id': cluster_id,
+                'provisioning_verified': False,
+                'mutation_authorized': False,
+            },
+        )
+    )
+    session.flush()
 
 
 def _qualify_observation(

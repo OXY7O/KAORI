@@ -6,6 +6,7 @@ The caller owns the authenticated transaction, target and operation approval.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from datetime import datetime
 from hashlib import sha256
@@ -55,8 +56,37 @@ def review_source_only_access_preparation(
     )
 
 
+def _review_plan_bound_host_access(
+    *,
+    actor_user_id: int,
+    connection_id: int,
+    assignment_id: int,
+    expected_reference_fingerprint: str,
+    now: datetime,
+) -> RemoteAccessEvidence | None:
+    """Correlate a current offline access review with a locked Plan reference."""
+    if type(expected_reference_fingerprint) is not str or re.fullmatch(
+        r'[a-f0-9]{64}', expected_reference_fingerprint
+    ) is None:
+        return None
+    return _review_remote_access_evidence(
+        actor_user_id=actor_user_id,
+        connection_id=connection_id,
+        assignment_id=assignment_id,
+        now=now,
+        source_only=False,
+        expected_reference_fingerprint=expected_reference_fingerprint,
+    )
+
+
 def _review_remote_access_evidence(
-    *, actor_user_id: int, connection_id: int, assignment_id: int, now: datetime, source_only: bool
+    *,
+    actor_user_id: int,
+    connection_id: int,
+    assignment_id: int,
+    now: datetime,
+    source_only: bool,
+    expected_reference_fingerprint: str | None = None,
 ) -> RemoteAccessEvidence | None:
     """Require one active credential grant AND current independently verified host trust."""
     grant_reader = review_source_only_credential_grant if source_only else review_current_credential_grant
@@ -83,6 +113,10 @@ def _review_remote_access_evidence(
         or policy.current_revision != grant.revision
         or target.ansible_connection_id != connection_id
         or target.assignment_id != assignment_id
+        or (
+            expected_reference_fingerprint is not None
+            and target.reference_fingerprint != expected_reference_fingerprint
+        )
     ):
         return None
     trust = trust_reader(policy, target, now=now)

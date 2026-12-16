@@ -147,7 +147,7 @@ RUN ln -s /usr/local/lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
     && ln -s /usr/local/lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx
 USER vscode
 
-FROM base AS automation-worker
+FROM base AS automation-worker-build
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
@@ -168,6 +168,8 @@ COPY --chown=kaori:kaori scripts/wait_for_db.py /app/scripts/wait_for_db.py
 RUN mkdir -p /app/instance \
     && chown -R kaori:kaori /app/instance
 
+FROM automation-worker-build AS automation-worker
+
 RUN python -m pip uninstall --yes pip \
     && rm -rf /usr/local/lib/python3.12/ensurepip /root/.cache/pip \
     && ! python -c 'import pip' >/dev/null 2>&1 \
@@ -175,6 +177,25 @@ RUN python -m pip uninstall --yes pip \
 
 USER kaori
 CMD ["celery", "--app", "celery_worker:celery_app", "worker", "--queues=automation", "--loglevel=INFO", "--concurrency=1", "--prefetch-multiplier=1", "--hostname=automation@%h"]
+
+
+
+# Opt-in image for qualification only. There is no live Apply entrypoint.
+FROM automation-worker-build AS automation-kubespray-worker
+
+COPY requirements/kubespray-apply-worker.txt /tmp/requirements/kubespray-apply-worker.txt
+RUN --mount=type=cache,target=/root/.cache/pip \
+    PIP_NO_CACHE_DIR=0 python -m pip install -r /tmp/requirements/kubespray-apply-worker.txt \
+    && rm -f /tmp/requirements/kubespray-apply-worker.txt
+
+RUN python -m pip uninstall --yes pip \
+    && rm -rf /usr/local/lib/python3.12/ensurepip /root/.cache/pip \
+    && ! python -c 'import pip' >/dev/null 2>&1 \
+    && ! python -c 'import ensurepip' >/dev/null 2>&1
+
+USER kaori
+ENTRYPOINT ["python", "-c", "import sys; sys.exit(78)"]
+CMD []
 
 
 FROM base AS production

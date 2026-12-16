@@ -517,3 +517,173 @@ def test_unqualified_network_intent_denies_before_provider(provider, monkeypatch
     monkeypatch.setattr(service, 'build_kubernetes_client', lambda *_: pytest.fail('Provider must not be called'))
     with pytest.raises(service.PilotVerificationDenied):
         service.observe_independent_pilot_api(connection, replace(_INTENT, pod_cidr=pod, service_cidr=service_cidr))
+
+
+@pytest.mark.parametrize(
+    'drift',
+    ('missing_cluster', 'missing_instance', 'missing_binding', 'duplicate_binding', 'foreign_asset', 'foreign_instance'),
+)
+def test_partial_or_ambiguous_registration_cannot_open_pilot_transport(provider, monkeypatch, drift):
+    connection, *_ = provider
+    instance = connection.integration_instance
+    binding = instance.bindings[0]
+    if drift == 'missing_cluster':
+        connection.cluster = None
+    elif drift == 'missing_instance':
+        connection.integration_instance = None
+    elif drift == 'missing_binding':
+        instance.bindings.clear()
+    elif drift == 'duplicate_binding':
+        instance.bindings.append(Obj(**{**vars(binding), 'id': binding.id + 1}))
+    elif drift == 'foreign_asset':
+        binding.asset_key = '00000000-0000-4000-8000-000000000099'
+    else:
+        binding.integration_instance_id += 1
+
+    calls = []
+    monkeypatch.setattr(service, 'build_kubernetes_client', lambda *_: calls.append('unexpected'))
+    with pytest.raises(service.PilotVerificationDenied):
+        service.observe_independent_pilot_api(connection, _INTENT)
+    assert calls == []
+
+
+@pytest.mark.parametrize('namespace_matches', (True, False))
+def test_health_read_kernel_requires_exact_namespace_and_reobserves_readiness(provider, namespace_matches):
+    connection, _, _, _, _, _, calls = provider
+    client = service.build_kubernetes_client(connection)
+    pod, network = service.pilot_networks(_INTENT.pod_cidr, _INTENT.service_cidr)
+    kwargs = {
+        'core': client.core_api(),
+        'apps': client.apps_api(),
+        'version': client.version_api(),
+        'discovery': client.discovery_api(),
+        'expected': service._qualified_nodes(_INTENT),
+        'namespace_uid': _NAMESPACE if namespace_matches else _CLUSTER,
+        'pod_network': pod,
+        'service_network': network,
+    }
+    if not namespace_matches:
+        with pytest.raises(service.PilotVerificationDenied):
+            service._observe_pilot_health_reads(**kwargs)
+        assert not calls
+        return
+    result = service._observe_pilot_health_reads(**kwargs)
+    assert type(result) is tuple and len(result) == 3
+    assert all(len(value) == 64 and int(value, 16) >= 0 for value in result)
+    assert calls.count(('GET', '/readyz')) == 2
+    assert calls.count(('GET', '/readyz/etcd')) == 2
+
+
+@pytest.mark.parametrize('drift', ('namespace', 'etcd'))
+def test_observer_never_returns_evidence_after_late_api_identity_or_health_drift(provider, drift):
+    connection, core, _, namespace, _, api_client, calls = provider
+    if drift == 'namespace':
+        reads = 0
+
+        def read_namespace(*args, **kwargs):
+            nonlocal reads
+            reads += 1
+            if reads == 2:
+                namespace.metadata.uid = _CLUSTER
+            return namespace
+
+        core.read_namespace = read_namespace
+    else:
+        original = api_client.call_api
+
+        def call_api(path, method, *args, **kwargs):
+            if path == '/readyz/etcd' and ('GET', path) in calls:
+                calls.append((method, path))
+                return 'failed'
+            return original(path, method, *args, **kwargs)
+
+        api_client.call_api = call_api
+
+    with pytest.raises(service.PilotVerificationDenied):
+        service.observe_independent_pilot_api(connection, _INTENT)
+
+    assert calls.count(('GET', '/readyz')) == (1 if drift == 'namespace' else 2)
+    assert calls.count(('GET', '/readyz/etcd')) == (1 if drift == 'namespace' else 2)
+
+
+@pytest.mark.parametrize(
+    'change',
+    (
+        'none',
+        'plan',
+        'run',
+        'claim',
+        'runtime',
+        'origin',
+        'ca',
+        'namespace',
+        'credential',
+        'signer',
+        'expiry',
+        'noncanonical',
+        'unknown_field',
+        'duplicate_field',
+        'malformed',
+        'oversized',
+        'long_lived',
+        'future',
+    ),
+)
+def test_preregistration_identity_receipt_matches_independent_pin_and_exact_run(change):
+    from datetime import UTC, datetime, timedelta
+
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+    from app.common.credential_version_proof import canonical_statement
+
+    now = datetime(2026, 12, 16, 3, 30, tzinfo=UTC)
+    issued = now - timedelta(seconds=30)
+    expires = now + timedelta(seconds=30)
+    if change == 'long_lived':
+        expires = now + timedelta(minutes=6)
+    elif change == 'future':
+        issued = now + timedelta(seconds=1)
+    scope = {
+        'plan': 'a' * 64,
+        'run': _CLUSTER,
+        'claim': 'b' * 64,
+        'runtime': 'c' * 64,
+        'origin': 'd' * 64,
+        'ca': 'e' * 64,
+        'namespace': _NAMESPACE,
+        'credential': 'f' * 64,
+    }
+    independent_key = Ed25519PrivateKey.generate()
+    signer = Ed25519PrivateKey.generate() if change == 'signer' else independent_key
+    statement = canonical_statement(
+        {
+            'schema': 'kaori.kubespray.preregistration_identity.v1',
+            'scope': scope,
+            'issued_at': issued.isoformat(),
+            'expires_at': expires.isoformat(),
+        }
+    )
+    if change == 'noncanonical':
+        statement += b' '
+    elif change == 'unknown_field':
+        statement = b'{"extra":true,' + statement[1:]
+    elif change == 'duplicate_field':
+        statement = b'{"schema":"kaori.kubespray.preregistration_identity.v1",' + statement[1:]
+    elif change == 'malformed':
+        statement = b'{'
+    elif change == 'oversized':
+        statement += b' ' * 2048
+    current = dict(scope)
+    if change in current:
+        current[change] = '00000000-0000-4000-8000-000000000003' if change in ('run', 'namespace') else '1' * 64
+    receipt = service.verify_preregistration_identity(
+        statement,
+        signature=signer.sign(statement),
+        verification_key=independent_key.public_key(),
+        current=current,
+        now=expires if change == 'expiry' else now,
+    )
+    if change == 'none':
+        assert type(receipt) is str and len(receipt) == 64
+    else:
+        assert receipt is None

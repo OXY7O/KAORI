@@ -61,3 +61,44 @@ def test_missing_duplicate_disabled_and_cross_scope_members_fail_closed(monkeypa
     members[0].integration_instance_id = 17
     monkeypatch.setattr(subject, '_member_reference', lambda *args: None)
     assert subject.committed_pilot_access_fingerprint(connection, members, now=NOW) is None
+
+
+def test_match_returns_references_from_the_same_snapshot_as_the_plan_fingerprint(monkeypatch):
+    connection, members = _members()
+    scans = []
+
+    def current_reference(connection, assignment, now):
+        scans.append(assignment.id)
+        return (assignment.host_id, 'a' * 64, str(assignment.id) * 64, NOW.isoformat())
+
+    monkeypatch.setattr(subject, '_member_reference', current_reference)
+    fingerprint = subject.committed_pilot_access_fingerprint(connection, members, now=NOW)
+    assert fingerprint is not None
+    scans.clear()
+    refs = subject._match_committed_pilot_access_references(
+        connection, list(reversed(members)), expected_fingerprint=fingerprint, now=NOW
+    )
+    assert refs == ((1, '1' * 64), (2, '2' * 64), (3, '3' * 64))
+    assert scans == [3, 2, 1]
+
+
+@pytest.mark.parametrize('drift', ('aggregate', 'version', 'missing', 'duplicate_assignment'))
+def test_match_denies_drift_or_ambiguous_assignment(monkeypatch, drift):
+    connection, members = _members()
+    monkeypatch.setattr(subject, '_member_reference', _reference)
+    fingerprint = subject.committed_pilot_access_fingerprint(connection, members, now=NOW)
+    assert fingerprint is not None
+    if drift == 'aggregate':
+        fingerprint = '0' * 64
+    elif drift == 'version':
+        monkeypatch.setattr(
+            subject, '_member_reference',
+            lambda connection, assignment, now: (assignment.host_id, 'a' * 64, 'c' * 64, NOW.isoformat()),
+        )
+    elif drift == 'missing':
+        members.pop()
+    else:
+        members[2].id = members[1].id
+    assert subject._match_committed_pilot_access_references(
+        connection, members, expected_fingerprint=fingerprint, now=NOW
+    ) is None
