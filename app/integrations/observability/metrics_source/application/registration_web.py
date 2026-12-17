@@ -33,6 +33,8 @@ def new_instance_response(*, provider_key: str) -> ResponseReturnValue:
     provider = _provider_or_404(provider_key)
     cluster_id = request.values.get('cluster_id', '').strip()
     initial_cluster = get_cluster_by_id(cluster_id) if cluster_id else None
+    if cluster_id and initial_cluster is None:
+        abort(404)
     form = MetricsSourceForm()
     _apply_provider_contract(form, provider)
     if request.method == 'GET':
