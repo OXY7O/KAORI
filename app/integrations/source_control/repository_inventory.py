@@ -80,6 +80,8 @@ def _installation_inventory_query(authorized_installation_id: int):
             and_(
                 SourceReference.repository_id == SourceRepository.id,
                 SourceReference.full_ref == (literal('refs/heads/') + SourceRepository.default_branch),
+                SourceReference.state == 'observed',
+                SourceReference.last_observed_at.is_not(None),
             ),
         )
         .outerjoin(
@@ -146,12 +148,7 @@ def read_installation_inventory(
     # Coverage is unfiltered, and only current granted relationships count.
     # Retained canonical ref evidence is not a live freshness or permission claim.
     has_branch = and_(SourceRepository.default_branch.is_not(None), SourceRepository.default_branch != '')
-    has_revision = and_(
-        has_branch,
-        SourceReference.state == 'observed',
-        SourceReference.last_observed_at.is_not(None),
-        SourceRevision.commit_sha.is_not(None),
-    )
+    has_revision = and_(has_branch, SourceRevision.commit_sha.is_not(None))
     granted_count, eligible_count, observed_revisions = session.execute(
         scoped.with_only_columns(
             func.count(SourceRepositoryGrant.id),
@@ -229,7 +226,7 @@ def read_installation_inventory(
                 access_status=str(status),
                 observed_at=repository.last_observed_at,
                 exact_default_branch_sha=sha,
-                revision_observed_at=tip_observed_at,
+                revision_observed_at=tip_observed_at if sha is not None else None,
                 grant_valid_from=grant_valid_from,
                 grant_observed_at=grant_observed_at,
             )

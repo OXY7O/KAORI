@@ -351,3 +351,30 @@ def test_complete_empty_collection_has_zero_revision_coverage(read_db):
     assert page.revision_eligible_count == 0
     assert page.revision_observed_count == 0
     assert page.revision_missing_count == 0
+
+
+@pytest.mark.parametrize(('state', 'has_timestamp'), [('unknown', True), ('observed', False)])
+def test_incomplete_reference_is_neither_shown_nor_counted_as_observed(read_db, state, has_timestamp):
+    session, installations = read_db
+    repository = session.execute(select(SourceRepository)).scalar_one()
+    now = datetime.now(UTC)
+    revision = SourceRevision(repository_id=repository.id, commit_sha='a' * 40, last_observed_at=now)
+    session.add(revision)
+    session.flush()
+    session.add(
+        SourceReference(
+            repository_id=repository.id,
+            full_ref='refs/heads/main',
+            current_revision_id=revision.id,
+            state=state,
+            last_observed_at=now if has_timestamp else None,
+        )
+    )
+    session.commit()
+
+    inventory = read_installation_inventory(session, authorized_installation_id=installations[0])
+    assert inventory.revision_eligible_count == 1
+    assert inventory.revision_observed_count == 0
+    assert inventory.revision_missing_count == 1
+    assert inventory.rows[0].exact_default_branch_sha is None
+    assert inventory.rows[0].revision_observed_at is None
