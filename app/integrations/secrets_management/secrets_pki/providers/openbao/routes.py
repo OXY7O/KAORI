@@ -123,8 +123,12 @@ def validate_connection(instance_id: int, operation: str) -> ResponseReturnValue
     else:
         create_transient_feedback(
             status='info',
-            title=f'OpenBao {label} queued' if created else f'OpenBao {label}: observation already active',
-            message='Check the committed result after the worker completes.',
+            title=f'OpenBao {label} queued' if created else f'OpenBao {label} not queued',
+            message=(
+                'Check the committed result after the worker completes.'
+                if created
+                else 'Check the existing observation before requesting another run.'
+            ),
             completed_label='Queued just now' if created else 'No new job queued',
             queue_feedback=True,
         )

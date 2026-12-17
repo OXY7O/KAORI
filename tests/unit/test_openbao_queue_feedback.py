@@ -6,6 +6,7 @@ import pytest
 from flask import Flask, render_template
 
 from app.integrations.secrets_management.secrets_pki.providers.openbao import routes
+from app.integrations.validation import web
 from app.platform_operations.notifications.feedback import pop_operational_feedback
 from app.platform_operations.notifications.service import create_transient_feedback
 
@@ -71,3 +72,46 @@ def test_openbao_request_feedback_matches_dispatch_outcome(
 def test_transient_feedback_default_completion_label_stays_unchanged():
     feedback = create_transient_feedback(status='success', title='Done', message='Fixture action completed.')
     assert feedback['completed_label'] == 'Completed just now'
+
+
+@pytest.mark.parametrize(
+    ('operation', 'label', 'existing_operation'),
+    [('validate', 'Full Validation', 'runtime_refresh'), ('refresh', 'Runtime Refresh', 'full_validation')],
+)
+def test_openbao_conflicting_observation_does_not_claim_requested_job_is_running(
+    monkeypatch, operation, label, existing_operation
+):
+    app = Flask('openbao-conflict-fixture')
+    app.secret_key = 'fixture-only'
+    monkeypatch.setattr(routes, '_require_local', lambda: None)
+    monkeypatch.setattr(routes, 'validate_csrf', lambda _token: None)
+    monkeypatch.setattr(routes, 'current_user', SimpleNamespace(id='12'))
+    monkeypatch.setattr(
+        routes,
+        'get_connection',
+        lambda _id: SimpleNamespace(
+            enabled=True, integration_instance_id=31, integration_instance=SimpleNamespace(lifecycle_status='active')
+        ),
+    )
+    monkeypatch.setattr(routes, 'url_for', lambda _endpoint, **_values: '/openbao/9')
+    observed = []
+
+    def find_existing(**kwargs):
+        observed.append(kwargs)
+        return SimpleNamespace(celery_task_id='fixture-conflict')
+
+    def no_new_job(**_kwargs):
+        pytest.fail('conflicting observations must not create or dispatch a duplicate job')
+
+    monkeypatch.setattr(web, 'find_active_job', find_existing)
+    monkeypatch.setattr(web, 'create_or_attach_job', no_new_job)
+    monkeypatch.setattr(web, 'build_validation_snapshot', lambda _id: {'operation': existing_operation})
+    with app.test_request_context('/', method='POST', data={'csrf_token': 'fixture-csrf'}):
+        assert unwrap(routes.validate_connection)(9, operation).status_code == 303
+        feedback = pop_operational_feedback()
+
+    assert observed == [
+        {'integration_type': 'secrets_pki', 'integration_instance_id': 31, 'operation': existing_operation}
+    ]
+    assert feedback['title'].casefold() == f'OpenBao {label} not queued'.casefold()
+    assert feedback['completed_label'] == 'No new job queued'
