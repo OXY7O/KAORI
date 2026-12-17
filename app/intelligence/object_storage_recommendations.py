@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
+from math import isfinite
 from typing import Any
 
 from sqlalchemy.orm import selectinload
@@ -228,6 +229,16 @@ def _governance_findings(
     return findings
 
 
+def _finite_forecast_number(value: object) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    try:
+        number = float(value)
+    except OverflowError:
+        return None
+    return number if isfinite(number) else None
+
+
 def _forecast_findings(
     *,
     rules: dict[str, dict[str, Any]],
@@ -254,16 +265,14 @@ def _forecast_findings(
     forecast = snapshot.payload_json.get('forecast')
     if not isinstance(forecast, dict):
         return []
-    days_to_capacity = forecast.get('days_to_capacity')
-    growth_per_day = forecast.get('growth_per_day')
-    if not isinstance(days_to_capacity, (int, float)) or not isinstance(growth_per_day, (int, float)):
-        return []
-    if float(growth_per_day) <= 0 or float(days_to_capacity) > 90.0:
+    days_to_capacity = _finite_forecast_number(forecast.get('days_to_capacity'))
+    growth_per_day = _finite_forecast_number(forecast.get('growth_per_day'))
+    if days_to_capacity is None or not 0 <= days_to_capacity <= 90 or growth_per_day is None or growth_per_day <= 0:
         return []
 
     rule_key = (
         'object_storage.forecast.capacity_exhaustion_critical'
-        if float(days_to_capacity) <= 30.0
+        if days_to_capacity <= 30.0
         else 'object_storage.forecast.capacity_exhaustion_review'
     )
     rule = rules.get(rule_key)
@@ -277,25 +286,25 @@ def _forecast_findings(
         'provider_key': provider_key,
         'provider_label': provider_label,
         'forecast_window': '30 Days',
-        'capacity_eta_days': float(days_to_capacity),
-        'capacity_eta_display': f'{float(days_to_capacity):.1f} days',
-        'growth_per_day': float(growth_per_day),
-        'growth_per_day_display': f'{_format_bytes(float(growth_per_day))}/day',
+        'capacity_eta_days': days_to_capacity,
+        'capacity_eta_display': f'{days_to_capacity:.1f} days',
+        'growth_per_day': growth_per_day,
+        'growth_per_day_display': f'{_format_bytes(growth_per_day)}/day',
         'generated_at': snapshot.generated_at.isoformat() if snapshot.generated_at is not None else '',
     }
     return [
         _finding(
             rule,
             finding_key=f'{rule_key}:{system.id}:30d',
-            title=f'{system.name} capacity exhaustion is projected in {float(days_to_capacity):.1f} days',
+            title=f'{system.name} capacity exhaustion is projected in {days_to_capacity:.1f} days',
             summary=(
                 f'The current 30-day Object Storage forecast for {system.name} projects positive growth of '
-                f'{_format_bytes(float(growth_per_day))} per day and capacity exhaustion in '
-                f'{float(days_to_capacity):.1f} days.'
+                f'{_format_bytes(growth_per_day)} per day and capacity exhaustion in '
+                f'{days_to_capacity:.1f} days.'
             ),
             condition_summary=(
                 'Current worker-materialized forecast evidence places projected capacity exhaustion inside '
-                f'the {"30-day critical" if float(days_to_capacity) <= 30.0 else "90-day review"} boundary.'
+                f'the {"30-day critical" if days_to_capacity <= 30.0 else "90-day review"} boundary.'
             ),
             evidence=evidence,
         )

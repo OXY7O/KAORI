@@ -61,6 +61,18 @@ def _available_scopes(*, can_view_jobs: bool, can_manage_tenants: bool) -> tuple
     return tuple(result)
 
 
+def resolve_administrative_scope(
+    scope: str | None, *, can_view_jobs: bool, can_manage_tenants: bool
+) -> tuple[str, tuple[str, ...]] | None:
+    available = _available_scopes(can_view_jobs=can_view_jobs, can_manage_tenants=can_manage_tenants)
+    if not available:
+        return None
+    selected = (scope or '').strip() or available[0]
+    if selected not in available:
+        abort(403)
+    return selected, available
+
+
 def build_administrative_evidence_context(
     *,
     scope: str | None,
@@ -74,12 +86,10 @@ def build_administrative_evidence_context(
     can_browse_job_archives: bool = False,
 ) -> dict[str, Any] | None:
     """Browse explicit administrative AuditEvent sources without copying evidence."""
-    available = _available_scopes(can_view_jobs=can_view_jobs, can_manage_tenants=can_manage_tenants)
-    if not available:
+    resolved = resolve_administrative_scope(scope, can_view_jobs=can_view_jobs, can_manage_tenants=can_manage_tenants)
+    if resolved is None:
         return None
-    selected = (scope or '').strip() or available[0]
-    if selected not in available:
-        abort(403)
+    selected, available = resolved
     specification = _SCOPES[selected]
     normalized_search = str(search or '').strip()[:120]
     normalized_outcome = outcome if outcome in dict(_OUTCOMES) else 'all'

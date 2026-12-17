@@ -488,10 +488,7 @@ def get_form_state_from_form(
             'name',
             '',
         ),
-        'cluster_id': form.get(
-            'cluster_id',
-            '',
-        ),
+        'cluster_id': str(form.get('cluster_id') or '').strip(),
         'namespace': form.get(
             'namespace',
             '',

@@ -10,13 +10,13 @@
         <section class="{{ page_hero.shell_classes() }}">
             <div class="{{ page_hero.layout_classes() }}">
                 <div class="{{ page_hero.content_classes() }}">
-                    {% call page_hero.intro('shield-check', 'Integrations', 'network') %}
+                    {% call page_hero.intro('shield-check', 'Integration Security', 'settings') %}
                         <h1 class="{{ page_hero.title_classes() }}">Origin Approvals</h1>
                         <p class="{{ page_hero.description_classes() }}">Govern exact provider origins apart from credentials and TLS trust.</p>
                     {% endcall %}
                 </div>
-                <a href="{{ url_for('integrations.overview') }}"
-                   class="{{ action_button.classes('secondary') }}">Back to Integrations</a>
+                <a href="{{ url_for('settings.general') }}"
+                   class="{{ action_button.classes('secondary') }}">Back to Settings</a>
             </div>
         </section>
         {% if error %}

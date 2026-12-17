@@ -423,7 +423,8 @@ def _inventory_scope_filter(
         query = query.filter(RegistryProject.integration_instance_id == source_id)
     if environment:
         query = query.filter(
-            func.lower(func.coalesce(IntegrationInstance.environment, 'Not Set')) == environment.lower()
+            func.lower(func.coalesce(func.nullif(IntegrationInstance.environment, ''), 'Not Set'))
+            == environment.lower()
         )
     if resource == 'projects':
         if visibility == 'public':

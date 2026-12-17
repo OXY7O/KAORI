@@ -974,8 +974,8 @@ def _filtered_buckets(filters: BucketFilters):
     search = filters.search.strip().lower()
     if search:
         location = func.coalesce(
-            func.nullif(ObjectStorageBucket.location, ''),
-            MinioInstance.region,
+            func.nullif(func.trim(ObjectStorageBucket.location), ''),
+            func.nullif(MinioInstance.region, ''),
             'Not Observed',
         )
         searchable = func.lower(

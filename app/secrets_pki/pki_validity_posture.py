@@ -167,14 +167,19 @@ def build_stored_pki_validity_posture(*, now: datetime | None = None) -> dict[st
                 PKIStoredCertificateCollectionState.last_observed_at,
                 PKIStoredCertificateCollectionState.last_committed_at,
             )
-            .where(PKIStoredCertificateCollectionState.integration_instance_id.in_([source.id for source in sources]))
+            .where(
+                tuple_(
+                    PKIStoredCertificateCollectionState.integration_instance_id,
+                    PKIStoredCertificateCollectionState.provider_namespace,
+                    PKIStoredCertificateCollectionState.mount,
+                ).in_(sorted(scopes))
+            )
             .limit(_MAX_SCOPES + 1)
         ).all()
         if len(states) > _MAX_SCOPES:
             return _result('blocked', 'PKI Collection State Limit Exceeded')
-        selected_states = [row for row in states if (row[0], row[1], row[2]) in scopes]
-        state_by_scope = {(row[0], row[1], row[2]): row for row in selected_states}
-        if len(state_by_scope) != len(selected_states) or set(state_by_scope) != scopes:
+        state_by_scope = {(row[0], row[1], row[2]): row for row in states}
+        if len(state_by_scope) != len(states) or set(state_by_scope) != scopes:
             return _result('incomplete', 'PKI Collection Coverage Incomplete')
         for row in state_by_scope.values():
             if _collection_state_incomplete(row, instant=instant):

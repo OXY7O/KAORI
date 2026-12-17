@@ -1,8 +1,8 @@
 {% import "components/details/_detail_content.html" as detail %}
 {% import "components/operational_callout.html" as operational_callout %}
 {% import "components/table_label.html" as table_label %}
-{% set connection_tone = 'normal' if cluster.status == 'connected' else 'critical' %}
-{% set connection_label = 'Connected' if cluster.status == 'connected' else 'Disconnected' %}
+{% set connection_tone = cluster.connection_tone %}
+{% set connection_label = cluster.connection_label %}
 <div data-kaori-detail-variant="full-workspace-modal"
      data-kaori-detail-domain="kubernetes-inventory-overview"
      data-kaori-detail-density="unified-resource-sheet"

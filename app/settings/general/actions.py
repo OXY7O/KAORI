@@ -3,7 +3,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
-from flask import url_for
+from flask import current_app, url_for
+from sqlalchemy.exc import SQLAlchemyError
 
 from app.common.timezone import (
     is_valid_timezone_name,
@@ -25,6 +26,24 @@ class GeneralSettingsActionResult:
     feedback: dict[str, Any] | None = None
     saved: bool = False
     notification_changed: bool = False
+
+
+def _preference_storage_failure(
+    *, tab: str, preference: str, is_htmx: bool, error: SQLAlchemyError
+) -> GeneralSettingsActionResult:
+    db.session.rollback()
+    current_app.logger.warning('Could not confirm %s preference save (%s).', tab, type(error).__name__)
+    return GeneralSettingsActionResult(
+        feedback=create_transient_feedback(
+            status='error',
+            title=f'{preference} save not confirmed',
+            message='KAORI could not confirm the save. Check the current preference before trying again.',
+            action_url=url_for('settings.general', tab=tab),
+            action_label='Review General Settings',
+            action_icon='settings-2',
+            queue_feedback=not is_htmx,
+        )
+    )
 
 
 def save_timezone_preference(
@@ -64,10 +83,13 @@ def save_timezone_preference(
 
     # Refresh under the same row lock used by automatic sync. This also makes
     # an explicit timezone assignment dirty if a concurrent sync changed it.
-    db.session.refresh(user, attribute_names=['timezone_mode', 'timezone'], with_for_update=True)
-    user.timezone_mode = timezone_mode
-    user.timezone = normalize_timezone_name(requested_timezone)
-    db.session.commit()
+    try:
+        db.session.refresh(user, attribute_names=['timezone_mode', 'timezone'], with_for_update=True)
+        user.timezone_mode = timezone_mode
+        user.timezone = normalize_timezone_name(requested_timezone)
+        db.session.commit()
+    except SQLAlchemyError as error:
+        return _preference_storage_failure(tab='time-locale', preference='Time zone', is_htmx=is_htmx, error=error)
     feedback = record_operational_activity(
         user_id=user.id,
         event_type='user_preference',
@@ -111,10 +133,15 @@ def save_regional_format_preference(
             )
         )
 
-    user.locale = normalize_locale(form.locale.data)
-    user.date_format = normalize_date_format(form.date_format.data)
-    user.time_format = normalize_time_format(form.time_format.data)
-    db.session.commit()
+    try:
+        user.locale = normalize_locale(form.locale.data)
+        user.date_format = normalize_date_format(form.date_format.data)
+        user.time_format = normalize_time_format(form.time_format.data)
+        db.session.commit()
+    except SQLAlchemyError as error:
+        return _preference_storage_failure(
+            tab='regional-format', preference='Regional format', is_htmx=is_htmx, error=error
+        )
     feedback = record_operational_activity(
         user_id=user.id,
         event_type='user_preference',

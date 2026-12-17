@@ -204,11 +204,10 @@ def get_tenant_registry_context(
         query = query.filter(Tenant.id == tenant_id)
 
     if normalized_search:
-        pattern = f'%{normalized_search.lower()}%'
         query = query.filter(
             or_(
-                func.lower(Tenant.name).like(pattern),
-                func.lower(Tenant.slug).like(pattern),
+                Tenant.name.icontains(normalized_search, autoescape=True),
+                Tenant.slug.icontains(normalized_search, autoescape=True),
             )
         )
     if normalized_cluster_id:

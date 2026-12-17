@@ -77,8 +77,16 @@ def _queue_icon(queue_name: str) -> str:
     return 'workflow'
 
 
+def _registered_queue_names() -> set[str]:
+    return {definition.queue_name for definition in list_job_definitions()}
+
+
 def _execution_summary(cutoff: datetime) -> dict[str, int]:
     """Return the global execution counters from one aggregate SQL query."""
+    registered_queues = _registered_queue_names()
+    historical_queue_name = case(
+        (JobExecution.queue_name.not_in(sorted(registered_queues)), JobExecution.queue_name),
+    )
     active_condition = JobExecution.status.in_(_ACTIVE_STATUSES)
     active_attention_condition = JobExecution.status.in_(_ACTIVE_ATTENTION_STATUSES)
     recent_attention_condition = and_(
@@ -111,7 +119,7 @@ def _execution_summary(cutoff: datetime) -> dict[str, int]:
         func.sum(case((recent_attention_condition, 1), else_=0)).label('recent_attention_24h'),
         func.sum(case((failed_condition, 1), else_=0)).label('failed_24h'),
         func.sum(case((completed_condition, 1), else_=0)).label('completed_24h'),
-        func.count(func.distinct(JobExecution.queue_name)).label('queues'),
+        func.count(func.distinct(historical_queue_name)).label('historical_queues'),
     ).one()
     active_attention = int(result.active_attention or 0)
     recent_attention = int(result.recent_attention_24h or 0)
@@ -126,7 +134,7 @@ def _execution_summary(cutoff: datetime) -> dict[str, int]:
         'attention': active_attention + recent_attention,
         'failed_24h': int(result.failed_24h or 0),
         'completed_24h': int(result.completed_24h or 0),
-        'queues': int(result.queues or 0),
+        'queues': len(registered_queues) + int(result.historical_queues or 0),
     }
 
 
@@ -168,8 +176,7 @@ def _queue_activity(cutoff: datetime) -> list[dict[str, Any]]:
     # Include registered queues before their first execution so readiness can
     # reveal missing workers even when canonical JobExecution history is empty.
     aggregates_by_queue = {str(item.queue_name): item for item in aggregates}
-    queue_names = set(aggregates_by_queue)
-    queue_names.update(definition.queue_name for definition in list_job_definitions())
+    queue_names = set(aggregates_by_queue) | _registered_queue_names()
     topology = inspect_celery_topology() if queue_names else None
     rows: list[dict[str, Any]] = []
     for queue_name in sorted(queue_names):

@@ -256,6 +256,7 @@ def create_transient_feedback(
     action_label: str = 'View details',
     action_icon: str = 'arrow-up-right',
     queue_feedback: bool = False,
+    completed_label: str = OperationalFeedbackSpec.completed_label,
 ) -> dict[str, Any]:
     """Build immediate feedback without Activity Audit or Notification Deck persistence."""
     normalized_status, normalized_title, normalized_message, normalized_detail = _normalize_notification_content(
@@ -274,6 +275,7 @@ def create_transient_feedback(
             action_url=action_url,
             action_label=action_label,
             action_icon=action_icon,
+            completed_label=completed_label,
             activity_audit_saved=False,
             activity_audit_expected=False,
             notification_deck_visible=False,

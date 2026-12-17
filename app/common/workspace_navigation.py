@@ -250,7 +250,12 @@ def _visible_capabilities(workspace: WorkspaceDefinition, user: Any) -> tuple[Wo
     if workspace.key == 'source_control':
         if not local_super_admin(user):
             return ()
-    return tuple(tab for tab in workspace.capabilities if _has_any_permission(user, tab.permissions))
+    return tuple(
+        tab
+        for tab in workspace.capabilities
+        if _has_any_permission(user, tab.permissions)
+        and all(user.has_permission(permission) for permission in tab.required_permissions)
+    )
 
 
 def _resolved_capability_endpoint(workspace_key: str, tab: WorkspaceCapabilityDefinition, user: Any) -> str:
@@ -285,6 +290,8 @@ def _workspace_key(endpoint: str) -> str | None:
         return 'reports'
     if endpoint.startswith(('jobs.', 'platform_operations.')):
         return 'operations_center'
+    if endpoint == 'integrations.origin_approvals':
+        return 'settings'
     if endpoint.startswith(
         (
             'integrations.',
@@ -324,7 +331,7 @@ _WORKSPACE_ACTIVE_EXACT: dict[str, dict[str, str]] = {
         'secrets_pki.consumers': 'lifecycle',
         'secrets_pki.governance': 'lifecycle',
     },
-    'settings': {'settings.account': 'account'},
+    'settings': {'settings.account': 'account', 'integrations.origin_approvals': 'integration_security'},
     'integrations': {
         'integrations.observability': 'observability',
         'integrations.select_metrics_source_provider': 'observability',

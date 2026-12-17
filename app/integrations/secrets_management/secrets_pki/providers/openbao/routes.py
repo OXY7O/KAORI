@@ -104,9 +104,10 @@ def validate_connection(instance_id: int, operation: str) -> ResponseReturnValue
         abort(404)
     if operation not in ('validate', 'refresh'):
         abort(404)
+    label = 'Full Validation' if operation == 'validate' else 'Runtime Refresh'
     enqueue = enqueue_instance_validation if operation == 'validate' else enqueue_runtime_health_refresh
     try:
-        enqueue(
+        _, created = enqueue(
             integration_type='secrets_pki',
             integration_instance_id=row.integration_instance_id,
             requested_by_user_id=int(current_user.id),
@@ -114,15 +115,21 @@ def validate_connection(instance_id: int, operation: str) -> ResponseReturnValue
     except (RuntimeError, ValueError, SQLAlchemyError, OSError):
         create_transient_feedback(
             status='error',
-            title='OpenBao validation unavailable',
+            title=f'OpenBao {label} unavailable',
             message='Review local worker and job admission readiness.',
+            completed_label='Not queued',
             queue_feedback=True,
         )
     else:
         create_transient_feedback(
             status='info',
-            title='OpenBao observation requested',
-            message='Check the committed result after the worker completes.',
+            title=f'OpenBao {label} queued' if created else f'OpenBao {label} not queued',
+            message=(
+                'Check the committed result after the worker completes.'
+                if created
+                else 'Check the existing observation before requesting another run.'
+            ),
+            completed_label='Queued just now' if created else 'No new job queued',
             queue_feedback=True,
         )
     return redirect(url_for('openbao.detail', instance_id=instance_id), code=303)
