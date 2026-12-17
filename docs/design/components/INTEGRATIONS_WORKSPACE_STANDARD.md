@@ -418,11 +418,11 @@ Top-level workspace switching uses `framed_workspace_tabs.render_navigation(...)
 
 Human UAT #6356: the Portfolio Snapshot leads into an icon-free shared
 `section_intro` titled **Integration Workspace**, with concise supporting copy
-outside the framed-tab HTMX replacement boundary. The single administrative
-**Origin Approvals** section link belongs on the right of that introduction,
-not as a loose control below Hero. Render it only with both `integrations.manage`
-and `system.manage`; the existing independent exact-origin decision route,
-network admission, audit and provider-specific qualification remain unchanged.
+outside the framed-tab HTMX replacement boundary. #6368 keeps the Overview
+read-first and relocates **Origin Approvals** to **Settings → Integration Security**.
+The canonical navigation entry requires both `integrations.manage` and
+`system.manage`, matching the existing GET/POST authorization. The exact-origin
+decision URL, network admission, audit and provider-specific qualification remain unchanged.
 
 Integration Overview reads committed, canonical state with **SQL-first
 portfolio aggregation** across registered provider types and a scoped Runtime

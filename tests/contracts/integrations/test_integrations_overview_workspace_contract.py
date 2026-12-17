@@ -463,21 +463,16 @@ def test_provider_catalog_aligns_card_tracks_without_hiding_attention() -> None:
     assert 'url_for(item.workspace_endpoint)' in catalog
 
 
-def test_overview_workspace_intro_owns_admin_origin_approval_navigation() -> None:
+def test_overview_workspace_intro_stays_read_first() -> None:
     overview = read('app/templates/integrations/overview.html')
     routes = read('app/integrations/routes.py')
     intro = overview.split('data-kaori-integration-overview-intro', 1)[1].split(
         '<section id="integration-workspace"', 1
     )[0]
     assert 'components/section_intro.html' in overview
-    assert 'components/section_link_button.html' in overview
     assert "section_intro.render('Integration Workspace'" in intro
     assert 'Review providers, runtime readiness, and domain coverage.' in intro
-    assert (
-        "current_user.has_permission('integrations.manage') and current_user.has_permission('system.manage')" in intro
-    )
-    assert "section_link_button.render(url_for('integrations.origin_approvals')" in intro
-    assert overview.count("url_for('integrations.origin_approvals')") == 1
+    assert "url_for('integrations.origin_approvals')" not in overview
     assert 'Manage Origin Approvals' not in overview
     assert overview.index('integration-portfolio-title') < overview.index('data-kaori-integration-overview-intro')
     assert "@integrations_bp.route('/origin-approvals', methods=['GET', 'POST'])" in routes

@@ -10,6 +10,7 @@ class WorkspaceCapabilityDefinition:
     icon: str
     endpoint: str
     permissions: tuple[str, ...] = ()
+    required_permissions: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -466,6 +467,13 @@ WORKSPACES: tuple[WorkspaceDefinition, ...] = (
         capabilities=(
             WorkspaceCapabilityDefinition('general', 'General', 'settings', 'settings.general'),
             WorkspaceCapabilityDefinition('account', 'Account', 'user', 'settings.account'),
+            WorkspaceCapabilityDefinition(
+                'integration_security',
+                'Integration Security',
+                'shield-check',
+                'integrations.origin_approvals',
+                required_permissions=('integrations.manage', 'system.manage'),
+            ),
         ),
     ),
 )
