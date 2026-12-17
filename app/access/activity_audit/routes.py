@@ -6,7 +6,10 @@ from flask import Blueprint, Response, abort, make_response, redirect, render_te
 from flask.typing import ResponseReturnValue
 from flask_login import current_user
 
-from app.access.activity_audit.administrative_sources import build_administrative_evidence_context
+from app.access.activity_audit.administrative_sources import (
+    build_administrative_evidence_context,
+    resolve_administrative_scope,
+)
 from app.access.activity_audit.service import (
     build_activity_audit_context,
     get_activity_audit_detail,
@@ -127,20 +130,29 @@ def detail(notification_id: int) -> ResponseReturnValue:
 @permission_required('activity_audit.view')
 def administrative_evidence() -> ResponseReturnValue:
     """Separate permissioned administrative register; never mix Notification rows."""
-    evidence = _administrative_context()
     if not _is_htmx_request():
+        resolved = resolve_administrative_scope(
+            request.args.get('admin_scope'),
+            can_view_jobs=current_user.has_permission('jobs.view'),
+            can_manage_tenants=current_user.has_permission('tenant.manage'),
+        )
+        if resolved is None:
+            abort(403)
+        scope, _ = resolved
+        # The destination normalizes these filters and loads the register once.
         return redirect(
             url_for(
                 'access.activity_audit.index',
                 view='administrative',
-                admin_scope=evidence['scope'],
-                admin_page=evidence['pagination']['page'],
-                admin_per_page=evidence['pagination']['per_page'],
-                admin_search=evidence['filters']['search'],
-                admin_outcome=evidence['filters']['outcome'],
-                admin_time_range=evidence['filters']['time_range'],
+                admin_scope=scope,
+                admin_page=_request_int('admin_page', 1),
+                admin_per_page=_request_int('admin_per_page', 5),
+                admin_search=request.args.get('admin_search', '').strip()[:120],
+                admin_outcome=request.args.get('admin_outcome', 'all'),
+                admin_time_range=request.args.get('admin_time_range', 'all'),
             )
         )
+    evidence = _administrative_context()
     response = make_response(
         render_template(
             'access/activity_audit/partials/_administrative_evidence.html',
