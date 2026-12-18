@@ -1,0 +1,49 @@
+{% extends "layouts/app.html" %}
+{% import "components/action_button.html" as action_button %}
+{% block title %}Choose Host Access Reference · KAORI{% endblock title %}
+{% block dashboard_content %}
+    <section class="mx-auto max-w-3xl space-y-4 rounded-xl border border-outline-default bg-surface-card p-5">
+        <h1 class="text-xl font-semibold text-content-primary">Choose Host Access Reference</h1>
+        <p class="text-sm text-content-secondary">
+            Link an observed reference to {{ host_name }}. This does not grant credential use or start preflight.
+        </p>
+        {% if not choices %}
+            <p class="text-sm font-medium text-content-primary">No scoped references available</p>
+            <p class="text-sm text-content-secondary">
+                Ask the credential owner to register the reference and verify its scope. Do not upload or paste a private key here.
+            </p>
+        {% else %}
+            {% for choice in choices %}
+                <details class="rounded-lg border border-outline-default p-3">
+                    <summary class="cursor-pointer text-sm font-medium text-content-primary">
+                        {{ choice.provider }} · {{ choice.mount }} · {{ choice.fingerprint_hint }} · v{{ choice.version }}
+                    </summary>
+                    <form method="post"
+                          class="mt-3 space-y-2"
+                          action="{{ url_for('platform_operations.infrastructure_automation_hosts.link_access_reference', connection_id=connection_id, host_id=host_id) }}">
+                        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                        <input type="hidden" name="host_revision" value="{{ host_revision }}">
+                        <input type="hidden" name="scope_ref" value="{{ choice.scope_ref }}">
+                        <input type="hidden"
+                               name="secret_identity_id"
+                               value="{{ choice.secret_identity_id }}">
+                        <input type="hidden" name="secret_version" value="{{ choice.version }}">
+                        <label class="block text-sm text-content-primary"
+                               for="host-key-digest-{{ loop.index }}">Reviewed public SSH host key fingerprint</label>
+                        <input id="host-key-digest-{{ loop.index }}"
+                               name="host_key_digest"
+                               class="block w-full rounded border border-outline-default bg-surface-card px-2 py-1"
+                               type="text"
+                               placeholder="sha256:<64 lowercase hex characters>"
+                               pattern="sha256:[0-9a-f]{64}"
+                               maxlength="71"
+                               required>
+                        <button type="submit" class="{{ action_button.classes('secondary') }}">Link Reference</button>
+                    </form>
+                </details>
+            {% endfor %}
+        {% endif %}
+        <a href="{{ url_for('platform_operations.infrastructure_automation.index', tab='plans', connection_id=connection_id) }}"
+           class="{{ action_button.classes('secondary') }}">Back to Plans</a>
+    </section>
+{% endblock dashboard_content %}

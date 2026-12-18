@@ -167,6 +167,8 @@ def committed_pilot_access_progress(
             'remote_grant': remote,
             'trust': trust,
         }
+        if allow_drafts and binding is None:
+            row['link_host_id'] = assignment.host_id
         if allow_drafts and binding is not None and matching and 'No Current Record' in (local, remote):
             row['host_id'] = assignment.host_id
             row['draft_guard'] = draft_selection_guard(

@@ -154,8 +154,8 @@ def test_edit_and_retire_http_routes_are_permission_guarded_and_retire_is_post_o
     assert 'GET' in edit.methods and 'POST' in edit.methods
     assert 'GET' not in retire.methods and 'POST' in retire.methods
     source = (ROOT / 'app/infrastructure_automation/host_routes.py').read_text()
-    assert source.count("@permission_required('integrations.manage')") == 7
-    assert source.count("@permission_required('inventory.view')") == 7
+    assert source.count("@permission_required('integrations.manage')") == 8
+    assert source.count("@permission_required('inventory.view')") == 8
     preparation = endpoints['platform_operations.infrastructure_automation_hosts.runtime_preparation']
     assert 'GET' in preparation.methods and 'POST' in preparation.methods
     preparation_template = (ROOT / 'app/templates/infrastructure_automation/runtime_preparation.html').read_text()
@@ -174,6 +174,8 @@ def test_edit_and_retire_http_routes_are_permission_guarded_and_retire_is_post_o
     link = endpoints['platform_operations.infrastructure_automation_hosts.link_access_reference']
     assert 'POST' in link.methods and 'GET' not in link.methods
     decorators = source.split('/access-reference', 1)[1].split('def link_access_reference', 1)[0]
+    picker = endpoints['platform_operations.infrastructure_automation_hosts.access_reference_picker']
+    assert 'GET' in picker.methods and 'POST' not in picker.methods
     for permission in ('integrations.manage', 'inventory.view', 'secrets_pki.view'):
         assert f"@permission_required('{permission}')" in decorators
     assert "@permission_required('secrets_pki.use_automation_credential')" in source
@@ -638,3 +640,55 @@ def test_host_access_reference_post_never_accepts_key_material(monkeypatch):
             handler(17, host_id)
         assert denial.value.code == 403
     assert len(seen) == 1
+
+
+def test_credential_picker_only_renders_scoped_metadata(monkeypatch):
+    from uuid import UUID
+
+    app = create_app('testing')
+    loader = app.jinja_loader
+    assert loader is not None
+    app.jinja_loader = ChoiceLoader(
+        [DictLoader({'layouts/app.html': '{% block dashboard_content %}{% endblock %}'}), loader]
+    )
+    host_id = UUID('00000000-0000-4000-8000-000000000001')
+    conn = _connection(
+        readiness_status='validation_required',
+        metadata_json={'execution_enabled': False, 'mutation_authorized': False},
+    )
+    assignment = SimpleNamespace(id=8, host=SimpleNamespace(name='test-master'))
+    monkeypatch.setattr(host_routes, 'local_security_review_enabled', lambda: True)
+    monkeypatch.setattr(host_routes, 'login_fresh', lambda: True)
+    monkeypatch.setattr(host_routes, 'has_recent_kaori_admission', lambda *args, **kwargs: True)
+    monkeypatch.setattr(host_routes, 'current_user', SimpleNamespace(id=9))
+    monkeypatch.setattr(host_routes, 'get_enrollment_connection', lambda connection_id: conn)
+    monkeypatch.setattr(host_routes, '_scoped_assignment', lambda *args: assignment)
+    monkeypatch.setattr(host_routes, 'host_revision', lambda value: 'a' * 64)
+    monkeypatch.setattr(host_routes.db.session, 'get', lambda *args: None)
+    seen = []
+    choices = []
+    monkeypatch.setattr(
+        host_routes,
+        'available_host_access_references',
+        lambda **kwargs: seen.append(kwargs) or choices,
+    )
+    handler = unwrap(host_routes.access_reference_picker)
+    with app.test_request_context():
+        empty = handler(17, host_id)
+        assert 'No scoped references available' in empty
+        assert 'name="secret_version"' not in empty
+        choices.append(
+            {
+                'scope_ref': 'scope',
+                'secret_identity_id': 'identity',
+                'version': 2,
+                'mount': 'lab-credentials',
+                'provider': 'openbao',
+                'fingerprint_hint': 'aabbccddeeff',
+            }
+        )
+        html = handler(17, host_id)
+        assert 'lab-credentials' in html and 'name="secret_version"' in html
+        assert 'name="private_key"' not in html and 'type="file"' not in html
+    assert seen[0]['actor_id'] == 9
+    assert seen[0]['connection'] is conn

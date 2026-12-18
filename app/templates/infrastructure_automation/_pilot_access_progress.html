@@ -72,6 +72,10 @@
                         </th>
                         <td class="{{ table_ui.cell_classes() }}">
                             {{ integration_status('info' if host.reference == 'Recorded' else ('unknown' if host.reference == 'Not Recorded' else 'warning') , host.reference, display='indicator') }}
+                            {% if host.link_host_id is defined %}
+                                <a href="{{ url_for('platform_operations.infrastructure_automation_hosts.access_reference_picker', connection_id=details.connection.id, host_id=host.link_host_id) }}"
+                                   class="{{ action_button.classes('secondary') }} mt-2">Choose Reference</a>
+                            {% endif %}
                         </td>
                         <td class="{{ table_ui.cell_classes() }}">
                             {{ integration_status('info' if host.local_grant == 'Active Record' else ('warning' if host.local_grant == 'Review Required' else 'unknown') , host.local_grant, display='indicator') }}

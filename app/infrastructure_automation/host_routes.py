@@ -28,6 +28,7 @@ from app.infrastructure_automation.credential_scope_target import CREDENTIAL_USE
 from app.infrastructure_automation.host_access_binding import (
     HostAccessBindingDenied,
     HostAccessBindingIntent,
+    available_host_access_references,
     record_host_access_reference,
 )
 from app.infrastructure_automation.host_enrollment import (
@@ -378,6 +379,35 @@ _HOST_REFERENCE_FIELDS = {
     'secret_version',
     'host_key_digest',
 }
+
+
+@bp.get('/<int:connection_id>/<uuid:host_id>/access-reference')
+@permission_required('integrations.manage')
+@permission_required('inventory.view')
+@permission_required('secrets_pki.view')
+def access_reference_picker(connection_id: int, host_id) -> ResponseReturnValue:
+    if not local_security_review_enabled():
+        abort(404)
+    if not login_fresh() or not has_recent_kaori_admission(current_user, now=datetime.now(UTC)):
+        abort(403)
+    connection = get_enrollment_connection(connection_id)
+    if connection is None or not is_source_only_inventory_preparation(connection):
+        abort(404)
+    assignment = _scoped_assignment(connection_id, str(host_id))
+    if db.session.get(AutomationHostAccessBinding, assignment.id) is not None:
+        abort(409)
+    try:
+        choices = available_host_access_references(actor_id=int(current_user.id), connection=connection)
+    except HostAccessBindingDenied:
+        abort(403)
+    return render_template(
+        'infrastructure_automation/_access_reference_picker.html',
+        connection_id=connection_id,
+        host_id=host_id,
+        host_name=assignment.host.name,
+        host_revision=host_revision(assignment),
+        choices=choices,
+    )
 
 
 @bp.post('/<int:connection_id>/<uuid:host_id>/access-reference')
