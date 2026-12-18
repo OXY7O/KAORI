@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 from datetime import UTC, datetime, timedelta
 
@@ -18,12 +19,19 @@ from app.access.rbac.decorators import permission_required
 from app.access.rbac.policy import is_local_break_glass
 from app.access.scope_policy import lock_explicit_permissions
 from app.common.http import is_htmx_request
+from app.common.secret_provider_contracts import SecretProviderError
 from app.extensions.db import db
 from app.infrastructure_automation.credential_scope_target import CREDENTIAL_USE_PERMISSION
 from app.infrastructure_automation.host_enrollment import get_enrollment_connection
 from app.infrastructure_automation.issuer_setup_review import record_setup_review, setup_review_posture
 from app.infrastructure_automation.kubernetes.inventory_document import is_source_only_inventory_preparation
-from app.infrastructure_automation.kubernetes.inventory_store import preview_inventory_configuration
+from app.infrastructure_automation.kubernetes.inventory_publication_audit import record_inventory_review_request
+from app.infrastructure_automation.kubernetes.inventory_publication_review import InventoryPublicationReviewDenied
+from app.infrastructure_automation.kubernetes.inventory_store import (
+    LocalInventoryStoreIntent,
+    plan_inventory_store,
+    preview_inventory_configuration,
+)
 from app.infrastructure_automation.kubernetes.plan_approval import (
     PlanApprovalDenied,
     PlanWindow,
@@ -36,11 +44,13 @@ from app.infrastructure_automation.remote_job_review import RemoteReviewDenied, 
 from app.infrastructure_automation.remote_preflight_target import diagnose_remote_preflight_target
 from app.infrastructure_automation.remote_review_dispatch import dispatch_remote_preflight_review
 from app.infrastructure_automation.security_review import (
+    AutomationSecurityReviewDenied,
     begin_security_review_transaction,
     local_security_review_enabled,
 )
 from app.infrastructure_automation.source import AutomationPilotDenied
 from app.models.integration import IntegrationInstance
+from app.models.openbao import OpenBaoInstance
 from app.platform_operations.jobs.dispatcher import JobWorkerUnavailable
 from app.platform_operations.notifications.service import queue_transient_feedback
 from app.secrets_pki.issuer_web import local_issuer_setup_review_scope
@@ -128,6 +138,92 @@ def plan_acknowledgement(connection_id: int) -> ResponseReturnValue:
     )
 
 
+def _inventory_review_connection(connection_id: int) -> IntegrationInstance:
+    if not local_security_review_enabled():
+        abort(404)
+    if not login_fresh() or not has_recent_kaori_admission(current_user, now=datetime.now(UTC)):
+        abort(403)
+    connection = get_enrollment_connection(connection_id)
+    if connection is None or not is_source_only_inventory_preparation(connection):
+        abort(404)
+    return connection
+
+
+def _inventory_review_intent(
+    connection: IntegrationInstance, pod_cidr: str, service_cidr: str
+) -> LocalInventoryStoreIntent:
+    # Use only the independent local inventory configuration. The issuer
+    # receipt and the browser are not provider or mount selectors.
+    selected = os.getenv('KAORI_LOCAL_INVENTORY_PROVIDER_ID', '')
+    mount = os.getenv('KAORI_LOCAL_INVENTORY_KV_MOUNT', '')
+    if re.fullmatch(r'[1-9][0-9]{0,8}', selected) is None or mount != 'kaori-automation':
+        raise InventoryPublicationReviewDenied('A locally approved inventory scope is required.')
+    provider_id = int(selected)
+    row = (
+        db.session.query(OpenBaoInstance.cluster_id, OpenBaoInstance.endpoint, OpenBaoInstance.ownership)
+        .filter_by(integration_instance_id=provider_id)
+        .one_or_none()
+    )
+    if (
+        row is None
+        or row.ownership != 'internal'
+        or row.endpoint != 'https://secret-store:8200'
+        or not isinstance(row.cluster_id, str)
+    ):
+        raise InventoryPublicationReviewDenied('An exact internal OpenBao cluster is required.')
+    return LocalInventoryStoreIntent(connection.id, provider_id, row.cluster_id, mount, pod_cidr, service_cidr)
+
+
+@bp.post('/<int:connection_id>/inventory-publication-review')
+@permission_required('integrations.manage')
+@permission_required('inventory.view')
+def inventory_publication_review(connection_id: int) -> ResponseReturnValue:
+    """Request independent review of the exact configuration; never publish from HTTP."""
+    connection = _inventory_review_connection(connection_id)
+    fields = {'csrf_token', 'action', 'pod_cidr', 'service_cidr', 'snapshot'}
+    if (
+        request.mimetype != 'application/x-www-form-urlencoded'
+        or not 0 < (request.content_length or 0) <= 1024
+        or set(request.form) != fields
+        or any(len(request.form.getlist(key)) != 1 for key in fields)
+        or request.form['action'] != 'request'
+        or re.fullmatch(r'[a-f0-9]{64}', request.form['snapshot']) is None
+    ):
+        abort(400)
+    try:
+        validate_csrf(request.form['csrf_token'])
+    except ValidationError:
+        abort(400)
+    try:
+        intent = _inventory_review_intent(connection, request.form['pod_cidr'], request.form['service_cidr'])
+        db.session.rollback()
+        record_inventory_review_request(
+            intent, actor_id=int(current_user.id), expected_snapshot=request.form['snapshot']
+        )
+    except (
+        AutomationSecurityReviewDenied,
+        InventoryPublicationReviewDenied,
+        SecretProviderError,
+        SQLAlchemyError,
+        ValueError,
+    ):
+        db.session.rollback()
+        queue_transient_feedback(
+            status='warning',
+            title='Inventory review request not recorded',
+            message='Check the current snapshot and the independently approved OpenBao inventory scope.',
+        )
+    else:
+        queue_transient_feedback(
+            status='success',
+            title='Inventory review requested',
+            message='The exact snapshot is waiting for independent review. Nothing was written to OpenBao.',
+        )
+    return redirect(
+        url_for('platform_operations.infrastructure_automation_plan.inventory_preview', connection_id=connection_id)
+    )
+
+
 @bp.route('/<int:connection_id>/inventory-preview', methods=['GET', 'POST'])
 @permission_required('integrations.manage')
 @permission_required('inventory.view')
@@ -140,7 +236,7 @@ def inventory_preview(connection_id: int) -> ResponseReturnValue:
     connection = get_enrollment_connection(connection_id)
     if connection is None or not is_source_only_inventory_preparation(connection):
         abort(404)
-    preview = error = None
+    preview = error = review_snapshot = None
     pod_cidr = service_cidr = ''
     if request.method == 'POST':
         fields = {'csrf_token', 'pod_cidr', 'service_cidr'}
@@ -160,6 +256,12 @@ def inventory_preview(connection_id: int) -> ResponseReturnValue:
             preview = preview_inventory_configuration(
                 connection=connection, pod_cidr=pod_cidr, service_cidr=service_cidr
             )
+            try:
+                intent = _inventory_review_intent(connection, pod_cidr, service_cidr)
+                review_snapshot = plan_inventory_store(intent).fingerprint
+            except (InventoryPublicationReviewDenied, SecretProviderError, ValueError):
+                # An unconfigured provider does not invalidate the local preview.
+                pass
         except (SQLAlchemyError, ValueError):
             error = 'Check the pinned source, host roles, and non-overlapping private IPv4 networks.'
         finally:
@@ -171,6 +273,7 @@ def inventory_preview(connection_id: int) -> ResponseReturnValue:
         service_cidr=service_cidr,
         preview=preview,
         error=error,
+        review_snapshot=review_snapshot,
     )
 
 

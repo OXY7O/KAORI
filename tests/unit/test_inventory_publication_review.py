@@ -91,6 +91,7 @@ def test_audit_service_records_request_and_independent_review(monkeypatch):
         assert AuditEvent.query.count() == 0
         pending = service.record_inventory_review_request(intent, actor_id=2, expected_snapshot=REF.fingerprint)
         assert pending['state'] == 'pending'
+        assert pending['pod_cidr'] == intent.pod_cidr and pending['service_cidr'] == intent.service_cidr
         assert pending['publication_authorized'] is False
         with pytest.raises(InventoryPublicationReviewDenied):
             service.record_inventory_review_decision(

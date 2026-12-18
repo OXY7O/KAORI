@@ -768,3 +768,41 @@ def test_inventory_preview_uses_config_only(monkeypatch):
     with app.test_request_context(method='POST', data=payload):
         assert handler(11)['preview'] == {'control_planes': 1, 'workers': 2}
     assert calls == [{'connection': conn, 'pod_cidr': payload['pod_cidr'], 'service_cidr': payload['service_cidr']}]
+
+
+def test_inventory_review_http_does_not_accept_provider_or_actor_overrides(monkeypatch):
+    from inspect import unwrap
+
+    import pytest
+    from werkzeug.exceptions import HTTPException
+
+    from app.infrastructure_automation import plan_routes
+
+    app = create_app('testing')
+    connection = SimpleNamespace(id=3)
+    intent = object()
+    calls = []
+    monkeypatch.setattr(plan_routes, '_inventory_review_connection', lambda connection_id: connection)
+    monkeypatch.setattr(plan_routes, 'current_user', SimpleNamespace(id=9))
+    monkeypatch.setattr(plan_routes, 'validate_csrf', lambda value: None)
+    monkeypatch.setattr(plan_routes, '_inventory_review_intent', lambda *args: intent)
+    monkeypatch.setattr(plan_routes, 'record_inventory_review_request', lambda *args, **kwargs: calls.append(kwargs))
+    monkeypatch.setattr(plan_routes, 'queue_transient_feedback', lambda **kwargs: None)
+    monkeypatch.setattr(plan_routes, 'url_for', lambda *args, **kwargs: '/inventory-review')
+    handler = unwrap(plan_routes.inventory_publication_review)
+    fields = {
+        'csrf_token': 'test',
+        'action': 'request',
+        'pod_cidr': '10.233.64.0/18',
+        'service_cidr': '10.233.0.0/18',
+        'snapshot': 'a' * 64,
+    }
+    for override in ({'provider_id': '2'}, {'actor_id': '1'}, {'token': 'never'}, {'publish': 'true'}):
+        with app.test_request_context(method='POST', data={**fields, **override}):
+            with pytest.raises(HTTPException) as denial:
+                handler(3)
+            assert denial.value.code == 400
+    assert calls == []
+    with app.test_request_context(method='POST', data=fields):
+        assert handler(3).status_code == 302
+    assert calls == [{'actor_id': 9, 'expected_snapshot': 'a' * 64}]

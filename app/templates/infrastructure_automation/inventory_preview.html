@@ -35,6 +35,19 @@
                 Configuration checked: {{ preview.control_planes }} control plane, {{ preview.workers }} workers.
                 No inventory was saved and no execution was authorized.
             </p>
+            {% if review_snapshot %}
+                <form action="{{ url_for('platform_operations.infrastructure_automation_plan.inventory_publication_review', connection_id=connection_id) }}"
+                      method="post">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                    <input type="hidden" name="action" value="request">
+                    <input type="hidden" name="pod_cidr" value="{{ pod_cidr }}">
+                    <input type="hidden" name="service_cidr" value="{{ service_cidr }}">
+                    <input type="hidden" name="snapshot" value="{{ review_snapshot }}">
+                    <button type="submit" class="{{ action_button.classes('secondary') }}">Request Inventory Review</button>
+                </form>
+            {% else %}
+                <p class="text-sm text-content-secondary">Review is unavailable until the local OpenBao inventory scope is configured.</p>
+            {% endif %}
         {% elif error %}
             <p class="text-sm text-content-primary" role="alert">{{ error }}</p>
         {% endif %}

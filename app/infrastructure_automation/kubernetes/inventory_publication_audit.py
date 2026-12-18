@@ -89,6 +89,8 @@ def record_inventory_review_request(
             'requester_access': _actor_scope(actor),
             'request_fingerprint': request.fingerprint,
             'inventory_fingerprint': reference.fingerprint,
+            'pod_cidr': intent.pod_cidr,
+            'service_cidr': intent.service_cidr,
             'requested_at': request.requested_at.isoformat(),
             'expires_at': request.expires_at.isoformat(),
             'publication_authorized': False,
