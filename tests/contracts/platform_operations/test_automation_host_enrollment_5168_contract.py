@@ -692,3 +692,22 @@ def test_credential_picker_only_renders_scoped_metadata(monkeypatch):
         assert 'name="private_key"' not in html and 'type="file"' not in html
     assert seen[0]['actor_id'] == 9
     assert seen[0]['connection'] is conn
+
+
+def test_reference_accepts_canonical_openssh_sha256_fingerprint():
+    import base64
+
+    fingerprint = bytes(range(32))
+    openssh = base64.b64encode(fingerprint).decode().rstrip('=')
+    canonical = 'sha256:' + fingerprint.hex()
+    assert host_routes._host_reference_digest(canonical) == canonical
+    assert host_routes._host_reference_digest('SHA256:' + openssh) == canonical
+    for invalid in (
+        'SHA256:' + openssh + '=',
+        'SHA256:' + 'A' * 42 + 'B',
+        'SHA256:' + openssh[:-1],
+        'MD5:00:01',
+        'ssh-ed25519 AAAA',
+        '-----BEGIN OPENSSH PRIVATE KEY-----',
+    ):
+        assert host_routes._host_reference_digest(invalid) is None

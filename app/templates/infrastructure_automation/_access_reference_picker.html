@@ -34,10 +34,10 @@
                                name="host_key_digest"
                                class="block w-full rounded border border-outline-default bg-surface-card px-2 py-1"
                                type="text"
-                               placeholder="sha256:<64 lowercase hex characters>"
-                               pattern="sha256:[0-9a-f]{64}"
+                               placeholder="SHA256:… (from the trusted host console)"
                                maxlength="71"
                                required>
+                        <p class="text-xs text-content-secondary">Use the reviewed OpenSSH SHA256 fingerprint, not an SSH key.</p>
                         <button type="submit" class="{{ action_button.classes('secondary') }}">Link Reference</button>
                     </form>
                 </details>

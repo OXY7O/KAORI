@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import re
 from datetime import UTC, datetime, timedelta
 from hmac import compare_digest
@@ -371,6 +372,19 @@ def retire(connection_id: int, host_id) -> ResponseReturnValue:
     )
 
 
+def _host_reference_digest(value: str) -> str | None:
+    """Normalize a public fingerprint only; this does not establish host trust."""
+    if re.fullmatch(r'sha256:[0-9a-f]{64}', value):
+        return value
+    if re.fullmatch(r'SHA256:[A-Za-z0-9+/]{43}', value) is None:
+        return None
+    encoded = value.removeprefix('SHA256:')
+    digest = base64.b64decode(encoded + '=', validate=True)
+    if len(digest) != 32 or base64.b64encode(digest).decode('ascii').rstrip('=') != encoded:
+        return None
+    return 'sha256:' + digest.hex()
+
+
 _HOST_REFERENCE_FIELDS = {
     'csrf_token',
     'host_revision',
@@ -432,7 +446,8 @@ def link_access_reference(connection_id: int, host_id) -> ResponseReturnValue:
     except ValidationError:
         abort(400)
     version = request.form['secret_version']
-    if re.fullmatch(r'[1-9][0-9]{0,8}', version) is None:
+    public_fingerprint = _host_reference_digest(request.form['host_key_digest'])
+    if re.fullmatch(r'[1-9][0-9]{0,8}', version) is None or public_fingerprint is None:
         abort(400)
     actor_id = int(current_user.id)
     intent = HostAccessBindingIntent(
@@ -442,7 +457,7 @@ def link_access_reference(connection_id: int, host_id) -> ResponseReturnValue:
         scope_ref=request.form['scope_ref'],
         secret_identity_id=request.form['secret_identity_id'],
         expected_secret_version=int(version),
-        host_key_digest=request.form['host_key_digest'],
+        host_key_digest=public_fingerprint,
     )
     db.session.rollback()
     try:
