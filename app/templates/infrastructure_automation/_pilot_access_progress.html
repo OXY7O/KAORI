@@ -27,6 +27,32 @@
     <div class="px-5 py-4" data-kaori-pilot-access-summary>
         {{ resource_posture_grid.render(access_metrics, columns=4, compact=true) }}
     </div>
+    <div class="border-t border-outline-subtle px-5 py-3"
+         data-kaori-pilot-access-next-step>
+        <p class="text-xs font-semibold uppercase tracking-wide text-content-secondary">Next step</p>
+        {% if not host_count %}
+            <p class="mt-1 text-sm font-medium text-content-primary">Register pilot hosts</p>
+            <p class="mt-1 text-sm text-content-secondary">Select one control plane and two workers before reviewing access.</p>
+        {% elif pilot_access.reference_count < host_count %}
+            <p class="mt-1 text-sm font-medium text-content-primary">Link an approved SSH credential</p>
+            <p class="mt-1 text-sm text-content-secondary">
+                Each host needs a reference to a credential reviewed by its provider owner.
+                Issuer verification does not link a credential. Do not upload or paste a private key here.
+            </p>
+        {% elif pilot_access.rows|rejectattr('local_grant', 'equalto', 'Active Record')|list
+            or pilot_access.rows|rejectattr('remote_grant', 'equalto', 'Active Record')|list %}
+            <p class="mt-1 text-sm font-medium text-content-primary">Request credential review</p>
+            <p class="mt-1 text-sm text-content-secondary">
+                Use a draft action where available, or complete review of the existing draft. Drafts do not grant access.
+            </p>
+        {% elif trust_count < host_count %}
+            <p class="mt-1 text-sm font-medium text-content-primary">Verify the SSH host keys</p>
+            <p class="mt-1 text-sm text-content-secondary">An independent reviewer must verify each host key before preflight.</p>
+        {% else %}
+            <p class="mt-1 text-sm font-medium text-content-primary">Review preflight requirements</p>
+            <p class="mt-1 text-sm text-content-secondary">Check the remaining Readiness Gates. These records do not authorize execution.</p>
+        {% endif %}
+    </div>
     <div class="overflow-x-auto">
         <table class="{{ table_ui.table_classes('min-w-[660px]') }}">
             <thead class="{{ table_ui.head_classes() }}">

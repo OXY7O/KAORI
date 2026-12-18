@@ -697,3 +697,37 @@ def test_issuer_review_explains_the_out_of_band_deployment_step():
     assert 'does not sign a receipt' in source
     assert 'No request file is uploaded to OpenBao' in source
     assert 'Verify Receipt and Notify Requester' in source
+
+
+def test_host_access_panel_explains_next_blocker():
+    app = create_app('testing')
+    template = '_pilot_access_progress.html'
+    with app.test_request_context():
+        for reference, grant, trust, expected in (
+            ('Not Recorded', 'Reference Required', 'Reference Required', 'Link an approved SSH credential'),
+            ('Recorded', 'No Current Record', 'No Record', 'Request credential review'),
+            ('Recorded', 'Active Record', 'No Record', 'Verify the SSH host keys'),
+            ('Recorded', 'Active Record', 'Active Record', 'Review preflight requirements'),
+        ):
+            html = render_template(
+                f'infrastructure_automation/{template}',
+                details={
+                    'pilot_access': {
+                        'reference_count': 0 if reference == 'Not Recorded' else 3,
+                        'rows': [
+                            {
+                                'name': f'pilot-{index}',
+                                'role': 'control_plane' if index == 1 else 'worker',
+                                'reference': reference,
+                                'local_grant': grant,
+                                'remote_grant': grant,
+                                'trust': trust,
+                            }
+                            for index in range(1, 4)
+                        ],
+                    },
+                },
+            )
+            assert expected in html
+            assert 'Execution Not Admitted' in html
+            assert 'name="private_key"' not in html
