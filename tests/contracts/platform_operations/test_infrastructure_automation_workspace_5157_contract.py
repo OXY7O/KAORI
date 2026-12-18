@@ -418,10 +418,11 @@ def test_tabs_preserve_scope_and_isolate_inventory_from_execution_history():
     assert 'name="pod_cidr"' in check_dialog and 'name="service_cidr"' in check_dialog
     body, footer = check_dialog.split('<footer', 1)
     assert 'id="automation-inventory-check-form-11"' in body
-    assert 'Check Configuration' not in body
-    assert 'form="automation-inventory-check-form-11"' in footer
+    form_card = body.split('<fieldset', 1)[1].split('</fieldset>', 1)[0]
+    assert 'Check Configuration' in form_card
+    assert 'Read-only preview' in form_card
     assert 'data-kaori-dialog-close' in footer and '>Close</button>' in footer
-    assert 'Check Configuration' in footer
+    assert 'Check Configuration' not in footer
     assert 'data-dialog-target="automation-inventory-fingerprint-11"' in evidence_header
     assert 'a' * 64 not in evidence_header
     assert 'View SHA-256' not in inventory

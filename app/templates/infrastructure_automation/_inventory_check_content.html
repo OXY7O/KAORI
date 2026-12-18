@@ -11,9 +11,21 @@
         <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
         <fieldset class="min-w-0 rounded-xl border border-outline-subtle bg-surface-card p-4">
             <legend class="sr-only">Network ranges</legend>
-            <div class="mb-3">
-                <p class="text-sm font-semibold text-content-primary">Network ranges</p>
-                <p class="mt-0.5 text-xs leading-5 text-content-secondary">Enter private IPv4 CIDRs for Pods and Services.</p>
+            <div class="mb-4 flex flex-wrap items-start justify-between gap-2">
+                <div class="flex min-w-0 items-start gap-2.5">
+                    <span class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-kaori-soft text-kaori-primary"
+                          aria-hidden="true">
+                        <i data-lucide="network" class="h-4 w-4"></i>
+                    </span>
+                    <div>
+                        <p class="text-sm font-semibold text-content-primary">Network ranges</p>
+                        <p class="mt-0.5 text-xs leading-5 text-content-secondary">Enter private IPv4 CIDRs for Pods and Services.</p>
+                    </div>
+                </div>
+                <span class="inline-flex items-center gap-1.5 rounded-full bg-surface-subtle px-2.5 py-1 text-xs font-medium text-content-secondary">
+                    <i data-lucide="eye" class="h-3.5 w-3.5" aria-hidden="true"></i>
+                    Read-only preview
+                </span>
             </div>
             <div class="grid gap-4 sm:grid-cols-2">
                 <div>
@@ -38,15 +50,14 @@
                            required>
                 </div>
             </div>
-        </fieldset>
-        {% if not inventory_check_modal %}
-            <div class="flex justify-end">
-                <button type="submit" class="{{ action_button.classes('primary') }}">
+            <div class="mt-4 flex flex-wrap items-center justify-between gap-x-4 gap-y-3 border-t border-outline-subtle pt-3">
+                <p class="text-xs leading-5 text-content-secondary">Checks host roles and CIDR overlap.</p>
+                <button type="submit" class="{{ action_button.classes('primary') }} ml-auto">
                     <i data-lucide="clipboard-check" class="h-4 w-4" aria-hidden="true"></i>
                     Check Configuration
                 </button>
             </div>
-        {% endif %}
+        </fieldset>
     </form>
     {% if preview %}
         <div class="overflow-hidden rounded-xl border border-outline-subtle bg-surface-card"
