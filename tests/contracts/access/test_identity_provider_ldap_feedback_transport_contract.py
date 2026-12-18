@@ -106,8 +106,8 @@ def test_automation_https_profile_is_loopback_and_has_no_insecure_fallback() -> 
 
     configs = json.loads(source('.vscode/launch.json'))['configurations']
     profiles = {item['name']: item for item in configs}
-    https = profiles['KAORI: Flask Automation Review (HTTPS)']
-    assert set(profiles) == {'KAORI: Flask Debug', 'KAORI: Flask Auto Reload', 'KAORI: Flask Automation Review (HTTPS)'}
+    https = profiles['KAORI: Flask (HTTPS)']
+    assert set(profiles) == {'KAORI: Flask Debug', 'KAORI: Flask Auto Reload', 'KAORI: Flask (HTTPS)'}
     assert https['envFile'] == '${workspaceFolder}/.vscode/compose-debug.env'
     assert https['program'] == '${workspaceFolder}/.vscode/automation-review.py'
     assert 'module' not in https

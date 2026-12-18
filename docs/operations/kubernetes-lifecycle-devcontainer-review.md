@@ -1365,7 +1365,7 @@ If either account lacks administrative authority, use the designated Access
 administrators instead. Generic administrative access alone does not supply
 the explicit issuer permissions.
 
-Use **KAORI: Flask Automation Review (HTTPS)** in VS Code for inventory,
+Use **KAORI: Flask (HTTPS)** in VS Code for inventory,
 enrollment, and issuer review. The ordinary Flask Debug and Auto Reload
 profiles do not enable automation review. The deployment operator provisions
 `~/.config/kaori/dev-tls/localhost.crt` and `localhost.key` in the Dev

@@ -48,7 +48,7 @@
       "console": "integratedTerminal"
     },
     {
-      "name": "KAORI: Flask Automation Review (HTTPS)",
+      "name": "KAORI: Flask (HTTPS)",
       "envFile": "${workspaceFolder}/.vscode/compose-debug.env",
       "type": "debugpy",
       "request": "launch",
