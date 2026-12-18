@@ -941,6 +941,9 @@
                     {% if details.can_inventory and details.inventory_preview_available %}
                         {% include "infrastructure_automation/_inventory_check_dialog.html" %}
                     {% endif %}
+                    {% if review_event and details.inventory_preview_available %}
+                        {% include "infrastructure_automation/_inventory_review_dialog.html" %}
+                    {% endif %}
                 {% elif active_tab == 'executions' %}
                     <div class="flex flex-wrap items-center justify-between gap-3">
                         {{ section_intro.render('Runs & Evidence', 'Canonical JobExecution records for the selected connection.') }}

@@ -403,6 +403,7 @@ def test_tabs_preserve_scope_and_isolate_inventory_from_execution_history():
         details['runtime_preparation_available'] = False
         details['inventory_preview_available'] = True
         inventory = render_template(PARTIAL, active_tab='inventory', **context)
+        review_inventory = render_template(PARTIAL, active_tab='inventory', review_event='7', **context)
         executions = render_template(PARTIAL, active_tab='executions', **context)
         details['inventory_preview_available'] = False
         restricted_inventory = render_template(PARTIAL, active_tab='inventory', **context)
@@ -438,6 +439,12 @@ def test_tabs_preserve_scope_and_isolate_inventory_from_execution_history():
     assert 'Match this fingerprint to the review or Plan.' in fingerprint_dialog
     assert fingerprint_dialog.index('data-kaori-copy-source') < fingerprint_dialog.index('data-kaori-copy-button')
     assert inventory.count('a' * 64) == 1
+    assert 'id="automation-inventory-review-11"' not in inventory
+    review_modal = review_inventory.split('id="automation-inventory-review-11"', 1)[1].split('</dialog>', 1)[0]
+    assert 'data-kaori-dialog-auto-open' in review_modal
+    assert 'request_event=7' in review_modal
+    assert 'name="pod_cidr"' not in review_modal
+    assert 'name="service_cidr"' not in review_modal
     assert 'Sign in again to check inventory configuration.' not in inventory
     assert '/platform-operations/infrastructure-automation/11/inventory-preview' in inventory
     assert 'Check Inventory Configuration' not in restricted_inventory
@@ -822,6 +829,14 @@ def test_inventory_preview_uses_config_only(monkeypatch):
     actor.is_super_admin = True
     with app.test_request_context('/inventory-preview?request_event=7', method='GET'):
         result = handler(11)
+        assert result.status_code == 302
+        assert 'tab=inventory' in result.location and 'review_event=7' in result.location
+    with app.test_request_context(
+        '/inventory-preview?request_event=7',
+        headers={'HX-Request': 'true', 'HX-Target': 'automation-inventory-review-content-11'},
+    ):
+        result = handler(11)
+        assert result['template'] == 'infrastructure_automation/_inventory_review_content.html'
         assert result['error'] == 'Sign in again to review this inventory request.'
         assert result['decision_request'] is None
     for action in (plan_routes.inventory_publication_review, plan_routes.inventory_publication_decision):

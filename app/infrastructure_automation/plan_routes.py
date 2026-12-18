@@ -282,7 +282,7 @@ def inventory_publication_decision(connection_id: int) -> ResponseReturnValue:
             message='The decision was recorded. Inventory publication and provisioning are not authorized.',
         )
     return redirect(
-        url_for('platform_operations.infrastructure_automation_plan.inventory_preview', connection_id=connection_id)
+        url_for('platform_operations.infrastructure_automation.index', tab='inventory', connection_id=connection_id)
     )
 
 
@@ -297,6 +297,23 @@ def inventory_preview(connection_id: int) -> ResponseReturnValue:
     connection = get_enrollment_connection(connection_id)
     if connection is None or not is_source_only_inventory_preparation(connection):
         abort(404)
+    event_arg = request.args.get('request_event') if request.method == 'GET' else None
+    review_modal = False
+    if event_arg is not None:
+        if re.fullmatch(r'[1-9][0-9]{0,17}', event_arg) is None:
+            abort(400)
+        if not is_local_break_glass(current_user):
+            abort(404)
+        review_modal = is_htmx_request() and htmx_target() == f'automation-inventory-review-content-{connection_id}'
+        if not review_modal:
+            return redirect(
+                url_for(
+                    'platform_operations.infrastructure_automation.index',
+                    tab='inventory',
+                    connection_id=connection_id,
+                    review_event=event_arg,
+                )
+            )
     preview = error = review_snapshot = review_status = None
     pod_cidr = service_cidr = ''
     decision_request = None
@@ -305,9 +322,6 @@ def inventory_preview(connection_id: int) -> ResponseReturnValue:
             error = 'Sign in again to review this inventory request.'
     if request.method == 'GET' and is_local_break_glass(current_user) and not review_sign_in_required:
         try:
-            event_arg = request.args.get('request_event')
-            if event_arg is not None and re.fullmatch(r'[1-9][0-9]{0,17}', event_arg) is None:
-                abort(400)
             saved = pending_inventory_review_inputs(
                 connection_id,
                 viewer_id=int(current_user.id),
@@ -364,6 +378,16 @@ def inventory_preview(connection_id: int) -> ResponseReturnValue:
         and is_htmx_request()
         and htmx_target() == f'automation-inventory-check-content-{connection_id}'
     )
+    if review_modal:
+        return render_template(
+            'infrastructure_automation/_inventory_review_content.html',
+            connection_id=connection_id,
+            pod_cidr=pod_cidr,
+            service_cidr=service_cidr,
+            preview=preview,
+            error=error,
+            decision_request=decision_request,
+        )
     return render_template(
         'infrastructure_automation/_inventory_check_content.html'
         if inventory_check_modal

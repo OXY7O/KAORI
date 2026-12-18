@@ -1,0 +1,61 @@
+{% import "components/action_button.html" as action_button %}
+{% set dialog_id = 'automation-inventory-review-' ~ connection_id %}
+<div id="{{ dialog_id }}-content" class="flex min-h-0 flex-col">
+    <div class="min-h-0 overflow-y-auto bg-surface-page p-5 sm:p-6">
+        {% if preview and decision_request %}
+            <section class="rounded-xl border border-outline-subtle bg-surface-card p-4"
+                     aria-label="Requested inventory snapshot">
+                <h3 class="text-sm font-semibold text-content-primary">Requested snapshot</h3>
+                <p class="mt-1 text-xs text-content-secondary">Compare the submitted network ranges and host roles before approving.</p>
+                <dl class="mt-4 grid grid-cols-2 gap-4 border-t border-outline-subtle pt-4">
+                    <div>
+                        <dt class="text-xs text-content-secondary">Pod CIDR</dt>
+                        <dd class="break-all font-mono text-sm font-semibold text-content-primary">
+                            {{ pod_cidr }}
+                        </dd>
+                    </div>
+                    <div>
+                        <dt class="text-xs text-content-secondary">Service CIDR</dt>
+                        <dd class="break-all font-mono text-sm font-semibold text-content-primary">
+                            {{ service_cidr }}
+                        </dd>
+                    </div>
+                    <div>
+                        <dt class="text-xs text-content-secondary">Control plane</dt>
+                        <dd class="text-lg font-semibold text-content-primary">
+                            {{ preview.control_planes }}
+                        </dd>
+                    </div>
+                    <div>
+                        <dt class="text-xs text-content-secondary">Workers</dt>
+                        <dd class="text-lg font-semibold text-content-primary">
+                            {{ preview.workers }}
+                        </dd>
+                    </div>
+                </dl>
+                <form id="{{ dialog_id }}-decision"
+                      method="post"
+                      action="{{ url_for('platform_operations.infrastructure_automation_plan.inventory_publication_decision', connection_id=connection_id) }}">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                    <input type="hidden" name="review_request" value="{{ decision_request }}">
+                </form>
+            </section>
+        {% else %}
+            <p class="rounded-lg border border-outline-subtle bg-surface-card p-4 text-sm text-content-primary"
+               role="alert">{{ error or 'This inventory review is no longer available.' }}</p>
+        {% endif %}
+    </div>
+    <footer class="flex shrink-0 flex-wrap items-center justify-between gap-3 border-t border-outline-subtle bg-surface-card px-5 py-3 sm:px-6">
+        <p class="text-xs leading-5 text-content-muted">Approval does not publish or provision.</p>
+        <div class="ml-auto flex flex-wrap items-center gap-2">
+            <button type="button"
+                    data-kaori-dialog-close
+                    class="{{ action_button.classes('secondary') }}">Close</button>
+            {% if preview and decision_request %}
+                <button type="submit"
+                        form="{{ dialog_id }}-decision"
+                        class="{{ action_button.classes('primary') }}">Approve Inventory Review</button>
+            {% endif %}
+        </div>
+    </footer>
+</div>

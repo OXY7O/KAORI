@@ -11,6 +11,7 @@ from flask_login import current_user, login_fresh
 
 from app.access.authentication.mfa.service import has_recent_kaori_admission
 from app.access.rbac.decorators import permission_required
+from app.access.rbac.policy import is_local_break_glass
 from app.common.http import htmx_target, is_htmx_request
 from app.extensions.db import db
 from app.infrastructure_automation.issuer_setup_review import setup_review_posture
@@ -69,6 +70,17 @@ def index() -> ResponseReturnValue:
         abort(404)
     can_jobs = bool(current_user.has_permission('jobs.view'))
     can_inventory = bool(current_user.has_permission('inventory.view'))
+    review_event = request.args.get('review_event')
+    if review_event is not None and (
+        tab != 'inventory'
+        or connection_id is None
+        or choose_scope is not None
+        or re.fullmatch(r'[1-9][0-9]{0,17}', review_event) is None
+        or not can_inventory
+        or not local_security_review_enabled()
+        or not is_local_break_glass(current_user)
+    ):
+        abort(404)
     try:
         if tab in roadmap_tabs:
             context = {
@@ -131,6 +143,12 @@ def index() -> ResponseReturnValue:
     )
     selecting_scope = tab in scoped_tabs and (choose_scope == '1' or context['details'] is None)
     details = context['details']
+    if review_event is not None and (
+        details is None
+        or details['connection'].id != connection_id
+        or not is_source_only_inventory_preparation(details['connection'])
+    ):
+        abort(404)
     if tab == 'inventory' and details is not None:
         if (
             can_inventory
@@ -184,7 +202,9 @@ def index() -> ResponseReturnValue:
     ):
         details['inbox_plan_changed'] = True
         details.pop('plan_acknowledgement', None)
-    return render_template(template, active_tab=tab, selecting_scope=selecting_scope, **context)
+    return render_template(
+        template, active_tab=tab, selecting_scope=selecting_scope, review_event=review_event, **context
+    )
 
 
 @bp.route('/issuer-preparation', methods=['GET', 'POST'])

@@ -113,9 +113,10 @@ def _notify_inventory_review(
         ),
         action_url=(
             url_for(
-                'platform_operations.infrastructure_automation_plan.inventory_preview',
+                'platform_operations.infrastructure_automation.index',
+                tab='inventory',
                 connection_id=connection_id,
-                request_event=event.id,
+                review_event=event.id,
             )
             if pending
             else None
