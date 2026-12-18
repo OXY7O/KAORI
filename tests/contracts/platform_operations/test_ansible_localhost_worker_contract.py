@@ -267,3 +267,17 @@ def test_worker_artifact_candidate_is_read_only_and_distinguishes_digest_authori
     assert artifact_job.index('Qualify actual missing-root denial') < artifact_job.index(
         'Upload bounded worker artifact'
     )
+
+
+def test_bundled_worker_draft_scan_does_not_upload_or_publish() -> None:
+    workflow = (ROOT / '.github/workflows/ansible-worker-preflight.yml').read_text(encoding='utf-8')
+    ref = 'refs/heads/kaori/issue-6394-bundled-worker-review'
+    assert '      - kaori/issue-6394-bundled-worker-review' in workflow
+    scan = workflow.split('      - name: Scan qualified worker image and generate SPDX SBOM', 1)[1]
+    scan, remaining = scan.split('      - name: Retain exact tested worker image', 1)
+    assert ref in scan and '--format spdx-json' in scan and '--exit-code 1' in scan
+    assert 'SPDX SBOM SHA-256:' in scan
+    upload = remaining.split('  native-linux-facts:', 1)[0]
+    assert ref not in upload
+    assert upload.count("github.ref == 'refs/heads/kaori/issue-6394-worker-artifact-qualification'") == 2
+    assert 'docker push' not in workflow and 'id-token: write' not in workflow and 'packages: write' not in workflow

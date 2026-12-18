@@ -23,6 +23,7 @@ on:
       - kaori/issue-5562-replacement-rehearsal
       - kaori/issue-5569-internal-openbao-devcontainer
       - kaori/issue-6394-worker-artifact-qualification
+      - kaori/issue-6394-bundled-worker-review
   pull_request:
     branches:
       - kaori/staging
@@ -184,6 +185,7 @@ jobs:
           PY
 
   localhost-celery-integration:
+    if: github.ref != 'refs/heads/kaori/issue-6394-bundled-worker-review'
     name: Real Celery and PostgreSQL localhost smoke
     needs: focused-checks
     runs-on: ubuntu-24.04
@@ -411,7 +413,10 @@ jobs:
           python -m pip install --disable-pip-version-check pip-audit==2.10.1
           python -m pip_audit -r requirements/automation-worker.txt
       - name: Checkout reviewed Kubernetes profile for artifact qualification
-        if: github.event_name == 'push' && github.ref == 'refs/heads/kaori/issue-6394-worker-artifact-qualification'
+        if: >-
+          github.event_name == 'push' &&
+          (github.ref == 'refs/heads/kaori/issue-6394-worker-artifact-qualification' ||
+           github.ref == 'refs/heads/kaori/issue-6394-bundled-worker-review')
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: OXY7O/kaori-operations
@@ -419,7 +424,10 @@ jobs:
           path: kaori-operations
           persist-credentials: false
       - name: Verify exact reviewed profile dependency parity
-        if: github.event_name == 'push' && github.ref == 'refs/heads/kaori/issue-6394-worker-artifact-qualification'
+        if: >-
+          github.event_name == 'push' &&
+          (github.ref == 'refs/heads/kaori/issue-6394-worker-artifact-qualification' ||
+           github.ref == 'refs/heads/kaori/issue-6394-bundled-worker-review')
         run: |
           set -Eeuo pipefail
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
@@ -512,7 +520,10 @@ jobs:
           test "$(docker inspect --format '{{.State.Status}} {{.State.Pid}} {{.State.ExitCode}}' "$cid")" = 'exited 0 0'
 
       - name: Resolve canonical CI toolchain for worker artifact
-        if: github.event_name == 'push' && github.ref == 'refs/heads/kaori/issue-6394-worker-artifact-qualification'
+        if: >-
+          github.event_name == 'push' &&
+          (github.ref == 'refs/heads/kaori/issue-6394-worker-artifact-qualification' ||
+           github.ref == 'refs/heads/kaori/issue-6394-bundled-worker-review')
         run: |
           set -Eeuo pipefail
           key="$(cat .github/ci/Dockerfile .github/ci/requirements-security.txt requirements/base.txt requirements/dev.txt | sha256sum | cut -c1-20)"
@@ -521,20 +532,36 @@ jobs:
             docker build --file .github/ci/Dockerfile --tag "$image" .
           printf 'CI_TOOLCHAIN_IMAGE=%s\n' "$image" >> "$GITHUB_ENV"
       - name: Scan qualified worker image and generate SPDX SBOM
-        if: github.event_name == 'push' && github.ref == 'refs/heads/kaori/issue-6394-worker-artifact-qualification'
+        if: >-
+          github.event_name == 'push' &&
+          (github.ref == 'refs/heads/kaori/issue-6394-worker-artifact-qualification' ||
+           github.ref == 'refs/heads/kaori/issue-6394-bundled-worker-review')
         run: |
           set -Eeuo pipefail
           mkdir -p "$RUNNER_TEMP/worker-artifact"
           docker run --rm --volume /var/run/docker.sock:/var/run/docker.sock \
             --volume kaori-trivy-cache:/root/.cache/trivy "$CI_TOOLCHAIN_IMAGE" \
             trivy image --cache-dir /root/.cache/trivy --exit-code 1 --ignore-unfixed \
-              --severity HIGH,CRITICAL --scanners vuln kaori-automation-worker:preflight
+              --severity HIGH,CRITICAL --scanners vuln kaori-automation-worker:preflight \
+              > "$RUNNER_TEMP/worker-image-scan.log" 2>&1 || {
+                echo "::error::Worker vulnerability scan did not pass or could not complete."
+                exit 1
+              }
           docker run --rm --volume /var/run/docker.sock:/var/run/docker.sock \
             --volume kaori-trivy-cache:/root/.cache/trivy \
             --volume "$RUNNER_TEMP/worker-artifact:/workspace" "$CI_TOOLCHAIN_IMAGE" \
             trivy image --cache-dir /root/.cache/trivy --format spdx-json \
               --output /workspace/worker-sbom.spdx.json kaori-automation-worker:preflight
           test -s "$RUNNER_TEMP/worker-artifact/worker-sbom.spdx.json"
+      - name: Summarize draft-only image qualification
+        if: github.event_name == 'push' && github.ref == 'refs/heads/kaori/issue-6394-bundled-worker-review'
+        run: |
+          set -Eeuo pipefail
+          printf 'Exact worker source: %s\n\n' "$GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
+          printf 'Local image identity: %s\n\n' "$(docker image inspect --format '{{.Id}}' kaori-automation-worker:preflight)" >> "$GITHUB_STEP_SUMMARY"
+          sbom_sha="$(sha256sum "$RUNNER_TEMP/worker-artifact/worker-sbom.spdx.json" | cut -d' ' -f1)"
+          printf 'SPDX SBOM SHA-256: %s\n\n' "$sbom_sha" >> "$GITHUB_STEP_SUMMARY"
+          echo 'Build, scan and SBOM passed. No archive upload, registry publication or signing.' >> "$GITHUB_STEP_SUMMARY"
       - name: Retain exact tested worker image and unsigned qualification evidence
         if: github.event_name == 'push' && github.ref == 'refs/heads/kaori/issue-6394-worker-artifact-qualification'
         run: |
@@ -563,6 +590,7 @@ jobs:
           retention-days: 3
 
   native-linux-facts:
+    if: github.ref != 'refs/heads/kaori/issue-6394-bundled-worker-review'
     name: Actual supervised facts on disposable Linux VM
     needs: focused-checks
     runs-on: ubuntu-24.04
