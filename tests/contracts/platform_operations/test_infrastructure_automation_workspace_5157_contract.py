@@ -831,14 +831,41 @@ def test_inventory_preview_uses_config_only(monkeypatch):
         result = handler(11)
         assert result.status_code == 302
         assert 'tab=inventory' in result.location and 'review_event=7' in result.location
+    import re
+    from html import unescape
+
+    with app.test_request_context():
+        dialog = render_template(
+            'infrastructure_automation/_inventory_review_dialog.html',
+            details={'connection': {'id': 11, 'name': 'Test lab'}},
+            review_event=7,
+        )
+    loader = re.search(r'<div id="([^"]+)"[^>]+hx-get="([^"]+)"[^>]+hx-target="this"', dialog)
+    assert loader is not None
+    assert 'hx-select="[data-inventory-review-fragment]"' in dialog
+    target, endpoint = loader.groups()
     with app.test_request_context(
-        '/inventory-preview?request_event=7',
-        headers={'HX-Request': 'true', 'HX-Target': 'automation-inventory-review-content-11'},
+        unescape(endpoint),
+        headers={'HX-Request': 'true', 'HX-Target': target},
     ):
         result = handler(11)
         assert result['template'] == 'infrastructure_automation/_inventory_review_content.html'
         assert result['error'] == 'Sign in again to review this inventory request.'
         assert result['decision_request'] is None
+    with app.test_request_context(
+        unescape(endpoint),
+        headers={'HX-Request': 'true', 'HX-Target': 'automation-inventory-review-11-content'},
+    ):
+        with pytest.raises(HTTPException) as wrong_target:
+            handler(11)
+        assert wrong_target.value.code == 400
+    with app.test_request_context():
+        fragment = render_template(
+            result['template'], connection_id=11, preview=None, error=result['error'], decision_request=None
+        )
+    assert f'id="{target}"' in fragment
+    assert 'data-inventory-review-fragment' in fragment
+    assert '<dialog' not in fragment
     for action in (plan_routes.inventory_publication_review, plan_routes.inventory_publication_decision):
         with app.test_request_context(method='POST', data=payload):
             with pytest.raises(HTTPException) as denied:

@@ -25,11 +25,12 @@
                 <i data-lucide="x" class="h-4 w-4" aria-hidden="true"></i>
             </button>
         </header>
-        <div id="{{ dialog_id }}-content"
+        <div id="automation-inventory-review-content-{{ details.connection.id }}"
              class="flex min-h-0 flex-col"
              hx-get="{{ url_for('platform_operations.infrastructure_automation_plan.inventory_preview', connection_id=details.connection.id, request_event=review_event) }}"
              hx-trigger="load once"
              hx-target="this"
+             hx-select="[data-inventory-review-fragment]"
              hx-swap="outerHTML">
             <p class="bg-surface-page p-5 text-sm text-content-secondary sm:p-6"
                role="status">Loading the requested snapshot…</p>

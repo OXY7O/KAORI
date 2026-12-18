@@ -304,8 +304,11 @@ def inventory_preview(connection_id: int) -> ResponseReturnValue:
             abort(400)
         if not is_local_break_glass(current_user):
             abort(404)
-        review_modal = is_htmx_request() and htmx_target() == f'automation-inventory-review-content-{connection_id}'
-        if not review_modal:
+        if is_htmx_request():
+            if htmx_target() != f'automation-inventory-review-content-{connection_id}':
+                abort(400)
+            review_modal = True
+        else:
             return redirect(
                 url_for(
                     'platform_operations.infrastructure_automation.index',

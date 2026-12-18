@@ -1,6 +1,8 @@
 {% import "components/action_button.html" as action_button %}
 {% set dialog_id = 'automation-inventory-review-' ~ connection_id %}
-<div id="{{ dialog_id }}-content" class="flex min-h-0 flex-col">
+<div id="automation-inventory-review-content-{{ connection_id }}"
+     data-inventory-review-fragment
+     class="flex min-h-0 flex-col">
     <div class="min-h-0 overflow-y-auto bg-surface-page p-5 sm:p-6">
         {% if preview and decision_request %}
             <section class="rounded-xl border border-outline-subtle bg-surface-card p-4"
