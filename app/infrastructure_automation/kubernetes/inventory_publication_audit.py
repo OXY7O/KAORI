@@ -20,8 +20,12 @@ from app.infrastructure_automation.kubernetes.inventory_store import (
     LocalInventoryStoreIntent,
     reference_for_inventory_review,
 )
-from app.infrastructure_automation.security_review import begin_security_review_transaction
+from app.infrastructure_automation.security_review import (
+    begin_security_review_transaction,
+    local_security_review_enabled,
+)
 from app.models.audit import AuditEvent
+from app.models.notification import Notification
 from app.models.user import User
 from app.platform_operations.notifications.actors import actor_snapshot_for_user
 from app.platform_operations.notifications.writer import NotificationPersistenceEvidence, persist_notification
@@ -345,3 +349,76 @@ def record_inventory_review_decision(
     finally:
         if not committed:
             db.session.rollback()
+
+
+def _closed_notice(title: str, message: str, *, reviewed: bool = False) -> dict[str, Any]:
+    return {
+        'title': title,
+        'message': message,
+        'status': 'success' if reviewed else 'warning',
+        'status_label': 'Reviewed' if reviewed else 'Action closed',
+        'action_url': None,
+    }
+
+
+def project_inventory_review_notification(notification: Notification) -> dict[str, Any] | None:
+    """Keep Inbox history but close actions no longer valid in this local workflow."""
+    pending_notice = notification.event_type == 'automation_inventory_review_pending'
+    if not pending_notice and notification.event_type != 'automation_inventory_review_completed':
+        return None
+    unavailable = _closed_notice('Inventory review unavailable', 'This item no longer has a review action.')
+    event_id = (notification.metadata_json or {}).get('inventory_review_event_id')
+    if not local_security_review_enabled() or type(event_id) is not int or event_id <= 0:
+        return unavailable
+    event = db.session.get(AuditEvent, event_id)
+    if (
+        event is None
+        or event.action != (_REQUESTED if pending_notice else _REVIEWED)
+        or event.target_type != _TARGET
+        or re.fullmatch(r'[1-9][0-9]{0,17}', event.target_id or '') is None
+    ):
+        return unavailable
+    record = event.metadata_json or {}
+    maker_id, reviewer_id = record.get('requester_id'), record.get('assigned_reviewer_id')
+    if (
+        type(maker_id) is not int
+        or type(reviewer_id) is not int
+        or min(maker_id, reviewer_id) <= 0
+        or maker_id == reviewer_id
+        or notification.user_id != (reviewer_id if pending_notice else maker_id)
+    ):
+        return unavailable
+    current = _latest(int(event.target_id), lock=False)
+    if current is None:
+        return unavailable
+    latest = current.metadata_json or {}
+    completed = (
+        current.action == _REVIEWED
+        and latest.get('state') == 'reviewed'
+        and current.actor_user_id == reviewer_id
+        and latest.get('requester_id') == maker_id
+        and (latest.get('request_event_id') == event.id if pending_notice else current.id == event.id)
+    )
+    if not completed and (not pending_notice or current.id != event.id or record.get('state') != 'pending'):
+        return _closed_notice('Inventory review superseded', 'This item does not open the newer request.')
+    try:
+        if not _utc(record.get('requested_at')) <= datetime.now(UTC) < _utc(record.get('expires_at')):
+            return _closed_notice('Inventory review expired', 'A new review is needed for the current configuration.')
+    except InventoryPublicationReviewDenied:
+        return unavailable
+    maker, reviewer = _read_actor(maker_id), _read_actor(reviewer_id)
+    if (
+        maker is None
+        or reviewer is None
+        or reviewer.is_super_admin is not True
+        or reviewer.auth_source != 'database'
+        or _actor_scope(maker) != record.get('requester_access')
+        or _actor_scope(reviewer) != record.get('reviewer_access')
+        or not all(actor.has_permission(key) for actor in (maker, reviewer) for key in _PERMISSIONS)
+    ):
+        return _closed_notice('Inventory review access changed', 'Open the configuration to start a new review.')
+    if completed and pending_notice:
+        return _closed_notice(
+            'Inventory reviewed', 'Review was recorded. No provisioning is authorized.', reviewed=True
+        )
+    return None

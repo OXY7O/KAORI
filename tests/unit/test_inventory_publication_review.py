@@ -85,7 +85,9 @@ def test_audit_service_records_request_and_independent_review(monkeypatch):
     monkeypatch.setattr(
         service,
         '_read_actor',
-        lambda actor_id: SimpleNamespace(role_id=actor_id, auth_source='database', is_super_admin=actor_id == 1),
+        lambda actor_id: SimpleNamespace(
+            role_id=actor_id, auth_source='database', is_super_admin=actor_id == 1, has_permission=lambda key: True
+        ),
         raising=False,
     )
     monkeypatch.setattr(service, '_current_actor', service._read_actor)
@@ -114,6 +116,25 @@ def test_audit_service_records_request_and_independent_review(monkeypatch):
         assert notice.event_type in WORK_INBOX_EVENT_TYPES
         assert notice.action_url == '/inventory-preview'
         assert set(notice.metadata_json) == {'inventory_review_event_id'}
+        monkeypatch.setattr(service, 'local_security_review_enabled', lambda: True, raising=False)
+        project = service.project_inventory_review_notification
+        assert project(notice) is None
+        read_actor = service._read_actor
+        with monkeypatch.context() as local:
+            local.setattr(service, '_read_actor', lambda actor_id: None if actor_id == 1 else read_actor(actor_id))
+            changed = project(notice)
+            assert changed['action_url'] is None
+            assert 'access changed' in changed['title']
+        with monkeypatch.context() as local:
+            clock = service.datetime
+            local.setattr(
+                service,
+                'datetime',
+                type('Later', (clock,), {'now': staticmethod(lambda tz: clock.now(tz) + timedelta(minutes=16))}),
+            )
+            expired = project(notice)
+            assert expired['action_url'] is None
+            assert 'expired' in expired['title']
         assert pending['pod_cidr'] == intent.pod_cidr and pending['service_cidr'] == intent.service_cidr
         assert pending['publication_authorized'] is False
         assert service.inventory_review_status(intent, viewer_id=2) == 'pending'
@@ -141,6 +162,9 @@ def test_audit_service_records_request_and_independent_review(monkeypatch):
             (2, 'automation_inventory_review_completed'),
         ]
         assert notices[1].event_type in WORK_INBOX_EVENT_TYPES
+        assert project(notices[0])['status_label'] == 'Reviewed'
+        assert project(notices[0])['action_url'] is None
+        assert project(notices[1]) is None
         assert reviewed['publication_authorized'] is False
         assert reviewed['execution_authorized'] is False
         assert service.inventory_review_status(intent, viewer_id=2) == 'reviewed'

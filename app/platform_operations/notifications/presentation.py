@@ -339,8 +339,13 @@ def _serialize_notification(
         **event_context,
     }
 
-    if has_app_context() and notification.event_type.startswith('automation_issuer_setup_'):
-        project_status = current_app.extensions.get('kaori_issuer_setup_notification_status')
+    project_key = None
+    if notification.event_type.startswith('automation_issuer_setup_'):
+        project_key = 'kaori_issuer_setup_notification_status'
+    elif notification.event_type.startswith('automation_inventory_review_'):
+        project_key = 'kaori_inventory_review_notification_status'
+    if project_key is not None and has_app_context():
+        project_status = current_app.extensions.get(project_key)
         if callable(project_status):
             projection = project_status(notification)
             if projection is not None:
