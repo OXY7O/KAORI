@@ -164,6 +164,16 @@ def preview_inventory_configuration(
     }
 
 
+def reference_for_inventory_review(intent: LocalInventoryStoreIntent) -> InventoryStoreReference:
+    """Re-derive exact source-only inventory under the caller's review transaction."""
+    _require_scope(intent)
+    connection, inventory = _source(intent, lock=True)
+    if not is_source_only_inventory_preparation(connection):
+        raise ValueError('An active source-only lab connection is required.')
+    provider = _provider(intent)
+    return _reference(intent, provider.provider_key, inventory)
+
+
 def plan_inventory_store(intent: LocalInventoryStoreIntent) -> InventoryStoreReference:
     """Derive the exact local ACL path without provider I/O or a committed receipt."""
     try:

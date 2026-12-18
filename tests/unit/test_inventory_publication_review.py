@@ -61,3 +61,51 @@ def test_review_rejects_mutated_request_body_even_with_same_snapshot():
             reviewer_is_super_admin=True,
             now=NOW,
         )
+
+
+def test_audit_service_records_request_and_independent_review(monkeypatch):
+    from types import SimpleNamespace
+
+    from flask import Flask
+
+    from app.extensions.db import db
+    from app.infrastructure_automation.kubernetes import inventory_publication_audit as service
+    from app.infrastructure_automation.kubernetes.inventory_store import LocalInventoryStoreIntent
+    from app.models.audit import AuditEvent
+
+    app = Flask(__name__)
+    app.config['SQLALCHEMY_DATABASE_URI'] = 'sqlite://'
+    db.init_app(app)
+    intent = LocalInventoryStoreIntent(3, 1, 'cluster-x300', 'kaori-automation', '10.0.0.0/16', '10.1.0.0/16')
+    monkeypatch.setattr(service, 'begin_security_review_transaction', lambda: None)
+    monkeypatch.setattr(service, 'reference_for_inventory_review', lambda value: REF)
+    monkeypatch.setattr(
+        service,
+        '_current_actor',
+        lambda actor_id: SimpleNamespace(role_id=actor_id, auth_source='database', is_super_admin=actor_id == 1),
+    )
+    with app.app_context():
+        db.Model.metadata.create_all(bind=db.engine, tables=[AuditEvent.__table__])
+        with pytest.raises(InventoryPublicationReviewDenied):
+            service.record_inventory_review_request(intent, actor_id=2, expected_snapshot='b' * 64)
+        assert AuditEvent.query.count() == 0
+        pending = service.record_inventory_review_request(intent, actor_id=2, expected_snapshot=REF.fingerprint)
+        assert pending['state'] == 'pending'
+        assert pending['publication_authorized'] is False
+        with pytest.raises(InventoryPublicationReviewDenied):
+            service.record_inventory_review_decision(
+                intent, actor_id=2, expected_request=pending['request_fingerprint']
+            )
+        assert AuditEvent.query.count() == 1
+        reviewed = service.record_inventory_review_decision(
+            intent, actor_id=1, expected_request=pending['request_fingerprint']
+        )
+        assert reviewed['state'] == 'reviewed'
+        assert reviewed['publication_authorized'] is False
+        assert reviewed['execution_authorized'] is False
+        assert AuditEvent.query.count() == 2
+        with pytest.raises(InventoryPublicationReviewDenied):
+            service.record_inventory_review_decision(
+                intent, actor_id=1, expected_request=pending['request_fingerprint']
+            )
+        assert AuditEvent.query.count() == 2
