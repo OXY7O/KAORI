@@ -647,7 +647,13 @@
                         </section>
                     </section>
                 {% elif active_tab == 'inventory' %}
-                    {{ section_intro.render('Hosts & Inventories', 'Review registered Linux hosts and their intended inventory roles.', 'automation-hosts-heading') }}
+                    <div class="flex flex-wrap items-end justify-between gap-3">
+                        {{ section_intro.render('Hosts & Inventories', 'Review registered Linux hosts and their intended inventory roles.', 'automation-hosts-heading') }}
+                        {% if details.can_inventory and details.inventory_preview_available %}
+                            <a href="{{ url_for('platform_operations.infrastructure_automation_plan.inventory_preview', connection_id=details.connection.id) }}"
+                               class="{{ action_button.classes('secondary') }}">Check Inventory Configuration</a>
+                        {% endif %}
+                    </div>
                     <section id="infrastructure-automation-assets"
                              class="{{ table_ui.block_classes() }}"
                              aria-label="Host Registry">
@@ -850,10 +856,6 @@
                                     {% else %}
                                         <p class="text-sm font-semibold text-content-primary">No Provider Inventory Receipt</p>
                                         <p class="mt-1 text-xs leading-5 text-content-secondary">Qualified provider KV v2 readback has not been recorded.</p>
-                                    {% endif %}
-                                    {% if details.can_inventory and details.runtime_preparation_available %}
-                                        <a href="{{ url_for('platform_operations.infrastructure_automation_plan.inventory_preview', connection_id=details.connection.id) }}"
-                                           class="{{ action_button.classes('secondary') }} mt-3">Check Inventory Configuration</a>
                                     {% endif %}
                                     {% if details.can_inventory and details.inventory_store and details.inventory_store.state != 'not_recorded' %}
                                         <p class="mt-2 text-xs text-content-muted">Historical evidence does not establish SSH trust or execution authority.</p>

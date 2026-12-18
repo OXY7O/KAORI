@@ -14,6 +14,7 @@ from app.access.rbac.decorators import permission_required
 from app.common.http import htmx_target, is_htmx_request
 from app.extensions.db import db
 from app.infrastructure_automation.issuer_setup_review import setup_review_posture
+from app.infrastructure_automation.kubernetes.inventory_document import is_source_only_inventory_preparation
 from app.infrastructure_automation.kubernetes.plan_approval import plan_acknowledgement_posture
 from app.infrastructure_automation.remote_job_review import review_enabled
 from app.infrastructure_automation.security_review import local_security_review_enabled
@@ -130,6 +131,14 @@ def index() -> ResponseReturnValue:
     )
     selecting_scope = tab in scoped_tabs and (choose_scope == '1' or context['details'] is None)
     details = context['details']
+    if tab == 'inventory' and details is not None:
+        details['inventory_preview_available'] = (
+            can_inventory
+            and local_security_review_enabled()
+            and is_source_only_inventory_preparation(details['connection'])
+            and login_fresh()
+            and has_recent_kaori_admission(current_user, now=datetime.now(UTC))
+        )
     if tab == 'lifecycle' and details is not None:
         details['issuer_setup_available'] = issuer_setup_entry()
         issuer_scope = local_issuer_setup_review_scope()

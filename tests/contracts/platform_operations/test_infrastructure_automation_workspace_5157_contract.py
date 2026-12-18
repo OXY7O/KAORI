@@ -399,8 +399,16 @@ def test_tabs_preserve_scope_and_isolate_inventory_from_execution_history():
             pagination=pagination_payload(build_pagination_window(total_items=1)),
             selected_query='',
         )
+        details['runtime_preparation_available'] = False
+        details['inventory_preview_available'] = True
         inventory = render_template(PARTIAL, active_tab='inventory', **context)
         executions = render_template(PARTIAL, active_tab='executions', **context)
+        details['inventory_preview_available'] = False
+        restricted_inventory = render_template(PARTIAL, active_tab='inventory', **context)
+    assert inventory.count('Check Inventory Configuration') == 1
+    assert '/platform-operations/infrastructure-automation/11/inventory-preview' in inventory
+    assert 'Check Inventory Configuration' not in restricted_inventory
+    assert 'Check Inventory Configuration' not in executions
     assert 'No Registered Hosts' in inventory
     assert 'No Cluster Associations' in inventory
     assert 'Host Registry' in inventory
