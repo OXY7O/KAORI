@@ -470,6 +470,10 @@ def test_tabs_preserve_scope_and_isolate_inventory_from_execution_history():
     assert 'Clear Filters' not in inventory
     assert 'Management Endpoint' in inventory
     assert 'Inventory Evidence' in inventory
+    assert inventory.index('id="infrastructure-automation-assets"') < inventory.index(
+        'id="automation-inventory-associations-heading"'
+    ) < inventory.index('data-kaori-inventory-evidence-header')
+    assert 'Review inventory receipts and linked Kubernetes clusters.' in inventory
     assert 'No Automation Executions' not in inventory
     assert 'No Automation Executions' in executions
     assert 'No Registered Hosts' not in executions
