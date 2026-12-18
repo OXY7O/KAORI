@@ -1376,6 +1376,16 @@ or deployment signing key. Open `https://localhost:5443` using a private
 VS Code port forward. The profile binds to loopback and does not fall
 back to HTTP. Do not proceed through a browser certificate warning.
 
+For an inventory approval walkthrough, use **KAORI: Flask Automation
+Inventory Review (HTTPS)** instead. It uses the same trusted localhost
+TLS files and private port. The deployment operator prepares
+`.vscode/automation-inventory-review.local.env` from the existing Compose
+debug environment and supplies the exact local OpenBao inventory provider
+ID and approved inventory KV mount. The file is ignored by Git; never put
+OpenBao tokens, unseal shares, or signing keys in it. This profile records
+review decisions only. It does not install an OpenBao policy, publish
+inventory, or run Kubespray. The ordinary F5 profiles are unchanged.
+
 The independently designated owner requests enrollment with the approved
 transient inspection token over HTTPS. Retrieve the
 pending canonical possession statement, and perform the independent

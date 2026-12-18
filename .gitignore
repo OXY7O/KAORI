@@ -201,3 +201,5 @@ instance/*
 
 /*.zip
 
+# Per-installation scope for the opt-in F5 inventory review profile.
+/.vscode/automation-inventory-review.local.env
