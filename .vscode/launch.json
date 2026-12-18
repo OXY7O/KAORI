@@ -58,7 +58,7 @@
         "run",
         "--host=127.0.0.1",
         "--port=5443",
-        "--no-reload",
+        "--reload",
         "--no-debugger",
         "--cert=${env:HOME}/.config/kaori/dev-tls/localhost.crt",
         "--key=${env:HOME}/.config/kaori/dev-tls/localhost.key"
@@ -68,13 +68,15 @@
         "FLASK_SKIP_DOTENV": "1",
         "FLASK_DEBUG": "0",
         "KAORI_LOCAL_AUTOMATION_SECURITY_REVIEW": "1",
-        "KAORI_LOCAL_REMOTE_PREFLIGHT_REVIEW": "1"
+        "KAORI_LOCAL_REMOTE_PREFLIGHT_REVIEW": "1",
+        "KAORI_LOCAL_DEV_RELOAD": "1"
       },
       "jinja": true,
       "justMyCode": true,
       "console": "integratedTerminal",
       "program": "${workspaceFolder}/.vscode/automation-review.py",
-      "cwd": "${workspaceFolder}"
+      "cwd": "${workspaceFolder}",
+      "subProcess": true
     }
   ]
 }

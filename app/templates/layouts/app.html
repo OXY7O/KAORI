@@ -121,6 +121,12 @@
         <script src="{{ url_for('static', filename='js/native_dialogs.js') }}"></script>
         <script src="{{ url_for('static', filename='js/info_tips.js') }}"></script>
         <script src="{{ url_for('static', filename='js/operational_toasts.js') }}"></script>
+        {% if kaori_local_dev_revision %}
+            <script defer
+                    src="{{ url_for('static', filename='js/dev_live_reload.js') }}"
+                    data-kaori-dev-revision="{{ kaori_local_dev_revision }}"
+                    data-kaori-dev-url="{{ url_for('dev_reload_revision') }}"></script>
+        {% endif %}
         {% block scripts %}
         {% endblock scripts %}
     </body>

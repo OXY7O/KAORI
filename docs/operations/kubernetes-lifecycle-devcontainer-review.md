@@ -1376,6 +1376,12 @@ deployment signing key. Open `https://localhost:5443` using the private
 VS Code forwarded port. The profile binds to loopback and does not fall
 back to HTTP. Do not proceed through a browser certificate warning.
 
+The HTTPS profile reloads changed Python, templates and existing frontend
+assets. A visible application tab follows the new process automatically
+unless a form has been edited or a dialog or request is active. The
+reloader uses the existing Compose session configuration; it does not
+extend login or recent-verification requirements.
+
 To enable the optional inventory approval flow on that same profile, set
 `KAORI_LOCAL_INVENTORY_PROVIDER_ID` and
 `KAORI_LOCAL_INVENTORY_KV_MOUNT=kaori-automation` in

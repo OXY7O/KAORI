@@ -111,10 +111,12 @@ def test_automation_https_profile_is_loopback_and_has_no_insecure_fallback() -> 
     assert https['envFile'] == '${workspaceFolder}/.vscode/compose-debug.env'
     assert https['program'] == '${workspaceFolder}/.vscode/automation-review.py'
     assert 'module' not in https
+    assert https['subProcess'] is True
     assert https['env'] == {
         'APP_ENV': 'development',
         'FLASK_SKIP_DOTENV': '1',
         'FLASK_DEBUG': '0',
+        'KAORI_LOCAL_DEV_RELOAD': '1',
         'KAORI_LOCAL_AUTOMATION_SECURITY_REVIEW': '1',
         'KAORI_LOCAL_REMOTE_PREFLIGHT_REVIEW': '1',
     }
@@ -124,7 +126,7 @@ def test_automation_https_profile_is_loopback_and_has_no_insecure_fallback() -> 
         'run',
         '--host=127.0.0.1',
         '--port=5443',
-        '--no-reload',
+        '--reload',
         '--no-debugger',
         '--cert=${env:HOME}/.config/kaori/dev-tls/localhost.crt',
         '--key=${env:HOME}/.config/kaori/dev-tls/localhost.key',
