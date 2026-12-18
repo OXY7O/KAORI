@@ -41,7 +41,6 @@
                 aria_label='Infrastructure Automation Workspaces',
                 hx_target='#infrastructure-automation-results',
                 hx_select='#infrastructure-automation-results',
-                hx_indicator='#infrastructure-automation-loading',
                 header=true) }}
         <div class="pointer-events-none absolute inset-x-0 top-full">
             {{ loading_bar.render('infrastructure-automation-loading', label='Loading committed automation evidence') }}
@@ -119,7 +118,7 @@
                 {% endif %}
                 {% if selecting_scope and selected_connection_id %}
                     <a href="{{ url_for(endpoint, tab=destination_tab, connection_id=selected_connection_id) }}"
-                       class="{{ action_button.classes('secondary') }}">
+                       class="{{ table_ui.action_classes() }} shrink-0 whitespace-nowrap">
                         <i data-lucide="arrow-left" class="h-4 w-4" aria-hidden="true"></i>
                         Cancel
                     </a>
@@ -131,7 +130,7 @@
                     </a>
                 {% endif %}
                 <a href="{{ url_for('integrations.ansible_new_connection') }}"
-                   class="{{ action_button.classes('secondary') }}">
+                   class="{{ table_ui.action_classes() }} shrink-0 whitespace-nowrap">
                     <i data-lucide="plus" class="h-4 w-4" aria-hidden="true"></i>
                     Add Connection
                 </a>

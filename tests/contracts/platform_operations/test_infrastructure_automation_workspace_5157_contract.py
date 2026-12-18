@@ -549,6 +549,20 @@ def test_primary_navigation_precedes_hero_and_covers_foundation_surfaces():
     loading_index = workspace.index("loading_bar.render('infrastructure-automation-loading'")
     hero_index = workspace.index('infrastructure_automation/_hero.html')
     assert navigation_index < loading_index < hero_index
+    tabs = workspace[navigation_index:loading_index]
+    assert "hx_target='#infrastructure-automation-results'" in tabs
+    assert 'hx_indicator' not in tabs
+    assert 'hx-indicator="#infrastructure-automation-loading"' in workspace[hero_index:]
+    chooser = workspace[:hero_index] if 'Add Connection' in workspace[:hero_index] else workspace[hero_index:]
+    import re
+
+    for label in ('Cancel', 'Add Connection'):
+        assert re.search(
+            r'class="{{ table_ui.action_classes\(\) }} shrink-0 whitespace-nowrap">\s*<i[^>]+></i>\s*'
+            + label
+            + r'\s*</a>',
+            chooser,
+        ), label
     for label in (
         'Overview',
         'Hosts & Inventories',
