@@ -20,8 +20,10 @@ from app.access.scope_policy import lock_explicit_permissions
 from app.common.http import is_htmx_request
 from app.extensions.db import db
 from app.infrastructure_automation.credential_scope_target import CREDENTIAL_USE_PERMISSION
+from app.infrastructure_automation.host_enrollment import get_enrollment_connection
 from app.infrastructure_automation.issuer_setup_review import record_setup_review, setup_review_posture
 from app.infrastructure_automation.kubernetes.inventory_document import is_source_only_inventory_preparation
+from app.infrastructure_automation.kubernetes.inventory_store import preview_inventory_configuration
 from app.infrastructure_automation.kubernetes.plan_approval import (
     PlanApprovalDenied,
     PlanWindow,
@@ -123,6 +125,52 @@ def plan_acknowledgement(connection_id: int) -> ResponseReturnValue:
         )
     return redirect(
         url_for('platform_operations.infrastructure_automation.index', tab='plans', connection_id=connection_id)
+    )
+
+
+@bp.route('/<int:connection_id>/inventory-preview', methods=['GET', 'POST'])
+@permission_required('integrations.manage')
+@permission_required('inventory.view')
+def inventory_preview(connection_id: int) -> ResponseReturnValue:
+    """Render an in-memory source-only inventory check, never a persisted receipt."""
+    if not local_security_review_enabled():
+        abort(404)
+    if not login_fresh() or not has_recent_kaori_admission(current_user, now=datetime.now(UTC)):
+        abort(403)
+    connection = get_enrollment_connection(connection_id)
+    if connection is None or not is_source_only_inventory_preparation(connection):
+        abort(404)
+    preview = error = None
+    pod_cidr = service_cidr = ''
+    if request.method == 'POST':
+        fields = {'csrf_token', 'pod_cidr', 'service_cidr'}
+        if (
+            request.mimetype != 'application/x-www-form-urlencoded'
+            or not 0 < (request.content_length or 0) <= 1024
+            or set(request.form) != fields
+            or any(len(request.form.getlist(key)) != 1 for key in fields)
+        ):
+            abort(400)
+        try:
+            validate_csrf(request.form['csrf_token'])
+        except ValidationError:
+            abort(400)
+        pod_cidr, service_cidr = request.form['pod_cidr'].strip(), request.form['service_cidr'].strip()
+        try:
+            preview = preview_inventory_configuration(
+                connection=connection, pod_cidr=pod_cidr, service_cidr=service_cidr
+            )
+        except (SQLAlchemyError, ValueError):
+            error = 'Check the pinned source, host roles, and non-overlapping private IPv4 networks.'
+        finally:
+            db.session.rollback()
+    return render_template(
+        'infrastructure_automation/inventory_preview.html',
+        connection_id=connection_id,
+        pod_cidr=pod_cidr,
+        service_cidr=service_cidr,
+        preview=preview,
+        error=error,
     )
 
 

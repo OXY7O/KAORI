@@ -731,3 +731,40 @@ def test_host_access_panel_explains_next_blocker():
             assert expected in html
             assert 'Execution Not Admitted' in html
             assert 'name="private_key"' not in html
+
+
+def test_inventory_preview_uses_config_only(monkeypatch):
+    from inspect import unwrap
+
+    import pytest
+    from werkzeug.exceptions import HTTPException
+
+    from app.infrastructure_automation import plan_routes
+
+    app = create_app('testing')
+    conn = SimpleNamespace(id=11)
+    monkeypatch.setattr(plan_routes, 'local_security_review_enabled', lambda: True)
+    monkeypatch.setattr(plan_routes, 'login_fresh', lambda: True)
+    monkeypatch.setattr(plan_routes, 'current_user', SimpleNamespace(id=9))
+    monkeypatch.setattr(plan_routes, 'has_recent_kaori_admission', lambda *args, **kwargs: True)
+    monkeypatch.setattr(plan_routes, 'get_enrollment_connection', lambda connection_id: conn)
+    monkeypatch.setattr(plan_routes, 'is_source_only_inventory_preparation', lambda connection: connection is conn)
+    monkeypatch.setattr(plan_routes, 'validate_csrf', lambda value: None)
+    monkeypatch.setattr(plan_routes, 'render_template', lambda name, **values: values)
+    calls = []
+
+    def preview(**kwargs):
+        calls.append(kwargs)
+        return {'control_planes': 1, 'workers': 2}
+
+    monkeypatch.setattr(plan_routes, 'preview_inventory_configuration', preview)
+    handler = unwrap(plan_routes.inventory_preview)
+    payload = {'csrf_token': 'test', 'pod_cidr': '10.233.64.0/18', 'service_cidr': '10.233.0.0/18'}
+    with app.test_request_context(method='POST', data={**payload, 'publish': 'true'}):
+        with pytest.raises(HTTPException) as denied:
+            handler(11)
+        assert denied.value.code == 400
+    assert calls == []
+    with app.test_request_context(method='POST', data=payload):
+        assert handler(11)['preview'] == {'control_planes': 1, 'workers': 2}
+    assert calls == [{'connection': conn, 'pod_cidr': payload['pod_cidr'], 'service_cidr': payload['service_cidr']}]
