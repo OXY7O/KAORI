@@ -1,0 +1,81 @@
+{% import "components/action_button.html" as action_button %}
+{% import "components/form_field.html" as form_field %}
+{% set check_content_id = 'automation-inventory-check-content-' ~ connection_id %}
+{% set check_url = url_for('platform_operations.infrastructure_automation_plan.inventory_preview', connection_id=connection_id) %}
+<div id="{{ check_content_id }}" class="space-y-4">
+    <form method="post"
+          action="{{ check_url }}"
+          class="space-y-4"
+          {% if inventory_check_modal %} hx-post="{{ check_url }}" hx-target="#{{ check_content_id }}" hx-swap="outerHTML" {% endif %}>
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <div class="grid gap-3 sm:grid-cols-2">
+            <div>
+                <label for="pod-cidr" class="block text-sm font-medium text-content-primary">Pod CIDR</label>
+                <input id="pod-cidr"
+                       name="pod_cidr"
+                       value="{{ pod_cidr }}"
+                       placeholder="10.233.64.0/18"
+                       maxlength="18"
+                       class="{{ form_field.input_classes() }}"
+                       required>
+            </div>
+            <div>
+                <label for="service-cidr"
+                       class="block text-sm font-medium text-content-primary">Service CIDR</label>
+                <input id="service-cidr"
+                       name="service_cidr"
+                       value="{{ service_cidr }}"
+                       placeholder="10.233.0.0/18"
+                       maxlength="18"
+                       class="{{ form_field.input_classes() }}"
+                       required>
+            </div>
+        </div>
+        <div class="flex justify-end">
+            <button type="submit" class="{{ action_button.classes('secondary') }}">Check Configuration</button>
+        </div>
+    </form>
+    {% if preview %}
+        <p class="text-sm text-content-primary" role="status">
+            Configuration checked: {{ preview.control_planes }} control plane, {{ preview.workers }} workers.
+            No inventory was saved and no execution was authorized.
+        </p>
+        {% if review_status in ('pending', 'reviewed', 'expired', 'changed') %}
+            <p class="text-sm text-content-primary" role="status">
+                {% if review_status == 'pending' %}
+                    Waiting for review by a Super Admin.
+                {% elif review_status == 'reviewed' %}
+                    Reviewed. Inventory publication and provisioning are not authorized.
+                {% elif review_status == 'expired' %}
+                    Review expired. Request a new review for the current configuration.
+                {% else %}
+                    The snapshot or review access changed. The previous request does not cover this configuration.
+                {% endif %}
+            </p>
+        {% endif %}
+        {% if decision_request %}
+            <form action="{{ url_for('platform_operations.infrastructure_automation_plan.inventory_publication_decision', connection_id=connection_id) }}"
+                  method="post">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                <input type="hidden" name="review_request" value="{{ decision_request }}">
+                <button type="submit" class="{{ action_button.classes('primary') }}">Approve Inventory Review</button>
+            </form>
+        {% elif review_snapshot and review_status not in ('pending', 'reviewed', 'changed') and review_sign_in_required %}
+            <p class="text-sm text-content-secondary">Configuration checked. Sign in again only if you want to request a review.</p>
+        {% elif review_snapshot and review_status not in ('pending', 'reviewed', 'changed') %}
+            <form action="{{ url_for('platform_operations.infrastructure_automation_plan.inventory_publication_review', connection_id=connection_id) }}"
+                  method="post">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                <input type="hidden" name="action" value="request">
+                <input type="hidden" name="pod_cidr" value="{{ pod_cidr }}">
+                <input type="hidden" name="service_cidr" value="{{ service_cidr }}">
+                <input type="hidden" name="snapshot" value="{{ review_snapshot }}">
+                <button type="submit" class="{{ action_button.classes('secondary') }}">Request Inventory Review</button>
+            </form>
+        {% elif not review_snapshot and not review_status %}
+            <p class="text-sm text-content-secondary">Review is unavailable until the local OpenBao inventory scope is configured.</p>
+        {% endif %}
+    {% elif error %}
+        <p class="text-sm text-content-primary" role="alert">{{ error }}</p>
+    {% endif %}
+</div>

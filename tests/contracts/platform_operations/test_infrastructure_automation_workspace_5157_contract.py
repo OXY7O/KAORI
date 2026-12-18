@@ -406,11 +406,16 @@ def test_tabs_preserve_scope_and_isolate_inventory_from_execution_history():
         executions = render_template(PARTIAL, active_tab='executions', **context)
         details['inventory_preview_available'] = False
         restricted_inventory = render_template(PARTIAL, active_tab='inventory', **context)
-    assert inventory.count('Check Inventory Configuration') == 1
     assert 'data-kaori-inventory-check' in inventory
     evidence_header = inventory.split('data-kaori-inventory-evidence-header', 1)[1].split('</header>', 1)[0]
     assert 'Check Inventory Configuration' in evidence_header
     assert 'data-lucide="clipboard-check"' in evidence_header
+    assert evidence_header.count('Check Inventory Configuration') == 1
+    assert 'data-dialog-target="automation-inventory-check-11"' in evidence_header
+    assert 'text-kaori-primary' not in evidence_header.split('data-kaori-inventory-check', 1)[1]
+    check_dialog = inventory.split('id="automation-inventory-check-11"', 1)[1].split('</dialog>', 1)[0]
+    assert 'hx-target="#automation-inventory-check-content-11"' in check_dialog
+    assert 'name="pod_cidr"' in check_dialog and 'name="service_cidr"' in check_dialog
     assert 'data-dialog-target="automation-inventory-fingerprint-11"' in evidence_header
     assert 'a' * 64 not in evidence_header
     assert 'View SHA-256' not in inventory
@@ -779,7 +784,7 @@ def test_inventory_preview_uses_config_only(monkeypatch):
     monkeypatch.setattr(plan_routes, 'get_enrollment_connection', lambda connection_id: conn)
     monkeypatch.setattr(plan_routes, 'is_source_only_inventory_preparation', lambda connection: connection is conn)
     monkeypatch.setattr(plan_routes, 'validate_csrf', lambda value: None)
-    monkeypatch.setattr(plan_routes, 'render_template', lambda name, **values: values)
+    monkeypatch.setattr(plan_routes, 'render_template', lambda name, **values: dict(template=name, **values))
     calls = []
 
     def preview(**kwargs):
@@ -789,15 +794,18 @@ def test_inventory_preview_uses_config_only(monkeypatch):
     monkeypatch.setattr(plan_routes, 'preview_inventory_configuration', preview)
     handler = unwrap(plan_routes.inventory_preview)
     with app.test_request_context(method='GET'):
-        assert handler(11)['preview'] is None
+        assert handler(11)['template'] == 'infrastructure_automation/inventory_preview.html'
     payload = {'csrf_token': 'test', 'pod_cidr': '10.233.64.0/18', 'service_cidr': '10.233.0.0/18'}
     with app.test_request_context(method='POST', data={**payload, 'publish': 'true'}):
         with pytest.raises(HTTPException) as denied:
             handler(11)
         assert denied.value.code == 400
     assert calls == []
-    with app.test_request_context(method='POST', data=payload):
+    with app.test_request_context(
+        method='POST', data=payload, headers={'HX-Request': 'true', 'HX-Target': 'automation-inventory-check-content-11'}
+    ):
         result = handler(11)
+        assert result['template'] == 'infrastructure_automation/_inventory_check_content.html'
         assert result['preview'] == {'control_planes': 1, 'workers': 2}
         assert result['review_sign_in_required'] is True
     actor.is_super_admin = True

@@ -837,14 +837,15 @@
                                         </button>
                                     {% endif %}
                                     {% if details.inventory_preview_available %}
-                                        <a href="{{ url_for('platform_operations.infrastructure_automation_plan.inventory_preview', connection_id=details.connection.id) }}"
-                                           class="{{ action_button.classes('secondary') }}"
-                                           data-kaori-inventory-check>
-                                            <i data-lucide="clipboard-check"
-                                               class="h-4 w-4 text-kaori-primary"
-                                               aria-hidden="true"></i>
+                                        <button type="button"
+                                                class="{{ action_button.classes('secondary') }}"
+                                                data-kaori-inventory-check
+                                                data-kaori-dialog-open
+                                                data-dialog-target="automation-inventory-check-{{ details.connection.id }}"
+                                                aria-haspopup="dialog">
+                                            <i data-lucide="clipboard-check" class="h-4 w-4" aria-hidden="true"></i>
                                             Check Inventory Configuration
-                                        </a>
+                                        </button>
                                     {% endif %}
                                 </div>
                             {% endif %}
@@ -936,6 +937,9 @@
                     </section>
                     {% if details.can_inventory and details.assets.fingerprint %}
                         {% include "infrastructure_automation/_inventory_fingerprint_dialog.html" %}
+                    {% endif %}
+                    {% if details.can_inventory and details.inventory_preview_available %}
+                        {% include "infrastructure_automation/_inventory_check_dialog.html" %}
                     {% endif %}
                 {% elif active_tab == 'executions' %}
                     <div class="flex flex-wrap items-center justify-between gap-3">

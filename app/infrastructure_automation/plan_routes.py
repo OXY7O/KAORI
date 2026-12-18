@@ -18,7 +18,7 @@ from app.access.authentication.mfa.service import has_recent_kaori_admission
 from app.access.rbac.decorators import permission_required
 from app.access.rbac.policy import is_local_break_glass
 from app.access.scope_policy import lock_explicit_permissions
-from app.common.http import is_htmx_request
+from app.common.http import htmx_target, is_htmx_request
 from app.common.secret_provider_contracts import SecretProviderError
 from app.extensions.db import db
 from app.infrastructure_automation.credential_scope_target import CREDENTIAL_USE_PERMISSION
@@ -355,9 +355,17 @@ def inventory_preview(connection_id: int) -> ResponseReturnValue:
             error = 'Check the pinned source, host roles, and non-overlapping private IPv4 networks.'
         finally:
             db.session.rollback()
+    inventory_check_modal = (
+        request.method == 'POST'
+        and is_htmx_request()
+        and htmx_target() == f'automation-inventory-check-content-{connection_id}'
+    )
     return render_template(
-        'infrastructure_automation/inventory_preview.html',
+        'infrastructure_automation/_inventory_check_content.html'
+        if inventory_check_modal
+        else 'infrastructure_automation/inventory_preview.html',
         connection_id=connection_id,
+        inventory_check_modal=inventory_check_modal,
         pod_cidr=pod_cidr,
         service_cidr=service_cidr,
         preview=preview,
