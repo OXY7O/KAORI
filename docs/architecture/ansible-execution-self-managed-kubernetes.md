@@ -133,6 +133,53 @@ Qualify etcd quorum, failure domains, DNS/VIP, listener/backend routing, TLS SAN
 
 Keep API endpoint HA, CNI/service datapath, Service LoadBalancer (L4 IPAM/advertisement) and application gateway (L7) independent. **Evaluation candidates, not selected as mandatory defaults:** Cilium/eBPF with qualified kube-proxy mode, LB IPAM and L2 or BGP, Gateway API with Cilium/Envoy or other qualified implementations, optional Hubble. Retain qualified Calico/MetalLB alternatives. Prevent duplicate address allocation and competing controllers, and qualify actual kernel, OS, source, EE, CNI/CRI, MTU, CIDR, DNS, routes, CRD/controller and API compatibility. Gateway API-first is a proposed greenfield direction; existing Ingress is not silently removed/migrated. Admission of each profile depends on #5156 and dedicated non-production UAT.
 
+#### Trust & Issuer Setup — one-time environment bootstrap, then governed UI requests
+
+Maintainer clarification, 2026-12-18: the X300 disposable lab uses an independent Ed25519 deployment signer generated outside the KAORI repository, Dev Container and OpenBao. Its private key remains with that external custody boundary. Only the public trust anchor is installed in the lab authority volume. Production must establish its own independently owned signer and trust anchor; do not reuse lab keys, private paths, endpoints or receipts. This is a design record, not proof that all required runtime receipts or the UI workflow are qualified.
+
+The two key pairs have different jobs. Never let the provider being verified establish its own trust root.
+
+| Key / authority | Private key and owner | Public verification data | What it proves |
+| --- | --- | --- | --- |
+| Deployment signer (Ed25519) | Separate authorized deployment/recovery signing system; outside KAORI and the provider being assessed | `root.pub` in KAORI's deployment-owned, read-only authority mount; consumed by the application and dedicated worker as applicable | Authenticity of the independent deployment and challenge-custody receipts for the exact OpenBao deployment and issuer identity |
+| OpenBao credential issuer (Ed25519 Transit) | Non-exportable native key in the qualified OpenBao Transit engine, under separately scoped native policy | Transit key name/version and native public-key digest read and pinned through the existing issuer contract; no manual copy to KV | Possession of the enrolled issuer key and authenticity of qualified typed credential-version statements; does not itself authorize access or execution |
+
+The canonical #5245 / #5204 contract uses the deployment-owned, root-controlled read-only directory `/run/kaori/issuer-authority`, not an OpenBao KV upload or an application-writable directory. Its separately pinned `root.pub` uses raw lowercase hex. Independent signed JSON receipts use exact `payload` and `signature` fields: `deployment-<deployment_ref>.json` for the qualified deployment and `custody-<challenge_sha256>.json` for the specific enrollment challenge. Receipts bind provider/deployment identity, instance/namespace/mount, Transit version and key digest, distinct owner/checker and validity; they are not secrets and must still be protected against unauthorized substitution, rollback and replay. No private signing key is mounted into KAORI or the worker. The provider-native versioned Transit signature is a separate proof from the external deployment/custody signature. A valid signature is not by itself an approved issuer, SSH grant or permission to Apply.
+
+**Stage A — Environment bootstrap (one time per environment; requalify on rotation or material change).**
+
+1. An authorized deployment owner creates/holds the external signer in the independent signing system and establishes its public trust anchor in the deployment-owned read-only volume. Confirm the application and automation worker use the same admitted anchor and evidence for the appropriate environment. Do not generate or export a production private key from the KAORI UI, application or worker.
+2. The authorized provider owner prepares the separate non-exportable Ed25519 issuer key in OpenBao Transit under the approved policy. KAORI reads native cluster identity, the exact Transit key/version and public-key digest through its qualified provider boundary.
+3. The external authority signs and publishes the exact deployment evidence in the trusted directory. KAORI verifies it with `root.pub` and cross-checks independently observed native OpenBao identity and key metadata. Installing a public key alone, or green OpenBao health, is not sufficient readiness. No JSON is stored in OpenBao to establish this external authority.
+
+**Stage B — Normal issuer request / approval UX (target design; implementation and Human UAT tracked by #5245).**
+
+```text
+Operator: Setup Issuer → Request
+        ↓
+KAORI: current deployment evidence + exact scope → pending request/challenge
+        ↓
+Super Admin: notification + Inbox → review request and Verify / Approve
+        ↓
+Qualified independent custody receipt and native Transit possession signature
+        ↓
+KAORI: verify exact evidence, role/scope, expiry, challenge and signer/version
+        ↓
+Commit active issuer revision + audit → notify requester / update Inbox
+        ↓
+Setup Issuer modal: Verified (only after committed successful verification)
+```
+
+- The setup requester uses the existing provider modal. The request is bound to the current provider/deployment, issuer key version, exact scope and authenticated requester; it is not a download-and-upload exercise. Notify the independent checker and persist request state in the existing Inbox/notification surfaces. A modal-visible result or shared persistent notification must remain visible when a toast would be obscured; reuse the shared UI patterns.
+- The maintainer requires **Super Admin only** for approval in this Kubespray issuer setup flow (18 Dec). That role is an additional eligibility restriction on the existing explicit approval permission, exact issuer scope, current grants, distinct authenticated maker/checker and verified independent custody, not an implicit super-admin bypass. Reconcile this product restriction with the current Access / #5245 contract before enabling the workflow. Non-Super-Admin, the same requester, stale/revoked role/grant, wrong scope, expired challenge or unavailable evidence must fail closed server-side; hiding an action is insufficient.
+- The checker reviews the canonical request in the UI; they do not generate either key pair on every Request, upload JSON to OpenBao KV or copy private keys. The external signer must publish independently qualified current challenge-custody evidence and the native Transit key must produce its version-bound possession signature through an admitted signing/authorization mechanism. The UI may present request and verification status, but must not pretend to sign on behalf of independent authority or move its private key into KAORI. **UI-only routine approval is the desired operator experience; the current architecture still requires these external proofs.** The approved publication/signing mechanism must be available and independently verified before the manual external handoff can be removed. If not available, the actual state is Blocked with an actionable missing-evidence reason, not Verified. Do not claim an automated signer integration already exists.
+- Separate long-lived environment key custody from short-lived proof and request lifecycles. The existing contract limits deployment/custody receipts to 24 hours, custody no longer than the challenge/deployment receipt, and the single-use enrollment challenge to a maximum of 10 minutes. These are current design limits, not a claim of the complete UI request TTL. Request expiry, Inbox/modal status propagation, role changes, revalidation, rejection/revocation and no replay must be tested end-to-end using the canonical service; any distinct request TTL must be settled in its owning contract. Reissue a fresh challenge after expiry; never reset/reuse an old challenge or silently fall back to an older active revision.
+- On successful verification, commit the active issuer revision, consumed challenge and mandatory Activity Audit atomically. Notify both roles through existing lifecycle/status surfaces; the requester sees Verified only after committed read-back. If any check fails, show the truthful pending, expired, rejected or blocked state and preserve recovery ownership. No secret or raw signature should be placed in Inbox, logs, Git, Celery args or JobExecution evidence.
+
+**Stage C — What this unlocks for Kubespray.**
+
+A verified issuer is only the prerequisite for qualifying exact typed SSH credential versions and scoped credential-use grants. It does not authorize host access by itself. Independently bind the grant to the inventory member, host and SSH host key, exact source/operation, credential/version, worker identity and expiry; qualify the worker and read-only host facts. Then evaluate the separate 8+2 readiness gates, immutable Plan and authorized bounded Apply. Never combine issuer setup approval with runtime activation, Plan approval or infrastructure mutation. #5184 owns typed credential-use scope, #5562 owns admitted runtime transition, #4800 owns Plan and #4801 owns the separately authorized provisioning Run. Full pilot acceptance remains #5172.
+
 ### 6.2 Day 1 — provisioning, verification and adoption
 
 ```text
