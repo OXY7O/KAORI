@@ -409,7 +409,13 @@ def test_tabs_preserve_scope_and_isolate_inventory_from_execution_history():
     assert inventory.count('Check Inventory Configuration') == 1
     assert 'data-kaori-inventory-check' in inventory
     fingerprint_panel = inventory.split('data-kaori-inventory-fingerprint', 1)[1]
-    assert 'View inventory fingerprint' in fingerprint_panel
+    summary, disclosure = fingerprint_panel.split('</summary>', 1)
+    assert 'Inventory fingerprint' in summary
+    assert 'SHA-256' in summary
+    assert 'a' * 64 not in summary
+    assert 'data-kaori-copy-source' in disclosure
+    assert 'data-kaori-copy-button' in disclosure
+    assert 'aria-label="Copy inventory fingerprint"' in disclosure
     assert 'a' * 64 in fingerprint_panel.split('</details>', 1)[0]
     assert 'a' * 64 not in inventory.split('data-kaori-inventory-fingerprint', 1)[0]
     assert inventory.index('Check Inventory Configuration') > inventory.index('automation-inventory-evidence-heading')

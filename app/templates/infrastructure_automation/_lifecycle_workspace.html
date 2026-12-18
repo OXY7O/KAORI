@@ -900,18 +900,37 @@
                             </section>
                         </div>
                         {% if details.can_inventory and details.assets.fingerprint %}
-                            <details class="border-t border-outline-subtle px-5 py-3"
+                            <details class="group border-t border-outline-subtle"
                                      data-kaori-inventory-fingerprint>
-                                <summary class="w-fit cursor-pointer rounded text-xs font-medium text-content-secondary hover:text-content-primary focus-visible:outline focus-visible:outline-2">
-                                    View inventory fingerprint
+                                <summary class="flex cursor-pointer list-none items-center gap-3 px-5 py-3 text-content-secondary hover:bg-surface-subtle focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 [&::-webkit-details-marker]:hidden">
+                                    <span class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-kaori-soft text-kaori-primary"
+                                          aria-hidden="true">
+                                        <i data-lucide="fingerprint" class="h-4 w-4"></i>
+                                    </span>
+                                    <span class="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1">
+                                        <span class="text-sm font-semibold text-content-primary">Inventory fingerprint</span>
+                                        <span class="rounded bg-surface-subtle px-1.5 py-0.5 font-mono text-xs text-content-secondary">SHA-256</span>
+                                    </span>
+                                    <i data-lucide="chevron-down"
+                                       class="h-4 w-4 shrink-0 transition-transform group-open:rotate-180"
+                                       aria-hidden="true"></i>
                                 </summary>
-                                <dl class="mt-3 rounded-lg border border-outline-subtle bg-surface-subtle px-3 py-2">
-                                    <dt class="text-xs text-content-muted">Inventory SHA256</dt>
-                                    <dd class="mt-1 break-all font-mono text-xs text-content-primary">
-                                        {{ details.assets.fingerprint }}
-                                    </dd>
-                                </dl>
-                                <p class="mt-2 text-xs text-content-secondary">Use this value to match this inventory to its review or Plan.</p>
+                                <div class="px-5 pb-4 sm:pl-16" data-kaori-copy-root>
+                                    <p class="text-xs text-content-secondary">Compare this fingerprint with the one in the review or Plan.</p>
+                                    <div class="mt-2 flex flex-wrap items-center gap-2">
+                                        <code class="min-w-0 break-all rounded-md bg-surface-subtle px-3 py-2 font-mono text-xs text-content-primary"
+                                              data-kaori-copy-source>{{ details.assets.fingerprint }}</code>
+                                        <button type="button"
+                                                class="{{ action_button.classes('secondary') }} shrink-0"
+                                                data-kaori-copy-button
+                                                data-copy-label="Copy"
+                                                data-copied-label="Copied"
+                                                aria-label="Copy inventory fingerprint">
+                                            <i data-lucide="copy" class="h-4 w-4" aria-hidden="true"></i>
+                                            <span data-kaori-copy-label aria-live="polite">Copy</span>
+                                        </button>
+                                    </div>
+                                </div>
                             </details>
                         {% endif %}
                     </section>
