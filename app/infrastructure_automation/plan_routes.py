@@ -27,6 +27,8 @@ from app.infrastructure_automation.issuer_setup_review import record_setup_revie
 from app.infrastructure_automation.kubernetes.inventory_document import is_source_only_inventory_preparation
 from app.infrastructure_automation.kubernetes.inventory_publication_audit import (
     inventory_review_status,
+    pending_inventory_review_inputs,
+    record_inventory_review_decision,
     record_inventory_review_request,
 )
 from app.infrastructure_automation.kubernetes.inventory_publication_review import InventoryPublicationReviewDenied
@@ -227,6 +229,59 @@ def inventory_publication_review(connection_id: int) -> ResponseReturnValue:
     )
 
 
+@bp.post('/<int:connection_id>/inventory-publication-decision')
+@permission_required('integrations.manage')
+@permission_required('inventory.view')
+def inventory_publication_decision(connection_id: int) -> ResponseReturnValue:
+    """Record review only; the result is never an OpenBao or provisioning grant."""
+    connection = _inventory_review_connection(connection_id)
+    if not is_local_break_glass(current_user):
+        abort(403)
+    fields = {'csrf_token', 'review_request'}
+    if (
+        request.mimetype != 'application/x-www-form-urlencoded'
+        or not 0 < (request.content_length or 0) <= 1024
+        or set(request.form) != fields
+        or any(len(request.form.getlist(key)) != 1 for key in fields)
+        or re.fullmatch(r'[a-f0-9]{64}', request.form['review_request']) is None
+    ):
+        abort(400)
+    try:
+        validate_csrf(request.form['csrf_token'])
+    except ValidationError:
+        abort(400)
+    checker_id = int(current_user.id)
+    try:
+        saved = pending_inventory_review_inputs(connection_id, viewer_id=checker_id)
+        if saved is None or saved[2] != request.form['review_request']:
+            raise InventoryPublicationReviewDenied('The reviewed request is no longer current.')
+        intent = _inventory_review_intent(connection, saved[0], saved[1])
+        db.session.rollback()
+        record_inventory_review_decision(intent, actor_id=checker_id, expected_request=saved[2])
+    except (
+        AutomationSecurityReviewDenied,
+        InventoryPublicationReviewDenied,
+        SecretProviderError,
+        SQLAlchemyError,
+        ValueError,
+    ):
+        db.session.rollback()
+        queue_transient_feedback(
+            status='warning',
+            title='Inventory decision not recorded',
+            message='Check that the request is current and the reviewer is an independent Super Admin.',
+        )
+    else:
+        queue_transient_feedback(
+            status='success',
+            title='Inventory reviewed',
+            message='The decision was recorded. Inventory publication and provisioning are not authorized.',
+        )
+    return redirect(
+        url_for('platform_operations.infrastructure_automation_plan.inventory_preview', connection_id=connection_id)
+    )
+
+
 @bp.route('/<int:connection_id>/inventory-preview', methods=['GET', 'POST'])
 @permission_required('integrations.manage')
 @permission_required('inventory.view')
@@ -241,6 +296,25 @@ def inventory_preview(connection_id: int) -> ResponseReturnValue:
         abort(404)
     preview = error = review_snapshot = review_status = None
     pod_cidr = service_cidr = ''
+    decision_request = None
+    if request.method == 'GET' and is_local_break_glass(current_user):
+        try:
+            saved = pending_inventory_review_inputs(connection_id, viewer_id=int(current_user.id))
+            if saved is not None:
+                pod_cidr, service_cidr, fingerprint = saved
+                intent = _inventory_review_intent(connection, pod_cidr, service_cidr)
+                review_status = inventory_review_status(intent, viewer_id=int(current_user.id))
+                if review_status == 'pending':
+                    preview = preview_inventory_configuration(
+                        connection=connection, pod_cidr=pod_cidr, service_cidr=service_cidr
+                    )
+                    decision_request = fingerprint
+                else:
+                    error = 'The pending request no longer matches this inventory configuration.'
+        except (SecretProviderError, SQLAlchemyError, ValueError):
+            error = 'The inventory review is unavailable for the current configuration.'
+        finally:
+            db.session.rollback()
     if request.method == 'POST':
         fields = {'csrf_token', 'pod_cidr', 'service_cidr'}
         if (
@@ -279,6 +353,7 @@ def inventory_preview(connection_id: int) -> ResponseReturnValue:
         error=error,
         review_snapshot=review_snapshot,
         review_status=review_status,
+        decision_request=decision_request,
     )
 
 

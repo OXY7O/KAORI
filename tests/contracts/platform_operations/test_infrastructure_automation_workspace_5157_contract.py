@@ -806,3 +806,47 @@ def test_inventory_review_http_does_not_accept_provider_or_actor_overrides(monke
     with app.test_request_context(method='POST', data=fields):
         assert handler(3).status_code == 302
     assert calls == [{'actor_id': 9, 'expected_snapshot': 'a' * 64}]
+
+
+def test_inventory_decision_http_uses_saved_scope_and_authenticated_checker(monkeypatch):
+    from inspect import unwrap
+
+    import pytest
+    from werkzeug.exceptions import HTTPException
+
+    from app.infrastructure_automation import plan_routes
+
+    app = create_app('testing')
+    connection, intent = SimpleNamespace(id=3), object()
+    token = 'a' * 64
+    saved = ('10.233.64.0/18', '10.233.0.0/18', token)
+    calls = []
+    actor = SimpleNamespace(id=9, auth_source='database', is_super_admin=False)
+    monkeypatch.setattr(plan_routes, '_inventory_review_connection', lambda connection_id: connection)
+    monkeypatch.setattr(plan_routes, 'current_user', actor)
+    monkeypatch.setattr(plan_routes, 'validate_csrf', lambda value: None)
+    monkeypatch.setattr(plan_routes, 'pending_inventory_review_inputs', lambda *args, **kwargs: saved)
+    monkeypatch.setattr(
+        plan_routes, '_inventory_review_intent', lambda *args: intent if args == (connection, *saved[:2]) else None
+    )
+    monkeypatch.setattr(
+        plan_routes, 'record_inventory_review_decision', lambda *args, **kwargs: calls.append((args, kwargs))
+    )
+    monkeypatch.setattr(plan_routes, 'queue_transient_feedback', lambda **kwargs: None)
+    handler = unwrap(plan_routes.inventory_publication_decision)
+    fields = {'csrf_token': 'test', 'review_request': token}
+    with app.test_request_context(method='POST', data=fields):
+        with pytest.raises(HTTPException) as denial:
+            handler(3)
+        assert denial.value.code == 403
+    actor.is_super_admin = True
+    with app.test_request_context(method='POST', data={**fields, 'pod_cidr': '10.1.0.0/16'}):
+        with pytest.raises(HTTPException) as denial:
+            handler(3)
+        assert denial.value.code == 400
+    with app.test_request_context(method='POST', data={**fields, 'review_request': 'b' * 64}):
+        assert handler(3).status_code == 302
+    assert calls == []
+    with app.test_request_context(method='POST', data=fields):
+        assert handler(3).status_code == 302
+    assert calls == [((intent,), {'actor_id': 9, 'expected_request': token})]

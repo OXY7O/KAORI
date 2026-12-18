@@ -98,6 +98,12 @@ def test_audit_service_records_request_and_independent_review(monkeypatch):
         assert service.inventory_review_status(intent, viewer_id=2) == 'pending'
         assert service.inventory_review_status(intent, viewer_id=3) is None
         assert service.inventory_review_status(intent, viewer_id=1) == 'pending'
+        assert service.pending_inventory_review_inputs(3, viewer_id=1) == (
+            intent.pod_cidr,
+            intent.service_cidr,
+            pending['request_fingerprint'],
+        )
+        assert service.pending_inventory_review_inputs(3, viewer_id=2) is None
         with pytest.raises(InventoryPublicationReviewDenied):
             service.record_inventory_review_decision(
                 intent, actor_id=2, expected_request=pending['request_fingerprint']
@@ -110,6 +116,7 @@ def test_audit_service_records_request_and_independent_review(monkeypatch):
         assert reviewed['publication_authorized'] is False
         assert reviewed['execution_authorized'] is False
         assert service.inventory_review_status(intent, viewer_id=2) == 'reviewed'
+        assert service.pending_inventory_review_inputs(3, viewer_id=1) is None
         assert service.inventory_review_status(intent, viewer_id=3) is None
         monkeypatch.setattr(service, 'reference_for_inventory_review', lambda value: replace(REF, fingerprint='b' * 64))
         assert service.inventory_review_status(intent, viewer_id=2) == 'changed'

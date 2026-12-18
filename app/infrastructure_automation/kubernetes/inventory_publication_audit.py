@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -67,6 +68,39 @@ def _utc(value: object) -> datetime:
 def _read_actor(actor_id: int) -> User | None:
     actor = db.session.get(User, actor_id, populate_existing=True)
     return actor if actor is not None and actor.is_active else None
+
+
+def pending_inventory_review_inputs(connection_id: int, *, viewer_id: int) -> tuple[str, str, str] | None:
+    """Read only non-secret review inputs for an independent current local Super Admin."""
+    viewer = _read_actor(viewer_id)
+    if viewer is None or viewer.auth_source != 'database' or viewer.is_super_admin is not True:
+        return None
+    event = _latest(connection_id, lock=False)
+    if event is None or event.action != _REQUESTED or event.actor_user_id == viewer_id:
+        return None
+    record = event.metadata_json or {}
+    if record.get('state') != 'pending' or record.get('requester_id') != event.actor_user_id:
+        return None
+    try:
+        if not _utc(record.get('requested_at')) <= datetime.now(UTC) < _utc(record.get('expires_at')):
+            return None
+    except InventoryPublicationReviewDenied:
+        return None
+    pod_cidr, service_cidr, fingerprint = (
+        record.get('pod_cidr'),
+        record.get('service_cidr'),
+        record.get('request_fingerprint'),
+    )
+    if (
+        not isinstance(pod_cidr, str)
+        or not 1 <= len(pod_cidr) <= 18
+        or not isinstance(service_cidr, str)
+        or not 1 <= len(service_cidr) <= 18
+        or not isinstance(fingerprint, str)
+        or re.fullmatch(r'[a-f0-9]{64}', fingerprint) is None
+    ):
+        return None
+    return pod_cidr, service_cidr, fingerprint
 
 
 def inventory_review_status(intent: LocalInventoryStoreIntent, *, viewer_id: int) -> str | None:
