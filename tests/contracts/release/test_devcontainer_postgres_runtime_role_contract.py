@@ -196,7 +196,13 @@ def test_devcontainer_initialization_only_auto_bootstraps_virgin_schema() -> Non
     assert 'exec bash .devcontainer/initialize-native.sh --portable-action "$action"' in operator
     assert 'portable private terminal required' in native_host
     assert 'incomplete native installation; preserve partial state' in native_host
-    assert 'stopped runtime requires its installed source; no implicit migration' in native_host
+    stopped_runtime = native_host.split('if [[ "$ready" != true ]]; then', 1)[1].split(
+        'elif portable_editor_refresh_required', 1
+    )[0]
+    source_gate = 'portable_editor_source_compatible "$installed_sha" "$current_sha" ||'
+    assert source_gate in stopped_runtime
+    assert 'explicit native transition required; no implicit migration or reset' in stopped_runtime
+    assert stopped_runtime.index(source_gate) < stopped_runtime.index('launch_private start')
     assert 'pending native transaction; inspect before reopening' in native_host
     assert 'exec bash "$root/kaori" install --project "$project" --port "$port" --editor' in native_host
     assert 'exec bash "$root/kaori" start --project "$project" --editor' in native_host
