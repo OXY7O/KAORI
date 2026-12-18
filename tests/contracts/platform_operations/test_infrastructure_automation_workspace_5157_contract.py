@@ -437,6 +437,11 @@ def test_tabs_preserve_scope_and_isolate_inventory_from_execution_history():
     assert 'aria-label="Copy inventory fingerprint"' in fingerprint_dialog
     assert 'a' * 64 in fingerprint_dialog
     assert 'Match this fingerprint to the review or Plan.' in fingerprint_dialog
+    fingerprint_body, fingerprint_footer = fingerprint_dialog.split('<footer', 1)
+    assert 'Snapshot fingerprint' in fingerprint_body
+    assert fingerprint_body.index('SHA-256') < fingerprint_body.index('data-kaori-copy-button')
+    assert 'Copying does not change the inventory.' in fingerprint_footer
+    assert '>Close</button>' in fingerprint_footer and 'data-kaori-copy-button' not in fingerprint_footer
     assert fingerprint_dialog.index('data-kaori-copy-source') < fingerprint_dialog.index('data-kaori-copy-button')
     assert inventory.count('a' * 64) == 1
     assert 'id="automation-inventory-review-11"' not in inventory
