@@ -127,3 +127,13 @@ def test_base_stage_refreshes_util_linux_and_glibc_security_floors() -> None:
     assert 'ge "$UTIL_LINUX_MIN_VERSION" || exit 1;' in update
     assert f'for glibc_package in {" ".join(glibc_packages)}; do' in update
     assert 'ge "$GLIBC_MIN_VERSION" || exit 1;' in update
+
+
+def test_automation_worker_normalizes_code_modes_for_portable_editor_uid() -> None:
+    dockerfile = DOCKERFILE.read_text(encoding='utf-8')
+    builder = dockerfile.split('FROM base AS automation-worker-build', maxsplit=1)[1].split(
+        'FROM automation-worker-build AS automation-worker', maxsplit=1
+    )[0]
+    assert 'chmod -R a+rX /app/app /app/scripts' in builder
+    assert 'chmod a+r /app/celery_worker.py' in builder
+    assert '/run/kaori/startup' not in builder

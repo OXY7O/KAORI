@@ -165,7 +165,11 @@ RUN groupadd --system kaori \
 COPY --chown=kaori:kaori app /app/app
 COPY --chown=kaori:kaori celery_worker.py /app/
 COPY --chown=kaori:kaori scripts/wait_for_db.py /app/scripts/wait_for_db.py
-RUN mkdir -p /app/instance \
+# Portable checkouts use 0700/0600; local Compose runs as the editor UID.
+# Normalize image code only; protected runtime mounts keep their original modes.
+RUN chmod -R a+rX /app/app /app/scripts \
+    && chmod a+r /app/celery_worker.py \
+    && mkdir -p /app/instance \
     && chown -R kaori:kaori /app/instance
 
 FROM automation-worker-build AS automation-worker
