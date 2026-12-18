@@ -92,6 +92,7 @@ htmlcov/
 !.vscode/settings.json
 !.vscode/extensions.json
 !.vscode/launch.json
+!.vscode/automation-review.py
 !.vscode/compose-debug.env
 !.vscode/tasks.json
 

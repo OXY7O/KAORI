@@ -107,7 +107,10 @@ def test_automation_https_profile_is_loopback_and_has_no_insecure_fallback() -> 
     configs = json.loads(source('.vscode/launch.json'))['configurations']
     profiles = {item['name']: item for item in configs}
     https = profiles['KAORI: Flask Automation Review (HTTPS)']
-    assert https['envFile'] == profiles['KAORI: Flask Automation Review']['envFile']
+    assert set(profiles) == {'KAORI: Flask Debug', 'KAORI: Flask Auto Reload', 'KAORI: Flask Automation Review (HTTPS)'}
+    assert https['envFile'] == '${workspaceFolder}/.vscode/compose-debug.env'
+    assert https['program'] == '${workspaceFolder}/.vscode/automation-review.py'
+    assert 'module' not in https
     assert https['env'] == {
         'APP_ENV': 'development',
         'FLASK_SKIP_DOTENV': '1',
@@ -126,3 +129,23 @@ def test_automation_https_profile_is_loopback_and_has_no_insecure_fallback() -> 
         '--cert=${env:HOME}/.config/kaori/dev-tls/localhost.crt',
         '--key=${env:HOME}/.config/kaori/dev-tls/localhost.key',
     ]
+
+
+def test_automation_review_scope_is_optional_and_cannot_override_environment(tmp_path) -> None:
+    import runpy
+
+    import pytest
+
+    read_scope = runpy.run_path(str(ROOT / '.vscode/automation-review.py'))['read_inventory_scope']
+    path = tmp_path / 'local.env'
+    assert read_scope(path) == {}
+    valid = 'KAORI_LOCAL_INVENTORY_PROVIDER_ID=1\nKAORI_LOCAL_INVENTORY_KV_MOUNT=kaori-automation\n'
+    path.write_text('# local scope\n' + valid)
+    assert read_scope(path) == {
+        'KAORI_LOCAL_INVENTORY_PROVIDER_ID': '1',
+        'KAORI_LOCAL_INVENTORY_KV_MOUNT': 'kaori-automation',
+    }
+    for malformed in (valid + 'APP_ENV=production\n', valid + valid, valid.replace('kaori-automation', 'transit')):
+        path.write_text(malformed)
+        with pytest.raises(ValueError):
+            read_scope(path)

@@ -1365,26 +1365,24 @@ If either account lacks administrative authority, use the designated Access
 administrators instead. Generic administrative access alone does not supply
 the explicit issuer permissions.
 
-The stock Flask Automation Review profile is HTTP and checks metadata
-only. For enrollment and issuer approval, choose **KAORI: Flask Automation
-Review (HTTPS)** in VS Code. The deployment operator provisions
-`~/.config/kaori/dev-tls/localhost.crt` and `localhost.key` in the
-Dev Container user's home, outside Git, with the key readable only by
-that user. The certificate must cover `localhost` and be issued by a CA
-already trusted by the browser. This is the web TLS key, not the issuer
-or deployment signing key. Open `https://localhost:5443` using a private
-VS Code port forward. The profile binds to loopback and does not fall
+Use **KAORI: Flask Automation Review (HTTPS)** in VS Code for inventory,
+enrollment, and issuer review. The ordinary Flask Debug and Auto Reload
+profiles do not enable automation review. The deployment operator provisions
+`~/.config/kaori/dev-tls/localhost.crt` and `localhost.key` in the Dev
+Container user's home, outside Git, with the key readable only by that
+user. The certificate must cover `localhost` and be issued by a CA that
+the browser already trusts. This is the web TLS key, not the issuer or
+deployment signing key. Open `https://localhost:5443` using the private
+VS Code forwarded port. The profile binds to loopback and does not fall
 back to HTTP. Do not proceed through a browser certificate warning.
 
-For an inventory approval walkthrough, use **KAORI: Flask Automation
-Inventory Review (HTTPS)** instead. It uses the same trusted localhost
-TLS files and private port. The deployment operator prepares
-`.vscode/automation-inventory-review.local.env` from the existing Compose
-debug environment and supplies the exact local OpenBao inventory provider
-ID and approved inventory KV mount. The file is ignored by Git; never put
-OpenBao tokens, unseal shares, or signing keys in it. This profile records
-review decisions only. It does not install an OpenBao policy, publish
-inventory, or run Kubespray. The ordinary F5 profiles are unchanged.
+To enable the optional inventory approval flow on that same profile, set
+`KAORI_LOCAL_INVENTORY_PROVIDER_ID` and
+`KAORI_LOCAL_INVENTORY_KV_MOUNT=kaori-automation` in
+`.vscode/automation-inventory-review.local.env`. The file is ignored by
+Git and may be absent for issuer and host-access review. Never put
+credentials or keys in it. Inventory review does not install a policy,
+publish inventory, or run Kubespray.
 
 The independently designated owner requests enrollment with the approved
 transient inspection token over HTTPS. Retrieve the

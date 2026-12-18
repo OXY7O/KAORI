@@ -92,7 +92,6 @@ def test_devcontainer_debugger_preserves_compose_runtime_environment() -> None:
     assert {launch['name'] for launch in config['configurations']} == {
         'KAORI: Flask Debug',
         'KAORI: Flask Auto Reload',
-        'KAORI: Flask Automation Review',
         'KAORI: Flask Automation Review (HTTPS)',
     }
     for launch in config['configurations']:
