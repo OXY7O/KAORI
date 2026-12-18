@@ -299,7 +299,16 @@ def inventory_preview(connection_id: int) -> ResponseReturnValue:
     decision_request = None
     if request.method == 'GET' and is_local_break_glass(current_user):
         try:
-            saved = pending_inventory_review_inputs(connection_id, viewer_id=int(current_user.id))
+            event_arg = request.args.get('request_event')
+            if event_arg is not None and re.fullmatch(r'[1-9][0-9]{0,17}', event_arg) is None:
+                abort(400)
+            saved = pending_inventory_review_inputs(
+                connection_id,
+                viewer_id=int(current_user.id),
+                expected_event_id=int(event_arg) if event_arg is not None else None,
+            )
+            if saved is None and event_arg is not None:
+                error = 'This inventory review is no longer available.'
             if saved is not None:
                 pod_cidr, service_cidr, fingerprint = saved
                 intent = _inventory_review_intent(connection, pod_cidr, service_cidr)

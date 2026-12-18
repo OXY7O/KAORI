@@ -72,6 +72,9 @@ def test_audit_service_records_request_and_independent_review(monkeypatch):
     from app.infrastructure_automation.kubernetes import inventory_publication_audit as service
     from app.infrastructure_automation.kubernetes.inventory_store import LocalInventoryStoreIntent
     from app.models.audit import AuditEvent
+    from app.models.notification import Notification
+    from app.platform_operations.notifications.actors import system_actor_snapshot
+    from app.platform_operations.notifications.constants import WORK_INBOX_EVENT_TYPES
 
     app = Flask(__name__)
     app.config['SQLALCHEMY_DATABASE_URI'] = 'sqlite://'
@@ -86,13 +89,31 @@ def test_audit_service_records_request_and_independent_review(monkeypatch):
         raising=False,
     )
     monkeypatch.setattr(service, '_current_actor', service._read_actor)
+    monkeypatch.setattr(service, '_assigned_reviewer_id', lambda actor_id: 1, raising=False)
+    monkeypatch.setattr(service, 'actor_snapshot_for_user', lambda actor: system_actor_snapshot(), raising=False)
+    monkeypatch.setattr(service, 'url_for', lambda *args, **kwargs: '/inventory-preview', raising=False)
     with app.app_context():
-        db.Model.metadata.create_all(bind=db.engine, tables=[AuditEvent.__table__])
+        db.Model.metadata.create_all(bind=db.engine, tables=[AuditEvent.__table__, Notification.__table__])
         with pytest.raises(InventoryPublicationReviewDenied):
             service.record_inventory_review_request(intent, actor_id=2, expected_snapshot='b' * 64)
         assert AuditEvent.query.count() == 0
+
+        def notification_fails(**kwargs):
+            raise RuntimeError('test writer failure')
+
+        with monkeypatch.context() as local:
+            local.setattr(service, 'persist_notification', notification_fails)
+            with pytest.raises(RuntimeError, match='test writer failure'):
+                service.record_inventory_review_request(intent, actor_id=2, expected_snapshot=REF.fingerprint)
+        assert AuditEvent.query.count() == Notification.query.count() == 0
         pending = service.record_inventory_review_request(intent, actor_id=2, expected_snapshot=REF.fingerprint)
         assert pending['state'] == 'pending'
+        notice = Notification.query.one()
+        assert notice.user_id == 1
+        assert notice.event_type == 'automation_inventory_review_pending'
+        assert notice.event_type in WORK_INBOX_EVENT_TYPES
+        assert notice.action_url == '/inventory-preview'
+        assert set(notice.metadata_json) == {'inventory_review_event_id'}
         assert pending['pod_cidr'] == intent.pod_cidr and pending['service_cidr'] == intent.service_cidr
         assert pending['publication_authorized'] is False
         assert service.inventory_review_status(intent, viewer_id=2) == 'pending'
@@ -104,6 +125,7 @@ def test_audit_service_records_request_and_independent_review(monkeypatch):
             pending['request_fingerprint'],
         )
         assert service.pending_inventory_review_inputs(3, viewer_id=2) is None
+        assert service.pending_inventory_review_inputs(3, viewer_id=1, expected_event_id=999) is None
         with pytest.raises(InventoryPublicationReviewDenied):
             service.record_inventory_review_decision(
                 intent, actor_id=2, expected_request=pending['request_fingerprint']
@@ -113,6 +135,12 @@ def test_audit_service_records_request_and_independent_review(monkeypatch):
             intent, actor_id=1, expected_request=pending['request_fingerprint']
         )
         assert reviewed['state'] == 'reviewed'
+        notices = Notification.query.order_by(Notification.id).all()
+        assert [(n.user_id, n.event_type) for n in notices] == [
+            (1, 'automation_inventory_review_pending'),
+            (2, 'automation_inventory_review_completed'),
+        ]
+        assert notices[1].event_type in WORK_INBOX_EVENT_TYPES
         assert reviewed['publication_authorized'] is False
         assert reviewed['execution_authorized'] is False
         assert service.inventory_review_status(intent, viewer_id=2) == 'reviewed'

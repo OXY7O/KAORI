@@ -6,6 +6,9 @@ import re
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+from flask import url_for
+from sqlalchemy import select
+
 from app.access.scope_policy import lock_explicit_permissions
 from app.extensions.db import db
 from app.infrastructure_automation.kubernetes.inventory_publication_review import (
@@ -20,6 +23,8 @@ from app.infrastructure_automation.kubernetes.inventory_store import (
 from app.infrastructure_automation.security_review import begin_security_review_transaction
 from app.models.audit import AuditEvent
 from app.models.user import User
+from app.platform_operations.notifications.actors import actor_snapshot_for_user
+from app.platform_operations.notifications.writer import NotificationPersistenceEvidence, persist_notification
 
 _TARGET = 'automation_inventory_publication_review'
 _REQUESTED = 'automation.inventory.publication_requested'
@@ -70,7 +75,56 @@ def _read_actor(actor_id: int) -> User | None:
     return actor if actor is not None and actor.is_active else None
 
 
-def pending_inventory_review_inputs(connection_id: int, *, viewer_id: int) -> tuple[str, str, str] | None:
+def _assigned_reviewer_id(requester_id: int) -> int | None:
+    # With no explicit assignee, only an unambiguous independent reviewer qualifies.
+    ids = db.session.scalars(
+        select(User.id)
+        .where(
+            User.id != requester_id,
+            User.account_is_active.is_(True),
+            User.deleted_at.is_(None),
+            User.is_super_admin.is_(True),
+            User.auth_source == 'database',
+        )
+        .order_by(User.id)
+        .limit(2)
+    ).all()
+    return ids[0] if len(ids) == 1 else None
+
+
+def _notify_inventory_review(
+    event: AuditEvent, *, actor: User, recipient_id: int, pending: bool, connection_id: int
+) -> None:
+    db.session.flush()
+    persist_notification(
+        user_id=recipient_id,
+        event_type='automation_inventory_review_pending' if pending else 'automation_inventory_review_completed',
+        status='info' if pending else 'success',
+        title='Review inventory configuration' if pending else 'Inventory review recorded',
+        message=(
+            'Open the saved inventory snapshot for independent review.'
+            if pending
+            else 'Your snapshot was reviewed. Inventory publication and provisioning are still separate.'
+        ),
+        action_url=(
+            url_for(
+                'platform_operations.infrastructure_automation_plan.inventory_preview',
+                connection_id=connection_id,
+                request_event=event.id,
+            )
+            if pending
+            else None
+        ),
+        evidence=NotificationPersistenceEvidence(
+            metadata={'inventory_review_event_id': event.id}, actor=actor_snapshot_for_user(actor)
+        ),
+        commit=False,
+    )
+
+
+def pending_inventory_review_inputs(
+    connection_id: int, *, viewer_id: int, expected_event_id: int | None = None
+) -> tuple[str, str, str] | None:
     """Read only non-secret review inputs for an independent current local Super Admin."""
     viewer = _read_actor(viewer_id)
     if viewer is None or viewer.auth_source != 'database' or viewer.is_super_admin is not True:
@@ -79,7 +133,15 @@ def pending_inventory_review_inputs(connection_id: int, *, viewer_id: int) -> tu
     if event is None or event.action != _REQUESTED or event.actor_user_id == viewer_id:
         return None
     record = event.metadata_json or {}
-    if record.get('state') != 'pending' or record.get('requester_id') != event.actor_user_id:
+    if (
+        (expected_event_id is not None and event.id != expected_event_id)
+        or record.get('state') != 'pending'
+        or record.get('requester_id') != event.actor_user_id
+        or (
+            'assigned_reviewer_id' in record
+            and (record['assigned_reviewer_id'] != viewer_id or record.get('reviewer_access') != _actor_scope(viewer))
+        )
+    ):
         return None
     try:
         if not _utc(record.get('requested_at')) <= datetime.now(UTC) < _utc(record.get('expires_at')):
@@ -162,7 +224,13 @@ def record_inventory_review_request(
     try:
         begin_security_review_transaction()
         reference = reference_for_inventory_review(intent)
-        actor = _current_actor(actor_id)
+        reviewer_id = _assigned_reviewer_id(actor_id)
+        if reviewer_id is None or reviewer_id == actor_id:
+            raise _deny()
+        actors = {user_id: _current_actor(user_id) for user_id in sorted({actor_id, reviewer_id})}
+        actor, reviewer = actors[actor_id], actors[reviewer_id]
+        if reviewer.auth_source != 'database' or reviewer.is_super_admin is not True:
+            raise _deny()
         now = datetime.now(UTC)
         if reference.fingerprint != expected_snapshot:
             raise _deny()
@@ -176,6 +244,8 @@ def record_inventory_review_request(
             'state': 'pending',
             'requester_id': actor_id,
             'requester_access': _actor_scope(actor),
+            'assigned_reviewer_id': reviewer_id,
+            'reviewer_access': _actor_scope(reviewer),
             'request_fingerprint': request.fingerprint,
             'inventory_fingerprint': reference.fingerprint,
             'pod_cidr': intent.pod_cidr,
@@ -185,15 +255,17 @@ def record_inventory_review_request(
             'publication_authorized': False,
             'execution_authorized': False,
         }
-        db.session.add(
-            AuditEvent(
-                actor_user_id=actor_id,
-                target_type=_TARGET,
-                target_id=str(intent.connection_id),
-                action=_REQUESTED,
-                summary='Requested independent review of an exact inventory snapshot.',
-                metadata_json=record,
-            )
+        audit = AuditEvent(
+            actor_user_id=actor_id,
+            target_type=_TARGET,
+            target_id=str(intent.connection_id),
+            action=_REQUESTED,
+            summary='Requested independent review of an exact inventory snapshot.',
+            metadata_json=record,
+        )
+        db.session.add(audit)
+        _notify_inventory_review(
+            audit, actor=actor, recipient_id=reviewer_id, pending=True, connection_id=intent.connection_id
         )
         db.session.commit()
         committed = True
@@ -229,7 +301,10 @@ def record_inventory_review_decision(
             raise _deny()
         actors = {user_id: _current_actor(user_id) for user_id in sorted({actor_id, maker_id})}
         checker = actors[actor_id]
-        if _actor_scope(actors[maker_id]) != pending.get('requester_access'):
+        if _actor_scope(actors[maker_id]) != pending.get('requester_access') or (
+            'assigned_reviewer_id' in pending
+            and (pending['assigned_reviewer_id'] != actor_id or pending.get('reviewer_access') != _actor_scope(checker))
+        ):
             raise _deny()
         request = make_inventory_publication_request(
             reference, requester_id=maker_id, now=_utc(pending.get('requested_at'))
@@ -252,15 +327,17 @@ def record_inventory_review_decision(
             'publication_authorized': False,
             'execution_authorized': False,
         }
-        db.session.add(
-            AuditEvent(
-                actor_user_id=actor_id,
-                target_type=_TARGET,
-                target_id=str(intent.connection_id),
-                action=_REVIEWED,
-                summary='Reviewed exact inventory snapshot; publication remains disabled.',
-                metadata_json=record,
-            )
+        audit = AuditEvent(
+            actor_user_id=actor_id,
+            target_type=_TARGET,
+            target_id=str(intent.connection_id),
+            action=_REVIEWED,
+            summary='Reviewed exact inventory snapshot; publication remains disabled.',
+            metadata_json=record,
+        )
+        db.session.add(audit)
+        _notify_inventory_review(
+            audit, actor=checker, recipient_id=maker_id, pending=False, connection_id=intent.connection_id
         )
         db.session.commit()
         committed = True
