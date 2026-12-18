@@ -81,9 +81,11 @@ def test_audit_service_records_request_and_independent_review(monkeypatch):
     monkeypatch.setattr(service, 'reference_for_inventory_review', lambda value: REF)
     monkeypatch.setattr(
         service,
-        '_current_actor',
+        '_read_actor',
         lambda actor_id: SimpleNamespace(role_id=actor_id, auth_source='database', is_super_admin=actor_id == 1),
+        raising=False,
     )
+    monkeypatch.setattr(service, '_current_actor', service._read_actor)
     with app.app_context():
         db.Model.metadata.create_all(bind=db.engine, tables=[AuditEvent.__table__])
         with pytest.raises(InventoryPublicationReviewDenied):
@@ -93,6 +95,9 @@ def test_audit_service_records_request_and_independent_review(monkeypatch):
         assert pending['state'] == 'pending'
         assert pending['pod_cidr'] == intent.pod_cidr and pending['service_cidr'] == intent.service_cidr
         assert pending['publication_authorized'] is False
+        assert service.inventory_review_status(intent, viewer_id=2) == 'pending'
+        assert service.inventory_review_status(intent, viewer_id=3) is None
+        assert service.inventory_review_status(intent, viewer_id=1) == 'pending'
         with pytest.raises(InventoryPublicationReviewDenied):
             service.record_inventory_review_decision(
                 intent, actor_id=2, expected_request=pending['request_fingerprint']
@@ -104,6 +109,22 @@ def test_audit_service_records_request_and_independent_review(monkeypatch):
         assert reviewed['state'] == 'reviewed'
         assert reviewed['publication_authorized'] is False
         assert reviewed['execution_authorized'] is False
+        assert service.inventory_review_status(intent, viewer_id=2) == 'reviewed'
+        assert service.inventory_review_status(intent, viewer_id=3) is None
+        monkeypatch.setattr(service, 'reference_for_inventory_review', lambda value: replace(REF, fingerprint='b' * 64))
+        assert service.inventory_review_status(intent, viewer_id=2) == 'changed'
+        monkeypatch.setattr(service, 'reference_for_inventory_review', lambda value: REF)
+        original_clock = service.datetime
+        monkeypatch.setattr(
+            service,
+            'datetime',
+            type(
+                'Later',
+                (original_clock,),
+                {'now': staticmethod(lambda tz: original_clock.now(tz) + timedelta(minutes=16))},
+            ),
+        )
+        assert service.inventory_review_status(intent, viewer_id=2) == 'expired'
         assert AuditEvent.query.count() == 2
         with pytest.raises(InventoryPublicationReviewDenied):
             service.record_inventory_review_decision(

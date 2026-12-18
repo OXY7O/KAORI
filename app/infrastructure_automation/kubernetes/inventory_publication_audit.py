@@ -43,14 +43,13 @@ def _actor_scope(actor: User) -> list[Any]:
     return [actor.role_id, actor.auth_source, bool(actor.is_super_admin)]
 
 
-def _latest(connection_id: int) -> AuditEvent | None:
-    return (
+def _latest(connection_id: int, *, lock: bool = True) -> AuditEvent | None:
+    query = (
         AuditEvent.query.filter_by(target_type=_TARGET, target_id=str(connection_id))
         .order_by(AuditEvent.id.desc())
         .populate_existing()
-        .with_for_update()
-        .first()
     )
+    return (query.with_for_update() if lock else query).first()
 
 
 def _utc(value: object) -> datetime:
@@ -63,6 +62,62 @@ def _utc(value: object) -> datetime:
     if parsed.utcoffset() != timedelta(0) or parsed.isoformat() != value:
         raise _deny()
     return parsed
+
+
+def _read_actor(actor_id: int) -> User | None:
+    actor = db.session.get(User, actor_id, populate_existing=True)
+    return actor if actor is not None and actor.is_active else None
+
+
+def inventory_review_status(intent: LocalInventoryStoreIntent, *, viewer_id: int) -> str | None:
+    """Expose a read-only status to its requester or a current local Super Admin."""
+    event = _latest(intent.connection_id, lock=False)
+    if event is None or event.action not in (_REQUESTED, _REVIEWED):
+        return None
+    record = event.metadata_json or {}
+    maker_id = record.get('requester_id')
+    if type(maker_id) is not int or maker_id <= 0:
+        return None
+    viewer = _read_actor(viewer_id)
+    if viewer is None or (
+        viewer_id != maker_id and not (viewer.auth_source == 'database' and viewer.is_super_admin is True)
+    ):
+        return None
+    maker = viewer if viewer_id == maker_id else _read_actor(maker_id)
+    try:
+        expires = _utc(record.get('expires_at'))
+        requested_at = _utc(record.get('requested_at'))
+        reference = reference_for_inventory_review(intent)
+        rebuilt = make_inventory_publication_request(reference, requester_id=maker_id, now=requested_at)
+    except InventoryPublicationReviewDenied:
+        return 'changed'
+    now = datetime.now(UTC)
+    if now >= expires:
+        return 'expired'
+    if (
+        now < requested_at
+        or maker is None
+        or _actor_scope(maker) != record.get('requester_access')
+        or rebuilt.fingerprint != record.get('request_fingerprint')
+        or rebuilt.expires_at != expires
+        or record.get('inventory_fingerprint') != reference.fingerprint
+        or record.get('publication_authorized') is not False
+        or record.get('execution_authorized') is not False
+    ):
+        return 'changed'
+    if event.action == _REQUESTED and record.get('state') == 'pending' and event.actor_user_id == maker_id:
+        return 'pending'
+    reviewer_id = record.get('reviewer_id')
+    if (
+        event.action == _REVIEWED
+        and record.get('state') == 'reviewed'
+        and type(reviewer_id) is int
+        and (reviewer_id != maker_id and reviewer_id == event.actor_user_id)
+    ):
+        reviewer = viewer if viewer_id == reviewer_id else _read_actor(reviewer_id)
+        if reviewer is not None and reviewer.is_super_admin is True and reviewer.auth_source == 'database':
+            return 'reviewed'
+    return 'changed'
 
 
 def record_inventory_review_request(

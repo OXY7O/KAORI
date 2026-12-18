@@ -25,7 +25,10 @@ from app.infrastructure_automation.credential_scope_target import CREDENTIAL_USE
 from app.infrastructure_automation.host_enrollment import get_enrollment_connection
 from app.infrastructure_automation.issuer_setup_review import record_setup_review, setup_review_posture
 from app.infrastructure_automation.kubernetes.inventory_document import is_source_only_inventory_preparation
-from app.infrastructure_automation.kubernetes.inventory_publication_audit import record_inventory_review_request
+from app.infrastructure_automation.kubernetes.inventory_publication_audit import (
+    inventory_review_status,
+    record_inventory_review_request,
+)
 from app.infrastructure_automation.kubernetes.inventory_publication_review import InventoryPublicationReviewDenied
 from app.infrastructure_automation.kubernetes.inventory_store import (
     LocalInventoryStoreIntent,
@@ -236,7 +239,7 @@ def inventory_preview(connection_id: int) -> ResponseReturnValue:
     connection = get_enrollment_connection(connection_id)
     if connection is None or not is_source_only_inventory_preparation(connection):
         abort(404)
-    preview = error = review_snapshot = None
+    preview = error = review_snapshot = review_status = None
     pod_cidr = service_cidr = ''
     if request.method == 'POST':
         fields = {'csrf_token', 'pod_cidr', 'service_cidr'}
@@ -259,6 +262,7 @@ def inventory_preview(connection_id: int) -> ResponseReturnValue:
             try:
                 intent = _inventory_review_intent(connection, pod_cidr, service_cidr)
                 review_snapshot = plan_inventory_store(intent).fingerprint
+                review_status = inventory_review_status(intent, viewer_id=int(current_user.id))
             except (InventoryPublicationReviewDenied, SecretProviderError, ValueError):
                 # An unconfigured provider does not invalidate the local preview.
                 pass
@@ -274,6 +278,7 @@ def inventory_preview(connection_id: int) -> ResponseReturnValue:
         preview=preview,
         error=error,
         review_snapshot=review_snapshot,
+        review_status=review_status,
     )
 
 
