@@ -475,9 +475,11 @@ def test_tabs_preserve_scope_and_isolate_inventory_from_execution_history():
     assert 'Clear Filters' not in inventory
     assert 'Management Endpoint' in inventory
     assert 'Inventory Evidence' in inventory
-    assert inventory.index('id="infrastructure-automation-assets"') < inventory.index(
-        'id="automation-inventory-associations-heading"'
-    ) < inventory.index('data-kaori-inventory-evidence-header')
+    assert (
+        inventory.index('id="infrastructure-automation-assets"')
+        < inventory.index('id="automation-inventory-associations-heading"')
+        < inventory.index('data-kaori-inventory-evidence-header')
+    )
     assert 'Review inventory receipts and linked Kubernetes clusters.' in inventory
     assert 'No Automation Executions' not in inventory
     assert 'No Automation Executions' in executions
@@ -485,6 +487,18 @@ def test_tabs_preserve_scope_and_isolate_inventory_from_execution_history():
     assert 'connection_id=11' in inventory
     assert 'connection_id=11' in executions
     assert 'Change Connection' in inventory
+    import re
+
+    for label in (
+        'Change Connection',
+        'Manage Connection',
+        'Register Host &amp; Role',
+        'Fingerprint',
+        'Check Inventory Configuration',
+    ):
+        action = re.search(r'<(?:a|button)\b[^>]*class="([^"]+)"[^>]*>\s*<i[^>]+></i>\s*' + label + r'\s*</', inventory)
+        assert action is not None, label
+        assert {'min-h-8', 'px-2.5', 'text-xs', 'shrink-0', 'whitespace-nowrap'} <= set(action.group(1).split()), label
 
 
 def test_profile_catalog_distinguishes_available_and_planned_workspaces():

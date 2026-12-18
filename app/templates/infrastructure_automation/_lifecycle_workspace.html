@@ -285,12 +285,12 @@
                                hx-swap="outerHTML"
                                hx-push-url="true"
                                hx-indicator="#infrastructure-automation-loading"
-                               class="{{ action_button.classes('secondary') }}">
+                               class="{{ table_ui.action_classes() }} shrink-0 whitespace-nowrap">
                                 <i data-lucide="refresh-cw" class="h-4 w-4" aria-hidden="true"></i>
                                 Change Connection
                             </a>
                             <a href="{{ url_for('integrations.ansible_connection_detail', instance_id=details.connection.id) }}#validation"
-                               class="{{ action_button.classes('secondary') }}">
+                               class="{{ table_ui.action_classes() }} shrink-0 whitespace-nowrap">
                                 <i data-lucide="settings-2" class="h-4 w-4" aria-hidden="true"></i>
                                 Manage Connection
                             </a>
@@ -666,7 +666,7 @@
                                     {{ integration_status("pending", "SSH Trust Required", display="text") }}
                                 {% endif %}
                                 <a href="{{ url_for('platform_operations.infrastructure_automation_hosts.new', connection_id=details.connection.id) }}"
-                                   class="{{ action_button.classes('secondary') }}">
+                                   class="{{ table_ui.action_classes() }} shrink-0 whitespace-nowrap">
                                     <i data-lucide="plus" class="h-4 w-4" aria-hidden="true"></i>
                                     Register Host &amp; Role
                                 </a>
@@ -829,7 +829,7 @@
                                 <div class="flex flex-wrap items-center gap-2">
                                     {% if details.assets.fingerprint %}
                                         <button type="button"
-                                                class="{{ action_button.classes('secondary') }}"
+                                                class="{{ table_ui.action_classes() }} shrink-0 whitespace-nowrap"
                                                 data-kaori-dialog-open
                                                 data-dialog-target="automation-inventory-fingerprint-{{ details.connection.id }}"
                                                 aria-haspopup="dialog">
@@ -839,7 +839,7 @@
                                     {% endif %}
                                     {% if details.inventory_preview_available %}
                                         <button type="button"
-                                                class="{{ action_button.classes('secondary') }}"
+                                                class="{{ table_ui.action_classes() }} shrink-0 whitespace-nowrap"
                                                 data-kaori-inventory-check
                                                 data-kaori-dialog-open
                                                 data-dialog-target="automation-inventory-check-{{ details.connection.id }}"
