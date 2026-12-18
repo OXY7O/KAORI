@@ -28,6 +28,7 @@ on:
       - kaori/staging
     paths:
       - requirements/automation-worker.txt
+      - requirements/kubespray-apply-worker.txt
       - .github/workflows/ansible-worker-preflight.yml
       - Dockerfile
       - app/infrastructure_automation/source.py
@@ -444,12 +445,18 @@ jobs:
             --label "org.opencontainers.image.revision=$GITHUB_SHA" .
       - name: Check Ansible, Celery and non-root image identity
         run: |
-          docker run --rm --entrypoint python kaori-automation-worker:preflight -c "
+          docker run --rm --network none --entrypoint python kaori-automation-worker:preflight -c "
           import os
           from importlib.metadata import version
           import ansible_runner
           import ansible
+          import bcrypt
+          import cryptography
+          import jmespath
+          import netaddr
+          import passlib
           from app import create_app
+          assert version('ansible') == '12.3.0'
           assert os.geteuid() != 0, 'Automation worker must not run as root'
           assert version('ansible-core') == '2.19.15'
           assert version('ansible-runner') == '2.4.3'
@@ -542,7 +549,7 @@ jobs:
           jq -n --arg source_sha "$GITHUB_SHA" --arg image_config_id "$image_id" \
             --arg profile_sha 63db48309cbb6d261c27cf54f60bfe885a21f770 \
             --arg run_id "$GITHUB_RUN_ID" --arg run_attempt "$GITHUB_RUN_ATTEMPT" \
-            '{schema:"kaori.automation.worker_artifact_candidate.v1",source_sha:$source_sha,profile_sha:$profile_sha,image_config_id:$image_config_id,run_id:$run_id,run_attempt:$run_attempt,ansible_core:"2.19.15",ansible_runner:"2.4.3",registry_manifest_digest:null,publication_authorized:false,runtime_activation_authorized:false,execution_authorized:false,mutation_authorized:false}' \
+            '{schema:"kaori.automation.worker_artifact_candidate.v1",source_sha:$source_sha,profile_sha:$profile_sha,image_config_id:$image_config_id,run_id:$run_id,run_attempt:$run_attempt,ansible_distribution:"12.3.0",ansible_core:"2.19.15",ansible_runner:"2.4.3",registry_manifest_digest:null,publication_authorized:false,runtime_activation_authorized:false,execution_authorized:false,mutation_authorized:false}' \
             > worker-candidate.json
           printf 'Worker artifact candidate retained; no registry manifest digest or runtime authority.\n' >> "$GITHUB_STEP_SUMMARY"
       - name: Upload bounded worker artifact candidate

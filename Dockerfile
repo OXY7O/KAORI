@@ -165,10 +165,21 @@ RUN groupadd --system kaori \
 COPY --chown=kaori:kaori app /app/app
 COPY --chown=kaori:kaori celery_worker.py /app/
 COPY --chown=kaori:kaori scripts/wait_for_db.py /app/scripts/wait_for_db.py
-RUN mkdir -p /app/instance \
+# Portable checkouts use 0700/0600; local Compose runs as the editor UID.
+# Normalize image code only; protected runtime mounts keep their original modes.
+RUN chmod -R a+rX /app/app /app/scripts \
+    && chmod a+r /app/celery_worker.py \
+    && mkdir -p /app/instance \
     && chown -R kaori:kaori /app/instance
 
 FROM automation-worker-build AS automation-worker
+
+# The bundled review worker carries the same pinned Kubespray toolchain.
+COPY requirements/kubespray-apply-worker.txt /tmp/requirements/kubespray-apply-worker.txt
+RUN --mount=type=cache,target=/root/.cache/pip \
+    PIP_NO_CACHE_DIR=0 python -m pip install -r /tmp/requirements/kubespray-apply-worker.txt \
+    && python -m pip check \
+    && rm -f /tmp/requirements/kubespray-apply-worker.txt
 
 RUN python -m pip uninstall --yes pip \
     && rm -rf /usr/local/lib/python3.12/ensurepip /root/.cache/pip \

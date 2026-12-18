@@ -140,12 +140,13 @@ def test_automation_celery_topology_is_closed_without_default_worker_activation(
 @pytest.mark.parametrize(
     ('old', 'new'),
     [
-        ('FROM base AS automation-worker', 'FROM base AS missing-worker'),
+        ('FROM automation-worker-build AS automation-worker\n', 'FROM automation-worker-build AS missing-worker\n'),
         ('--queues=automation', '--queues=automation,inventory'),
         ('--concurrency=1', '--concurrency=2'),
         ('--prefetch-multiplier=1', '--prefetch-multiplier=2'),
         ('--hostname=automation@%h', '--hostname=inventory@%h'),
         ('USER kaori\nCMD ["celery"', 'USER root\nCMD ["celery"'),
+        ('FROM base AS production', 'FROM automation-worker-build AS production'),
         ('FROM base AS production', 'FROM automation-worker AS production'),
         ('COPY requirements/automation-worker.txt /tmp/requirements/automation-worker.txt', '# missing manifest'),
     ],
@@ -251,6 +252,10 @@ def test_worker_artifact_candidate_is_read_only_and_distinguishes_digest_authori
     assert '--severity HIGH,CRITICAL --scanners vuln' in artifact_job
     assert '--format spdx-json' in artifact_job
     assert 'registry_manifest_digest:null' in artifact_job
+    assert '      - requirements/kubespray-apply-worker.txt' in workflow
+    assert "assert version('ansible') == '12.3.0'" in artifact_job
+    assert 'ansible_distribution:"12.3.0"' in artifact_job
+    assert 'docker run --rm --network none --entrypoint python kaori-automation-worker:preflight' in artifact_job
     for flag in (
         'publication_authorized',
         'runtime_activation_authorized',
