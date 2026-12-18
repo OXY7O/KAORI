@@ -3,34 +3,50 @@
 <div id="automation-inventory-review-content-{{ connection_id }}"
      data-inventory-review-fragment
      class="flex min-h-0 flex-col">
-    <div class="min-h-0 overflow-y-auto bg-surface-page p-5 sm:p-6">
+    <div class="min-h-0 flex-1 overflow-y-auto overscroll-contain bg-surface-page p-5 sm:p-6">
         {% if preview and decision_request %}
             <section class="rounded-xl border border-outline-subtle bg-surface-card p-4"
                      aria-label="Requested inventory snapshot">
-                <h3 class="text-sm font-semibold text-content-primary">Requested snapshot</h3>
-                <p class="mt-1 text-xs text-content-secondary">Compare the submitted network ranges and host roles before approving.</p>
-                <dl class="mt-4 grid grid-cols-2 gap-4 border-t border-outline-subtle pt-4">
-                    <div>
-                        <dt class="text-xs text-content-secondary">Pod CIDR</dt>
-                        <dd class="break-all font-mono text-sm font-semibold text-content-primary">
+                <div class="mb-4 flex flex-wrap items-start justify-between gap-2">
+                    <div class="flex min-w-0 items-start gap-2.5">
+                        <span class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-kaori-soft text-kaori-primary"
+                              aria-hidden="true">
+                            <i data-lucide="network" class="h-4 w-4"></i>
+                        </span>
+                        <div>
+                            <h3 class="text-sm font-semibold text-content-primary">Requested snapshot</h3>
+                            <p class="mt-0.5 text-xs leading-5 text-content-secondary">Review the network ranges and host roles.</p>
+                        </div>
+                    </div>
+                    <span class="inline-flex items-center gap-1.5 rounded-full bg-surface-subtle px-2.5 py-1 text-xs font-medium text-content-secondary">
+                        <i data-lucide="lock-keyhole" class="h-3.5 w-3.5" aria-hidden="true"></i>
+                        Read-only snapshot
+                    </span>
+                </div>
+                <dl class="grid gap-3 sm:grid-cols-2">
+                    <div class="min-w-0 rounded-lg border border-outline-subtle bg-surface-subtle px-3 py-2">
+                        <dt class="text-xs font-medium text-content-secondary">Pod CIDR</dt>
+                        <dd class="mt-1 break-all font-mono text-sm font-semibold text-content-primary">
                             {{ pod_cidr }}
                         </dd>
                     </div>
-                    <div>
-                        <dt class="text-xs text-content-secondary">Service CIDR</dt>
-                        <dd class="break-all font-mono text-sm font-semibold text-content-primary">
+                    <div class="min-w-0 rounded-lg border border-outline-subtle bg-surface-subtle px-3 py-2">
+                        <dt class="text-xs font-medium text-content-secondary">Service CIDR</dt>
+                        <dd class="mt-1 break-all font-mono text-sm font-semibold text-content-primary">
                             {{ service_cidr }}
                         </dd>
                     </div>
-                    <div>
-                        <dt class="text-xs text-content-secondary">Control plane</dt>
-                        <dd class="text-lg font-semibold text-content-primary">
+                </dl>
+                <dl class="mt-4 grid grid-cols-2 divide-x divide-outline-subtle rounded-lg border border-outline-subtle py-2.5">
+                    <div class="px-3">
+                        <dt class="text-xs font-medium text-content-secondary">Control plane</dt>
+                        <dd class="text-lg font-semibold tabular-nums text-content-primary">
                             {{ preview.control_planes }}
                         </dd>
                     </div>
-                    <div>
-                        <dt class="text-xs text-content-secondary">Workers</dt>
-                        <dd class="text-lg font-semibold text-content-primary">
+                    <div class="px-3">
+                        <dt class="text-xs font-medium text-content-secondary">Workers</dt>
+                        <dd class="text-lg font-semibold tabular-nums text-content-primary">
                             {{ preview.workers }}
                         </dd>
                     </div>
@@ -40,6 +56,13 @@
                       action="{{ url_for('platform_operations.infrastructure_automation_plan.inventory_publication_decision', connection_id=connection_id) }}">
                     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                     <input type="hidden" name="review_request" value="{{ decision_request }}">
+                    <div class="mt-4 flex flex-wrap items-center justify-between gap-x-4 gap-y-3 border-t border-outline-subtle pt-3">
+                        <p class="text-xs leading-5 text-content-secondary">Approve only if the snapshot matches.</p>
+                        <button type="submit" class="{{ action_button.classes('primary') }} ml-auto">
+                            <i data-lucide="clipboard-check" class="h-4 w-4" aria-hidden="true"></i>
+                            Approve Inventory Review
+                        </button>
+                    </div>
                 </form>
             </section>
         {% else %}
@@ -47,17 +70,11 @@
                role="alert">{{ error or 'This inventory review is no longer available.' }}</p>
         {% endif %}
     </div>
-    <footer class="flex shrink-0 flex-wrap items-center justify-between gap-3 border-t border-outline-subtle bg-surface-card px-5 py-3 sm:px-6">
-        <p class="text-xs leading-5 text-content-muted">Approval does not publish or provision.</p>
-        <div class="ml-auto flex flex-wrap items-center gap-2">
-            <button type="button"
-                    data-kaori-dialog-close
-                    class="{{ action_button.classes('secondary') }}">Close</button>
-            {% if preview and decision_request %}
-                <button type="submit"
-                        form="{{ dialog_id }}-decision"
-                        class="{{ action_button.classes('primary') }}">Approve Inventory Review</button>
-            {% endif %}
-        </div>
+    <footer class="flex shrink-0 items-center justify-between gap-3 border-t border-outline-subtle bg-surface-card px-5 py-3 sm:px-6"
+            aria-label="Inventory Review Actions">
+        <p class="min-w-0 text-xs leading-5 text-content-muted">Approval does not publish or provision.</p>
+        <button type="button"
+                data-kaori-dialog-close
+                class="{{ action_button.classes('secondary') }} shrink-0">Close</button>
     </footer>
 </div>

@@ -866,6 +866,22 @@ def test_inventory_preview_uses_config_only(monkeypatch):
     assert f'id="{target}"' in fragment
     assert 'data-inventory-review-fragment' in fragment
     assert '<dialog' not in fragment
+    assert 'Approve Inventory Review' not in fragment
+    with app.test_request_context():
+        review = render_template(
+            result['template'],
+            connection_id=11,
+            preview={'control_planes': 1, 'workers': 2},
+            pod_cidr=payload['pod_cidr'],
+            service_cidr=payload['service_cidr'],
+            decision_request='confirmed-snapshot',
+        )
+    body, footer = review.split('<footer', 1)
+    assert 'Read-only snapshot' in body
+    assert payload['pod_cidr'] in body and payload['service_cidr'] in body
+    assert 'Approve Inventory Review' in body.split('</form>', 1)[0]
+    assert 'Close' in footer and 'Approval does not publish or provision.' in footer
+    assert 'Approve Inventory Review' not in footer
     for action in (plan_routes.inventory_publication_review, plan_routes.inventory_publication_decision):
         with app.test_request_context(method='POST', data=payload):
             with pytest.raises(HTTPException) as denied:

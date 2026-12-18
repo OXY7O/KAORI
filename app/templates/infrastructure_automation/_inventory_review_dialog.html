@@ -4,6 +4,7 @@
         data-kaori-native-dialog
         data-kaori-dialog-auto-open
         aria-labelledby="{{ dialog_id }}-title"
+        aria-describedby="{{ dialog_id }}-help"
         class="kaori-native-dialog m-auto w-[calc(100vw-1.5rem)] max-w-2xl overflow-hidden rounded-2xl border border-outline-default bg-surface-card p-0 shadow-2xl sm:w-[calc(100vw-3rem)]">
     <section class="flex max-h-[calc(100dvh-2rem)] min-h-0 flex-col overflow-hidden">
         <header class="flex shrink-0 items-start gap-3 border-b border-outline-subtle bg-surface-card px-5 py-4 sm:px-6">
@@ -15,11 +16,12 @@
                 <h2 id="{{ dialog_id }}-title"
                     tabindex="-1"
                     autofocus
-                    class="text-lg font-semibold leading-6 text-content-primary">Review Inventory Configuration</h2>
-                <p class="mt-1 text-sm text-content-secondary">{{ details.connection.name }} · Work Inbox</p>
+                    class="text-lg font-semibold leading-6 text-content-primary focus:outline-none">Review Inventory Configuration</h2>
+                <p id="{{ dialog_id }}-help"
+                   class="mt-1 text-sm leading-5 text-content-secondary">{{ details.connection.name }} · Work Inbox</p>
             </div>
             <button type="button"
-                    class="{{ action_button.classes('secondary') }} shrink-0"
+                    class="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-outline-default bg-surface-card text-content-muted transition hover:border-outline-focus hover:bg-kaori-soft hover:text-content-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-outline-focus"
                     data-kaori-dialog-close
                     aria-label="Close inventory review">
                 <i data-lucide="x" class="h-4 w-4" aria-hidden="true"></i>
