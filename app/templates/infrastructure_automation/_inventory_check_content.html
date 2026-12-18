@@ -8,7 +8,8 @@
           class="space-y-4"
           {% if inventory_check_modal %} hx-post="{{ check_url }}" hx-target="#{{ check_content_id }}" hx-swap="outerHTML" {% endif %}>
         <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-        <div class="grid gap-3 sm:grid-cols-2">
+        <fieldset class="grid gap-4 sm:grid-cols-2">
+            <legend class="mb-3 text-xs font-semibold uppercase tracking-wide text-content-secondary">Network ranges</legend>
             <div>
                 <label for="pod-cidr" class="block text-sm font-medium text-content-primary">Pod CIDR</label>
                 <input id="pod-cidr"
@@ -30,16 +31,42 @@
                        class="{{ form_field.input_classes() }}"
                        required>
             </div>
-        </div>
+        </fieldset>
         <div class="flex justify-end">
-            <button type="submit" class="{{ action_button.classes('secondary') }}">Check Configuration</button>
+            <button type="submit" class="{{ action_button.classes('primary') }}">
+                <i data-lucide="clipboard-check" class="h-4 w-4" aria-hidden="true"></i>
+                Check Configuration
+            </button>
         </div>
     </form>
     {% if preview %}
-        <p class="text-sm text-content-primary" role="status">
-            Configuration checked: {{ preview.control_planes }} control plane, {{ preview.workers }} workers.
-            No inventory was saved and no execution was authorized.
-        </p>
+        <div class="overflow-hidden rounded-xl border border-outline-subtle bg-surface-card"
+             role="status">
+            <div class="flex items-center gap-3 border-b border-outline-subtle bg-surface-subtle px-4 py-3">
+                <span class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-status-success-soft text-status-success-text"
+                      aria-hidden="true">
+                    <i data-lucide="check" class="h-4 w-4"></i>
+                </span>
+                <div>
+                    <p class="text-sm font-semibold text-content-primary">Configuration checked</p>
+                    <p class="text-xs text-content-secondary">No inventory saved or execution authorized.</p>
+                </div>
+            </div>
+            <dl class="grid grid-cols-2 divide-x divide-outline-subtle px-1 py-3">
+                <div class="px-3">
+                    <dt class="text-xs font-medium text-content-secondary">Control plane</dt>
+                    <dd class="text-lg font-semibold tabular-nums text-content-primary">
+                        {{ preview.control_planes }}
+                    </dd>
+                </div>
+                <div class="px-3">
+                    <dt class="text-xs font-medium text-content-secondary">Workers</dt>
+                    <dd class="text-lg font-semibold tabular-nums text-content-primary">
+                        {{ preview.workers }}
+                    </dd>
+                </div>
+            </dl>
+        </div>
         {% if review_status in ('pending', 'reviewed', 'expired', 'changed') %}
             <p class="text-sm text-content-primary" role="status">
                 {% if review_status == 'pending' %}
@@ -61,7 +88,14 @@
                 <button type="submit" class="{{ action_button.classes('primary') }}">Approve Inventory Review</button>
             </form>
         {% elif review_snapshot and review_status not in ('pending', 'reviewed', 'changed') and review_sign_in_required %}
-            <p class="text-sm text-content-secondary">Configuration checked. Sign in again only if you want to request a review.</p>
+            <div class="flex items-start gap-2 rounded-lg bg-surface-subtle px-3 py-2.5">
+                <i data-lucide="lock-keyhole"
+                   class="mt-0.5 h-4 w-4 shrink-0 text-content-secondary"
+                   aria-hidden="true"></i>
+                <p class="text-xs leading-5 text-content-secondary">
+                    <strong class="font-semibold text-content-primary">Request a review:</strong> sign in again to continue.
+                </p>
+            </div>
         {% elif review_snapshot and review_status not in ('pending', 'reviewed', 'changed') %}
             <form action="{{ url_for('platform_operations.infrastructure_automation_plan.inventory_publication_review', connection_id=connection_id) }}"
                   method="post">
@@ -76,6 +110,12 @@
             <p class="text-sm text-content-secondary">Review is unavailable until the local OpenBao inventory scope is configured.</p>
         {% endif %}
     {% elif error %}
-        <p class="text-sm text-content-primary" role="alert">{{ error }}</p>
+        <div class="flex items-start gap-2 rounded-xl border border-outline-subtle bg-surface-subtle px-4 py-3"
+             role="alert">
+            <i data-lucide="triangle-alert"
+               class="mt-0.5 h-4 w-4 shrink-0 text-status-warning-text"
+               aria-hidden="true"></i>
+            <p class="text-sm text-content-primary">{{ error }}</p>
+        </div>
     {% endif %}
 </div>
