@@ -42,7 +42,11 @@ from app.infrastructure_automation.kubernetes.provision_runtime_authority import
 from app.infrastructure_automation.kubernetes.provision_runtime_guard import _utc_now
 from app.infrastructure_automation.kubernetes.provision_source import ProvisionSourceCandidate
 from app.infrastructure_automation.kubernetes.provision_worker_prepare import PreparedProvisionWorker
-from app.infrastructure_automation.kubernetes.run_reservation import TargetReservationDenied, _plan_targets, _resource_keys
+from app.infrastructure_automation.kubernetes.run_reservation import (
+    TargetReservationDenied,
+    _plan_targets,
+    _resource_keys,
+)
 from app.infrastructure_automation.source import AutomationPilotDenied
 from app.models.automation import AutomationInventoryAssignment
 from app.models.integration import IntegrationInstance
@@ -203,7 +207,7 @@ def read_current_provision_admission(
         expires = min(runtime.expires_at, access.expires_at, grant.grant.expires_at)
         if final < current or not _live(expires, final):
             return None
-        material = {
+        material: dict[str, object] = {
             'schema': 'kaori.kubespray.provision_admission_readback.v1',
             'run': binding.run_public_id,
             'claim': claim.fingerprint,
@@ -294,7 +298,12 @@ def _read_canonical_locked_plan_access(
     *, binding: ProvisionLaunchBinding, now: datetime, grant_expires_at: datetime
 ) -> ProvisionAccessBinding | None:
     """Read offline access only for the exact current Plan, never permit execution."""
-    if not _well_formed(binding) or type(now) is not datetime or now.tzinfo is not UTC or not _live(grant_expires_at, now):
+    if (
+        not _well_formed(binding)
+        or type(now) is not datetime
+        or now.tzinfo is not UTC
+        or not _live(grant_expires_at, now)
+    ):
         return None
     try:
         approval = review_current_plan_acknowledgement(
@@ -306,12 +315,16 @@ def _read_canonical_locked_plan_access(
         if type(expected) is not str or _HEX.fullmatch(expected) is None:
             return None
         plan, resource_keys = _plan_targets(binding.connection_id, approval)
-        if plan.public_id != binding.plan_public_id or payload_fingerprint(
-            {
-                'active_resource_keys': list(resource_keys),
-                'plan_acknowledgement_fingerprint': payload_fingerprint(approval),
-            }
-        ) != binding.targets_fingerprint:
+        if (
+            plan.public_id != binding.plan_public_id
+            or payload_fingerprint(
+                {
+                    'active_resource_keys': list(resource_keys),
+                    'plan_acknowledgement_fingerprint': payload_fingerprint(approval),
+                }
+            )
+            != binding.targets_fingerprint
+        ):
             return None
         locked = _read_locked_connection_and_assignments(binding.connection_id)
         if locked is None:

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 from hmac import compare_digest
+from typing import cast
 
 from flask import Blueprint, abort, current_app, redirect, render_template, request, url_for
 from flask.typing import ResponseReturnValue
@@ -507,7 +508,7 @@ def access_checker(connection_id: int) -> ResponseReturnValue:
                 'trust_available': latest is None or latest.lifecycle_status == 'revoked',
             }
         )
-    fresh = login_fresh() and has_recent_kaori_admission(current_user, now=datetime.now(UTC))
+    fresh = login_fresh() and has_recent_kaori_admission(cast(User, current_user), now=datetime.now(UTC))
     if request.method == 'GET':
         return render_template(
             'infrastructure_automation/access_checker.html',
@@ -583,7 +584,7 @@ def runtime_preparation(connection_id: int) -> ResponseReturnValue:
     if request.method == 'POST':
         if not form.validate_on_submit():
             abort(400)
-        if not login_fresh() or not has_recent_kaori_admission(current_user, now=datetime.now(UTC)):
+        if not login_fresh() or not has_recent_kaori_admission(cast(User, current_user), now=datetime.now(UTC)):
             abort(403)
     actor_id = int(current_user.id)
     db.session.rollback()
@@ -606,7 +607,7 @@ def runtime_preparation(connection_id: int) -> ResponseReturnValue:
                 connection_name=name,
                 posture=posture,
                 form=form,
-                fresh=login_fresh() and has_recent_kaori_admission(current_user, now=datetime.now(UTC)),
+                fresh=login_fresh() and has_recent_kaori_admission(cast(User, current_user), now=datetime.now(UTC)),
             ),
             200,
             {'Cache-Control': 'no-store'},

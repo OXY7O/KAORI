@@ -603,8 +603,7 @@ def _observe_pilot_health_reads(
         _core_component(core, component, cp)
     if (
         _dns_ready(apps) != desired_dns
-        or _dns_endpoint_identity(core, discovery, expected, desired_dns, pod_network, service_network)
-        != dns_endpoints
+        or _dns_endpoint_identity(core, discovery, expected, desired_dns, pod_network, service_network) != dns_endpoints
     ):
         raise _deny()
     _require_ready_endpoint(core.api_client, '/readyz')
