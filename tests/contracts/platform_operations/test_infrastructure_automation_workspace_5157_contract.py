@@ -423,6 +423,8 @@ def test_tabs_preserve_scope_and_isolate_inventory_from_execution_history():
     assert 'Read-only preview' in form_card
     assert 'data-kaori-dialog-close' in footer and '>Close</button>' in footer
     assert 'Check Configuration' not in footer
+    assert 'Checking does not submit a review request.' in footer
+    assert footer.index('Checking does not submit a review request.') < footer.index('>Close</button>')
     assert 'data-dialog-target="automation-inventory-fingerprint-11"' in evidence_header
     assert 'a' * 64 not in evidence_header
     assert 'View SHA-256' not in inventory

@@ -31,11 +31,12 @@
                 {% include "infrastructure_automation/_inventory_check_content.html" %}
             {% endwith %}
         </div>
-        <footer class="flex shrink-0 flex-wrap items-center justify-end gap-3 border-t border-outline-subtle bg-surface-card px-5 py-4 sm:px-6"
+        <footer class="flex shrink-0 items-center justify-between gap-3 border-t border-outline-subtle bg-surface-card px-5 py-3 sm:px-6"
                 aria-label="Inventory Check Actions">
+            <p class="min-w-0 text-xs leading-5 text-content-muted">Checking does not submit a review request.</p>
             <button type="button"
                     data-kaori-dialog-close
-                    class="{{ action_button.classes('secondary') }}">Close</button>
+                    class="{{ action_button.classes('secondary') }} shrink-0">Close</button>
         </footer>
     </section>
 </dialog>
