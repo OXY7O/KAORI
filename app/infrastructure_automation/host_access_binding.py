@@ -212,7 +212,7 @@ def record_host_access_reference(
 
     Create-only metadata selection; no replacement, grant, secret-use policy
     or trusted host-key verification. Explicit source-only preparation is
-    local-security-review gated; no HTTP caller is enabled in this slice.
+    local-security-review gated, including the local metadata-only HTTP caller.
     """
     committed = False
     try:

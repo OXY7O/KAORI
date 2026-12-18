@@ -154,8 +154,8 @@ def test_edit_and_retire_http_routes_are_permission_guarded_and_retire_is_post_o
     assert 'GET' in edit.methods and 'POST' in edit.methods
     assert 'GET' not in retire.methods and 'POST' in retire.methods
     source = (ROOT / 'app/infrastructure_automation/host_routes.py').read_text()
-    assert source.count("@permission_required('integrations.manage')") == 6
-    assert source.count("@permission_required('inventory.view')") == 6
+    assert source.count("@permission_required('integrations.manage')") == 7
+    assert source.count("@permission_required('inventory.view')") == 7
     preparation = endpoints['platform_operations.infrastructure_automation_hosts.runtime_preparation']
     assert 'GET' in preparation.methods and 'POST' in preparation.methods
     preparation_template = (ROOT / 'app/templates/infrastructure_automation/runtime_preparation.html').read_text()
@@ -171,6 +171,11 @@ def test_edit_and_retire_http_routes_are_permission_guarded_and_retire_is_post_o
     assert 'name="verifier_id"' not in checker_template
     draft = endpoints['platform_operations.infrastructure_automation_hosts.credential_draft']
     assert 'POST' in draft.methods and 'GET' not in draft.methods
+    link = endpoints['platform_operations.infrastructure_automation_hosts.link_access_reference']
+    assert 'POST' in link.methods and 'GET' not in link.methods
+    decorators = source.split('/access-reference', 1)[1].split('def link_access_reference', 1)[0]
+    for permission in ('integrations.manage', 'inventory.view', 'secrets_pki.view'):
+        assert f"@permission_required('{permission}')" in decorators
     assert "@permission_required('secrets_pki.use_automation_credential')" in source
     assert "@permission_required('roles.manage')" in source
     assert "@permission_required('users.manage')" in source
@@ -589,3 +594,47 @@ def test_runtime_preparation_delegates_only_session_checker_and_current_request(
         response = handler(17)
     assert response.status_code == 302
     assert calls == [{'connection_id': 17, 'maker_id': 7, 'checker_id': 42, 'request_fingerprint': guard}]
+
+
+def test_host_access_reference_post_never_accepts_key_material(monkeypatch):
+    from uuid import UUID
+
+    from werkzeug.exceptions import HTTPException
+
+    app = create_app('testing')
+    host_id = UUID('00000000-0000-4000-8000-000000000001')
+    fields = {
+        'csrf_token': 'test',
+        'host_revision': 'a' * 64,
+        'scope_ref': '00000000-0000-4000-8000-000000000002',
+        'secret_identity_id': '00000000-0000-4000-8000-000000000003',
+        'secret_version': '1',
+        'host_key_digest': 'sha256:' + 'b' * 64,
+    }
+    monkeypatch.setattr(host_routes, 'local_security_review_enabled', lambda: True)
+    monkeypatch.setattr(host_routes, 'login_fresh', lambda: True)
+    monkeypatch.setattr(host_routes, 'has_recent_kaori_admission', lambda *args, **kwargs: True)
+    monkeypatch.setattr(host_routes, 'validate_csrf', lambda value: None)
+    monkeypatch.setattr(host_routes, 'current_user', SimpleNamespace(id=9))
+    monkeypatch.setattr(host_routes, 'url_for', lambda *args, **kwargs: '/plans')
+    monkeypatch.setattr(host_routes, 'queue_transient_feedback', lambda **kwargs: None)
+    seen = []
+    monkeypatch.setattr(host_routes, 'record_host_access_reference', lambda **kwargs: seen.append(kwargs))
+    handler = unwrap(host_routes.link_access_reference)
+    with app.test_request_context(method='POST', data={**fields, 'private_key': 'must-not-be-accepted'}):
+        with pytest.raises(HTTPException) as denial:
+            handler(17, host_id)
+        assert denial.value.code == 400
+    assert seen == []
+    with app.test_request_context(method='POST', data=fields):
+        assert handler(17, host_id).status_code == 302
+    assert len(seen) == 1
+    assert seen[0]['actor_id'] == 9
+    assert seen[0]['intent'].host_id == str(host_id)
+    assert seen[0]['allow_source_only_preparation'] is True
+    monkeypatch.setattr(host_routes, 'login_fresh', lambda: False)
+    with app.test_request_context(method='POST', data=fields):
+        with pytest.raises(HTTPException) as denial:
+            handler(17, host_id)
+        assert denial.value.code == 403
+    assert len(seen) == 1

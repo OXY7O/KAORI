@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
+import re
 from datetime import UTC, datetime, timedelta
 from hmac import compare_digest
 
 from flask import Blueprint, abort, current_app, redirect, render_template, request, url_for
 from flask.typing import ResponseReturnValue
 from flask_login import current_user, login_fresh
+from flask_wtf.csrf import validate_csrf
 from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
+from wtforms.validators import ValidationError
 
 from app.access.authentication.mfa.service import has_recent_kaori_admission
 from app.access.rbac.decorators import permission_required
@@ -22,6 +25,11 @@ from app.infrastructure_automation.credential_grants import (
     request_remote_credential_grant_draft,
 )
 from app.infrastructure_automation.credential_scope_target import CREDENTIAL_USE_PERMISSION, READ_ONLY_FACTS_OPERATION
+from app.infrastructure_automation.host_access_binding import (
+    HostAccessBindingDenied,
+    HostAccessBindingIntent,
+    record_host_access_reference,
+)
 from app.infrastructure_automation.host_enrollment import (
     enroll_host_for_connection,
     get_enrollment_connection,
@@ -359,6 +367,71 @@ def retire(connection_id: int, host_id) -> ResponseReturnValue:
     )
     return redirect(
         url_for('platform_operations.infrastructure_automation.index', tab='inventory', connection_id=connection_id)
+    )
+
+
+_HOST_REFERENCE_FIELDS = {
+    'csrf_token',
+    'host_revision',
+    'scope_ref',
+    'secret_identity_id',
+    'secret_version',
+    'host_key_digest',
+}
+
+
+@bp.post('/<int:connection_id>/<uuid:host_id>/access-reference')
+@permission_required('integrations.manage')
+@permission_required('inventory.view')
+@permission_required('secrets_pki.view')
+def link_access_reference(connection_id: int, host_id) -> ResponseReturnValue:
+    """Link one pre-existing scoped identity, not a key, grant, trust decision or job."""
+    if not local_security_review_enabled():
+        abort(404)
+    if not login_fresh() or not has_recent_kaori_admission(current_user, now=datetime.now(UTC)):
+        abort(403)
+    if (
+        request.mimetype != 'application/x-www-form-urlencoded'
+        or not 0 < (request.content_length or 0) <= 4096
+        or set(request.form) != _HOST_REFERENCE_FIELDS
+        or any(len(request.form.getlist(name)) != 1 for name in _HOST_REFERENCE_FIELDS)
+    ):
+        abort(400)
+    try:
+        validate_csrf(request.form['csrf_token'])
+    except ValidationError:
+        abort(400)
+    version = request.form['secret_version']
+    if re.fullmatch(r'[1-9][0-9]{0,8}', version) is None:
+        abort(400)
+    actor_id = int(current_user.id)
+    intent = HostAccessBindingIntent(
+        connection_id=connection_id,
+        host_id=str(host_id),
+        expected_host_revision=request.form['host_revision'],
+        scope_ref=request.form['scope_ref'],
+        secret_identity_id=request.form['secret_identity_id'],
+        expected_secret_version=int(version),
+        host_key_digest=request.form['host_key_digest'],
+    )
+    db.session.rollback()
+    try:
+        record_host_access_reference(actor_id=actor_id, intent=intent, allow_source_only_preparation=True)
+    except (HostAccessBindingDenied, AutomationSecurityReviewDenied, SQLAlchemyError):
+        db.session.rollback()
+        queue_transient_feedback(
+            status='warning',
+            title='Host access reference not recorded',
+            message='Review the approved provider scope and the current host and credential versions.',
+        )
+    else:
+        queue_transient_feedback(
+            status='success',
+            title='Host access reference recorded',
+            message='Credential-use approval and independent SSH trust are still required. No Run was admitted.',
+        )
+    return redirect(
+        url_for('platform_operations.infrastructure_automation.index', tab='plans', connection_id=connection_id)
     )
 
 
