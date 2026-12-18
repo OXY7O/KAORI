@@ -923,6 +923,23 @@ def test_inventory_request_modal_keeps_response_inline_and_writer_transaction_cl
         assert 'Inventory review request not recorded' in failure
         assert 'id="automation-inventory-request-3"' in failure
         assert 'internal detail' not in failure
+        assert 'Recheck the configuration and OpenBao scope, then retry.' in failure
+
+
+def test_inventory_review_locks_user_without_locking_optional_joined_role(monkeypatch):
+    from app.infrastructure_automation.kubernetes import inventory_publication_audit as audit
+
+    actor = SimpleNamespace(is_active=True)
+    calls = []
+
+    def get(model, actor_id, **kwargs):
+        calls.append((model, actor_id, kwargs))
+        return actor
+
+    monkeypatch.setattr(audit, 'lock_explicit_permissions', lambda *args: True)
+    monkeypatch.setattr(audit, 'db', SimpleNamespace(session=SimpleNamespace(get=get)))
+    assert audit._current_actor(9) is actor
+    assert calls == [(audit.User, 9, {'with_for_update': {'of': audit.User}, 'populate_existing': True})]
 
 
 def test_inventory_decision_http_uses_saved_scope_and_authenticated_checker(monkeypatch):

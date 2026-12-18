@@ -43,7 +43,8 @@ def _deny() -> InventoryPublicationReviewDenied:
 def _current_actor(actor_id: int) -> User:
     if type(actor_id) is not int or actor_id <= 0 or not lock_explicit_permissions(actor_id, _PERMISSIONS):
         raise _deny()
-    actor = db.session.get(User, actor_id, with_for_update=True, populate_existing=True)
+    # User eagerly loads its optional role; PostgreSQL may only lock the user here.
+    actor = db.session.get(User, actor_id, with_for_update={'of': User}, populate_existing=True)
     if actor is None or not actor.is_active:
         raise _deny()
     return actor

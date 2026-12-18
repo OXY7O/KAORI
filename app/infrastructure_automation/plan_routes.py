@@ -214,7 +214,7 @@ def inventory_publication_review(connection_id: int) -> ResponseReturnValue:
         db.session.rollback()
         recorded = False
         title = 'Inventory review request not recorded'
-        message = 'Check the current configuration and approved OpenBao inventory scope before requesting review again.'
+        message = 'Recheck the configuration and OpenBao scope, then retry.'
     else:
         recorded = True
         title = 'Inventory review requested'
