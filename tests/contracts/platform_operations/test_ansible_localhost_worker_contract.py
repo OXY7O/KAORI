@@ -140,12 +140,13 @@ def test_automation_celery_topology_is_closed_without_default_worker_activation(
 @pytest.mark.parametrize(
     ('old', 'new'),
     [
-        ('FROM base AS automation-worker', 'FROM base AS missing-worker'),
+        ('FROM automation-worker-build AS automation-worker\n', 'FROM automation-worker-build AS missing-worker\n'),
         ('--queues=automation', '--queues=automation,inventory'),
         ('--concurrency=1', '--concurrency=2'),
         ('--prefetch-multiplier=1', '--prefetch-multiplier=2'),
         ('--hostname=automation@%h', '--hostname=inventory@%h'),
         ('USER kaori\nCMD ["celery"', 'USER root\nCMD ["celery"'),
+        ('FROM base AS production', 'FROM automation-worker-build AS production'),
         ('FROM base AS production', 'FROM automation-worker AS production'),
         ('COPY requirements/automation-worker.txt /tmp/requirements/automation-worker.txt', '# missing manifest'),
     ],

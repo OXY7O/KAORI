@@ -316,3 +316,29 @@ def test_source_only_uses_distinct_preparation_reader(target_records, monkeypatc
     monkeypatch.setattr(target_service, 'review_source_only_access_preparation', lambda **kwargs: None)
     assert target_service.review_source_only_activation_intent(**kwargs) is None
     assert target_service.review_remote_preflight_target(**kwargs) is None
+
+
+def test_source_only_access_blocker_reports_presence_without_host_metadata(diagnostic, monkeypatch):
+    runner, events = diagnostic
+    monkeypatch.setattr(command, 'diagnose_remote_preflight_target', lambda **_: ('access_review_unqualified', None))
+    monkeypatch.setattr(command, 'get_enrollment_connection', lambda _: object())
+    row = {
+        'name': 'sensitive-host-fixture',
+        'local_grant': 'No Current Record',
+        'remote_grant': 'Draft Recorded',
+        'trust': 'No Record',
+    }
+    monkeypatch.setattr(
+        command,
+        'committed_pilot_access_progress',
+        lambda *_, **__: {'reference_count': 3, 'rows': [row, row, row]},
+    )
+    result = _invoke(runner, '--source-only')
+    assert result.exit_code != 0
+    assert 'host_references_recorded=3/3' in result.output
+    assert 'local_credential_grants_recorded=0/3' in result.output
+    assert 'remote_credential_drafts_recorded=3/3' in result.output
+    assert 'ssh_trust_records_active=0/3' in result.output
+    assert 'sensitive-host-fixture' not in result.output
+    assert 'execution_authorized=false' in result.output
+    assert events == ['begin', 'rollback']

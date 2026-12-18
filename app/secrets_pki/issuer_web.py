@@ -2,10 +2,16 @@
 
 from __future__ import annotations
 
+import json
+import os
+import re
+import stat
+from dataclasses import asdict, replace
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 
-from flask import abort, make_response, redirect, render_template, request, url_for
+from flask import abort, current_app, make_response, redirect, render_template, request, url_for
 from flask.typing import ResponseReturnValue
 from flask_login import current_user, login_fresh
 from flask_wtf import FlaskForm
@@ -14,14 +20,25 @@ from wtforms import HiddenField, IntegerField, PasswordField, StringField
 from wtforms.validators import AnyOf, InputRequired, Length, NumberRange, Optional, Regexp
 
 from app.access.authentication.mfa.service import has_recent_kaori_admission
-from app.access.scope_policy import lock_explicit_permissions
+from app.access.scope_policy import CredentialIssuerScope, lock_explicit_permissions
 from app.access.scoped_grants import ScopedGrantRejected, ScopeGrantValidity
+from app.common.credential_version_proof import canonical_statement
 from app.extensions.db import db
 from app.infrastructure_automation.security_review import local_security_review_enabled
+from app.integrations.secrets_management.secrets_pki.providers.openbao.inventory_scope import (
+    current_local_inventory_source,
+    current_native_setup_inventory_source,
+)
+from app.models.integration import IntegrationInstance
 from app.models.scope_access import ScopeAccessPolicy, ScopeAccessPolicyRevision
 from app.models.secrets_pki import SecretCredentialIssuerChallenge, SecretCredentialIssuerRevision
 from app.secrets_pki.credential_issuer_resolution import issuer_possession_statement
-from app.secrets_pki.issuer_authority import DeploymentAuthority, resolve_deployment_reference
+from app.secrets_pki.issuer_authority import (
+    DeploymentAuthority,
+    resolve_deployment_authority,
+    resolve_deployment_reference,
+    scoped_deployment_reference,
+)
 from app.secrets_pki.issuer_grants import IssuerGrantIntent, approve_issuer_grant, request_issuer_grant
 from app.secrets_pki.issuer_lifecycle import (
     IssuerApprovalIntent,
@@ -70,12 +87,8 @@ def _projection(authority: DeploymentAuthority, actor_id: int) -> dict[str, Any]
     owner = actor_id == authority.source_owner_id and lock_explicit_permissions(
         actor_id, {_REQUEST, 'secrets_pki.view'}
     )
-    checker = actor_id == authority.checker_id and lock_explicit_permissions(
-        actor_id, {_APPROVE, 'secrets_pki.view'}
-    )
-    revoker = actor_id == authority.checker_id and lock_explicit_permissions(
-        actor_id, {_REVOKE, 'secrets_pki.view'}
-    )
+    checker = actor_id == authority.checker_id and lock_explicit_permissions(actor_id, {_APPROVE, 'secrets_pki.view'})
+    revoker = actor_id == authority.checker_id and lock_explicit_permissions(actor_id, {_REVOKE, 'secrets_pki.view'})
     if not (admin or owner or checker or revoker):
         abort(404)
     p, v = ScopeAccessPolicy, ScopeAccessPolicyRevision
@@ -108,7 +121,8 @@ def _projection(authority: DeploymentAuthority, actor_id: int) -> dict[str, Any]
             'state': rev.lifecycle_status,
             'revision': rev.revision_number,
             'expires': rev.effective_until,
-            'approve': admin and rev.lifecycle_status == 'draft'
+            'approve': admin
+            and rev.lifecycle_status == 'draft'
             and rev.effective_until > now
             and actor_id not in (policy.principal_user_id, rev.requested_by_user_id),
         }
@@ -124,13 +138,16 @@ def _projection(authority: DeploymentAuthority, actor_id: int) -> dict[str, Any]
         .order_by(SecretCredentialIssuerRevision.revision_number.desc())
         .limit(1)
     )
-    if latest is not None and (latest.provider_key != scope.provider_key or latest.deployment_ref != scope.deployment_ref):
+    if latest is not None and (
+        latest.provider_key != scope.provider_key or latest.deployment_ref != scope.deployment_ref
+    ):
         abort(409)
     challenge = None
     if latest is not None and latest.lifecycle_status == 'draft' and (owner or checker):
         model = SecretCredentialIssuerChallenge
         pending = db.session.scalars(
-            select(model).where(
+            select(model)
+            .where(
                 model.integration_instance_id == scope.instance_id,
                 model.provider_key == scope.provider_key,
                 model.provider_namespace == scope.provider_namespace,
@@ -139,7 +156,8 @@ def _projection(authority: DeploymentAuthority, actor_id: int) -> dict[str, Any]
                 model.revision_number == latest.revision_number + 1,
                 model.lifecycle_status == 'pending',
                 model.expires_at > now,
-            ).limit(2)
+            )
+            .limit(2)
         ).all()
         if len(pending) == 1:
             statement = issuer_possession_statement(_challenge(scope, pending[0]))
@@ -150,23 +168,185 @@ def _projection(authority: DeploymentAuthority, actor_id: int) -> dict[str, Any]
                     'expires': pending[0].expires_at,
                 }
     return {
-        'admin': admin, 'owner': owner, 'checker': checker, 'revoker': revoker, 'grants': rows,
+        'admin': admin,
+        'owner': owner,
+        'checker': checker,
+        'revoker': revoker,
+        'grants': rows,
         'state': latest.lifecycle_status if latest is not None else 'not_recorded',
         'revision': latest.revision_number if latest is not None else 0,
         'challenge': challenge,
     }
 
 
-def _page(*, deployment_ref: str = '', projection: dict[str, Any] | None = None, message: str = ''):
-    response = make_response(render_template(
-        'secrets_pki/issuer_preparation.html',
-        form=IssuerPreparationForm(),
-        deployment_ref=deployment_ref,
-        projection=projection,
-        message=message,
-        fresh=login_fresh() and has_recent_kaori_admission(current_user, now=datetime.now(UTC)),
-        secure=request.is_secure,
-    ))
+def _page(
+    *, deployment_ref: str = '', projection: dict[str, Any] | None = None, message: str = '', draft_only: bool = False
+):
+    response = make_response(
+        render_template(
+            'secrets_pki/issuer_preparation.html',
+            form=IssuerPreparationForm(),
+            deployment_ref=deployment_ref,
+            projection=projection,
+            message=message,
+            fresh=login_fresh() and has_recent_kaori_admission(current_user, now=datetime.now(UTC)),
+            secure=request.is_secure,
+            draft_only=draft_only,
+            can_download_setup=bool(deployment_ref and projection is None and _can_download_setup()),
+        )
+    )
+    response.headers['Cache-Control'] = 'no-store'
+    response.headers['Referrer-Policy'] = 'no-referrer'
+    return response
+
+
+def _configured_deployment() -> tuple[CredentialIssuerScope, str, str] | None:
+    """Select only the operator-configured exact local provider, not a browser-supplied scope."""
+    return _read_configured_deployment(
+        os.getenv('KAORI_LOCAL_OPENBAO_INVENTORY_PROVIDER_ID', ''),
+        os.getenv('KAORI_LOCAL_OPENBAO_INVENTORY_MOUNT', ''),
+        os.getenv('KAORI_LOCAL_OPENBAO_AUTOMATION_ENVIRONMENT'),
+    )
+
+
+def _read_configured_deployment(
+    selected_id: str, mount: str, environment: str | None, *, native_setup: bool = False
+) -> tuple[CredentialIssuerScope, str, str] | None:
+    if (
+        re.fullmatch(r'[1-9][0-9]{0,8}', selected_id) is None
+        or not mount
+        or environment not in ('development', 'testing', 'laboratory', 'sandbox')
+    ):
+        return None
+    identity = db.session.get(IntegrationInstance, int(selected_id))
+    if identity is None or identity.environment not in (None, environment):
+        return None
+    if native_setup:
+        public_identity = current_native_setup_inventory_source(identity, mount=mount)
+        if public_identity is None:
+            return None
+        endpoint, cluster_id = public_identity
+    else:
+        local = current_local_inventory_source(identity, namespace='', mount=mount, lock=False)
+        if local is None or local.ownership != 'internal':
+            return None
+        endpoint, cluster_id = local.endpoint, local.cluster_id
+    scope = CredentialIssuerScope(identity.id, 'openbao', '', mount, '')
+    reference = scoped_deployment_reference(scope, endpoint=endpoint, cluster_id=cluster_id)
+    return replace(scope, deployment_ref=reference), endpoint, cluster_id
+
+
+def _configured_deployment_reference() -> str | None:
+    configured = _configured_deployment()
+    return configured[0].deployment_ref if configured is not None else None
+
+
+def _can_download_setup() -> bool:
+    return all(current_user.has_permission(key) for key in _ADMIN)
+
+
+def _native_setup_deployment() -> tuple[CredentialIssuerScope, str, str] | None:
+    # Owner-provisioned local selection for unsigned downloads only. It is
+    # never consumed by the issuer enrollment, grant or runtime paths.
+    selector = Path.home() / '.config' / 'kaori' / 'issuer-setup-scope.json'
+    try:
+        fd = os.open(selector, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, 'rb') as source:
+            info = os.fstat(source.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or stat.S_IMODE(info.st_mode) != 0o600:
+                return None
+            raw = source.read(1025)
+        if len(raw) > 1024:
+            return None
+        payload = json.loads(raw)
+    except (OSError, AttributeError, ValueError, RecursionError):
+        return None
+    if not isinstance(payload, dict) or set(payload) != {'provider_id', 'mount'}:
+        return None
+    if type(payload['provider_id']) is not int or not isinstance(payload['mount'], str):
+        return None
+    return _read_configured_deployment(str(payload['provider_id']), payload['mount'], 'development', native_setup=True)
+
+
+def _download_setup_request(*, draft_only: bool = False) -> ResponseReturnValue:
+    if not _can_download_setup():
+        abort(404)
+    if set(request.args) != {'download'} or request.args.getlist('download') != ['setup-request']:
+        abort(400)
+    configured = _native_setup_deployment() if draft_only else _configured_deployment()
+    if configured is None:
+        abort(409)
+    scope, endpoint, cluster_id = configured
+    data = canonical_statement(
+        {
+            'schema': 'kaori.secrets.issuer_setup_request.v1',
+            'state': 'unsigned',
+            'scope': asdict(scope),
+            'provider': {'endpoint': endpoint, 'cluster_id': cluster_id},
+        }
+    )
+    response = make_response(data)
+    response.headers['Content-Type'] = 'application/json'
+    response.headers['Content-Disposition'] = f'attachment; filename="issuer-setup-request-{scope.deployment_ref}.json"'
+    response.headers['Cache-Control'] = 'no-store'
+    response.headers['Referrer-Policy'] = 'no-referrer'
+    response.headers['X-Content-Type-Options'] = 'nosniff'
+    return response
+
+
+def local_issuer_setup_review_scope() -> CredentialIssuerScope | None:
+    """Public identity only, intentionally separate from enrollment and export permissions."""
+    if current_app.config.get('APP_ENV') != 'development' or os.getenv('APP_ENV') != 'development':
+        return None
+    if os.getenv('KAORI_DEV_VSCODE_NATIVE') != '1':
+        return None
+    selected = _native_setup_deployment()
+    return selected[0] if selected is not None else None
+
+
+def _native_setup_available() -> bool:
+    return (
+        current_app.config.get('APP_ENV') == os.getenv('APP_ENV') == 'development'
+        and os.getenv('KAORI_DEV_VSCODE_NATIVE') == '1'
+        and _can_download_setup()
+    )
+
+
+def issuer_setup_entry() -> dict[str, bool] | None:
+    """Advertise only actions that the selected local workflow can actually open."""
+    if not current_user.has_permission('secrets_pki.view'):
+        return None
+    if local_issuer_workflow_available():
+        configured = _configured_deployment() if _can_download_setup() else None
+    elif _native_setup_available():
+        configured = _native_setup_deployment()
+        if configured is None:
+            return None
+    else:
+        return None
+    # Read only the existing pinned receipt. This is not enrollment or runtime admission.
+    verified = configured is not None and resolve_deployment_authority(configured[0], now=datetime.now(UTC)) is not None
+    return {'can_download': configured is not None, 'receipt_verified': verified}
+
+
+def issuer_receipt_status_response() -> ResponseReturnValue:
+    """Refresh installed evidence without opening issuer enrollment or writing authority."""
+    if request.args:
+        abort(400)
+    entry = issuer_setup_entry()
+    if entry is None or not entry['can_download']:
+        abort(404)
+    return render_issuer_receipt_status(entry['receipt_verified'])
+
+
+def render_issuer_receipt_status(verified: bool) -> ResponseReturnValue:
+    response = make_response(
+        render_template(
+            'infrastructure_automation/_issuer_receipt_status.html',
+            receipt_verified=verified,
+            receipt_checked=True,
+        )
+    )
     response.headers['Cache-Control'] = 'no-store'
     response.headers['Referrer-Policy'] = 'no-referrer'
     return response
@@ -174,16 +354,41 @@ def _page(*, deployment_ref: str = '', projection: dict[str, Any] | None = None,
 
 def issuer_preparation_response() -> ResponseReturnValue:
     if not local_issuer_workflow_available():
-        abort(404)
+        if request.method != 'GET' or not _native_setup_available():
+            abort(404)
+        if 'download' in request.args:
+            return _download_setup_request(draft_only=True)
+        if request.args:
+            abort(400)
+        configured = _native_setup_deployment()
+        if configured is None:
+            abort(404)
+        return _page(
+            deployment_ref=configured[0].deployment_ref,
+            message='This workspace prepares the unsigned setup request only. Enrollment and Apply remain locked.',
+            draft_only=True,
+        )
+    if request.method == 'GET' and 'download' in request.args:
+        return _download_setup_request()
     actor_id = int(current_user.id)
     form = IssuerPreparationForm()
     deployment_ref = request.args.get('deployment_ref', '') if request.method == 'GET' else form.deployment_ref.data
-    if request.method == 'GET' and not deployment_ref:
-        return _page()
+    automatic = request.method == 'GET' and not deployment_ref
+    if automatic:
+        deployment_ref = _configured_deployment_reference()
+        if deployment_ref is None:
+            return _page(
+                message='The local OpenBao issuer scope is not ready. Ask the deployment operator to verify it.'
+            )
     if request.method == 'POST' and not form.validate_on_submit():
         abort(400)
     authority = resolve_deployment_reference(str(deployment_ref or ''), now=datetime.now(UTC))
     if authority is None:
+        if automatic:
+            return _page(
+                deployment_ref=deployment_ref,
+                message='The signed deployment receipt is missing or unverified. Download the setup request if available, then have the deployment operator verify the scope and issue the signed evidence.',
+            )
         abort(404)
     db.session.rollback()
     try:
@@ -239,8 +444,11 @@ def issuer_preparation_response() -> ResponseReturnValue:
             request_issuer_grant(
                 actor_user_id=actor_id,
                 intent=IssuerGrantIntent(
-                    authority.scope, principal, permission,
-                    ScopeGrantValidity(datetime.now(UTC), authority.expires_at), 'operational_access',
+                    authority.scope,
+                    principal,
+                    permission,
+                    ScopeGrantValidity(datetime.now(UTC), authority.expires_at),
+                    'operational_access',
                 ),
                 local_preparation=True,
             )
@@ -248,8 +456,10 @@ def issuer_preparation_response() -> ResponseReturnValue:
             if form.revision.data is None:
                 abort(400)
             approve_issuer_grant(
-                actor_user_id=actor_id, policy_id=str(form.policy_id.data),
-                expected_revision=int(form.revision.data), local_preparation=True,
+                actor_user_id=actor_id,
+                policy_id=str(form.policy_id.data),
+                expected_revision=int(form.revision.data),
+                local_preparation=True,
             )
         elif operation == 'enroll':
             if form.revision.data is None:
@@ -286,7 +496,11 @@ def issuer_preparation_response() -> ResponseReturnValue:
             deployment_ref=authority.scope.deployment_ref,
             message='Issuer action denied. Review independent authority, exact scoped grants and current challenge.',
         ), 409
-    response = redirect(url_for('secrets_pki.issuer_preparation', deployment_ref=authority.scope.deployment_ref))
+    response = redirect(
+        url_for(
+            'platform_operations.infrastructure_automation.issuer_setup', deployment_ref=authority.scope.deployment_ref
+        )
+    )
     response.headers['Cache-Control'] = 'no-store'
     response.headers['Referrer-Policy'] = 'no-referrer'
     return response

@@ -27,6 +27,7 @@ from app.models.audit import AuditEvent
 from app.models.automation import AutomationInventoryAssignment
 from app.models.integration import IntegrationInstance
 from app.models.job import JobExecution
+from app.models.user import User
 from app.platform_operations.jobs.fingerprint import payload_fingerprint
 from app.platform_operations.jobs.service import acquire_resource_admission_locks
 
@@ -70,6 +71,22 @@ def _time(value: object) -> datetime | None:
 
 def _actor(value: object) -> TypeGuard[int]:
     return type(value) is int and value > 0
+
+
+def _eligible_super_admin(actor_id: int, *, lock: bool = False) -> bool:
+    """Recheck the active Local Database Super Admin flag, not the role label."""
+    if not _actor(actor_id):
+        return False
+    query = select(User.id).where(
+        User.id == actor_id,
+        User.is_super_admin.is_(True),
+        User.auth_source == 'database',
+        User.account_is_active.is_(True),
+        User.deleted_at.is_(None),
+    )
+    if lock:
+        query = query.with_for_update(of=User)
+    return db.session.scalar(query) is not None
 
 
 def _valid_window(window: PlanWindow, *, now: datetime, plan_expiry: datetime) -> bool:
@@ -265,7 +282,7 @@ def _approval_record(
 def acknowledge_kubespray_plan(
     *, connection_id: int, plan_fingerprint: str, checker_id: int, window: PlanWindow
 ) -> dict[str, Any]:
-    """Second operator acknowledges current immutable Plan in explicit local review.
+    """A separate Local Database Super Admin acknowledges the exact Plan.
 
     No approval of live infrastructure mutation is inferred from this record.
     """
@@ -278,6 +295,8 @@ def acknowledge_kubespray_plan(
         for actor_id in sorted((record['requested_by'], checker_id)):
             if not lock_explicit_permissions(actor_id, _PERMISSIONS):
                 raise _deny()
+        if not _eligible_super_admin(checker_id, lock=True):
+            raise _deny()
         previous = _latest_ack(connection_id)
         if previous is not None:
             existing = previous.metadata_json
@@ -363,6 +382,8 @@ def review_current_plan_acknowledgement(
         for actor_id in sorted((record['requested_by'], checker_id)):
             if not lock_explicit_permissions(actor_id, _PERMISSIONS):
                 return None
+        if not _eligible_super_admin(checker_id, lock=True):
+            return None
         return dict(record)
     except PlanApprovalDenied:
         return None
@@ -420,3 +441,81 @@ def revoke_plan_acknowledgement(*, connection_id: int, plan_fingerprint: str, ac
     finally:
         if not committed:
             db.session.rollback()
+
+
+def plan_acknowledgement_posture(
+    *, connection: IntegrationInstance, plan: dict[str, Any], actor_id: int, now: datetime
+) -> dict[str, Any] | None:
+    """Project an exact current Plan decision without locks, credentials or Run authority."""
+    fingerprint, public_id = plan.get('plan_fingerprint'), plan.get('job_public_id')
+    if (
+        not local_security_review_enabled()
+        or not _actor(actor_id)
+        or not _aware(now)
+        or plan.get('state') != 'current_for_review'
+        or connection.enabled is not True
+        or connection.lifecycle_status != 'active'
+        or connection.environment not in ('development', 'testing', 'laboratory', 'sandbox')
+        or not isinstance(fingerprint, str)
+        or _HEX.fullmatch(fingerprint) is None
+        or type(public_id) is not str
+    ):
+        return None
+    maker = db.session.scalar(
+        select(JobExecution.requested_by_user_id).where(
+            JobExecution.public_id == public_id,
+            JobExecution.integration_instance_id == connection.id,
+            JobExecution.operation == PLAN_OPERATION,
+            JobExecution.status == 'succeeded',
+        )
+    )
+    if not _actor(maker):
+        return None
+    row = db.session.execute(
+        select(AuditEvent.action, AuditEvent.actor_user_id, AuditEvent.metadata_json)
+        .where(AuditEvent.target_type == _TARGET, AuditEvent.target_id == str(connection.id))
+        .order_by(AuditEvent.id.desc())
+        .limit(1)
+    ).one_or_none()
+    posture = {
+        'state': 'review_required',
+        'can_acknowledge': actor_id != maker and _eligible_super_admin(actor_id),
+        'can_revoke': False,
+    }
+    if row is None:
+        return posture
+    action, checker, record = row
+    if not isinstance(record, dict) or (action, record.get('status')) not in (
+        (_ACK, 'acknowledged_pending_run_admission'),
+        (_REVOKE, 'revoked'),
+    ):
+        return {'state': 'review_unavailable', 'can_acknowledge': False, 'can_revoke': False}
+    expires = _time(record.get('approval_expires_at'))
+    if record.get('plan_fingerprint') != fingerprint:
+        if action == _ACK and (expires is None or now < expires):
+            return {'state': 'different_plan_pending', 'can_acknowledge': False, 'can_revoke': False}
+        return posture
+    if (
+        record.get('plan_job_public_id') != public_id
+        or record.get('connection_id') != connection.id
+        or record.get('requested_by') != maker
+        or record.get('execution_authorized') is not False
+        or record.get('mutation_authorized') is not False
+    ):
+        return {'state': 'review_unavailable', 'can_acknowledge': False, 'can_revoke': False}
+    if action == _REVOKE:
+        return {'state': 'revoked', 'can_acknowledge': False, 'can_revoke': False}
+    if (
+        checker != record.get('approved_by')
+        or not _actor(checker)
+        or checker == maker
+        or expires is None
+        or not _eligible_super_admin(checker)
+    ):
+        return {'state': 'review_unavailable', 'can_acknowledge': False, 'can_revoke': False}
+    return {
+        'state': 'acknowledgement_recorded' if now < expires else 'expired',
+        'expires_at': expires.isoformat(),
+        'can_acknowledge': False,
+        'can_revoke': actor_id in (maker, checker),
+    }

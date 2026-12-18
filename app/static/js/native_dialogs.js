@@ -61,13 +61,57 @@
         pendingDialogId = null
     })
 
+    // A native dialog covers page toasts. Keep failed issuer submissions visible in that dialog.
+    const issuerReviewForm = (event) => {
+        const initiator = event.detail?.elt || event.target
+        if (!(initiator instanceof HTMLElement)) return null
+        return initiator.closest('form[data-kaori-issuer-review-form]')
+    }
+    document.addEventListener('htmx:beforeRequest', (event) => {
+        const alert = issuerReviewForm(event)?.querySelector('[data-kaori-issuer-review-error]')
+        if (alert instanceof HTMLElement) {
+            alert.textContent = ''
+            alert.hidden = true
+        }
+    })
+    for (const type of ['htmx:responseError', 'htmx:sendError', 'htmx:timeout']) {
+        document.addEventListener(type, (event) => {
+            const form = issuerReviewForm(event)
+            const alert = form?.querySelector('[data-kaori-issuer-review-error]')
+            if (!(alert instanceof HTMLElement)) return
+            const status = event.detail?.xhr?.status
+            const decision = form.querySelector('input[name="action"]')?.value !== 'request'
+            alert.textContent =
+                status === 403 && decision
+                    ? 'This decision was blocked. Use the assigned Super Admin account and sign in again.'
+                    : status === 403
+                      ? 'KAORI blocked this request. Check that your operator account is still signed in and has access.'
+                      : status === 400 || status === 409
+                        ? 'The request did not go through. Reload the workspace to get the current setup before trying again.'
+                        : 'KAORI could not confirm this submission. Reload the workspace and check the status before trying again.'
+            alert.hidden = false
+        })
+    }
+
+
     // An Inbox link leads to the same authorized Registry GET with a selected
     // Tenant. Never auto-open an arbitrary ID: the server emits this marker
     // only when the Tenant is present on the authorized registry page.
     const openSelectedDialog = (root = document) => {
         const dialog = root.querySelector?.('dialog[data-kaori-native-dialog][data-kaori-dialog-auto-open]')
-        if (dialog instanceof HTMLDialogElement) showDialog(dialog)
+        if (dialog instanceof HTMLDialogElement) {
+            showDialog(dialog)
+            return
+        }
+        // The Inbox deep link may open only the server-rendered issuer dialog
+        // for this authorized workspace, never an arbitrary fragment target.
+        if (window.location.hash === '#automation-issuer-setup-entry' &&
+            root.querySelector?.('#automation-issuer-setup-entry')) {
+            const issuerDialog = root.querySelector?.('dialog#automation-issuer-setup-guide[data-kaori-native-dialog]')
+            if (issuerDialog instanceof HTMLDialogElement) showDialog(issuerDialog)
+        }
     }
+    window.addEventListener('hashchange', () => openSelectedDialog())
     if (document.readyState === 'loading') {
         document.addEventListener('DOMContentLoaded', () => openSelectedDialog(), { once: true })
     } else {

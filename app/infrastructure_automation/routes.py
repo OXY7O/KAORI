@@ -2,18 +2,33 @@
 
 from __future__ import annotations
 
+import re
+from datetime import UTC, datetime
+
 from flask import Blueprint, abort, render_template, request
 from flask.typing import ResponseReturnValue
-from flask_login import current_user
+from flask_login import current_user, login_fresh
 
+from app.access.authentication.mfa.service import has_recent_kaori_admission
 from app.access.rbac.decorators import permission_required
 from app.common.http import htmx_target, is_htmx_request
+from app.extensions.db import db
+from app.infrastructure_automation.issuer_setup_review import setup_review_posture
+from app.infrastructure_automation.kubernetes.plan_approval import plan_acknowledgement_posture
 from app.infrastructure_automation.remote_job_review import review_enabled
 from app.infrastructure_automation.security_review import local_security_review_enabled
 from app.infrastructure_automation.workspace import (
     automation_connection_count,
     build_automation_overview,
     build_automation_workspace,
+)
+from app.models.integration import IntegrationInstance
+from app.secrets_pki.issuer_web import (
+    issuer_preparation_response,
+    issuer_receipt_status_response,
+    issuer_setup_entry,
+    local_issuer_setup_review_scope,
+    render_issuer_receipt_status,
 )
 
 bp = Blueprint('infrastructure_automation', __name__)
@@ -43,6 +58,9 @@ def index() -> ResponseReturnValue:
         abort(404)
     scoped_tabs = {'inventory', 'lifecycle', 'executions'}
     choose_scope = request.args.get('choose_scope')
+    review_plan = request.args.get('review_plan')
+    if review_plan is not None and (tab != 'lifecycle' or re.fullmatch(r'[a-f0-9]{64}', review_plan) is None):
+        abort(404)
     if choose_scope is not None and (choose_scope != '1' or tab not in scoped_tabs):
         abort(404)
     connection_id = request.args.get('connection_id', type=int)
@@ -74,6 +92,7 @@ def index() -> ResponseReturnValue:
                 asset_ssh=request.args.get('asset_ssh', ''),
                 can_jobs=can_jobs,
                 can_inventory=can_inventory,
+                can_generate_plan=tab == 'lifecycle' and bool(current_user.has_permission('jobs.execute')),
                 access_actor_id=int(current_user.id)
                 if tab == 'lifecycle'
                 and can_inventory
@@ -110,4 +129,83 @@ def index() -> ResponseReturnValue:
         else 'infrastructure_automation/index.html'
     )
     selecting_scope = tab in scoped_tabs and (choose_scope == '1' or context['details'] is None)
+    details = context['details']
+    if tab == 'lifecycle' and details is not None:
+        details['issuer_setup_available'] = issuer_setup_entry()
+        issuer_scope = local_issuer_setup_review_scope()
+        if issuer_scope is not None:
+            details['issuer_setup_review'] = setup_review_posture(details['connection'], issuer_scope, current_user)
+
+    if (
+        tab == 'lifecycle'
+        and details is not None
+        and can_inventory
+        and local_security_review_enabled()
+        and current_user.has_permission('jobs.execute')
+    ):
+        details['plan_acknowledgement'] = plan_acknowledgement_posture(
+            connection=details['connection'], plan=details['plan'], actor_id=int(current_user.id), now=datetime.now(UTC)
+        )
+        details['plan_acknowledgement_fresh'] = login_fresh() and has_recent_kaori_admission(
+            current_user, now=datetime.now(UTC)
+        )
+    if (
+        tab == 'lifecycle'
+        and details is not None
+        and can_inventory
+        and review_enabled()
+        and all(
+            current_user.has_permission(key)
+            for key in (
+                'jobs.execute',
+                'secrets_pki.view',
+                'secrets_pki.use_automation_credential',
+            )
+        )
+        and details['connection'].environment in ('development', 'testing', 'laboratory', 'sandbox')
+        and details['connection'].lifecycle_status == 'active'
+    ):
+        details['preflight_ui'] = {
+            'fresh': login_fresh() and has_recent_kaori_admission(current_user, now=datetime.now(UTC)),
+            'can_review': details['connection'].enabled is True,
+        }
+    if (
+        details is not None
+        and review_plan is not None
+        and (details['plan']['state'] != 'current_for_review' or details['plan'].get('plan_fingerprint') != review_plan)
+    ):
+        details['inbox_plan_changed'] = True
+        details.pop('plan_acknowledgement', None)
     return render_template(template, active_tab=tab, selecting_scope=selecting_scope, **context)
+
+
+@bp.route('/issuer-preparation', methods=['GET', 'POST'])
+@permission_required('integrations.manage')
+@permission_required('secrets_pki.view')
+def issuer_setup() -> ResponseReturnValue:
+    """Kubespray-owned entry point; credential authority remains provider-owned."""
+    return issuer_preparation_response()
+
+
+@bp.get('/issuer-receipt-status')
+@permission_required('integrations.manage')
+@permission_required('secrets_pki.view')
+def issuer_receipt_status() -> ResponseReturnValue:
+    """Recheck the configured issuer receipt without navigating out of Kubespray."""
+    return issuer_receipt_status_response()
+
+
+@bp.get('/connections/<int:connection_id>/issuer-receipt-status')
+@permission_required('integrations.manage')
+def issuer_setup_scoped_receipt_status(connection_id: int) -> ResponseReturnValue:
+    """Recheck for an eligible local participant, not only an export administrator."""
+    if request.args:
+        abort(400)
+    scope = local_issuer_setup_review_scope()
+    if scope is None:
+        abort(404)
+    connection = db.session.get(IntegrationInstance, connection_id)
+    posture = setup_review_posture(connection, scope, current_user)
+    if posture is None:
+        abort(404)
+    return render_issuer_receipt_status(posture['receipt_verified'])

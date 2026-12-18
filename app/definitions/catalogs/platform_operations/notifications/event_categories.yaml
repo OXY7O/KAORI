@@ -39,6 +39,7 @@ routes:
       - kubernetes_secret_reveal_namespace_policy_
       - data_lifecycle_
       - automation_host_
+      - automation_issuer_setup_
       - job_
       - report_
       - generated_report_

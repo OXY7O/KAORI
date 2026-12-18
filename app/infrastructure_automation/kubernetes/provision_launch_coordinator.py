@@ -12,7 +12,8 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Literal
 
-from sqlalchemy import select
+from sqlalchemy import select, text
+from sqlalchemy.exc import SQLAlchemyError
 
 from app.common.job_execution_contract import KUBESPRAY_APPLY_OPERATION
 from app.extensions.db import db
@@ -191,3 +192,35 @@ def _commit_current_provision_launch(
     if not _observe_committed_provision_claim(claim=staged, current=current, task_id=task_id, expected_grant=verified):
         return None
     return CommittedProvisionEvidence(staged, current, verified)
+
+
+def _recheck_current_provision_plan(
+    *, evidence: CommittedProvisionEvidence, task_id: str, provision_source: ProvisionSourceCandidate
+) -> bool:
+    """Re-derive the current Plan and target lock scope without consuming another claim."""
+    session = db.session()
+    if (
+        type(evidence) is not CommittedProvisionEvidence
+        or session.in_transaction()
+        or session.new
+        or session.dirty
+        or session.deleted
+        or session.get_bind().dialect.name != 'postgresql'
+    ):
+        return False
+    binding = evidence.binding
+    try:
+        with session.begin():
+            session.execute(text("SET LOCAL lock_timeout = '1s'"))
+            session.execute(text("SET LOCAL statement_timeout = '2s'"))
+            if session.execute(text('SHOW transaction_isolation')).scalar_one() != 'read committed':
+                return False
+            bound = _current_provision_launch_binding(
+                run_public_id=binding.run_public_id,
+                task_id=task_id,
+                worker_fingerprint=binding.worker_fingerprint,
+                provision_source=provision_source,
+            )
+            return bound == (binding, evidence.grant.grant.approved_by)
+    except SQLAlchemyError:
+        return False

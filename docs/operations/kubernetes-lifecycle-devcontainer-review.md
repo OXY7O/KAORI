@@ -46,6 +46,78 @@ actions remain unavailable, check the existing role permissions and
 exact disabled source-only connection scope. Stop this profile when
 review is complete; use the normal profile for ordinary development.
 
+## Release-shaped acceptance is separate from F5
+
+Do not carry the Dev Container debug flags, certificate, volume names,
+or development-only endpoints into a release. The current release
+Compose renders a read-only production web service without a Kubespray
+automation worker or issuer authority mount. The local issuer and
+preflight controls explicitly deny under `APP_ENV=production`. Starting
+the shipped topology as-is therefore proves this hold, not provisioning.
+The separate `deploy/server/compose.automation-review.yml` overlay adds
+read-only authority delivery and an opt-in, digest-pinned evidence worker
+for isolated server rehearsal. It requires operator-supplied materials and
+is not selected by the default installer. Its explicit `automation-review`
+profile does not enable issuer enrollment, host preflight, or Apply.
+
+The X300 isolated boot smoke used production-mode Gunicorn image
+`9a346c50b4e4` and the local worker image `864e3f8`, with their image
+entrypoints, disposable PostgreSQL/Redis, and no checkout mount or F5.
+Gunicorn returned HTTP 200 from `/health/live`; Celery reported only
+the `automation` queue. The images were different revisions, not a
+signed release pair. This did not test HTTPS ingress, native OpenBao
+evidence, database schema readiness, or host execution.
+
+A subsequent same-source smoke built both real Dockerfile targets from
+the immutable local input snapshot
+`3368140b3ab7b833a9a27597a474d280b7fee77ae28c01c04343412fcdb0b2c6`
+(base `864e3f8189fab2cd803843bb8879ce84b9d9be8d` with local changes).
+The web image config ID was
+`sha256:42d41b7bee3e7eda37a6d37e4b52344e741c09da12ebecb078ca73f7dda44aea`
+and the worker image config ID was
+`sha256:814133486846e79a38b78bdb11e24a67581c5410c5050ad8250dbb0aaf6f1f05`.
+Both passed the same isolated boot checks and cleanup. These are local
+image config IDs, not signed OCI release manifest digests. No deployment,
+readiness, issuer enrollment or host execution was attempted.
+
+The same-source pair was then tested behind a temporary non-root Nginx
+edge in the isolated Docker network. The client with only the test
+certificate trusted got HTTP 200 from `/health/live` and the HSTS header;
+the client without that trust rejected the certificate. No Windows trust
+store changes or host port exposure were needed. This is lab TLS edge
+evidence, not validation of the live edge installer, OpenBao, or Apply.
+
+A separate native provider check used the same candidate worker image
+with an isolated non-dev OpenBao 2.7.3 server over TLS, using disposable
+single-node Raft storage. The issuer adapter read and pinned actual
+Ed25519 Transit metadata with a five-minute read-only token. The native
+provider denied signing with that token; the adapter also denied a root
+inspection token, wrong cluster identity and wrong key version. The
+provider and temporary network were removed. This did not qualify the
+server installer's native storage, the signed X300 deployment/custody
+receipts, UI enrollment, preflight, or Apply.
+
+A signed-file delivery rehearsal used the actual disposable provider's
+public Transit metadata. The temporary deployment signer was separate
+from OpenBao and both image containers. The web and worker images accepted
+the test receipt from an isolated read-only volume and rejected wrong
+scope and expired evidence. The worker also rejected the same receipt
+on a writable mount and rejected an altered signature. The signer key
+and volume were removed; neither evidence nor trust was copied into X300.
+This qualifies file delivery and verification, not an issuer enrollment.
+
+Before declaring the feature ready to release, rehearse the admitted
+candidate's exact web and worker image digests using the same server
+installer, production Compose, HTTPS edge, native OpenBao and PostgreSQL
+paths intended for release, on an isolated target and the approved test
+hosts. Site-specific endpoints and trust roots differ; application code,
+entrypoints, governance and evidence contracts do not. Keep execution off
+until the server-native issuer/worker delivery and corresponding admission
+are approved. Then repeat setup, approval, Run, all three nodes Ready,
+registration and audit checks without F5, a source bind, development flags,
+or mocked evidence. Record both digests and environment identity. A release
+rehearsal does not publish, promote, or deploy to a customer's production.
+
 ## 2. Qualify the complete review candidate without real hosts
 
 Install the existing development requirements in the disposable Dev Container.
@@ -1235,13 +1307,77 @@ remains non-executable. No synthetic issuer or console artifact is supplied.
 
 ### Local Credential Issuer Preparation (#5245)
 
-In Secrets & PKI Overview, open Local Credential Issuer Preparation after
-the existing internal OpenBao inventory scope and independent deployment
-receipt are configured. Enter the opaque deployment reference from the
-operator-owned receipt. Use the existing explicit Access administrator role
-to request owner/checker issuer grants, then an independent administrator
-to approve them. The independently designated owner requests enrollment
-with the approved transient inspection token over HTTPS. Retrieve the
+On the native Development profile, the operator opens **Kubespray →
+Readiness & Plan → OpenBao Issuer Setup → Request Setup Review**. The
+request is scoped to the selected local connection and configured OpenBao
+deployment. The sole active Local Database Super Admin receives an Inbox
+item and opens the same modal to approve. A setup request expires **24
+hours after submission**; approval does not extend this deadline.
+Expiry, a changed administrative account/role, or a no-longer-current
+verified receipt removes the action from Inbox and the modal. Inbox
+history is retained with the current reason; a fresh request is needed.
+An administrative edit remains invalidating even if the role is later
+restored. X300 uses the account `super`
+because it holds that role, not because its username is special. The
+requester cannot approve their own request. Kubespray Plan acknowledgement
+likewise requires a separate active Local Database Super Admin with the
+existing explicit Plan permissions. A decision no longer qualifies if the
+checker loses that authority. Approval records the review
+only: it does not sign the JSON, enroll an issuer, or admit a Run.
+After independently signed evidence has been installed, the Super Admin
+selects **Verify Receipt and Notify Requester**. KAORI only notifies the
+requester of verification after the pinned receipt passes and its signed
+owner/checker identities match the approved requester and Super Admin; a
+failed check keeps the request approved but unverified. The requester may
+recheck installed evidence in the modal without changing authority.
+
+For initial setup, the deployment operator selects the existing internal
+OpenBao inventory in the local Automation Review process with
+`KAORI_LOCAL_OPENBAO_INVENTORY_PROVIDER_ID`,
+`KAORI_LOCAL_OPENBAO_INVENTORY_MOUNT` and
+`KAORI_LOCAL_OPENBAO_AUTOMATION_ENVIRONMENT`. Use the exact approved
+Development scope; do not set global defaults or change the provider record.
+These selectors check metadata only and do not grant provider access.
+
+Provision the independently approved public root pin and current
+`deployment-<deployment_ref>.json` through the deployment-owned read-only
+authority mount. The portable X300 adapter accepts an existing local
+Docker volume named `<project>-issuer-authority` with label
+`org.kaori.issuer-authority.project=<project>` and no driver options.
+It mounts the volume read-only in the workspace and dedicated automation
+worker only; it never creates or populates it. When the operator publishes
+the signed evidence, follow the reviewed local resume flow to pick up the
+mount. The application still validates ownership, read-only filesystem
+flags, and the receipts independently. The verifier can prepare/check the canonical public
+handoff; it does not sign or install it. See the
+[authority contract](../architecture/ansible-ssh-access-reference-review-v1.md#native-provider-key-and-independent-receipt-resolution)
+for receipt naming, trust, expiry and publication requirements.
+
+The Kubespray modal selects the configured deployment automatically.
+The separately protected enrollment surface is distinct from Setup Review. A missing scope
+and a missing/unverified receipt are separate blockers. Do not repair
+either with fixture data or by changing database records directly.
+After assigning the explicit, applicable issuer permissions in Access,
+each designated owner/checker who is also an authorized Access administrator
+can request the grant for their own role; the other administrator must
+approve it. The approver must differ from both requester and subject.
+If either account lacks administrative authority, use the designated Access
+administrators instead. Generic administrative access alone does not supply
+the explicit issuer permissions.
+
+The stock Flask Automation Review profile is HTTP and checks metadata
+only. For enrollment and issuer approval, choose **KAORI: Flask Automation
+Review (HTTPS)** in VS Code. The deployment operator provisions
+`~/.config/kaori/dev-tls/localhost.crt` and `localhost.key` in the
+Dev Container user's home, outside Git, with the key readable only by
+that user. The certificate must cover `localhost` and be issued by a CA
+already trusted by the browser. This is the web TLS key, not the issuer
+or deployment signing key. Open `https://localhost:5443` using a private
+VS Code port forward. The profile binds to loopback and does not fall
+back to HTTP. Do not proceed through a browser certificate warning.
+
+The independently designated owner requests enrollment with the approved
+transient inspection token over HTTPS. Retrieve the
 pending canonical possession statement, and perform the independent
 provider signing and custody ceremony outside KAORI. The designated
 checker submits the native versioned signature and their own bounded
@@ -1274,3 +1410,23 @@ and admission. It is not a receipt or a permit. Worker/runtime identities
 and signing authority come from the deployment-owned independent process,
 not the browser. Never dispatch using the handoff alone. No connection
 enablement, credential material or SSH execution is implemented here.
+
+
+### Agreed operator flow: Kubernetes Lifecycle UI
+
+The daily path stays inside Kubernetes Lifecycle: select registered targets,
+review credential and SSH trust status, obtain committed worker preflight,
+generate a review-only Plan, get independent approval, and launch from the UI
+only after exact Run admission. Provisioning success requires independent API
+readback of all three Ready nodes and a committed Cluster binding. Runner
+success alone is not acceptance. An ambiguous result must not be retried
+automatically.
+
+OpenBao issuer enrollment and the operator-issued deployment receipt are
+separate onboarding work. The app resolves the configured receipt, but the
+independent deployment authority retains its signing key. Routine Runs do not
+require DevContainer, SSH, editing inventory, or copying JSON. Authorizations
+still expire and must be requalified when scope or evidence changes.
+
+Plans uses the existing CSRF-protected review-only dispatcher and returns
+to the same selected lifecycle connection. No new Apply route is provided.

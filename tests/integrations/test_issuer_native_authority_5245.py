@@ -349,3 +349,35 @@ def test_opaque_deployment_reference_resolves_only_current_signed_scope(authorit
     assert issuer_authority.resolve_deployment_reference(scope.deployment_ref, now=_NOW) is None
     del files[deployment_file]
     assert issuer_authority.resolve_deployment_reference(scope.deployment_ref, now=_NOW) is None
+
+
+@pytest.mark.parametrize('receipt_state', ['verified', 'missing', 'expired', 'wrong_signer', 'wrong_scope'])
+def test_native_issuer_setup_reports_only_current_exact_signed_receipt(authority_files, monkeypatch, receipt_state):
+    from types import SimpleNamespace
+
+    from flask import Flask
+
+    from app.secrets_pki import issuer_web
+
+    files, scope, deployment_file, deployment, *_ = authority_files
+    transit = _binding()
+    if receipt_state == 'missing':
+        del files[deployment_file]
+    elif receipt_state == 'expired':
+        files[deployment_file] = _envelope(deployment | {'expires_at': _NOW.isoformat()})
+    elif receipt_state == 'wrong_signer':
+        files[deployment_file] = _envelope(deployment, key=_ISSUER)
+    elif receipt_state == 'wrong_scope':
+        files[deployment_file] = _envelope(deployment | {'scope': asdict(replace(scope, instance_id=2))})
+
+    monkeypatch.setenv('APP_ENV', 'development')
+    monkeypatch.setenv('KAORI_DEV_VSCODE_NATIVE', '1')
+    monkeypatch.setattr(issuer_web, 'local_issuer_workflow_available', lambda: False)
+    monkeypatch.setattr(issuer_web, 'current_user', SimpleNamespace(has_permission=lambda key: True))
+    monkeypatch.setattr(issuer_web, '_native_setup_deployment', lambda: (scope, transit.endpoint, transit.cluster_id))
+    monkeypatch.setattr(issuer_web, 'datetime', SimpleNamespace(now=lambda tz: _NOW))
+    web = Flask(__name__)
+    web.config['APP_ENV'] = 'development'
+    with web.test_request_context():
+        entry = issuer_web.issuer_setup_entry()
+    assert entry == {'can_download': True, 'receipt_verified': receipt_state == 'verified'}

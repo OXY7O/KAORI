@@ -214,7 +214,12 @@ def test_selected_source_only_connection_renders_lifecycle_only():
             'governance_required_gates': 2,
             'next_review_requirement': 'Revalidate the exact approved source.',
             'gates': [
-                {'title': f'Fixture Gate {index}', 'state': 'blocked', 'reason': f'Fixture evidence {index}'}
+                {
+                    'key': 'execution_scope' if index == 9 else f'fixture_{index}',
+                    'title': f'Fixture Gate {index}',
+                    'state': 'blocked',
+                    'reason': f'Fixture evidence {index}',
+                }
                 for index in range(1, 11)
             ],
         },
@@ -274,6 +279,10 @@ def test_selected_source_only_connection_renders_lifecycle_only():
         )
     assert 'data-kaori-remote-review-evidence' not in restricted
     assert 'No review receipt.' not in restricted
+    guidance = 'Have an independent checker verify the worker and the exact inventory.'
+    assert guidance in rendered and guidance in restricted
+    assert rendered.count('data-kaori-inline-remote-review') == 1
+    assert 'data-kaori-inline-remote-review' not in restricted
     assert 'aria-label="Immutable Plan"' in restricted
     for label in (
         'Kubespray Fixture',
@@ -293,15 +302,18 @@ def test_selected_source_only_connection_renders_lifecycle_only():
     assert 'automation-readiness-gates-guide' in rendered
     assert 'automation-readiness-evidence-heading' in rendered
     assert 'data-kaori-table-header-actions' in rendered
-    assert rendered.count('scope="rowgroup"') == 3
+    assert rendered.count('data-kaori-readiness-group') == 3
     assert 'Source &amp; Target' in rendered
     assert 'Technical Evidence' in rendered
     assert 'Execution Governance' in rendered
     assert rendered.count('0/4 Ready') == 2
     assert '0/2 Ready' in rendered
-    assert rendered.index('Source &amp; Target') < rendered.index('Fixture Gate 1')
-    assert rendered.index('Fixture Gate 4') < rendered.index('Technical Evidence')
-    assert rendered.index('Fixture Gate 8') < rendered.index('Execution Governance', rendered.index('Fixture Gate 8'))
+    for index in range(1, 4):
+        assert f'aria-controls="automation-readiness-detail-{index}"' in rendered
+        assert f'id="automation-readiness-detail-{index}"' in rendered
+    assert rendered.index('id="automation-readiness-detail-1"') < rendered.index('Fixture Gate 1')
+    assert rendered.index('Fixture Gate 4') < rendered.index('id="automation-readiness-detail-2"')
+    assert rendered.index('Fixture Gate 8') < rendered.index('id="automation-readiness-detail-3"')
     assert rendered.count('Fixture evidence ') == 10
     assert 'Fixture evidence 10' in rendered
     assert 'Revalidate the exact approved source.' in rendered
@@ -310,16 +322,22 @@ def test_selected_source_only_connection_renders_lifecycle_only():
     assert 'No review receipt.' in rendered
     assert 'a' * 40 in rendered
     assert 'data-kaori-pilot-access-progress' in rendered
+    assert 'Host Access &amp; Trust' in rendered
+    assert rendered.index('id="automation-host-access-heading"') < rendered.index('data-kaori-pilot-access-progress')
+
     assert '3/3 host references recorded' in rendered
     assert 'data-kaori-pilot-access-summary' in rendered
+    assert rendered.count('border-t border-outline-subtle md:border-t-0 md:border-l') == 3
     assert rendered.count('0/3') == 3
     assert 'Draft or active records' in rendered
     assert 'Active records only' in rendered
     assert 'No Current Record' in rendered
     assert 'No Record' in rendered
-    assert rendered.index('aria-label="Immutable Git Source"') < rendered.index(
-        'aria-label="Remote Preflight Review"'
-    ) < rendered.index('aria-label="Immutable Plan"')
+    assert (
+        rendered.index('aria-label="Immutable Git Source"')
+        < rendered.index('aria-label="Remote Preflight Review"')
+        < rendered.index('aria-label="Immutable Plan"')
+    )
     assert 'pilot-3' in rendered
     assert 'Execution Not Admitted' in rendered
 
@@ -641,3 +659,41 @@ def test_host_registry_keeps_actions_and_endpoint_evidence_permission_scoped() -
     assert 'data-kaori-host-registration-onboarding' not in blocked
     assert 'Not Qualified' in blocked
     assert 'Restricted' in restricted
+
+
+def test_kubespray_issuer_setup_keeps_file_export_out_of_daily_modal():
+    source = (ROOT / 'app/templates/infrastructure_automation/_lifecycle_workspace.html').read_text()
+    overview = (ROOT / 'app/templates/secrets_pki/overview.html').read_text()
+    issuer = (ROOT / 'app/templates/secrets_pki/issuer_preparation.html').read_text()
+    assert source.count("record_actions.view_more('automation-issuer-setup-guide'") == 1
+    assert "record_detail_modal.render('automation-issuer-setup-guide'" in source
+    assert 'Download Setup Request' not in source and "download='setup-request'" not in source
+    assert 'secrets_pki.issuer_preparation' not in overview
+    assert 'Back to Kubespray' in issuer
+    assert "url_for('platform_operations.infrastructure_automation.issuer_setup', download='setup-request')" in issuer
+
+
+def test_receipt_check_reuses_inline_notice_even_when_modal_is_open():
+    source = (ROOT / 'app/templates/infrastructure_automation/_lifecycle_workspace.html').read_text()
+    notice = (ROOT / 'app/templates/infrastructure_automation/_issuer_receipt_status.html').read_text()
+    actions = source.split('{% set readiness_actions %}', 1)[1].split('{% endset %}', 1)[0]
+    dialog = source.split("record_detail_modal.render('automation-issuer-setup-guide'", 1)[1].split('{% endcall %}', 1)[
+        0
+    ]
+    assert actions.index('Cluster Mutation Not Admitted') < actions.index('OpenBao Issuer Setup')
+    assert 'Check Signed Receipt' in dialog
+    assert 'issuer_setup_scoped_receipt_status' in dialog
+    assert 'hx-target="#automation-issuer-receipt-result"' in dialog
+    assert 'role="status"' in dialog and 'aria-atomic="true"' in dialog
+    assert 'components/operational_callout.html' in notice
+    assert 'KAORI has not verified a receipt' in notice
+    assert 'Signed deployment receipt verified' in notice
+    assert 'Enrollment and Run are separate checks.' in notice
+    assert 'View Setup Status' not in dialog
+
+
+def test_issuer_review_explains_the_out_of_band_deployment_step():
+    source = (ROOT / 'app/templates/infrastructure_automation/_issuer_setup_review.html').read_text()
+    assert 'does not sign a receipt' in source
+    assert 'No request file is uploaded to OpenBao' in source
+    assert 'Verify Receipt and Notify Requester' in source

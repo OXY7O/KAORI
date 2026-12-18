@@ -1,0 +1,60 @@
+<section id="automation-issuer-setup-review"
+         class="mb-5 border-b border-outline-subtle pb-4"
+         aria-label="Setup Review">
+    <h3 class="text-sm font-semibold text-content-primary">Setup Review</h3>
+    <p class="mt-1 text-sm text-content-secondary">
+        Approval records the Super Admin decision; it does not sign a receipt. No request file is uploaded to OpenBao.
+    </p>
+    {% if setup.message %}<p role="alert" class="text-sm text-content-primary">{{ setup.message }}</p>{% endif %}
+    {% if setup.state == 'expired' %}
+        <p role="status" class="text-sm text-content-secondary">This request expired. Submit a new request to start a new review.</p>
+    {% elif setup.state == 'access_changed' %}
+        <p role="status" class="text-sm text-content-secondary">The requester or Super Admin access changed. Submit a new request.</p>
+    {% elif setup.state == 'receipt_expired' %}
+        <p role="status" class="text-sm text-content-secondary">The previously verified receipt is no longer current. A new review is required.</p>
+    {% elif setup.state == 'verified' %}
+        <p role="status" class="text-sm text-content-secondary">Receipt verification recorded. Enrollment and Run remain separate.</p>
+    {% elif setup.state == 'approved' %}
+        <p role="status" class="text-sm text-content-secondary">Approved. The deployment operator still needs to sign and install the deployment receipt outside KAORI. After installation, the Super Admin can verify it here and notify the requester.</p>
+    {% elif setup.state == 'pending' %}
+        <p role="status" class="text-sm text-content-secondary">Request sent to the Super Admin Inbox.</p>
+    {% elif setup.reviewer_missing %}
+        <p role="status" class="text-sm text-content-secondary">Assign a single active Local Database Super Admin before requesting review.</p>
+    {% elif not setup.can_request %}
+        <p role="status" class="text-sm text-content-secondary">No setup request yet. It will appear in your Inbox after an operator submits it.</p>
+    {% endif %}
+    {% if setup.state in ('pending', 'approved') and setup.expires_at %}
+        <p class="mt-1 text-xs text-content-secondary">Request expires <time datetime="{{ setup.expires_at }}">{{ setup.expires_at[:16] | replace('T', ' ') }} UTC</time>.</p>
+    {% endif %}
+    {% if setup.can_request or setup.can_approve or setup.can_verify %}
+        {% set action = 'request' if setup.can_request else ('approve' if setup.can_approve else 'verify') %}
+        {% set endpoint = url_for('platform_operations.infrastructure_automation_plan.issuer_setup_review', connection_id=connection_id) %}
+        <form method="post"
+              data-kaori-issuer-review-form
+              action="{{ endpoint }}"
+              hx-post="{{ endpoint }}"
+              hx-target="#automation-issuer-setup-review"
+              hx-swap="outerHTML"
+              hx-disabled-elt="find button"
+              hx-indicator="#automation-issuer-review-wait"
+              class="mt-2">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <input type="hidden"
+                   name="deployment_ref"
+                   value="{{ setup.deployment_ref }}">
+            <input type="hidden" name="revision" value="{{ setup.revision }}">
+            <input type="hidden" name="action" value="{{ action }}">
+            <button type="submit"
+                    class="rounded-md border border-outline-subtle px-3 py-1.5 text-sm font-semibold text-content-primary hover:bg-surface-subtle">
+                {{ 'Request Setup Review' if action == 'request' else ('Approve Setup Request' if action == 'approve' else 'Verify Receipt and Notify Requester') }}
+            </button>
+            <span id="automation-issuer-review-wait"
+                  class="htmx-indicator text-xs text-content-secondary"
+                  role="status">Sending request…</span>
+            <p data-kaori-issuer-review-error
+               role="alert"
+               class="mt-2 text-sm text-status-warning-text"
+               hidden></p>
+        </form>
+    {% endif %}
+</section>

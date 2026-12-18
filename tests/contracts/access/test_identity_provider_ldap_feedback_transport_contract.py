@@ -99,3 +99,30 @@ def test_flask_debug_profiles_preserve_compose_runtime_environment() -> None:
     gitignore = source('.gitignore')
     assert '\n.env\n' in gitignore
     assert '\n/secrets/\n' in gitignore
+
+
+def test_automation_https_profile_is_loopback_and_has_no_insecure_fallback() -> None:
+    import json
+
+    configs = json.loads(source('.vscode/launch.json'))['configurations']
+    profiles = {item['name']: item for item in configs}
+    https = profiles['KAORI: Flask Automation Review (HTTPS)']
+    assert https['envFile'] == profiles['KAORI: Flask Automation Review']['envFile']
+    assert https['env'] == {
+        'APP_ENV': 'development',
+        'FLASK_SKIP_DOTENV': '1',
+        'FLASK_DEBUG': '0',
+        'KAORI_LOCAL_AUTOMATION_SECURITY_REVIEW': '1',
+        'KAORI_LOCAL_REMOTE_PREFLIGHT_REVIEW': '1',
+    }
+    assert https['args'] == [
+        '--app',
+        'run:app',
+        'run',
+        '--host=127.0.0.1',
+        '--port=5443',
+        '--no-reload',
+        '--no-debugger',
+        '--cert=${env:HOME}/.config/kaori/dev-tls/localhost.crt',
+        '--key=${env:HOME}/.config/kaori/dev-tls/localhost.key',
+    ]

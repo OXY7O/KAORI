@@ -11,6 +11,8 @@
 {% from "integrations/components/_semantic_status.html" import integration_status %}
 {% import "components/workspace_tabs.html" as workspace_tabs %}
 {% import "components/section_link_button.html" as section_link_button %}
+{% import "integrations/components/_record_detail_modal.html" as record_detail_modal %}
+{% import "integrations/components/_record_actions.html" as record_actions %}
 {% set active_tab = active_tab|default('overview') %}
 {% set scope_id = selected_connection_id if active_tab not in ['overview', 'profiles'] else none %}
 {% set active_workspace = 'profiles' if active_tab == 'connections' else ('plans' if active_tab == 'lifecycle' else ('runs-evidence' if active_tab == 'executions' else active_tab)) %}
@@ -354,10 +356,29 @@
                                 {{ integration_ui.palette_icon('target', 'brand', size='sm') }}
                                 <div class="min-w-0">
                                     <p class="text-xs font-semibold uppercase tracking-wide text-content-muted">Next Operational Action</p>
-                                    <p class="mt-1 text-sm font-medium text-content-primary">{{ details.preflight.next_review_requirement or 'Review current Plan and independent execution governance.' }}</p>
+                                    <p class="mt-1 text-sm font-medium text-content-primary">
+                                        {% if details.plan_action_available %}
+                                            Preflight is current. Generate a review-only Plan for independent approval.
+                                        {% elif details.plan.state == 'current_for_review' %}
+                                            Review the current Plan. Cluster execution still requires independent admission.
+                                        {% else %}
+                                            {{ details.preflight.next_review_requirement or 'Review current Plan and independent execution governance.' }}
+                                        {% endif %}
+                                    </p>
                                 </div>
                             </div>
-                            {% if details.can_inventory %}
+                            {% if details.plan_action_available %}
+                                <form method="post"
+                                      action="{{ url_for('integrations.ansible_plan_review', instance_id=details.connection.id) }}"
+                                      data-kaori-lifecycle-plan-form>
+                                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                                    <input type="hidden" name="return_to" value="kubernetes_lifecycle">
+                                    <button type="submit" class="{{ action_button.classes('secondary') }}">
+                                        <i data-lucide="clipboard-list" class="h-4 w-4" aria-hidden="true"></i>
+                                        Generate Review-Only Plan
+                                    </button>
+                                </form>
+                            {% elif details.can_inventory %}
                                 {{ section_link_button.render(url_for(endpoint, tab='inventory', connection_id=details.connection.id) , 'View Inventory', icon='arrow-right') }}
                             {% endif %}
                         </div>
@@ -371,12 +392,73 @@
                         {{ section_link_button.render(url_for('platform_operations.infrastructure_automation_hosts.runtime_preparation', connection_id=details.connection.id) , 'Runtime Preparation', icon='arrow-right') }}
                     {% endif %}
                     {% if details.can_inventory and details.pilot_access is defined and details.pilot_access %}
+                        {{ section_intro.render('Host Access & Trust', 'Review host references, credential records and SSH trust before preflight.', 'automation-host-access-heading') }}
                         {% include "infrastructure_automation/_pilot_access_progress.html" %}
                     {% endif %}
                     {{ section_intro.render('Readiness & Plan', 'Review technical prerequisites and independent execution governance.', 'automation-readiness-heading') }}
-                    <section class="{{ table_ui.block_classes() }}" aria-label="Readiness Gates">
+                    {% if details.issuer_setup_available or details.issuer_setup_review %}
+                        {% call record_detail_modal.render('automation-issuer-setup-guide', 'issuer-setup', 'Kubespray · Readiness & Plan', 'OpenBao Issuer Setup', 'Prepare the evidence KAORI needs before you run Kubespray.', icon='key-round', footer_text='A setup request does not authorize a Kubespray Run.', size='standard') %}
+                            {% if details.issuer_setup_review %}
+                                {% with setup=details.issuer_setup_review, connection_id=details.connection.id %}
+                                    {% include "infrastructure_automation/_issuer_setup_review.html" %}
+                                {% endwith %}
+                            {% endif %}
+                            <div id="automation-issuer-receipt-result"
+                                 role="status"
+                                 aria-atomic="true">
+                                {% with receipt_verified=details.issuer_setup_review.receipt_verified if details.issuer_setup_review else details.issuer_setup_available.receipt_verified %}
+                                    {% include "infrastructure_automation/_issuer_receipt_status.html" %}
+                                {% endwith %}
+                            </div>
+                            {% if details.issuer_setup_review or details.issuer_setup_available.can_download %}
+                                {% set receipt_url = url_for('platform_operations.infrastructure_automation.issuer_setup_scoped_receipt_status', connection_id=details.connection.id) if details.issuer_setup_review else url_for('platform_operations.infrastructure_automation.issuer_receipt_status') %}
+                                <button type="button"
+                                        class="mt-2 rounded-md border border-outline-subtle px-3 py-1.5 text-sm font-semibold text-content-primary hover:bg-surface-subtle"
+                                        hx-get="{{ receipt_url }}"
+                                        hx-target="#automation-issuer-receipt-result"
+                                        hx-swap="innerHTML"
+                                        hx-disabled-elt="this">Check Signed Receipt</button>
+                            {% endif %}
+                        {% endcall %}
+                    {% endif %}
+                    {% if details.preflight_ui is defined %}
+                        <div class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-outline-subtle bg-surface-card p-4"
+                             data-kaori-preflight-controls>
+                            <div class="min-w-0">
+                                <p class="text-sm font-semibold text-content-primary">Preflight Prerequisites</p>
+                                <p class="mt-1 text-xs leading-5 text-content-secondary">Check committed source, inventory, and access evidence. These actions do not connect to hosts.</p>
+                            </div>
+                            {% if details.preflight_ui.fresh %}
+                                <form method="post"
+                                      action="{{ url_for('platform_operations.infrastructure_automation_plan.preflight_review', connection_id=details.connection.id) }}"
+                                      class="flex flex-wrap gap-2">
+                                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                                    <button type="submit"
+                                            name="action"
+                                            value="check"
+                                            class="{{ action_button.classes('secondary') }}">Check Prerequisites</button>
+                                    {% if details.preflight_ui.can_review %}
+                                        <button type="submit"
+                                                name="action"
+                                                value="review"
+                                                class="{{ action_button.classes('secondary') }}">Queue Evidence Review</button>
+                                    {% endif %}
+                                </form>
+                            {% else %}
+                                <p role="status" class="text-xs text-content-secondary">Sign in again before checking prerequisites.</p>
+                            {% endif %}
+                        </div>
+                    {% endif %}
+                    <section class="{{ table_ui.block_classes() }} @container"
+                             aria-label="Readiness Gates">
                         {% set readiness_actions %}
-                            {{ integration_status("blocked", "Cluster Mutation Not Admitted", display="text") }}
+                            <div class="flex flex-wrap items-center justify-end gap-2">
+                                {{ integration_status("blocked", "Cluster Mutation Not Admitted", display="text") }}
+                                {% if details.issuer_setup_available or details.issuer_setup_review %}
+                                    <span id="automation-issuer-setup-entry"></span>
+                                    {{ record_actions.view_more('automation-issuer-setup-guide', label='OpenBao Issuer Setup', role='issuer-setup') }}
+                                {% endif %}
+                            </div>
                         {% endset %}
                         {{ table_ui.inventory_block_header('clipboard-check', 'Readiness Gates', 'Review the source, technical evidence and independent execution prerequisites.',
                                                 'infrastructure-automation-gates-loading', 'Loading readiness evidence', none, header_actions=readiness_actions,
@@ -384,48 +466,85 @@
                                                 'Eight technical review gates and two execution governance gates have separate meanings.',
                                                 ['Ready for Review is not permission to execute Kubespray.', 'Review the evidence reason for each blocked gate.', 'A review-only Plan does not establish worker admission or approval.'], placement='right', variant='guide') ) }}
                         {% if details.preflight.gates %}
-                            <div class="overflow-x-auto">
-                                <table class="{{ table_ui.table_classes('min-w-[660px]') }}">
-                                    <thead class="{{ table_ui.head_classes() }}">
-                                        <tr>
-                                            <th scope="col" class="{{ table_ui.header_cell_classes() }}">Readiness Gate</th>
-                                            <th scope="col" class="{{ table_ui.header_cell_classes() }}">Status</th>
-                                            <th scope="col" class="{{ table_ui.header_cell_classes() }}">Evidence</th>
-                                        </tr>
-                                    </thead>
-                                    {% set review_count = details.preflight.review_required_gates %}
-                                    {% set gate_groups = [
-                                                                            ('Source & Target', details.preflight.gates[:4], true),
-                                                                            ('Technical Evidence', details.preflight.gates[4:review_count], true),
-                                                                            ('Execution Governance', details.preflight.gates[review_count:], false)
-                                                                        ] %}
-                                    {% for group_title, gates, review_gate in gate_groups %}
-                                        {% if gates %}
-                                            <tbody class="{{ table_ui.body_classes() }}">
-                                                <tr class="bg-surface-subtle">
-                                                    <th scope="rowgroup" colspan="3" class="{{ table_ui.cell_classes() }}">
-                                                        <div class="flex flex-wrap items-center justify-between gap-2">
-                                                            <span class="text-sm font-semibold text-content-primary">{{ group_title }}</span>
-                                                            {{ table_label.metadata_label((gates|selectattr('state', 'equalto', 'ready') |list|length) ~ '/' ~ (gates|length) ~ ' Ready') }}
-                                                        </div>
-                                                    </th>
-                                                </tr>
-                                                {% for gate in gates %}
-                                                    <tr class="{{ table_ui.row_classes() }}">
-                                                        <th scope="row" class="{{ table_ui.cell_classes() }}">
-                                                            {{ table_ui.title_cell(gate.title, '', 'clipboard-check' if review_gate else 'shield-check') }}
-                                                        </th>
-                                                        <td class="{{ table_ui.cell_classes() }}">{{ integration_status('normal' if gate.state == 'ready' else ('warning' if gate.state == 'blocked' else 'unknown') , gate.state|replace('_', ' ') |title, display='indicator') }}</td>
-                                                        <td class="{{ table_ui.cell_classes() }}">
-                                                            <p class="break-words text-sm leading-5 text-content-secondary">{{ gate.reason }}</p>
-                                                        </td>
-                                                    </tr>
-                                                {% endfor %}
-                                            </tbody>
-                                        {% endif %}
-                                    {% endfor %}
-                                </table>
+                            {% set review_count = details.preflight.review_required_gates %}
+                            {% set gate_groups = [
+                                                            ('Source & Target', 'Reviewed source, target scope and host access.', details.preflight.gates[:4]),
+                                                            ('Technical Evidence', 'Host, network and cluster readiness checks.', details.preflight.gates[4:review_count]),
+                                                            ('Execution Governance', 'Worker admission, Plan approval and change window.', details.preflight.gates[review_count:])
+                                                        ] %}
+                            <div class="grid gap-3 bg-surface-subtle p-4 @4xl:grid-cols-3 sm:p-5"
+                                 data-kaori-readiness-list>
+                                {% for group_title, group_description, gates in gate_groups %}
+                                    {% if gates %}
+                                        {% set modal_id = 'automation-readiness-detail-' ~ loop.index %}
+                                        <article class="flex min-w-0 flex-col gap-3 rounded-xl border border-outline-subtle bg-surface-card p-4"
+                                                 data-kaori-readiness-group>
+                                            <div class="flex items-start gap-2.5">
+                                                <span class="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-kaori-soft text-xs font-semibold tabular-nums text-kaori-primary"
+                                                      aria-hidden="true">0{{ loop.index }}</span>
+                                                <div class="min-w-0">
+                                                    <h3 class="text-sm font-semibold text-content-primary">{{ group_title }}</h3>
+                                                    <p class="mt-0.5 text-xs leading-5 text-content-secondary">{{ group_description }}</p>
+                                                </div>
+                                            </div>
+                                            <div class="mt-auto flex flex-wrap items-center justify-between gap-2 border-t border-outline-subtle pt-3">
+                                                {{ table_label.metadata_label((gates|selectattr('state', 'equalto', 'ready') |list|length) ~ '/' ~ (gates|length) ~ ' Ready') }}
+                                                {{ record_actions.view_more(modal_id, label='View Details', role='readiness-gate') }}
+                                            </div>
+                                        </article>
+                                    {% endif %}
+                                {% endfor %}
                             </div>
+                            {% for group_title, group_description, gates in gate_groups %}
+                                {% if gates %}
+                                    {% set modal_id = 'automation-readiness-detail-' ~ loop.index %}
+                                    {% call record_detail_modal.render(modal_id, modal_id, 'Readiness Gates', group_title, group_description, icon='clipboard-check', footer_text='Readiness evidence does not authorize cluster mutation.', size='standard') %}
+                                        <ul class="space-y-3">
+                                            {% for gate in gates %}
+                                                {% set result_tone = 'normal' if gate.state == 'ready' else ('warning' if gate.state == 'blocked' else 'unknown') %}
+                                                <li class="rounded-xl border border-outline-subtle bg-surface-card p-4"
+                                                    data-kaori-readiness-result>
+                                                    <div class="flex items-start gap-3">
+                                                        <span class="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg {{ 'bg-status-normal-soft text-status-normal-text' if result_tone == 'normal' else ('bg-status-warning-soft text-status-warning-text' if result_tone == 'warning' else 'bg-status-unknown-soft text-status-unknown-text') }}"
+                                                              aria-hidden="true">
+                                                            <i data-lucide="{{ 'circle-check' if result_tone == 'normal' else ('triangle-alert' if result_tone == 'warning' else 'circle-help') }}"
+                                                               class="h-4 w-4"></i>
+                                                        </span>
+                                                        <div class="min-w-0 flex-1">
+                                                            <div class="flex flex-wrap items-start justify-between gap-x-3 gap-y-1">
+                                                                <h3 class="min-w-0 break-words text-sm font-semibold leading-5 text-content-primary">{{ gate.title }}</h3>
+                                                                {{ integration_status(result_tone, gate.state|replace('_', ' ') |title, display='indicator') }}
+                                                            </div>
+                                                            <p class="mt-1 break-words text-sm leading-6 text-content-secondary">{{ gate.reason }}</p>
+                                                        </div>
+                                                    </div>
+                                                    {% if gate.key == 'execution_scope' and gate.state == 'blocked' %}
+                                                        <div class="mt-3 grid gap-3 sm:grid-cols-2">
+                                                            <div class="rounded-lg border border-outline-subtle bg-surface-subtle px-3 py-2.5">
+                                                                <p class="text-xs font-semibold text-content-primary">Next step</p>
+                                                                <p class="mt-1 text-xs leading-5 text-content-secondary">Have an independent checker verify the worker and the exact inventory.</p>
+                                                                {% if details.runtime_preparation_available is defined and details.runtime_preparation_available %}
+                                                                    <div class="mt-2">{{ section_link_button.render(url_for('platform_operations.infrastructure_automation_hosts.runtime_preparation', connection_id=details.connection.id) , 'Runtime Preparation', icon='arrow-right') }}</div>
+                                                                {% endif %}
+                                                            </div>
+                                                            {% if details.can_jobs and details.remote_review %}
+                                                                <div class="rounded-lg border border-outline-subtle bg-surface-subtle px-3 py-2.5"
+                                                                     data-kaori-inline-remote-review>
+                                                                    <div class="flex flex-wrap items-center justify-between gap-2">
+                                                                        <p class="text-xs font-semibold text-content-primary">Remote Preflight Review</p>
+                                                                        {{ integration_status(details.remote_review.tone, details.remote_review.label, display='indicator') }}
+                                                                    </div>
+                                                                    <p class="mt-1 break-words text-xs leading-5 text-content-secondary">{{ details.remote_review.description }}</p>
+                                                                </div>
+                                                            {% endif %}
+                                                        </div>
+                                                    {% endif %}
+                                                </li>
+                                            {% endfor %}
+                                        </ul>
+                                    {% endcall %}
+                                {% endif %}
+                            {% endfor %}
                         {% else %}
                             {% with empty_state_icon='clipboard-check', empty_state_label='Not Recorded',
                                 empty_state_title='No Readiness Evidence', empty_state_description='No committed readiness gate evidence is available for this connection.' %}
@@ -466,12 +585,64 @@
                             </section>
                         {% endif %}
                         <section class="{{ section_card.shell_classes('min-w-0') }}"
+                                 id="kubespray-plan-review"
                                  aria-label="Immutable Plan">
                             {{ integration_ui.section_header('file-check-2', 'Immutable Plan', 'Review-only Plan currentness.') }}
                             <div class="px-5 py-4">
                                 {{ integration_status(plan_tone, plan_label, display='indicator') }}
                                 <p class="mt-2 text-sm leading-5 text-content-secondary">{{ details.plan.description }}</p>
                                 <p class="mt-2 text-xs leading-5 text-content-muted">A review-only Plan does not authorize execution.</p>
+                                {% if details.inbox_plan_changed is defined and details.inbox_plan_changed %}
+                                    <p role="status" class="mt-3 text-xs font-semibold text-content-primary">This Inbox Plan changed or expired. No decision is available from this link.</p>
+                                {% endif %}
+                                {% set decision = details.plan_acknowledgement|default(none) %}
+                                {% if decision %}
+                                    <div class="mt-3 space-y-3 border-t border-outline-subtle pt-3"
+                                         data-kaori-plan-decision>
+                                        <p class="text-sm font-semibold text-content-primary">Independent Plan Review</p>
+                                        <p class="text-xs text-content-secondary">
+                                            {{ {'review_required': 'A separate Super Admin must review this Plan.',
+                                            'acknowledgement_recorded': 'Review acknowledged. Run is not admitted.',
+                                            'revoked': 'The acknowledgement was withdrawn.',
+                                            'expired': 'The acknowledgement expired.',
+                                            'different_plan_pending': 'Another Plan still has a current acknowledgement.',
+                                            'review_unavailable': 'The review decision could not be verified.'}.get(decision.state, 'No current decision.') }}
+                                        </p>
+                                        {% if (decision.can_acknowledge or decision.can_revoke) and not details.plan_acknowledgement_fresh %}
+                                            <p role="status" class="text-xs text-content-secondary">Sign in again before recording a decision.</p>
+                                        {% elif decision.can_acknowledge %}
+                                            <form method="post"
+                                                  action="{{ url_for('platform_operations.infrastructure_automation_plan.plan_acknowledgement', connection_id=details.connection.id) }}"
+                                                  class="space-y-2">
+                                                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                                                <input type="hidden"
+                                                       name="plan_fingerprint"
+                                                       value="{{ details.plan.plan_fingerprint }}">
+                                                <label for="plan-window-minutes"
+                                                       class="block text-xs font-semibold text-content-primary">Review window from now</label>
+                                                <select id="plan-window-minutes"
+                                                        name="window_minutes"
+                                                        class="rounded-lg border border-outline-default bg-surface-default p-2 text-sm text-content-primary">
+                                                    <option value="5">5 minutes</option>
+                                                    <option value="10" selected>10 minutes</option>
+                                                    <option value="15">15 minutes</option>
+                                                </select>
+                                                <p class="text-xs text-content-secondary">Ends no later than this Plan expires.</p>
+                                                <button type="submit" class="{{ action_button.classes('secondary') }}">Acknowledge Plan</button>
+                                            </form>
+                                        {% elif decision.can_revoke %}
+                                            <form method="post"
+                                                  action="{{ url_for('platform_operations.infrastructure_automation_plan.plan_acknowledgement', connection_id=details.connection.id) }}">
+                                                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                                                <input type="hidden"
+                                                       name="plan_fingerprint"
+                                                       value="{{ details.plan.plan_fingerprint }}">
+                                                <input type="hidden" name="operation" value="revoke">
+                                                <button type="submit" class="{{ action_button.classes('secondary') }}">Withdraw Acknowledgement</button>
+                                            </form>
+                                        {% endif %}
+                                    </div>
+                                {% endif %}
                             </div>
                         </section>
                     </section>

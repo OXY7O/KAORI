@@ -17,6 +17,7 @@ from app.extensions.db import db
 from app.infrastructure_automation.host_enrollment import host_revision
 from app.infrastructure_automation.host_registry import preview_inventory_intent
 from app.infrastructure_automation.kubernetes.committed_preflight import committed_kubespray_preflight
+from app.infrastructure_automation.kubernetes.execution_compatibility import assess_kubespray_execution_compatibility
 from app.infrastructure_automation.kubernetes.inventory_document import is_source_only_inventory_preparation
 from app.infrastructure_automation.kubernetes.inventory_receipt import committed_inventory_receipt_review
 from app.infrastructure_automation.kubernetes.plan_currentness import committed_kubespray_plan_currentness
@@ -234,6 +235,7 @@ def build_automation_workspace(
     can_request_drafts: bool = False,
     can_check_access: bool = False,
     can_prepare_runtime: bool = False,
+    can_generate_plan: bool = False,
 ) -> dict[str, Any]:
     """Return a permission-scoped, server-paginated operational projection."""
     search = _bounded_query(query)
@@ -267,6 +269,17 @@ def build_automation_workspace(
         metadata = selected.metadata_json if type(selected.metadata_json) is dict else {}
         preflight = committed_kubespray_preflight(selected)
         current_plan = committed_kubespray_plan_currentness(selected, preflight=preflight)
+        plan_action_available = (
+            can_generate_plan
+            and selected.enabled is True
+            and selected.lifecycle_status == 'active'
+            and preflight.state == 'ready_for_review'
+            and current_plan.presentation()['state'] != 'current_for_review'
+            and any(
+                operation.operation == 'plan_review' and operation.state == 'qualified_for_review'
+                for operation in assess_kubespray_execution_compatibility(selected, preflight).operations
+            )
+        )
         scoped_jobs = JobExecution.query.filter_by(
             integration_type=INTEGRATION_TYPE,
             integration_instance_id=selected.id,
@@ -284,6 +297,7 @@ def build_automation_workspace(
             'source_state': committed_source_state(metadata),
             'preflight': preflight.presentation(),
             'plan': current_plan.presentation(),
+            'plan_action_available': plan_action_available,
             'jobs': jobs,
             'job_total': scoped_jobs.count() if can_jobs else None,
             'remote_review': committed_remote_review_posture(selected).presentation() if can_jobs else None,

@@ -3,24 +3,32 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from hashlib import sha256
 from typing import Literal
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.common.credential_version_proof import canonical_statement
 from app.extensions.db import db
 from app.infrastructure_automation.kubernetes import verification
+from app.infrastructure_automation.kubernetes.committed_preflight import (
+    _HOST_PREFLIGHT_OPERATION,
+    _committed_host_evidence,
+    matches_committed_host_inventory,
+)
+from app.infrastructure_automation.kubernetes.inventory_document import network_intent_fingerprint
 from app.infrastructure_automation.kubernetes.plan_approval import review_current_plan_acknowledgement
 from app.infrastructure_automation.kubernetes.provision_access_binding import (
     ProvisionAccessBinding,
     _resolve_locked_plan_access_members,
 )
+from app.infrastructure_automation.kubernetes.provision_inventory import _render_provision_inventory
 from app.infrastructure_automation.kubernetes.provision_launch_authority import (
     VerifiedProvisionGrant,
     read_verified_provision_grant,
@@ -35,6 +43,10 @@ from app.infrastructure_automation.kubernetes.provision_launch_coordinator impor
     CommittedProvisionEvidence,
     _current_provision_launch_binding,
 )
+from app.infrastructure_automation.kubernetes.provision_runner_inputs import (
+    StagedProvisionRunnerInputs,
+    stage_provision_runner_inputs,
+)
 from app.infrastructure_automation.kubernetes.provision_runtime_authority import (
     ProvisionRuntimeMeasurement,
     read_provision_runtime_measurement,
@@ -42,10 +54,16 @@ from app.infrastructure_automation.kubernetes.provision_runtime_authority import
 from app.infrastructure_automation.kubernetes.provision_runtime_guard import _utc_now
 from app.infrastructure_automation.kubernetes.provision_source import ProvisionSourceCandidate
 from app.infrastructure_automation.kubernetes.provision_worker_prepare import PreparedProvisionWorker
-from app.infrastructure_automation.kubernetes.run_reservation import TargetReservationDenied, _plan_targets, _resource_keys
+from app.infrastructure_automation.kubernetes.run_reservation import (
+    TargetReservationDenied,
+    _plan_targets,
+    _resource_keys,
+)
+from app.infrastructure_automation.remote_preflight_facts import RemoteFactsTarget
 from app.infrastructure_automation.source import AutomationPilotDenied
 from app.models.automation import AutomationInventoryAssignment
 from app.models.integration import IntegrationInstance
+from app.models.job import JobExecution
 from app.platform_operations.jobs.fingerprint import payload_fingerprint
 
 _HEX = re.compile(r'[a-f0-9]{64}')
@@ -290,11 +308,10 @@ def _read_locked_connection_and_assignments(
     return connection, assignments
 
 
-def _read_canonical_locked_plan_access(
-    *, binding: ProvisionLaunchBinding, now: datetime, grant_expires_at: datetime
-) -> ProvisionAccessBinding | None:
-    """Read offline access only for the exact current Plan, never permit execution."""
-    if not _well_formed(binding) or type(now) is not datetime or now.tzinfo is not UTC or not _live(grant_expires_at, now):
+def _read_locked_plan_cohort(
+    *, binding: ProvisionLaunchBinding, now: datetime
+) -> tuple[JobExecution, IntegrationInstance, list[AutomationInventoryAssignment], str] | None:
+    if not _well_formed(binding) or type(now) is not datetime or now.tzinfo is not UTC:
         return None
     try:
         approval = review_current_plan_acknowledgement(
@@ -306,12 +323,16 @@ def _read_canonical_locked_plan_access(
         if type(expected) is not str or _HEX.fullmatch(expected) is None:
             return None
         plan, resource_keys = _plan_targets(binding.connection_id, approval)
-        if plan.public_id != binding.plan_public_id or payload_fingerprint(
-            {
-                'active_resource_keys': list(resource_keys),
-                'plan_acknowledgement_fingerprint': payload_fingerprint(approval),
-            }
-        ) != binding.targets_fingerprint:
+        if (
+            plan.public_id != binding.plan_public_id
+            or payload_fingerprint(
+                {
+                    'active_resource_keys': list(resource_keys),
+                    'plan_acknowledgement_fingerprint': payload_fingerprint(approval),
+                }
+            )
+            != binding.targets_fingerprint
+        ):
             return None
         locked = _read_locked_connection_and_assignments(binding.connection_id)
         if locked is None:
@@ -319,6 +340,22 @@ def _read_canonical_locked_plan_access(
         connection, assignments = locked
         if _resource_keys(binding.connection_id, assignments) != resource_keys:
             return None
+        return plan, connection, assignments, expected
+    except (AutomationPilotDenied, TargetReservationDenied, SQLAlchemyError):
+        return None
+
+
+def _read_canonical_locked_plan_access(
+    *, binding: ProvisionLaunchBinding, now: datetime, grant_expires_at: datetime
+) -> ProvisionAccessBinding | None:
+    """Read offline access only for the exact current Plan, never permit execution."""
+    if type(now) is not datetime or now.tzinfo is not UTC or not _live(grant_expires_at, now):
+        return None
+    cohort = _read_locked_plan_cohort(binding=binding, now=now)
+    if cohort is None:
+        return None
+    _, connection, assignments, expected = cohort
+    try:
         return _resolve_locked_plan_access_members(
             binding=binding,
             connection=connection,
@@ -329,6 +366,116 @@ def _read_canonical_locked_plan_access(
         )
     except (AutomationPilotDenied, TargetReservationDenied, SQLAlchemyError):
         return None
+
+
+@dataclass(frozen=True, slots=True, repr=False)
+class _ProvisionPlanInventory:
+    targets: tuple[RemoteFactsTarget, ...]
+    nodes: tuple[verification.ExpectedPilotNode, ...]
+    pod_cidr: str
+    service_cidr: str
+    execution_authorized: Literal[False] = field(default=False, init=False)
+
+
+def _project_locked_provision_inventory(
+    assignments: list[AutomationInventoryAssignment], summary: dict, facts: dict
+) -> _ProvisionPlanInventory | None:
+    pod, service = facts.get('pod_cidr'), facts.get('service_cidr')
+    if type(pod) is not str or type(service) is not str or len(assignments) != 3:
+        return None
+    try:
+        if network_intent_fingerprint(pod, service) != summary.get('network_intent_fingerprint'):
+            return None
+        if any(
+            type(row.id) is not int or row.id <= 0 or row.host is None or row.host.id != row.host_id
+            for row in assignments
+        ):
+            return None
+        ordered = sorted(assignments, key=lambda row: row.id)
+        targets = tuple(RemoteFactsTarget(f'kaori-{row.id}', row.host_id, row.role) for row in ordered)
+        nodes = tuple(
+            verification.ExpectedPilotNode(row.host.id, row.host.name, row.host.address, row.role) for row in ordered
+        )
+        _render_provision_inventory(targets=targets, nodes=nodes, pod_cidr=pod, service_cidr=service)
+        return _ProvisionPlanInventory(targets, nodes, pod, service)
+    except (AutomationPilotDenied, ValueError, TypeError):
+        return None
+
+
+def _read_bound_plan_inventory(binding: ProvisionLaunchBinding, *, now: datetime) -> _ProvisionPlanInventory | None:
+    cohort = _read_locked_plan_cohort(binding=binding, now=now)
+    if cohort is None:
+        return None
+    plan, connection, assignments, _ = cohort
+    summary = plan.result_summary_json
+    if not isinstance(summary, dict) or summary.get('plan_fingerprint') != binding.plan_fingerprint:
+        return None
+    latest = db.session.execute(
+        select(JobExecution)
+        .where(
+            JobExecution.integration_instance_id == connection.id,
+            JobExecution.operation == _HOST_PREFLIGHT_OPERATION,
+        )
+        .order_by(JobExecution.created_at.desc(), JobExecution.id.desc())
+        .limit(1)
+        .with_for_update(of=JobExecution)
+        .execution_options(populate_existing=True)
+    ).scalar_one_or_none()
+    if latest is None or latest.public_id != summary.get('host_preflight_job_public_id'):
+        return None
+    facts, job_public_id = _committed_host_evidence(connection, [latest], now=now)
+    if job_public_id != latest.public_id or not matches_committed_host_inventory(connection, assignments, facts):
+        return None
+    return _project_locked_provision_inventory(assignments, summary, facts)
+
+
+@contextmanager
+def stage_current_provision_plan_inputs(prepared: PreparedProvisionWorker) -> Iterator[StagedProvisionRunnerInputs]:
+    """Build inert Runner files from database-bound Plan data, not broker-provided targets.
+
+    The approved worker still owns independent admission, typed credential
+    custody and process isolation. This stages no Job and opens no transport.
+    """
+    denied = 'Kubespray committed Plan inventory is unavailable or changed'
+    if (
+        type(prepared) is not PreparedProvisionWorker
+        or prepared.execution_authorized is not False
+        or prepared.credentials_authorized is not False
+        or prepared.evidence.execution_authorized is not False
+        or prepared.cancel() is not False
+    ):
+        raise AutomationPilotDenied(denied)
+    binding = prepared.evidence.binding
+    session = db.session()
+    if (
+        session.in_transaction()
+        or session.new
+        or session.dirty
+        or session.deleted
+        or session.get_bind().dialect.name != 'postgresql'
+    ):
+        raise AutomationPilotDenied(denied)
+    try:
+        with session.begin():
+            session.execute(text("SET LOCAL lock_timeout = '1s'"))
+            session.execute(text("SET LOCAL statement_timeout = '2s'"))
+            if session.execute(text('SHOW transaction_isolation')).scalar_one() != 'read committed':
+                raise AutomationPilotDenied(denied)
+            inventory = _read_bound_plan_inventory(binding, now=_utc_now())
+    except SQLAlchemyError:
+        raise AutomationPilotDenied(denied) from None
+    if inventory is None or prepared.cancel() is not False:
+        raise AutomationPilotDenied(denied)
+    with stage_provision_runner_inputs(
+        snapshot=prepared.snapshot,
+        targets=inventory.targets,
+        nodes=inventory.nodes,
+        pod_cidr=inventory.pod_cidr,
+        service_cidr=inventory.service_cidr,
+    ) as staged:
+        if prepared.cancel() is not False:
+            raise AutomationPilotDenied(denied)
+        yield staged
 
 
 def _read_canonical_provision_admission(

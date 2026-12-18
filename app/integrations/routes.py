@@ -551,6 +551,7 @@ def ansible_plan_review(instance_id: int) -> ResponseReturnValue:
     except ValidationError:
         abort(400)
 
+    return_to_lifecycle = request.form.get('return_to') == 'kubernetes_lifecycle'
     try:
         job, created = dispatch_kubespray_plan_review(connection, user_id=int(current_user.id))
     except (KubesprayPlanNotQualified, JobWorkerUnavailable):
@@ -585,13 +586,23 @@ def ansible_plan_review(instance_id: int) -> ResponseReturnValue:
         status=status,
         title=title,
         message=message,
-        action_url=url_for('integrations.ansible_connection_detail', instance_id=connection.id) + '#runtime',
+        action_url=(
+            url_for(
+                'platform_operations.infrastructure_automation.index', tab='executions', connection_id=connection.id
+            )
+            if return_to_lifecycle
+            else url_for('integrations.ansible_connection_detail', instance_id=connection.id) + '#runtime'
+        ),
         action_label='Review Jobs',
         action_icon='clipboard-list',
         metadata={'provider': 'ansible', 'instance_id': connection.id, 'feedback_delivery': 'toast'},
         queue_feedback=True,
         delivery_policy=OperationalDeliveryPolicy.AUDIT_ONLY,
     )
+    if return_to_lifecycle:
+        return redirect(
+            url_for('platform_operations.infrastructure_automation.index', tab='plans', connection_id=connection.id)
+        )
     return redirect(
         url_for(
             'integrations.ansible_connection_detail',

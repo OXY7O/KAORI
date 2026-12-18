@@ -17,6 +17,7 @@ from app.infrastructure_automation.remote_preflight_facts import (
 )
 from app.infrastructure_automation.remote_result_handoff import (
     RemoteResultBinding,
+    build_remote_result_handoff,
     verify_remote_result_handoff,
 )
 from app.infrastructure_automation.source import AutomationPilotDenied
@@ -231,3 +232,43 @@ def test_centos_stream_pilot_round_trips_through_signed_handoff(
     assert worker.capacity_sufficient is worker_capacity_sufficient
     assert result.facts.committed_summary()['full_preflight_verified'] is False
     assert result.execution_authorized is False
+
+
+def test_worker_builds_result_that_canonical_intake_accepts():
+    key = Ed25519PrivateKey.generate()
+    facts = _verify(key, _wire(key, _payload())).facts
+    wire = build_remote_result_handoff(
+        facts,
+        binding=_BINDING,
+        targets=_TARGETS,
+        sign=key.sign,
+        verification_key=key.public_key(),
+        issued_at=_NOW,
+        expires_at=_NOW + timedelta(minutes=2),
+    )
+    assert _verify(key, wire).facts == facts
+
+
+@pytest.mark.parametrize('invalid', ['foreign-key', 'changed', 'foreign-target', 'too-long'])
+def test_worker_denies_unqualified_handoff(invalid):
+    key = Ed25519PrivateKey.generate()
+    facts = _verify(key, _wire(key, _payload())).facts
+    changes = {
+        'foreign-key': {'sign': Ed25519PrivateKey.generate().sign},
+        'foreign-target': {
+            'targets': (*_TARGETS[:2], replace(_TARGETS[2], asset_id='ffffffff-ffff-ffff-ffff-ffffffffffff'))
+        },
+        'too-long': {'expires_at': _NOW + timedelta(minutes=6)},
+    }
+    if invalid == 'changed':
+        facts = replace(facts, changed=True)
+    kwargs = {
+        'binding': _BINDING,
+        'targets': _TARGETS,
+        'sign': key.sign,
+        'verification_key': key.public_key(),
+        'issued_at': _NOW,
+        'expires_at': _NOW + timedelta(minutes=2),
+    }
+    with pytest.raises(AutomationPilotDenied):
+        build_remote_result_handoff(facts, **(kwargs | changes.get(invalid, {})))

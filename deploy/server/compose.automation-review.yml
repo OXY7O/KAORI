@@ -1,0 +1,69 @@
+# Explicit isolated release rehearsal only. Not selected by deploy.sh.
+# Layer after compose.production, compose.server and compose.native-startup.
+# A signed worker image and operator-managed evidence are supplied separately.
+x-issuer-authority: &issuer-authority
+  type: bind
+  source: ${KAORI_ISSUER_AUTHORITY_DIR:?Supply the operator-owned issuer evidence directory}
+  target: /run/kaori/issuer-authority
+  read_only: true
+  bind:
+    create_host_path: false
+
+x-startup-file: &startup-file
+  type: bind
+  read_only: true
+  bind:
+    create_host_path: false
+
+x-hold: &hold
+  APP_ENV: production
+  AUTOMATION_EXECUTION_ENABLED: "false"
+  KAORI_LOCAL_AUTOMATION_SECURITY_REVIEW: "0"
+  KAORI_LOCAL_REMOTE_PREFLIGHT_REVIEW: "0"
+
+services:
+  web:
+    environment: *hold
+    volumes:
+      - *issuer-authority
+  automation-worker:
+    profiles: [automation-review]
+    image: ${KAORI_AUTOMATION_REVIEW_IMAGE_REPOSITORY:?Supply the approved automation review image repository}@sha256:${KAORI_AUTOMATION_REVIEW_IMAGE_SHA256:?Supply the approved worker digest}
+    pull_policy: never
+    user: kaori
+    read_only: true
+    init: true
+    restart: "no"
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 128
+    mem_limit: 768m
+    cpus: 1.5
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=128m
+    networks:
+      - kaori_production
+    env_file:
+      - ${KAORI_AUTOMATION_REVIEW_WORKER_ENV_FILE:?Supply target-scoped worker settings}
+    environment:
+      <<: *hold
+      HOME: /tmp
+      WAIT_FOR_DB: "true"
+    volumes:
+      - *issuer-authority
+      - <<: *startup-file
+        source: ${KAORI_NATIVE_STARTUP_DIR:?Supply target-specific protected directory}/flask-signing.json
+        target: /run/kaori/startup/flask-signing.json
+      - <<: *startup-file
+        source: ${KAORI_NATIVE_STARTUP_DIR:?Supply target-specific protected directory}/integration-keyring.json
+        target: /run/kaori/startup/integration-keyring.json
+      - <<: *startup-file
+        source: ${KAORI_NATIVE_STARTUP_DIR:?Supply target-specific protected directory}/resolver-signing.json
+        target: /run/kaori/startup/resolver-signing.json
+      - <<: *startup-file
+        source: ${KAORI_NATIVE_STARTUP_DIR:?Supply target-specific protected directory}/postgresql-runtime.json
+        target: /run/kaori/startup/postgresql-runtime.json
+      - <<: *startup-file
+        source: ${KAORI_NATIVE_STARTUP_DIR:?Supply target-specific protected directory}/redis-clients.json
+        target: /run/kaori/startup/redis-clients.json
+    command: ["celery", "--app", "celery_worker:celery_app", "worker", "--queues=automation", "--loglevel=INFO", "--concurrency=1", "--prefetch-multiplier=1", "--hostname=automation@%h"]

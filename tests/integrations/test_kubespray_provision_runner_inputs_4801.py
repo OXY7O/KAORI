@@ -168,3 +168,14 @@ def test_staged_environment_denies_changed_private_inputs(layout, tmp_path, arti
         assert stat.S_IMODE(path.stat().st_mode) == 0o600
         with pytest.raises(AutomationPilotDenied):
             inputs.build_staged_provision_environment(staged, ssh=ssh)
+
+
+@pytest.mark.parametrize(
+    'relative', ('env/cmdline', 'env/envvars', 'env/extravars', 'env/ssh_key', 'args', 'home/override')
+)
+def test_runner_layout_rejects_untracked_control_files(layout, relative):
+    _, params = layout
+    with inputs.stage_provision_runner_inputs(**params) as staged:
+        (staged.inventory.parent / relative).touch(mode=0o600)
+        with pytest.raises(AutomationPilotDenied):
+            inputs._private_input_digests(staged.inventory, staged.profile)

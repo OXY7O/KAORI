@@ -4,6 +4,8 @@ import re
 from datetime import UTC, datetime
 from typing import Any
 
+from flask import current_app, has_app_context
+
 from app.models.notification import Notification
 from app.models.user import User
 from app.platform_operations.notifications.event_catalog import build_event_context, event_category_for_key, event_label
@@ -336,6 +338,13 @@ def _serialize_notification(
         'changed_fields': changed_fields(metadata),
         **event_context,
     }
+
+    if has_app_context() and notification.event_type.startswith('automation_issuer_setup_'):
+        project_status = current_app.extensions.get('kaori_issuer_setup_notification_status')
+        if callable(project_status):
+            projection = project_status(notification)
+            if projection is not None:
+                item.update(projection)
 
     if include_metadata:
         item.update(

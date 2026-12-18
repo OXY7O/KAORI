@@ -40,6 +40,10 @@ def _is_htmx_request() -> bool:
     return request.headers.get('HX-Request') == 'true' and request.headers.get('HX-History-Restore-Request') != 'true'
 
 
+def _can_review_kubespray_audit() -> bool:
+    return all(current_user.has_permission(key) for key in ('integrations.manage', 'inventory.view', 'jobs.execute'))
+
+
 def _administrative_context() -> dict[str, Any]:
     evidence = build_administrative_evidence_context(
         scope=request.args.get('admin_scope'),
@@ -50,6 +54,7 @@ def _administrative_context() -> dict[str, Any]:
         time_range=request.args.get('admin_time_range', 'all'),
         can_view_jobs=current_user.has_permission('jobs.view'),
         can_manage_tenants=current_user.has_permission('tenant.manage'),
+        can_review_kubespray=_can_review_kubespray_audit(),
         can_browse_job_archives=current_user.has_permission('platform_operations.view_data_lifecycle'),
     )
     if evidence is None:
@@ -62,8 +67,10 @@ def _administrative_context() -> dict[str, Any]:
 def index() -> ResponseReturnValue:
     is_htmx = _is_htmx_request()
     target = request.headers.get('HX-Target') if is_htmx else None
-    has_administrative_sources = current_user.has_permission('jobs.view') or current_user.has_permission(
-        'tenant.manage'
+    has_administrative_sources = (
+        current_user.has_permission('jobs.view')
+        or current_user.has_permission('tenant.manage')
+        or _can_review_kubespray_audit()
     )
     requested_view = request.args.get('view')
     # Retain published admin_scope/admin_page URLs until consumer retirement is qualified.
@@ -135,6 +142,7 @@ def administrative_evidence() -> ResponseReturnValue:
             request.args.get('admin_scope'),
             can_view_jobs=current_user.has_permission('jobs.view'),
             can_manage_tenants=current_user.has_permission('tenant.manage'),
+            can_review_kubespray=_can_review_kubespray_audit(),
         )
         if resolved is None:
             abort(403)

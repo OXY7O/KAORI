@@ -59,8 +59,10 @@ def register_blueprints(app: Flask) -> None:
     from app.access.users.routes import bp as users_bp
     from app.analytics.routes import analytics_bp
     from app.artifact_registry.routes import artifact_registry_bp
+    from app.infrastructure_automation.issuer_setup_review import project_setup_review_notification
     from app.infrastructure_automation.kubernetes.integration_review import build_ansible_review_context
     from app.infrastructure_automation.kubernetes.plan_dispatch import dispatch_kubespray_plan_review
+    from app.infrastructure_automation.kubernetes.plan_inbox import get_kubespray_plan_work_inbox
     from app.infrastructure_automation.target_claims import has_active_target_claim
     from app.integrations.delivery.notification_channels.routes import notification_channels_bp
     from app.integrations.observability.alert_source.providers.alertmanager.application.routes import alertmanager_bp
@@ -128,6 +130,8 @@ def register_blueprints(app: Flask) -> None:
     # Compose the Tenant-owned committed approval projection into the shared
     # Notification Work Inbox once per Flask app; no global mutable registry.
     app.extensions['kaori_tenant_approval_work_inbox'] = get_tenant_release_work_inbox
+    app.extensions['kaori_kubespray_plan_work_inbox'] = get_kubespray_plan_work_inbox
+    app.extensions['kaori_issuer_setup_notification_status'] = project_setup_review_notification
     # Project Kubernetes-owned committed Secret Reveal approvals without
     # importing Kubernetes services into Notifications.
     app.extensions['kaori_secret_reveal_approval_work_inbox'] = get_secret_reveal_approval_work_inbox

@@ -65,7 +65,9 @@ def scope_http(monkeypatch):
             )
         )
         db.session.commit()
-    evidence = Mock(return_value=SimpleNamespace(presentation=lambda: {'state': 'not_ready', 'gates': []}))
+    evidence = Mock(
+        return_value=SimpleNamespace(state='not_ready', presentation=lambda: {'state': 'not_ready', 'gates': []})
+    )
     monkeypatch.setattr(workspace, 'committed_kubespray_preflight', evidence)
     monkeypatch.setattr(
         workspace,
@@ -155,3 +157,261 @@ def test_single_filtered_match_does_not_become_selected_scope(scope_http):
     assert 'data-kaori-automation-current-selection' not in body
     assert 'data-kaori-infrastructure-automation-detail' not in body
     evidence.assert_not_called()
+
+
+@pytest.mark.parametrize('allowed', (True, False))
+def test_lifecycle_can_submit_review_plan_in_place_only_when_qualified(scope_http, monkeypatch, allowed):
+    client, user, evidence = scope_http
+    user.has_permission = lambda key: key == 'integrations.manage' or (allowed and key == 'jobs.execute')
+    with client.application.app_context():
+        connection = db.session.get(IntegrationInstance, 12)
+        connection.enabled = True
+        connection.lifecycle_status = 'active'
+        db.session.commit()
+    evidence.return_value = SimpleNamespace(
+        state='ready_for_review', presentation=lambda: {'state': 'ready_for_review', 'gates': []}
+    )
+    monkeypatch.setattr(
+        workspace,
+        'assess_kubespray_execution_compatibility',
+        lambda *_: SimpleNamespace(
+            operations=(SimpleNamespace(operation='plan_review', state='qualified_for_review'),),
+        ),
+        raising=False,
+    )
+    body = client.get(BASE, query_string={'tab': 'plans', 'connection_id': 12}).get_data(as_text=True)
+    assert ('data-kaori-lifecycle-plan-form' in body) is allowed
+    assert ('/integrations/ansible/connections/12/plan-review' in body) is allowed
+    assert 'Run Kubespray' not in body
+
+
+def test_lifecycle_plan_post_reuses_canonical_dispatch_and_preserves_scope(scope_http, monkeypatch):
+    from app.integrations import routes as integrations
+
+    client, user, _ = scope_http
+    user.has_permission = lambda key: key in {'integrations.manage', 'jobs.execute'}
+    dispatch = Mock(return_value=(object(), True))
+    validate = Mock()
+    monkeypatch.setattr(integrations, 'dispatch_kubespray_plan_review', dispatch)
+    monkeypatch.setattr(integrations, 'record_operational_activity', Mock())
+    monkeypatch.setattr(integrations, 'validate_csrf', validate)
+    response = client.post(
+        '/integrations/ansible/connections/12/plan-review',
+        data={
+            'return_to': 'kubernetes_lifecycle',
+            'csrf_token': 'fixture-csrf',
+            'connection_id': '99',
+            'user_id': '999',
+        },
+    )
+    assert response.status_code == 302
+    assert urlsplit(response.headers['Location']).path == BASE
+    assert parse_qs(urlsplit(response.headers['Location']).query) == {'tab': ['plans'], 'connection_id': ['12']}
+    validate.assert_called_once_with('fixture-csrf')
+    dispatch.assert_called_once()
+    assert dispatch.call_args.args[0].id == 12
+    assert dispatch.call_args.kwargs == {'user_id': user.id}
+
+
+def test_lifecycle_acknowledgement_is_a_separate_scoped_post(scope_http, monkeypatch):
+    from app.infrastructure_automation import plan_routes as routes
+
+    client, user, _ = scope_http
+    user.is_super_admin = True
+    user.auth_source = 'database'
+    user.has_permission = lambda key: key in {'integrations.manage', 'inventory.view', 'jobs.execute'}
+    monkeypatch.setattr(routes, 'local_security_review_enabled', lambda: True)
+    monkeypatch.setattr(routes, 'login_fresh', lambda: True, raising=False)
+    monkeypatch.setattr(routes, 'has_recent_kaori_admission', lambda *_a, **_k: True, raising=False)
+    csrf = Mock()
+    monkeypatch.setattr(routes, 'validate_csrf', csrf, raising=False)
+    acknowledge = Mock()
+    monkeypatch.setattr(routes, 'acknowledge_kubespray_plan', acknowledge, raising=False)
+    monkeypatch.setattr(routes, 'queue_transient_feedback', Mock(), raising=False)
+    monkeypatch.setattr(
+        routes,
+        '_review_window_for_plan',
+        lambda cid, fingerprint, minutes: (cid, fingerprint, minutes),
+        raising=False,
+    )
+    result = client.post(
+        BASE + '12/plan-acknowledgement',
+        data={
+            'csrf_token': 'fixture-csrf',
+            'plan_fingerprint': 'a' * 64,
+            'window_minutes': '10',
+            'connection_id': '99',
+            'checker_id': '999',
+        },
+    )
+    assert result.status_code == 302
+    assert parse_qs(urlsplit(result.headers['Location']).query) == {'tab': ['plans'], 'connection_id': ['12']}
+    csrf.assert_called_once_with('fixture-csrf')
+    acknowledge.assert_called_once_with(
+        connection_id=12,
+        plan_fingerprint='a' * 64,
+        checker_id=user.id,
+        window=(12, 'a' * 64, 10),
+    )
+
+
+@pytest.mark.parametrize(
+    'failure,status',
+    [('disabled', 404), ('stale', 403), ('csrf', 400), ('apply', 400), ('not_super', 403), ('external_super', 403)],
+)
+def test_lifecycle_plan_post_never_acks_when_request_not_qualified(scope_http, monkeypatch, failure, status):
+    from wtforms.validators import ValidationError
+
+    from app.infrastructure_automation import plan_routes as routes
+
+    client, user, _ = scope_http
+    user.is_super_admin = failure != 'not_super'
+    user.auth_source = 'ldap' if failure == 'external_super' else 'database'
+    user.has_permission = lambda key: key in {'integrations.manage', 'inventory.view', 'jobs.execute'}
+    monkeypatch.setattr(routes, 'local_security_review_enabled', lambda: failure != 'disabled')
+    monkeypatch.setattr(routes, 'login_fresh', lambda: True)
+    monkeypatch.setattr(routes, 'has_recent_kaori_admission', lambda *_a, **_k: failure != 'stale')
+
+    def validate(_token):
+        if failure == 'csrf':
+            raise ValidationError('fixture')
+
+    monkeypatch.setattr(routes, 'validate_csrf', validate)
+    acknowledge = Mock(side_effect=AssertionError('Unqualified request reached the Plan writer'))
+    monkeypatch.setattr(routes, 'acknowledge_kubespray_plan', acknowledge)
+    result = client.post(
+        BASE + '12/plan-acknowledgement',
+        data={
+            'csrf_token': 'fixture-csrf',
+            'plan_fingerprint': 'a' * 64,
+            'window_minutes': '10',
+            'operation': 'apply' if failure == 'apply' else 'acknowledge',
+        },
+    )
+    assert result.status_code == status
+    acknowledge.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    'source_only,action,should_dispatch', [(True, 'check', False), (True, 'review', False), (False, 'review', True)]
+)
+def test_lifecycle_preflight_checks_or_queues_review_without_host_inputs(
+    scope_http, monkeypatch, source_only, action, should_dispatch
+):
+    from app.infrastructure_automation import plan_routes as routes
+
+    client, user, _ = scope_http
+    user.has_permission = lambda key: (
+        key
+        in {
+            'integrations.manage',
+            'inventory.view',
+            'jobs.execute',
+            'secrets_pki.view',
+            'secrets_pki.use_automation_credential',
+        }
+    )
+    monkeypatch.setattr(routes, 'review_enabled', lambda: True, raising=False)
+    monkeypatch.setattr(routes, 'login_fresh', lambda: True)
+    monkeypatch.setattr(routes, 'has_recent_kaori_admission', lambda *_a, **_k: True)
+    monkeypatch.setattr(routes, 'validate_csrf', Mock())
+    monkeypatch.setattr(routes, '_require_preflight_actor', lambda *_: source_only, raising=False)
+    diagnostic = Mock(return_value=('access_review_unqualified', (3, 0, 1, 2)))
+    monkeypatch.setattr(routes, '_check_preflight_from_ui', diagnostic, raising=False)
+    dispatch = Mock(return_value=(object(), True))
+    monkeypatch.setattr(routes, 'dispatch_remote_preflight_review', dispatch, raising=False)
+    feedback = Mock()
+    monkeypatch.setattr(routes, 'queue_transient_feedback', feedback)
+    response = client.post(
+        BASE + '12/preflight-review',
+        data={
+            'csrf_token': 'fixture',
+            'action': action,
+            'connection_id': '99',
+            'actor_id': '930',
+            'inventory': 'untrusted',
+        },
+    )
+    assert response.status_code == 302
+    location = urlsplit(response.headers['Location'])
+    assert parse_qs(location.query) == {'tab': ['plans'], 'connection_id': ['12']}
+    assert location.fragment == ('automation-host-access-heading' if action == 'check' else '')
+    if should_dispatch:
+        dispatch.assert_called_once_with(actor_id=user.id, connection_id=12)
+        diagnostic.assert_not_called()
+    else:
+        dispatch.assert_not_called()
+        if action == 'check':
+            diagnostic.assert_called_once_with(user.id, 12, source_only=True)
+            message = feedback.call_args.kwargs['message']
+            assert 'Host references: 3/3' in message
+            assert 'active local grants: 0/3' in message
+            assert 'remote draft or active records: 1/3' in message
+            assert 'active SSH trust records: 2/3' in message
+            assert 'No host connection was attempted' in message
+
+
+def test_old_inbox_link_cannot_display_decision_for_newer_plan(scope_http, monkeypatch):
+    from app.infrastructure_automation import routes
+
+    client, user, _ = scope_http
+    user.has_permission = lambda key: key in ('integrations.manage', 'inventory.view', 'jobs.execute')
+    monkeypatch.setattr(workspace, '_committed_host_assets', lambda *_a, **_k: None)
+    monkeypatch.setattr(
+        workspace,
+        'committed_inventory_receipt_review',
+        lambda *_: SimpleNamespace(
+            presentation=lambda: {},
+        ),
+    )
+    monkeypatch.setattr(workspace, '_cluster_bindings', lambda *_: [])
+    monkeypatch.setattr(
+        workspace,
+        'committed_kubespray_plan_currentness',
+        lambda *_a, **_k: SimpleNamespace(
+            presentation=lambda: {'state': 'current_for_review', 'plan_fingerprint': 'b' * 64},
+        ),
+    )
+    monkeypatch.setattr(routes, 'local_security_review_enabled', lambda: True)
+    monkeypatch.setattr(routes, 'has_recent_kaori_admission', lambda *_a, **_k: True)
+    monkeypatch.setattr(
+        routes,
+        'plan_acknowledgement_posture',
+        lambda **_: {
+            'state': 'review_required',
+            'can_acknowledge': True,
+            'can_revoke': False,
+        },
+    )
+    response = client.get(BASE, query_string={'tab': 'plans', 'connection_id': 12, 'review_plan': 'a' * 64})
+    assert response.status_code == 200
+    body = response.get_data(as_text=True)
+    assert 'This Inbox Plan changed or expired' in body
+    assert 'Acknowledge Plan</button>' not in body
+
+
+@pytest.mark.parametrize(('action', 'expected'), [('request', 200), ('approve', 403), ('verify', 403)])
+def test_openbao_request_can_be_filed_from_active_nonfresh_session_but_not_approved(
+    scope_http, monkeypatch, action, expected
+):
+    from app.access.scope_policy import CredentialIssuerScope
+    from app.infrastructure_automation import plan_routes
+
+    client, user, _ = scope_http
+    scope = CredentialIssuerScope(1, 'openbao', '', 'fixture', 'a' * 64)
+    monkeypatch.setattr(plan_routes, 'local_issuer_setup_review_scope', lambda: scope)
+    monkeypatch.setattr(plan_routes, 'login_fresh', lambda: False)
+    monkeypatch.setattr(plan_routes, 'validate_csrf', Mock())
+    record = Mock(return_value={'state': 'pending'})
+    monkeypatch.setattr(plan_routes, 'record_setup_review', record)
+    response = client.post(
+        BASE + '12/issuer-setup-review',
+        data={'csrf_token': 'fixture', 'action': action, 'revision': '0', 'deployment_ref': scope.deployment_ref},
+        headers={'HX-Request': 'true'},
+    )
+    assert response.status_code == expected
+    if action == 'request':
+        record.assert_called_once_with(connection_id=12, scope=scope, actor_id=user.id, action=action, revision=0)
+        assert b'Request sent to the Super Admin Inbox' in response.data
+    else:
+        record.assert_not_called()

@@ -1,4 +1,4 @@
-"""Offline signed partial facts handoff candidate (#5555).
+"""Build and verify signed partial facts handoff (#5555).
 
 No runtime key selection, execution, database commit or replay consumption.
 The caller must independently authenticate the runtime evidence and key,
@@ -9,8 +9,9 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Callable
 from dataclasses import asdict, dataclass, fields
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 from uuid import UUID
 
@@ -127,6 +128,58 @@ def _facts(summary: object, targets: tuple[RemoteFactsTarget, ...]) -> RemoteFac
     if canonical_statement(summary) != canonical_statement(review.committed_summary()):
         raise _deny()
     return review
+
+
+def build_remote_result_handoff(
+    facts: RemoteFactsReview,
+    *,
+    binding: RemoteResultBinding,
+    targets: tuple[RemoteFactsTarget, ...],
+    sign: Callable[[bytes], bytes],
+    verification_key: Ed25519PublicKey,
+    issued_at: datetime,
+    expires_at: datetime,
+) -> bytes:
+    """Encode validated Runner output using the externally admitted result key.
+
+    The isolated runtime owns key selection and the caller must bound the
+    timestamps to its actual attempt. This interface never acquires a key,
+    grants execution, or writes JobExecution state.
+    """
+    try:
+        if (
+            type(facts) is not RemoteFactsReview
+            or facts.changed is not False
+            or facts.execution_authorized is not False
+            or any(value.utcoffset() is None for value in (issued_at, expires_at))
+            or not timedelta(0) < expires_at - issued_at <= _MAX_VALIDITY
+        ):
+            raise _deny()
+        summary = facts.committed_summary()
+        _facts(summary, targets)
+        payload = {
+            'schema': _SCHEMA,
+            'binding': _binding(binding),
+            'issued_at': issued_at.astimezone(UTC).isoformat(),
+            'expires_at': expires_at.astimezone(UTC).isoformat(),
+            'facts': summary,
+        }
+        signature = sign(canonical_statement(payload))
+        if type(signature) is not bytes or len(signature) != 64:
+            raise _deny()
+        wire = canonical_statement({'payload': payload, 'signature': signature.hex()})
+        verify_remote_result_handoff(
+            wire,
+            binding=binding,
+            targets=targets,
+            verification_key=verification_key,
+            not_before=issued_at,
+            not_after=expires_at,
+            now=issued_at,
+        )
+        return wire
+    except Exception:
+        raise _deny() from None
 
 
 def verify_remote_result_handoff(

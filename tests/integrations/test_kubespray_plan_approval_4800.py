@@ -72,6 +72,7 @@ def approval_store(monkeypatch):
     monkeypatch.setattr(service, '_current_plan', lambda *args, **kwargs: (job, _SUMMARY, _EXPIRY))
     monkeypatch.setattr(service, '_latest_ack', lambda *args: row)
     monkeypatch.setattr(service, 'lock_explicit_permissions', lambda *args: True)
+    monkeypatch.setattr(service, '_eligible_super_admin', lambda actor_id, *, lock: actor_id == 9)
     return job, row
 
 
@@ -146,3 +147,33 @@ def test_unbound_plan_cannot_be_acknowledged(change):
             now=_NOW,
             expiry=_EXPIRY,
         )
+
+
+def test_revoked_super_admin_role_invalidates_previously_qualified_approval(approval_store, monkeypatch):
+    assert _review() is not None
+    monkeypatch.setattr(service, '_eligible_super_admin', lambda actor_id, *, lock: False)
+    assert _review() is None
+
+
+def test_plan_service_rejects_non_super_before_persisting_even_with_explicit_permissions(approval_store, monkeypatch):
+    from unittest.mock import Mock
+
+    monkeypatch.setattr(service, 'begin_security_review_transaction', lambda: None)
+    monkeypatch.setattr(service, '_eligible_super_admin', lambda actor_id, *, lock: False)
+    session = Mock()
+    monkeypatch.setattr(service, 'db', SimpleNamespace(session=session))
+    decision_window = service.PlanWindow(
+        datetime.now(UTC) - timedelta(seconds=1), datetime.now(UTC) + timedelta(minutes=5), 'CHG-fixture'
+    )
+    monkeypatch.setattr(
+        service,
+        '_current_plan',
+        lambda *args, **kwargs: (_job(), _SUMMARY, datetime.now(UTC) + timedelta(minutes=10)),
+    )
+    with pytest.raises(service.PlanApprovalDenied):
+        service.acknowledge_kubespray_plan(
+            connection_id=31, plan_fingerprint='a' * 64, checker_id=9, window=decision_window
+        )
+    session.add.assert_not_called()
+    session.commit.assert_not_called()
+    session.rollback.assert_called_once()
