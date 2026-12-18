@@ -3,46 +3,55 @@
 {% set check_content_id = 'automation-inventory-check-content-' ~ connection_id %}
 {% set check_url = url_for('platform_operations.infrastructure_automation_plan.inventory_preview', connection_id=connection_id) %}
 <div id="{{ check_content_id }}" class="space-y-4">
-    <form method="post"
+    <form id="automation-inventory-check-form-{{ connection_id }}"
+          method="post"
           action="{{ check_url }}"
           class="space-y-4"
           {% if inventory_check_modal %} hx-post="{{ check_url }}" hx-target="#{{ check_content_id }}" hx-swap="outerHTML" {% endif %}>
         <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-        <fieldset class="grid gap-4 sm:grid-cols-2">
-            <legend class="mb-3 text-xs font-semibold uppercase tracking-wide text-content-secondary">Network ranges</legend>
-            <div>
-                <label for="pod-cidr" class="block text-sm font-medium text-content-primary">Pod CIDR</label>
-                <input id="pod-cidr"
-                       name="pod_cidr"
-                       value="{{ pod_cidr }}"
-                       placeholder="10.233.64.0/18"
-                       maxlength="18"
-                       class="{{ form_field.input_classes() }}"
-                       required>
+        <fieldset class="min-w-0 rounded-xl border border-outline-subtle bg-surface-card p-4">
+            <legend class="sr-only">Network ranges</legend>
+            <div class="mb-3">
+                <p class="text-sm font-semibold text-content-primary">Network ranges</p>
+                <p class="mt-0.5 text-xs leading-5 text-content-secondary">Enter private IPv4 CIDRs for Pods and Services.</p>
             </div>
-            <div>
-                <label for="service-cidr"
-                       class="block text-sm font-medium text-content-primary">Service CIDR</label>
-                <input id="service-cidr"
-                       name="service_cidr"
-                       value="{{ service_cidr }}"
-                       placeholder="10.233.0.0/18"
-                       maxlength="18"
-                       class="{{ form_field.input_classes() }}"
-                       required>
+            <div class="grid gap-4 sm:grid-cols-2">
+                <div>
+                    <label for="pod-cidr" class="block text-sm font-medium text-content-primary">Pod CIDR</label>
+                    <input id="pod-cidr"
+                           name="pod_cidr"
+                           value="{{ pod_cidr }}"
+                           placeholder="10.233.64.0/18"
+                           maxlength="18"
+                           class="{{ form_field.input_classes() }}"
+                           required>
+                </div>
+                <div>
+                    <label for="service-cidr"
+                           class="block text-sm font-medium text-content-primary">Service CIDR</label>
+                    <input id="service-cidr"
+                           name="service_cidr"
+                           value="{{ service_cidr }}"
+                           placeholder="10.233.0.0/18"
+                           maxlength="18"
+                           class="{{ form_field.input_classes() }}"
+                           required>
+                </div>
             </div>
         </fieldset>
-        <div class="flex justify-end">
-            <button type="submit" class="{{ action_button.classes('primary') }}">
-                <i data-lucide="clipboard-check" class="h-4 w-4" aria-hidden="true"></i>
-                Check Configuration
-            </button>
-        </div>
+        {% if not inventory_check_modal %}
+            <div class="flex justify-end">
+                <button type="submit" class="{{ action_button.classes('primary') }}">
+                    <i data-lucide="clipboard-check" class="h-4 w-4" aria-hidden="true"></i>
+                    Check Configuration
+                </button>
+            </div>
+        {% endif %}
     </form>
     {% if preview %}
         <div class="overflow-hidden rounded-xl border border-outline-subtle bg-surface-card"
              role="status">
-            <div class="flex items-center gap-3 border-b border-outline-subtle bg-surface-subtle px-4 py-3">
+            <div class="flex items-center gap-3 border-b border-outline-subtle bg-surface-elevated px-4 py-3">
                 <span class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-status-success-soft text-status-success-text"
                       aria-hidden="true">
                     <i data-lucide="check" class="h-4 w-4"></i>
