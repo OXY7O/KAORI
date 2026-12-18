@@ -1937,3 +1937,23 @@ def test_local_port_refuses_existing_docker_publication(monkeypatch):
     with pytest.raises(RuntimeError, match='already published'):
         prepare.require_local_port(5501)
     probe.bind.assert_called_once_with(('127.0.0.1', 5501))
+
+
+def test_install_images_include_verified_bundle_worker(monkeypatch):
+    pin = 'ghcr.io/oxy7o/kaori-automation-worker@sha256:' + 'a' * 64
+    images = ('ghcr.io/oxy7o/kaori@sha256:' + 'b' * 64,)
+    calls = []
+
+    def verified_bundle_command(*args):
+        calls.append(args)
+        return pin
+
+    monkeypatch.setattr(prepare, 'run', verified_bundle_command)
+    assert prepare.with_pinned_automation_worker(images) == (*images, pin)
+    assert calls[0][-1] == 'worker-image'
+    assert prepare.with_pinned_automation_worker((pin,)) == (pin,)
+    monkeypatch.setattr(prepare, 'run', lambda *args: 'disabled')
+    assert prepare.with_pinned_automation_worker(images) == images
+    monkeypatch.setattr(prepare, 'run', lambda *args: 'ghcr.io/oxy7o/kaori-automation-worker:latest')
+    with pytest.raises(RuntimeError, match='Worker image must be a first-party digest'):
+        prepare.with_pinned_automation_worker(images)

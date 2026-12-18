@@ -981,3 +981,16 @@ def test_issuer_authority_discovery_requires_exact_operator_volume(monkeypatch, 
     else:
         with pytest.raises(ValueError):
             discover(PROJECT)
+
+
+def test_bundled_automation_worker_contains_pinned_kubespray_toolchain():
+    root = Path(__file__).resolve().parents[2]
+    dockerfile = (root / 'Dockerfile').read_text()
+    target = dockerfile.split('FROM automation-worker-build AS automation-worker\n', 1)[1].split('\nFROM ', 1)[0]
+    assert 'python -m pip install -r /tmp/requirements/kubespray-apply-worker.txt' in target
+    assert target.index('pip install -r') < target.index('pip uninstall')
+    assert '--queues=automation' in target
+    compose = (root / '.devcontainer/compose.fresh-native.yml').read_text()
+    service = compose.split('  automation-worker:\n', 1)[1].split('\n  forecasting-worker:', 1)[0]
+    assert 'target: automation-worker' in service
+    assert 'AUTOMATION_EXECUTION_ENABLED: "false"' in service

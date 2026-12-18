@@ -174,6 +174,13 @@ RUN chmod -R a+rX /app/app /app/scripts \
 
 FROM automation-worker-build AS automation-worker
 
+# The bundled review worker carries the same pinned Kubespray toolchain.
+COPY requirements/kubespray-apply-worker.txt /tmp/requirements/kubespray-apply-worker.txt
+RUN --mount=type=cache,target=/root/.cache/pip \
+    PIP_NO_CACHE_DIR=0 python -m pip install -r /tmp/requirements/kubespray-apply-worker.txt \
+    && python -m pip check \
+    && rm -f /tmp/requirements/kubespray-apply-worker.txt
+
 RUN python -m pip uninstall --yes pip \
     && rm -rf /usr/local/lib/python3.12/ensurepip /root/.cache/pip \
     && ! python -c 'import pip' >/dev/null 2>&1 \
