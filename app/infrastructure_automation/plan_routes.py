@@ -199,12 +199,11 @@ def inventory_publication_review(connection_id: int) -> ResponseReturnValue:
         validate_csrf(request.form['csrf_token'])
     except ValidationError:
         abort(400)
+    actor_id = int(current_user.id)
     try:
         intent = _inventory_review_intent(connection, request.form['pod_cidr'], request.form['service_cidr'])
         db.session.rollback()
-        record_inventory_review_request(
-            intent, actor_id=int(current_user.id), expected_snapshot=request.form['snapshot']
-        )
+        record_inventory_review_request(intent, actor_id=actor_id, expected_snapshot=request.form['snapshot'])
     except (
         AutomationSecurityReviewDenied,
         InventoryPublicationReviewDenied,
@@ -213,17 +212,22 @@ def inventory_publication_review(connection_id: int) -> ResponseReturnValue:
         ValueError,
     ):
         db.session.rollback()
-        queue_transient_feedback(
-            status='warning',
-            title='Inventory review request not recorded',
-            message='Check the current snapshot and the independently approved OpenBao inventory scope.',
-        )
+        recorded = False
+        title = 'Inventory review request not recorded'
+        message = 'Check the current configuration and approved OpenBao inventory scope before requesting review again.'
     else:
-        queue_transient_feedback(
-            status='success',
-            title='Inventory review requested',
-            message='The exact snapshot is waiting for independent review. Nothing was written to OpenBao.',
+        recorded = True
+        title = 'Inventory review requested'
+        message = 'Waiting for a Super Admin to review this snapshot. Nothing was written to OpenBao.'
+    if is_htmx_request() and htmx_target() == f'automation-inventory-request-{connection_id}':
+        return render_template(
+            'infrastructure_automation/_inventory_request_feedback.html',
+            connection_id=connection_id,
+            recorded=recorded,
+            title=title,
+            message=message,
         )
+    queue_transient_feedback(status='success' if recorded else 'warning', title=title, message=message)
     return redirect(
         url_for('platform_operations.infrastructure_automation_plan.inventory_preview', connection_id=connection_id)
     )

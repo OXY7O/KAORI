@@ -811,7 +811,9 @@ def test_inventory_preview_uses_config_only(monkeypatch):
         assert denied.value.code == 400
     assert calls == []
     with app.test_request_context(
-        method='POST', data=payload, headers={'HX-Request': 'true', 'HX-Target': 'automation-inventory-check-content-11'}
+        method='POST',
+        data=payload,
+        headers={'HX-Request': 'true', 'HX-Target': 'automation-inventory-check-content-11'},
     ):
         result = handler(11)
         assert result['template'] == 'infrastructure_automation/_inventory_check_content.html'
@@ -866,6 +868,61 @@ def test_inventory_review_http_does_not_accept_provider_or_actor_overrides(monke
     with app.test_request_context(method='POST', data=fields):
         assert handler(3).status_code == 302
     assert calls == [{'actor_id': 9, 'expected_snapshot': 'a' * 64}]
+
+
+def test_inventory_request_modal_keeps_response_inline_and_writer_transaction_clean(monkeypatch):
+    from inspect import unwrap
+
+    from sqlalchemy import create_engine, text
+    from sqlalchemy.orm import scoped_session, sessionmaker
+
+    from app.infrastructure_automation import plan_routes
+
+    app = create_app('testing')
+    engine = create_engine('sqlite://')
+    session = scoped_session(sessionmaker(bind=engine))
+    app.teardown_appcontext(lambda error: session.remove())
+    monkeypatch.setattr(plan_routes, 'db', SimpleNamespace(session=session))
+
+    class ReloadingActor:
+        @property
+        def id(self):
+            # Accessing the expired ORM actor can reload it after rollback.
+            plan_routes.db.session.execute(text('SELECT 1'))
+            return 9
+
+    def record(intent, *, actor_id, expected_snapshot):
+        assert not plan_routes.db.session().in_transaction()
+        assert actor_id == 9
+        assert expected_snapshot == 'a' * 64
+
+    def deny(*args, **kwargs):
+        raise plan_routes.InventoryPublicationReviewDenied('internal detail')
+
+    monkeypatch.setattr(plan_routes, 'current_user', ReloadingActor())
+    monkeypatch.setattr(plan_routes, '_inventory_review_connection', lambda connection_id: SimpleNamespace(id=3))
+    monkeypatch.setattr(plan_routes, '_inventory_review_intent', lambda *args: object())
+    monkeypatch.setattr(plan_routes, 'validate_csrf', lambda value: None)
+    monkeypatch.setattr(plan_routes, 'record_inventory_review_request', record)
+    handler = unwrap(plan_routes.inventory_publication_review)
+    payload = {
+        'action': 'request',
+        'csrf_token': 'test',
+        'pod_cidr': '10.233.64.0/18',
+        'service_cidr': '10.233.0.0/18',
+        'snapshot': 'a' * 64,
+    }
+    headers = {'HX-Request': 'true', 'HX-Target': 'automation-inventory-request-3'}
+    with app.test_request_context(method='POST', data=payload, headers=headers):
+        success = handler(3)
+        assert 'Inventory review requested' in success
+        assert 'id="automation-inventory-request-3"' in success
+    monkeypatch.setattr(plan_routes, 'record_inventory_review_request', deny)
+    with app.test_request_context(method='POST', data=payload, headers=headers):
+        failure = handler(3)
+        assert 'Inventory review request not recorded' in failure
+        assert 'id="automation-inventory-request-3"' in failure
+        assert 'internal detail' not in failure
 
 
 def test_inventory_decision_http_uses_saved_scope_and_authenticated_checker(monkeypatch):
