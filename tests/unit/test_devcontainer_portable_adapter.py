@@ -462,9 +462,11 @@ def test_git_checkout_retains_cli_lf_with_windows_autocrlf(tmp_path):
         ['config', '--quiet'],
     ],
 )
-def test_compose_consumer_arguments_are_not_global_flags(monkeypatch, tmp_path, operation):
+@pytest.mark.parametrize('with_authority', [False, True])
+def test_compose_consumer_arguments_are_not_global_flags(monkeypatch, tmp_path, operation, with_authority):
     compose = TRANSPORT['compose']
     scope = compose.__globals__
+    monkeypatch.setitem(scope, 'issuer_authority_available', lambda project: project == PROJECT and with_authority)
     checkout = tmp_path / 'checkout'
     state = tmp_path / 'state'
     (state / PROJECT).mkdir(parents=True)
@@ -480,9 +482,12 @@ def test_compose_consumer_arguments_are_not_global_flags(monkeypatch, tmp_path, 
 
     def fake_call(command):
         assert command[:8] == ['docker', *args[:7]]
-        translated = command[8 : 8 + 2 * (len(TRANSPORT['FRAGMENTS']) + 1)]
-        assert translated[::2] == ['-f'] * (len(TRANSPORT['FRAGMENTS']) + 1)
+        file_count = len(TRANSPORT['FRAGMENTS']) + 1 + int(with_authority)
+        translated = command[8 : 8 + 2 * file_count]
+        assert translated[::2] == ['-f'] * file_count
         assert all(Path(path).is_file() for path in translated[1::2])
+        if with_authority:
+            assert json.loads(Path(translated[-1]).read_text()) == TRANSPORT['issuer_authority_fragment'](PROJECT)
         assert command[8 + len(translated) :] == [*profile, *operation]
         return 0
 
@@ -703,6 +708,7 @@ def test_portable_editor_build_scope_and_pending_admission():
         'resolver-execution-worker',
         'resolver-maintenance-worker',
         'beat',
+        'automation-worker',
     ]
     prefix = [*TRANSPORT['compose_prefix'](PROJECT), '--profile', 'operator-bootstrap']
     build = ['build', *services]
@@ -884,3 +890,94 @@ def test_historical_material_verification_precedes_worker_admission():
     pending = resume.split('require_portable_rebuild_pending', 1)[1].split('elif', 1)[0]
     assert pending.index('qualify_native_checkpoint_material') < pending.index('force-recreate')
     assert pending.index('PORTABLE_HISTORICAL_MATERIAL=PASS') < pending.index('verify_worker_replies')
+
+
+def test_local_automation_worker_is_native_bundle_opt_in():
+    native = ROOT / '.devcontainer/compose.fresh-native.yml'
+    worker = native.read_text().split('\n  automation-worker:\n', 1)
+    assert len(worker) == 2, 'native Compose bundle has no automation worker'
+    service = worker[1].split('\n  forecasting-worker:', 1)[0]
+    assert 'profiles: [local-automation]' in service
+    assert 'target: automation-worker' in service
+    assert 'AUTOMATION_EXECUTION_ENABLED: "false"' in service
+    assert 'source' not in service and '/var/run/docker.sock' not in service
+    assert service.count('- *redis-clients') == 1
+    assert 'automation-worker:' not in (ROOT / '.devcontainer/compose.devcontainer.yml').read_text()
+
+
+def test_fresh_bundle_builds_and_registers_automation_before_beat():
+    installer = (ROOT / 'scripts/devcontainer/fresh-install.sh').read_text()
+    lifecycle = (ROOT / 'scripts/devcontainer/lifecycle.sh').read_text()
+    resume = lifecycle.split('\n  resume)\n', 1)[1].split('\n    ;;', 1)[0]
+    assert '"${compose[@]}" automation-build' in installer
+    assert 'start_bundle_automation_worker' in resume
+    assert resume.index('start_bundle_automation_worker') < resume.index('verify_worker_replies')
+
+
+def test_issuer_authority_attachment_is_read_only_and_project_bound(model):
+    fragment = TRANSPORT['issuer_authority_fragment'](PROJECT)
+    name = PROJECT + '-issuer-authority'
+    assert fragment['volumes'] == {'kaori_issuer_authority': {'external': True, 'name': name}}
+    assert set(fragment['services']) == {'workspace', 'automation-worker'}
+    workspace = fragment['services']['workspace']
+    (mount,) = workspace['volumes']
+    assert mount == {
+        'type': 'volume',
+        'source': 'kaori_issuer_authority',
+        'target': '/run/kaori/issuer-authority',
+        'read_only': True,
+        'volume': {'nocopy': True},
+    }
+    model['services']['workspace']['volumes'].append(mount)
+    model['volumes'].update(fragment['volumes'])
+    result = TRANSPORT['workspace_model'](copy.deepcopy(model), PROJECT, SOURCE, WINDOWS, issuer_authority=True)
+    assert result['volumes']['kaori_issuer_authority']['name'] == name
+    assert mount in result['services']['workspace']['volumes']
+    with pytest.raises(ValueError):
+        TRANSPORT['workspace_model'](copy.deepcopy(model), PROJECT, SOURCE, WINDOWS)
+    for field, value in [('read_only', False), ('target', '/tmp/issuer-authority')]:
+        bad = copy.deepcopy(model)
+        bad['services']['workspace']['volumes'][-1][field] = value
+        with pytest.raises(ValueError):
+            TRANSPORT['workspace_model'](bad, PROJECT, SOURCE, WINDOWS, issuer_authority=True)
+    model['volumes']['kaori_issuer_authority']['name'] = 'foreign'
+    with pytest.raises(ValueError):
+        TRANSPORT['workspace_model'](model, PROJECT, SOURCE, WINDOWS, issuer_authority=True)
+
+
+@pytest.mark.parametrize('case', ['absent', 'qualified', 'foreign_label', 'driver_options', 'daemon_error'])
+def test_issuer_authority_discovery_requires_exact_operator_volume(monkeypatch, case):
+    import subprocess
+
+    name = PROJECT + '-issuer-authority'
+
+    def run(args, **kwargs):
+        if args[2] == 'ls':
+            return subprocess.CompletedProcess(
+                args, int(case == 'daemon_error'), name + '-other' if case == 'absent' else name, ''
+            )
+        return subprocess.CompletedProcess(
+            args,
+            0,
+            json.dumps(
+                [
+                    {
+                        'Name': name,
+                        'Driver': 'local',
+                        'Options': {'type': 'bind'} if case == 'driver_options' else None,
+                        'Labels': {
+                            'org.kaori.issuer-authority.project': 'foreign' if case == 'foreign_label' else PROJECT
+                        },
+                    }
+                ]
+            ),
+            '',
+        )
+
+    monkeypatch.setattr(subprocess, 'run', run)
+    discover = TRANSPORT['issuer_authority_available']
+    if case in ('absent', 'qualified'):
+        assert discover(PROJECT) is (case == 'qualified')
+    else:
+        with pytest.raises(ValueError):
+            discover(PROJECT)

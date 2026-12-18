@@ -376,9 +376,24 @@ prepare_frontend() {
 }
 
 # Observe worker replies before Beat is permitted to start.
+bundle_automation_container() {
+  docker_local ps -q --no-trunc --filter "label=com.docker.compose.project=$project" \
+    --filter 'label=com.docker.compose.service=automation-worker'
+}
+
 verify_worker_replies() {
+  local automation_id hostname
+  local -a args=()
+  automation_id=$(bundle_automation_container) || abort 'cannot inspect automation worker'
+  if [[ -n "$automation_id" ]]; then
+    [[ "$automation_id" =~ ^[a-f0-9]{64}$ ]] || abort 'ambiguous automation worker state'
+    hostname=$(docker_local inspect --format '{{.Config.Hostname}}' "$automation_id") ||
+      abort 'automation worker identity unavailable'
+    [[ "$hostname" =~ ^[a-zA-Z0-9][a-zA-Z0-9.-]{0,62}$ ]] || abort 'invalid automation worker hostname'
+    args=("automation@$hostname")
+  fi
   bash "$root/scripts/devcontainer/fresh-compose.sh" "$project" exec -T -u vscode workspace \
-    python -m scripts.devcontainer.worker_readiness
+    python -m scripts.devcontainer.worker_readiness "${args[@]}"
 }
 
 # Observe the complete running runtime without activation.

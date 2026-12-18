@@ -1,4 +1,4 @@
-from scripts.devcontainer.worker_readiness import all_workers_ready, wait_for_workers
+from scripts.devcontainer.worker_readiness import all_workers_ready, automation_worker_ready, wait_for_workers
 
 
 def replies(count=10):
@@ -32,3 +32,14 @@ def test_missing_worker_blocks_beat():
     assert not wait_for_workers(ping, delays.append)
     assert len(calls) == 12
     assert delays == [3] * 11
+
+
+def test_bundle_worker_must_answer_for_its_own_queue():
+    node = 'automation@bundle-worker'
+    ping = {node: {'ok': 'pong'}}
+    queues = {node: [{'name': 'automation'}]}
+    assert automation_worker_ready(node, ping, queues)
+    assert not automation_worker_ready(node, ping, {node: [{'name': 'inventory'}]})
+    assert not automation_worker_ready(node, ping, {node: queues[node] + [{'name': 'inventory'}]})
+    assert not automation_worker_ready(node, ping, {'automation@wrong': queues[node]})
+    assert not automation_worker_ready(node, None, queues)

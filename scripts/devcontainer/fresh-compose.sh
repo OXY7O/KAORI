@@ -27,12 +27,17 @@ fi
 # Reject Compose global flags that could escape the reviewed target.
 case "$1" in
   ps|exec|logs|config|up|stop|restart|run|start) ;;
+  automation-build)
+    [[ $# = 1 && -n "${KAORI_PORTABLE_PROJECT:-}" ]] ||
+      abort 'portable automation build requires the bound operator'
+    set -- build automation-worker
+    ;;
   editor-build)
     [[ $# = 1 && -n "${KAORI_PORTABLE_PROJECT:-}" ]] ||
       abort 'portable editor build requires the bound operator'
     set -- build workspace inventory-worker registry-security-worker maintenance-worker runtime-worker \
       validation-worker analytics-worker reports-worker forecasting-worker resolver-execution-worker \
-      resolver-maintenance-worker beat
+      resolver-maintenance-worker beat automation-worker
     ;;
   build)
     [[ $# = 1 && -n "${KAORI_PORTABLE_PROJECT:-}" ]] ||
@@ -62,6 +67,16 @@ elif [[ "$1" = stop || "$1" = restart || "$1" = start ]]; then
   for argument in "$@"; do
     if [[ "$argument" = secret-store || "$argument" = native-registration-proxy || "$argument" = native-checkpoint-proxy ]]; then
       profile=(--profile operator-bootstrap)
+      break
+    fi
+  done
+fi
+
+# Keep this consumer opt-in even when inspecting or building the normal fleet.
+if [[ "$1" = ps || "$1" = logs || "$1" = stop || "$1" = restart || "$1" = start || "$1" = exec ]]; then
+  for argument in "$@"; do
+    if [[ "$argument" = automation-worker ]]; then
+      profile=(--profile local-automation)
       break
     fi
   done

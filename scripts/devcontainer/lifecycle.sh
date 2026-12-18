@@ -289,7 +289,26 @@ ensure_quiescent() {
     abort 'database sessions remain; exclusive checkpoint not established'
 }
 
+start_bundle_automation_worker() {
+  local id
+  "${compose[@]}" up -d --no-deps "$@" automation-worker
+  id=$(bundle_automation_container) || abort 'cannot inspect bundled automation worker'
+  [[ "$id" =~ ^[a-f0-9]{64}$ ]] || abort 'expected one running automation worker'
+}
+
+stop_optional_automation_worker() {
+  # Some installed Development targets precede the bundled worker.
+  local active
+  active=$(docker_local ps -q --filter "label=com.docker.compose.project=$project" \
+    --filter 'label=com.docker.compose.service=automation-worker') || abort 'cannot inspect automation worker'
+  if [[ -n "$active" ]]; then
+    [[ "$active" =~ ^[a-f0-9]{12,64}$ ]] || abort 'ambiguous automation worker state'
+    "${compose[@]}" stop automation-worker
+  fi
+}
+
 stop_writers() {
+  stop_optional_automation_worker
   # Caller must drain pending jobs, disconnect editors and stop web first.
   # Stop Beat before workers; retain all data and do not remove containers.
   "${compose[@]}" stop beat
@@ -654,6 +673,7 @@ except Exception:
         abort 'source changed during dependency image build'
       begin_portable_rebuild
       "${compose[@]}" stop beat
+      stop_optional_automation_worker
       "${compose[@]}" stop workspace "${workers[@]:0:${#workers[@]}-1}"
       "${compose[@]}" up -d --no-deps --no-build --pull never --force-recreate workspace
       "${compose[@]}" up -d --no-deps --no-recreate secret-store
@@ -695,10 +715,12 @@ except Exception:
         qualify_native_checkpoint_material
         echo 'PORTABLE_HISTORICAL_MATERIAL=PASS; original provider and protected versions verified'
       fi
+      start_bundle_automation_worker --no-build --pull never --force-recreate
       "${compose[@]}" up -d --no-deps --no-build --pull never --force-recreate "${queue_workers[@]}"
       verify_worker_replies
       "${compose[@]}" up -d --no-deps --no-build --pull never --force-recreate beat
     elif [[ -f "$state/worker-recreate-pending" ]]; then
+      start_bundle_automation_worker --build --force-recreate
       "${compose[@]}" up -d --no-deps --build --force-recreate "${queue_workers[@]}"
       verify_worker_replies
       "${compose[@]}" up -d --no-deps --build --force-recreate beat
@@ -706,10 +728,12 @@ except Exception:
     elif portable_editor_refresh_required "$installed_sha" "$source_sha"; then
       # Bind-mounted application source changed; restart processes to load
       # it without rebuilding images, running migrations or restarting providers.
+      start_bundle_automation_worker --no-build --pull never --force-recreate
       "${compose[@]}" up -d --no-deps --no-build --pull never --force-recreate "${queue_workers[@]}"
       verify_worker_replies
       "${compose[@]}" up -d --no-deps --no-build --pull never --force-recreate beat
     else
+      start_bundle_automation_worker --no-recreate
       "${compose[@]}" up -d --no-deps --no-recreate "${queue_workers[@]}"
       verify_worker_replies
       "${compose[@]}" up -d --no-deps --no-recreate beat
@@ -835,7 +859,7 @@ with socket.socket() as listener:
     # Reject unexpected services; no cross-project or infrastructure changes.
     running=$(docker_local ps --format '{{.Label "com.docker.compose.service"}}' --filter "label=com.docker.compose.project=$project")
     while IFS= read -r service; do
-      case "$service" in ''|db|redis|secret-store|workspace|beat) continue ;; esac
+      case "$service" in ''|db|redis|secret-store|workspace|beat|automation-worker) continue ;; esac
       [[ " ${task_workers[*]} " = *" $service "* ]] || abort 'unexpected active service during configuration'
     done <<< "$running"
     "${compose[@]}" stop beat
@@ -847,26 +871,34 @@ with socket.socket() as listener:
         count=$((count+1))
       fi
     done
+    automation_id=$(bundle_automation_container) || abort 'cannot inspect automation worker'
+    expected_workers=10
+    if [[ -n "$automation_id" ]]; then
+      [[ "$automation_id" =~ ^[a-f0-9]{64}$ ]] || abort 'ambiguous automation worker state'
+      expected_workers=11
+    fi
     if [[ "$count" = 10 ]]; then
       running_id workspace >/dev/null
       "${compose[@]}" exec -T -u vscode workspace python -c '
+import sys
 from celery_worker import celery_app
 try:
     inspect = celery_app.control.inspect(timeout=5)
     replies = [inspect.active(), inspect.reserved(), inspect.scheduled()]
-    assert all(isinstance(r, dict) and len(r) == 10 and all(v == [] for v in r.values()) for r in replies)
+    assert all(isinstance(r, dict) and len(r) == int(sys.argv[1]) and all(v == [] for v in r.values()) for r in replies)
     assert all(set(r) == set(replies[0]) for r in replies)
 except Exception:
     raise SystemExit("ABORT: worker drain not verified; preserve pending configuration") from None
-print("CONFIG_WORKER_DRAIN=PASS 10/10")
-'
-    elif [[ "$count" = 0 && "$action" = config-rollback ]]; then
+print(f"CONFIG_WORKER_DRAIN=PASS {sys.argv[1]}/{sys.argv[1]}")
+' "$expected_workers"
+    elif [[ "$count" = 0 && "$expected_workers" = 10 && "$action" = config-rollback ]]; then
       echo 'CONFIG_WORKERS_STOPPED=PASS; operator must confirm broker and external writer exclusion'
     else
       abort 'partial worker availability; inspect before any further configuration recreation'
     fi
     # No automatic queue purge. Ready broker messages are not attested by
     # worker inspect; the explicit operator confirmation covers that boundary.
+    stop_optional_automation_worker
     "${compose[@]}" stop "${app_services[@]}"
     if [[ "$action" = config-rollback && "$candidate" != "$desired" ]]; then
       # Candidate was validated against the default non-secret profile.
@@ -885,6 +917,7 @@ print("CONFIG_WORKER_DRAIN=PASS 10/10")
     verify_app
     verify_registration
     verify_storage
+    start_bundle_automation_worker --no-recreate
     "${compose[@]}" up -d --no-deps --no-build --pull never --force-recreate "${task_workers[@]}"
     verify_worker_replies
     "${compose[@]}" up -d --no-deps --no-build --pull never --force-recreate beat

@@ -154,6 +154,8 @@ else
   compose=(bash "$root/scripts/devcontainer/fresh-compose.sh" "$project")
   running=$("${compose[@]}" ps --status running --services)
   ready=true
+  automation_id=$(bundle_automation_container) || abort 'cannot inspect bundled automation worker'
+  [[ "$automation_id" =~ ^[a-f0-9]{64}$ ]] || ready=false
   for service in db redis secret-store inventory-worker registry-security-worker maintenance-worker \
     validation-worker runtime-worker analytics-worker reports-worker forecasting-worker \
     resolver-execution-worker resolver-maintenance-worker beat; do
