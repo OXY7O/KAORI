@@ -812,6 +812,43 @@
                     {{ section_intro.render('Inventory Evidence', 'Check the proposed inventory, then review what KAORI has recorded.', 'automation-inventory-evidence-heading') }}
                     <section class="{{ section_card.shell_classes() }}"
                              aria-labelledby="automation-inventory-evidence-heading">
+                        {% if details.can_inventory and details.assets.fingerprint %}
+                            <details class="group border-b border-outline-subtle"
+                                     data-kaori-inventory-fingerprint>
+                                <summary class="flex cursor-pointer list-none items-center gap-3 px-5 py-3 hover:bg-surface-subtle focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 [&::-webkit-details-marker]:hidden">
+                                    <span class="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-kaori-soft text-kaori-primary"
+                                          aria-hidden="true">
+                                        <i data-lucide="fingerprint" class="h-4 w-4"></i>
+                                    </span>
+                                    <span class="min-w-0 flex-1">
+                                        <span class="block text-sm font-semibold text-content-primary">Inventory fingerprint</span>
+                                        <span class="mt-0.5 block text-xs text-content-secondary">Match this inventory to its review or Plan.</span>
+                                    </span>
+                                    <span class="flex shrink-0 items-center gap-1.5 text-xs font-medium text-content-secondary">
+                                        <span class="group-open:hidden">View SHA-256</span>
+                                        <span class="hidden group-open:inline">Hide SHA-256</span>
+                                        <i data-lucide="chevron-down"
+                                           class="h-4 w-4 transition-transform group-open:rotate-180"
+                                           aria-hidden="true"></i>
+                                    </span>
+                                </summary>
+                                <div class="px-5 pb-4 sm:pl-17" data-kaori-copy-root>
+                                    <div class="flex w-fit max-w-full flex-wrap items-center gap-2 rounded-lg border border-outline-subtle bg-surface-subtle p-2">
+                                        <code class="min-w-0 break-all px-2 font-mono text-xs leading-5 text-content-primary"
+                                              data-kaori-copy-source>{{ details.assets.fingerprint }}</code>
+                                        <button type="button"
+                                                class="{{ action_button.classes('secondary') }} shrink-0"
+                                                data-kaori-copy-button
+                                                data-copy-label="Copy"
+                                                data-copied-label="Copied"
+                                                aria-label="Copy inventory fingerprint">
+                                            <i data-lucide="copy" class="h-4 w-4" aria-hidden="true"></i>
+                                            <span data-kaori-copy-label aria-live="polite">Copy</span>
+                                        </button>
+                                    </div>
+                                </div>
+                            </details>
+                        {% endif %}
                         {% if details.can_inventory and details.inventory_preview_available %}
                             <div class="flex flex-col gap-3 border-b border-outline-subtle bg-surface-subtle px-5 py-4 sm:flex-row sm:items-center sm:justify-between"
                                  data-kaori-inventory-check>
@@ -827,7 +864,10 @@
                                     </div>
                                 </div>
                                 <a href="{{ url_for('platform_operations.infrastructure_automation_plan.inventory_preview', connection_id=details.connection.id) }}"
-                                   class="{{ action_button.classes('primary') }} shrink-0 self-start sm:self-auto">Check Inventory Configuration</a>
+                                   class="{{ action_button.classes('secondary') }} shrink-0 self-start sm:self-auto">
+                                    <i data-lucide="clipboard-check" class="h-4 w-4" aria-hidden="true"></i>
+                                    Check Inventory Configuration
+                                </a>
                             </div>
                         {% endif %}
                         <div class="grid gap-px bg-outline-subtle lg:grid-cols-2">
@@ -899,40 +939,6 @@
                                 </div>
                             </section>
                         </div>
-                        {% if details.can_inventory and details.assets.fingerprint %}
-                            <details class="group border-t border-outline-subtle"
-                                     data-kaori-inventory-fingerprint>
-                                <summary class="flex cursor-pointer list-none items-center gap-3 px-5 py-3 text-content-secondary hover:bg-surface-subtle focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 [&::-webkit-details-marker]:hidden">
-                                    <span class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-kaori-soft text-kaori-primary"
-                                          aria-hidden="true">
-                                        <i data-lucide="fingerprint" class="h-4 w-4"></i>
-                                    </span>
-                                    <span class="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1">
-                                        <span class="text-sm font-semibold text-content-primary">Inventory fingerprint</span>
-                                        <span class="rounded bg-surface-subtle px-1.5 py-0.5 font-mono text-xs text-content-secondary">SHA-256</span>
-                                    </span>
-                                    <i data-lucide="chevron-down"
-                                       class="h-4 w-4 shrink-0 transition-transform group-open:rotate-180"
-                                       aria-hidden="true"></i>
-                                </summary>
-                                <div class="px-5 pb-4 sm:pl-16" data-kaori-copy-root>
-                                    <p class="text-xs text-content-secondary">Compare this fingerprint with the one in the review or Plan.</p>
-                                    <div class="mt-2 flex flex-wrap items-center gap-2">
-                                        <code class="min-w-0 break-all rounded-md bg-surface-subtle px-3 py-2 font-mono text-xs text-content-primary"
-                                              data-kaori-copy-source>{{ details.assets.fingerprint }}</code>
-                                        <button type="button"
-                                                class="{{ action_button.classes('secondary') }} shrink-0"
-                                                data-kaori-copy-button
-                                                data-copy-label="Copy"
-                                                data-copied-label="Copied"
-                                                aria-label="Copy inventory fingerprint">
-                                            <i data-lucide="copy" class="h-4 w-4" aria-hidden="true"></i>
-                                            <span data-kaori-copy-label aria-live="polite">Copy</span>
-                                        </button>
-                                    </div>
-                                </div>
-                            </details>
-                        {% endif %}
                     </section>
                 {% elif active_tab == 'executions' %}
                     <div class="flex flex-wrap items-center justify-between gap-3">

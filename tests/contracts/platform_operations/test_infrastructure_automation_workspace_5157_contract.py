@@ -408,6 +408,10 @@ def test_tabs_preserve_scope_and_isolate_inventory_from_execution_history():
         restricted_inventory = render_template(PARTIAL, active_tab='inventory', **context)
     assert inventory.count('Check Inventory Configuration') == 1
     assert 'data-kaori-inventory-check' in inventory
+    assert inventory.index('data-kaori-inventory-fingerprint') < inventory.index('data-kaori-inventory-store-evidence')
+    check_action = inventory.split('data-kaori-inventory-check', 1)[1].split('Check Inventory Configuration', 1)[0]
+    assert 'data-lucide="clipboard-check"' in check_action.rsplit('<a ', 1)[1]
+    assert 'View SHA-256' in inventory
     fingerprint_panel = inventory.split('data-kaori-inventory-fingerprint', 1)[1]
     summary, disclosure = fingerprint_panel.split('</summary>', 1)
     assert 'Inventory fingerprint' in summary
