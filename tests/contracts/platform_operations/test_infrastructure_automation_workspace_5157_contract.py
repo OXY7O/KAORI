@@ -408,21 +408,20 @@ def test_tabs_preserve_scope_and_isolate_inventory_from_execution_history():
         restricted_inventory = render_template(PARTIAL, active_tab='inventory', **context)
     assert inventory.count('Check Inventory Configuration') == 1
     assert 'data-kaori-inventory-check' in inventory
-    assert inventory.index('data-kaori-inventory-fingerprint') < inventory.index('data-kaori-inventory-store-evidence')
-    check_action = inventory.split('data-kaori-inventory-check', 1)[1].split('Check Inventory Configuration', 1)[0]
-    assert 'data-lucide="clipboard-check"' in check_action.rsplit('<a ', 1)[1]
-    assert 'View SHA-256' in inventory
-    fingerprint_panel = inventory.split('data-kaori-inventory-fingerprint', 1)[1]
-    summary, disclosure = fingerprint_panel.split('</summary>', 1)
-    assert 'Inventory fingerprint' in summary
-    assert 'SHA-256' in summary
-    assert 'a' * 64 not in summary
-    assert 'data-kaori-copy-source' in disclosure
-    assert 'data-kaori-copy-button' in disclosure
-    assert 'aria-label="Copy inventory fingerprint"' in disclosure
-    assert 'a' * 64 in fingerprint_panel.split('</details>', 1)[0]
-    assert 'a' * 64 not in inventory.split('data-kaori-inventory-fingerprint', 1)[0]
-    assert inventory.index('Check Inventory Configuration') > inventory.index('automation-inventory-evidence-heading')
+    evidence_header = inventory.split('data-kaori-inventory-evidence-header', 1)[1].split('</header>', 1)[0]
+    assert 'Check Inventory Configuration' in evidence_header
+    assert 'data-lucide="clipboard-check"' in evidence_header
+    assert 'data-dialog-target="automation-inventory-fingerprint-11"' in evidence_header
+    assert 'a' * 64 not in evidence_header
+    assert 'View SHA-256' not in inventory
+    fingerprint_dialog = inventory.split('id="automation-inventory-fingerprint-11"', 1)[1].split('</dialog>', 1)[0]
+    assert 'data-kaori-native-dialog' in fingerprint_dialog
+    assert 'Inventory fingerprint' in fingerprint_dialog
+    assert 'SHA-256' in fingerprint_dialog
+    assert 'data-kaori-copy-source' in fingerprint_dialog
+    assert 'aria-label="Copy inventory fingerprint"' in fingerprint_dialog
+    assert 'a' * 64 in fingerprint_dialog
+    assert inventory.count('a' * 64) == 1
     assert 'Sign in again to check inventory configuration.' not in inventory
     assert '/platform-operations/infrastructure-automation/11/inventory-preview' in inventory
     assert 'Check Inventory Configuration' not in restricted_inventory

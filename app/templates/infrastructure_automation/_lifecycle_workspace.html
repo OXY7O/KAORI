@@ -809,67 +809,46 @@
                                                         per_page_param='asset_per_page') }}
                         {% endif %}
                     </section>
-                    {{ section_intro.render('Inventory Evidence', 'Check the proposed inventory, then review what KAORI has recorded.', 'automation-inventory-evidence-heading') }}
                     <section class="{{ section_card.shell_classes() }}"
                              aria-labelledby="automation-inventory-evidence-heading">
-                        {% if details.can_inventory and details.assets.fingerprint %}
-                            <details class="group border-b border-outline-subtle"
-                                     data-kaori-inventory-fingerprint>
-                                <summary class="flex cursor-pointer list-none items-center gap-3 px-5 py-3 hover:bg-surface-subtle focus-visible:outline focus-visible:outline-2 focus-visible:-outline-offset-2 [&::-webkit-details-marker]:hidden">
-                                    <span class="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-kaori-soft text-kaori-primary"
-                                          aria-hidden="true">
-                                        <i data-lucide="fingerprint" class="h-4 w-4"></i>
-                                    </span>
-                                    <span class="min-w-0 flex-1">
-                                        <span class="block text-sm font-semibold text-content-primary">Inventory fingerprint</span>
-                                        <span class="mt-0.5 block text-xs text-content-secondary">Match this inventory to its review or Plan.</span>
-                                    </span>
-                                    <span class="flex shrink-0 items-center gap-1.5 text-xs font-medium text-content-secondary">
-                                        <span class="group-open:hidden">View SHA-256</span>
-                                        <span class="hidden group-open:inline">Hide SHA-256</span>
-                                        <i data-lucide="chevron-down"
-                                           class="h-4 w-4 transition-transform group-open:rotate-180"
-                                           aria-hidden="true"></i>
-                                    </span>
-                                </summary>
-                                <div class="px-5 pb-4 sm:pl-17" data-kaori-copy-root>
-                                    <div class="flex w-fit max-w-full flex-wrap items-center gap-2 rounded-lg border border-outline-subtle bg-surface-subtle p-2">
-                                        <code class="min-w-0 break-all px-2 font-mono text-xs leading-5 text-content-primary"
-                                              data-kaori-copy-source>{{ details.assets.fingerprint }}</code>
-                                        <button type="button"
-                                                class="{{ action_button.classes('secondary') }} shrink-0"
-                                                data-kaori-copy-button
-                                                data-copy-label="Copy"
-                                                data-copied-label="Copied"
-                                                aria-label="Copy inventory fingerprint">
-                                            <i data-lucide="copy" class="h-4 w-4" aria-hidden="true"></i>
-                                            <span data-kaori-copy-label aria-live="polite">Copy</span>
-                                        </button>
-                                    </div>
+                        <header class="flex flex-wrap items-center justify-between gap-4 border-b border-outline-subtle bg-surface-subtle px-5 py-4"
+                                data-kaori-inventory-evidence-header>
+                            <div class="flex min-w-0 items-start gap-3">
+                                <span class="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-kaori-soft text-kaori-primary"
+                                      aria-hidden="true">
+                                    <i data-lucide="clipboard-check" class="h-5 w-5"></i>
+                                </span>
+                                <div class="min-w-0">
+                                    <h2 id="automation-inventory-evidence-heading"
+                                        class="text-base font-semibold text-content-primary">Inventory Evidence</h2>
+                                    <p class="mt-0.5 text-xs leading-5 text-content-secondary">Check host roles and network ranges without contacting hosts.</p>
                                 </div>
-                            </details>
-                        {% endif %}
-                        {% if details.can_inventory and details.inventory_preview_available %}
-                            <div class="flex flex-col gap-3 border-b border-outline-subtle bg-surface-subtle px-5 py-4 sm:flex-row sm:items-center sm:justify-between"
-                                 data-kaori-inventory-check>
-                                <div class="flex min-w-0 items-start gap-3">
-                                    <span class="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-outline-subtle bg-surface-card text-content-secondary">
-                                        <i data-lucide="clipboard-check" class="h-4 w-4" aria-hidden="true"></i>
-                                    </span>
-                                    <div class="min-w-0">
-                                        <h3 class="text-sm font-semibold text-content-primary">Configuration check</h3>
-                                        <p class="mt-1 text-xs leading-5 text-content-secondary">
-                                            Check host roles and Pod / Service CIDRs without contacting the hosts.
-                                        </p>
-                                    </div>
-                                </div>
-                                <a href="{{ url_for('platform_operations.infrastructure_automation_plan.inventory_preview', connection_id=details.connection.id) }}"
-                                   class="{{ action_button.classes('secondary') }} shrink-0 self-start sm:self-auto">
-                                    <i data-lucide="clipboard-check" class="h-4 w-4" aria-hidden="true"></i>
-                                    Check Inventory Configuration
-                                </a>
                             </div>
-                        {% endif %}
+                            {% if details.can_inventory and (details.assets.fingerprint or details.inventory_preview_available) %}
+                                <div class="flex flex-wrap items-center gap-2">
+                                    {% if details.assets.fingerprint %}
+                                        <button type="button"
+                                                class="{{ action_button.classes('secondary') }}"
+                                                data-kaori-dialog-open
+                                                data-dialog-target="automation-inventory-fingerprint-{{ details.connection.id }}"
+                                                aria-haspopup="dialog">
+                                            <i data-lucide="fingerprint" class="h-4 w-4" aria-hidden="true"></i>
+                                            Fingerprint
+                                        </button>
+                                    {% endif %}
+                                    {% if details.inventory_preview_available %}
+                                        <a href="{{ url_for('platform_operations.infrastructure_automation_plan.inventory_preview', connection_id=details.connection.id) }}"
+                                           class="{{ action_button.classes('secondary') }}"
+                                           data-kaori-inventory-check>
+                                            <i data-lucide="clipboard-check"
+                                               class="h-4 w-4 text-kaori-primary"
+                                               aria-hidden="true"></i>
+                                            Check Inventory Configuration
+                                        </a>
+                                    {% endif %}
+                                </div>
+                            {% endif %}
+                        </header>
                         <div class="grid gap-px bg-outline-subtle lg:grid-cols-2">
                             <section class="min-w-0 bg-surface-card" data-kaori-inventory-store-evidence>
                                 {% set inventory_store_status %}
@@ -883,13 +862,22 @@
                                         display="text") }}
                                     {% endif %}
                                 {% endset %}
-                                {{ integration_ui.section_header('database', 'Provider KV v2 Inventory Evidence', 'Committed provider readback and parser evidence.', action_html=inventory_store_status) }}
-                                <div class="px-5 py-4">
+                                <div class="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 px-5 pt-4">
+                                    <h3 class="flex items-center gap-2 text-sm font-semibold text-content-primary">
+                                        <i data-lucide="database"
+                                           class="h-4 w-4 text-kaori-primary"
+                                           aria-hidden="true"></i>
+                                        Provider inventory receipt
+                                    </h3>
+                                    {{ inventory_store_status }}
+                                </div>
+                                <div class="pb-4 pl-11 pr-5 pt-1">
                                     {% if not details.can_inventory %}
                                         <p class="text-xs text-content-secondary">Inventory view permission is required to review provider evidence.</p>
                                     {% elif details.inventory_store is defined and details.inventory_store %}
-                                        <p class="text-sm font-semibold text-content-primary">{{ 'No Provider Inventory Receipt' if details.inventory_store.state == 'not_recorded' else 'Provider Inventory Receipt' }}</p>
-                                        <p class="mt-1 text-xs leading-5 text-content-secondary">{{ details.inventory_store.description }}</p>
+                                        <p class="text-xs leading-5 text-content-secondary">
+                                            {{ 'No Provider Inventory Receipt' if details.inventory_store.state == 'not_recorded' else details.inventory_store.description }}
+                                        </p>
                                         {% if details.inventory_store.fingerprint %}
                                             <p class="mt-1 text-xs text-content-muted">
                                                 {{ details.inventory_store.provider_label }} · Readback SHA256
@@ -899,8 +887,7 @@
                                             <p class="mt-1 text-xs text-content-muted">Observed {{ details.inventory_store.observed_at }} · Historical receipt only</p>
                                         {% endif %}
                                     {% else %}
-                                        <p class="text-sm font-semibold text-content-primary">No Provider Inventory Receipt</p>
-                                        <p class="mt-1 text-xs leading-5 text-content-secondary">Qualified provider KV v2 readback has not been recorded.</p>
+                                        <p class="text-xs leading-5 text-content-secondary">No Provider Inventory Receipt</p>
                                     {% endif %}
                                     {% if details.can_inventory and details.inventory_store and details.inventory_store.state != 'not_recorded' %}
                                         <p class="mt-2 text-xs text-content-muted">Historical evidence does not establish SSH trust or execution authority.</p>
@@ -918,8 +905,16 @@
                                         {{ integration_status("unknown", "Not Recorded", display="text") }}
                                     {% endif %}
                                 {% endset %}
-                                {{ integration_ui.section_header('boxes', 'Kubernetes Cluster Associations', 'Committed canonical cluster bindings.', action_html=association_status) }}
-                                <div class="px-5 py-4">
+                                <div class="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 px-5 pt-4">
+                                    <h3 class="flex items-center gap-2 text-sm font-semibold text-content-primary">
+                                        <i data-lucide="boxes"
+                                           class="h-4 w-4 text-kaori-primary"
+                                           aria-hidden="true"></i>
+                                        Kubernetes cluster associations
+                                    </h3>
+                                    {{ association_status }}
+                                </div>
+                                <div class="pb-4 pl-11 pr-5 pt-1">
                                     {% if not details.can_inventory %}
                                         <p class="text-xs text-content-secondary">Inventory view permission is required to read bound Kubernetes cluster identities.</p>
                                     {% elif details.cluster_bindings %}
@@ -933,13 +928,15 @@
                                             {% endfor %}
                                         </ul>
                                     {% else %}
-                                        <p class="text-sm font-semibold text-content-primary">No Cluster Associations</p>
-                                        <p class="mt-1 text-xs leading-5 text-content-secondary">Verified Kubernetes clusters appear here after canonical binding is recorded.</p>
+                                        <p class="text-xs leading-5 text-content-secondary">No Cluster Associations</p>
                                     {% endif %}
                                 </div>
                             </section>
                         </div>
                     </section>
+                    {% if details.can_inventory and details.assets.fingerprint %}
+                        {% include "infrastructure_automation/_inventory_fingerprint_dialog.html" %}
+                    {% endif %}
                 {% elif active_tab == 'executions' %}
                     <div class="flex flex-wrap items-center justify-between gap-3">
                         {{ section_intro.render('Runs & Evidence', 'Canonical JobExecution records for the selected connection.') }}
