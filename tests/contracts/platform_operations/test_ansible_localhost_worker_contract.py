@@ -252,6 +252,10 @@ def test_worker_artifact_candidate_is_read_only_and_distinguishes_digest_authori
     assert '--severity HIGH,CRITICAL --scanners vuln' in artifact_job
     assert '--format spdx-json' in artifact_job
     assert 'registry_manifest_digest:null' in artifact_job
+    assert '      - requirements/kubespray-apply-worker.txt' in workflow
+    assert "assert version('ansible') == '12.3.0'" in artifact_job
+    assert 'ansible_distribution:"12.3.0"' in artifact_job
+    assert 'docker run --rm --network none --entrypoint python kaori-automation-worker:preflight' in artifact_job
     for flag in (
         'publication_authorized',
         'runtime_activation_authorized',
