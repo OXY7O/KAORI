@@ -647,13 +647,7 @@
                         </section>
                     </section>
                 {% elif active_tab == 'inventory' %}
-                    <div class="flex flex-wrap items-end justify-between gap-3">
-                        {{ section_intro.render('Hosts & Inventories', 'Review registered Linux hosts and their intended inventory roles.', 'automation-hosts-heading') }}
-                        {% if details.can_inventory and details.inventory_preview_available %}
-                            <a href="{{ url_for('platform_operations.infrastructure_automation_plan.inventory_preview', connection_id=details.connection.id) }}"
-                               class="{{ action_button.classes('secondary') }}">Check Inventory Configuration</a>
-                        {% endif %}
-                    </div>
+                    {{ section_intro.render('Hosts & Inventories', 'Review registered Linux hosts and their intended inventory roles.', 'automation-hosts-heading') }}
                     <section id="infrastructure-automation-assets"
                              class="{{ table_ui.block_classes() }}"
                              aria-label="Host Registry">
@@ -815,7 +809,15 @@
                                                         per_page_param='asset_per_page') }}
                         {% endif %}
                     </section>
-                    {{ section_intro.render('Inventory Evidence', 'Review committed provider receipts and canonical cluster associations.', 'automation-inventory-evidence-heading') }}
+                    <div class="flex flex-wrap items-end justify-between gap-3">
+                        {{ section_intro.render('Inventory Evidence', 'Check inventory configuration and review provider receipts and cluster associations.', 'automation-inventory-evidence-heading') }}
+                        {% if details.can_inventory and details.inventory_preview_available %}
+                            <a href="{{ url_for('platform_operations.infrastructure_automation_plan.inventory_preview', connection_id=details.connection.id) }}"
+                               class="{{ action_button.classes('secondary') }}">Check Inventory Configuration</a>
+                        {% elif details.can_inventory and details.inventory_preview_sign_in_required %}
+                            <p class="text-sm text-content-secondary">Sign in again to check inventory configuration.</p>
+                        {% endif %}
+                    </div>
                     <section class="{{ section_card.shell_classes() }}"
                              aria-labelledby="automation-inventory-evidence-heading">
                         {% if details.can_inventory and details.assets.fingerprint %}

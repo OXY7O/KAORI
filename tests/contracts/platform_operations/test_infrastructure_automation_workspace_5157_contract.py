@@ -405,7 +405,12 @@ def test_tabs_preserve_scope_and_isolate_inventory_from_execution_history():
         executions = render_template(PARTIAL, active_tab='executions', **context)
         details['inventory_preview_available'] = False
         restricted_inventory = render_template(PARTIAL, active_tab='inventory', **context)
+        details['inventory_preview_sign_in_required'] = True
+        stale_inventory = render_template(PARTIAL, active_tab='inventory', **context)
     assert inventory.count('Check Inventory Configuration') == 1
+    assert inventory.index('Check Inventory Configuration') > inventory.index('automation-inventory-evidence-heading')
+    assert 'Sign in again to check inventory configuration.' in stale_inventory
+    assert '/11/inventory-preview' not in stale_inventory
     assert '/platform-operations/infrastructure-automation/11/inventory-preview' in inventory
     assert 'Check Inventory Configuration' not in restricted_inventory
     assert 'Check Inventory Configuration' not in executions
