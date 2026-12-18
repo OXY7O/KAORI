@@ -55,6 +55,8 @@
                     <input type="hidden" name="review_request" value="{{ decision_request }}">
                     <button type="submit" class="{{ action_button.classes('primary') }}">Approve Inventory Review</button>
                 </form>
+            {% elif review_snapshot and review_status not in ('pending', 'reviewed', 'changed') and review_sign_in_required %}
+                <p class="text-sm text-content-secondary">Configuration checked. Sign in again only if you want to request a review.</p>
             {% elif review_snapshot and review_status not in ('pending', 'reviewed', 'changed') %}
                 <form action="{{ url_for('platform_operations.infrastructure_automation_plan.inventory_publication_review', connection_id=connection_id) }}"
                       method="post">

@@ -289,15 +289,17 @@ def inventory_preview(connection_id: int) -> ResponseReturnValue:
     """Render an in-memory source-only inventory check, never a persisted receipt."""
     if not local_security_review_enabled():
         abort(404)
-    if not login_fresh() or not has_recent_kaori_admission(current_user, now=datetime.now(UTC)):
-        abort(403)
+    review_sign_in_required = not (login_fresh() and has_recent_kaori_admission(current_user, now=datetime.now(UTC)))
     connection = get_enrollment_connection(connection_id)
     if connection is None or not is_source_only_inventory_preparation(connection):
         abort(404)
     preview = error = review_snapshot = review_status = None
     pod_cidr = service_cidr = ''
     decision_request = None
-    if request.method == 'GET' and is_local_break_glass(current_user):
+    if request.method == 'GET' and is_local_break_glass(current_user) and review_sign_in_required:
+        if 'request_event' in request.args:
+            error = 'Sign in again to review this inventory request.'
+    if request.method == 'GET' and is_local_break_glass(current_user) and not review_sign_in_required:
         try:
             event_arg = request.args.get('request_event')
             if event_arg is not None and re.fullmatch(r'[1-9][0-9]{0,17}', event_arg) is None:
@@ -363,6 +365,7 @@ def inventory_preview(connection_id: int) -> ResponseReturnValue:
         review_snapshot=review_snapshot,
         review_status=review_status,
         decision_request=decision_request,
+        review_sign_in_required=review_sign_in_required,
     )
 
 

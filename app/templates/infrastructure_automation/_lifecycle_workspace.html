@@ -812,7 +812,7 @@
                     {{ section_intro.render('Inventory Evidence', 'Check the proposed inventory, then review what KAORI has recorded.', 'automation-inventory-evidence-heading') }}
                     <section class="{{ section_card.shell_classes() }}"
                              aria-labelledby="automation-inventory-evidence-heading">
-                        {% if details.can_inventory and (details.inventory_preview_available or details.inventory_preview_sign_in_required) %}
+                        {% if details.can_inventory and details.inventory_preview_available %}
                             <div class="flex flex-col gap-3 border-b border-outline-subtle bg-surface-subtle px-5 py-4 sm:flex-row sm:items-center sm:justify-between"
                                  data-kaori-inventory-check>
                                 <div class="flex min-w-0 items-start gap-3">
@@ -826,12 +826,8 @@
                                         </p>
                                     </div>
                                 </div>
-                                {% if details.inventory_preview_available %}
-                                    <a href="{{ url_for('platform_operations.infrastructure_automation_plan.inventory_preview', connection_id=details.connection.id) }}"
-                                       class="{{ action_button.classes('primary') }} shrink-0 self-start sm:self-auto">Check Inventory Configuration</a>
-                                {% else %}
-                                    <p class="text-xs leading-5 text-content-secondary">Sign in again to check inventory configuration.</p>
-                                {% endif %}
+                                <a href="{{ url_for('platform_operations.infrastructure_automation_plan.inventory_preview', connection_id=details.connection.id) }}"
+                                   class="{{ action_button.classes('primary') }} shrink-0 self-start sm:self-auto">Check Inventory Configuration</a>
                             </div>
                         {% endif %}
                         <div class="grid gap-px bg-outline-subtle lg:grid-cols-2">

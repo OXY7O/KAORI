@@ -406,8 +406,6 @@ def test_tabs_preserve_scope_and_isolate_inventory_from_execution_history():
         executions = render_template(PARTIAL, active_tab='executions', **context)
         details['inventory_preview_available'] = False
         restricted_inventory = render_template(PARTIAL, active_tab='inventory', **context)
-        details['inventory_preview_sign_in_required'] = True
-        stale_inventory = render_template(PARTIAL, active_tab='inventory', **context)
     assert inventory.count('Check Inventory Configuration') == 1
     assert 'data-kaori-inventory-check' in inventory
     fingerprint_panel = inventory.split('data-kaori-inventory-fingerprint', 1)[1]
@@ -415,8 +413,7 @@ def test_tabs_preserve_scope_and_isolate_inventory_from_execution_history():
     assert 'a' * 64 in fingerprint_panel.split('</details>', 1)[0]
     assert 'a' * 64 not in inventory.split('data-kaori-inventory-fingerprint', 1)[0]
     assert inventory.index('Check Inventory Configuration') > inventory.index('automation-inventory-evidence-heading')
-    assert 'Sign in again to check inventory configuration.' in stale_inventory
-    assert '/11/inventory-preview' not in stale_inventory
+    assert 'Sign in again to check inventory configuration.' not in inventory
     assert '/platform-operations/infrastructure-automation/11/inventory-preview' in inventory
     assert 'Check Inventory Configuration' not in restricted_inventory
     assert 'Check Inventory Configuration' not in executions
@@ -764,8 +761,10 @@ def test_inventory_preview_uses_config_only(monkeypatch):
     conn = SimpleNamespace(id=11)
     monkeypatch.setattr(plan_routes, 'local_security_review_enabled', lambda: True)
     monkeypatch.setattr(plan_routes, 'login_fresh', lambda: True)
-    monkeypatch.setattr(plan_routes, 'current_user', SimpleNamespace(id=9))
-    monkeypatch.setattr(plan_routes, 'has_recent_kaori_admission', lambda *args, **kwargs: True)
+    actor = SimpleNamespace(id=9, auth_source='database', is_super_admin=False)
+    monkeypatch.setattr(plan_routes, 'current_user', actor)
+    monkeypatch.delenv('KAORI_LOCAL_INVENTORY_PROVIDER_ID', raising=False)
+    monkeypatch.setattr(plan_routes, 'has_recent_kaori_admission', lambda *args, **kwargs: False)
     monkeypatch.setattr(plan_routes, 'get_enrollment_connection', lambda connection_id: conn)
     monkeypatch.setattr(plan_routes, 'is_source_only_inventory_preparation', lambda connection: connection is conn)
     monkeypatch.setattr(plan_routes, 'validate_csrf', lambda value: None)
@@ -778,6 +777,8 @@ def test_inventory_preview_uses_config_only(monkeypatch):
 
     monkeypatch.setattr(plan_routes, 'preview_inventory_configuration', preview)
     handler = unwrap(plan_routes.inventory_preview)
+    with app.test_request_context(method='GET'):
+        assert handler(11)['preview'] is None
     payload = {'csrf_token': 'test', 'pod_cidr': '10.233.64.0/18', 'service_cidr': '10.233.0.0/18'}
     with app.test_request_context(method='POST', data={**payload, 'publish': 'true'}):
         with pytest.raises(HTTPException) as denied:
@@ -785,7 +786,19 @@ def test_inventory_preview_uses_config_only(monkeypatch):
         assert denied.value.code == 400
     assert calls == []
     with app.test_request_context(method='POST', data=payload):
-        assert handler(11)['preview'] == {'control_planes': 1, 'workers': 2}
+        result = handler(11)
+        assert result['preview'] == {'control_planes': 1, 'workers': 2}
+        assert result['review_sign_in_required'] is True
+    actor.is_super_admin = True
+    with app.test_request_context('/inventory-preview?request_event=7', method='GET'):
+        result = handler(11)
+        assert result['error'] == 'Sign in again to review this inventory request.'
+        assert result['decision_request'] is None
+    for action in (plan_routes.inventory_publication_review, plan_routes.inventory_publication_decision):
+        with app.test_request_context(method='POST', data=payload):
+            with pytest.raises(HTTPException) as denied:
+                unwrap(action)(11)
+            assert denied.value.code == 403
     assert calls == [{'connection': conn, 'pod_cidr': payload['pod_cidr'], 'service_cidr': payload['service_cidr']}]
 
 

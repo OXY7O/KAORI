@@ -137,9 +137,7 @@ def index() -> ResponseReturnValue:
             and local_security_review_enabled()
             and is_source_only_inventory_preparation(details['connection'])
         ):
-            fresh = login_fresh() and has_recent_kaori_admission(current_user, now=datetime.now(UTC))
-            details['inventory_preview_available'] = fresh
-            details['inventory_preview_sign_in_required'] = not fresh
+            details['inventory_preview_available'] = True
     if tab == 'lifecycle' and details is not None:
         details['issuer_setup_available'] = issuer_setup_entry()
         issuer_scope = local_issuer_setup_review_scope()
