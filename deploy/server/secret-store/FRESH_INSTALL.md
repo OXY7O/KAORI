@@ -17,7 +17,19 @@ Two explicit modes exist. The original `fresh` path remains ENV-compatible for e
 
 Run `./kaori install --project kaori-dev-fresh-local --port 5500` from a virgin Linux/WSL checkout in a private, non-recorded interactive terminal. The fresh CLI initializes OpenBao, presents only the five recovery shares on a private terminal for independent custody, and unseals using three shares in memory. The initial root token is passed only through stdin to the startup provisioner and registration bootstrap; it is never displayed or saved. The installer selects the independently provisioned native certificate Proxy, revokes the initial root token after canonical registration, and verifies registration again before starting workers. Native identity and recovery qualification remain pending. Interrupted initial authority handoff requires independent recovery, not a normal token prompt. Existing legacy installations are not silently migrated. Progress and a non-secret summary are displayed; the local web process remains foreground. Use `./kaori status` for inspection, `./kaori doctor` in a second terminal for native status, worker ping, Beat container and HTTP readiness, and `./kaori resume` for an installed boundary. An interrupted initialization with lost transient authority requires independent recovery. Status uses target-scoped Compose inspection. Doctor holds the global lifecycle lock and a shared target lock, verifies the private native registration Proxy using the existing operator job, and stops its owned Proxy before checking workers and HTTP readiness. Foreground web holds a shared target lock; all other lifecycle actions require exclusive access. Doctor refuses pending transactions or existing operator services. Doctor verifies ten unique worker pong replies. Beat container presence is not scheduler execution proof. A failed or interrupted bootstrap attempt must be reviewed; it is never silently rerun. No source switching, automatic reset, unattended trust initialization, or production support. Actual CLI install/UAT is pending.
 
-### VS Code native editor handoff — preliminary contributor UAT
+#The local native installer prepares the Kubespray Ed25519 Transit key and adds
+read-only access to its exact metadata path to the existing checkpoint
+operator identity. It does not grant signing, key administration, mount
+administration, or policy administration to that identity. No second operator
+token is needed. Server bootstrap policies are unchanged. This step does not
+issue signed deployment evidence or authorize Kubespray execution.
+
+An existing local target must use its approved native OpenBao administrator
+or recovery process to reconcile the previous, exact checkpoint policy in
+place. Do not reinitialize the store or replace a custom policy. An ordinary
+operator token cannot update its own permissions.
+
+## VS Code native editor handoff — preliminary contributor UAT
 
 From a separate clean Linux/WSL filesystem checkout, with a private interactive
 terminal and host UID/GID 1000, run:
