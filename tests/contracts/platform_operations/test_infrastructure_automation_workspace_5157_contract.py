@@ -383,6 +383,7 @@ def test_tabs_preserve_scope_and_isolate_inventory_from_execution_history():
             'is_empty': True,
             'state': 'blocked',
             'rows': [],
+            'fingerprint': 'a' * 64,
             'pagination': pagination_payload(build_pagination_window(total_items=0)),
         },
         'inventory_store': {'state': 'not_recorded', 'description': 'No provider receipt.', 'fingerprint': None},
@@ -408,6 +409,11 @@ def test_tabs_preserve_scope_and_isolate_inventory_from_execution_history():
         details['inventory_preview_sign_in_required'] = True
         stale_inventory = render_template(PARTIAL, active_tab='inventory', **context)
     assert inventory.count('Check Inventory Configuration') == 1
+    assert 'data-kaori-inventory-check' in inventory
+    fingerprint_panel = inventory.split('data-kaori-inventory-fingerprint', 1)[1]
+    assert 'View inventory fingerprint' in fingerprint_panel
+    assert 'a' * 64 in fingerprint_panel.split('</details>', 1)[0]
+    assert 'a' * 64 not in inventory.split('data-kaori-inventory-fingerprint', 1)[0]
     assert inventory.index('Check Inventory Configuration') > inventory.index('automation-inventory-evidence-heading')
     assert 'Sign in again to check inventory configuration.' in stale_inventory
     assert '/11/inventory-preview' not in stale_inventory
