@@ -33,6 +33,33 @@ def all_workers_ready(replies: object) -> bool:
     return len(names) == 10
 
 
+def development_worker_replies(
+    replies: object, get_queues: Callable[[str], object], expected_automation_node: str | None = None
+) -> list[dict] | None:
+    """Keep the ordinary ten-worker gate; admit only one verified optional automation worker."""
+    if not isinstance(replies, list) or len(replies) not in (10, 11):
+        return None
+    automation = [
+        (name, reply)
+        for reply in replies
+        if isinstance(reply, dict)
+        for name in reply
+        if isinstance(name, str) and name.startswith('automation@')
+    ]
+    if not automation:
+        return replies if expected_automation_node is None and all_workers_ready(replies) else None
+    if len(automation) != 1:
+        return None
+
+    node, reply = automation[0]
+    if not node.removeprefix('automation@') or expected_automation_node not in (None, node):
+        return None
+    ordinary = [item for item in replies if item is not reply]
+    if not all_workers_ready(ordinary) or reply != {node: {'ok': 'pong'}}:
+        return None
+    return ordinary if automation_worker_ready(node, reply, get_queues(node)) else None
+
+
 def wait_for_workers(ping: Callable[[], object], pause: Callable[[float], None] = time.sleep) -> bool:
     for attempt in range(12):
         if all_workers_ready(ping()):
@@ -47,24 +74,22 @@ def main() -> int:
 
     automation_node = sys.argv[1] if len(sys.argv) == 2 else None
 
+    admitted_count = 0
+
+    def get_queues(node: str) -> object:
+        return celery_app.control.inspect(destination=[node], timeout=5).active_queues()
+
     def ping() -> object:
+        nonlocal admitted_count
         replies = celery_app.control.ping(timeout=5)
-        if automation_node is None:
-            return replies
-        if not isinstance(replies, list):
-            return None
-        automation_replies = [r for r in replies if isinstance(r, dict) and automation_node in r]
-        if len(automation_replies) != 1:
-            return None
-        inspector = celery_app.control.inspect(destination=[automation_node], timeout=5)
-        if not automation_worker_ready(automation_node, automation_replies[0], inspector.active_queues()):
-            return None
-        return [reply for reply in replies if reply is not automation_replies[0]]
+        ordinary = development_worker_replies(replies, get_queues, automation_node)
+        admitted_count = len(replies) if ordinary is not None else 0
+        return ordinary
 
     if not wait_for_workers(ping):
         print('WORKER_ADMISSION=FAIL; Beat remains stopped; inspect worker health')
         return 1
-    print('WORKER_ADMISSION=PASS 11/11' if automation_node else 'WORKER_ADMISSION=PASS 10/10')
+    print(f'WORKER_ADMISSION=PASS {admitted_count}/{admitted_count}')
     return 0
 
 
