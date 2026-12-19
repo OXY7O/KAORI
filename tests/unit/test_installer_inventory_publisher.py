@@ -39,12 +39,40 @@ def test_existing_target_reports_unconfigured_and_preserves_installation():
     assert result['reinstall_initiated'] is False
 
 
-def test_only_expected_read_only_web_mounts_count_and_never_admit_publish():
+def test_web_mounts_alone_do_not_establish_a_running_writer():
     mounts = [{'Destination': target, 'Type': 'bind', 'RW': False} for target in check.WEB_MOUNTS]
     docs = [service('workspace', mounts=mounts), service('secret-store'), service('automation-worker', image=PIN)]
-    assert check.review_project(PROJECT, docs)['status'] == 'verify_native_enrollment'
+    assert check.review_project(PROJECT, docs)['status'] == 'publisher_not_running'
     assert check.review_project(PROJECT, docs)['publish_authorized'] is False
     mounts[0]['RW'] = True
+    assert check.review_project(PROJECT, docs)['status'] == 'publisher_mount_unsafe'
+
+
+def test_running_writer_must_have_exact_isolated_mounts_before_enrollment_readback():
+    web = [{'Destination': target, 'Type': 'bind', 'RW': False} for target in check.WEB_MOUNTS]
+    socket = '/run/kaori/inventory-publication'
+    files = [
+        '/run/kaori/inventory-publication-authority',
+        '/run/kaori/inventory-publication-identity/publisher.pem',
+        '/run/kaori/inventory-database/postgresql-runtime.json',
+        '/run/kaori/inventory-provider-ca.crt',
+        '/run/kaori/postgres-ca.crt',
+    ]
+    writer = [{'Destination': target, 'Type': 'bind', 'RW': False} for target in files]
+    writer.append({'Destination': socket, 'Type': 'bind', 'RW': True})
+    docs = [
+        service('workspace', mounts=web),
+        service('secret-store'),
+        service('automation-worker', image=PIN),
+        service('native-inventory-publisher', mounts=writer),
+    ]
+    result = check.review_project(PROJECT, docs)
+    assert result['status'] == 'verify_native_enrollment'
+    assert result['publish_authorized'] is False
+    docs[0]['Mounts'].append(writer[1])
+    assert check.review_project(PROJECT, docs)['status'] == 'publisher_mount_unsafe'
+    docs[0]['Mounts'].pop()
+    docs[3]['Mounts'].pop()
     assert check.review_project(PROJECT, docs)['status'] == 'publisher_mount_unsafe'
 
 

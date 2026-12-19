@@ -10,8 +10,18 @@ from typing import Any
 
 LOCAL_PROJECT = re.compile(r'kaori-dev-fresh-[a-z0-9][a-z0-9-]{0,23}')
 WORKER = re.compile(r'ghcr\.io/oxy7o/kaori-automation-worker@sha256:[a-f0-9]{64}')
-WEB_MOUNTS = {'/run/kaori/inventory-publication-authority', '/run/kaori/inventory-publication'}
-SERVICES = {'workspace', 'automation-worker', 'secret-store'}
+SOCKET = '/run/kaori/inventory-publication'
+WEB_MOUNTS = {'/run/kaori/inventory-publication-authority', SOCKET}
+WRITER_SERVICE = 'native-inventory-publisher'
+WRITER_PRIVATE_MOUNTS = {
+    '/run/kaori/inventory-publication-identity/publisher.pem',
+    '/run/kaori/inventory-database/postgresql-runtime.json',
+}
+WRITER_READ_ONLY = (WEB_MOUNTS - {SOCKET}) | WRITER_PRIVATE_MOUNTS | {
+    '/run/kaori/inventory-provider-ca.crt',
+    '/run/kaori/postgres-ca.crt',
+}
+SERVICES = {'workspace', 'automation-worker', 'secret-store', WRITER_SERVICE}
 # Never fetch Config.Env, host mount sources, or runtime logs.
 INSPECT_FORMAT = (
     '{"Config":{"Labels":{{json .Config.Labels}},"Image":{{json .Config.Image}}},'
@@ -42,14 +52,32 @@ def review_project(project: str, documents: list[dict[str, Any]]) -> dict[str, s
     worker_pinned = WORKER.fullmatch(worker.get('Config', {}).get('Image', '')) is not None
     store_running = store.get('State', {}).get('Running') is True
     mounts = [m for m in web.get('Mounts', ()) if m['Destination'] in WEB_MOUNTS]
+    writer = services.get(WRITER_SERVICE, {})
+    private_dirs = {path.rsplit('/', 1)[0] for path in WRITER_PRIVATE_MOUNTS}
+    misplaced_material = any(
+        any(m['Destination'] == path or m['Destination'].startswith(path + '/') for path in private_dirs)
+        for name, service in services.items()
+        if name != WRITER_SERVICE
+        for m in service.get('Mounts', ())
+    )
+    writer_mounts = [m for m in writer.get('Mounts', ()) if m.get('Type') != 'tmpfs']
+    writer_by_target = {m['Destination']: m for m in writer_mounts}
     if web.get('State', {}).get('Running') is not True or not store_running or not worker_running or not worker_pinned:
         status = 'runtime_not_ready'
-    elif any(m.get('RW') is not False or m.get('Type') != 'bind' for m in mounts) or len(mounts) > len(
-        {m['Destination'] for m in mounts}
-    ):
+    elif misplaced_material or any(m.get('RW') is not False or m.get('Type') != 'bind' for m in mounts) or len(
+        mounts
+    ) > len({m['Destination'] for m in mounts}):
         status = 'publisher_mount_unsafe'
     elif {m['Destination'] for m in mounts} != WEB_MOUNTS:
         status = 'publisher_not_configured'
+    elif writer.get('State', {}).get('Running') is not True:
+        status = 'publisher_not_running'
+    elif (
+        set(writer_by_target) != WRITER_READ_ONLY | {SOCKET}
+        or len(writer_by_target) != len(writer_mounts)
+        or any(m.get('Type') != 'bind' or m.get('RW') is not (path == SOCKET) for path, m in writer_by_target.items())
+    ):
+        status = 'publisher_mount_unsafe'
     else:
         status = 'verify_native_enrollment'
     return {

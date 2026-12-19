@@ -56,6 +56,35 @@ caller still owns its installation and connection locks, identity/credential
 resolution, and committing the verified receipt to KAORI. A policy installed
 with the earlier shape must not be overwritten or treated as equivalent.
 
+## Existing Dev Container: diagnose in place, do not reinstall
+
+Run `./kaori inventory-publisher-check --project EXISTING_LOCAL_PROJECT` from
+the checkout that owns the target. The command reads container metadata only;
+it does not read tokens, enroll a writer, change the target, or admit Publish.
+
+| Result | Official next action |
+| --- | --- |
+| `runtime_not_ready` | Correct the named target's runtime readiness first. Do not initialize an existing OpenBao. |
+| `publisher_not_configured` | The web wiring is missing. Preserve the installation; verify that the target supports an enrollment and activation procedure before changing Compose. |
+| `publisher_not_running` | Web mounts are present, but the separate writer is not running. Reconcile prior deployment and enrollment receipts before starting it. |
+| `publisher_mount_unsafe` | Stop activation; reconcile mount scope with the reviewed overlay. Do not move publisher credentials to web or the worker. |
+| `verify_native_enrollment` | Runtime wiring looks compatible. Verify the exact OpenBao role and policy by readback; this result does not grant Publish. |
+
+The currently shipped mutating enrollment command accepts only an independently
+qualified native UAT bundle. It does **not** accept an existing Dev Container.
+Keep the Dev Container and its data in place; do not use reinstall, the initial
+root token, unseal shares, routine operator credentials, fresh review requests,
+or the recovery verification command as an enrollment workaround. A fresh
+install alone does not create the publisher. Bootstrap/recovery, service
+enrollment, and browser Publish have separate guarantees.
+
+After a supported enrollment and activation have been verified, submit one
+fresh inventory review from the UI and have a different authorized reviewer
+approve it. Publish as the requester, verify the OpenBao KV v2 version-one
+readback and KAORI receipt, then verify the Ansible parser separately. Ordinary
+operators must not enter or transport provider tokens. This procedure does not
+authorize SSH or Apply.
+
 ## Isolated UAT invocation
 
 A trusted deployment operator stages `inventory-enrollment-admission.json`
