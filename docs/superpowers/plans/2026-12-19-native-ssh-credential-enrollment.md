@@ -27,3 +27,12 @@ Local verification: 52 focused tests passed across enrollment, inventory
 publisher, native credential reader and metadata collector; native smoke,
 Ruff and shell syntax passed. Next: installer-owned invocation, lock and
 approval evidence, metadata collection and independent UI scope review.
+
+## Installer wiring checkpoint
+
+The native UAT CLI now invokes the signed intake through the existing
+lifecycle lock and a dedicated read-only Compose job. A pending marker fences
+uncertain outcomes. Qualification uses synthetic signed intake and transient
+tokens on a disposable OpenBao only. The independent custody producer and
+metadata collection/UI scope remain follow-on integration; no actual
+credential was used. See [the installer contract](../../../deploy/server/secret-store/SSH_ENROLLMENT.md).

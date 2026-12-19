@@ -187,6 +187,7 @@ def enroll_ssh_credential(
     load_payload: Callable[[], dict[str, str]],
     authority_current: Callable[[], bool],
     verify_existing: bool = False,
+    transport: native.KV2HTTPTransport | None = None,
 ) -> SSHEnrollmentReceipt:
     """Use one qualified destination. The deployment caller owns lock and audit.
 
@@ -204,7 +205,10 @@ def enroll_ssh_credential(
             or hmac.compare_digest(writer_token, verifier_token)
         ):
             raise _deny()
-        transport = native._transport(scope.cluster_id)
+        if transport is None:
+            transport = native._transport(scope.cluster_id)
+        elif transport.endpoint != native.ENDPOINT or transport.namespace:
+            raise _deny()
         native._require_current_cluster(transport, cluster_id=scope.cluster_id)
         qualified = []
         try:

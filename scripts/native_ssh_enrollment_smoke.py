@@ -1,6 +1,14 @@
+import base64
+import contextlib
+import io
+import json
 import os
+import sys
 import time
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
 from uuid import uuid4
 
 import requests
@@ -15,6 +23,7 @@ from app.bootstrap.ssh_credential_enrollment import (
 )
 from app.common.secret_provider_contracts import SecretProviderError
 from app.integrations.secrets_management.secrets_pki.providers.ssh_credential_material import SCHEMA
+from scripts import ssh_native_enrollment as installer
 
 os.environ['APP_ENV'] = 'development'
 os.environ['INTEGRATION_OPENBAO_ALLOWED_ORIGINS'] = 'https://secret-store:8200'
@@ -120,3 +129,74 @@ with app.app_context():
 print(
     'PASS: OpenBao 2.7.3 TLS, CAS v1, verification-only repeat, existing-create refusal, exact scope, retirement, metadata cannot read key'
 )
+
+# Exercise the signed installer process using a second synthetic record. The
+# private intake is mounted only in this disposable runner's tmpfs.
+# Reuse the nonroot workspace image; the real installer job's UID is tested
+# separately. This fixture overrides only the operator UID check.
+with (
+    patch.object(installer, '_installer_operator', return_value=True),
+    TemporaryDirectory(prefix='ssh-intake-') as location,
+):
+    intake = Path(location)
+    installer._BASE = intake
+    release = 'ghcr.io/oxy7o/kaori@sha256:' + 'a' * 64
+    target = 'kaori-app-uat-ssh-smoke'
+    source = 'b' * 40
+    signer = Ed25519PrivateKey.generate()
+    record_id = str(uuid4())
+    now = datetime.now(UTC)
+    approved = json.dumps(
+        {
+            'schema': installer.SCHEMA,
+            'target': target,
+            'source': source,
+            'image': release,
+            'cluster': cluster,
+            'record': record_id,
+            'mode': 'create',
+            'username': payload['username'],
+            'requester': 'synthetic-custodian',
+            'checker': 'synthetic-checker',
+            'public_key_sha256': installer.public_key_sha256(key.public_key()),
+            'issued_at': now.isoformat(),
+            'expires_at': (now + timedelta(seconds=150)).isoformat(),
+        },
+        sort_keys=True,
+        separators=(',', ':'),
+    ).encode('ascii')
+    scoped = enrollment_policies(SSHEnrollmentScope(cluster, record_id, now + timedelta(seconds=150)))
+    for policy_name, acl in scoped.values():
+        request('PUT', 'sys/policies/acl/' + policy_name, {'policy': acl})
+    writer, verifier = [token(scoped[operation][0]) for operation in ('writer', 'verifier')]
+    for name, raw in {
+        'admission.json': json.dumps(
+            {
+                'admission': base64.b64encode(approved).decode(),
+                'signature': base64.b64encode(signer.sign(approved)).decode(),
+            }
+        ).encode(),
+        'reviewer.pub': signer.public_key().public_bytes(
+            serialization.Encoding.PEM,
+            serialization.PublicFormat.SubjectPublicKeyInfo,
+        ),
+        'tokens': (writer + '\n' + verifier + '\n').encode(),
+        'credential': payload['private_key'].encode(),
+    }.items():
+        with (intake / name).open('xb') as file:
+            os.fchmod(file.fileno(), 0o600)
+            file.write(raw)
+    os.environ['APP_ENV'] = 'production'
+    os.environ['KAORI_SERVER_NATIVE_TARGET'] = target
+    with contextlib.redirect_stdout(io.StringIO()) as output:
+        sys.argv = ['ssh_native_enrollment', 'check', target, source, release, cluster]
+        installer.main()
+    observed_record, admitted_digest, mode = output.getvalue().split()
+    assert observed_record == record_id and mode == 'create'
+    with contextlib.redirect_stdout(io.StringIO()) as output:
+        sys.argv = ['ssh_native_enrollment', 'enroll', target, source, release, cluster, admitted_digest]
+        installer.main()
+    assert output.getvalue().strip() == 'NATIVE_SSH_READBACK=PASS version=1 tokens=retired execution=denied'
+    for used in (writer, verifier):
+        request('GET', 'auth/token/lookup-self', token=used, statuses=(403,))
+    print('PASS: signed native installer intake, exact key, verified version and retired task identities')

@@ -1,0 +1,217 @@
+"""Signed exact-candidate SSH intake for the private native installer job."""
+
+from __future__ import annotations
+
+import base64
+import hmac
+import json
+import os
+import re
+import stat
+import sys
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from hashlib import sha256
+from pathlib import Path
+
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
+
+from app.bootstrap import ssh_credential_enrollment as enrollment
+from app.common.secret_provider_contracts import SecretProviderError
+from app.integrations.secrets_management.secrets_pki.providers.kv2_http import KV2HTTPTransport, KV2TransportPolicy
+from app.integrations.secrets_management.secrets_pki.providers.ssh_credential_material import SCHEMA as KEY_SCHEMA
+
+SCHEMA = 'kaori.ssh.native_enrollment.admission.v1'
+_MAX_ADMISSION = 16384
+_BASE = Path('/run/kaori/ssh-enrollment')
+
+
+@dataclass(frozen=True, slots=True)
+class Admission:
+    scope: enrollment.SSHEnrollmentScope
+    mode: str
+    username: str
+    fingerprint: str
+
+
+def _deny() -> SecretProviderError:
+    return SecretProviderError('Native SSH installer intake denied; reconcile pending evidence before retry.')
+
+
+def _unique(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    result: dict[str, object] = {}
+    for name, value in pairs:
+        if name in result:
+            raise _deny()
+        result[name] = value
+    return result
+
+
+def public_key_sha256(key: Ed25519PublicKey) -> str:
+    return sha256(key.public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)).hexdigest()
+
+
+def parse_admission(
+    raw: bytes, public_key: bytes, *, target: str, source: str, image: str, cluster: str, now: datetime
+) -> Admission:
+    try:
+        if not 0 < len(raw) <= _MAX_ADMISSION or not raw.isascii():
+            raise _deny()
+        packet = json.loads(raw, object_pairs_hook=_unique)
+        if not isinstance(packet, dict) or set(packet) != {'admission', 'signature'}:
+            raise _deny()
+        payload = base64.b64decode(packet['admission'], validate=True)
+        signature = base64.b64decode(packet['signature'], validate=True)
+        key = serialization.load_pem_public_key(public_key)
+        if not isinstance(key, Ed25519PublicKey):
+            raise _deny()
+        key.verify(signature, payload)
+        values = json.loads(payload, object_pairs_hook=_unique)
+        if (
+            not isinstance(values, dict)
+            or set(values)
+            != {
+                'schema',
+                'target',
+                'source',
+                'image',
+                'cluster',
+                'record',
+                'mode',
+                'username',
+                'public_key_sha256',
+                'requester',
+                'checker',
+                'issued_at',
+                'expires_at',
+            }
+            or not all(isinstance(value, str) for value in values.values())
+            or values['schema'] != SCHEMA
+            or re.fullmatch(r'kaori-app-uat-[a-z0-9]+(?:-[a-z0-9]+)*', target) is None
+            or re.fullmatch(r'[a-f0-9]{40}', source) is None
+            or re.fullmatch(r'ghcr\.io/oxy7o/kaori@sha256:[a-f0-9]{64}', image) is None
+            or tuple(values[field] for field in ('target', 'source', 'image', 'cluster'))
+            != (target, source, image, cluster)
+            or values['mode'] not in ('create', 'verify')
+            or re.fullmatch(r'[a-z_][a-z0-9_-]{0,30}', values['username']) is None
+            or values['username'] == 'root'
+            or re.fullmatch(r'[a-f0-9]{64}', values['public_key_sha256']) is None
+            or any(re.fullmatch(r'[a-z0-9][a-z0-9_.-]{0,63}', values[p]) is None for p in ('requester', 'checker'))
+            or values['requester'] == values['checker']
+        ):
+            raise _deny()
+        opened = datetime.fromisoformat(values['issued_at'])
+        deadline = datetime.fromisoformat(values['expires_at'])
+        if any(
+            value.utcoffset() != timedelta(0) for value in (now, opened, deadline)
+        ) or not opened <= now < deadline <= opened + timedelta(minutes=5):
+            raise _deny()
+        scope = enrollment.SSHEnrollmentScope(cluster, values['record'], deadline)
+        enrollment.enrollment_policies(scope)
+        return Admission(scope, values['mode'], values['username'], values['public_key_sha256'])
+    except Exception:
+        raise _deny() from None
+
+
+def read_private_file(path: Path, max_size: int) -> bytes:
+    """Read one fixed installer bind, rejecting links, devices and foreign ownership."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK)
+        with os.fdopen(fd, 'rb') as stream:
+            before = os.fstat(fd)
+            if (
+                not stat.S_ISREG(before.st_mode)
+                or before.st_uid != os.geteuid()
+                or before.st_nlink != 1
+                or stat.S_IMODE(before.st_mode) != 0o600
+                or not 0 < before.st_size <= max_size
+            ):
+                raise _deny()
+            raw = stream.read(max_size + 1)
+            after = os.fstat(fd)
+            if len(raw) != before.st_size or (before.st_size, before.st_mtime_ns, before.st_ctime_ns) != (
+                after.st_size,
+                after.st_mtime_ns,
+                after.st_ctime_ns,
+            ):
+                raise _deny()
+            return raw
+    except (OSError, ValueError):
+        raise _deny() from None
+
+
+def matching_credential(admission: Admission, raw: bytes) -> dict[str, str]:
+    try:
+        private = serialization.load_ssh_private_key(raw, password=None)
+        if not isinstance(private, Ed25519PrivateKey) or not hmac.compare_digest(
+            public_key_sha256(private.public_key()), admission.fingerprint
+        ):
+            raise _deny()
+        return {'schema': KEY_SCHEMA, 'username': admission.username, 'private_key': raw.decode('ascii')}
+    except Exception:
+        raise _deny() from None
+
+
+def _installer_operator() -> bool:
+    return os.geteuid() == 0
+
+
+def main() -> None:
+    try:
+        if (
+            len(sys.argv) not in (6, 7)
+            or not _installer_operator()
+            or os.getenv('APP_ENV') != 'production'
+            or os.getenv('KAORI_SERVER_NATIVE_TARGET') != sys.argv[2]
+        ):
+            raise _deny()
+        action, target, source, image, cluster = sys.argv[1:6]
+        if (action, len(sys.argv)) not in (('check', 6), ('enroll', 7)):
+            raise _deny()
+
+        def read_admission() -> tuple[Admission, str]:
+            packet = read_private_file(_BASE / 'admission.json', _MAX_ADMISSION)
+            pin = read_private_file(_BASE / 'reviewer.pub', 4096)
+            return (
+                parse_admission(
+                    packet, pin, target=target, source=source, image=image, cluster=cluster, now=datetime.now(UTC)
+                ),
+                sha256(packet).hexdigest(),
+            )
+
+        review, digest = read_admission()
+        if action == 'check':
+            print(f'{review.scope.record_id} {digest} {review.mode}')
+            return
+        if not hmac.compare_digest(digest, sys.argv[6]):
+            raise _deny()
+        tokens = read_private_file(_BASE / 'tokens', 8200).decode('ascii').splitlines()
+        if len(tokens) != 2:
+            raise _deny()
+        transport = KV2HTTPTransport(
+            endpoint=enrollment.native.ENDPOINT,
+            policy=KV2TransportPolicy(
+                provider_label='OpenBao',
+                allowed_origins_env='INTEGRATION_OPENBAO_ALLOWED_ORIGINS',
+                ca_bundle_env='INTEGRATION_OPENBAO_CA_BUNDLE',
+            ),
+        )
+        result = enrollment.enroll_ssh_credential(
+            review.scope,
+            writer_token=tokens[0],
+            verifier_token=tokens[1],
+            load_payload=lambda: matching_credential(review, read_private_file(_BASE / 'credential', 16384)),
+            authority_current=lambda: read_admission() == (review, digest),
+            verify_existing=review.mode == 'verify',
+            transport=transport,
+        )
+        if result.record_id != review.scope.record_id or result.version != 1 or result.execution_authorized:
+            raise _deny()
+        print('NATIVE_SSH_READBACK=PASS version=1 tokens=retired execution=denied')
+    except Exception:
+        raise SystemExit(str(_deny())) from None
+
+
+if __name__ == '__main__':
+    main()
