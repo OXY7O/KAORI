@@ -83,3 +83,14 @@ again. An uncertain response is not retried automatically.
 The listener, admission mount and independent credential resolution still have
 to be started by the installation operator. Do not configure the listener
 inside Flask or give the web or shared worker access to the publisher credential.
+
+The application image packages `python -m scripts.inventory_native_publish`.
+The independent deployment job supplies the admitted read-only intent and
+scope (provider ID and the two canonical CIDRs), a dedicated read-only
+workload key, the approved OpenBao CA, production runtime configuration, and
+a persistent 0750 publisher-owned socket directory shared with the web
+group. The process accepts one connection, creates an exclusive durable
+attempt marker, exchanges a snapshot-bound JWT directly with OpenBao,
+commits the exact readback, and confirms token retirement before replying.
+No browser or shared worker receives any token or key. Preserve the marker
+after an uncertain outcome and verify the native audit and committed receipt.

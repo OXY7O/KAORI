@@ -40,7 +40,8 @@ class Provider:
         self.policy = {
             'policy': 'path "auth/token/lookup-self" { capabilities = ["read"] }\n'
             f'path "{REF.path.removeprefix("/v1/")}" {{ capabilities = ["create", "read"] }}\n'
-            f'path "sys/policies/acl/{NAME}" {{ capabilities = ["read"] }}'
+            f'path "sys/policies/acl/{NAME}" {{ capabilities = ["read"] }}\n'
+            'path "auth/token/revoke-self" { capabilities = ["update"] }'
         }
         self.on_missing = lambda: None
         self.readback = stored_document(REF, INVENTORY)

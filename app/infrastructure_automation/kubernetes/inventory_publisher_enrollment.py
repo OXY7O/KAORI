@@ -22,6 +22,7 @@ def render_enrolled_publisher_policy(reference: InventoryStoreReference) -> str:
     name = inventory_publisher_policy_name(reference)
     return render_inventory_publication_policy(reference) + (
         f'\npath "sys/policies/acl/{name}" {{ capabilities = ["read"] }}'
+        '\npath "auth/token/revoke-self" { capabilities = ["update"] }'
     )
 
 

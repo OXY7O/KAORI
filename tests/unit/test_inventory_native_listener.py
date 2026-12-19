@@ -1,0 +1,117 @@
+"""A native publisher listener only accepts a separately admitted one-shot job."""
+
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
+
+import pytest
+
+from app.infrastructure_automation.kubernetes.inventory_publication_handoff import PublicationIntent
+from scripts import inventory_native_publish as listener
+
+NOW = datetime.now(UTC)
+INTENT = PublicationIntent(
+    'c4aaae88-0a9c-49d8-95a3-a38b48f46763',
+    'c4aaae88-0a9c-49d8-95a3-a38b48f46762',
+    3,
+    4,
+    5,
+    1001,
+    1002,
+    'a' * 64,
+    NOW + timedelta(minutes=2),
+)
+
+
+def test_scope_cannot_be_substituted_or_expanded():
+    data = {
+        'operation': INTENT.operation,
+        'provider_id': 12,
+        'pod_cidr': '10.233.64.0/18',
+        'service_cidr': '10.233.0.0/18',
+    }
+    assert listener.parse_scope(INTENT, data).connection_id == INTENT.connection
+    for invalid in (
+        data | {'operation': INTENT.cluster},
+        data | {'provider_id': True},
+        data | {'mount': 'wrong'},
+        data | {'pod_cidr': '10.233.64.10/18'},
+        data | {'service_cidr': '10.233.64.0/18'},
+    ):
+        with pytest.raises(ValueError):
+            listener.parse_scope(INTENT, invalid)
+
+
+def test_socket_does_not_retire_independently_owned_or_replaced_endpoints(tmp_path):
+    socket_path = tmp_path / 'publisher.sock'
+    socket_path.write_text('existing', encoding='utf-8')
+    info = socket_path.lstat()
+    listener.remove_bound_socket(socket_path, (info.st_dev, info.st_ino))
+    assert socket_path.read_text(encoding='utf-8') == 'existing'
+
+
+def test_start_denies_missing_or_expired_authority_before_any_listener(monkeypatch):
+    for approved in (None, replace(INTENT, expires=NOW - timedelta(seconds=1))):
+        monkeypatch.setattr(listener.handoff, 'intent', lambda value=approved: value)
+        monkeypatch.setattr(listener.os, 'geteuid', lambda: INTENT.writer_uid)
+        monkeypatch.setenv('APP_ENV', 'production')
+        monkeypatch.setattr(listener, 'launch', lambda *_: pytest.fail('listener started without current authority'))
+        with pytest.raises(SystemExit, match='Inventory publication not confirmed'):
+            listener.main()
+
+
+def test_failed_commit_retires_scoped_token_without_sending_success(monkeypatch):
+    seen = []
+    monkeypatch.setattr(
+        listener, 'publish_inventory_for_admitted_peer', lambda *a, **k: (_ for _ in ()).throw(RuntimeError())
+    )
+    monkeypatch.setattr(listener, 'acquire', lambda *a: (object(), 'test-token'))
+    monkeypatch.setattr(listener, 'retire', lambda *a: seen.append('retired'))
+    scope = SimpleNamespace()
+    with pytest.raises(RuntimeError):
+        listener.publish_once(INTENT, scope, object())
+    assert seen == ['retired']
+
+
+def test_snapshot_login_uses_signed_claims_and_exact_mount(monkeypatch):
+    import base64
+    import json
+
+    from cryptography.hazmat.primitives import hashes
+    from cryptography.hazmat.primitives.asymmetric import padding, rsa
+
+    key = rsa.generate_private_key(public_exponent=65537, key_size=3072)
+    monkeypatch.setattr(listener, '_protected_runtime_key', lambda *_: key)
+    monkeypatch.setattr(listener.handoff, 'intent', lambda: INTENT)
+    monkeypatch.setattr(listener.operator.native, '_require_current_cluster', lambda *args, **kw: None)
+    scope = listener.parse_scope(
+        INTENT,
+        {
+            'operation': INTENT.operation,
+            'provider_id': 12,
+            'pod_cidr': '10.233.64.0/18',
+            'service_cidr': '10.233.0.0/18',
+        },
+    )
+
+    def request(path, *, method, payload):
+        assert (path, method) == (f'/v1/auth/kaori-inv-4-{"a" * 32}-jwt/login', 'POST')
+        assert payload['role'] == 'publisher'
+        header, body, signature = payload['jwt'].split('.')
+        signature_bytes = base64.urlsafe_b64decode(signature + '=' * (-len(signature) % 4))
+        key.public_key().verify(signature_bytes, f'{header}.{body}'.encode(), padding.PKCS1v15(), hashes.SHA256())
+        claims = json.loads(base64.urlsafe_b64decode(body + '=' * (-len(body) % 4)))
+        assert claims['kaori_cluster'] == INTENT.cluster
+        assert claims['kaori_inventory'] == INTENT.fingerprint
+        assert claims['exp'] - claims['iat'] <= 30
+        return 200, {
+            'auth': {
+                'client_token': 'test-publisher',
+                'lease_duration': 30,
+                'policies': ['kaori-inventory-publish-4-' + INTENT.fingerprint],
+            }
+        }
+
+    transport = SimpleNamespace(endpoint=listener.operator.native.ENDPOINT, namespace='', _request=request)
+    enrollment, token = listener.acquire(INTENT, scope, transport)
+    assert token == 'test-publisher' and enrollment.reference.fingerprint == INTENT.fingerprint
