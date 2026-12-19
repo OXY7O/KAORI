@@ -416,6 +416,8 @@ def test_tabs_preserve_scope_and_isolate_inventory_from_execution_history():
     assert 'text-kaori-primary' not in evidence_header.split('data-kaori-inventory-check', 1)[1]
     check_dialog = inventory.split('id="automation-inventory-check-11"', 1)[1].split('</dialog>', 1)[0]
     assert 'hx-target="#automation-inventory-check-content-11"' in check_dialog
+    assert 'hx-target="#automation-inventory-publication-status-content-11"' in evidence_header
+    assert 'id="automation-inventory-publication-status-content-11"' in inventory
     assert 'name="pod_cidr"' in check_dialog and 'name="service_cidr"' in check_dialog
     body, footer = check_dialog.split('<footer', 1)
     assert 'id="automation-inventory-check-form-11"' in body
@@ -1105,3 +1107,50 @@ def test_inventory_decision_http_uses_saved_scope_and_authenticated_checker(monk
     with app.test_request_context(method='POST', data=fields):
         assert handler(3).status_code == 302
     assert calls == [((intent,), {'actor_id': 9, 'expected_request': token})]
+
+
+def test_inventory_publication_status_modal_is_evidence_only(monkeypatch):
+    from inspect import unwrap
+
+    from app.infrastructure_automation import plan_routes
+
+    app = create_app('testing')
+    connection = SimpleNamespace(id=11)
+    intent = object()
+    monkeypatch.setattr(plan_routes, 'local_security_review_enabled', lambda: True)
+    monkeypatch.setattr(plan_routes, 'current_user', SimpleNamespace(id=9))
+    monkeypatch.setattr(plan_routes, 'get_enrollment_connection', lambda connection_id: connection)
+    monkeypatch.setattr(plan_routes, 'is_source_only_inventory_preparation', lambda selected: selected is connection)
+    monkeypatch.setattr(
+        plan_routes,
+        'inventory_review_status_inputs',
+        lambda connection_id, *, viewer_id: (12, '10.233.64.0/18', '10.233.0.0/18'),
+        raising=False,
+    )
+    monkeypatch.setattr(plan_routes, '_inventory_review_intent', lambda *args: intent)
+    monkeypatch.setattr(
+        plan_routes,
+        'inventory_review_status',
+        lambda selected, *, viewer_id, expected_event_id: (
+            'reviewed' if (selected, viewer_id, expected_event_id) == (intent, 9, 12) else 'changed'
+        ),
+    )
+    monkeypatch.setattr(
+        plan_routes,
+        'committed_inventory_receipt_review',
+        lambda selected: SimpleNamespace(state='not_recorded', parser_verified=False),
+        raising=False,
+    )
+    assert hasattr(plan_routes, 'inventory_publication_status')
+    handler = unwrap(plan_routes.inventory_publication_status)
+    assert 'POST' not in next(
+        rule.methods for rule in app.url_map.iter_rules() if rule.endpoint.endswith('.inventory_publication_status')
+    )
+    headers = {'HX-Request': 'true', 'HX-Target': 'automation-inventory-publication-status-content-11'}
+    with app.test_request_context(headers=headers):
+        html = handler(11)
+    assert 'Snapshot reviewed' in html
+    assert 'Receipt not recorded' in html
+    assert 'Separate publication authority required' in html
+    assert '<form' not in html and 'hx-post' not in html
+    assert '10.233.' not in html

@@ -837,6 +837,18 @@
                                         </button>
                                     {% endif %}
                                     {% if details.inventory_preview_available %}
+                                        {% set publication_status_id = 'automation-inventory-publication-status-' ~ details.connection.id %}
+                                        <button type="button"
+                                                class="{{ table_ui.action_classes() }} shrink-0 whitespace-nowrap"
+                                                data-kaori-dialog-open
+                                                data-dialog-target="{{ publication_status_id }}"
+                                                aria-haspopup="dialog"
+                                                hx-get="{{ url_for('platform_operations.infrastructure_automation_plan.inventory_publication_status', connection_id=details.connection.id) }}"
+                                                hx-target="#automation-inventory-publication-status-content-{{ details.connection.id }}"
+                                                hx-swap="innerHTML">
+                                            <i data-lucide="database" class="h-4 w-4" aria-hidden="true"></i>
+                                            Publication Status
+                                        </button>
                                         <button type="button"
                                                 class="{{ table_ui.action_classes() }} shrink-0 whitespace-nowrap"
                                                 data-kaori-inventory-check
@@ -940,6 +952,7 @@
                     {% endif %}
                     {% if details.can_inventory and details.inventory_preview_available %}
                         {% include "infrastructure_automation/_inventory_check_dialog.html" %}
+                        {% include "infrastructure_automation/_inventory_publication_status_dialog.html" %}
                     {% endif %}
                     {% if review_event and details.inventory_preview_available %}
                         {% include "infrastructure_automation/_inventory_review_dialog.html" %}

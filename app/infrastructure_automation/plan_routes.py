@@ -27,11 +27,13 @@ from app.infrastructure_automation.issuer_setup_review import record_setup_revie
 from app.infrastructure_automation.kubernetes.inventory_document import is_source_only_inventory_preparation
 from app.infrastructure_automation.kubernetes.inventory_publication_audit import (
     inventory_review_status,
+    inventory_review_status_inputs,
     pending_inventory_review_inputs,
     record_inventory_review_decision,
     record_inventory_review_request,
 )
 from app.infrastructure_automation.kubernetes.inventory_publication_review import InventoryPublicationReviewDenied
+from app.infrastructure_automation.kubernetes.inventory_receipt import committed_inventory_receipt_review
 from app.infrastructure_automation.kubernetes.inventory_store import (
     LocalInventoryStoreIntent,
     plan_inventory_store,
@@ -178,6 +180,42 @@ def _inventory_review_intent(
     ):
         raise InventoryPublicationReviewDenied('An exact internal OpenBao cluster is required.')
     return LocalInventoryStoreIntent(connection.id, provider_id, row.cluster_id, mount, pod_cidr, service_cidr)
+
+
+@bp.get('/<int:connection_id>/inventory-publication-status')
+@permission_required('integrations.manage')
+@permission_required('inventory.view')
+def inventory_publication_status(connection_id: int) -> ResponseReturnValue:
+    """Show review and historical OpenBao receipt without a writable operation."""
+    if not local_security_review_enabled():
+        abort(404)
+    if not is_htmx_request() or htmx_target() != f'automation-inventory-publication-status-content-{connection_id}':
+        abort(400)
+    connection = get_enrollment_connection(connection_id)
+    if connection is None or not is_source_only_inventory_preparation(connection):
+        abort(404)
+    status = None
+    receipt_state = 'unavailable'
+    parser_verified = False
+    actor_id = int(current_user.id)
+    try:
+        snapshot = inventory_review_status_inputs(connection_id, viewer_id=actor_id)
+        if snapshot is not None:
+            event_id, pod_cidr, service_cidr = snapshot
+            intent = _inventory_review_intent(connection, pod_cidr, service_cidr)
+            status = inventory_review_status(intent, viewer_id=actor_id, expected_event_id=event_id)
+        receipt = committed_inventory_receipt_review(connection)
+        receipt_state, parser_verified = receipt.state, receipt.parser_verified
+    except (InventoryPublicationReviewDenied, SecretProviderError, SQLAlchemyError, ValueError):
+        status = 'unavailable'
+    finally:
+        db.session.rollback()
+    return render_template(
+        'infrastructure_automation/_inventory_publication_status.html',
+        review_status=status,
+        receipt_state=receipt_state,
+        parser_verified=parser_verified,
+    )
 
 
 @bp.post('/<int:connection_id>/inventory-publication-review')

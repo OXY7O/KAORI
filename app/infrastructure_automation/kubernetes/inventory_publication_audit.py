@@ -171,11 +171,40 @@ def pending_inventory_review_inputs(
     return pod_cidr, service_cidr, fingerprint
 
 
-def inventory_review_status(intent: LocalInventoryStoreIntent, *, viewer_id: int) -> str | None:
+def inventory_review_status_inputs(connection_id: int, *, viewer_id: int) -> tuple[int, str, str] | None:
+    """Retrieve snapshot inputs only for its maker or a current local Super Admin."""
+    event = _latest(connection_id, lock=False)
+    if event is None or event.action not in (_REQUESTED, _REVIEWED):
+        return None
+    record = event.metadata_json
+    if not isinstance(record, dict):
+        return None
+    maker_id = record.get('requester_id')
+    viewer = _read_actor(viewer_id)
+    if (
+        type(maker_id) is not int
+        or maker_id <= 0
+        or viewer is None
+        or (viewer_id != maker_id and not (viewer.auth_source == 'database' and viewer.is_super_admin is True))
+    ):
+        return None
+    pod_cidr, service_cidr = record.get('pod_cidr'), record.get('service_cidr')
+    if not isinstance(pod_cidr, str) or not 1 <= len(pod_cidr) <= 18:
+        return None
+    if not isinstance(service_cidr, str) or not 1 <= len(service_cidr) <= 18:
+        return None
+    return event.id, pod_cidr, service_cidr
+
+
+def inventory_review_status(
+    intent: LocalInventoryStoreIntent, *, viewer_id: int, expected_event_id: int | None = None
+) -> str | None:
     """Expose a read-only status to its requester or a current local Super Admin."""
     event = _latest(intent.connection_id, lock=False)
     if event is None or event.action not in (_REQUESTED, _REVIEWED):
         return None
+    if expected_event_id is not None and event.id != expected_event_id:
+        return 'changed'
     record = event.metadata_json or {}
     maker_id = record.get('requester_id')
     if type(maker_id) is not int or maker_id <= 0:

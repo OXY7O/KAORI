@@ -168,6 +168,12 @@ def test_audit_service_records_request_and_independent_review(monkeypatch):
         assert reviewed['publication_authorized'] is False
         assert reviewed['execution_authorized'] is False
         assert service.inventory_review_status(intent, viewer_id=2) == 'reviewed'
+        event_id = AuditEvent.query.order_by(AuditEvent.id.desc()).first().id
+        expected_inputs = (event_id, intent.pod_cidr, intent.service_cidr)
+        assert service.inventory_review_status_inputs(3, viewer_id=1) == expected_inputs
+        assert service.inventory_review_status_inputs(3, viewer_id=2) == expected_inputs
+        assert service.inventory_review_status_inputs(3, viewer_id=3) is None
+        assert service.inventory_review_status(intent, viewer_id=2, expected_event_id=event_id - 1) == 'changed'
         assert service.pending_inventory_review_inputs(3, viewer_id=1) is None
         assert service.inventory_review_status(intent, viewer_id=3) is None
         monkeypatch.setattr(service, 'reference_for_inventory_review', lambda value: replace(REF, fingerprint='b' * 64))

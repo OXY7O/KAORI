@@ -1,0 +1,44 @@
+{% set review_text = {'reviewed': 'Snapshot reviewed', 'pending': 'Waiting for Super Admin review', 'expired': 'Review expired', 'changed': 'Snapshot or access changed', 'unavailable': 'Review status unavailable'}.get(review_status, 'No current review visible') %}
+<div class="divide-y divide-outline-subtle rounded-xl border border-outline-subtle bg-surface-card">
+    <div class="flex items-start gap-3 px-4 py-3">
+        <span class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-kaori-soft text-kaori-primary"
+              aria-hidden="true"><i data-lucide="clipboard-check" class="h-4 w-4"></i></span>
+        <div>
+            <p class="text-sm font-semibold text-content-primary">{{ review_text }}</p>
+            <p class="text-xs leading-5 text-content-secondary">
+                {% if review_status == 'reviewed' %}
+                    Approval covers the current inventory snapshot, not the OpenBao write.
+                {% elif review_status == 'pending' %}
+                    The assigned Super Admin can review this snapshot in Work Inbox.
+                {% else %}
+                    Use Check Inventory Configuration to review the current host and network configuration.
+                {% endif %}
+            </p>
+        </div>
+    </div>
+    <div class="flex items-start gap-3 px-4 py-3">
+        <span class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-surface-subtle text-content-secondary"
+              aria-hidden="true"><i data-lucide="database" class="h-4 w-4"></i></span>
+        <div>
+            {% if receipt_state == 'historical_aligned' %}
+                <p class="text-sm font-semibold text-content-primary">Inventory receipt recorded</p>
+                <p class="text-xs leading-5 text-content-secondary">Historical OpenBao readback. Ansible parser {{ 'verified' if parser_verified else 'not checked' }}.</p>
+            {% elif receipt_state == 'not_recorded' %}
+                <p class="text-sm font-semibold text-content-primary">Receipt not recorded</p>
+                <p class="text-xs leading-5 text-content-secondary">KAORI has no saved readback for this connection.</p>
+            {% else %}
+                <p class="text-sm font-semibold text-content-primary">Inventory receipt needs review</p>
+                <p class="text-xs leading-5 text-content-secondary">KAORI cannot confirm a matching readback for the current inventory.</p>
+            {% endif %}
+        </div>
+    </div>
+    {% if receipt_state != 'historical_aligned' %}
+        <div class="flex items-start gap-3 bg-surface-subtle px-4 py-3">
+            <i data-lucide="lock-keyhole" class="mt-0.5 h-4 w-4 shrink-0 text-content-secondary" aria-hidden="true"></i>
+            <div>
+                <p class="text-sm font-semibold text-content-primary">Separate publication authority required</p>
+                <p class="text-xs leading-5 text-content-secondary">Publishing must use a separately authorized OpenBao identity scoped to this inventory. This screen does not publish.</p>
+            </div>
+        </div>
+    {% endif %}
+</div>
