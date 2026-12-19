@@ -1,5 +1,8 @@
 # Sourced by the locked native lifecycle, never by install/start or web.
 run_native_inventory_publisher_enrollment() {
+  local mode="${1:-delegated}"
+  [[ $# -le 1 && ( "$mode" = delegated || "$mode" = recovery ) ]] ||
+    fail 'unsupported inventory enrollment mode'
   [[ $EUID = 0 && "$project" =~ ^kaori-app-uat-[a-z0-9]+(-[a-z0-9]+)*$ ]] ||
     fail 'isolated native UAT host operator required'
   [[ -f "$ROOT_DIR/deployment-bundle.json" && ! -L "$ROOT_DIR/deployment-bundle.json" ]] ||
@@ -58,6 +61,28 @@ except (OSError, ValueError, TypeError, KeyError):
   evidence="$KAORI_STATE_DIR/inventory-enrollment-$fingerprint.verified"
   [[ ! -e "$evidence" && ! -L "$evidence" ]] || fail 'this exact enrollment already has a receipt'
   local -a operator_compose=("${compose[@]}" -f "$SCRIPT_DIR/secret-store/compose.inventory-enrollment.yml")
+  if [[ "$mode" = recovery ]]; then
+    [[ -t 0 && -t 1 && -t 2 ]] || fail 'private recovery terminal required'
+    confirm 'Recover authority only to enroll the named inventory writer; no publish or Apply'
+    local recovery_intake
+    recovery_intake=$(mktemp "$KAORI_STATE_DIR/.inventory-recovery-intake.XXXXXXXX") ||
+      fail 'could not stage the public recovery admission'
+    printf '%s\n' "$envelope" > "$recovery_intake"
+    chmod 0444 "$recovery_intake"
+    operator_compose+=(-f "$SCRIPT_DIR/secret-store/compose.inventory-enrollment-recovery.yml" --profile inventory-enrollment)
+    export KAORI_INVENTORY_RECOVERY_INTAKE="$recovery_intake"
+    "${operator_compose[@]}" config --quiet || fail 'recovery operator Compose model denied'
+    record "$marker" "$binding $cluster $fingerprint recovery"
+    "${operator_compose[@]}" run --rm --no-deps --pull never \
+      -e "APP_BUILD_SHA=$sha" -e "KAORI_NATIVE_RECOVERY_IMAGE=$image" \
+      native-inventory-publisher-enrollment recover-inventory-publisher "$cluster" ||
+      fail 'recovery enrollment incomplete; preserve marker and reconcile provider audit'
+    record "$evidence" "$binding $cluster $fingerprint recovery"
+    rm -- "$marker" "$recovery_intake"
+    unset KAORI_INVENTORY_RECOVERY_INTAKE
+    printf '%s\n' 'NATIVE_INVENTORY_PUBLISHER_ENROLLED=PASS; no inventory published or execution authorized.'
+    return 0
+  fi
   "${operator_compose[@]}" config --quiet || fail 'operator Compose model denied'
   confirm 'Enroll only the named inventory publisher; do not publish inventory, start workers or run Apply'
   read -r -s -p 'Short-lived scoped deployment operator authority: ' operator_token ||

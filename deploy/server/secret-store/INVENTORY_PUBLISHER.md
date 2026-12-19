@@ -128,6 +128,24 @@ an existing target or use recovery verification as an enrollment fallback.
 No writer starts, inventory is published, or cluster execution is authorized
 by enrollment. An uncertain result requires audit reconciliation, not retry.
 
+## Existing qualified native UAT: independent recovery enrollment
+
+An already installed and qualified native UAT target can enroll exactly one
+approved writer without reinitializing OpenBao or typing a root token. With the
+same protected public admission and pinned bundle, use the explicit locked
+lifecycle action `deploy.sh --native-inventory-publisher-enroll-recovery IMAGE
+SOURCE_SHA RELEASE_VERSION` in a private terminal. The operator confirms the
+target and exact inventory and enters the existing recovery password and quorum
+only at the protected prompts. No root value appears in the terminal. A missing
+recovery login is a hard stop, not permission to use an unsupported fallback.
+
+The dedicated action verifies and retires the generated root and its scoped
+child before the host records enrollment success. The normal `verify-recovery`
+action remains read-only. The recovery overlay has only the provider CA and the
+read-only public admission; it does not mount application or workload secrets.
+Cloud, the Dev Container, and external PostgreSQL remain outside this action's
+scope. Enrollment does not publish or start the writer.
+
 ## Connecting the inventory modal
 
 Use the installer-owned, root-managed read-only `publisher-scope.json` once

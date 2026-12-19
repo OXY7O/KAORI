@@ -88,7 +88,7 @@ if [[ -e "$ROOT_DIR/deployment-bundle.json" || -L "$ROOT_DIR/deployment-bundle.j
     fail 'deployment bundle requires isolated qualification target'
   case "$action" in
     --native-install) [[ "$fresh_install_uat" = true ]] || fail 'isolated install required' ;;
-    --native-external-install-uat|--native-start|--native-stop|--native-doctor|--native-version|--native-inventory-publisher-enroll) ;;
+    --native-external-install-uat|--native-start|--native-stop|--native-doctor|--native-version|--native-inventory-publisher-enroll|--native-inventory-publisher-enroll-recovery) ;;
     *) fail 'lifecycle action not admitted for deployment bundle' ;;
   esac
   python3 -I "$ROOT_DIR/scripts/setup/deployment_bundle.py" verify "$sha" >/dev/null ||
@@ -1157,6 +1157,7 @@ case "$action" in
   --native-resume-install) resume_pending_install ;;
   --native-finalize-install) finalize_pending_cloud_install ;;
   --native-inventory-publisher-enroll) run_native_inventory_publisher_enrollment ;;
+  --native-inventory-publisher-enroll-recovery) run_native_inventory_publisher_enrollment recovery ;;
   --native-report-publish) publish_native_report_candidate ;;
   --native-report-verify) verify_native_report_candidate ;;
   --native-report-stage) stage_native_report_activation ;;

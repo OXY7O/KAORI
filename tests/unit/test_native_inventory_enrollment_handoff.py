@@ -237,3 +237,50 @@ def test_installer_issues_disposable_enrollment_credential_without_export(monkey
         assert ('DELETE', path) not in state
         if stage in {'not_root', 'policy_exists'}:
             assert all(method == 'GET' for method, target in state)
+
+
+def test_recovery_enrollment_revalidates_admission_before_any_provider_write(monkeypatch, public_key):
+    from scripts import openbao_native_recovery as recovery
+
+    monkeypatch.setattr(recovery, '_inventory_recovery_now', lambda: NOW, raising=False)
+    intake = recovery.InventoryRecoveryAdmission(TARGET, SHA, IMAGE, CLUSTER, json.dumps(_envelope(public_key)))
+    assert intake.validate() == (REF, public_key)
+    monkeypatch.setattr(recovery, '_inventory_recovery_now', lambda: NOW + timedelta(minutes=11))
+    from scripts import inventory_native_enrollment as enrollment
+
+    monkeypatch.setattr(enrollment, 'run_installer_enrollment', lambda *a, **kw: pytest.fail('expired intake mutated'))
+    with pytest.raises(ValueError):
+        intake.enroll(object(), 'fixture-ephemeral-recovery-root')
+
+
+def test_recovery_command_disallows_inventory_enrollment_in_local_or_cloud_contexts():
+    from scripts import openbao_native_recovery as recovery
+
+    assert recovery.recovery_target(TARGET, '', 'recover-inventory-publisher') == TARGET
+    assert recovery.recovery_target('kaori-app-cloud', '', 'recover-inventory-publisher') is None
+    assert (
+        recovery.recovery_target('', 'kaori-dev-fresh-vscode-0123456789abcdef', 'recover-inventory-publisher') is None
+    )
+
+
+def test_recovery_overlay_uses_only_public_admission_and_private_terminal():
+    from pathlib import Path
+
+    import yaml
+
+    root = Path(__file__).resolve().parents[2] / 'deploy/server'
+    action = '--native-inventory-publisher-enroll-recovery'
+    lifecycle = (root / 'native-lifecycle.sh').read_text()
+    shell = (root / 'native-inventory-enrollment.sh').read_text()
+    assert action in (root / 'deploy.sh').read_text()
+    assert action not in lifecycle.split('Cloud lifecycle action not admitted', 1)[0]
+    recovery = shell.split('if [[ "$mode" = recovery ]]; then', 1)[1].split('return 0', 1)[0]
+    assert recovery.index('private recovery terminal') < recovery.index('record "$marker"')
+    assert recovery.index('record "$marker"') < recovery.index('recover-inventory-publisher')
+    assert 'operator_token' not in recovery and 'bootstrap_root' not in recovery
+    assert recovery.index('recover-inventory-publisher') < recovery.index('record "$evidence"')
+    overlay = yaml.safe_load((root / 'secret-store/compose.inventory-enrollment-recovery.yml').read_text())
+    service = overlay['services']['native-inventory-publisher-enrollment']
+    assert service['entrypoint'] == ['python', '-B', '-m', 'scripts.openbao_native_recovery']
+    assert len(service['volumes']) == 1 and service['volumes'][0]['read_only'] is True
+    assert service['volumes'][0]['target'] == '/run/kaori/inventory-enrollment-admission.json'

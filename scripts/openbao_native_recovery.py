@@ -19,6 +19,8 @@ import time
 import warnings
 from collections.abc import Callable
 from contextlib import contextmanager, redirect_stdout
+from dataclasses import dataclass
+from datetime import UTC, datetime
 from getpass import GetPassWarning, getpass
 from io import StringIO
 from pathlib import Path
@@ -36,6 +38,67 @@ from app.integrations.secrets_management.secrets_pki.providers.openbao.client im
     _verify_internal_audit,
 )
 from app.integrations.secrets_management.secrets_pki.providers.openbao.qualification import _require_current_cluster
+
+_INVENTORY_RECOVERY_ACTION = 'recover-inventory-publisher'
+_INVENTORY_RECOVERY_INTAKE = '/run/kaori/inventory-enrollment-admission.json'
+
+
+def _inventory_recovery_now() -> datetime:
+    return datetime.now(UTC)
+
+
+@dataclass(frozen=True, slots=True)
+class InventoryRecoveryAdmission:
+    target: str
+    source: str
+    image: str
+    cluster: str
+    raw: str
+
+    def validate(self):
+        from scripts.inventory_native_enrollment import parse_admission
+
+        return parse_admission(
+            self.raw,
+            target=self.target,
+            source=self.source,
+            image=self.image,
+            cluster=self.cluster,
+            now=_inventory_recovery_now(),
+        )
+
+    def enroll(self, transport: KV2HTTPTransport, temporary_root: str) -> None:
+        from scripts.inventory_native_enrollment import run_installer_enrollment
+
+        reference, public_key = self.validate()
+        run_installer_enrollment(transport, reference, public_key, bootstrap_root=temporary_root)
+
+
+def inventory_recovery_admission(target: str, cluster: str) -> InventoryRecoveryAdmission:
+    require(os.getenv('KAORI_NATIVE_INVENTORY_RECOVERY') == '1')
+    require(target.startswith('kaori-app-uat-'))
+    fd = os.open(_INVENTORY_RECOVERY_INTAKE, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, 'rb') as stream:
+        info = os.fstat(stream.fileno())
+        require(
+            stat.S_ISREG(info.st_mode)
+            and info.st_uid == 0
+            and stat.S_IMODE(info.st_mode) == 0o444
+            and info.st_nlink == 1
+            and 0 < info.st_size <= 32768
+            and bool(os.fstatvfs(stream.fileno()).f_flag & os.ST_RDONLY)
+        )
+        raw = stream.read(32769).decode('ascii')
+    admission = InventoryRecoveryAdmission(
+        target,
+        os.getenv('APP_BUILD_SHA', ''),
+        os.getenv('KAORI_NATIVE_RECOVERY_IMAGE', ''),
+        cluster,
+        raw,
+    )
+    admission.validate()
+    return admission
+
 
 MOUNT = 'kaori-operator-userpass'
 POLICY = 'kaori-operator-root-recovery'
@@ -708,11 +771,20 @@ def prove_quorum(
     external_source: str | None = None,
     negative_proof: bool = False,
     prepared_shares: tuple[bytes, ...] | None = None,
+    inventory_enrollment: InventoryRecoveryAdmission | None = None,
 ) -> None:
     """Generate, perform the fixed admitted operation, then retire root."""
     require(startup_references is None or certificate_fingerprints is None)
     require(external_source is None or startup_references is not None)
     require(not negative_proof or certificate_fingerprints is not None)
+    if inventory_enrollment is not None:
+        require(
+            verify_identity
+            and startup_references is None
+            and certificate_fingerprints is None
+            and inventory_enrollment.cluster == cluster_id
+        )
+        inventory_enrollment.validate()
     if startup_references is not None:
         require(verify_identity)
         if external_source is None:
@@ -785,6 +857,8 @@ def prove_quorum(
                 certificate_fingerprints,
                 **({'negative_proof': True} if negative_proof else {}),
             )
+        if inventory_enrollment is not None:
+            inventory_enrollment.enroll(transport, generated)
         retiring = generated
         generated = None
         revoke(transport, retiring)
@@ -853,6 +927,8 @@ def recovery_target(server: str, local: str, action: str) -> str | None:
             return local
         return None
     if re.fullmatch(r'kaori-app-[a-z0-9]+(?:-[a-z0-9]+)*', server):
+        if action == _INVENTORY_RECOVERY_ACTION and not server.startswith('kaori-app-uat-'):
+            return None
         return server
     return None
 
@@ -878,6 +954,7 @@ def main() -> None:
                 'recover-external-startup',
                 'recover-certificates',
                 'recover-certificates-negative',
+                _INVENTORY_RECOVERY_ACTION,
             )
         )
         require(
@@ -963,6 +1040,7 @@ def main() -> None:
             return
         stage = 'provider identity and recovery input verification'
         _require_current_cluster(transport, cluster_id=cluster_id)
+        enrollment = inventory_recovery_admission(target, cluster_id) if action == _INVENTORY_RECOVERY_ACTION else None
         if references is not None:
             if external_source is None:
                 startup_recovery_preflight(references)
@@ -981,13 +1059,21 @@ def main() -> None:
             'recover-external-startup',
             'recover-certificates',
             'recover-certificates-negative',
+            _INVENTORY_RECOVERY_ACTION,
         ):
             stage = 'independent recovery confirmation'
             confirmation = (
                 'REPLACE' if fingerprints is not None else 'RECOVER' if references is not None else 'REHEARSE'
             )
             message = 'Prepare three distinct original recovery shares. Do not enter them until prompted for share 1/3.'
-            if install_proof:
+            if enrollment is not None:
+                reference, _key = enrollment.validate()
+                confirm_recovery_input(
+                    'ENROLL-WRITER',
+                    f'Enroll only the approved writer for connection {reference.connection_id}, '
+                    f'inventory {reference.fingerprint}. Do not publish or run. {message}',
+                )
+            elif install_proof:
                 print(message, flush=True)
             else:
                 confirm_recovery_input(confirmation, message)
@@ -1012,6 +1098,7 @@ def main() -> None:
                 'recover-external-startup',
                 'recover-certificates',
                 'recover-certificates-negative',
+                _INVENTORY_RECOVERY_ACTION,
             ):
                 stage = 'three-share recovery proof'
                 require(prepared_shares is not None)
@@ -1026,6 +1113,7 @@ def main() -> None:
                     certificate_fingerprints=fingerprints,
                     **({'external_source': external_source} if external_source is not None else {}),
                     **({'negative_proof': True} if negative_proof else {}),
+                    **({'inventory_enrollment': enrollment} if enrollment is not None else {}),
                 )
         finally:
             revoke(transport, token)
@@ -1037,6 +1125,7 @@ def main() -> None:
                 'verify': 'NATIVE_OPERATOR_LOGIN=PASS',
                 'rehearse': 'NATIVE_OPERATOR_REHEARSAL=PASS',
                 'verify-recovery': 'NATIVE_RECOVERY_IDENTITY=PASS; metadata only',
+                _INVENTORY_RECOVERY_ACTION: 'NATIVE_RECOVERY_INVENTORY_ENROLLMENT=PASS; tokens retired; no publish',
                 'recover-startup': 'NATIVE_INDEPENDENT_STARTUP_RECOVERY=PASS; five exact envelopes; tokens retired',
                 'recover-external-startup': 'NATIVE_EXTERNAL_STARTUP_RECOVERY=PASS; five exact envelopes; tokens retired',
                 'recover-certificates': 'NATIVE_CERTIFICATE_REPLACEMENT=PASS; login qualification pending',
