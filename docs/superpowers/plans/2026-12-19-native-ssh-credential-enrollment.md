@@ -62,3 +62,21 @@ preserved inventory/parser evidence. Separate admission is required for any
 live transition or privilege refresh. Only after installer admission and
 independent approval of the actual record may a custodian enroll the real key.
 No VM access, host binding, or execution admission is implied by either step.
+
+### Database-only qualification
+
+`scripts/devcontainer/verify_postgres_runtime_grants.sql` verifies the exact
+reviewed Alembic head and effective privileges as the real runtime role, in a
+read-only transaction. It does not change grants or check runtime receipts.
+The disconnected rehearsal is reproducible with the cached local PostgreSQL
+image ID. It mounts no installed directories or volumes:
+
+```sh
+KAORI_QA_POSTGRES_IMAGE=<verified-local-image-id> \
+KAORI_QA_BASE_SOURCE=9bf54f6c07dcd00d5dc3c591569ce36a6e74971b \
+  bash scripts/devcontainer/runtime-grants-qualification-smoke.sh
+```
+
+A baseline grant, incorrect schema head, wrong login and inherited column
+UPDATE must all fail. The reviewed grant must pass without changing any row
+or migration marker. No production or installed database has been checked.
