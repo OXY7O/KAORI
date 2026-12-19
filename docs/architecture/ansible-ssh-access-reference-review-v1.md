@@ -1,5 +1,9 @@
 # Ansible SSH Access References — Review-Only Contract v1
 
+Use the [internal OpenBao access standard](../../deploy/server/secret-store/ACCESS_STANDARD.md) for normal KAORI
+service access and separate troubleshooting/recovery authority. Operator-only
+qualification and historical evidence do not define the routine UI flow.
+
 **Authority:** #556 Infrastructure Automation, #4796 Ansible execution, #5155/5161 canonical host inventory, #5162 SSH/credential admission, #714 Secrets & PKI, #4799 dedicated worker. Downstream immutable Plan #5163/#4800 and non-production mutation #4801 remain separately authorized.
 
 ## Ownership and first implementation

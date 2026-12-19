@@ -1,5 +1,11 @@
 # Kubernetes Lifecycle — Dev Container exploratory review
 
+Use the [OpenBao access standard](../../deploy/server/secret-store/ACCESS_STANDARD.md).
+This runbook contains qualification and historical candidate evidence. A
+manual operator token, reinstall, or per-snapshot enrollment is not the
+normal path to Inventory, Preflight or Plan. Where the automatic service
+path is not qualified, keep it blocked rather than substituting a manual flow.
+
 Authority: #5186, #4801, #5172 and #2227. This is a non-release review
 workbench handover, not native host UAT or mutation admission. The existing
 Operations Center workspace reads committed state. #5172 is the single
@@ -240,7 +246,7 @@ The runtime activation contract remains outstanding under #4799/#5172.
 Do not manually set `enabled`, insert evidence, or use local review flags
 as execution authority.
 
-### Prepare and verify the exact local inventory (#5257/#5461)
+### Exceptional exact inventory qualification (#5257/#5461; not routine UI)
 
 Use only the independently approved disposable provider cluster, its exact
 registered provider ID, explicit local origin/CA trust and approved KV v2

@@ -1,5 +1,9 @@
 # Kubernetes Lifecycle inventory/Plan binding — non-mutating evidence contract
 
+Use the [internal OpenBao access standard](../../deploy/server/secret-store/ACCESS_STANDARD.md) for normal KAORI
+service access and separate troubleshooting/recovery authority. Operator-only
+qualification and historical evidence do not define the routine UI flow.
+
 Authority: #5163 under #5155 and #4800. Related #5161 canonical host persistence, #5162 SSH credential/host-key reference, #5156 execution compatibility, #556 Ansible foundation and #4796 architecture.
 
 The new pure `inventory_plan_binding.py` verifies a **sanitized review snapshot contract** across an exact Ansible connection, source SHA, Execution Environment image digest, three-host pre-provision inventory reference, access-reference state and canonical Kubespray Plan summary. All inputs must originate from authorized KAORI committed state, never HTTP-submitted inventory or secret values. It allows only the established statuses `review_only` and `references_recorded` plus a review Plan with `approval_status=not_requested`, `execution_status=blocked`, and `mutation_authorized=false`.

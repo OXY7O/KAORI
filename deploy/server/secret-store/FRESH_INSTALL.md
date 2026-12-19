@@ -1,5 +1,11 @@
 # Fresh DevContainer installation with bundled OpenBao (#5574)
 
+Follow the [internal OpenBao access standard](ACCESS_STANDARD.md): initialization
+produces five unseal shares and one transient initial root token. Only shares
+go to designated custodians; the root is for verified bootstrap and then
+retired. Verify separate scoped operator login and service access before
+acceptance. Do not solve a missing day-two permission with a new install.
+
 > **Refined target direction (#5723):** see the [canonical configuration ownership architecture](../../../docs/architecture/internal-secret-configuration-bootstrap.md#native-first-target-architecture). Retain existing protected startup delivery and native independent recovery; UI-owned static application credentials default to PostgreSQL encryption. OpenBao remains the authority for governed Secrets & PKI and automation. Current candidate procedures remain unchanged until successor qualification.
 
 Local review/UAT only. This is an explicit isolated fresh target, not a

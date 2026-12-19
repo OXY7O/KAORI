@@ -1,5 +1,9 @@
 # Infrastructure Automation — guarded localhost worker pilot
 
+The [OpenBao access standard](../../deploy/server/secret-store/ACCESS_STANDARD.md)
+governs routine KAORI access. Ansible executes approved work; it is never an
+operator login or a substitute for application OpenBao read/write authority.
+
 Authority: #556, #4796, #4799, and OXY7O/kaori-operations#1. **Non-production read-only smoke only**. The operator-facing Ansible provider, remote SSH credentials, cluster create/upgrade/patch and production execution image are NOT implemented here.
 
 ## Review/UAT contract
@@ -135,7 +139,7 @@ A successful new readback records a schema-versioned **historical receipt** on t
 
 The permission-scoped Infrastructure Automation → Kubernetes Lifecycle detail now projects this receipt against **current KAORI committed intent** and the exact registered OpenBao or Vault provider record. Normal GET uses bounded database queries only; it never reaches OpenBao, Vault, GitHub, Ansible, SSH or the Kubernetes API and never hydrates provider SecretID. It renders `Historical Source Aligned` only if the source/host/network immutable document and provider origin still match the receipt, and shows `Review Required` for missing, changed, parser-unchecked or unqualified evidence. Credential-free UI never displays provider KV paths. The status is not an assertion that the provider entry currently exists, is fresh, or grants operational access.
 
-**Dev Container verification sequence:** use an independently authorized disposable non-production Ansible connection and three registered lab hosts; keep the exact approved Vault/OpenBao KV v2 mount and provider-specific TLS/cluster constraints; run an explicit `--publish` once, then a separate `--check-ansible` readback using a bounded transient non-root token, and refresh the Infrastructure Automation page with `inventory.view`. Confirm historical-aligned evidence, then change one source/host/network/provider origin in a disposable fixture and confirm denial. Revalidate the actual external provider, authorization, audit delivery and independent human acceptance before treating any evidence as admissible. Source-only, no-provider, sealed, wrong-cluster or expired-token scenarios must report blocked/pending, not PASS.
+**Exceptional Dev Container qualification only (not the product flow):** use an independently authorized disposable non-production Ansible connection and three registered lab hosts; keep the exact approved Vault/OpenBao KV v2 mount and provider-specific TLS/cluster constraints; run an explicit `--publish` once, then a separate `--check-ansible` readback using a bounded transient non-root token, and refresh the Infrastructure Automation page with `inventory.view`. Confirm historical-aligned evidence, then change one source/host/network/provider origin in a disposable fixture and confirm denial. Revalidate the actual external provider, authorization, audit delivery and independent human acceptance before treating any evidence as admissible. Source-only, no-provider, sealed, wrong-cluster or expired-token scenarios must report blocked/pending, not PASS.
 
 This is independent review evidence only. It does **not** feed an executable Plan approval or grant worker access; #5162/#4799/#5066, maker/checker, approved change window, #4801 genuine non-production provisioning, Kubernetes API verification and final #5172 Human Acceptance remain mandatory. The review branch is a temporary UAT holding lane under #2227, not official staging, main, RC or release authority.
 
@@ -468,7 +472,11 @@ are still required before wiring this private transport to the worker.
 
 The shared pure `app.common.kubespray_contracts` owns the single immutable source-profile values, exact committed source-evidence predicate, reservation key contract and review rejection type; Infrastructure Automation retains authority over changes to those contracts. The Ansible Integration consumer uses the application-scoped `AnsibleAutomationPort` composed during blueprint registration. Automation retains the actual committed preflight, compatibility and Plan currentness projections, review-only dispatch, and transactional reservation check. Missing registration blocks review dispatch and reservation-sensitive source writes; it does not enable a fallback or authorize a Run. GitHub continues to own source transport and Git objects. No change to the source pin, job admission, mutation authority or target locks.
 
-### UI publication handoff (local development boundary)
+### Historical UI publication candidate (not the product path)
+
+This describes a retired per-snapshot enrollment proposal, not an admitted
+runtime flow. A named snapshot needs fresh approval and exact readback, not
+a new service identity. See the access standard above.
 
 The status modal does not admit publication. A prospective publisher is an
 independent deployment-side identity, separate from KAORI web users, the

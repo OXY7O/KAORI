@@ -1,5 +1,9 @@
 # Internal Secret Store configuration inventory (#5206)
 
+The [internal OpenBao access standard](../../deploy/server/secret-store/ACCESS_STANDARD.md)
+defines ownership of configuration, secret material and operational access.
+Historical inventory and migration notes below do not override that contract.
+
 > **Refined target direction (#5723):** see the [canonical configuration ownership architecture](internal-secret-configuration-bootstrap.md#native-first-target-architecture). PostgreSQL with the existing encrypted credential boundary is the default for static application credentials, including LDAP/SSO and independent Report/Archive S3 pairs. OpenBao retains platform startup material and governed Secrets & PKI/automation authority. This names-only inventory is historical; current runtime source remains unchanged until qualified migration.
 
 Status: **names-only design proposal**. Baseline `kaori/staging@39d865eacd26b156400ae48159d6b48b451bd373`.
