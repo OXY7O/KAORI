@@ -308,7 +308,18 @@ stop_optional_automation_worker() {
   fi
 }
 
+require_checkpoint_publisher_inactive() {
+  local running
+  running=$(docker_local ps -q --filter "label=com.docker.compose.project=$project" \
+    --filter 'label=com.docker.compose.service=native-inventory-publisher') ||
+    abort 'cannot verify separately managed inventory publisher state'
+  [[ -z "$running" ]] || abort 'drain and stop the separately admitted inventory publisher before stopping core services'
+}
+
 stop_writers() {
+  # The opt-in publisher overlay is not owned by the base lifecycle. Refuse
+  # before touching the base services rather than half-stopping the stack.
+  require_checkpoint_publisher_inactive
   stop_optional_automation_worker
   # Caller must drain pending jobs, disconnect editors and stop web first.
   # Stop Beat before workers; retain all data and do not remove containers.

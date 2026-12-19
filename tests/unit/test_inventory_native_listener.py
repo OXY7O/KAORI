@@ -273,3 +273,77 @@ def test_local_writer_overlay_only_gives_workspace_scope_and_socket():
     assert writer['read_only'] and writer['cap_drop'] == ['ALL']
     assert 'KAORI_LOCAL_INVENTORY_WRITER_TARGET' in writer['environment']
     assert all(material not in contents for material in ('flask-signing', 'redis-clients', 'integration-keyring'))
+
+
+@pytest.mark.parametrize('in_flight', [False, True])
+def test_sigterm_drains_listener_and_same_socket_path_can_resume(tmp_path, in_flight):
+    import os
+    import socket
+    import subprocess
+    import sys
+    from time import monotonic, sleep
+
+    directory = tmp_path / 'publisher'
+    directory.mkdir(mode=0o750)
+    socket_path = directory / 'service.sock'
+    code = r'''
+from contextlib import nullcontext
+import os
+from pathlib import Path
+import sys
+from time import monotonic, sleep
+from types import SimpleNamespace
+from scripts import inventory_native_publish as mod
+
+path = Path(sys.argv[1])
+scope = SimpleNamespace(writer_uid=os.geteuid())
+mod.handoff.SOCKET_PATH = path
+mod.handoff.publisher_scope = lambda: scope
+mod.create_publisher_app = lambda: SimpleNamespace(app_context=nullcontext)
+mod.db = SimpleNamespace(engine=SimpleNamespace(connect=lambda:
+    nullcontext(SimpleNamespace(connection=SimpleNamespace(cursor=lambda: nullcontext(object()))))))
+mod.runtime_guard = lambda _: None
+mod.publisher_transport = lambda _: object()
+def serve(channel, *_args, **_kwargs):
+    (path.parent / "in-flight").touch()
+    deadline = monotonic() + 8
+    while not (path.parent / "complete").exists():
+        if monotonic() >= deadline:
+            raise RuntimeError("timed out waiting for test")
+        sleep(.01)
+    channel.sendall(b"done")
+mod.handoff.serve_one = serve
+sys.argv = [sys.argv[0]]
+mod.main()
+'''
+
+    def wait_for(predicate):
+        deadline = monotonic() + 8
+        while not predicate() and monotonic() < deadline:
+            sleep(0.03)
+        assert predicate()
+
+    for attempt in range(2):
+        child = subprocess.Popen(
+            [sys.executable, '-c', code, str(socket_path)],
+            env=os.environ | {'APP_ENV': 'production', 'INTEGRATION_OPENBAO_CA_BUNDLE': '/qa/public-ca'},
+        )
+        try:
+            wait_for(socket_path.is_socket)
+            if in_flight and attempt == 0:
+                with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as channel:
+                    channel.settimeout(5)
+                    channel.connect(str(socket_path))
+                    wait_for((directory / 'in-flight').exists)
+                    child.terminate()
+                    assert child.poll() is None
+                    (directory / 'complete').touch()
+                    assert channel.recv(4) == b'done'
+            else:
+                child.terminate()
+            assert child.wait(timeout=6) == 0
+            assert not socket_path.exists()
+        finally:
+            if child.poll() is None:
+                child.kill()
+                child.wait(timeout=3)

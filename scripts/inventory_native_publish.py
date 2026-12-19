@@ -7,9 +7,11 @@ import ipaddress
 import json
 import os
 import re
+import signal
 import socket
 import stat
 import sys
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from uuid import NAMESPACE_OID, uuid4, uuid5
@@ -262,7 +264,7 @@ def publisher_transport(scope: handoff.PublisherScope) -> KV2HTTPTransport:
     return transport
 
 
-def launch(scope: handoff.PublisherScope) -> None:
+def launch(scope: handoff.PublisherScope, *, shutdown_requested: Callable[[], bool]) -> None:
     path = handoff.SOCKET_PATH
     parent = path.parent.lstat()
     if (
@@ -301,12 +303,14 @@ def launch(scope: handoff.PublisherScope) -> None:
                 raise ValueError('Publisher socket not qualified')
             server.listen(4)
             server.settimeout(2)
-            while handoff.publisher_scope() == scope:
+            while not shutdown_requested() and handoff.publisher_scope() == scope:
                 try:
                     channel, _ = server.accept()
                 except TimeoutError:
                     continue
                 with channel:
+                    if shutdown_requested():
+                        break
                     try:
                         handoff.serve_one(channel, scope, publish=handle)
                     except Exception:
@@ -320,7 +324,19 @@ def main() -> None:
         scope = handoff.publisher_scope()
         if sys.argv[1:] or os.getenv('APP_ENV') != 'production' or scope is None or os.geteuid() != scope.writer_uid:
             raise ValueError('Publisher authority unavailable')
-        launch(scope)
+        stopping = False
+
+        def request_shutdown(_signum, _frame) -> None:
+            # Let an admitted in-flight transaction retire its scoped credential.
+            # Do not accept another job after the process has been asked to stop.
+            nonlocal stopping
+            stopping = True
+
+        previous = signal.signal(signal.SIGTERM, request_shutdown)
+        try:
+            launch(scope, shutdown_requested=lambda: stopping)
+        finally:
+            signal.signal(signal.SIGTERM, previous)
     except Exception:
         raise SystemExit('Inventory publication not confirmed; preserve the attempt and review native audit.') from None
 

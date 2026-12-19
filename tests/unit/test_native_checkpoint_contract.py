@@ -232,3 +232,36 @@ def test_native_checkpoint_refuses_active_publisher_and_residual_db_sessions():
         )
         assert result.returncode == code, result.stderr
         assert error in result.stderr
+
+
+def test_stop_writers_checks_separately_managed_publisher_before_stopping_services():
+    source = (ROOT / 'scripts/devcontainer/lifecycle.sh').read_text()
+    publisher = source.partition('\nrequire_checkpoint_publisher_inactive() {\n')[2].split('\n}\n', 1)[0]
+    stop = source.split('\nstop_writers() {\n', 1)[1].split('\n}\n', 1)[0]
+    shell = (
+        'set -eu\nproject=fixture\ncompose=(fixture_compose)\nwriters=(workspace secret-store)\n'
+        'abort() { printf "%s\\n" "$*" >&2; exit 1; }\n'
+        'docker_local() { '
+        '[[ "$*" == "ps -q --filter label=com.docker.compose.project=fixture '
+        '--filter label=com.docker.compose.service=native-inventory-publisher" ]] || exit 8; '
+        'case "$mode" in active) echo abc ;; unavailable) return 4 ;; esac; }\n'
+        'fixture_compose() { echo "$*"; }\n'
+        'stop_optional_automation_worker() { echo stop-automation; }\n'
+        'ensure_quiescent() { echo quiescent; }\n'
+        'mode=$1\nrequire_checkpoint_publisher_inactive() {\n' + (publisher or ':') +
+        '\n}\nstop_writers() {\n' + stop + '\n}\nstop_writers\n'
+    )
+    for mode in ('active', 'unavailable', 'inactive'):
+        result = subprocess.run(
+            ['bash', '-c', shell, 'stop-writers-fixture', mode],
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+        if mode == 'inactive':
+            assert result.returncode == 0
+            assert result.stdout.splitlines() == ['stop-automation', 'stop beat', 'stop workspace secret-store', 'quiescent']
+        else:
+            assert result.returncode == 1
+            assert not result.stdout
+            assert 'publisher' in result.stderr

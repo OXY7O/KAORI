@@ -227,3 +227,26 @@ Synthetic rollback evidence must not be substituted for a real checkpoint.
 A next approval can cover only reversible checkpoint maintenance once the
 publisher shutdown/resume sequence is reviewed. It does not cover upgrade,
 SSH enrollment, or Apply.
+
+### Publisher stop/resume rehearsal
+
+The candidate refuses to stop core services when the separately admitted
+publisher is running, or its exact project/service status cannot be read.
+It still rechecks quiescence and residual database sessions before capture.
+The opt-in publisher is not stopped or reactivated by the base installer:
+its admission and private material remain separate.
+
+On SIGTERM the candidate publisher stops taking new requests, allows the
+current request to finish, and unlinks only its own socket. The listener
+reopened the same path on restart, both after an idle shutdown and after
+an in-flight synthetic response. The test ran in a network-disabled
+container with database and OpenBao adapters stubbed, so it does not prove
+real in-flight publication recovery or a bounded stop for stalled jobs.
+Forced stops and preexisting sockets remain inspection cases; never delete
+a socket or replay a publication blindly.
+
+The live trial still uses its earlier installed source. This patch is not
+an exact-source backup authorization or a qualified overlay activation for
+that installation. Before checkpoint maintenance, reconcile how that
+specific publisher can be drained, stopped and verified without losing its
+separately governed resume authority.
