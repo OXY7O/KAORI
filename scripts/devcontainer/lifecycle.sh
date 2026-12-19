@@ -951,6 +951,10 @@ print(f"CONFIG_WORKER_DRAIN=PASS {sys.argv[1]}/{sys.argv[1]}")
     echo 'Foreground web remains stopped. Use start and doctor; verify browser and actual scheduled tasks.'
     ;;
 
+  ssh-credential-check-local)
+    [[ $# -eq 0 ]] || abort 'SSH approval precheck takes no additional arguments'
+    check_local_ssh_enrollment
+    ;;
   inventory-publisher-recovery)
     [[ $# -eq 0 ]] || abort 'inventory publisher recovery takes no additional arguments'
     enroll_local_inventory_writer_with_recovery

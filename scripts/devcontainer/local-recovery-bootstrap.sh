@@ -81,3 +81,48 @@ enroll_local_inventory_writer_with_recovery() {
   rm -- "$marker"
   printf '%s\n' 'LOCAL_INVENTORY_PUBLISHER_ENROLLED=PASS; no inventory published or execution authorized.'
 }
+
+# Read-only approval precheck. Never acquires or consumes recovery authority.
+check_local_ssh_enrollment() (
+  set +x
+  require_installed
+  require_clean
+  [[ -z "$(git -C "$root" ls-files --others --exclude-standard -- app scripts)" ]] ||
+    abort 'SSH approval check requires clean application and installer source'
+  if [[ "$source_sha" != "$installed_sha" ]]; then
+    portable_editor_source_compatible "$installed_sha" "$source_sha" ||
+      abort 'SSH approval check requires installed or reviewed portable source'
+  fi
+  [[ "$(id -u)" = 1000 && "$(cat "$state/install-mode")" = native ]] ||
+    abort 'existing native DevContainer required'
+  local proof="$state/native-local-recovery-verified"
+  [[ -f "$proof" && ! -L "$proof" && "$(stat -c %u:%a:%h "$proof")" = 1000:600:1 ]] &&
+    printf '%s %s\n' "$installed_sha" "$cluster_id" | cmp -s - "$proof" ||
+    abort 'verified independent OpenBao recovery unavailable'
+  local packet="$state/local-ssh-enrollment-admission.json"
+  local review="$state/local-ssh-enrollment-reviewer.pub"
+  local custody="$state/local-ssh-enrollment-custodian.pub"
+  local file
+  for file in "$packet" "$review" "$custody"; do
+    [[ -f "$file" && ! -L "$file" && -s "$file" && "$(stat -c %u:%a:%h "$file")" = 1000:600:1 &&
+       "$(stat -c %s "$file")" -le 16384 ]] || abort 'deployment-owned SSH approval or signer pin unavailable'
+  done
+  local workspace image_id evidence
+  workspace=$(docker_local ps --no-trunc -q --filter "label=com.docker.compose.project=$project" \
+    --filter 'label=com.docker.compose.service=workspace')
+  [[ "$workspace" =~ ^[a-f0-9]{64}$ ]] || abort 'unique workspace unavailable'
+  image_id=$(docker_local inspect --type container --format '{{.Image}}' "$workspace")
+  [[ "$image_id" =~ ^sha256:[a-f0-9]{64}$ ]] || abort 'immutable workspace image unavailable'
+  evidence=$(docker_local run --rm --no-healthcheck --pull never --network none --user 1000:1000 \
+    --workdir /workspace/kaori --entrypoint python --read-only --cap-drop ALL --security-opt no-new-privileges:true \
+    --mount "type=bind,source=$root/app,target=/workspace/kaori/app,readonly" \
+    --mount "type=bind,source=$root/scripts,target=/workspace/kaori/scripts,readonly" \
+    --mount "type=bind,source=$packet,target=/run/kaori/ssh-enrollment/admission.json,readonly" \
+    --mount "type=bind,source=$review,target=/run/kaori/ssh-enrollment/reviewer.pub,readonly" \
+    --mount "type=bind,source=$custody,target=/run/kaori/ssh-enrollment/custodian.pub,readonly" \
+    -e KAORI_LOCAL_SSH_APPROVAL_CHECK=1 -e "KAORI_LOCAL_RECOVERY_TARGET=$project" \
+    "$image_id" -B -m scripts.ssh_native_enrollment check-local "$project" "$source_sha" "$image_id" "$cluster_id") ||
+    abort 'signed DevContainer SSH approval denied'
+  [[ "$evidence" =~ ^[a-f0-9-]{36}\ [a-f0-9]{64}\ (create|verify)$ ]] || abort 'malformed SSH approval evidence'
+  printf '%s\n' 'LOCAL_SSH_APPROVAL_CHECK=PASS; no credentials enrolled, no host access authorized.'
+)

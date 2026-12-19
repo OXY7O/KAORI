@@ -139,3 +139,10 @@ Both independent signatures are still required. The signed DevContainer schema
 is not accepted by the server UAT installer. This mode creates approval evidence
 only; it does not enable the SSH recovery action, enroll credentials or grant
 host access in an existing DevContainer.
+
+For an existing native DevContainer, the installer can check a staged approval
+with `./kaori ssh-credential-check-local --project EXISTING_LOCAL_PROJECT`.
+It requires the installation's verified recovery receipt and the approved
+package and two public signer pins from deployment custody. The checker uses
+the installed workspace image and a network-disabled, read-only container.
+A successful check does not enroll the SSH key, connect to OpenBao, or grant host access.

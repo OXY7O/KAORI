@@ -190,7 +190,7 @@ def parse_dual_approval(
         raise _deny() from None
 
 
-def read_private_file(path: Path, max_size: int) -> bytes:
+def read_private_file(path: Path, max_size: int, *, read_only: bool = False) -> bytes:
     """Read one fixed installer bind, rejecting links, devices and foreign ownership."""
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK)
@@ -201,6 +201,7 @@ def read_private_file(path: Path, max_size: int) -> bytes:
                 or before.st_uid != os.geteuid()
                 or before.st_nlink != 1
                 or stat.S_IMODE(before.st_mode) != 0o600
+                or (read_only and not os.fstatvfs(fd).f_flag & os.ST_RDONLY)
                 or not 0 < before.st_size <= max_size
             ):
                 raise _deny()
@@ -284,10 +285,12 @@ def format_readback(approval: Admission, result: enrollment.SSHEnrollmentReceipt
     return f'NATIVE_SSH_READBACK=PASS version=1 tokens=retired issuer=retired execution=denied created_at={stamp}'
 
 
-def read_bound_intake(target: str, source: str, image: str, cluster: str) -> tuple[Admission, str]:
-    packet = read_private_file(_BASE / 'admission.json', _MAX_ADMISSION)
-    reviewer = read_private_file(_BASE / 'reviewer.pub', 4096)
-    custodian = read_private_file(_BASE / 'custodian.pub', 4096)
+def read_bound_intake(
+    target: str, source: str, image: str, cluster: str, *, local: bool = False
+) -> tuple[Admission, str]:
+    packet = read_private_file(_BASE / 'admission.json', _MAX_ADMISSION, read_only=local)
+    reviewer = read_private_file(_BASE / 'reviewer.pub', 4096, read_only=local)
+    custodian = read_private_file(_BASE / 'custodian.pub', 4096, read_only=local)
     return (
         parse_dual_approval(
             packet,
@@ -298,6 +301,7 @@ def read_bound_intake(target: str, source: str, image: str, cluster: str) -> tup
             image=image,
             cluster=cluster,
             now=datetime.now(UTC),
+            local=local,
         ),
         sha256(packet).hexdigest(),
     )
@@ -326,8 +330,23 @@ def _installer_operator() -> bool:
     return os.geteuid() == 0
 
 
+def check_local(target: str, source: str, image: str, cluster: str) -> None:
+    if (
+        os.geteuid() != 1000
+        or os.getenv('KAORI_LOCAL_SSH_APPROVAL_CHECK') != '1'
+        or os.getenv('KAORI_LOCAL_RECOVERY_TARGET') != target
+        or os.getenv('KAORI_SERVER_NATIVE_TARGET')
+    ):
+        raise _deny()
+    approval, digest = read_bound_intake(target, source, image, cluster, local=True)
+    print(f'{approval.scope.record_id} {digest} {approval.mode}')
+
+
 def main() -> None:
     try:
+        if len(sys.argv) == 6 and sys.argv[1] == 'check-local':
+            check_local(*sys.argv[2:])
+            return
         if (
             len(sys.argv) not in (6, 7)
             or not _installer_operator()
