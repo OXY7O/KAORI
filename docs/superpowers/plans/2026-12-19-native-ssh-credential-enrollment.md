@@ -525,3 +525,14 @@ instead of retrying or overwriting. Eight disconnected tests exercised
 the ordering. This module deliberately has no live backend or authority
 parser. Wiring those to existing installer primitives and qualifying the
 adapter are required before a mutating CLI exists.
+
+The internal approval verifier in `native_transition_approval.py` binds
+an operation, local project, provider identity, source and candidate
+artifacts, worker/provider digests, and the reviewed checkpoint hash.
+It uses the existing Ed25519 verifier, separate custodian and reviewer
+pins, purpose-separated signatures, canonical payloads, and a five-minute
+authorization window. Seven tests with disposable keys passed; wrong
+source artifacts/checkpoint, stale packets, a shared signer and a wrong
+signature purpose are refused. The caller must still obtain trusted pins,
+consume the operation exactly once under lock, and capture a fresh
+drained checkpoint. No signing key or real approval is provisioned here.
