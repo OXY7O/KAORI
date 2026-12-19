@@ -80,7 +80,10 @@ def _target(
     identity = db.session.get(IntegrationInstance, integration_instance_id)
     if scope_level == 'openbao_mount':
         identity = db.session.get(
-            IntegrationInstance, integration_instance_id, populate_existing=True, with_for_update=True
+            IntegrationInstance,
+            integration_instance_id,
+            populate_existing=True,
+            with_for_update={'of': IntegrationInstance},
         )
         if (
             provider_namespace != ''
@@ -321,7 +324,7 @@ def _lock_current(policy_id: str) -> tuple[ScopeAccessPolicy, ScopeAccessPolicyR
 
 
 def _require_kubespray_metadata_principal(actor_user_id: int) -> User:
-    user = db.session.get(User, actor_user_id, populate_existing=True, with_for_update=True)
+    user = db.session.get(User, actor_user_id, populate_existing=True, with_for_update={'of': User})
     if (
         user is None
         or not user.is_active
@@ -336,7 +339,9 @@ def _require_kubespray_metadata_principal(actor_user_id: int) -> User:
 
 
 def _require_kubespray_metadata_source(*, instance_id: int, now: datetime) -> None:
-    instance = db.session.get(IntegrationInstance, instance_id, populate_existing=True, with_for_update=True)
+    instance = db.session.get(
+        IntegrationInstance, instance_id, populate_existing=True, with_for_update={'of': IntegrationInstance}
+    )
     scope = current_local_inventory_source(instance, namespace='', mount=_KUBESPRAY_MOUNT, lock=True)
     if scope is None or scope.ownership != 'internal' or scope.endpoint != 'https://secret-store:8200':
         raise ScopedGrantRejected('Exact local OpenBao metadata scope is not available.')
@@ -468,7 +473,7 @@ def _approve_scope_grant(
         if (current.change_reason == KUBESPRAY_METADATA_REVIEW_REASON) != kubespray_metadata:
             raise ScopedGrantRejected('Dedicated local metadata review required.')
         if kubespray_metadata:
-            reviewer = db.session.get(User, approver_user_id, populate_existing=True, with_for_update=True)
+            reviewer = db.session.get(User, approver_user_id, populate_existing=True, with_for_update={'of': User})
             if (
                 reviewer is None
                 or not reviewer.is_active

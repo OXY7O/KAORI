@@ -70,3 +70,20 @@ reads recheck current authority; a demoted approver no longer qualifies.
 Maker/checker decisions use the existing scoped policy and audit transaction.
 These UI controls do not publish credential materials or satisfy issuer,
 per-host SSH trust, remote preflight, or execution admission.
+
+### Disposable browser verification
+
+The opt-in picker and checker were exercised in a temporary browser fixture
+with real PostgreSQL 16, real KAORI routes, and synthetic identities and
+metadata. The fixture used a small local shell instead of full-app
+navigation, and supplied test sign-in; this is not authentication or live
+X300 acceptance. The operator saw no references before approval, created a
+draft, and saw the waiting state. An ordinary admin had no decision control.
+The independent Local Database Super Admin approved; the committed revision
+changed from draft to active. The operator then saw the same OpenBao version
+1 reference on three synthetic host pickers. Nothing was linked or executed.
+
+The browser check exposed a real PostgreSQL rejection when locking an eager
+outer join (`0A000`). Locking the intended User and IntegrationInstance tables
+only fixed it; the browser flow then passed. No real key, VM, or installed
+X300 state was used. The disposable browser and database were removed.
