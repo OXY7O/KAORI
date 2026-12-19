@@ -6,6 +6,7 @@ umask 077
 root=$(git rev-parse --show-toplevel)
 cd "$root"
 pg=$(docker image inspect --format '{{.Id}}' "${KAORI_QA_POSTGRES_IMAGE:?Supply cached PostgreSQL image}")
+runner=$(docker image inspect --format '{{.Id}}' "${KAORI_QA_WORKSPACE_IMAGE:?Supply the cached KAORI development image}")
 source scripts/devcontainer/fresh-common.sh
 docker image inspect "$image" python:3.12-alpine >/dev/null
 work=$(mktemp -d /tmp/kaori-checkpoint-qa.XXXXXXXX)
@@ -15,7 +16,7 @@ dst="kaori-dev-fresh-qa-dst-$suffix"
 net="kaori-checkpoint-qa-$suffix"
 cleanup() {
   for target in "$src" "$dst"; do
-    docker rm -f "$target-bao" "$target-db" >/dev/null 2>&1 || true
+    docker rm -f "$target-proxy" "$target-bao" "$target-db" >/dev/null 2>&1 || true
     docker volume rm "${target}_kaori_instance_data" >/dev/null 2>&1 || true
   done
   docker network rm "$net" >/dev/null 2>&1 || true
@@ -23,7 +24,7 @@ cleanup() {
 }
 trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
-for fn in validate_native_backup checkpoint restore_payloads; do
+for fn in validate_native_backup checkpoint restore_payloads verify_app; do
   awk -v prefix="$fn() {" '$0 == prefix { active=1 }
     active { print; if ($0 == "}") { found=1; exit } }
     END { if (!found) exit 1 }' scripts/devcontainer/lifecycle.sh >> "$work/functions"
@@ -33,7 +34,7 @@ docker network create --internal "$net" >/dev/null
 start_db() {
   local target="$1"
   db="$target-db"
-  docker run -d --pull never --network "$net" --name "$db" \
+  docker run -d --pull never --network "$net" --network-alias db --name "$db" \
     --label "com.docker.compose.project=$target" --label com.docker.compose.service=db \
     --tmpfs /var/lib/postgresql/data --tmpfs /docker-entrypoint-initdb.d \
     -e POSTGRES_HOST_AUTH_METHOD=trust --entrypoint /usr/local/bin/docker-entrypoint.sh "$pg" postgres >/dev/null
@@ -76,8 +77,29 @@ ensure_quiescent() {
   [[ "$(docker inspect -f '{{.State.Running}}' "$project-bao" 2>/dev/null || true)" != true ]] || return 1
   [[ "$(query postgres "SELECT count(*) FROM pg_stat_activity WHERE datname IN ('kaori','kaori_secret_store')")" = 0 ]]
 }
-openssl req -new -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=checkpoint-qa \
-  -addext "subjectAltName=DNS:$src-bao,DNS:$dst-bao" -keyout "$work/tls.key" -out "$work/tls.crt" >/dev/null 2>&1
+mkdir "$work/startup" "$work/proxy"
+openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=checkpoint-qa \
+  -addext basicConstraints=critical,CA:TRUE -keyout "$work/ca.key" -out "$work/ca.crt" >/dev/null 2>&1
+for leaf in tls client; do
+  openssl req -new -newkey rsa:2048 -nodes -subj "/CN=checkpoint-qa-$leaf" \
+    -keyout "$work/$leaf.key" -out "$work/$leaf.csr" >/dev/null 2>&1
+  {
+    echo 'basicConstraints=critical,CA:FALSE'
+    echo 'keyUsage=critical,digitalSignature,keyEncipherment'
+    if [[ "$leaf" = tls ]]; then
+      echo 'extendedKeyUsage=serverAuth'
+      echo "subjectAltName=DNS:secret-store,DNS:$src-bao,DNS:$dst-bao"
+    else
+      echo 'extendedKeyUsage=clientAuth'
+    fi
+  } > "$work/leaf.ext"
+  openssl x509 -req -in "$work/$leaf.csr" -CA "$work/ca.crt" -CAkey "$work/ca.key" \
+    -CAcreateserial -days 1 -extfile "$work/leaf.ext" -out "$work/$leaf.crt" >/dev/null 2>&1
+done
+cp "$work/ca.crt" "$work/client.crt" "$work/client.key" "$work/proxy/"
+cp deploy/server/secret-store/checkpoint-proxy.hcl "$work/proxy/proxy.hcl"
+printf 'KAORI_RUNTIME_PASSWORD=%s\n' "$(openssl rand -hex 32)" > "$work/postgres.input"
+printf 'REDIS_PASSWORD=%s\n' "$(openssl rand -hex 32)" > "$work/redis.input"
 start_bao() {
   local target="$1"
   cat > "$work/$target.hcl" <<EOF
@@ -87,6 +109,11 @@ listener "tcp" {
   address = "0.0.0.0:8200"
   tls_cert_file = "/qa/tls.crt"
   tls_key_file = "/qa/tls.key"
+  tls_client_ca_file = "/qa/ca.crt"
+}
+audit "file" "kaori-operator" {
+  description = "Restricted internal OpenBao audit evidence"
+  options = { file_path = "/openbao/audit/audit.jsonl" }
 }
 storage "postgresql" {
   connection_url = "postgresql://kaori_secret_store_owner@$target-db/kaori_secret_store?sslmode=disable"
@@ -94,9 +121,10 @@ storage "postgresql" {
   skip_create_table = true
 }
 EOF
-  docker run -d --pull never --network "$net" --name "$target-bao" \
+  docker run -d --pull never --network "$net" --network-alias secret-store --name "$target-bao" \
     --label "com.docker.compose.project=$target" --user "$(id -u):$(id -g)" --cap-drop ALL \
-    -v "$work/tls.key:/qa/tls.key:ro" -v "$work/tls.crt:/qa/tls.crt:ro" \
+    --tmpfs "/openbao/audit:rw,noexec,nosuid,nodev,uid=$(id -u),gid=$(id -g),mode=0700" \
+    -v "$work/ca.crt:/qa/ca.crt:ro" -v "$work/tls.key:/qa/tls.key:ro" -v "$work/tls.crt:/qa/tls.crt:ro" \
     -v "$work/$target.hcl:/qa/$target.hcl:ro" --entrypoint bao "$image" server -config="/qa/$target.hcl" >/dev/null
   provider="$target-bao"
   await_bao
@@ -112,19 +140,31 @@ await_bao() {
   return 1
 }
 bao() {
-  docker exec -i -e "BAO_ADDR=https://$provider:8200" -e BAO_CACERT=/qa/tls.crt "$provider" bao "$@"
+  docker exec -i -e "BAO_ADDR=https://$provider:8200" -e BAO_CACERT=/qa/ca.crt "$provider" bao "$@"
 }
 authenticated() {
-  docker exec -i -e "BAO_ADDR=https://$provider:8200" -e BAO_CACERT=/qa/tls.crt \
+  docker exec -i -e "BAO_ADDR=https://$provider:8200" -e BAO_CACERT=/qa/ca.crt \
     "$provider" sh -ec 'read -r BAO_TOKEN; export BAO_TOKEN; exec bao "$@"' sh "$@" < "$work/token"
 }
 provider_id() { bao status -format=json | python3 -c 'import json,sys; print(json.load(sys.stdin)["cluster_id"])'; }
 unseal() {
   for n in 0 1 2; do
     python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["unseal_keys_b64"][int(sys.argv[2])])' "$work/init" "$n" |
-      docker exec -i -e "BAO_ADDR=https://$provider:8200" -e BAO_CACERT=/qa/tls.crt "$provider" \
+      docker exec -i -e "BAO_ADDR=https://$provider:8200" -e BAO_CACERT=/qa/ca.crt "$provider" \
       sh -ec 'read -r key; exec bao operator unseal "$key"' >/dev/null
   done
+}
+startup_job() {
+  local network="$1"
+  shift
+  docker run --rm -i --pull never --network "$network" --read-only \
+    --user "$(id -u):$(id -g)" --cap-drop ALL --security-opt no-new-privileges \
+    --tmpfs /tmp:rw,noexec,nosuid,size=32m -e APP_ENV=development -e KAORI_CONFIG_ENV_MODE=process \
+    -e FLASK_SKIP_DOTENV=1 -e PYTHONDONTWRITEBYTECODE=1 \
+    -e INTEGRATION_OPENBAO_ALLOWED_ORIGINS=https://secret-store:8200 \
+    -e INTEGRATION_OPENBAO_CA_BUNDLE=/run/kaori/openbao-ca.crt \
+    -v "$work/ca.crt:/run/kaori/openbao-ca.crt:ro" -v "$root:/src:ro" -w /src \
+    "$@"
 }
 start_db "$src"
 start_bao "$src"
@@ -132,6 +172,11 @@ bao operator init -key-shares=5 -key-threshold=3 -format=json > "$work/init"
 python3 -c 'import json,sys; print(json.load(sys.stdin)["root_token"])' < "$work/init" > "$work/token"
 unseal
 cluster_id=$(provider_id)
+startup_job "$net" -v "$work/startup:/run/kaori/native-startup" \
+  -v "$work/client.crt:/run/kaori/checkpoint-public/client.crt:ro" \
+  -v "$work/postgres.input:/run/kaori/postgres-runtime.input:ro" \
+  -v "$work/redis.input:/run/kaori/redis-auth.input:ro" --entrypoint python "$runner" \
+  -m scripts.devcontainer.provision_native_startup "$cluster_id" --proxy-installer-stdin < "$work/token"
 authenticated secrets enable -path=inventory kv-v2 >/dev/null
 authenticated kv put -mount=inventory x300 fingerprint=synthetic-inventory execution_authorized=false >/dev/null
 docker exec -i "$db" psql -Xq -v ON_ERROR_STOP=1 -U kaori_migrator -d kaori -v cluster="$cluster_id" <<'SQL'
@@ -205,3 +250,58 @@ unseal
 authenticated kv get -mount=inventory -format=json x300 | python3 -c 'import json,sys; d=json.load(sys.stdin)["data"]; assert d["metadata"]["version"] == 1 and d["data"]["execution_authorized"] == "false"'
 echo 'PASS: native paired payload restored same provider and KV version, matching app receipt, grants and instance data'
 echo 'PASS: wrong source, damaged checkpoint and overwrite refused; recovery stayed pending without admitting the app'
+
+docker run -d --pull never --network "$net" --name "$dst-proxy" --read-only \
+  --user "$(id -u):$(id -g)" --cap-drop ALL --security-opt no-new-privileges \
+  --tmpfs /tmp:rw,noexec,nosuid,size=32m -v "$work/proxy:/run/kaori/checkpoint-proxy:ro" \
+  --entrypoint bao "$image" proxy -config=/run/kaori/checkpoint-proxy/proxy.hcl >/dev/null
+mapfile -t refs < "$state/recovery-startup-versions"
+compare_startup() {
+  startup_job "container:$dst-proxy" -v "$2:/run/kaori/native-startup:ro" --entrypoint python "$runner" \
+    -m scripts.devcontainer.provision_native_startup --proxy-compare "$1" "${refs[@]}"
+}
+for _ in {1..20}; do
+  if result=$(compare_startup "$cluster_id" "$work/startup" 2>&1); then break; fi
+  [[ "$(docker inspect --format '{{.State.Running}}' "$dst-proxy")" = true ]]
+  sleep 1
+done
+[[ "$result" == *'NATIVE_STARTUP_EQUIVALENCE=PASS 5/5; native Proxy; no material displayed'* ]]
+printf '%s\n' "$result"
+expect_refusal 'ABORT: native startup delivery incomplete' compare_startup 00000000-0000-0000-0000-000000000000 "$work/startup"
+cp -a "$work/startup" "$work/wrong-startup"
+python3 - "$work/wrong-startup/flask-signing.json" <<'FIXTURE'
+import json
+import secrets
+import sys
+from pathlib import Path
+
+path = Path(sys.argv[1])
+envelope = json.loads(path.read_text())
+envelope['material']['key'] = secrets.token_urlsafe(48)
+path.write_text(json.dumps(envelope))
+FIXTURE
+expect_refusal 'ABORT: native startup delivery incomplete' compare_startup "$cluster_id" "$work/wrong-startup"
+compare_startup "$cluster_id" "$work/startup"
+echo 'PASS: restored native Proxy denied wrong cluster and different material at the same version'
+
+
+# Verify the real workspace admission check used before resume can start
+# workers. A positive database connection makes the negative independent
+# of a dead service. The dedicated worker image has no migration graph;
+# do not force a worker-only WAIT_FOR_SCHEMA path or launch the consumer.
+fixture_app_compose() {
+  [[ "$1 $2 $3 $4 $5" = 'exec -T -u vscode workspace' ]] || return 1
+  shift 5
+  startup_job "$net" -e DATABASE_URL_SOURCE=protected-file -e DATABASE_OPENBAO_VERSION=1 \
+    -e DATABASE_MATERIAL_FILE=/run/kaori/native-startup/postgresql-runtime.json \
+    -v "$work/startup:/run/kaori/native-startup:ro" --entrypoint python "$runner" "${@:2}"
+}
+fixture_app_compose exec -T -u vscode workspace python -c '
+from scripts.wait_for_db import _current_migration_heads, _database_url
+assert _current_migration_heads(_database_url()) == {"synthetic_head"}
+print("PASS: workspace resolved protected database material and read restored Alembic marker")
+'
+compose=(fixture_app_compose)
+expect_refusal 'schema/head or runtime boundary not qualified' verify_app
+[[ -f "$state/native-restore-pending" && ! -e "$state/installed-source" ]]
+echo 'PASS: the installer workspace gate refused schema admission; the automation worker was not started'

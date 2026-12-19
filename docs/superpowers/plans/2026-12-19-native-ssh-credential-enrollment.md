@@ -133,6 +133,7 @@ Run the existing lifecycle's checkpoint, exact-source manifest validation, and
 payload-restore functions against fresh, synthetic fixtures:
 
     KAORI_QA_POSTGRES_IMAGE=<verified-local-PostgreSQL-image-id> \
+    KAORI_QA_WORKSPACE_IMAGE=<cached-KAORI-development-image> \
       bash scripts/devcontainer/native-paired-checkpoint-smoke.sh
 
 The harness uses a private internal network, two PostgreSQL fixtures, two TLS
@@ -145,7 +146,20 @@ absent. The runtime grant check, installer pending receipts, and persistent
 instance artifact must survive; transient Beat state must not. Damaged
 payloads, a different source, and replay into populated storage are refused.
 
-This qualifies logical payload capture and restore, not the full installer
-workflow. The synthetic startup version references do not prove native Proxy
-startup delivery, quiescing across actual workers, or service admission.
-Existing app-only upgrade and X300 live transition remain on HOLD.
+The official startup provisioner also initializes all five protected values
+and the native checkpoint certificate role before capture. After recovery,
+the real certificate Proxy and exact-version comparison match all five
+restored values against the independent, read-only synthetic startup copies.
+The same comparison rejects a different cluster ID and a changed local
+value at the same version. Against this minimal schema, the real workspace
+admission check must read the protected database connection and refuse
+admission, leaving the restore pending. The published dedicated worker has
+no Alembic migration graph; the migration check belongs to the lifecycle
+before worker start, not a forced worker-only WAIT_FOR_SCHEMA mode.
+
+This qualifies logical payload and certificate Proxy continuity plus
+negative workspace admission. It does not qualify recovery of live startup
+material, successful workspace or worker start, or a deployment transition.
+A disposable target with the complete reviewed schema and actual startup
+admission checks is required for positive worker readiness. The existing
+X300 deployment hold remains in force.
