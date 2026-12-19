@@ -250,3 +250,31 @@ an exact-source backup authorization or a qualified overlay activation for
 that installation. Before checkpoint maintenance, reconcile how that
 specific publisher can be drained, stopped and verified without losing its
 separately governed resume authority.
+
+### Compatibility with the publisher currently installed on X300
+
+Read-only inspection matched the listener baked in the running publisher
+image `sha256:e261ab265cc77988312a25a50fce164385e7f54b46f1adcbd2accd06bd74ad38`
+to the recorded install source. Its listener SHA-256 is
+`690f121bdb06765601d73ed42bbff945b1197ed0860d0a7635aae5299fdb0a37`;
+the candidate listener is different. No source bind overlays the listener
+in the running container. A restart of that image cannot install the fix.
+Installing the candidate requires an immutable publisher image, separate
+overlay admission, and the governed source transition; do not substitute
+a bind mount, hot-copy, or source marker change for admission.
+
+A scratch container using that exact cached image ran the candidate
+listener's signal/cleanup tests with the candidate file mounted only for
+the test. It had no network and no authority, database, OpenBao or
+production volume mounts. The same-directory restart preserves the
+synthetic `.attempted` marker and rejects reserving the operation again.
+That is evidence of runtime compatibility, not a tested replacement image
+or a live rollback checkpoint.
+
+The paired checkpoint captures PostgreSQL, OpenBao and the instance
+volume. Publisher attempt markers live in its separately mounted socket
+directory, not the instance volume. A full publisher rollback plan must
+preserve and independently qualify those markers or keep the publisher
+disabled; do not reopen uncertain or unconsumed approvals by treating an
+empty marker directory as recovery. Do not copy the private key or
+credential envelope into a general checkpoint.

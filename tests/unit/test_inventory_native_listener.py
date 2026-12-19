@@ -305,6 +305,7 @@ mod.db = SimpleNamespace(engine=SimpleNamespace(connect=lambda:
 mod.runtime_guard = lambda _: None
 mod.publisher_transport = lambda _: object()
 def serve(channel, *_args, **_kwargs):
+    mod._reserve(path.parent, "94f9bbce-95be-469f-8ac1-abc699ca41e6")
     (path.parent / "in-flight").touch()
     deadline = monotonic() + 8
     while not (path.parent / "complete").exists():
@@ -343,6 +344,11 @@ mod.main()
                 child.terminate()
             assert child.wait(timeout=6) == 0
             assert not socket_path.exists()
+            if in_flight:
+                operation = '94f9bbce-95be-469f-8ac1-abc699ca41e6'
+                assert (directory / f'{operation}.attempted').read_bytes() == b'attempted\n'
+                with pytest.raises(FileExistsError):
+                    listener._reserve(directory, operation)
         finally:
             if child.poll() is None:
                 child.kill()
