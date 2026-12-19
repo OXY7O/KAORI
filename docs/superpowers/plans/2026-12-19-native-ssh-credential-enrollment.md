@@ -295,3 +295,22 @@ retained attempt markers. Uncertain attempts stay closed to replay.
 Ordinary checkpoint validation and the existing execution HOLD are
 unchanged. These are local code/contract results, not permission to run
 maintenance or change the active X300 installation.
+
+### Critical path from the accepted inventory to host preflight
+
+Do not reset X300 or repeat inventory Publish and Ansible parser merely to
+move to the next gate. Preserve their version-1 inventory and parser
+receipt. They qualify the inventory only, not host identity or execution.
+
+| Step | Acceptance and boundary |
+| --- | --- |
+| Admit the installer revision on the existing trial | Exact installed/reviewed source pair, verified checkpoint and publisher drain, then a separately admitted deployment transition. The app-only guard correctly refuses this pair. No maintenance has run. |
+| Enroll and collect the one SSH record | Exact target and recovery receipt, two independent custodian/reviewer statements, scoped OpenBao enrollment, and metadata-only exact-version readback. Existing collector `collect-enrolled-openbao-ssh` must not be treated as ordinary operator setup or require a separate token from the UI user. |
+| Bind access and trust for the three registered hosts | Verify the host-key provenance, endpoint/revision, credential reference and scope. Do not replace authorization with a successful parser result. |
+| Read-only host preflight | Only after the prior gates and separate scoped authority. This is when the three VMs become necessary. Facts and Plan review do not authorize Apply. |
+
+Review evidence at `555b690eb`: the disconnected regression for inventory
+parser, SSH admission, host binding and static/committed preflight passed
+243 tests; 10 PostgreSQL-only cases were initially skipped. A second run
+on a private disposable PostgreSQL fixture passed all 63 binding tests,
+including those 10. No real SSH material, host probe or execution occurred.
