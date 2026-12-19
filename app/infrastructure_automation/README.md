@@ -467,3 +467,27 @@ are still required before wiring this private transport to the worker.
 ## Integration review dependency boundary (#6025)
 
 The shared pure `app.common.kubespray_contracts` owns the single immutable source-profile values, exact committed source-evidence predicate, reservation key contract and review rejection type; Infrastructure Automation retains authority over changes to those contracts. The Ansible Integration consumer uses the application-scoped `AnsibleAutomationPort` composed during blueprint registration. Automation retains the actual committed preflight, compatibility and Plan currentness projections, review-only dispatch, and transactional reservation check. Missing registration blocks review dispatch and reservation-sensitive source writes; it does not enable a fallback or authorize a Run. GitHub continues to own source transport and Git objects. No change to the source pin, job admission, mutation authority or target locks.
+
+### UI publication handoff (local development boundary)
+
+The status modal does not admit publication. A prospective publisher is an
+independent deployment-side identity, separate from KAORI web users, the
+OpenBao issuer and the SSH/Kubespray worker. It may create and read exactly the
+immutable OpenBao KV v2 entry for the current connection and inventory digest.
+Do not reuse bootstrap/root, a browser-supplied token, or the general runtime
+identity. The single-entry policy can be derived with the existing inventory
+policy renderer; deriving it does not install it.
+
+Before exposing a write action, the deployment adapter must independently
+verify the current short-lived publisher enrollment, actual native ACL,
+provider deployment/cluster, and current maker/checker scope. The
+`require_inventory_publish_handoff` contract then binds that exact enrollment
+to the current independently reviewed snapshot; its deadline is the earlier
+of review and enrollment expiry. The handoff does not itself grant provider
+access. Publication must keep CAS-zero immutable creation and exact
+readback; a matching existing version is not written a second time. Ansible
+parser verification remains a separate read-only step. There is no authority
+to contact hosts or execute a Plan.
+
+No publisher is provisioned by this change. Keep the write action unavailable
+until the dedicated identity and its exact policy have independent admission.

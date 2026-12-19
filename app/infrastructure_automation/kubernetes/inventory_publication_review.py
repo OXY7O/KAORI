@@ -116,3 +116,83 @@ def approve_inventory_publication_request(
     ):
         raise _deny()
     return InventoryPublicationReview(request.fingerprint, reviewer_id, moment, rebuilt.expires_at)
+
+
+@dataclass(frozen=True, slots=True)
+class InventoryPublisherEnrollment:
+    """Exact, time-bounded evidence from a trusted deployment-side resolver.
+
+    The web request must never construct this from user data or an approval.
+    This value contains no bearer token, signing key, or provider client.
+    """
+
+    reference: InventoryStoreReference
+    policy_name: str
+    expires_at: datetime
+
+
+@dataclass(frozen=True, slots=True)
+class InventoryPublishHandoff:
+    """Bound handoff for a separately authorized publisher, not a write grant."""
+
+    reference: InventoryStoreReference
+    request_fingerprint: str
+    expires_at: datetime
+    execution_authorized: bool = False
+
+
+def inventory_publisher_policy_name(reference: InventoryStoreReference) -> str:
+    """Identify the dedicated create/read ACL for one immutable inventory."""
+    render_inventory_publication_policy(reference)
+    return f'kaori-inventory-publish-{reference.connection_id}-{reference.fingerprint}'
+
+
+def require_inventory_publish_handoff(
+    *,
+    request: InventoryPublicationRequest,
+    review: InventoryPublicationReview,
+    current_reference: InventoryStoreReference,
+    enrollment: InventoryPublisherEnrollment | None,
+    requester_id: int,
+    now: datetime,
+) -> InventoryPublishHandoff:
+    """Rebind current review and independent publisher evidence without I/O.
+
+    Callers must independently verify current actors and enrollment before
+    constructing these inputs. The deployment-side publisher must recheck
+    this handoff and its actual native policy immediately before any write.
+    """
+    moment = _utc(now)
+    if (
+        not isinstance(request, InventoryPublicationRequest)
+        or not isinstance(review, InventoryPublicationReview)
+        or not isinstance(enrollment, InventoryPublisherEnrollment)
+        or type(requester_id) is not int
+        or requester_id != request.requester_id
+        or type(review.reviewer_id) is not int
+        or review.reviewer_id < 1
+        or review.reviewer_id == requester_id
+        or current_reference != request.reference
+        or enrollment.reference != current_reference
+        or review.request_fingerprint != request.fingerprint
+        or review.publication_authorized is not False
+        or review.execution_authorized is not False
+    ):
+        raise _deny()
+    try:
+        policy_name = inventory_publisher_policy_name(current_reference)
+        canonical = make_inventory_publication_request(
+            current_reference, requester_id=requester_id, now=request.requested_at
+        )
+    except (TypeError, ValueError):
+        raise _deny() from None
+    reviewed_at = _utc(review.reviewed_at)
+    expires_at = min(canonical.expires_at, _utc(enrollment.expires_at))
+    if (
+        canonical != request
+        or review.expires_at != canonical.expires_at
+        or enrollment.policy_name != policy_name
+        or not canonical.requested_at <= reviewed_at <= moment < expires_at
+    ):
+        raise _deny()
+    return InventoryPublishHandoff(current_reference, canonical.fingerprint, expires_at)
