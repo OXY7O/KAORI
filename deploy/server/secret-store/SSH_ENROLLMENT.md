@@ -36,3 +36,21 @@ The focused tests and disposable native smoke cover the command's approval
 validation and provider effects. They do not show a built or admitted release
 bundle, real credential enrollment, KAORI metadata collection or host trust.
 No VM contact or Apply is authorized.
+
+## Local metadata follow-up
+
+The enrollment audit receipt includes the native creation timestamp for
+version 1. After receipt validation and explicit local source selection,
+the deployment operator can run `flask collect-enrolled-openbao-ssh` with
+the registered provider ID, exact cluster, record ID and creation timestamp.
+Use only the separately issued metadata identity over a private one-line
+pipe. The command does not prompt and does not accept a token in arguments.
+
+The collector compares the token's single policy to the complete
+metadata-only policy on `kaori-automation`. It traverses existing metadata
+using the canonical collector and requires exactly the enrolled record at
+the original timestamp. Rotated, deleted, recreated, and absent versions are
+rejected. On success, the token is revoked and rechecked before committing
+the full metadata snapshot. Failure on this path does not replace an
+earlier successful collection. The operation never requests credential
+data, creates a scope grant, or marks a host trusted.

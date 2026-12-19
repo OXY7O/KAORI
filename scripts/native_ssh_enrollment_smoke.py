@@ -22,6 +22,10 @@ from app.bootstrap.ssh_credential_enrollment import (
     enrollment_policies,
 )
 from app.common.secret_provider_contracts import SecretProviderError
+from app.integrations.secrets_management.secrets_pki.providers.kv2_http import KV2HTTPTransport, KV2TransportPolicy
+from app.integrations.secrets_management.secrets_pki.providers.kv2_metadata import collect_kv2_metadata_with_token
+from app.integrations.secrets_management.secrets_pki.providers.openbao import ssh_inventory
+from app.integrations.secrets_management.secrets_pki.providers.openbao.inventory_scope import LocalOpenBaoInventoryScope
 from app.integrations.secrets_management.secrets_pki.providers.ssh_credential_material import SCHEMA
 from scripts import ssh_native_enrollment as installer
 
@@ -196,7 +200,29 @@ with (
     with contextlib.redirect_stdout(io.StringIO()) as output:
         sys.argv = ['ssh_native_enrollment', 'enroll', target, source, release, cluster, admitted_digest]
         installer.main()
-    assert output.getvalue().strip() == 'NATIVE_SSH_READBACK=PASS version=1 tokens=retired execution=denied'
+    result, stamp = output.getvalue().strip().split(' created_at=')
+    assert result == 'NATIVE_SSH_READBACK=PASS version=1 tokens=retired execution=denied'
+    assert datetime.fromisoformat(stamp).utcoffset() == timedelta(0)
     for used in (writer, verifier):
         request('GET', 'auth/token/lookup-self', token=used, statuses=(403,))
     print('PASS: signed native installer intake, exact key, verified version and retired task identities')
+
+    name, acl = ssh_inventory.enrolled_metadata_policy()
+    request('PUT', 'sys/policies/acl/' + name, {'policy': acl})
+    collector = token(name)
+    transport = KV2HTTPTransport(
+        endpoint='https://secret-store:8200',
+        policy=KV2TransportPolicy(
+            provider_label='OpenBao',
+            allowed_origins_env='INTEGRATION_OPENBAO_ALLOWED_ORIGINS',
+            ca_bundle_env='INTEGRATION_OPENBAO_CA_BUNDLE',
+        ),
+    )
+    ssh_inventory.qualify_enrolled_metadata_identity(transport, collector)
+    evidence = collect_kv2_metadata_with_token(transport, mount='kaori-automation', token=collector)
+    expected = ssh_inventory.EnrolledSSHVersion(cluster, record_id, datetime.fromisoformat(stamp))
+    scope = LocalOpenBaoInventoryScope(1, 'kaori-automation', transport.endpoint, cluster, 'internal')
+    ssh_inventory.require_enrolled_record(scope, evidence, expected)
+    request('GET', 'kaori-automation/data/ssh-enrollment/' + record_id, token=collector, statuses=(403,))
+    ssh_inventory.retire_enrolled_metadata_identity(transport, collector)
+    print('PASS: enrolled version matched by the existing complete metadata collector; secret read denied')

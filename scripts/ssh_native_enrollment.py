@@ -208,7 +208,8 @@ def main() -> None:
         )
         if result.record_id != review.scope.record_id or result.version != 1 or result.execution_authorized:
             raise _deny()
-        print('NATIVE_SSH_READBACK=PASS version=1 tokens=retired execution=denied')
+        stamp = result.created_at.isoformat(timespec='microseconds').replace('+00:00', 'Z')
+        print(f'NATIVE_SSH_READBACK=PASS version=1 tokens=retired execution=denied created_at={stamp}')
     except Exception:
         raise SystemExit(str(_deny())) from None
 

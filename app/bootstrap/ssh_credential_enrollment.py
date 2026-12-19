@@ -31,6 +31,7 @@ class SSHEnrollmentReceipt:
     record_id: str
     version: int
     created: bool
+    created_at: datetime
     execution_authorized: bool = False
 
 
@@ -137,7 +138,7 @@ def _readback(
     data_path: str,
     metadata_path: str,
     expected: dict[str, str],
-) -> None:
+) -> datetime:
     before = _metadata(transport, token, metadata_path)
     if before is None:
         raise _deny()
@@ -162,6 +163,8 @@ def _readback(
         or _metadata(transport, token, metadata_path) != before
     ):
         raise _deny()
+
+    return datetime.fromisoformat(before['created_time']).astimezone(UTC)
 
 
 def _retire(transport: native.KV2HTTPTransport, scope: SSHEnrollmentScope, tokens: list[str]) -> None:
@@ -242,11 +245,11 @@ def enroll_ssh_credential(
                 if written['version'] != 1:
                     raise _deny()
             _qualify_token(transport, verifier_token, policies['verifier'])
-            _readback(transport, verifier_token, data_path, metadata_path, payload)
+            created_at = _readback(transport, verifier_token, data_path, metadata_path, payload)
         finally:
             _retire(transport, scope, qualified)
         _current(scope, authority_current)
-        return SSHEnrollmentReceipt(scope.record_id, 1, not verify_existing)
+        return SSHEnrollmentReceipt(scope.record_id, 1, not verify_existing, created_at)
     except Exception:
         # Never expose provider responses, token, paths, or key/parser details.
         raise _deny() from None

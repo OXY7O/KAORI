@@ -53,9 +53,9 @@ run_native_ssh_credential_enrollment() (
   result="$("${operator[@]}" run --rm --no-deps --pull never -T native-ssh-credential-enrollment \
     enroll "$project" "$sha" "$image" "$cluster" "$digest")" ||
     fail 'SSH enrollment incomplete; preserve pending evidence and reconcile provider audit'
-  [[ "$result" = 'NATIVE_SSH_READBACK=PASS version=1 tokens=retired execution=denied' ]] ||
+  [[ "$result" =~ ^NATIVE_SSH_READBACK=PASS\ version=1\ tokens=retired\ execution=denied\ created_at=([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{6}Z)$ ]] ||
     fail 'SSH readback or temporary token retirement uncertain; preserve pending evidence'
-  record "$evidence" "$binding $cluster $record_id $digest $mode version=1"
+  record "$evidence" "$binding $cluster $record_id $digest $mode version=1 created_at=${BASH_REMATCH[1]}"
   rm -- "$marker"
   printf '%s\n' 'NATIVE_SSH_ENROLLMENT=PASS; metadata collection and access review remain separate.'
 )
