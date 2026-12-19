@@ -99,6 +99,21 @@ def _commit_receipt(
     provider = _provider(intent)
     if _reference(intent, provider.provider_key, current) != reference or provider.endpoint != endpoint:
         raise SecretProviderError('Source or provider changed during readback; no receipt was committed.')
+    return _persist_locked_receipt(
+        connection, current, reference, endpoint, publish=publish, parser_verified=parser_verified
+    )
+
+
+def _persist_locked_receipt(
+    connection: IntegrationInstance,
+    current: dict[str, Any],
+    reference: InventoryStoreReference,
+    endpoint: str,
+    *,
+    publish: bool,
+    parser_verified: bool = False,
+) -> dict[str, Any]:
+    """Store verified readback while the caller owns the canonical connection lock."""
     receipt = {
         'schema_version': 1,
         'provider_origin_sha256': hashlib.sha256(endpoint.encode('utf-8')).hexdigest(),

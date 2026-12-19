@@ -69,3 +69,17 @@ mounts only the approved OpenBao CA, not app, DB, Redis or workload secrets.
 A pending marker without a verified receipt requires provider audit
 reconciliation. Do not delete it to retry. The Cloud and local debug
 allowlists are unchanged; this is not their production admission.
+
+## Connecting the inventory modal
+
+The new Publish Inventory action is hidden unless the exact reviewed event is
+admitted by a root-owned, read-only intent and the dedicated publisher socket
+is owned by the expected separate UID. Browser POSTs send only the review event
+id and CSRF token. Both peers verify Unix credentials. The publisher's
+production process re-derives the locked snapshot and commits version 1
+readback before acknowledging the request; the web process checks that receipt
+again. An uncertain response is not retried automatically.
+
+The listener, admission mount and independent credential resolution still have
+to be started by the installation operator. Do not configure the listener
+inside Flask or give the web or shared worker access to the publisher credential.

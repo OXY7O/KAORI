@@ -1,3 +1,4 @@
+{% import "components/action_button.html" as action_button %}
 {% set review_text = {'reviewed': 'Snapshot reviewed', 'pending': 'Waiting for Super Admin review', 'expired': 'Review expired', 'changed': 'Snapshot or access changed', 'unavailable': 'Review status unavailable'}.get(review_status, 'No current review visible') %}
 <div class="divide-y divide-outline-subtle rounded-xl border border-outline-subtle bg-surface-card">
     <div class="flex items-start gap-3 px-4 py-3">
@@ -32,7 +33,16 @@
             {% endif %}
         </div>
     </div>
-    {% if receipt_state != 'historical_aligned' %}
+    {% if publish_review_id %}
+        <form method="post"
+              action="{{ url_for('platform_operations.infrastructure_automation_plan.publish_inventory_configuration', connection_id=connection_id) }}"
+              class="flex items-center justify-between gap-3 bg-surface-subtle px-4 py-3">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <input type="hidden" name="review_event" value="{{ publish_review_id }}">
+            <p class="text-xs text-content-secondary">Publish this reviewed snapshot to OpenBao. This does not start Kubespray.</p>
+            <button type="submit" class="{{ action_button.classes('primary') }} shrink-0">Publish Inventory</button>
+        </form>
+    {% elif receipt_state != 'historical_aligned' %}
         <div class="flex items-start gap-3 bg-surface-subtle px-4 py-3">
             <i data-lucide="lock-keyhole" class="mt-0.5 h-4 w-4 shrink-0 text-content-secondary" aria-hidden="true"></i>
             <div>

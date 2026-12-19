@@ -24,6 +24,7 @@ from app.extensions.db import db
 from app.infrastructure_automation.credential_scope_target import CREDENTIAL_USE_PERMISSION
 from app.infrastructure_automation.host_enrollment import get_enrollment_connection
 from app.infrastructure_automation.issuer_setup_review import record_setup_review, setup_review_posture
+from app.infrastructure_automation.kubernetes import inventory_publication_handoff
 from app.infrastructure_automation.kubernetes.inventory_document import is_source_only_inventory_preparation
 from app.infrastructure_automation.kubernetes.inventory_publication_audit import (
     inventory_review_status,
@@ -186,7 +187,7 @@ def _inventory_review_intent(
 @permission_required('integrations.manage')
 @permission_required('inventory.view')
 def inventory_publication_status(connection_id: int) -> ResponseReturnValue:
-    """Show review and historical OpenBao receipt without a writable operation."""
+    """Show review, historical receipt, and the explicitly admitted publisher action."""
     if not local_security_review_enabled():
         abort(404)
     if not is_htmx_request() or htmx_target() != f'automation-inventory-publication-status-content-{connection_id}':
@@ -195,6 +196,7 @@ def inventory_publication_status(connection_id: int) -> ResponseReturnValue:
     if connection is None or not is_source_only_inventory_preparation(connection):
         abort(404)
     status = None
+    publish_review_id = None
     receipt_state = 'unavailable'
     parser_verified = False
     actor_id = int(current_user.id)
@@ -206,6 +208,16 @@ def inventory_publication_status(connection_id: int) -> ResponseReturnValue:
             status = inventory_review_status(intent, viewer_id=actor_id, expected_event_id=event_id)
         receipt = committed_inventory_receipt_review(connection)
         receipt_state, parser_verified = receipt.state, receipt.parser_verified
+        if (
+            status == 'reviewed'
+            and snapshot is not None
+            and receipt_state != 'historical_aligned'
+            and inventory_publication_handoff.for_review(
+                actor=actor_id, connection=connection_id, review_event=snapshot[0]
+            )
+            is not None
+        ):
+            publish_review_id = snapshot[0]
     except (InventoryPublicationReviewDenied, SecretProviderError, SQLAlchemyError, ValueError):
         status = 'unavailable'
     finally:
@@ -215,6 +227,70 @@ def inventory_publication_status(connection_id: int) -> ResponseReturnValue:
         review_status=status,
         receipt_state=receipt_state,
         parser_verified=parser_verified,
+        connection_id=connection_id,
+        publish_review_id=publish_review_id,
+    )
+
+
+@bp.post('/<int:connection_id>/inventory-publish')
+@permission_required('integrations.manage')
+@permission_required('inventory.view')
+def publish_inventory_configuration(connection_id: int) -> ResponseReturnValue:
+    """Send an exact approval ID to the separately admitted deployment publisher."""
+    if not login_fresh() or not has_recent_kaori_admission(current_user, now=datetime.now(UTC)):
+        abort(403)
+    if (
+        request.mimetype != 'application/x-www-form-urlencoded'
+        or not 0 < (request.content_length or 0) <= 512
+        or set(request.form) != {'csrf_token', 'review_event'}
+        or any(len(request.form.getlist(key)) != 1 for key in request.form)
+        or re.fullmatch(r'[1-9][0-9]{0,17}', request.form['review_event']) is None
+    ):
+        abort(400)
+    try:
+        validate_csrf(request.form['csrf_token'])
+    except ValidationError:
+        abort(400)
+    connection = get_enrollment_connection(connection_id)
+    if connection is None or not is_source_only_inventory_preparation(connection):
+        abort(404)
+    actor_id = int(current_user.id)
+    review_event = int(request.form['review_event'])
+    approved = inventory_publication_handoff.for_review(
+        actor=actor_id, connection=connection_id, review_event=review_event
+    )
+    if approved is None:
+        abort(503)
+    snapshot = inventory_review_status_inputs(connection_id, viewer_id=actor_id)
+    if snapshot is None or snapshot[0] != review_event:
+        abort(409)
+    db.session.rollback()  # The publisher acquires and holds its own database locks.
+    confirmed = False
+    try:
+        if inventory_publication_handoff.submit(approved):
+            current = get_enrollment_connection(connection_id)
+            if current is not None:
+                receipt = committed_inventory_receipt_review(current)
+                confirmed = receipt.state == 'historical_aligned' and receipt.fingerprint == approved.fingerprint
+    except (OSError, ValueError, SQLAlchemyError, SecretProviderError):
+        confirmed = False
+    finally:
+        db.session.rollback()
+    if confirmed:
+        queue_transient_feedback(
+            status='success',
+            title='Inventory published',
+            message='The exact OpenBao readback was recorded. No cluster execution was authorized.',
+        )
+    else:
+        queue_transient_feedback(
+            status='warning',
+            title='Inventory publication not confirmed',
+            message='Check Publication Status before retrying. No cluster execution was authorized.',
+        )
+    return redirect(
+        url_for('platform_operations.infrastructure_automation.index', tab='inventory', connection_id=connection_id),
+        code=303,
     )
 
 

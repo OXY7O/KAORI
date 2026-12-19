@@ -7,12 +7,18 @@ No endpoint or background task is registered here.
 
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
+from flask import current_app, has_app_context
+from sqlalchemy import select, text
+
 from app.common.secret_provider_contracts import SecretProviderError
-from app.infrastructure_automation.kubernetes.inventory_document import digest
+from app.extensions.db import db
+from app.infrastructure_automation.kubernetes import inventory_publication_handoff
+from app.infrastructure_automation.kubernetes.inventory_document import digest, is_source_only_inventory_preparation
 from app.infrastructure_automation.kubernetes.inventory_kv import InventoryStoreReference, stored_document
 from app.infrastructure_automation.kubernetes.inventory_publication_audit import load_inventory_publication_approval
 from app.infrastructure_automation.kubernetes.inventory_publication_review import (
@@ -28,11 +34,19 @@ from app.infrastructure_automation.kubernetes.inventory_publisher_enrollment imp
     plan_inventory_publisher_enrollment,
     render_enrolled_publisher_policy,
 )
+from app.infrastructure_automation.kubernetes.inventory_store import (
+    LocalInventoryStoreIntent,
+    _persist_locked_receipt,
+    _reference,
+    _source,
+)
 from app.integrations.secrets_management.secrets_pki.providers.automation_inventory_store import _verify_or_publish
 from app.integrations.secrets_management.secrets_pki.providers.openbao import bootstrap as native
 from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_workload_identity import (
     WorkloadEnrollment,
 )
+from app.models.integration import IntegrationInstance
+from app.models.openbao import OpenBaoInstance
 
 _MAX_ADMIN_TTL = 300
 
@@ -290,3 +304,100 @@ def publish_recorded_inventory(
         token=token,
         transport=transport,
     )
+
+
+def _require_native_publish_transaction() -> None:
+    if (
+        not has_app_context()
+        or os.getenv('APP_ENV') != 'production'
+        or current_app.config.get('APP_ENV') != 'production'
+        or db.engine.dialect.name != 'postgresql'
+    ):
+        raise _deny_publication()
+    session = db.session()
+    if session.in_transaction() or session.new or session.dirty or session.deleted:
+        raise _deny_publication()
+    if session.execute(text('SHOW transaction_isolation')).scalar_one() != 'read committed':
+        session.rollback()
+        raise _deny_publication()
+    session.execute(text("SET LOCAL lock_timeout = '5s'"))
+    session.execute(text("SET LOCAL statement_timeout = '10s'"))
+
+
+def _require_native_publisher_registration(intent: LocalInventoryStoreIntent) -> None:
+    identity = db.session.get(IntegrationInstance, intent.provider_id, populate_existing=True, with_for_update=True)
+    if (
+        identity is None
+        or identity.integration_type != 'secrets_pki'
+        or identity.provider_key != 'openbao'
+        or identity.adapter_key != 'openbao_http_v1'
+        or identity.lifecycle_status != 'active'
+        or not identity.enabled
+        or os.getenv('KAORI_INTERNAL_SECRET_STORE_PROVIDER') != 'openbao'
+        or os.getenv('KAORI_INTERNAL_SECRET_STORE_ENDPOINT') != native.ENDPOINT
+    ):
+        raise _deny_publication()
+    row = db.session.execute(
+        select(OpenBaoInstance.cluster_id, OpenBaoInstance.endpoint, OpenBaoInstance.ownership)
+        .where(OpenBaoInstance.integration_instance_id == identity.id)
+        .with_for_update(of=OpenBaoInstance)
+    ).one_or_none()
+    if row is None or (row.cluster_id, row.endpoint, row.ownership) != (intent.cluster_id, native.ENDPOINT, 'internal'):
+        raise _deny_publication()
+
+
+def publish_inventory_for_admitted_peer(
+    approved: inventory_publication_handoff.PublicationIntent,
+    *,
+    intent: LocalInventoryStoreIntent,
+    enrollment: InventoryPublisherEnrollment,
+    token: str,
+    transport: native.KV2HTTPTransport,
+) -> InventoryPublisherReadback:
+    """Execute inside the publisher's production process and commit before acknowledgement.
+
+    The installation operator supplies independently admitted scope and
+    credential custody. No browser data selects the provider or network ranges.
+    A provider write with an uncertain receipt commit must be reconciled,
+    never retried by the web process.
+    """
+    if (
+        inventory_publication_handoff.intent() != approved
+        or os.geteuid() != approved.writer_uid
+        or (intent.connection_id, intent.cluster_id, intent.mount)
+        != (approved.connection, approved.cluster, 'kaori-automation')
+    ):
+        raise _deny_publication()
+    _require_native_publish_transaction()
+    committed = False
+    try:
+        connection, inventory = _source(intent, lock=True)
+        if not is_source_only_inventory_preparation(connection):
+            raise _deny_publication()
+        _require_native_publisher_registration(intent)
+        reference = _reference(intent, 'openbao', inventory)
+        if reference.fingerprint != approved.fingerprint or enrollment.reference != reference:
+            raise _deny_publication()
+        if inventory_publication_handoff.intent() != approved:
+            raise _deny_publication()
+        # The installation approval may expire before the underlying review or enrollment.
+        bounded_enrollment = InventoryPublisherEnrollment(
+            reference, enrollment.policy_name, min(enrollment.expires_at, approved.expires)
+        )
+        result = publish_recorded_inventory(
+            current_reference=reference,
+            requester_id=approved.actor,
+            expected_review_id=approved.review_event,
+            enrollment=bounded_enrollment,
+            inventory=inventory,
+            token=token,
+            transport=transport,
+        )
+        if result != InventoryPublisherReadback(reference.fingerprint, 1):
+            raise _deny_publication()
+        _persist_locked_receipt(connection, inventory, reference, transport.endpoint, publish=True)
+        committed = True
+        return result
+    finally:
+        if not committed:
+            db.session.rollback()
