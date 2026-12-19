@@ -88,3 +88,12 @@ a successful canonical parser job, and execution still denied. Changing the
 synthetic job to claim execution causes the comparison to fail. Separately,
 49 receipt and parser tests pass. This checks preservation and interpretation
 of stored evidence, not the active UI, OpenBao content, or a deployed upgrade.
+
+The database rehearsal restores the synthetic baseline with pg_dump into a
+second network-disabled, disposable PostgreSQL server. The restored database
+must reproduce the original ACL refusal and exact receipt before the candidate
+grant is applied. Afterward it must pass the grants verifier with the same
+Alembic marker, audit rows and inventory/parser evidence. The source fixture
+keeps the original grants and rows throughout. This is evidence for the
+PostgreSQL restore step only: it does not qualify a coordinated checkpoint of
+PostgreSQL, OpenBao and installer state, nor does it admit an X300 upgrade.

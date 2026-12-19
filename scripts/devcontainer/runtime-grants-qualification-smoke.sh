@@ -5,20 +5,38 @@ root=$(git rev-parse --show-toplevel)
 image=${KAORI_QA_POSTGRES_IMAGE:?Set the verified local PostgreSQL image ID}
 [[ "$image" =~ ^sha256:[a-f0-9]{64}$ ]]
 docker image inspect "$image" >/dev/null
-fixture="kaori-grants-qa-$(cat /proc/sys/kernel/random/uuid)"
-container=$(docker run -d --rm --pull never --network none --name "$fixture" \
-  -e POSTGRES_HOST_AUTH_METHOD=trust --tmpfs /var/lib/postgresql/data --tmpfs /docker-entrypoint-initdb.d \
-  --entrypoint /usr/local/bin/docker-entrypoint.sh "$image" postgres -c listen_addresses='')
-trap 'docker stop "$container" >/dev/null' EXIT
-for i in {1..60}; do
-  if docker exec "$container" psql -XAtq -U postgres -d postgres \
-      -c 'SELECT 1' >/dev/null 2>&1; then
-    # The image starts a temporary bootstrap postmaster; wait for the final one.
-    if docker exec "$container" test -s /var/lib/postgresql/data/PG_VERSION &&
-       [[ "$(docker exec "$container" cat /proc/1/comm)" = postgres ]]; then break; fi
+start_fixture() {
+  local fixture="kaori-grants-qa-$(cat /proc/sys/kernel/random/uuid)"
+  docker run -d --rm --pull never --network none --name "$fixture" \
+    -e POSTGRES_HOST_AUTH_METHOD=trust --tmpfs /var/lib/postgresql/data --tmpfs /docker-entrypoint-initdb.d \
+    --entrypoint /usr/local/bin/docker-entrypoint.sh "$image" postgres -c listen_addresses=''
+}
+await_fixture() {
+  local id="$1" i
+  for i in {1..60}; do
+    # Wait for the final postmaster, not the temporary bootstrap postmaster.
+    if [[ "$(docker exec "$id" cat /proc/1/comm)" = postgres ]] &&
+       docker exec "$id" psql -XAtq -U postgres -d postgres -c 'SELECT 1' >/dev/null 2>&1; then
+      return 0
+    fi
+    sleep 0.25
+  done
+  echo 'Disposable PostgreSQL did not become ready' >&2
+  return 1
+}
+restored=''
+original=$(start_fixture)
+cleanup() {
+  local status=0
+  docker stop "$original" >/dev/null || status=1
+  if [[ -n "$restored" ]]; then
+    docker stop "$restored" >/dev/null || status=1
   fi
-  sleep 0.25
-done
+  return "$status"
+}
+trap cleanup EXIT
+container="$original"
+await_fixture "$container"
 psql_at() { docker exec -i "$container" psql -Xq -v ON_ERROR_STOP=1 "$@"; }
 migrator() {
   docker exec -i -e PGAPPNAME=kaori-devcontainer-runtime-grants "$container" \
@@ -36,11 +54,14 @@ assert_refused() {
     return 1
   fi
 }
-psql_at -U postgres -d postgres <<'SQL'
+initialize_roles() {
+  psql_at -U postgres -d postgres <<'SQL'
 CREATE ROLE kaori_migrator LOGIN;
 CREATE ROLE kaori_runtime LOGIN;
 CREATE DATABASE kaori OWNER kaori_migrator;
 SQL
+}
+initialize_roles
 migrator <<'SQL'
 CREATE TABLE public.capsule_handoff_ledger_events (id integer);
 CREATE TABLE public.capsule_handoff_audit_batches (id integer);
@@ -88,6 +109,16 @@ SQL
 before=$(receipt_snapshot)
 [[ -n "$before" ]]
 assert_refused 'Runtime grant qualification refused for public.capsule_handoff_audit_batches' synthetic_head
+# Restore only the synthetic baseline into a second independently initialized server.
+# pg_dump preserves the original owners and ACLs; roles are initialized explicitly.
+restored=$(start_fixture)
+await_fixture "$restored"
+container="$restored"
+initialize_roles
+docker exec "$original" pg_dump -U postgres -d kaori |
+  psql_at -U postgres -d kaori --single-transaction
+[[ "$(receipt_snapshot)" = "$before" ]]
+assert_refused 'Runtime grant qualification refused for public.capsule_handoff_audit_batches' synthetic_head
 migrator < "$root/scripts/devcontainer/grant_postgres_runtime.sql"
 [[ "$(verify synthetic_head)" = DEVCONTAINER_RUNTIME_GRANTS=PASS ]]
 assert_refused 'Schema revision does not match the reviewed head' other_head
@@ -97,10 +128,20 @@ migrator -c 'GRANT UPDATE(id) ON public.capsule_handoff_audit_batches TO synthet
 assert_refused 'Runtime grant qualification refused for public.capsule_handoff_audit_batches' synthetic_head
 migrator -c 'REVOKE UPDATE(id) ON public.capsule_handoff_audit_batches FROM synthetic_extra'
 [[ "$(verify synthetic_head)" = DEVCONTAINER_RUNTIME_GRANTS=PASS ]]
-result=$(psql_at -U postgres -d kaori -At -c \
-  "SELECT (SELECT version_num FROM alembic_version) || ':' || (SELECT id FROM capsule_handoff_audit_batches) || ':' || (SELECT id FROM capsule_handoff_resource_consent_records)")
-[[ "$result" = 'synthetic_head:1:2' ]]
-[[ "$(receipt_snapshot)" = "$before" ]]
+assert_baseline_rows() {
+  local result
+  result=$(psql_at -U postgres -d kaori -At -c \
+    "SELECT (SELECT version_num FROM alembic_version) || ':' || (SELECT id FROM capsule_handoff_audit_batches) || ':' || (SELECT id FROM capsule_handoff_resource_consent_records)")
+  [[ "$result" = 'synthetic_head:1:2' ]]
+  [[ "$(receipt_snapshot)" = "$before" ]]
+}
+assert_baseline_rows
+# Rollback evidence: the untouched source fixture retains the original ACLs and data.
+container="$original"
+assert_baseline_rows
+assert_refused 'Runtime grant qualification refused for public.capsule_handoff_audit_batches' synthetic_head
+container="$restored"
+echo 'PASS: separate synthetic restore retained baseline ACLs and evidence; candidate grants qualified after restore'
 # A plan/execute bit is never accepted as retained parser evidence.
 migrator -c "UPDATE public.job_executions SET result_summary_json =
   jsonb_set(result_summary_json::jsonb, '{execution_authorized}', 'true') WHERE id = 57"
