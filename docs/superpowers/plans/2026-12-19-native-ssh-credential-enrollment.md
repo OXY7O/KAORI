@@ -497,3 +497,20 @@ synthetic receipt is not the live parser receipt and the publisher was
 not activated. Trial 5564 continued on its original image. The next
 implementation step is the independently authorized, exact-artifact
 installer transaction with these acceptance gates, not a live switch.
+
+### Installer read-only transition command
+
+`./kaori native-transition-check --help` describes the exact pins. The
+command compares the native target's installed checkout and checkpoint,
+running workspace/publisher image identity, running worker and provider
+image, and the locally cached candidate image's source label. It does not
+stop services, write receipts, select a new image, or grant approval.
+Run again under the eventual transaction lock before any mutation; this
+non-locking result is a point-in-time observation.
+
+Trial 5564 passed on installed `9bf54f6c0` and candidate `c210d7f78`.
+The CLI refused a mismatched candidate source and a mismatched manifest
+pin. The manifest used here was computed locally from the observed
+checkpoint; independent authorization is still separate. Publisher and
+workspace remain unchanged. The mutating installer transaction is not
+implemented or admitted by this check.

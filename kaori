@@ -48,6 +48,7 @@ Usage: ./kaori COMMAND [OPTIONS]
   restart    Stop then start an installed target
   status     Display target container state without secret values
   inventory-publisher-check  Read-only status: --project EXISTING_LOCAL_PROJECT
+  native-transition-check    Check local checkpoint and image pins without making changes
   inventory-publisher-enroll Native UAT only, from a pinned qualification bundle
   ssh-credential-enroll Signed SSH credential enrollment, pinned native UAT only
   ssh-credential-enroll-recovery Same scoped enrollment via authorized native recovery
@@ -194,6 +195,9 @@ esac
 # Environment routing precedes the existing local parser. The server adapter
 # validates its own target, release, locks and mutation authority.
 case "${1:-}" in
+  native-transition-check)
+    shift
+    exec bash "$root/scripts/devcontainer/native-transition-check.sh" "$@" ;;
   inventory-publisher-check)
     shift
     exec python3 -I "$root/scripts/setup/inventory_publisher_check.py" "$@" ;;

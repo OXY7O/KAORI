@@ -1,0 +1,63 @@
+#!/usr/bin/env bash
+# Local readback only. No lifecycle locks, writes, service starts or admission.
+set +x
+set -euo pipefail
+source "$(dirname -- "${BASH_SOURCE[0]}")/fresh-common.sh"
+
+usage() {
+  echo 'Usage: kaori native-transition-check PROJECT INSTALLED_SHA CANDIDATE_SHA INSTALLED_IMAGE_ID CANDIDATE_IMAGE_ID WORKER_DIGEST CHECKPOINT_MANIFEST_SHA256'
+  echo 'Read-only local evidence. This does not authorize or perform a transition.'
+}
+if [[ $# = 1 && "$1" = --help ]]; then usage; exit 0; fi
+[[ $# = 7 ]] || { usage >&2; exit 2; }
+fresh_context "$1"
+old="$2" new="$3" old_image="$4" new_image="$5" worker_digest="$6" manifest="$7"
+[[ "$old" =~ ^[a-f0-9]{40}$ && "$new" =~ ^[a-f0-9]{40}$ && "$old" != "$new" &&
+   "$old_image" =~ ^sha256:[a-f0-9]{64}$ && "$new_image" =~ ^sha256:[a-f0-9]{64}$ &&
+   "$old_image" != "$new_image" && "$worker_digest" =~ ^sha256:[a-f0-9]{64}$ &&
+   "$manifest" =~ ^[a-f0-9]{64}$ ]] || abort 'exact and distinct source/image pins required'
+git -C "$root" merge-base --is-ancestor "$old" "$new" 2>/dev/null ||
+  abort 'candidate must be a known descendant of the installed source'
+
+[[ -d "$state" && ! -L "$state" && "$(realpath -e "$state")" = "$state" &&
+   "$(stat -c %u:%a "$state")" = "$(id -u):700" ]] || abort 'private local target required'
+receipt() {
+  local path="$state/$1"
+  [[ -f "$path" && ! -L "$path" && "$(stat -c %u:%a:%h "$path")" = "$(id -u):600:1" &&
+     "$(stat -c %s "$path")" -le 4096 ]] || abort 'local target receipt is not private'
+  cat -- "$path"
+}
+[[ "$(receipt install-mode)" = native && "$(receipt installed-source)" = "$old" ]] ||
+  abort 'installed local source differs'
+port=$(receipt web-port)
+check_port "$port"
+checkout=$(receipt checkout)
+[[ "$checkout" = /* && "$(git -C "$checkout" rev-parse --show-toplevel 2>/dev/null)" = "$checkout" &&
+   "$(git -C "$checkout" rev-parse HEAD)" = "$old" ]] || abort 'installed checkout differs'
+git -C "$checkout" diff --quiet && git -C "$checkout" diff --cached --quiet ||
+  abort 'installed checkout contains tracked changes'
+cluster=$(receipt cluster-id)
+[[ "$cluster" =~ ^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$ ]] || abort 'invalid provider receipt'
+checkpoint=$(receipt latest-checkpoint)
+[[ "$checkpoint" == "$state/backups/checkpoint."* && "${checkpoint#"$state/backups/"}" != */* ]] ||
+  abort 'checkpoint does not belong to this target'
+
+service() {
+  local name="$1" expected="$2" row
+  row=$(docker_local inspect --type container --format \
+    '{{index .Config.Labels "com.docker.compose.project"}} {{index .Config.Labels "com.docker.compose.service"}} {{.State.Status}} {{.Image}}' \
+    "$project-$name-1" 2>/dev/null) || abort 'running source container unavailable'
+  [[ "$row" = "$project $name running $expected" ]] || abort 'running source image or service binding differs'
+}
+service workspace "$old_image"
+service native-inventory-publisher "$old_image"
+service automation-worker "$worker_digest"
+service secret-store "${image##*@}"
+meta=$(docker_local image inspect --format '{{.Id}} {{index .Config.Labels "org.opencontainers.image.revision"}}' \
+  "$new_image" 2>/dev/null) || abort 'candidate image unavailable locally'
+[[ "$meta" = "$new_image $new" ]] || abort 'candidate image does not identify the reviewed source'
+
+python3 -I -B "$root/scripts/devcontainer/native_transition_evidence.py" --checkpoint "$checkpoint" \
+  --manifest-sha256 "$manifest" --source-project "$project" --source-sha "$old" \
+  --cluster-id "$cluster" --web-port "$port" --provider-image "$image"
+echo 'NATIVE_TRANSITION_READBACK=PASS; required live image bindings and candidate revision; no deployment authority'
