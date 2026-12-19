@@ -456,3 +456,24 @@ checksums. The manifest digest for this observation was calculated locally
 from the existing checkpoint, not received as an independent approval pin.
 The cached publisher has a prior source label; an exact candidate
 workspace/publisher pair and its independent review remain outstanding.
+
+### Common immutable workspace/publisher candidate
+
+- Exact build source: c210d7f78202aa5866dde3ab373de111aa21c621.
+- Docker target: development-inventory-publisher from the committed Git archive.
+- Local immutable image ID for both service roles: sha256:9dfb0a83510911605d0c58b937117936ab0e95c816ec50ef7f05447f0ba23a5d.
+- Local tag: kaori-inventory-publisher:x300-review-c210d7f78202.
+
+The common image is intentional: the admitted workspace and the writer
+must refer to the same immutable ID, while the writer never mounts the
+editor checkout. Three baked file hashes and the image revision label
+matched. The publisher refused startup without its scoped authority;
+the isolated test had no network, mounts, or credential material.
+
+The full-schema synthetic checkpoint/restore fixture passed using this
+exact image as its workspace runner (with the source mounted read-only
+as required by the fixture): native startup 5/5, matching inventory
+receipt, exact ACL, readiness HTTP 200, and a targeted pong from the
+pinned automation worker. This is not a cross-revision restore test
+or a proof of publisher enrollment. Trial workspace and publisher
+still use the original image. No artifact was pushed or activated.
