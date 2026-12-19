@@ -12,7 +12,7 @@ Enrollment is not reachable from Flask routes, F5, or workers.
    Apply as separate approvals. The lab review does not authorize production.
 2. A deployment operator under the installation lock verifies the canonical
    connection and inventory fingerprint, and derives the public enrollment.
-   The private signing key remains in isolated deployment custody, not in
+   The stable connection-scoped writer key remains in isolated deployment custody, not in
    OpenBao config, Git, the Flask web process, or the automation worker.
 3. An independently authenticated native operator uses a dedicated
    enrollment policy for the exact JWT mount, role, and publisher policy.
@@ -39,9 +39,16 @@ provider command. No use of the Development review flag can satisfy this gate.
 Never publish, reset an existing installation, or enable Apply as a side
 effect of enrolling the publisher.
 
+The service policy is defined once for that provider deployment and connection,
+with create/read on exactly one leaf beneath its inventory path. It cannot
+update or delete inventory or access a sibling connection. The writer checks
+the exact approved digest, current independent review and expiry before CAS
+zero; a new snapshot changes the operation, not the enrollment. Historical
+per-snapshot roles are not migrated, broadened, or used as a fallback.
+
 The deployment adapter now provides `publish_recorded_inventory`: it resolves
 the exact current approval against the original audit request and locked current
-actors. Its token must carry only the snapshot policy; that policy additionally
+actors. Its token must carry only the connection's create/read policy; that policy additionally
 allows reading its own definition so the caller can compare the entire ACL.
 It rechecks authority immediately before CAS-zero and only returns version 1
 after exact readback. This is not registered as a web action. The deployment
@@ -90,7 +97,7 @@ scope (provider ID and the two canonical CIDRs), a dedicated read-only
 workload key, the approved OpenBao CA, production runtime configuration, and
 a persistent 0750 publisher-owned socket directory shared with the web
 group. The process accepts one connection, creates an exclusive durable
-attempt marker, exchanges a snapshot-bound JWT directly with OpenBao,
+attempt marker, exchanges a connection-bound workload JWT directly with OpenBao,
 commits the exact readback, and confirms token retirement before replying.
 No browser or shared worker receives any token or key. Preserve the marker
 after an uncertain outcome and verify the native audit and committed receipt.

@@ -21,23 +21,31 @@ def key() -> str:
     )
 
 
-def test_plan_isolated_to_one_snapshot_and_never_admits_execution(key):
+def test_plan_reuses_one_scoped_writer_across_snapshots_and_never_admits_execution(key):
     from app.infrastructure_automation.kubernetes.inventory_publisher_enrollment import (
         plan_inventory_publisher_enrollment,
     )
 
     plan = plan_inventory_publisher_enrollment(REF, key)
-    assert (
-        plan['auth_mount'] != plan_inventory_publisher_enrollment(replace(REF, fingerprint='b' * 64), key)['auth_mount']
-    )
+    later = plan_inventory_publisher_enrollment(replace(REF, fingerprint='b' * 64), key)
+    other = plan_inventory_publisher_enrollment(replace(REF, connection_id=4), key)
+    for field in ('auth_mount', 'policy_name', 'policy', 'role_config', 'auth_config'):
+        assert plan[field] == later[field]
+        assert plan[field] != other[field]
+    assert plan['inventory_fingerprint'] != later['inventory_fingerprint']
     assert plan['auth_config']['jwt_validation_pubkeys'] == [key]
     role = plan['role_config']
     assert role['token_policies'] == [plan['policy_name']]
     assert role['token_no_default_policy'] is True
     assert role['token_explicit_max_ttl'] == 300 and role['token_period'] == 0
-    assert role['bound_claims']['kaori_inventory'] == REF.fingerprint
+    assert role['bound_claims']['kaori_connection'] == str(REF.connection_id)
     assert role['bound_claims']['kaori_cluster'] == REF.cluster_id
-    assert '["create", "read"]' in plan['policy'] and '*' not in plan['policy']
+    assert (
+        'path "kaori-automation/data/kubespray/connection-3/+" { capabilities = ["create", "read"] }' in plan['policy']
+    )
+    assert '*' not in plan['policy'] and 'connection-4' not in plan['policy']
+    assert '"update"' in plan['policy']  # self-revocation only
+    assert 'capabilities = ["create", "update"]' not in plan['policy']
     assert plan['publication_authorized'] is False and plan['execution_authorized'] is False
 
 

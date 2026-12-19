@@ -142,9 +142,9 @@ class InventoryPublishHandoff:
 
 
 def inventory_publisher_policy_name(reference: InventoryStoreReference) -> str:
-    """Identify the dedicated create/read ACL for one immutable inventory."""
+    """Identify the stable create/read workload ACL for this connection."""
     render_inventory_publication_policy(reference)
-    return f'kaori-inventory-publish-{reference.connection_id}-{reference.fingerprint}'
+    return f'kaori-inventory-publish-{reference.connection_id}'
 
 
 def require_inventory_publish_handoff(

@@ -38,7 +38,7 @@ def _fixture(monkeypatch, public_key, *, existing=False, drift=False, policies=N
         if path == '/v1/sys/audit':
             return {'audit': {}}
         assert path == '/v1/sys/auth'
-        return {'kaori-inv-3-' + 'a' * 32 + '-jwt/': {'type': 'jwt'}} if existing else {}
+        return {'kaori-inv-3-jwt/': {'type': 'jwt'}} if existing else {}
 
     monkeypatch.setattr(bootstrap, '_transport', lambda cluster: transport)
     policy_name, acl = operator.native_inventory_enrollment_operator_acl(REF, public_key)

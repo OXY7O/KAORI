@@ -95,20 +95,21 @@ def test_snapshot_login_uses_signed_claims_and_exact_mount(monkeypatch):
     )
 
     def request(path, *, method, payload):
-        assert (path, method) == (f'/v1/auth/kaori-inv-4-{"a" * 32}-jwt/login', 'POST')
+        assert (path, method) == ('/v1/auth/kaori-inv-4-jwt/login', 'POST')
         assert payload['role'] == 'publisher'
         header, body, signature = payload['jwt'].split('.')
         signature_bytes = base64.urlsafe_b64decode(signature + '=' * (-len(signature) % 4))
         key.public_key().verify(signature_bytes, f'{header}.{body}'.encode(), padding.PKCS1v15(), hashes.SHA256())
         claims = json.loads(base64.urlsafe_b64decode(body + '=' * (-len(body) % 4)))
         assert claims['kaori_cluster'] == INTENT.cluster
-        assert claims['kaori_inventory'] == INTENT.fingerprint
+        assert claims['kaori_connection'] == str(INTENT.connection)
+        assert 'kaori_inventory' not in claims
         assert claims['exp'] - claims['iat'] <= 30
         return 200, {
             'auth': {
                 'client_token': 'test-publisher',
                 'lease_duration': 30,
-                'policies': ['kaori-inventory-publish-4-' + INTENT.fingerprint],
+                'policies': ['kaori-inventory-publish-4'],
             }
         }
 

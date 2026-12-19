@@ -26,7 +26,7 @@ def _publisher():
 
     return InventoryPublisherEnrollment(
         reference=REF,
-        policy_name='kaori-inventory-publish-3-' + REF.fingerprint,
+        policy_name='kaori-inventory-publish-3',
         expires_at=NOW + timedelta(minutes=5),
     )
 

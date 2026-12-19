@@ -39,7 +39,7 @@ class Provider:
         self.identity_policies = []
         self.policy = {
             'policy': 'path "auth/token/lookup-self" { capabilities = ["read"] }\n'
-            f'path "{REF.path.removeprefix("/v1/")}" {{ capabilities = ["create", "read"] }}\n'
+            f'path "{REF.path.removeprefix("/v1/").removesuffix(REF.fingerprint) + "+"}" {{ capabilities = ["create", "read"] }}\n'
             f'path "sys/policies/acl/{NAME}" {{ capabilities = ["read"] }}\n'
             'path "auth/token/revoke-self" { capabilities = ["update"] }'
         }
