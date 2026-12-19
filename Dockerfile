@@ -179,6 +179,9 @@ RUN chmod -R a+rX /app/app /app/scripts \
 
 FROM automation-worker-build AS automation-worker
 
+LABEL org.opencontainers.image.licenses="Apache-2.0"
+COPY --chown=kaori:kaori LICENSE NOTICE /app/
+
 # The bundled review worker carries the same pinned Kubespray toolchain.
 COPY requirements/kubespray-apply-worker.txt /tmp/requirements/kubespray-apply-worker.txt
 RUN --mount=type=cache,target=/root/.cache/pip \
