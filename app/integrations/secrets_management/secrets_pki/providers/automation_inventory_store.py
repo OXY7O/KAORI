@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+from collections.abc import Callable
 from typing import Any
 
 from sqlalchemy.orm import defer
@@ -163,11 +164,14 @@ def _verify_or_publish(
     *,
     token: str,
     publish: bool,
+    before_write: Callable[[], None] | None = None,
 ) -> None:
     if digest(expected) != fingerprint:
         raise SecretProviderError('Inventory store reference does not match the exact document.')
     status, body = transport._request(path, token=token)
     if status == 404 and publish:
+        if before_write is not None:
+            before_write()
         # CAS zero only admits a never-created path, including after a soft
         # deletion. A collision or concurrent write is never overwritten.
         status, written = transport._request(

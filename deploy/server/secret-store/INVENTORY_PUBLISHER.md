@@ -1,8 +1,9 @@
 # Native inventory publisher enrollment
 
 Status: native bundle entry point is implemented for a qualified isolated UAT
-installation. Production release and live provider admission are still
-required. Enrollment is not reachable from Flask routes, F5, or workers.
+installation. Verify the target bundle and live provider admission before
+using it. A production deployment is not required for local qualification.
+Enrollment is not reachable from Flask routes, F5, or workers.
 
 ## Deployment sequence
 
@@ -37,6 +38,16 @@ provider command. No use of the Development review flag can satisfy this gate.
 
 Never publish, reset an existing installation, or enable Apply as a side
 effect of enrolling the publisher.
+
+The deployment adapter now provides `publish_recorded_inventory`: it resolves
+the exact current approval against the original audit request and locked current
+actors. Its token must carry only the snapshot policy; that policy additionally
+allows reading its own definition so the caller can compare the entire ACL.
+It rechecks authority immediately before CAS-zero and only returns version 1
+after exact readback. This is not registered as a web action. The deployment
+caller still owns its installation and connection locks, identity/credential
+resolution, and committing the verified receipt to KAORI. A policy installed
+with the earlier shape must not be overwritten or treated as equivalent.
 
 ## Isolated UAT invocation
 

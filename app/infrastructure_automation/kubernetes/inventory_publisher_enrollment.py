@@ -14,7 +14,15 @@ from app.infrastructure_automation.kubernetes.inventory_kv import (
 )
 from app.infrastructure_automation.kubernetes.inventory_publication_review import inventory_publisher_policy_name
 
-_TOKEN_TTL = 300
+PUBLISHER_MAX_TTL_SECONDS = 300
+
+
+def render_enrolled_publisher_policy(reference: InventoryStoreReference) -> str:
+    """Permit only snapshot I/O and readback of the publisher's own exact ACL."""
+    name = inventory_publisher_policy_name(reference)
+    return render_inventory_publication_policy(reference) + (
+        f'\npath "sys/policies/acl/{name}" {{ capabilities = ["read"] }}'
+    )
 
 
 def plan_inventory_publisher_enrollment(reference: InventoryStoreReference, public_pem: str) -> dict[str, Any]:
@@ -41,7 +49,7 @@ def plan_inventory_publisher_enrollment(reference: InventoryStoreReference, publ
         if pem != public_pem:
             raise ValueError()
         policy_name = inventory_publisher_policy_name(reference)
-        policy = render_inventory_publication_policy(reference)
+        policy = render_enrolled_publisher_policy(reference)
     except (TypeError, ValueError):
         raise ValueError('An exact local inventory and public publisher key are required.') from None
     authority = f'inventory-{reference.connection_id}-{reference.fingerprint}'
@@ -80,9 +88,9 @@ def plan_inventory_publisher_enrollment(reference: InventoryStoreReference, publ
             'token_policies': [policy_name],
             'token_no_default_policy': True,
             'token_type': 'service',
-            'token_ttl': _TOKEN_TTL,
-            'token_max_ttl': _TOKEN_TTL,
-            'token_explicit_max_ttl': _TOKEN_TTL,
+            'token_ttl': PUBLISHER_MAX_TTL_SECONDS,
+            'token_max_ttl': PUBLISHER_MAX_TTL_SECONDS,
+            'token_explicit_max_ttl': PUBLISHER_MAX_TTL_SECONDS,
             'token_period': 0,
         },
         'publication_authorized': False,

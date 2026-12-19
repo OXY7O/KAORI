@@ -11,7 +11,10 @@ from sqlalchemy import select
 
 from app.access.scope_policy import lock_explicit_permissions
 from app.extensions.db import db
+from app.infrastructure_automation.kubernetes.inventory_kv import InventoryStoreReference
 from app.infrastructure_automation.kubernetes.inventory_publication_review import (
+    InventoryPublicationRequest,
+    InventoryPublicationReview,
     InventoryPublicationReviewDenied,
     approve_inventory_publication_request,
     make_inventory_publication_request,
@@ -380,6 +383,84 @@ def record_inventory_review_decision(
     finally:
         if not committed:
             db.session.rollback()
+
+
+def load_inventory_publication_approval(
+    reference: InventoryStoreReference, *, requester_id: int, expected_review_id: int, now: datetime
+) -> tuple[InventoryPublicationRequest, InventoryPublicationReview]:
+    """Resolve a current approval under the caller's canonical connection lock.
+
+    This neither grants provider access nor consumes an approval. Keep the
+    transaction and actor locks through the caller's bounded publication.
+    """
+    if (
+        type(requester_id) is not int
+        or requester_id < 1
+        or type(expected_review_id) is not int
+        or expected_review_id < 1
+        or not isinstance(now, datetime)
+        or now.utcoffset() != timedelta(0)
+    ):
+        raise _deny()
+    event = _latest(reference.connection_id)
+    if event is None or event.id != expected_review_id or event.action != _REVIEWED:
+        raise _deny()
+    data = event.metadata_json
+    if not isinstance(data, dict):
+        raise _deny()
+    reviewer_id = data.get('reviewer_id')
+    original_id = data.get('request_event_id')
+    if (
+        type(reviewer_id) is not int
+        or reviewer_id < 1
+        or reviewer_id == requester_id
+        or reviewer_id != event.actor_user_id
+        or data.get('assigned_reviewer_id') != reviewer_id
+        or type(original_id) is not int
+        or not 0 < original_id < event.id
+        or data.get('requester_id') != requester_id
+        or data.get('state') != 'reviewed'
+        or data.get('inventory_fingerprint') != reference.fingerprint
+        or data.get('publication_authorized') is not False
+        or data.get('execution_authorized') is not False
+    ):
+        raise _deny()
+    original = db.session.get(AuditEvent, original_id, populate_existing=True, with_for_update=True)
+    requested_data = {
+        key: value for key, value in data.items() if key not in {'reviewer_id', 'reviewed_at', 'request_event_id'}
+    }
+    requested_data['state'] = 'pending'
+    if (
+        original is None
+        or original.target_type != _TARGET
+        or original.target_id != str(reference.connection_id)
+        or original.action != _REQUESTED
+        or original.actor_user_id != requester_id
+        or original.metadata_json != requested_data
+    ):
+        raise _deny()
+    actors = {user_id: _current_actor(user_id) for user_id in sorted({requester_id, reviewer_id})}
+    maker, checker = actors[requester_id], actors[reviewer_id]
+    if _actor_scope(maker) != data.get('requester_access') or _actor_scope(checker) != data.get('reviewer_access'):
+        raise _deny()
+    requested_at = _utc(data.get('requested_at'))
+    reviewed_at = _utc(data.get('reviewed_at'))
+    expires_at = _utc(data.get('expires_at'))
+    request = make_inventory_publication_request(reference, requester_id=requester_id, now=requested_at)
+    if (
+        request.fingerprint != data.get('request_fingerprint')
+        or request.expires_at != expires_at
+        or not requested_at <= reviewed_at <= now < expires_at
+    ):
+        raise _deny()
+    review = approve_inventory_publication_request(
+        request,
+        current_reference=reference,
+        reviewer_id=reviewer_id,
+        reviewer_is_super_admin=checker.is_super_admin is True and checker.auth_source == 'database',
+        now=reviewed_at,
+    )
+    return request, review
 
 
 def _closed_notice(title: str, message: str, *, reviewed: bool = False) -> dict[str, Any]:

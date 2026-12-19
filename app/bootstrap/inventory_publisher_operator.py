@@ -8,11 +8,27 @@ No endpoint or background task is registered here.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Any
 
 from app.common.secret_provider_contracts import SecretProviderError
-from app.infrastructure_automation.kubernetes.inventory_kv import InventoryStoreReference
-from app.infrastructure_automation.kubernetes.inventory_publisher_enrollment import plan_inventory_publisher_enrollment
+from app.infrastructure_automation.kubernetes.inventory_document import digest
+from app.infrastructure_automation.kubernetes.inventory_kv import InventoryStoreReference, stored_document
+from app.infrastructure_automation.kubernetes.inventory_publication_audit import load_inventory_publication_approval
+from app.infrastructure_automation.kubernetes.inventory_publication_review import (
+    InventoryPublicationRequest,
+    InventoryPublicationReview,
+    InventoryPublicationReviewDenied,
+    InventoryPublisherEnrollment,
+    inventory_publisher_policy_name,
+    require_inventory_publish_handoff,
+)
+from app.infrastructure_automation.kubernetes.inventory_publisher_enrollment import (
+    PUBLISHER_MAX_TTL_SECONDS,
+    plan_inventory_publisher_enrollment,
+    render_enrolled_publisher_policy,
+)
+from app.integrations.secrets_management.secrets_pki.providers.automation_inventory_store import _verify_or_publish
 from app.integrations.secrets_management.secrets_pki.providers.openbao import bootstrap as native
 from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_workload_identity import (
     WorkloadEnrollment,
@@ -137,3 +153,140 @@ def enroll_native_inventory_publisher(
     native._verify_runtime_reader_enrollment(transport, token, publishers, [enrollment])
     native._require_current_cluster(transport, cluster_id=reference.cluster_id)
     return InventoryPublisherEnrollmentResult(objects_created=len(pending))
+
+
+@dataclass(frozen=True, slots=True)
+class InventoryPublisherReadback:
+    fingerprint: str
+    version: int
+    execution_authorized: bool = False
+
+
+def _publication_now() -> datetime:
+    return datetime.now(UTC)
+
+
+def _deny_publication() -> SecretProviderError:
+    return SecretProviderError('Native inventory publisher authority or readback is not qualified.')
+
+
+def publish_enrolled_inventory(
+    *,
+    request: InventoryPublicationRequest,
+    review: InventoryPublicationReview,
+    current_reference: InventoryStoreReference,
+    requester_id: int,
+    enrollment: InventoryPublisherEnrollment | None,
+    inventory: dict[str, Any],
+    token: str,
+    transport: native.KV2HTTPTransport,
+) -> InventoryPublisherReadback:
+    """Run CAS-zero readback in deployment custody, never from a browser or worker.
+
+    The caller must hold the installation lock, rebuild the current snapshot
+    and revalidate maker/checker and enrollment against their own authorities.
+    The short-lived token is supplied only by the independent publisher.
+    """
+    try:
+        if (
+            not isinstance(current_reference, InventoryStoreReference)
+            or current_reference.mount != 'kaori-automation'
+            or transport.endpoint != native.ENDPOINT
+            or transport.namespace
+            or not isinstance(inventory, dict)
+            or type(inventory.get('connection_id')) is not int
+            or inventory['connection_id'] != current_reference.connection_id
+            or inventory.get('execution_authorized') is not False
+            or not isinstance(token, str)
+            or not 1 <= len(token) <= 4096
+            or not token.isascii()
+            or any(not 33 <= ord(char) <= 126 for char in token)
+        ):
+            raise _deny_publication()
+        document = stored_document(current_reference, inventory)
+        if digest(document) != current_reference.fingerprint:
+            raise _deny_publication()
+
+        policy_name = inventory_publisher_policy_name(current_reference)
+        expected_acl = render_enrolled_publisher_policy(current_reference)
+        policy_path = '/v1/sys/policies/acl/' + policy_name
+
+        def check_review() -> None:
+            require_inventory_publish_handoff(
+                request=request,
+                review=review,
+                current_reference=current_reference,
+                requester_id=requester_id,
+                enrollment=enrollment,
+                now=_publication_now(),
+            )
+
+        def check_authority() -> None:
+            check_review()
+            native._require_current_cluster(transport, cluster_id=current_reference.cluster_id)
+            authority = native._data(transport, token, '/v1/auth/token/lookup-self')
+            if (
+                authority is None
+                or authority.get('policies') != [policy_name]
+                or authority.get('identity_policies') not in (None, [])
+                or type(authority.get('ttl')) is not int
+                or not 0 < authority['ttl'] <= PUBLISHER_MAX_TTL_SECONDS
+            ):
+                raise _deny_publication()
+            policy = native._data(transport, token, policy_path)
+            if policy is None or not native._policy_matches(policy, expected_acl):
+                raise _deny_publication()
+            # Provider metadata reads may outlast the remaining approval window.
+            check_review()
+
+        check_authority()
+        _verify_or_publish(
+            transport,
+            current_reference.path,
+            document,
+            current_reference.fingerprint,
+            token=token,
+            publish=True,
+            before_write=check_authority,
+        )
+        check_authority()
+        return InventoryPublisherReadback(current_reference.fingerprint, 1)
+    except (InventoryPublicationReviewDenied, SecretProviderError, OSError, TypeError, ValueError):
+        raise _deny_publication() from None
+
+
+def publish_recorded_inventory(
+    *,
+    current_reference: InventoryStoreReference,
+    requester_id: int,
+    expected_review_id: int,
+    enrollment: InventoryPublisherEnrollment | None,
+    inventory: dict[str, Any],
+    token: str,
+    transport: native.KV2HTTPTransport,
+) -> InventoryPublisherReadback:
+    """Resolve the exact persisted approval before touching the provider.
+
+    Deployment caller owns the canonical connection/installation locks and
+    passes only independently resolved inventory, enrollment and credentials.
+    The provider result is returned; this function does not commit DB state.
+    """
+    try:
+        request, review = load_inventory_publication_approval(
+            current_reference,
+            requester_id=requester_id,
+            expected_review_id=expected_review_id,
+            now=_publication_now(),
+        )
+    except InventoryPublicationReviewDenied:
+        raise _deny_publication() from None
+    return publish_enrolled_inventory(
+        request=request,
+        review=review,
+        current_reference=current_reference,
+        requester_id=requester_id,
+        enrollment=enrollment,
+        inventory=inventory,
+        token=token,
+        transport=transport,
+    )
