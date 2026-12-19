@@ -1,0 +1,138 @@
+"""The native bundle operator accepts only an exact, expiring public admission."""
+
+from __future__ import annotations
+
+import json
+from datetime import UTC, datetime, timedelta
+
+import pytest
+from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import rsa
+
+from app.infrastructure_automation.kubernetes.inventory_kv import InventoryStoreReference
+from app.infrastructure_automation.kubernetes.inventory_publisher_enrollment import plan_inventory_publisher_enrollment
+
+TARGET = 'kaori-app-uat-inventory'
+SHA = 'a' * 40
+IMAGE = 'ghcr.io/oxy7o/kaori@sha256:' + 'b' * 64
+CLUSTER = 'c4aaae88-0a9c-49d8-95a3-a38b48f46763'
+NOW = datetime(2026, 12, 19, 5, tzinfo=UTC)
+REF = InventoryStoreReference(1, 'openbao', CLUSTER, 'kaori-automation', 3, 'c' * 64)
+
+
+@pytest.fixture(scope='module')
+def public_key() -> str:
+    return (
+        rsa.generate_private_key(public_exponent=65537, key_size=3072)
+        .public_key()
+        .public_bytes(serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo)
+        .decode('ascii')
+    )
+
+
+def _envelope(public_key):
+    return {
+        'schema': 'kaori.inventory.publisher.native_admission.v1',
+        'target': TARGET,
+        'source_sha': SHA,
+        'image': IMAGE,
+        'cluster_id': CLUSTER,
+        'expires_at': (NOW + timedelta(minutes=10)).isoformat(),
+        'plan': plan_inventory_publisher_enrollment(REF, public_key),
+    }
+
+
+def _parse(value, now=NOW):
+    from scripts.inventory_native_enrollment import parse_admission
+
+    return parse_admission(json.dumps(value), target=TARGET, source=SHA, image=IMAGE, cluster=CLUSTER, now=now)
+
+
+def test_native_handoff_binds_release_cluster_and_public_key(public_key):
+    assert _parse(_envelope(public_key)) == (REF, public_key)
+
+
+@pytest.mark.parametrize(
+    'change',
+    [
+        {'target': 'kaori-app-cloud'},
+        {'source_sha': 'f' * 40},
+        {'image': 'ghcr.io/oxy7o/kaori:latest'},
+        {'cluster_id': 'f4aaae88-0a9c-49d8-95a3-a38b48f46763'},
+        {'expires_at': (NOW + timedelta(hours=1)).isoformat()},
+        {'expires_at': NOW.isoformat()},
+        {'token': 'unexpected'},
+    ],
+)
+def test_wrong_or_expired_admission_is_rejected(public_key, change):
+    with pytest.raises(ValueError):
+        _parse(_envelope(public_key) | change)
+
+
+def test_plan_cannot_supply_policy_or_paths(public_key):
+    value = _envelope(public_key)
+    value['plan']['policy'] += '\npath "*" {capabilities = ["sudo"]}'
+    with pytest.raises(ValueError):
+        _parse(value)
+
+
+@pytest.mark.parametrize('mode', ['success', 'invalid_authority', 'failed_write', 'uncertain_retirement'])
+def test_retirement_required_and_never_attempted_for_unqualified_token(monkeypatch, public_key, mode):
+    from types import SimpleNamespace
+
+    from scripts import inventory_native_enrollment as runner
+
+    events = []
+
+    def authority(*args):
+        if mode == 'invalid_authority':
+            raise runner.SecretProviderError('authority denied')
+
+    def enroll(*args, **kwargs):
+        events.append('enroll')
+        if mode == 'failed_write':
+            raise runner.SecretProviderError('write incomplete')
+        return runner.operator.InventoryPublisherEnrollmentResult(4)
+
+    transport = SimpleNamespace(
+        endpoint=runner.operator.native.ENDPOINT,
+        namespace='',
+        _request=lambda *args, **kwargs: (200 if mode == 'uncertain_retirement' else 403, {}),
+    )
+    monkeypatch.setattr(runner.operator.native, '_require_current_cluster', lambda *_a, **_k: None)
+    monkeypatch.setattr(runner.operator, '_require_authority', authority)
+    monkeypatch.setattr(runner.operator, 'enroll_native_inventory_publisher', enroll)
+    monkeypatch.setattr(runner.operator.native, '_write', lambda *args: events.append('revoke-self'))
+    if mode == 'success':
+        assert runner.run_enrollment(transport, REF, public_key, token='synthetic-scoped-token').objects_created == 4
+    else:
+        with pytest.raises(runner.SecretProviderError):
+            runner.run_enrollment(transport, REF, public_key, token='synthetic-scoped-token')
+    assert events == ([] if mode == 'invalid_authority' else ['enroll', 'revoke-self'])
+
+
+def test_bundle_routes_enrollment_only_through_native_operator():
+    from pathlib import Path
+
+    import yaml
+
+    root = Path(__file__).resolve().parents[2]
+    deployment = root / 'deploy/server'
+    action = '--native-inventory-publisher-enroll'
+    lifecycle = (deployment / 'native-lifecycle.sh').read_text()
+    assert action in (deployment / 'deploy.sh').read_text()
+    assert lifecycle.index('flock -n 8') < lifecycle.index('run_native_inventory_publisher_enrollment')
+    assert action not in lifecycle.split('Cloud lifecycle action not admitted', 1)[0]
+    wrapper = (deployment / 'native-inventory-enrollment.sh').read_text()
+    assert 'deployment_bundle.py" plan' in wrapper and 'verify-worker-image' in wrapper
+    assert '${locked_release[2]}" = "$image"' in wrapper
+    assert wrapper.index('require_qualified') < wrapper.index('run --rm --no-deps --pull never')
+    assert 'scripts/inventory_native_enrollment.py' in (root / 'Dockerfile').read_text()
+    services = yaml.safe_load((deployment / 'secret-store/compose.inventory-enrollment.yml').read_text())['services']
+    job = services['native-inventory-publisher-enrollment']
+    assert job['profiles'] == ['inventory-enrollment']
+    assert job['environment']['APP_ENV'] == 'production'
+    assert job['cap_drop'] == ['ALL'] and job['read_only'] is True
+    assert len(job['volumes']) == 1
+    assert job['volumes'][0]['target'] == '/run/kaori/operator-ca.crt'
+    assert job['volumes'][0]['read_only'] is True

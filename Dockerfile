@@ -245,6 +245,7 @@ COPY --chown=kaori:kaori \
     scripts/server_database_boundary.py \
     scripts/server_migrate_db.sh \
     scripts/server_native_migrate.py \
+    scripts/inventory_native_enrollment.py \
     scripts/report_native_publication.py \
     scripts/report_publication_handoff_writer.py \
     scripts/openbao_native_recovery.py \

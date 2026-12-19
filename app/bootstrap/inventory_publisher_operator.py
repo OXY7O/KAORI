@@ -39,6 +39,7 @@ def _operator_acl(plan: dict[str, Any]) -> tuple[str, str]:
     role = plan['role']
     return operator_policy, native._policy(
         ('auth/token/lookup-self', ('read',)),
+        ('auth/token/revoke-self', ('update',)),
         ('sys/auth', ('read',)),
         ('sys/mounts', ('read',)),
         ('sys/audit', ('read', 'sudo')),
@@ -74,7 +75,7 @@ def _require_authority(transport: native.KV2HTTPTransport, token: str, name: str
 
 
 def enroll_native_inventory_publisher(
-    reference: InventoryStoreReference, public_pem: str, *, token: str
+    reference: InventoryStoreReference, public_pem: str, *, token: str, transport: native.KV2HTTPTransport | None = None
 ) -> InventoryPublisherEnrollmentResult:
     """Create or compare a dedicated JWT mount, policy and role; never publish.
 
@@ -94,7 +95,12 @@ def enroll_native_inventory_publisher(
         plan = plan_inventory_publisher_enrollment(reference, public_pem)
     except (TypeError, ValueError):
         raise _deny() from None
-    transport = native._transport(reference.cluster_id)
+    if transport is None:
+        transport = native._transport(reference.cluster_id)
+    elif transport.endpoint != native.ENDPOINT or transport.namespace:
+        raise _deny()
+    else:
+        native._require_current_cluster(transport, cluster_id=reference.cluster_id)
     operator_policy, operator_acl = _operator_acl(plan)
     _require_authority(transport, token, operator_policy, operator_acl)
     native._verify_internal_audit(native._read_metadata(transport, token, '/v1/sys/audit'))

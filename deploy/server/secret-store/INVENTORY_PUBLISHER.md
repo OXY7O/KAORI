@@ -1,8 +1,8 @@
 # Native inventory publisher enrollment
 
-Status: deployment-side adapter implemented; release entry point and provider
-admission are still required. This is not a live OpenBao maintenance command,
-and the adapter is not reachable from Flask routes, F5, or the automation worker.
+Status: native bundle entry point is implemented for a qualified isolated UAT
+installation. Production release and live provider admission are still
+required. Enrollment is not reachable from Flask routes, F5, or workers.
 
 ## Deployment sequence
 
@@ -20,16 +20,15 @@ and the adapter is not reachable from Flask routes, F5, or the automation worker
    cluster and exact KV v2 mount before writing. An exact enrollment is
    compared and reread; a conflict or partial state is not overwritten,
    replayed, or cleaned up automatically.
-4. The deployment job must leave a sanitized result and verify expiry or
-   retirement of its administrative session. Enrollment does not publish
+4. The deployment job records a sanitized receipt only after exact provider
+   readback and verified retirement of the scoped enrollment credential. Enrollment does not publish
    or write inventory KV data. Do not repurpose native recovery or reuse the
    initial installer root on an existing system.
 
 ## Before enabling Publish in the normal UI
 
-Wire the adapter to a verified native operator entry point with exclusive lock,
-canonical-reference proof, and operator credential retirement. Qualify the
-exact release and live OpenBao readback, then use the separate publisher
+Qualify the native entry point on the exact release image and verify live
+OpenBao readback, then use the separate publisher
 for a fresh, independently approved snapshot. Recheck its role, same cluster,
 expiry and exact ACL immediately before CAS-zero publication; compare the
 immutable version and verify the Ansible parser separately. The browser
@@ -38,3 +37,24 @@ provider command. No use of the Development review flag can satisfy this gate.
 
 Never publish, reset an existing installation, or enable Apply as a side
 effect of enrolling the publisher.
+
+## Isolated UAT invocation
+
+A trusted deployment operator stages `inventory-enrollment-admission.json`
+in the canonical target state directory as a private root-owned file. The
+envelope binds target, installed source SHA, immutable image, OpenBao cluster,
+expiry (at most 15 minutes), and the exact public enrollment plan. It must be
+approved against the canonical provider and inventory fingerprint before it
+is staged; hand-written or copied envelopes are not approval. Neither the
+envelope nor Git holds a token or private key.
+
+The verified bundle routes `deploy.sh --native-inventory-publisher-enroll
+IMAGE SOURCE_SHA RELEASE_VERSION` under the native lifecycle lock. It requires
+the official worker digest in cache, an installed qualified UAT target and a
+private operator confirmation. Enrollment receives the separately issued
+operator credential via private stdin; never forward it via ad hoc chat,
+web, arguments, environment, or a captured terminal. The one-shot service
+mounts only the approved OpenBao CA, not app, DB, Redis or workload secrets.
+A pending marker without a verified receipt requires provider audit
+reconciliation. Do not delete it to retry. The Cloud and local debug
+allowlists are unchanged; this is not their production admission.
