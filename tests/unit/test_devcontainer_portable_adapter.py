@@ -1081,3 +1081,41 @@ def test_pinned_worker_adapter_projects_digest_into_canonical_compose(monkeypatc
     prefix = TRANSPORT['compose_prefix'](PROJECT)
     assert compose([*prefix, 'up', '-d', '--no-deps', '--build', 'automation-worker'], PROJECT, SOURCE) == 0
     assert observed == [pin]
+
+
+def test_portable_fresh_recovery_accepts_only_two_exact_operator_invocations():
+    root = TRANSPORT['ROOT']
+    prefix = [
+        *TRANSPORT['compose_prefix'](PROJECT),
+        '-f',
+        str(root / 'scripts/devcontainer/recovery-operator.compose.yml'),
+    ]
+    cluster = 'c4aaae88-0a9c-49d8-95a3-a38b48f46762'
+    run = ['run', '--rm', '--no-deps', '--pull', 'never']
+    program = 'native-local-recovery-operator'
+    for operation in (
+        [*run, '-T', program, 'enroll-installer-stdin', cluster],
+        [*run, program, 'verify-install-recovery', cluster],
+    ):
+        assert TRANSPORT['split_compose_command']([*prefix, *operation], PROJECT) == (
+            ['--profile', 'local-recovery-bootstrap'],
+            operation,
+        )
+    for operation in (
+        ['up', program],
+        [*run, program, 'enroll-installer-stdin', cluster],
+        [*run, '-T', program, 'verify-install-recovery', cluster],
+        [*run, program, 'recover-inventory-publisher', cluster],
+        [*run, program, 'verify-install-recovery', 'wrong'],
+    ):
+        with pytest.raises(ValueError):
+            TRANSPORT['split_compose_command']([*prefix, *operation], PROJECT)
+
+
+def test_portable_fresh_recovery_mounts_only_checkout_and_exact_public_ca():
+    text = (ROOT / 'scripts/devcontainer/recovery-operator.compose.yml').read_text()
+    actual = TRANSPORT['translate_fragment'](text, PROJECT, '/home/vscode/fixture')
+    assert f'subpath: {PROJECT}/public-ca.crt' in actual
+    assert 'source: "/home/vscode/fixture/app"' in actual
+    assert 'source: "/home/vscode/fixture/scripts"' in actual
+    assert actual.count('read_only: true') == 4

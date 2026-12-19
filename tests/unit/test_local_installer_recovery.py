@@ -1,4 +1,5 @@
 """Fresh local installer must establish independent recovery before serving."""
+
 from pathlib import Path
 
 import yaml
@@ -45,9 +46,8 @@ def test_local_recovery_job_mounts_no_app_provider_or_database_credentials():
     assert 'env_file' not in job and 'depends_on' not in job
     assert job['read_only'] and job['cap_drop'] == ['ALL']
     assert job['command'] == ['disabled']
-    assert [mount['target'] for mount in job['volumes']] == [
-        '/workspace/kaori/app',
-        '/workspace/kaori/scripts',
-        '/run/kaori/operator-ca.crt',
-    ]
-    assert all(m['read_only'] and not m['bind']['create_host_path'] for m in job['volumes'])
+    assert job['volumes'][:2] == ['./app:/workspace/kaori/app:ro', './scripts:/workspace/kaori/scripts:ro']
+    assert len(job['volumes']) == 3
+    provider_ca = job['volumes'][2]
+    assert provider_ca['target'] == '/run/kaori/operator-ca.crt'
+    assert provider_ca['read_only'] and not provider_ca['bind']['create_host_path']

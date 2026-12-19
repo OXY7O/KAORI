@@ -14,18 +14,8 @@ services:
       INTEGRATION_OPENBAO_ALLOWED_ORIGINS: https://secret-store:8200
       INTEGRATION_OPENBAO_CA_BUNDLE: /run/kaori/operator-ca.crt
     volumes:
-      - type: bind
-        source: ./app
-        target: /workspace/kaori/app
-        read_only: true
-        bind:
-          create_host_path: false
-      - type: bind
-        source: ./scripts
-        target: /workspace/kaori/scripts
-        read_only: true
-        bind:
-          create_host_path: false
+      - ./app:/workspace/kaori/app:ro
+      - ./scripts:/workspace/kaori/scripts:ro
       - type: bind
         source: ${KAORI_FRESH_PUBLIC_CA_FILE:?Required exact provider CA}
         target: /run/kaori/operator-ca.crt

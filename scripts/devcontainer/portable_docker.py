@@ -39,6 +39,9 @@ FRAGMENTS = (
     '.devcontainer/compose.fresh-openbao.yml',
     '.devcontainer/compose.fresh-native.yml',
 )
+RECOVERY_BOOTSTRAP_FRAGMENT = 'scripts/devcontainer/recovery-operator.compose.yml'
+RECOVERY_BOOTSTRAP_PROFILE = ['--profile', 'local-recovery-bootstrap']
+NATIVE_CLUSTER = re.compile(r'[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}')
 LONG_BIND = re.compile(
     r'(?m)^(?P<lead> *(?:- )?)type: bind\n'
     r'(?P<indent> +)source: \$(?:\{)(?P<key>[A-Z_]+):\?[^}]+\}(?P<suffix>[^\n]*)\n'
@@ -567,6 +570,21 @@ def split_compose_command(args: list[str], project: str) -> tuple[list[str], lis
     prefix = compose_prefix(project)
     require(args[: len(prefix)] == prefix, 'unreviewed Compose global prefix')
     suffix = args[len(prefix) :]
+    if suffix[:2] == ['-f', str(ROOT / RECOVERY_BOOTSTRAP_FRAGMENT)]:
+        operation = suffix[2:]
+        base = ['run', '--rm', '--no-deps', '--pull', 'never']
+        service = 'native-local-recovery-operator'
+        require(
+            bool(operation)
+            and NATIVE_CLUSTER.fullmatch(operation[-1]) is not None
+            and operation[:-1]
+            in (
+                [*base, '-T', service, 'enroll-installer-stdin'],
+                [*base, service, 'verify-install-recovery'],
+            ),
+            'unreviewed local recovery bootstrap operation',
+        )
+        return RECOVERY_BOOTSTRAP_PROFILE.copy(), operation
     profile = []
     if suffix[:2] in (['--profile', 'operator-bootstrap'], ['--profile', 'local-automation']):
         profile, suffix = suffix[:2], suffix[2:]
@@ -692,7 +710,10 @@ def compose(args: list[str], project: str, source: str) -> int:
         operation = pinned_worker_operation(operation, pin, require_cached_automation_worker)
         if operation is None:
             return 0
-    files = [str(ROOT / item) for item in FRAGMENTS]
+    fragments = FRAGMENTS
+    if profile == RECOVERY_BOOTSTRAP_PROFILE:
+        fragments = (*FRAGMENTS, RECOVERY_BOOTSTRAP_FRAGMENT)
+    files = [str(ROOT / item) for item in fragments]
     with tempfile.TemporaryDirectory(prefix='.portable-compose-', dir=PARENT / project) as directory:
         tmp = Path(directory)
         replacements = {}
@@ -711,7 +732,7 @@ def compose(args: list[str], project: str, source: str) -> int:
         for file in files:
             command.extend(['-f', replacements[file]])
         command.extend(['-f', str(extra)])
-        issuer_authority = issuer_authority_available(project)
+        issuer_authority = profile != RECOVERY_BOOTSTRAP_PROFILE and issuer_authority_available(project)
         if issuer_authority:
             authority = tmp / 'issuer-authority.json'
             authority.write_text(json.dumps(issuer_authority_fragment(project)), encoding='utf-8')
