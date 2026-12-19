@@ -1,8 +1,4 @@
-"""One exact approved inventory operation to a distinct deployment publisher.
-
-No credential, inventory payload, provider path or command is accepted here.
-This module does not enroll an identity or create a listener.
-"""
+"""Local IPC to the installed inventory writer; never carries provider credentials."""
 
 from __future__ import annotations
 
@@ -23,33 +19,69 @@ from app.security.local_publication_ipc import peer_uid, read_frame, send_frame
 
 AUTHORITY = Path('/run/kaori/inventory-publication-authority')
 SOCKET_PATH = Path('/run/kaori/inventory-publication/publisher.sock')
+_FINGERPRINT = re.compile(r'[a-f0-9]{64}')
+
+
+def _positive(value: object) -> bool:
+    return type(value) is int and 0 < value < 2**63
+
+
+@dataclass(frozen=True, slots=True)
+class PublisherScope:
+    cluster: str
+    connection: int
+    provider_id: int
+    web_uid: int
+    writer_uid: int
+
+
+@dataclass(frozen=True, slots=True)
+class PublicationDispatch:
+    scope: PublisherScope
+    actor: int
+    review_event: int
+
+    def request(self) -> dict[str, object]:
+        return {'actor': self.actor, 'connection': self.scope.connection, 'review_event': self.review_event}
+
+    def receipt(self, fingerprint: str) -> dict[str, object]:
+        return {'review_event': self.review_event, 'fingerprint': fingerprint, 'version': 1, 'status': 'published'}
 
 
 @dataclass(frozen=True, slots=True)
 class PublicationIntent:
+    """Short-lived, DB-derived operation held only in the writer process."""
+
     operation: str
-    cluster: str
-    actor: int
-    connection: int
-    review_event: int
-    web_uid: int
-    writer_uid: int
+    dispatch: PublicationDispatch
     fingerprint: str
     expires: datetime
 
+    @property
+    def connection(self) -> int:
+        return self.dispatch.scope.connection
+
+    @property
+    def cluster(self) -> str:
+        return self.dispatch.scope.cluster
+
+    @property
+    def actor(self) -> int:
+        return self.dispatch.actor
+
+    @property
+    def review_event(self) -> int:
+        return self.dispatch.review_event
+
+    @property
+    def writer_uid(self) -> int:
+        return self.dispatch.scope.writer_uid
+
     def current(self) -> bool:
-        return timedelta(0) < self.expires - datetime.now(UTC) <= timedelta(minutes=5)
-
-    def request(self) -> dict[str, object]:
-        return {
-            'operation': self.operation,
-            'actor': self.actor,
-            'connection': self.connection,
-            'review_event': self.review_event,
-        }
-
-    def receipt(self) -> dict[str, object]:
-        return {'operation': self.operation, 'fingerprint': self.fingerprint, 'version': 1, 'status': 'published'}
+        return (
+            timedelta(0) < self.expires - datetime.now(UTC) <= timedelta(minutes=5)
+            and publisher_scope() == self.dispatch.scope
+        )
 
 
 class CommittedInventoryReceipt(Protocol):
@@ -67,99 +99,106 @@ def _unique_pairs(pairs: list[tuple[str, object]]) -> dict[str, object]:
     result: dict[str, object] = {}
     for key, value in pairs:
         if key in result:
-            raise ValueError('Duplicate inventory publication authority field')
+            raise ValueError('Duplicate inventory publisher scope field')
         result[key] = value
     return result
 
 
-def intent() -> PublicationIntent | None:
-    raw = read_authority_file(AUTHORITY, 'intent.json', max_bytes=2048)
+def publisher_scope() -> PublisherScope | None:
+    """One root-owned scope per connection; never read a per-review intent file."""
+    raw = read_authority_file(AUTHORITY, 'publisher-scope.json', max_bytes=1024)
     if raw is None:
         return None
     try:
         data = json.loads(raw, object_pairs_hook=_unique_pairs)
-        integers = {'actor', 'connection', 'review_event', 'web_uid', 'writer_uid'}
-        if not isinstance(data, dict) or set(data) != integers | {'operation', 'cluster', 'fingerprint', 'expires'}:
+        integers = {'connection', 'provider_id', 'web_uid', 'writer_uid'}
+        if (
+            not isinstance(data, dict)
+            or set(data) != integers | {'cluster'}
+            or any(not _positive(data[key]) for key in integers)
+            or data['web_uid'] == data['writer_uid']
+            or str(UUID(data['cluster'])) != data['cluster']
+        ):
             return None
-        if any(type(data[key]) is not int or not 0 < data[key] < 2**63 for key in integers):
-            return None
-        if data['web_uid'] == data['writer_uid']:
-            return None
-        if any(str(UUID(data[key])) != data[key] for key in ('operation', 'cluster')):
-            return None
-        if not isinstance(data['fingerprint'], str) or re.fullmatch(r'[a-f0-9]{64}', data['fingerprint']) is None:
-            return None
-        expires = datetime.fromisoformat(data['expires'])
-        if expires.utcoffset() != timedelta(0):
-            return None
-        approved = PublicationIntent(**(data | {'expires': expires}))
-        return approved if approved.current() else None
+        return PublisherScope(**data)
     except (TypeError, ValueError, KeyError, AttributeError, RecursionError):
         return None
 
 
-def socket_ready(approved: PublicationIntent) -> bool:
+def socket_ready(scope: PublisherScope) -> bool:
     try:
         info = SOCKET_PATH.lstat()
         return (
-            approved.current()
-            and os.geteuid() == approved.web_uid
+            os.geteuid() == scope.web_uid
             and stat.S_ISSOCK(info.st_mode)
             and stat.S_IMODE(info.st_mode) == 0o660
-            and info.st_uid == approved.writer_uid
+            and info.st_uid == scope.writer_uid
         )
     except OSError:
         return False
 
 
-def for_review(*, actor: int, connection: int, review_event: int) -> PublicationIntent | None:
-    approved = intent()
-    if approved is None or (actor, connection, review_event) != (
-        approved.actor,
-        approved.connection,
-        approved.review_event,
+def for_review(*, actor: int, connection: int, review_event: int) -> PublicationDispatch | None:
+    scope = publisher_scope()
+    if (
+        scope is None
+        or not _positive(actor)
+        or not _positive(review_event)
+        or not _positive(connection)
+        or connection != scope.connection
+        or not socket_ready(scope)
     ):
         return None
-    return approved if socket_ready(approved) else None
+    return PublicationDispatch(scope, actor, review_event)
 
 
-def submit(approved: PublicationIntent) -> bool:
-    """Never silently retry, including a disconnect after a successful write."""
-    if intent() != approved or not socket_ready(approved):
+def submit(dispatch: PublicationDispatch) -> str | None:
+    """Return the acknowledged fingerprint, never silently retry a request."""
+    if publisher_scope() != dispatch.scope or not socket_ready(dispatch.scope):
         raise ValueError('Inventory publisher unavailable')
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as channel:
         channel.settimeout(15)
         channel.connect(str(SOCKET_PATH))
-        if peer_uid(channel) != approved.writer_uid or not approved.current() or intent() != approved:
+        if peer_uid(channel) != dispatch.scope.writer_uid or publisher_scope() != dispatch.scope:
             raise ValueError('Inventory publisher peer unqualified')
-        send_frame(channel, approved.request())
+        send_frame(channel, dispatch.request())
         response = read_frame(channel)
-        return response == approved.receipt() and type(response.get('version')) is int
+        fingerprint = response.get('fingerprint')
+        if (
+            not isinstance(fingerprint, str)
+            or _FINGERPRINT.fullmatch(fingerprint) is None
+            or type(response.get('version')) is not int
+            or type(response.get('review_event')) is not int
+            or response != dispatch.receipt(fingerprint)
+        ):
+            return None
+        return fingerprint
 
 
 def serve_one(
     channel: socket.socket,
-    approved: PublicationIntent,
+    scope: PublisherScope,
     *,
-    publish: Callable[[PublicationIntent], CommittedInventoryReceipt],
+    publish: Callable[[PublicationDispatch], CommittedInventoryReceipt],
 ) -> None:
-    """Writer verifies the peer and only acknowledges a durably committed exact receipt."""
-    if os.geteuid() != approved.writer_uid or peer_uid(channel) != approved.web_uid or intent() != approved:
+    """Authenticate the peer and accept only canonical review references."""
+    if os.geteuid() != scope.writer_uid or peer_uid(channel) != scope.web_uid or publisher_scope() != scope:
         raise ValueError('Inventory requester peer unqualified')
     frame = read_frame(channel)
     if (
-        frame != approved.request()
-        or any(type(frame[key]) is not int for key in ('actor', 'connection', 'review_event'))
-        or not approved.current()
-        or intent() != approved
+        set(frame) != {'actor', 'connection', 'review_event'}
+        or any(not _positive(value) for value in frame.values())
+        or frame['connection'] != scope.connection
+        or publisher_scope() != scope
     ):
         raise ValueError('Inventory publication request unqualified')
-    result = publish(approved)
+    dispatch = PublicationDispatch(scope, int(str(frame['actor'])), int(str(frame['review_event'])))
+    result = publish(dispatch)
     if (
-        result.fingerprint != approved.fingerprint
+        _FINGERPRINT.fullmatch(result.fingerprint) is None
         or type(result.version) is not int
         or result.version != 1
         or result.execution_authorized is not False
     ):
         raise ValueError('Inventory publication receipt unqualified')
-    send_frame(channel, approved.receipt())
+    send_frame(channel, dispatch.receipt(result.fingerprint))

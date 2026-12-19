@@ -8,6 +8,7 @@ No endpoint or background task is registered here.
 from __future__ import annotations
 
 import os
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
@@ -194,6 +195,7 @@ def publish_enrolled_inventory(
     inventory: dict[str, Any],
     token: str,
     transport: native.KV2HTTPTransport,
+    authority_current: Callable[[], bool] | None = None,
 ) -> InventoryPublisherReadback:
     """Run CAS-zero readback in deployment custody, never from a browser or worker.
 
@@ -226,6 +228,8 @@ def publish_enrolled_inventory(
         policy_path = '/v1/sys/policies/acl/' + policy_name
 
         def check_review() -> None:
+            if authority_current is not None and not authority_current():
+                raise _deny_publication()
             require_inventory_publish_handoff(
                 request=request,
                 review=review,
@@ -278,6 +282,7 @@ def publish_recorded_inventory(
     inventory: dict[str, Any],
     token: str,
     transport: native.KV2HTTPTransport,
+    authority_current: Callable[[], bool] | None = None,
 ) -> InventoryPublisherReadback:
     """Resolve the exact persisted approval before touching the provider.
 
@@ -303,6 +308,7 @@ def publish_recorded_inventory(
         inventory=inventory,
         token=token,
         transport=transport,
+        authority_current=authority_current,
     )
 
 
@@ -362,8 +368,9 @@ def publish_inventory_for_admitted_peer(
     never retried by the web process.
     """
     if (
-        inventory_publication_handoff.intent() != approved
+        not approved.current()
         or os.geteuid() != approved.writer_uid
+        or intent.provider_id != approved.dispatch.scope.provider_id
         or (intent.connection_id, intent.cluster_id, intent.mount)
         != (approved.connection, approved.cluster, 'kaori-automation')
     ):
@@ -378,7 +385,7 @@ def publish_inventory_for_admitted_peer(
         reference = _reference(intent, 'openbao', inventory)
         if reference.fingerprint != approved.fingerprint or enrollment.reference != reference:
             raise _deny_publication()
-        if inventory_publication_handoff.intent() != approved:
+        if not approved.current():
             raise _deny_publication()
         # The installation approval may expire before the underlying review or enrollment.
         bounded_enrollment = InventoryPublisherEnrollment(
@@ -392,6 +399,7 @@ def publish_inventory_for_admitted_peer(
             inventory=inventory,
             token=token,
             transport=transport,
+            authority_current=approved.current,
         )
         if result != InventoryPublisherReadback(reference.fingerprint, 1):
             raise _deny_publication()

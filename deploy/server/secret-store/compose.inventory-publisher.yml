@@ -1,9 +1,9 @@
 # Optional deployment overlay, not loaded by normal install/start.
 # The independently authorized target must supply an enrolled workload key,
-# exact approval intent, runtime DB material and target-specific CAs.
+# stable connection scope, runtime DB material and target-specific CAs.
 x-intent: &intent
   type: bind
-  source: ${KAORI_INVENTORY_PUBLISHER_AUTHORITY_DIR:?Supply read-only deployment intent directory}
+  source: ${KAORI_INVENTORY_PUBLISHER_AUTHORITY_DIR:?Supply deployment-owned stable publisher scope directory}
   target: /run/kaori/inventory-publication-authority
   read_only: true
   bind:

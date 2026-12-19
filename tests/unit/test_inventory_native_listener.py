@@ -1,45 +1,44 @@
 """A native publisher listener only accepts a separately admitted one-shot job."""
 
-from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
 
-from app.infrastructure_automation.kubernetes.inventory_publication_handoff import PublicationIntent
+from app.infrastructure_automation.kubernetes.inventory_publication_handoff import (
+    PublicationDispatch,
+    PublicationIntent,
+    PublisherScope,
+)
+from app.infrastructure_automation.kubernetes.inventory_store import LocalInventoryStoreIntent
 from scripts import inventory_native_publish as listener
 
 NOW = datetime.now(UTC)
-INTENT = PublicationIntent(
-    'c4aaae88-0a9c-49d8-95a3-a38b48f46763',
-    'c4aaae88-0a9c-49d8-95a3-a38b48f46762',
-    3,
-    4,
-    5,
-    1001,
-    1002,
-    'a' * 64,
-    NOW + timedelta(minutes=2),
-)
+SCOPE = PublisherScope('c4aaae88-0a9c-49d8-95a3-a38b48f46762', 4, 12, 1001, 1002)
+DISPATCH = PublicationDispatch(SCOPE, 3, 5)
+INTENT = PublicationIntent('c4aaae88-0a9c-49d8-95a3-a38b48f46763', DISPATCH, 'a' * 64, NOW + timedelta(minutes=2))
 
 
-def test_scope_cannot_be_substituted_or_expanded():
-    data = {
-        'operation': INTENT.operation,
-        'provider_id': 12,
-        'pod_cidr': '10.233.64.0/18',
-        'service_cidr': '10.233.0.0/18',
-    }
-    assert listener.parse_scope(INTENT, data).connection_id == INTENT.connection
-    for invalid in (
-        data | {'operation': INTENT.cluster},
-        data | {'provider_id': True},
-        data | {'mount': 'wrong'},
-        data | {'pod_cidr': '10.233.64.10/18'},
-        data | {'service_cidr': '10.233.64.0/18'},
-    ):
-        with pytest.raises(ValueError):
-            listener.parse_scope(INTENT, invalid)
+def test_operation_comes_from_exact_db_approval(monkeypatch):
+    monkeypatch.setattr(listener.handoff, 'publisher_scope', lambda: SCOPE)
+    monkeypatch.setattr(listener, 'db', SimpleNamespace(session=SimpleNamespace(rollback=lambda: None)))
+    fields = ('a' * 64, '10.233.64.0/18', '10.233.0.0/18', NOW + timedelta(minutes=2))
+
+    def query(connection, *, requester_id, expected_review_id, now):
+        assert (connection, requester_id, expected_review_id) == (4, 3, 5)
+        return fields
+
+    monkeypatch.setattr(listener, 'dispatch_inventory_approval', query)
+    approved, scope = listener.resolve_operation(DISPATCH)
+    assert approved.dispatch == DISPATCH and approved.fingerprint == fields[0]
+    assert scope.provider_id == 12 and scope.connection_id == 4
+    monkeypatch.setattr(
+        listener,
+        'dispatch_inventory_approval',
+        lambda *a, **kwa: (fields[0], '10.233.64.0/18', '10.233.64.0/18', fields[3]),
+    )
+    with pytest.raises(ValueError):
+        listener.resolve_operation(DISPATCH)
 
 
 def test_socket_does_not_retire_independently_owned_or_replaced_endpoints(tmp_path):
@@ -50,10 +49,10 @@ def test_socket_does_not_retire_independently_owned_or_replaced_endpoints(tmp_pa
     assert socket_path.read_text(encoding='utf-8') == 'existing'
 
 
-def test_start_denies_missing_or_expired_authority_before_any_listener(monkeypatch):
-    for approved in (None, replace(INTENT, expires=NOW - timedelta(seconds=1))):
-        monkeypatch.setattr(listener.handoff, 'intent', lambda value=approved: value)
-        monkeypatch.setattr(listener.os, 'geteuid', lambda: INTENT.writer_uid)
+def test_start_denies_missing_scope_or_wrong_uid_before_any_listener(monkeypatch):
+    for scope, uid in ((None, 1002), (SCOPE, 1001)):
+        monkeypatch.setattr(listener.handoff, 'publisher_scope', lambda value=scope: value)
+        monkeypatch.setattr(listener.os, 'geteuid', lambda value=uid: value)
         monkeypatch.setenv('APP_ENV', 'production')
         monkeypatch.setattr(listener, 'launch', lambda *_: pytest.fail('listener started without current authority'))
         with pytest.raises(SystemExit, match='Inventory publication not confirmed'):
@@ -82,17 +81,9 @@ def test_snapshot_login_uses_signed_claims_and_exact_mount(monkeypatch):
 
     key = rsa.generate_private_key(public_exponent=65537, key_size=3072)
     monkeypatch.setattr(listener, '_protected_runtime_key', lambda *_: key)
-    monkeypatch.setattr(listener.handoff, 'intent', lambda: INTENT)
+    monkeypatch.setattr(listener.handoff, 'publisher_scope', lambda: SCOPE)
     monkeypatch.setattr(listener.operator.native, '_require_current_cluster', lambda *args, **kw: None)
-    scope = listener.parse_scope(
-        INTENT,
-        {
-            'operation': INTENT.operation,
-            'provider_id': 12,
-            'pod_cidr': '10.233.64.0/18',
-            'service_cidr': '10.233.0.0/18',
-        },
-    )
+    scope = LocalInventoryStoreIntent(4, 12, INTENT.cluster, 'kaori-automation', '10.233.64.0/18', '10.233.0.0/18')
 
     def request(path, *, method, payload):
         assert (path, method) == ('/v1/auth/kaori-inv-4-jwt/login', 'POST')

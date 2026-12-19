@@ -79,49 +79,25 @@ allowlists are unchanged; this is not their production admission.
 
 ## Connecting the inventory modal
 
-The new Publish Inventory action is hidden unless the exact reviewed event is
-admitted by a root-owned, read-only intent and the dedicated publisher socket
-is owned by the expected separate UID. Browser POSTs send only the review event
-id and CSRF token. Both peers verify Unix credentials. The publisher's
-production process re-derives the locked snapshot and commits version 1
-readback before acknowledging the request; the web process checks that receipt
-again. An uncertain response is not retried automatically.
+Use the installer-owned, root-managed read-only `publisher-scope.json` once
+per connection. It contains only the cluster, connection, provider ID and the
+two distinct service UIDs. It contains no review ID, fingerprint, token or
+private key. It is not rewritten or copied for each Publish.
 
 The optional installer overlay `compose.inventory-publisher.yml` gives the
-web process only read-only access to the admission and shared socket. The
-one-shot writer uses a separate non-root UID and the approved socket group.
-It mounts only its protected PostgreSQL runtime material, provider/PG trust,
-public operation admission, and writer-owned key. It does not start Flask
-HTTP, load signing material for user sessions, load Redis credentials, or
-expose a port. The overlay has no default lifecycle activation or restart.
-The deployment operator must first qualify the exact installed target and its
-stable publisher enrollment. Rendering the Compose model is not activation.
+web process only read-only access to this scope and the shared socket. The
+writer uses a separate non-root UID and the approved socket group, with its
+own protected PostgreSQL runtime material, provider and PG trust, and writer
+key. It does not start Flask HTTP, load web signing keys or Redis credentials,
+or expose a port. The overlay is not applied by ordinary install or start.
+The deployment operator first qualifies the exact target and stable publisher
+enrollment.
 
-The application image packages `python -m scripts.inventory_native_publish`.
-The independent deployment job supplies the admitted read-only intent and
-scope (provider ID and the two canonical CIDRs), a dedicated read-only
-workload key, the approved OpenBao CA, production runtime configuration, and
-a persistent 0750 publisher-owned socket directory shared with the web
-group. The process accepts one connection, creates an exclusive durable
-attempt marker, exchanges a connection-bound workload JWT directly with OpenBao,
-commits the exact readback, and confirms token retirement before replying.
-No browser or shared worker receives any token or key. Preserve the marker
-after an uncertain outcome and verify the native audit and committed receipt.
-
-## Installer check and existing installations
-
-- On an existing local DevContainer, `./kaori inventory-publisher-check
-  --project EXACT_PROJECT` reads only selected Docker fields. It does not
-  connect to OpenBao, inspect secrets, run Compose, change state, or grant
-  publication. Missing mounts mean the publisher is not connected, not that
-  the installation should be reset. Mounted directories are not proof of
-  enrollment.
-- In an already installed, qualified native UAT target with bundled
-  PostgreSQL, run `./kaori inventory-publisher-enroll --qualification
-  --target EXACT_TARGET` from the pinned verified installer. The installed
-  artifact, source, CA, worker and protected admission must match. The
-  existing locked deployment action still requires a separately authorized
-  scoped OpenBao operator and verifies exact readback and token retirement.
-  The installer does not become an authority on an already initialized
-  OpenBao, does not recover root, and never enrolls as a side effect of
-  install, start, or upgrade.
+Once activated, the writer can process consecutive UI requests. Each request
+contains only the authenticated actor, connection and exact review IDs. The
+writer derives the current snapshot and network ranges from the reviewed
+PostgreSQL record and rejects superseded or expired approvals and scope drift.
+It acquires a short-lived OpenBao workload token per operation, commits the
+verified version-one receipt and confirms token retirement before acknowledging
+the browser. It keeps a durable attempt marker per approval; an uncertain
+operation is not automatically retried. This does not authorize SSH or Apply.

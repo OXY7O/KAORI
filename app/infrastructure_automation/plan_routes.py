@@ -27,6 +27,7 @@ from app.infrastructure_automation.issuer_setup_review import record_setup_revie
 from app.infrastructure_automation.kubernetes import inventory_publication_handoff
 from app.infrastructure_automation.kubernetes.inventory_document import is_source_only_inventory_preparation
 from app.infrastructure_automation.kubernetes.inventory_publication_audit import (
+    dispatch_inventory_approval,
     inventory_review_status,
     inventory_review_status_inputs,
     pending_inventory_review_inputs,
@@ -183,6 +184,16 @@ def _inventory_review_intent(
     return LocalInventoryStoreIntent(connection.id, provider_id, row.cluster_id, mount, pod_cidr, service_cidr)
 
 
+def _current_publish_requester(connection_id: int, actor_id: int, review_event: int) -> bool:
+    try:
+        dispatch_inventory_approval(
+            connection_id, requester_id=actor_id, expected_review_id=review_event, now=datetime.now(UTC)
+        )
+    except InventoryPublicationReviewDenied:
+        return False
+    return True
+
+
 @bp.get('/<int:connection_id>/inventory-publication-status')
 @permission_required('integrations.manage')
 @permission_required('inventory.view')
@@ -216,6 +227,7 @@ def inventory_publication_status(connection_id: int) -> ResponseReturnValue:
                 actor=actor_id, connection=connection_id, review_event=snapshot[0]
             )
             is not None
+            and _current_publish_requester(connection_id, actor_id, snapshot[0])
         ):
             publish_review_id = snapshot[0]
     except (InventoryPublicationReviewDenied, SecretProviderError, SQLAlchemyError, ValueError):
@@ -262,16 +274,21 @@ def publish_inventory_configuration(connection_id: int) -> ResponseReturnValue:
     if approved is None:
         abort(503)
     snapshot = inventory_review_status_inputs(connection_id, viewer_id=actor_id)
-    if snapshot is None or snapshot[0] != review_event:
+    if (
+        snapshot is None
+        or snapshot[0] != review_event
+        or not _current_publish_requester(connection_id, actor_id, review_event)
+    ):
         abort(409)
     db.session.rollback()  # The publisher acquires and holds its own database locks.
     confirmed = False
     try:
-        if inventory_publication_handoff.submit(approved):
+        published_fingerprint = inventory_publication_handoff.submit(approved)
+        if published_fingerprint is not None:
             current = get_enrollment_connection(connection_id)
             if current is not None:
                 receipt = committed_inventory_receipt_review(current)
-                confirmed = receipt.state == 'historical_aligned' and receipt.fingerprint == approved.fingerprint
+                confirmed = receipt.state == 'historical_aligned' and receipt.fingerprint == published_fingerprint
     except (OSError, ValueError, SQLAlchemyError, SecretProviderError):
         confirmed = False
     finally:

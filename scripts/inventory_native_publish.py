@@ -1,4 +1,4 @@
-"""Single-operation native publisher; no credential input from Flask, the CLI or the network peer."""
+"""Connection-scoped native publisher; no credential input from Flask, the CLI or the network peer."""
 
 from __future__ import annotations
 
@@ -9,9 +9,9 @@ import os
 import socket
 import stat
 import sys
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from uuid import uuid4
+from uuid import NAMESPACE_OID, uuid4, uuid5
 
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
@@ -23,6 +23,7 @@ from app.bootstrap.inventory_publisher_operator import InventoryPublisherReadbac
 from app.extensions.db import db
 from app.infrastructure_automation.kubernetes import inventory_publication_handoff as handoff
 from app.infrastructure_automation.kubernetes.inventory_kv import InventoryStoreReference
+from app.infrastructure_automation.kubernetes.inventory_publication_audit import dispatch_inventory_approval
 from app.infrastructure_automation.kubernetes.inventory_publication_review import InventoryPublisherEnrollment
 from app.infrastructure_automation.kubernetes.inventory_publisher_enrollment import (
     PUBLISHER_MAX_TTL_SECONDS,
@@ -33,34 +34,37 @@ from app.integrations.secrets_management.secrets_pki.providers.kv2_http import K
 from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_workload_identity import (
     _protected_runtime_key,
 )
-from app.security.authority_files import read_authority_file
 from scripts.server_database_boundary import runtime_database_url, runtime_guard
 
 PUBLISHER_KEY = '/run/kaori/inventory-publication-identity/publisher.pem'
 
 
-def parse_scope(approved: handoff.PublicationIntent, data: object) -> LocalInventoryStoreIntent:
-    if (
-        not isinstance(data, dict)
-        or set(data) != {'operation', 'provider_id', 'pod_cidr', 'service_cidr'}
-        or data['operation'] != approved.operation
-        or type(data['provider_id']) is not int
-        or not 0 < data['provider_id'] < 2**31
-        or any(not isinstance(data[key], str) or not 1 <= len(data[key]) <= 18 for key in ('pod_cidr', 'service_cidr'))
-    ):
-        raise ValueError('Publisher scope not qualified')
-    pods = ipaddress.IPv4Network(data['pod_cidr'])
-    services = ipaddress.IPv4Network(data['service_cidr'])
+def resolve_operation(
+    dispatch: handoff.PublicationDispatch,
+) -> tuple[handoff.PublicationIntent, LocalInventoryStoreIntent]:
+    if handoff.publisher_scope() != dispatch.scope:
+        raise ValueError('Publisher scope unavailable')
+    now = datetime.now(UTC)
+    scoped = dispatch.scope
+    try:
+        fingerprint, pod, service, expiry = dispatch_inventory_approval(
+            scoped.connection, requester_id=dispatch.actor, expected_review_id=dispatch.review_event, now=now
+        )
+    finally:
+        db.session.rollback()
+    pods, services = ipaddress.IPv4Network(pod), ipaddress.IPv4Network(service)
     if (
         not pods.is_private
         or not services.is_private
         or pods.overlaps(services)
-        or str(pods) != data['pod_cidr']
-        or str(services) != data['service_cidr']
+        or str(pods) != pod
+        or str(services) != service
     ):
-        raise ValueError('Publisher network ranges not qualified')
-    return LocalInventoryStoreIntent(
-        approved.connection, data['provider_id'], approved.cluster, 'kaori-automation', str(pods), str(services)
+        raise ValueError('Approved network ranges not qualified')
+    operation = uuid5(NAMESPACE_OID, f'kaori:inventory:{scoped.cluster}:{scoped.connection}:{dispatch.review_event}')
+    intent = handoff.PublicationIntent(str(operation), dispatch, fingerprint, min(expiry, now + timedelta(minutes=5)))
+    return intent, LocalInventoryStoreIntent(
+        scoped.connection, scoped.provider_id, scoped.cluster, 'kaori-automation', pod, service
     )
 
 
@@ -78,7 +82,7 @@ def acquire(
     scope: LocalInventoryStoreIntent,
     transport: KV2HTTPTransport,
 ) -> tuple[InventoryPublisherEnrollment, str]:
-    if handoff.intent() != approved or transport.endpoint != operator.native.ENDPOINT or transport.namespace:
+    if not approved.current() or transport.endpoint != operator.native.ENDPOINT or transport.namespace:
         raise ValueError('Publisher identity unavailable')
     key = _protected_runtime_key(PUBLISHER_KEY)
     reference = InventoryStoreReference(
@@ -199,26 +203,29 @@ def create_publisher_app() -> Flask:
     return app
 
 
-def launch(approved: handoff.PublicationIntent) -> None:
-    raw = read_authority_file(handoff.AUTHORITY, 'publisher-scope.json', max_bytes=1024)
-    if raw is None:
-        raise ValueError('Publisher scope unavailable')
-    scope = parse_scope(approved, json.loads(raw, object_pairs_hook=handoff._unique_pairs))
+def launch(scope: handoff.PublisherScope) -> None:
     path = handoff.SOCKET_PATH
     parent = path.parent.lstat()
     if (
         not stat.S_ISDIR(parent.st_mode)
-        or parent.st_uid != approved.writer_uid
+        or parent.st_uid != scope.writer_uid
         or stat.S_IMODE(parent.st_mode) != 0o750
-        or handoff.intent() != approved
+        or handoff.publisher_scope() != scope
         or not os.getenv('INTEGRATION_OPENBAO_CA_BUNDLE', '').strip()
     ):
         raise ValueError('Publisher socket directory or trust not qualified')
     app = create_publisher_app()
     with app.app_context(), db.engine.connect() as connection, connection.connection.cursor() as cursor:
         runtime_guard(cursor)
-    transport = operator.native._transport(approved.cluster)
-    with app.app_context(), socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as server:
+    transport = operator.native._transport(scope.cluster)
+
+    def handle(dispatch: handoff.PublicationDispatch) -> InventoryPublisherReadback:
+        with app.app_context():
+            approved, intent = resolve_operation(dispatch)
+            _reserve(path.parent, approved.operation)
+            return publish_once(approved, intent, transport)
+
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as server:
         old_mask = os.umask(0o117)
         try:
             server.bind(str(path))
@@ -229,34 +236,32 @@ def launch(approved: handoff.PublicationIntent) -> None:
         try:
             if (
                 not stat.S_ISSOCK(info.st_mode)
-                or info.st_uid != approved.writer_uid
+                or info.st_uid != scope.writer_uid
                 or stat.S_IMODE(info.st_mode) != 0o660
             ):
                 raise ValueError('Publisher socket not qualified')
-            _reserve(path.parent, approved.operation)
-            server.listen(1)
-            server.settimeout(max(1, min(120, (approved.expires - datetime.now(UTC)).total_seconds())))
-            channel, _ = server.accept()
-            remove_bound_socket(path, identity)
-            with channel:
-                handoff.serve_one(channel, approved, publish=lambda admitted: publish_once(admitted, scope, transport))
+            server.listen(4)
+            server.settimeout(2)
+            while handoff.publisher_scope() == scope:
+                try:
+                    channel, _ = server.accept()
+                except TimeoutError:
+                    continue
+                with channel:
+                    try:
+                        handoff.serve_one(channel, scope, publish=handle)
+                    except Exception:
+                        print('Inventory publication not confirmed; review native audit before retry.', file=sys.stderr)
         finally:
             remove_bound_socket(path, identity)
 
 
 def main() -> None:
     try:
-        approved = handoff.intent()
-        if (
-            sys.argv[1:]
-            or os.getenv('APP_ENV') != 'production'
-            or approved is None
-            or not approved.current()
-            or os.geteuid() != approved.writer_uid
-        ):
+        scope = handoff.publisher_scope()
+        if sys.argv[1:] or os.getenv('APP_ENV') != 'production' or scope is None or os.geteuid() != scope.writer_uid:
             raise ValueError('Publisher authority unavailable')
-        launch(approved)
-        print('INVENTORY_PUBLISH_READBACK=PASS; writer retired; no execution authorized')
+        launch(scope)
     except Exception:
         raise SystemExit('Inventory publication not confirmed; preserve the attempt and review native audit.') from None
 

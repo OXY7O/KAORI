@@ -8,75 +8,37 @@ import pytest
 from app.infrastructure_automation.kubernetes import inventory_publication_handoff as handoff
 
 
-def payload():
-    return {
-        'operation': 'c4aaae88-0a9c-49d8-95a3-a38b48f46763',
-        'cluster': 'c4aaae88-0a9c-49d8-95a3-a38b48f46762',
-        'actor': 3,
-        'connection': 4,
-        'review_event': 5,
-        'web_uid': 1001,
-        'writer_uid': 1002,
-        'fingerprint': 'a' * 64,
-        'expires': (datetime.now(UTC) + timedelta(minutes=2)).isoformat(),
-    }
-
-
 @pytest.fixture
 def admission(monkeypatch):
-    import json
-
-    data = payload()
-    monkeypatch.setattr(handoff, 'read_authority_file', lambda *_, **kwargs: json.dumps(data).encode())
-    assert handoff.intent() is not None
-    return data
-
-
-def test_rejects_untrusted_intents(monkeypatch, admission):
-    import json
-
-    for invalid in (
-        admission | {'token': 'never-accepted'},
-        admission | {'writer_uid': admission['web_uid']},
-        admission | {'expires': '2020-12-01T00:00:00+00:00'},
-        admission | {'review_event': True},
-        admission | {'fingerprint': 'wrong'},
-    ):
-        monkeypatch.setattr(handoff, 'read_authority_file', lambda *args, d=invalid, **kwargs: json.dumps(d).encode())
-        assert handoff.intent() is None
-
-
-def test_ui_matches_exact_actor_connection_review_and_socket(monkeypatch, admission):
-    monkeypatch.setattr(handoff, 'socket_ready', lambda *_: True)
-    assert handoff.for_review(actor=3, connection=4, review_event=5) == handoff.intent()
-    assert handoff.for_review(actor=1, connection=4, review_event=5) is None
-    assert handoff.for_review(actor=3, connection=4, review_event=6) is None
-    monkeypatch.setattr(handoff, 'socket_ready', lambda *_: False)
-    assert handoff.for_review(actor=3, connection=4, review_event=5) is None
+    scoped = handoff.PublisherScope('c4aaae88-0a9c-49d8-95a3-a38b48f46762', 4, 12, 1001, 1002)
+    monkeypatch.setattr(handoff, 'publisher_scope', lambda: scoped)
+    return scoped
 
 
 def test_writer_accepts_only_exact_frame_and_returns_exact_committed_receipt(monkeypatch, admission):
-    selected = handoff.intent()
+    selected = handoff.PublicationDispatch(admission, 3, 5)
     conn = object()
     seen = []
     request = selected.request()
-    monkeypatch.setattr(handoff.os, 'geteuid', lambda: selected.writer_uid)
-    monkeypatch.setattr(handoff, 'peer_uid', lambda *_: selected.web_uid)
+    monkeypatch.setattr(handoff.os, 'geteuid', lambda: admission.writer_uid)
+    monkeypatch.setattr(handoff, 'peer_uid', lambda *_: admission.web_uid)
     monkeypatch.setattr(handoff, 'read_frame', lambda *_: request | {'unknown': 'forbidden'})
     monkeypatch.setattr(handoff, 'send_frame', lambda _, data: seen.append(data))
-    committed = SimpleNamespace(fingerprint=selected.fingerprint, version=1, execution_authorized=False)
+    committed = SimpleNamespace(fingerprint='a' * 64, version=1, execution_authorized=False)
     with pytest.raises(ValueError):
-        handoff.serve_one(conn, selected, publish=lambda _: committed)
+        handoff.serve_one(conn, admission, publish=lambda _: committed)
     assert seen == []
-    monkeypatch.setattr(handoff, 'read_frame', lambda *_: request)
-    handoff.serve_one(conn, selected, publish=lambda _: committed)
-    assert seen == [selected.receipt()]
+    for review_id in (5, 6):
+        expected = handoff.PublicationDispatch(admission, 3, review_id)
+        monkeypatch.setattr(handoff, 'read_frame', lambda *_: expected.request())
+        handoff.serve_one(conn, admission, publish=lambda received: committed if received == expected else None)
+        assert seen[-1] == expected.receipt(committed.fingerprint)
 
 
 def test_publish_route_accepts_only_event_id_then_rechecks_committed_receipt(monkeypatch):
     from inspect import unwrap
 
-    from werkzeug.exceptions import BadRequest, ServiceUnavailable
+    from werkzeug.exceptions import BadRequest, Conflict, ServiceUnavailable
 
     from app import create_app
     from app.infrastructure_automation import plan_routes
@@ -92,8 +54,15 @@ def test_publish_route_accepts_only_event_id_then_rechecks_committed_receipt(mon
     monkeypatch.setattr(plan_routes, 'is_source_only_inventory_preparation', lambda *_: True)
     monkeypatch.setattr(plan_routes, 'validate_csrf', lambda *_: None)
     monkeypatch.setattr(handoff, 'for_review', lambda **kwargs: approved if kwargs['review_event'] == 5 else None)
-    monkeypatch.setattr(handoff, 'submit', lambda selected: seen.append(selected) is None)
+
+    def publish(selected):
+        seen.append(selected)
+        return selected.fingerprint
+
+    monkeypatch.setattr(handoff, 'submit', publish)
     monkeypatch.setattr(plan_routes, 'inventory_review_status_inputs', lambda *args, **kwargs: (5, 'p', 's'))
+    monkeypatch.setattr(plan_routes, '_current_publish_requester', lambda *args: False)
+
     monkeypatch.setattr(plan_routes, 'queue_transient_feedback', lambda **kwargs: seen.append(kwargs['status']))
     monkeypatch.setattr(
         plan_routes,
@@ -108,7 +77,11 @@ def test_publish_route_accepts_only_event_id_then_rechecks_committed_receipt(mon
     with app.test_request_context(method='POST', data={'csrf_token': 'test', 'review_event': '6'}):
         with pytest.raises(ServiceUnavailable):
             handler(4)
+    with app.test_request_context(method='POST', data={'csrf_token': 'test', 'review_event': '5'}):
+        with pytest.raises(Conflict):
+            handler(4)
     assert seen == []
+    monkeypatch.setattr(plan_routes, '_current_publish_requester', lambda *args: True)
     with app.test_request_context(method='POST', data={'csrf_token': 'test', 'review_event': '5'}):
         assert handler(4).status_code == 303
     assert seen == [approved, 'warning']
@@ -130,7 +103,12 @@ def test_native_writer_only_returns_after_durable_readback(monkeypatch, admissio
     from app.infrastructure_automation.kubernetes.inventory_publication_review import InventoryPublisherEnrollment
     from app.infrastructure_automation.kubernetes.inventory_store import LocalInventoryStoreIntent
 
-    selected = handoff.intent()
+    selected = handoff.PublicationIntent(
+        'd2ac747a-8921-4fb3-8319-f6cb6b048c53',
+        handoff.PublicationDispatch(admission, 3, 5),
+        'a' * 64,
+        datetime.now(UTC) + timedelta(minutes=2),
+    )
     kwargs = {
         'intent': LocalInventoryStoreIntent(4, 12, selected.cluster, 'kaori-automation', 'pod', 'service'),
         'enrollment': object(),

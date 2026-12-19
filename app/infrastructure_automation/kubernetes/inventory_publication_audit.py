@@ -463,6 +463,38 @@ def load_inventory_publication_approval(
     return request, review
 
 
+def dispatch_inventory_approval(
+    connection_id: int, *, requester_id: int, expected_review_id: int, now: datetime
+) -> tuple[str, str, str, datetime]:
+    """Read the exact candidate fields; caller must still run locked approval checks."""
+    event = _latest(connection_id, lock=False)
+    if event is None or event.id != expected_review_id or event.action != _REVIEWED:
+        raise _deny()
+    data = event.metadata_json
+    if (
+        not isinstance(data, dict)
+        or data.get('state') != 'reviewed'
+        or data.get('requester_id') != requester_id
+        or data.get('publication_authorized') is not False
+        or data.get('execution_authorized') is not False
+    ):
+        raise _deny()
+    expiry = _utc(data.get('expires_at'))
+    fingerprint = data.get('inventory_fingerprint')
+    pod, service = data.get('pod_cidr'), data.get('service_cidr')
+    if (
+        not _utc(data.get('reviewed_at')) <= now < expiry
+        or not isinstance(fingerprint, str)
+        or re.fullmatch(r'[a-f0-9]{64}', fingerprint) is None
+        or not isinstance(pod, str)
+        or not 1 <= len(pod) <= 18
+        or not isinstance(service, str)
+        or not 1 <= len(service) <= 18
+    ):
+        raise _deny()
+    return fingerprint, pod, service, expiry
+
+
 def _closed_notice(title: str, message: str, *, reviewed: bool = False) -> dict[str, Any]:
     return {
         'title': title,
