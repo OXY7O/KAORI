@@ -377,3 +377,34 @@ existing verified core start/resume procedure and bring back the unchanged
 publisher only after checking socket, admission and attempt continuity.
 Unseal may require the existing custodian locally after a provider stop.
 Do not collect shares or upload the checkpoint.
+
+### Trial 5564 checkpoint and next transition gate
+
+This updates the pre-capture status above. The installed-source installer
+captured the paired checkpoint at
+`9bf54f6c07dcd00d5dc3c591569ce36a6e74971b`; all ten manifest checksums
+matched. The same installation resumed with OpenBao unsealed, queue workers
+and scheduler running, and HTTPS readiness returning 200 with certificate
+verification. The existing publisher container resumed and its listener
+was verified without a Publish request. Its attempt-marker metadata
+remained unchanged. The separate 5443 installation was not changed.
+
+The comparison against local review source
+`092acc14f2800f584034c0999c4c3a768ffd682a` found no migration changes,
+but found changes to the Dockerfile, runtime grant SQL and installer
+wiring. An ordinary app-only upgrade remains out of scope: unchanged schema
+does not imply unchanged deployment authority.
+
+PostgreSQL qualification used the installed PostgreSQL image with synthetic
+data, no network, and no trial volumes. A separate restore preserved the
+baseline ACLs. Candidate grants then passed, retaining both the inventory
+receipt and matching terminal parser result. Wrong login, wrong migration
+head, inherited column mutation, and a receipt claiming execution authority
+were rejected. This qualifies the database grant component only.
+
+Still required before any trial switch: qualify the supported transition
+on one isolated provider identity, matching exact workspace and publisher
+images, protected startup material, readback, receipt continuity, and
+exact-source rollback. The real checkpoint has been hash-verified, not
+restored. Do not substitute a permissive source anchor, replay Publish, or
+use SSH/Apply as transition checks.
