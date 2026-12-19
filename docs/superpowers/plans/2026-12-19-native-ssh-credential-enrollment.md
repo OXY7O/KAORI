@@ -353,3 +353,27 @@ rollback baseline from the still-unqualified deployment transition.
 Before live checkpoint capture, the old publisher needs a supervised,
 reversible drain/resume path and a downtime decision; no live backup has
 been taken.
+
+### Supervised maintenance of the installed publisher
+
+The cached legacy image was tested with the exact listener from the
+recorded installed source, without patched application code. In a
+network-disabled disposable container, the idle Python process received
+SIGINT, exited with 130, removed only its own socket, and restarted twice
+with the same state directory and unchanged attempt marker. Database
+and OpenBao dependencies were synthetic. This is an idle stop/restart
+mechanism, not a signal-based job drain.
+
+The next workstation action, if separately approved, is **checkpoint
+capture only for the X300 trial on 5564**. Leave the original DevContainer
+on 5443 and the VMs untouched. First verify the exact source, service and
+image; exclude new web/worker/other publisher dispatches and positively
+confirm no active or uncertain publication. If that cannot be verified,
+abort before any stop. Only then stop the reviewed idle publisher and
+let the recorded-source installer capture its normal paired checkpoint.
+No forced kill, stale-socket deletion, authority change, restaging of
+keys, upgrade, SSH enrollment or Apply. If the backup fails, use the
+existing verified core start/resume procedure and bring back the unchanged
+publisher only after checking socket, admission and attempt continuity.
+Unseal may require the existing custodian locally after a provider stop.
+Do not collect shares or upload the checkpoint.
