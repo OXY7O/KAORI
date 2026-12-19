@@ -144,12 +144,29 @@ def publish_once(
     approved: handoff.PublicationIntent, scope: LocalInventoryStoreIntent, transport: KV2HTTPTransport
 ) -> InventoryPublisherReadback:
     enrollment, token = acquire(approved, scope, transport)
+    retirement_attempted = False
+
+    def retire_credential() -> None:
+        nonlocal retirement_attempted
+        if retirement_attempted:
+            raise ValueError('Publisher token retirement already attempted')
+        retirement_attempted = True
+        retire(approved, transport, token)
+
     try:
         return publish_inventory_for_admitted_peer(
-            approved, intent=scope, enrollment=enrollment, token=token, transport=transport
+            approved,
+            intent=scope,
+            enrollment=enrollment,
+            token=token,
+            transport=transport,
+            retire_credential=retire_credential,
         )
     finally:
-        retire(approved, transport, token)
+        # If provider publication failed early, the credential still needs
+        # retirement. Never replay an attempted retirement with unclear outcome.
+        if not retirement_attempted:
+            retire_credential()
 
 
 def remove_bound_socket(path: Path, identity: tuple[int, int]) -> None:

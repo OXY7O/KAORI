@@ -359,13 +359,14 @@ def publish_inventory_for_admitted_peer(
     enrollment: InventoryPublisherEnrollment,
     token: str,
     transport: native.KV2HTTPTransport,
+    retire_credential: Callable[[], None],
 ) -> InventoryPublisherReadback:
     """Execute inside the publisher's production process and commit before acknowledgement.
 
     The installation operator supplies independently admitted scope and
     credential custody. No browser data selects the provider or network ranges.
-    A provider write with an uncertain receipt commit must be reconciled,
-    never retried by the web process.
+    A provider write with uncertain credential retirement or receipt commit
+    must be reconciled, never retried by the web process.
     """
     if (
         not approved.current()
@@ -402,6 +403,11 @@ def publish_inventory_for_admitted_peer(
             authority_current=approved.current,
         )
         if result != InventoryPublisherReadback(reference.fingerprint, 1):
+            raise _deny_publication()
+        # Keep the transaction open until native retirement is confirmed.
+        # A failed revocation leaves no success receipt for later UI reads.
+        retire_credential()
+        if not approved.current():
             raise _deny_publication()
         _persist_locked_receipt(connection, inventory, reference, transport.endpoint, publish=True)
         committed = True

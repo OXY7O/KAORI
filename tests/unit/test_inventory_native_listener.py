@@ -204,3 +204,21 @@ def test_writer_transport_uses_only_its_qualified_tls_and_scope(monkeypatch):
     with pytest.raises(ValueError):
         listener.publisher_transport(SCOPE)
     assert len(checks) == 1
+
+
+def test_uncertain_retirement_is_never_retried_by_listener(monkeypatch):
+    attempts = []
+    monkeypatch.setattr(listener, 'acquire', lambda *a: (object(), 'test-token'))
+
+    def fail_retirement(*args):
+        attempts.append(1)
+        raise RuntimeError('retirement uncertain')
+
+    def publish(*args, retire_credential, **kwargs):
+        retire_credential()
+
+    monkeypatch.setattr(listener, 'publish_inventory_for_admitted_peer', publish)
+    monkeypatch.setattr(listener, 'retire', fail_retirement)
+    with pytest.raises(RuntimeError, match='retirement uncertain'):
+        listener.publish_once(INTENT, object(), object())
+    assert attempts == [1]

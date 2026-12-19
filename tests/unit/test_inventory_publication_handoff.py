@@ -96,7 +96,7 @@ def test_publish_route_accepts_only_event_id_then_rechecks_committed_receipt(mon
     assert seen == [approved, 'warning', approved, 'success']
 
 
-@pytest.mark.parametrize('result', ['committed', 'stale', 'commit_failed'])
+@pytest.mark.parametrize('result', ['committed', 'stale', 'commit_failed', 'retire_failed', 'scope_lost'])
 def test_native_writer_only_returns_after_durable_readback(monkeypatch, admission, result):
     from app.bootstrap import inventory_publisher_operator as operator
     from app.common.secret_provider_contracts import SecretProviderError
@@ -120,6 +120,15 @@ def test_native_writer_only_returns_after_durable_readback(monkeypatch, admissio
     connection = SimpleNamespace(id=4)
     readback = operator.InventoryPublisherReadback(selected.fingerprint, 1)
     calls = []
+
+    def retire():
+        calls.append('retire')
+        if result == 'retire_failed':
+            raise ValueError('synthetic retirement failure')
+        if result == 'scope_lost':
+            monkeypatch.setattr(handoff, 'publisher_scope', lambda: None)
+
+    kwargs['retire_credential'] = retire
 
     def record(*args, **kwargs):
         calls.append('commit')
@@ -146,15 +155,23 @@ def test_native_writer_only_returns_after_durable_readback(monkeypatch, admissio
 
     if result == 'committed':
         assert run() == readback
-        assert calls == ['provider', 'commit']
+        assert calls == ['provider', 'retire', 'commit']
     elif result == 'stale':
         with pytest.raises(SecretProviderError):
             run()
         assert calls == ['rollback']
+    elif result == 'retire_failed':
+        with pytest.raises(ValueError, match='retirement failure'):
+            run()
+        assert calls == ['provider', 'retire', 'rollback']
+    elif result == 'scope_lost':
+        with pytest.raises(SecretProviderError):
+            run()
+        assert calls == ['provider', 'retire', 'rollback']
     else:
         with pytest.raises(RuntimeError):
             run()
-        assert calls == ['provider', 'commit', 'rollback']
+        assert calls == ['provider', 'retire', 'commit', 'rollback']
 
 
 def test_publication_modal_only_renders_form_for_admitted_review():

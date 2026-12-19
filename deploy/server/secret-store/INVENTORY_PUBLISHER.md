@@ -126,7 +126,9 @@ Once activated, the writer can process consecutive UI requests. Each request
 contains only the authenticated actor, connection and exact review IDs. The
 writer derives the current snapshot and network ranges from the reviewed
 PostgreSQL record and rejects superseded or expired approvals and scope drift.
-It acquires a short-lived OpenBao workload token per operation, commits the
-verified version-one receipt and confirms token retirement before acknowledging
-the browser. It keeps a durable attempt marker per approval; an uncertain
+It acquires a short-lived OpenBao workload token per operation. After exact
+version-one readback it confirms token retirement, checks that the approval
+scope is still current, and commits the receipt before acknowledging the
+browser. Uncertain retirement leaves no committed success receipt; reconcile
+the immutable OpenBao version and native audit before any further action. It keeps a durable attempt marker per approval; an uncertain
 operation is not automatically retried. This does not authorize SSH or Apply.
