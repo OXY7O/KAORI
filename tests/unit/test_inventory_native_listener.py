@@ -222,3 +222,54 @@ def test_uncertain_retirement_is_never_retried_by_listener(monkeypatch):
     with pytest.raises(RuntimeError, match='retirement uncertain'):
         listener.publish_once(INTENT, object(), object())
     assert attempts == [1]
+
+
+def test_local_writer_uses_only_private_db_hostname_and_strict_pinned_tls(monkeypatch):
+    monkeypatch.setenv('APP_ENV', 'production')
+    monkeypatch.setenv('KAORI_CONFIG_ENV_MODE', 'process')
+    monkeypatch.setenv('DATABASE_URL_SOURCE', 'protected-file')
+    monkeypatch.delenv('DATABASE_URL', raising=False)
+    monkeypatch.setenv('KAORI_LOCAL_INVENTORY_WRITER_TARGET', 'kaori-dev-fresh-vscode-0123456789abcdef')
+    monkeypatch.setenv('DATABASE_MATERIAL_FILE', '/run/kaori/inventory-database/postgresql-runtime.json')
+    for url in (
+        'postgresql://kaori_runtime:fixture@postgres:5432/kaori',
+        'postgresql://kaori_runtime:fixture@db:5432/kaori?sslmode=disable',
+        'postgresql://kaori_runtime:fixture@db:5432/kaori?sslrootcert=/tmp/foreign-ca',
+    ):
+        monkeypatch.setattr(listener, 'runtime_database_url', lambda url=url: url)
+        with pytest.raises(ValueError):
+            listener.create_publisher_app()
+    monkeypatch.setattr(listener, 'runtime_database_url', lambda: 'postgresql://kaori_runtime:fixture@db:5432/kaori')
+    app = listener.create_publisher_app()
+    assert app.config['SQLALCHEMY_DATABASE_URI'].host == 'db'
+    assert dict(app.config['SQLALCHEMY_DATABASE_URI'].query) == {
+        'sslmode': 'verify-full',
+        'sslrootcert': '/run/kaori/postgres-ca.crt',
+    }
+    assert not app.url_map._rules
+    monkeypatch.setenv('KAORI_LOCAL_INVENTORY_WRITER_TARGET', 'kaori-app-cloud')
+    with pytest.raises(ValueError):
+        listener.create_publisher_app()
+
+
+def test_local_writer_overlay_only_gives_workspace_scope_and_socket():
+    from pathlib import Path
+
+    import yaml
+
+    root = Path(__file__).resolve().parents[2]
+    contents = (root / 'scripts/devcontainer/inventory-publisher.compose.yml').read_text()
+    services = yaml.safe_load(contents)['services']
+    assert set(services) == {'workspace', 'native-inventory-publisher'}
+    web = services['workspace']
+    assert {x['target'] for x in web['volumes']} == {
+        '/run/kaori/inventory-publication-authority',
+        '/run/kaori/inventory-publication',
+    }
+    assert all(x['read_only'] for x in web['volumes'])
+    writer = services['native-inventory-publisher']
+    assert not {'env_file', 'ports', 'depends_on'} & writer.keys()
+    assert writer['profiles'] == ['local-inventory-publication']
+    assert writer['read_only'] and writer['cap_drop'] == ['ALL']
+    assert 'KAORI_LOCAL_INVENTORY_WRITER_TARGET' in writer['environment']
+    assert all(material not in contents for material in ('flask-signing', 'redis-clients', 'integration-keyring'))

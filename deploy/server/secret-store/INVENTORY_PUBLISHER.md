@@ -177,3 +177,20 @@ scope is still current, and commits the receipt before acknowledging the
 browser. Uncertain retirement leaves no committed success receipt; reconcile
 the immutable OpenBao version and native audit before any further action. It keeps a durable attempt marker per approval; an uncertain
 operation is not automatically retried. This does not authorize SSH or Apply.
+
+### Dev Container activation model
+
+The prepared `scripts/devcontainer/inventory-publisher.compose.yml` overlay
+applies only to a separately admitted local writer, not to ordinary
+Dev Container startup or F5. It mounts the root-owned public scope and
+the socket read-only in the workspace. Private writer material and the
+writer-owned protected PostgreSQL runtime envelope are mounted only in the
+separate non-root publisher. The publisher connects to that target's
+private `db` service as `kaori_runtime` with `verify-full` against the
+pinned PostgreSQL CA. It exposes no port.
+
+Rendering the overlay does not enroll or activate the service. A lifecycle
+owner must still bind the exact enrollment receipt and protected materials
+before adding it to the target, then verify the live socket and end-to-end
+Publish from the browser. Do not add the overlay to an unqualified existing
+Dev Container or mount the application's web, Redis, or migration credentials.

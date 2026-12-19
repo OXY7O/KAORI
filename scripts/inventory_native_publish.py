@@ -6,6 +6,7 @@ import base64
 import ipaddress
 import json
 import os
+import re
 import socket
 import stat
 import sys
@@ -205,15 +206,27 @@ def create_publisher_app() -> Flask:
         )
     ):
         raise ValueError('Publisher requires protected database runtime material')
+    local_target = os.getenv('KAORI_LOCAL_INVENTORY_WRITER_TARGET', '')
+    if local_target and (
+        re.fullmatch(r'kaori-dev-fresh-[a-z0-9][a-z0-9-]{0,23}', local_target) is None
+        or os.getenv('KAORI_SERVER_NATIVE_TARGET')
+        or os.getenv('DATABASE_MATERIAL_FILE') != '/run/kaori/inventory-database/postgresql-runtime.json'
+    ):
+        raise ValueError('Local publisher requires a qualified private database envelope')
     url = make_url(runtime_database_url())
     if (
         url.drivername not in ('postgresql', 'postgresql+psycopg2')
         or url.username != 'kaori_runtime'
-        or url.host != 'postgres'
+        or url.host != ('db' if local_target else 'postgres')
         or url.port not in (None, 5432)
         or url.database != 'kaori'
     ):
         raise ValueError('Publisher database runtime identity not qualified')
+    if local_target:
+        settings = {'sslmode': 'verify-full', 'sslrootcert': '/run/kaori/postgres-ca.crt'}
+        if any(settings.get(name) != value for name, value in url.query.items()):
+            raise ValueError('Local publisher requires the pinned PostgreSQL TLS configuration')
+        url = url.set(query=settings)
     app = Flask(__name__, static_folder=None)
     app.config.update(
         APP_ENV='production',
