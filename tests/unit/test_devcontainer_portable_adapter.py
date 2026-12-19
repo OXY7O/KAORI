@@ -994,3 +994,90 @@ def test_bundled_automation_worker_contains_pinned_kubespray_toolchain():
     service = compose.split('  automation-worker:\n', 1)[1].split('\n  forecasting-worker:', 1)[0]
     assert 'target: automation-worker' in service
     assert 'AUTOMATION_EXECUTION_ENABLED: "false"' in service
+
+
+@pytest.mark.parametrize(
+    ('operation', 'expected'),
+    [
+        (['build', 'automation-worker'], None),
+        (['build', 'workspace', 'automation-worker'], ['build', 'workspace']),
+        (['up', '-d', '--build', 'automation-worker'], ['up', '-d', '--no-build', 'automation-worker']),
+        (
+            ['up', '-d', '--no-build', '--pull', 'never', 'automation-worker'],
+            ['up', '-d', '--no-build', '--pull', 'never', 'automation-worker'],
+        ),
+        (['ps', 'automation-worker'], ['ps', 'automation-worker']),
+    ],
+)
+def test_pinned_worker_uses_only_cached_digest(operation, expected):
+    calls = []
+    pin = 'ghcr.io/oxy7o/kaori-automation-worker@sha256:' + 'a' * 64
+    assert TRANSPORT['pinned_worker_operation'](operation, pin, calls.append) == expected
+    assert calls == ([pin] if operation[0] in {'build', 'up'} else [])
+
+
+@pytest.mark.parametrize('bad', ['other/image@sha256:' + 'a' * 64, 'ghcr.io/oxy7o/kaori-automation-worker:latest'])
+def test_worker_pin_rejects_noncanonical_references(tmp_path, bad):
+    path = tmp_path / 'worker-image'
+    path.write_text(bad + '\n')
+    with pytest.raises(ValueError, match='invalid automation worker image pin'):
+        TRANSPORT['read_automation_worker_pin'](path)
+
+
+def test_pinned_worker_compose_removes_build_only_from_native_worker():
+    fragment = (ROOT / '.devcontainer/compose.fresh-native.yml').read_text()
+    pin = 'ghcr.io/oxy7o/kaori-automation-worker@sha256:' + 'b' * 64
+    rendered = TRANSPORT['pin_native_worker_fragment'](fragment, pin)
+    worker = rendered.split('\n  automation-worker:\n')[1].split('\n  forecasting-worker:')[0]
+    assert 'build:' not in worker
+    assert f'image: {pin}' in worker
+    assert 'pull_policy: never' in worker
+    assert 'AUTOMATION_EXECUTION_ENABLED: "false"' in worker
+    assert rendered.split('\n  forecasting-worker:', 1)[1] == fragment.split('\n  forecasting-worker:', 1)[1]
+
+
+def test_pinned_worker_rejects_pull_and_does_not_fall_back():
+    operation = TRANSPORT['pinned_worker_operation']
+    pin = 'ghcr.io/oxy7o/kaori-automation-worker@sha256:' + 'a' * 64
+
+    def missing(_pin):
+        raise ValueError('missing digest')
+
+    with pytest.raises(ValueError, match='missing digest'):
+        operation(['up', '--build', 'automation-worker'], pin, missing)
+    with pytest.raises(ValueError, match='must not pull'):
+        operation(['up', '--pull', 'always', 'automation-worker'], pin, missing)
+
+
+def test_pinned_worker_adapter_projects_digest_into_canonical_compose(monkeypatch, tmp_path):
+    compose = TRANSPORT['compose']
+    scope = compose.__globals__
+    checkout = tmp_path / 'checkout'
+    state = tmp_path / 'state'
+    (state / PROJECT).mkdir(parents=True)
+    monkeypatch.setitem(scope, 'ROOT', checkout)
+    monkeypatch.setitem(scope, 'PARENT', state)
+    monkeypatch.setitem(scope, 'issuer_authority_available', lambda _project: False)
+    monkeypatch.delenv('KAORI_PORTABLE_EDITOR', raising=False)
+    pin = 'ghcr.io/oxy7o/kaori-automation-worker@sha256:' + 'a' * 64
+    for fragment in TRANSPORT['FRAGMENTS']:
+        file = checkout / fragment
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text('services: {}\n', encoding='utf-8')
+    native = checkout / '.devcontainer/compose.fresh-native.yml'
+    native.write_text('services:\n' + TRANSPORT['AUTOMATION_LOCAL_BUILD'], encoding='utf-8')
+    (checkout / TRANSPORT['AUTOMATION_WORKER_PIN']).write_text(pin + '\n', encoding='ascii')
+    observed = []
+    monkeypatch.setitem(scope, 'require_cached_automation_worker', observed.append)
+
+    def fake_call(command):
+        projected = Path(command[8 + 2 * (len(TRANSPORT['FRAGMENTS']) - 1) + 1])
+        model = projected.read_text()
+        assert f'image: {pin}' in model and 'build:' not in model
+        assert command[-5:] == ['up', '-d', '--no-deps', '--no-build', 'automation-worker']
+        return 0
+
+    monkeypatch.setattr(subprocess, 'call', fake_call)
+    prefix = TRANSPORT['compose_prefix'](PROJECT)
+    assert compose([*prefix, 'up', '-d', '--no-deps', '--build', 'automation-worker'], PROJECT, SOURCE) == 0
+    assert observed == [pin]

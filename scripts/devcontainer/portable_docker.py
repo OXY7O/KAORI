@@ -15,6 +15,7 @@ import re
 import subprocess
 import sys
 import tempfile
+from collections.abc import Callable
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
 ROOT = Path('/workspace/kaori')
@@ -616,10 +617,81 @@ def split_compose_command(args: list[str], project: str) -> tuple[list[str], lis
     return profile, suffix
 
 
+AUTOMATION_WORKER_PIN = '.devcontainer/automation-worker-image'
+AUTOMATION_WORKER_REFERENCE = re.compile(r'ghcr\.io/oxy7o/kaori-automation-worker@sha256:[a-f0-9]{64}')
+AUTOMATION_LOCAL_BUILD = (
+    '  automation-worker:\n'
+    '    profiles: [local-automation]\n'
+    '    build:\n'
+    '      context: .\n'
+    '      dockerfile: Dockerfile\n'
+    '      target: automation-worker\n'
+)
+
+
+def read_automation_worker_pin(path: Path) -> str | None:
+    require(not path.is_symlink(), 'invalid automation worker image pin')
+    if not path.exists():
+        return None
+    require(path.is_file() and path.stat().st_size <= 140, 'invalid automation worker image pin')
+    pin = path.read_text(encoding='ascii').removesuffix('\n')
+    require(AUTOMATION_WORKER_REFERENCE.fullmatch(pin) is not None, 'invalid automation worker image pin')
+    return pin
+
+
+def require_cached_automation_worker(pin: str) -> None:
+    try:
+        result = subprocess.run(
+            ['docker', 'image', 'inspect', '--format', '{{json .RepoDigests}}', pin],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=15,
+        )
+        digests = json.loads(result.stdout)
+    except (subprocess.SubprocessError, ValueError, OSError):
+        raise TransportRefusal('verified automation worker image is not cached') from None
+    require(isinstance(digests, list) and pin in digests, 'verified automation worker image is not cached')
+
+
+def pin_native_worker_fragment(fragment: str, pin: str) -> str:
+    require(fragment.count(AUTOMATION_LOCAL_BUILD) == 1, 'unreviewed automation worker build stanza')
+    replacement = f'  automation-worker:\n    profiles: [local-automation]\n    image: {pin}\n    pull_policy: never\n'
+    return fragment.replace(AUTOMATION_LOCAL_BUILD, replacement, 1)
+
+
+def pinned_worker_operation(operation: list[str], pin: str, check_cache: Callable[[str], None]) -> list[str] | None:
+    if operation[0] not in {'build', 'up'} or 'automation-worker' not in operation[1:]:
+        return operation
+    if operation[0] == 'build':
+        check_cache(pin)
+        other_targets = [arg for arg in operation[1:] if arg != 'automation-worker']
+        return ['build', *other_targets] if other_targets else None
+    require(operation[-1] == 'automation-worker', 'pinned automation worker must start separately')
+    flags = operation[1:-1]
+    allowed = {'-d', '--no-deps', '--no-build', '--build', '--no-recreate', '--force-recreate'}
+    if '--pull' in flags:
+        pos = flags.index('--pull')
+        require(flags[pos : pos + 2] == ['--pull', 'never'], 'pinned automation worker must not pull at startup')
+        allowed.update({'--pull', 'never'})
+    require(all(flag in allowed for flag in flags), 'unreviewed pinned automation worker startup')
+    check_cache(pin)
+    flags = [flag for flag in flags if flag != '--build']
+    if '--no-build' not in flags:
+        flags.append('--no-build')
+    return ['up', *flags, 'automation-worker']
+
+
 def compose(args: list[str], project: str, source: str) -> int:
     if args == ['compose', 'version']:
         return subprocess.call(['docker', *args])
     profile, operation = split_compose_command(args, project)
+    pin = read_automation_worker_pin(ROOT / AUTOMATION_WORKER_PIN)
+    if pin is not None:
+        operation = pinned_worker_operation(operation, pin, require_cached_automation_worker)
+        if operation is None:
+            return 0
     files = [str(ROOT / item) for item in FRAGMENTS]
     with tempfile.TemporaryDirectory(prefix='.portable-compose-', dir=PARENT / project) as directory:
         tmp = Path(directory)
@@ -629,6 +701,8 @@ def compose(args: list[str], project: str, source: str) -> int:
             text = Path(file).read_text(encoding='utf-8')
             if file.endswith('/compose.host-overrides.yml'):
                 require(text.strip() == 'services: {}', 'portable host overrides are not admitted')
+            if pin is not None and file.endswith('/.devcontainer/compose.fresh-native.yml'):
+                text = pin_native_worker_fragment(text, pin)
             path.write_text(translate_fragment(text, project, source), encoding='utf-8')
             replacements[file] = str(path)
         extra = tmp / 'volumes.yml'
