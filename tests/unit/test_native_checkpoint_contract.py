@@ -204,3 +204,31 @@ def test_native_registration_never_uses_legacy_direct_login():
     bootstrap = source.split('  bootstrap)\n', 1)[1].split('  stop)\n', 1)[0]
     assert 'completed native bootstrap requires an existing cluster receipt' in bootstrap
     assert 'workspace flask --app run:app \\\n        bootstrap-secret-store' not in bootstrap
+
+
+def test_native_checkpoint_refuses_active_publisher_and_residual_db_sessions():
+    """A real publisher label must not be treated as quiescent infrastructure."""
+    source = (ROOT / 'scripts/devcontainer/lifecycle.sh').read_text()
+    body = source.split('\nensure_quiescent() {\n', 1)[1].split('\n}\n', 1)[0]
+    script = (
+        'set -eu\nproject=kaori-dev-fresh-fixture\n'
+        'abort() { printf "%s\\n" "$*" >&2; exit 1; }\n'
+        'docker_local() { printf "%s\\n" "$1" >/dev/null; printf "%s\\n" "$services"; }\n'
+        'query() { printf "%s\\n" "$sessions"; }\n'
+        'services=$1\nsessions=$2\n'
+        'ensure_quiescent() {\n' + body + '\n}\nensure_quiescent\n'
+    )
+    cases = (
+        ('db\nredis', '0', 0, ''),
+        ('db\nredis\nnative-inventory-publisher', '0', 1, 'unexpected running writer'),
+        ('db\nredis', '1', 1, 'database sessions remain'),
+    )
+    for services, sessions, code, error in cases:
+        result = subprocess.run(
+            ['bash', '-c', script, 'checkpoint-fixture', services, sessions],
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+        assert result.returncode == code, result.stderr
+        assert error in result.stderr

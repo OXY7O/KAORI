@@ -189,3 +189,41 @@ passed after restore; `/health/ready` returned HTTP 200, and worker digest
 returned a targeted Celery pong. All 51 focused startup and checkpoint tests
 passed. This does not change the separate admission requirement for a live
 X300 installer transition.
+
+### X300 maintenance decision: no verified rollback point yet
+
+Read-only X300 review found the trial still records installed source
+`9bf54f6c07dcd00d5dc3c591569ce36a6e74971b`. Candidate
+`68d1f61d88ae46b72729caf1cca4efa9ef1c9784` passed disposable full-schema restore,
+but still fails the portable source guard. No migration files changed; the
+runtime grants, Dockerfile and startup/deployment wiring do. No checkpoint
+pointer existed at review time. No live backup, downtime or provider action
+was attempted.
+
+**Do not run backup or upgrade yet.** The trial has an active
+`native-inventory-publisher` with the trial's own project label. The recorded
+source's normal writer stop list does not include that separately attached
+service. Its quiescence check correctly rejects the publisher or any
+remaining application database session. Running backup blindly can stop the
+ordinary application services and then fail before producing a checkpoint.
+Synthetic rollback evidence must not be substituted for a real checkpoint.
+
+1. Review the exact-source maintenance plan that drains work, closes web,
+   excludes the publisher and other writers, and records how each service
+   is returned if capture fails. Use only a reviewed, target-scoped shutdown
+   under installer coordination; do not add an allowlist exception, rename
+   service labels, or copy live data out of the installer path.
+2. With separately approved downtime, capture the paired checkpoint at the
+   recorded source, verify the manifest and retain the original installation.
+   Qualify independent restore at that exact checkpoint source on a separate
+   target before authorizing changes to the source. Keep same-identity peers
+   mutually exclusive. Keep recovery custody out of chat and logs.
+3. Only then review and authorize the deployment transition as its own
+   operation. If transition checks fail, keep the failed target fenced and
+   restore independently from the pre-change checkpoint, not by restarting
+   older binaries against changed storage. Until separately admitted, retain
+   the existing app-only guard and do not enroll SSH or run Kubespray.
+
+A next approval can cover only reversible checkpoint maintenance once the
+publisher shutdown/resume sequence is reviewed. It does not cover upgrade,
+SSH enrollment, or Apply.
