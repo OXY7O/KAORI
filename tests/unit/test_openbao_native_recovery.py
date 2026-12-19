@@ -1894,3 +1894,46 @@ def test_install_recovery_keeps_provider_proof_and_authentication(
 def test_collect_shares_interrupt_propagates():
     with pytest.raises(KeyboardInterrupt):
         recovery.collect_recovery_shares(Mock(side_effect=KeyboardInterrupt))
+
+
+def test_local_install_retries_rejected_password_before_quorum(monkeypatch, capsys):
+    transport = Mock()
+    attempts = Mock(side_effect=[recovery.InvalidOperatorPassword(), 'test-token'])
+    monkeypatch.setattr(recovery, 'operator_login', attempts)
+    monkeypatch.setattr(recovery, 'hidden', Mock(side_effect=['wrong-local-test', 'correct-local-test']))
+    assert recovery.install_operator_login(transport) == 'test-token'
+    assert attempts.call_count == 2
+    output = capsys.readouterr()
+    assert 'try again' in output.err
+    assert 'local-test' not in output.err
+
+
+def test_local_install_retries_only_two_explicit_password_rejections(monkeypatch):
+    transport = Mock()
+    for error, count in [(recovery.InvalidOperatorPassword, 3), (recovery.SecretProviderError, 1)]:
+        attempts = Mock(side_effect=error())
+        monkeypatch.setattr(recovery, 'operator_login', attempts)
+        monkeypatch.setattr(recovery, 'hidden', Mock(return_value='private-test-input'))
+        with pytest.raises(error):
+            recovery.install_operator_login(transport)
+        assert attempts.call_count == count
+
+
+@pytest.mark.parametrize(
+    ('code', 'body', 'retryable'),
+    [
+        (400, {'errors': ['invalid credentials']}, True),
+        (400, {'errors': ['invalid username or password']}, True),
+        (403, {'errors': ['invalid credentials']}, False),
+        (400, {'errors': ['user is locked out']}, False),
+        (400, {'errors': ['invalid credentials'], 'auth': {'client_token': 'uncertain'}}, False),
+        (500, {'errors': ['invalid credentials']}, False),
+    ],
+)
+def test_retryable_password_rejection_requires_unambiguous_provider_response(code, body, retryable):
+    transport = Mock()
+    transport._request.return_value = (code, body)
+    with pytest.raises(recovery.SecretProviderError) as result:
+        recovery.operator_login(transport, 'private-test-input')
+    assert isinstance(result.value, recovery.InvalidOperatorPassword) is retryable
+    assert transport._request.call_count == 1

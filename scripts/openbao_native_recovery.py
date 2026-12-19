@@ -192,6 +192,10 @@ def revoke(transport, token: str) -> None:
     require(code == 403)
 
 
+class InvalidOperatorPassword(SecretProviderError):
+    """OpenBao explicitly rejected a login without issuing authority."""
+
+
 def operator_login(transport, password: str) -> str:
     code, body = transport._request(
         f'/v1/auth/{MOUNT}/login/{USER}',
@@ -199,6 +203,16 @@ def operator_login(transport, password: str) -> str:
         payload={'password': password},
     )
     auth = body.get('auth')
+    if (
+        code == 400
+        and auth is None
+        and body.get('errors')
+        in (
+            ['invalid credentials'],
+            ['invalid username or password'],
+        )
+    ):
+        raise InvalidOperatorPassword('Independent OpenBao operator password rejected.')
     token = auth.get('client_token') if isinstance(auth, dict) else None
     require(code == 200 and valid_token(token))
     try:
@@ -217,6 +231,19 @@ def operator_login(transport, password: str) -> str:
         revoke(transport, token)
         raise
     return token
+
+
+def install_operator_login(transport) -> str:
+    # Fresh local verification only. Do not retry ambiguous responses, token
+    # validation, retired authority, quorum submissions, or privilege changes.
+    for attempt in range(3):
+        try:
+            return operator_login(transport, hidden('Re-enter the OpenBao recovery password (not the KAORI login): '))
+        except InvalidOperatorPassword:
+            if attempt == 2:
+                raise
+            print('OpenBao rejected the recovery password. Please try again.', file=sys.stderr, flush=True)
+    raise AssertionError('unreachable')
 
 
 def enroll(transport, cluster_id: str, initial_root: str, password: str) -> None:
@@ -1091,14 +1118,18 @@ def main() -> None:
             stage = 'private recovery share input'
             prepared_shares = collect_recovery_shares(hidden)
         stage = 'independent operator authentication'
-        password = hidden('Independent OpenBao operator password: ')
         if action == 'enroll':
+            password = hidden('Independent OpenBao operator password: ')
             require(password == hidden('Confirm independent operator password: '))
             enroll(transport, cluster_id, hidden('Transient initial root: '), password)
             print('NATIVE_OPERATOR_ENROLLMENT=PASS; root retirement not admitted')
             return
-        token = operator_login(transport, password)
-        del password
+        if install_proof and local_target:
+            token = install_operator_login(transport)
+        else:
+            password = hidden('Independent OpenBao operator password: ')
+            token = operator_login(transport, password)
+            del password
         try:
             stage = 'independent recovery access verification'
             verify_operator_boundary(transport, token)
