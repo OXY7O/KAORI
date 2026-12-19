@@ -2,7 +2,8 @@
 run_native_ssh_credential_enrollment() (
   set +x
   set +a
-  [[ $# = 0 && $EUID = 0 && "$project" =~ ^kaori-app-uat-[a-z0-9]+(-[a-z0-9]+)*$ ]] ||
+  local operation="${1:-delegated}"
+  [[ $# -le 1 && ( "$operation" = delegated || "$operation" = recovery ) && $EUID = 0 && "$project" =~ ^kaori-app-uat-[a-z0-9]+(-[a-z0-9]+)*$ ]] ||
     fail 'isolated native UAT installation required'
   [[ "$external_postgres" = false && -f "$ROOT_DIR/deployment-bundle.json" &&
      ! -L "$ROOT_DIR/deployment-bundle.json" ]] ||
@@ -34,7 +35,7 @@ run_native_ssh_credential_enrollment() (
   private_checkpoint_file "$pin"
   private_checkpoint_file "$custody_pin"
   private_checkpoint_file "$intake/admission.json"
-  private_checkpoint_file "$intake/issuer-token"
+  if [[ "$operation" = delegated ]]; then private_checkpoint_file "$intake/issuer-token"; fi
   private_checkpoint_file "$intake/credential"
   export KAORI_SSH_INTAKE="$intake" KAORI_SSH_REVIEWER_PIN="$pin" KAORI_SSH_CUSTODIAN_PIN="$custody_pin"
   local -a operator=("${compose[@]}" -f "$SCRIPT_DIR/secret-store/compose.ssh-enrollment.yml"
@@ -50,14 +51,36 @@ run_native_ssh_credential_enrollment() (
   mode="${BASH_REMATCH[3]}"
   evidence="$KAORI_STATE_DIR/ssh-enrollment-$record_id-$digest.verified"
   [[ ! -e "$evidence" && ! -L "$evidence" ]] || fail 'this exact SSH approval was already recorded'
-  confirm 'Use the independently approved SSH enrollment for this UAT target only; no host access or Apply'
-  record "$marker" "$binding $cluster $record_id $digest $mode"
-  result="$("${operator[@]}" run --rm --no-deps --pull never -T native-ssh-credential-enrollment \
-    enroll "$project" "$sha" "$image" "$cluster" "$digest")" ||
-    fail 'SSH enrollment incomplete; preserve pending evidence and reconcile provider audit'
+  local readback=''
+  if [[ "$operation" = recovery ]]; then
+    [[ -t 0 && -t 1 && -t 2 ]] || fail 'private recovery terminal required'
+    readback=$(mktemp "$intake/.ssh-readback.XXXXXXXX") || fail 'could not stage sanitized recovery readback'
+    chmod 0600 "$readback"
+    export KAORI_SSH_RECOVERY_READBACK="$readback"
+    operator+=(-f "$SCRIPT_DIR/secret-store/compose.ssh-enrollment-recovery.yml")
+    "${operator[@]}" config --quiet || fail 'recovery SSH Compose model denied'
+    confirm 'Use the independently approved SSH enrollment for this UAT target only; no host access or Apply'
+    record "$marker" "$binding $cluster $record_id $digest $mode"
+    "${operator[@]}" run --rm --no-deps --pull never \
+      -e "APP_BUILD_SHA=$sha" -e "KAORI_NATIVE_RECOVERY_IMAGE=$image" -e "KAORI_NATIVE_SSH_ADMISSION_DIGEST=$digest" \
+      native-ssh-credential-enrollment recover-ssh-enrollment "$cluster" ||
+      fail 'SSH recovery enrollment incomplete; preserve pending evidence and reconcile provider audit'
+    private_checkpoint_file "$readback"
+    [[ "$(stat -c %s "$readback")" -le 256 ]] || fail 'SSH recovery readback exceeds the approved bound'
+    result=$(<"$readback")
+  else
+    operator+=(-f "$SCRIPT_DIR/secret-store/compose.ssh-enrollment-issuer.yml")
+    "${operator[@]}" config --quiet || fail 'issuer SSH Compose model denied'
+    confirm 'Use the independently approved SSH enrollment for this UAT target only; no host access or Apply'
+    record "$marker" "$binding $cluster $record_id $digest $mode"
+    result="$("${operator[@]}" run --rm --no-deps --pull never -T native-ssh-credential-enrollment \
+      enroll "$project" "$sha" "$image" "$cluster" "$digest")" ||
+      fail 'SSH enrollment incomplete; preserve pending evidence and reconcile provider audit'
+  fi
   [[ "$result" =~ ^NATIVE_SSH_READBACK=PASS\ version=1\ tokens=retired\ issuer=retired\ execution=denied\ created_at=([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{6}Z)$ ]] ||
     fail 'SSH readback or temporary token retirement uncertain; preserve pending evidence'
   record "$evidence" "$binding $cluster $record_id $digest $mode version=1 created_at=${BASH_REMATCH[1]}"
+  if [[ -n "$readback" ]]; then rm -- "$readback"; fi
   rm -- "$marker"
   printf '%s\n' 'NATIVE_SSH_ENROLLMENT=PASS; metadata collection and access review remain separate.'
 )

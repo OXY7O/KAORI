@@ -1,0 +1,10 @@
+# Mount the exact short-lived unprivileged issuer only for normal delegation.
+services:
+  native-ssh-credential-enrollment:
+    volumes:
+      - type: bind
+        source: ${KAORI_SSH_INTAKE:?Supply private installer intake}/issuer-token
+        target: /run/kaori/ssh-enrollment/issuer-token
+        read_only: true
+        bind:
+          create_host_path: false

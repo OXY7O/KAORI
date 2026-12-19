@@ -9,6 +9,7 @@ import os
 import re
 import stat
 import sys
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
@@ -213,6 +214,99 @@ def matching_credential(admission: Admission, raw: bytes) -> dict[str, str]:
         raise _deny() from None
 
 
+@dataclass(frozen=True, slots=True)
+class SSHRecoveryIntake:
+    target: str
+    source: str
+    image: str
+    cluster: str
+    digest: str
+
+    def validate(self) -> Admission:
+        approval, actual = read_bound_intake(self.target, self.source, self.image, self.cluster)
+        if re.fullmatch(r'[a-f0-9]{64}', self.digest) is None or not hmac.compare_digest(self.digest, actual):
+            raise _deny()
+        return approval
+
+    def enroll(self, transport: KV2HTTPTransport, temporary_root: str) -> enrollment.SSHEnrollmentReceipt:
+        approval = self.validate()
+        return issuance.bootstrap_ssh_issuer(
+            approval.scope,
+            transport=transport,
+            bootstrap_root=temporary_root,
+            authority_current=lambda: self.validate() == approval,
+            run=lambda writer, verifier: run_approved_enrollment(
+                approval,
+                transport=transport,
+                writer=writer,
+                verifier=verifier,
+                current=lambda: self.validate() == approval,
+            ),
+        )
+
+    def write_recovery_readback(self, receipt: enrollment.SSHEnrollmentReceipt) -> None:
+        text = format_readback(self.validate(), receipt)
+        fd = os.open(_BASE / 'recovery-readback', os.O_WRONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK)
+        with os.fdopen(fd, 'wb') as stream:
+            info = os.fstat(fd)
+            if (
+                not stat.S_ISREG(info.st_mode)
+                or info.st_uid != os.geteuid()
+                or info.st_nlink != 1
+                or stat.S_IMODE(info.st_mode) != 0o600
+                or info.st_size != 0
+            ):
+                raise _deny()
+            stream.write((text + '\n').encode('ascii'))
+            stream.flush()
+            os.fsync(fd)
+
+
+def format_readback(approval: Admission, result: enrollment.SSHEnrollmentReceipt) -> str:
+    if result.record_id != approval.scope.record_id or result.version != 1 or result.execution_authorized:
+        raise _deny()
+    stamp = result.created_at.isoformat(timespec='microseconds').replace('+00:00', 'Z')
+    return f'NATIVE_SSH_READBACK=PASS version=1 tokens=retired issuer=retired execution=denied created_at={stamp}'
+
+
+def read_bound_intake(target: str, source: str, image: str, cluster: str) -> tuple[Admission, str]:
+    packet = read_private_file(_BASE / 'admission.json', _MAX_ADMISSION)
+    reviewer = read_private_file(_BASE / 'reviewer.pub', 4096)
+    custodian = read_private_file(_BASE / 'custodian.pub', 4096)
+    return (
+        parse_dual_approval(
+            packet,
+            custodian,
+            reviewer,
+            target=target,
+            source=source,
+            image=image,
+            cluster=cluster,
+            now=datetime.now(UTC),
+        ),
+        sha256(packet).hexdigest(),
+    )
+
+
+def run_approved_enrollment(
+    approval: Admission,
+    *,
+    transport: KV2HTTPTransport,
+    writer: str,
+    verifier: str,
+    current: Callable[[], bool],
+) -> enrollment.SSHEnrollmentReceipt:
+    return enrollment.enroll_ssh_credential(
+        approval.scope,
+        writer_token=writer,
+        verifier_token=verifier,
+        load_payload=lambda: matching_credential(approval, read_private_file(_BASE / 'credential', 16384)),
+        authority_current=current,
+        verify_existing=approval.mode == 'verify',
+        transport=transport,
+    )
+
+
 def _installer_operator() -> bool:
     return os.geteuid() == 0
 
@@ -230,25 +324,7 @@ def main() -> None:
         if (action, len(sys.argv)) not in (('check', 6), ('enroll', 7)):
             raise _deny()
 
-        def read_admission() -> tuple[Admission, str]:
-            packet = read_private_file(_BASE / 'admission.json', _MAX_ADMISSION)
-            pin = read_private_file(_BASE / 'reviewer.pub', 4096)
-            custody_pin = read_private_file(_BASE / 'custodian.pub', 4096)
-            return (
-                parse_dual_approval(
-                    packet,
-                    custody_pin,
-                    pin,
-                    target=target,
-                    source=source,
-                    image=image,
-                    cluster=cluster,
-                    now=datetime.now(UTC),
-                ),
-                sha256(packet).hexdigest(),
-            )
-
-        review, digest = read_admission()
+        review, digest = read_bound_intake(target, source, image, cluster)
         if action == 'check':
             print(f'{review.scope.record_id} {digest} {review.mode}')
             return
@@ -265,17 +341,15 @@ def main() -> None:
         )
 
         def current() -> bool:
-            return read_admission() == (review, digest)
+            return read_bound_intake(target, source, image, cluster) == (review, digest)
 
         def enroll(writer: str, verifier: str) -> enrollment.SSHEnrollmentReceipt:
-            return enrollment.enroll_ssh_credential(
-                review.scope,
-                writer_token=writer,
-                verifier_token=verifier,
-                load_payload=lambda: matching_credential(review, read_private_file(_BASE / 'credential', 16384)),
-                authority_current=current,
-                verify_existing=review.mode == 'verify',
+            return run_approved_enrollment(
+                review,
                 transport=transport,
+                writer=writer,
+                verifier=verifier,
+                current=current,
             )
 
         result = issuance.with_issued_task_tokens(
@@ -285,10 +359,7 @@ def main() -> None:
             authority_current=current,
             run=enroll,
         )
-        if result.record_id != review.scope.record_id or result.version != 1 or result.execution_authorized:
-            raise _deny()
-        stamp = result.created_at.isoformat(timespec='microseconds').replace('+00:00', 'Z')
-        print(f'NATIVE_SSH_READBACK=PASS version=1 tokens=retired issuer=retired execution=denied created_at={stamp}')
+        print(format_readback(review, result))
     except Exception:
         raise SystemExit(str(_deny())) from None
 

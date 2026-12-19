@@ -22,6 +22,7 @@ Existing native candidate compatibility only (not normal fresh onboarding):
 Inventory publisher on an already qualified bundled UAT instance:
           ./kaori inventory-publisher-enroll --qualification --target NAME
           ./kaori ssh-credential-enroll --qualification --target NAME
+          ./kaori ssh-credential-enroll-recovery --qualification --target NAME
           Requires a pinned bundle and separately authorized OpenBao operator.
           This is enrollment only; no install, Publish, or Apply.
 Fresh install uses Local storage; ordinary static credentials are configured
@@ -129,7 +130,7 @@ fi
 case "$command_name" in
   registration-enroll|registration-cycle|registration-status|registration-schedule|registration-recover)
     abort 'legacy registration command retired; native identity recovery requires qualification (#5968)' ;;
-  inventory-publisher-enroll|ssh-credential-enroll|prepare|prepare-recovery|report-publish|report-verify|report-stage|report-activate|archive-publish|archive-verify|archive-activate|ldap-publish|ldap-verify|preflight|install|start|stop|restart|doctor|backup|restore|resume|resume-install|finalize-install|upgrade|rollback|stop-failed-upgrade|version|upgrade-check) ;;
+  inventory-publisher-enroll|ssh-credential-enroll|ssh-credential-enroll-recovery|prepare|prepare-recovery|report-publish|report-verify|report-stage|report-activate|archive-publish|archive-verify|archive-activate|ldap-publish|ldap-verify|preflight|install|start|stop|restart|doctor|backup|restore|resume|resume-install|finalize-install|upgrade|rollback|stop-failed-upgrade|version|upgrade-check) ;;
   *) abort 'command is not admitted for the server candidate' ;;
 esac
 declare -A options=()
@@ -202,7 +203,7 @@ prepare_fresh=false
 if [[ "$global_fresh" = true ]]; then
   [[ "$cloud" = true || "$target" =~ ^kaori-app-uat-[a-z0-9]+(-[a-z0-9]+)*$ ]] ||
     abort 'Installation requires a dedicated application instance'
-  case "$command_name" in inventory-publisher-enroll|ssh-credential-enroll|install|start|stop|restart|doctor|preflight|version|upgrade-check|finalize-install) ;; *) abort 'fresh product qualification command not admitted' ;; esac
+  case "$command_name" in inventory-publisher-enroll|ssh-credential-enroll|ssh-credential-enroll-recovery|install|start|stop|restart|doctor|preflight|version|upgrade-check|finalize-install) ;; *) abort 'fresh product qualification command not admitted' ;; esac
   if [[ "$command_name" = install ]]; then
     prepare_fresh=true
     if [[ ! -v 'options[--tls-dir]' ]]; then options[--tls-dir]=auto; fi
@@ -216,7 +217,7 @@ if [[ "$global_fresh" = true ]]; then
   fi
 fi
 case "$command_name" in
-  inventory-publisher-enroll|ssh-credential-enroll)
+  inventory-publisher-enroll|ssh-credential-enroll|ssh-credential-enroll-recovery)
     [[ "$global_fresh" = true && "$cloud" = false && -n "${pinned_plan:-}" && "$pinned_plan" != unbound &&
        "$target" =~ ^kaori-app-uat-[a-z0-9]+(-[a-z0-9]+)*$ && ${#options[@]} = 4 ]] ||
       abort 'enrollment requires a pinned qualification bundle and exact existing UAT target' ;;
@@ -301,7 +302,7 @@ cli_field Release "$release"
 if [[ "${KAORI_TECHNICAL_OUTPUT:-0}" = 1 ]]; then cli_field Source "$sha"; fi
 if [[ "$command_name" = inventory-publisher-enroll ]]; then
   cli_status INFO 'Inventory enrollment only; no installation, reset, inventory write or Apply.'
-elif [[ "$command_name" = ssh-credential-enroll ]]; then
+elif [[ "$command_name" = ssh-credential-enroll || "$command_name" = ssh-credential-enroll-recovery ]]; then
   cli_status INFO 'Approved SSH credential enrollment only; no reinstall, host contact or Apply.'
 else
   cli_status INFO 'Installing a separate application instance. Existing deployments and public routing remain unchanged.'
@@ -378,11 +379,11 @@ if [[ "$global_fresh" = true ]]; then
     fi
     exec bash "$root/deploy/server/deploy.sh" --native-inventory-publisher-enroll "${args[@]}"
   fi
-  if [[ "$command_name" = ssh-credential-enroll ]]; then
+  if [[ "$command_name" = ssh-credential-enroll || "$command_name" = ssh-credential-enroll-recovery ]]; then
     if grep -Fxq 'KAORI_POSTGRES_DEPLOYMENT_PROFILE=external' "$selected"; then
       abort 'SSH enrollment requires bundled PostgreSQL'
     fi
-    exec bash "$root/deploy/server/deploy.sh" --native-ssh-credential-enroll "${args[@]}"
+    exec bash "$root/deploy/server/deploy.sh" "--native-$command_name" "${args[@]}"
   fi
   if [[ "$command_name" = version || "$command_name" = upgrade-check ]]; then
     version_action=--native-version

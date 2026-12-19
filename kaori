@@ -23,7 +23,7 @@ if [[ -e "$root/deployment-bundle.json" || -L "$root/deployment-bundle.json" ]];
       if [[ $# -eq 6 && "$5" != --version ]]; then echo 'ABORT: exact stable version option required' >&2; exit 1; fi
       shift 2
       exec bash "$root/scripts/setup/environment.sh" upgrade-check --qualification "$@" ;;
-    inventory-publisher-enroll|ssh-credential-enroll)
+    inventory-publisher-enroll|ssh-credential-enroll|ssh-credential-enroll-recovery)
       [[ "$#" = 4 && "$2" = --qualification && "$3" = --target ]] ||
         { echo "Usage: kaori $1 --qualification --target NAME" >&2; exit 1; } ;;
     install|start|stop|restart|doctor|preflight)
@@ -50,6 +50,7 @@ Usage: ./kaori COMMAND [OPTIONS]
   inventory-publisher-check  Read-only status: --project EXISTING_LOCAL_PROJECT
   inventory-publisher-enroll Native UAT only, from a pinned qualification bundle
   ssh-credential-enroll Signed SSH credential enrollment, pinned native UAT only
+  ssh-credential-enroll-recovery Same scoped enrollment via authorized native recovery
   inventory-publisher-recovery Existing supported local target with verified recovery custody
   doctor     Verify worker replies, Beat, registration and local HTTP readiness
   logs       Inspect recent logs for one named local service (private terminal)

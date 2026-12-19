@@ -56,11 +56,19 @@ private key is accepted in arguments, environment variables, web input,
 or receipt. The intake is mounted read-only in the operator job and key
 material is not loaded before the approval and task identities qualify.
 
-Provisioning the exact issuer policy and token roles remains a task for
-the independently authorized deployment control plane, using the
-`issuer_plan` contract. The installer does not turn an existing root,
-inventory publisher, or human operator token into that issuer. The
-metadata-collection identity and user metadata scope remain independent.
+The independent deployment control plane can supply the exact issuer using
+the `issuer_plan` contract. Alternatively, the locked, explicit bundled UAT
+action `./kaori ssh-credential-enroll-recovery --qualification --target NAME`
+uses the existing native operator/quorum ceremony. Once a dual-signed
+enrollment is in custody, it temporarily provisions only the exact two
+task roles and their policies, derives the issuer in memory, makes the two
+task tokens, and cleans those objects after verified retirement. An
+uncertain result keeps the pending marker and available audit evidence.
+The outer native recovery flow independently retires the temporary root and
+operator token before committing the sanitized receipt. It does not require
+manual issuance of writer/verifier tokens. It is not a default install step
+or a DevContainer recovery action. The metadata-collection identity and user
+metadata scope remain independent.
 
 A pending marker after any uncertain outcome is intentionally retained. Do
 not clear it and retry the write; reconcile OpenBao audit and exact version

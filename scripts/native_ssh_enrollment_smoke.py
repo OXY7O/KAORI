@@ -5,6 +5,7 @@ import sys
 import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from secrets import token_hex
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 from uuid import uuid4
@@ -26,6 +27,7 @@ from app.integrations.secrets_management.secrets_pki.providers.kv2_metadata impo
 from app.integrations.secrets_management.secrets_pki.providers.openbao import ssh_inventory
 from app.integrations.secrets_management.secrets_pki.providers.openbao.inventory_scope import LocalOpenBaoInventoryScope
 from app.integrations.secrets_management.secrets_pki.providers.ssh_credential_material import SCHEMA
+from scripts import openbao_native_recovery as recovery
 from scripts import ssh_enrollment_approval as producer
 from scripts import ssh_native_enrollment as installer
 
@@ -64,10 +66,12 @@ for _ in range(30):
 else:
     raise RuntimeError('Disposable OpenBao did not become reachable')
 
-bootstrap = request('PUT', 'sys/init', {'secret_shares': 1, 'secret_threshold': 1})
+bootstrap = request('PUT', 'sys/init', {'secret_shares': 5, 'secret_threshold': 3})
 root = bootstrap['root_token']
-request('PUT', 'sys/unseal', {'key': bootstrap['keys'][0]})
-del bootstrap
+synthetic_shares = tuple(bytes.fromhex(value) for value in bootstrap['keys'][:3])
+for share in synthetic_shares:
+    request('PUT', 'sys/unseal', {'key': share.hex()})
+del bootstrap, share
 cluster = request('GET', 'sys/health')['cluster_id']
 request('POST', 'sys/mounts/kaori-automation', {'type': 'kv', 'options': {'version': '2'}})
 request('POST', 'kaori-automation/config', {'cas_required': True})
@@ -235,3 +239,68 @@ with (
     request('GET', 'kaori-automation/data/ssh-enrollment/' + record_id, token=collector, statuses=(403,))
     ssh_inventory.retire_enrolled_metadata_identity(transport, collector)
     print('PASS: enrolled version matched by the existing complete metadata collector; secret read denied')
+
+    # A separate synthetic record exercises the actual installer recovery ceremony.
+    from hashlib import sha256
+
+    recovery_record = str(uuid4())
+    recovery_password = token_hex(24)
+    recovery.enroll(transport, cluster, root, recovery_password)
+    operator = recovery.operator_login(transport, recovery_password)
+    del recovery_password
+    recovery_now = datetime.now(UTC)
+    approved = producer.make_enrollment_payload(
+        **approved_scope,
+        record=recovery_record,
+        mode='create',
+        username=payload['username'],
+        public_credential=key.public_key().public_bytes(
+            serialization.Encoding.OpenSSH, serialization.PublicFormat.OpenSSH
+        ),
+        trust=trust,
+        now=recovery_now,
+    )
+    owner_signature = owner.sign(
+        producer.custodian_statement(approved, **approved_scope, trust=trust, now=recovery_now)
+    )
+    reviewed = producer.review_statement(
+        approved,
+        **approved_scope,
+        owner_signature=owner_signature,
+        trust=trust,
+        now=recovery_now,
+    )
+    recovered_packet = producer.package_approval(
+        approved,
+        **approved_scope,
+        owner_signature=owner_signature,
+        reviewer_signature=signer.sign(reviewed),
+        trust=trust,
+        now=recovery_now,
+    )
+    (intake / 'admission.json').write_bytes(recovered_packet)
+    readback = intake / 'recovery-readback'
+    readback.touch(mode=0o600, exist_ok=False)
+    approval = installer.SSHRecoveryIntake(target, source, release, cluster, sha256(recovered_packet).hexdigest())
+    try:
+        receipt = recovery.prove_quorum(
+            transport,
+            cluster,
+            operator,
+            lambda _: (_ for _ in ()).throw(AssertionError('unexpected prompt')),
+            verify_identity=True,
+            prepared_shares=synthetic_shares,
+            ssh_enrollment=approval,
+        )
+    finally:
+        recovery.revoke(transport, operator)
+    assert receipt is not None and receipt.record_id == recovery_record and receipt.version == 1
+    approval.write_recovery_readback(receipt)
+    assert 'execution=denied' in readback.read_text(encoding='ascii')
+    recovered_plan = issuer_plan(approval.validate().scope)
+    for name in (*recovered_plan.policies, recovered_plan.name):
+        request('GET', 'sys/policies/acl/' + name, statuses=(404,))
+    for role in recovered_plan.roles:
+        request('GET', 'auth/token/roles/' + role, statuses=(404,))
+    request('GET', 'auth/token/lookup-self', token=operator, statuses=(403,))
+    print('PASS: native recovery quorum, exact issuer bootstrap, cleanup, and sanitized readback')
