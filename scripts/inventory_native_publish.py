@@ -30,7 +30,7 @@ from app.infrastructure_automation.kubernetes.inventory_publisher_enrollment imp
     plan_inventory_publisher_enrollment,
 )
 from app.infrastructure_automation.kubernetes.inventory_store import LocalInventoryStoreIntent
-from app.integrations.secrets_management.secrets_pki.providers.kv2_http import KV2HTTPTransport
+from app.integrations.secrets_management.secrets_pki.providers.kv2_http import KV2HTTPTransport, KV2TransportPolicy
 from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_workload_identity import (
     _protected_runtime_key,
 )
@@ -208,6 +208,30 @@ def create_publisher_app() -> Flask:
     return app
 
 
+def publisher_transport(scope: handoff.PublisherScope) -> KV2HTTPTransport:
+    """Use the writer's trust boundary, not the web startup material."""
+    endpoint = operator.native.ENDPOINT
+    origin_env = 'INTEGRATION_OPENBAO_ALLOWED_ORIGINS'
+    ca_env = 'INTEGRATION_OPENBAO_CA_BUNDLE'
+    if (
+        os.getenv('APP_ENV') != 'production'
+        or os.getenv('KAORI_CONFIG_ENV_MODE') != 'process'
+        or os.getenv('KAORI_INTERNAL_SECRET_STORE_PROVIDER') != 'openbao'
+        or os.getenv('KAORI_INTERNAL_SECRET_STORE_ENDPOINT') != endpoint
+        or os.getenv(origin_env) != endpoint
+        or os.getenv(ca_env) != '/run/kaori/inventory-provider-ca.crt'
+        or os.geteuid() != scope.writer_uid
+        or handoff.publisher_scope() != scope
+    ):
+        raise ValueError('Publisher TLS or deployment scope is not qualified')
+    transport = KV2HTTPTransport(
+        endpoint=endpoint,
+        policy=KV2TransportPolicy(provider_label='OpenBao', allowed_origins_env=origin_env, ca_bundle_env=ca_env),
+    )
+    operator.native._require_current_cluster(transport, cluster_id=scope.cluster)
+    return transport
+
+
 def launch(scope: handoff.PublisherScope) -> None:
     path = handoff.SOCKET_PATH
     parent = path.parent.lstat()
@@ -222,7 +246,7 @@ def launch(scope: handoff.PublisherScope) -> None:
     app = create_publisher_app()
     with app.app_context(), db.engine.connect() as connection, connection.connection.cursor() as cursor:
         runtime_guard(cursor)
-    transport = operator.native._transport(scope.cluster)
+    transport = publisher_transport(scope)
 
     def handle(dispatch: handoff.PublicationDispatch) -> InventoryPublisherReadback:
         with app.app_context():

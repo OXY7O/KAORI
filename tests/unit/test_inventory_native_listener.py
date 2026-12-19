@@ -183,3 +183,24 @@ def test_successful_login_with_wrong_policy_retires_token_before_denial(monkeypa
     with pytest.raises(ValueError, match='Publisher login policy unqualified'):
         listener.acquire(INTENT, scope, transport)
     assert retired == ['synthetic-issued-token']
+
+
+def test_writer_transport_uses_only_its_qualified_tls_and_scope(monkeypatch):
+    monkeypatch.setattr(listener.handoff, 'publisher_scope', lambda: SCOPE)
+    monkeypatch.setattr(listener.os, 'geteuid', lambda: SCOPE.writer_uid)
+    monkeypatch.setenv('APP_ENV', 'production')
+    monkeypatch.setenv('KAORI_CONFIG_ENV_MODE', 'process')
+    monkeypatch.setenv('KAORI_INTERNAL_SECRET_STORE_PROVIDER', 'openbao')
+    monkeypatch.setenv('KAORI_INTERNAL_SECRET_STORE_ENDPOINT', listener.operator.native.ENDPOINT)
+    monkeypatch.setenv('INTEGRATION_OPENBAO_ALLOWED_ORIGINS', listener.operator.native.ENDPOINT)
+    monkeypatch.setenv('INTEGRATION_OPENBAO_CA_BUNDLE', '/run/kaori/inventory-provider-ca.crt')
+    checks = []
+    monkeypatch.setattr(listener.operator.native, '_require_current_cluster', lambda _t, **k: checks.append(k))
+    monkeypatch.setattr(listener.operator.native, '_transport', lambda *a: pytest.fail('selected full-app bootstrap'))
+    transport = listener.publisher_transport(SCOPE)
+    assert transport.endpoint == listener.operator.native.ENDPOINT and not transport.namespace
+    assert checks == [{'cluster_id': SCOPE.cluster}]
+    monkeypatch.setenv('INTEGRATION_OPENBAO_CA_BUNDLE', '/tmp/foreign-ca.crt')
+    with pytest.raises(ValueError):
+        listener.publisher_transport(SCOPE)
+    assert len(checks) == 1
