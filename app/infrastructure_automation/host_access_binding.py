@@ -234,18 +234,21 @@ def available_host_access_references(*, actor_id: int, connection: IntegrationIn
         provider = db.session.get(IntegrationInstance, policy.integration_instance_id)
         if provider is None:
             continue
-        if (
-            policy.scope_level == 'openbao_mount'
-            and local_inventory_deployment_ref(
-                provider,
-                namespace=policy.provider_namespace,
-                mount=policy.mount,
-                environment=connection.environment,
-                lock=False,
-            )
-            is None
-        ):
-            continue
+        if policy.scope_level == 'openbao_mount':
+            namespace, mount = policy.provider_namespace, policy.mount
+            if namespace is None or mount is None:
+                continue
+            if (
+                local_inventory_deployment_ref(
+                    provider,
+                    namespace=namespace,
+                    mount=mount,
+                    environment=connection.environment,
+                    lock=False,
+                )
+                is None
+            ):
+                continue
         rows = db.session.execute(
             select(SecretProviderRepresentation, SecretVersionObservation)
             .options(
