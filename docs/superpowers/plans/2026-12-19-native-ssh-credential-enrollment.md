@@ -477,3 +477,23 @@ receipt, exact ACL, readiness HTTP 200, and a targeted pong from the
 pinned automation worker. This is not a cross-revision restore test
 or a proof of publisher enrollment. Trial workspace and publisher
 still use the original image. No artifact was pushed or activated.
+
+### Cross-revision fixture with forced rollback
+
+The full-schema fixture's opt-in `KAORI_QA_TRANSITION_SOURCE` mode
+tested installed source `9bf54f6c0` and candidate `c210d7f78` with the
+qualified candidate image above. In one isolated source identity, the
+candidate grant step and readiness passed without changing schema,
+inventory KV version, or the synthetic inventory receipt. Execution
+remained disabled. A forced wrong protected startup version was refused
+before any admission marker. The source services were stopped and the
+original installer payload restored the original checkpoint to a virgin
+fixture. Baseline ACL, provider identity, KV v1 and instance data were
+preserved; startup verified 5/5, HTTP 200 and a worker pong followed.
+
+The fixture invokes the real SQL, app gates and checkpoint functions.
+Its lifecycle adapter is not a deployable transition entry point; the
+synthetic receipt is not the live parser receipt and the publisher was
+not activated. Trial 5564 continued on its original image. The next
+implementation step is the independently authorized, exact-artifact
+installer transaction with these acceptance gates, not a live switch.

@@ -24,6 +24,15 @@ case "${1:-}" in
     docker image inspect "$worker" redis:7-alpine >/dev/null ;;
   *) echo 'Usage: native-paired-checkpoint-smoke.sh [--full-schema]' >&2; exit 2 ;;
 esac
+transition_source=${KAORI_QA_TRANSITION_SOURCE:-}
+if [[ -n "$transition_source" ]]; then
+  [[ "$full" = true && "$transition_source" =~ ^[a-f0-9]{40}$ && "$checkpoint_source" != "$transition_source" ]]
+  git merge-base --is-ancestor "$checkpoint_source" "$transition_source"
+  git diff --quiet "$transition_source" -- app migrations Dockerfile requirements \
+    scripts/devcontainer/grant_postgres_runtime.sql scripts/devcontainer/verify_postgres_runtime_grants.sql \
+    scripts/devcontainer/provision_native_startup.py scripts/wait_for_db.py
+  [[ "$(docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$runner")" = "$transition_source" ]]
+fi
 source scripts/devcontainer/fresh-common.sh
 docker image inspect "$image" python:3.12-alpine >/dev/null
 work=$(mktemp -d /tmp/kaori-checkpoint-qa.XXXXXXXX)
@@ -287,6 +296,43 @@ backup=$(checkpoint)
 docker start "$provider" >/dev/null
 await_bao
 unseal
+if [[ -n "$transition_source" ]]; then
+  # Candidate runs only against the synthetic source. Its writes must be
+  # reversible by the real installed-source checkpoint functions below.
+  schema_before=$(query kaori 'SELECT version_num FROM public.alembic_version')
+  receipt_before=$(query kaori "SELECT fingerprint || ':' || version || ':' || execution_authorized FROM inventory_receipt")
+  manifest_before=$(sha256sum "$backup/SHA256SUMS")
+  [[ "$receipt_before" = synthetic-inventory:1:false && "$(provider_id)" = "$cluster_id" ]]
+  docker exec -i -e PGAPPNAME=kaori-devcontainer-runtime-grants "$db" \
+    psql -Xq -v ON_ERROR_STOP=1 -U kaori_migrator -d kaori \
+    < scripts/devcontainer/grant_postgres_runtime.sql
+  [[ "$(docker exec -i "$db" psql -Xq -v ON_ERROR_STOP=1 -U kaori_runtime -d kaori \
+    -v expected_head="$schema_before" < scripts/devcontainer/verify_postgres_runtime_grants.sql)" = DEVCONTAINER_RUNTIME_GRANTS=PASS ]]
+  [[ "$(query kaori 'SELECT version_num FROM public.alembic_version')" = "$schema_before" ]]
+  [[ "$(query kaori "SELECT fingerprint || ':' || version || ':' || execution_authorized FROM inventory_receipt")" = "$receipt_before" ]]
+  [[ "$(provider_id)" = "$cluster_id" ]]
+  authenticated kv get -mount=inventory -format=json x300 | python3 -c 'import json,sys; d=json.load(sys.stdin)["data"]; assert d["metadata"]["version"]==1 and d["data"]["fingerprint"]=="synthetic-inventory" and d["data"]["execution_authorized"]=="false"'
+  docker start "$src-redis" >/dev/null
+  startup_job "$net" "${runtime_env[@]}" --entrypoint python "$runner" -c '
+from run import app
+assert app.config["AUTOMATION_EXECUTION_ENABLED"] is False
+assert app.test_client().get("/health/ready").status_code == 200
+'
+  echo 'PASS: cross-revision fixture kept provider, inventory, schema and receipt; exact candidate became ready with execution disabled'
+  # Simulate a startup version mismatch after applying the candidate grants.
+  # No admission receipt or new provider identity must be created.
+  startup_job "$net" "${runtime_env[@]}" -e DATABASE_OPENBAO_VERSION=2 --entrypoint python "$runner" -c '
+from scripts.wait_for_db import _database_url
+try:
+    _database_url()
+except (RuntimeError, ValueError):
+    print("PASS: protected startup rejected a wrong version")
+else:
+    raise SystemExit("candidate accepted incorrect startup version")
+'
+  [[ ! -e "$state/native-upgrade-admitted" && "$(sha256sum "$backup/SHA256SUMS")" = "$manifest_before" ]]
+  docker stop "$src-redis" >/dev/null
+fi
 authenticated kv put -mount=inventory x300 fingerprint=source-only execution_authorized=false >/dev/null
 [[ "$(authenticated kv get -mount=inventory -field=fingerprint x300)" = source-only ]]
 docker stop "$provider" "$db" >/dev/null
