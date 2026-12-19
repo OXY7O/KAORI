@@ -65,6 +65,14 @@ for fn in validate_native_backup checkpoint restore_payloads verify_app; do
     END { if (!found) exit 1 }' "$installer_root/scripts/devcontainer/lifecycle.sh" >> "$work/functions"
 done
 source "$work/functions"
+# The live transition driver is not used. Load its checkpoint/fence leaf and
+# the standard lifecycle resume guard from the reviewed working source.
+for fn in checkpoint_and_fence_native_transition require_installed; do
+  awk -v prefix="$fn() {" '$0 == prefix { active=1 }
+    active { print; if ($0 == "}") { found=1; exit } }
+    END { if (!found) exit 1 }' scripts/devcontainer/lifecycle.sh >> "$work/transition-functions"
+done
+source "$work/transition-functions"
 docker network create --internal "$net" >/dev/null
 start_db() {
   local target="$1"
@@ -289,7 +297,7 @@ docker run --rm --pull never --network none -v "${src}_kaori_instance_data:/data
 docker stop "$provider" >/dev/null
 if [[ "$full" = true ]]; then docker stop "$src-redis" >/dev/null; fi
 project="$src"
-state="$work/source-state"
+state="$work/$src"
 mkdir "$state"
 printf '5566\n' > "$state/web-port"
 printf 'native\n' > "$state/install-mode"
@@ -297,6 +305,25 @@ installed_sha="$checkpoint_source"
 native_versions=$(printf '%s_OPENBAO_VERSION=1\n' FLASK INTEGRATION RESOLVER DATABASE REDIS)
 backup=$(checkpoint)
 [[ "$(cat "$state/latest-checkpoint")" = "$backup" ]]
+if [[ "$checkpoint_source" = "$review_head" ]]; then
+  # Synthetic already-consumed approval. Signature/lock behavior is covered
+  # by the gate smokes; never use real recovery material or the trial target.
+  op=79918818-5a87-48d1-8a55-b41d6ba330a2
+  approval_pin=$(printf 'paired-checkpoint-fixture' | sha256sum | cut -d ' ' -f 1)
+  candidate=$(git rev-parse "$review_head^")
+  printf 'native-transition-v1 %s\n' "$approval_pin" > "$state/native-transition-$op.spent"
+  checkpoint_and_fence_native_transition "$op" "$approval_pin" "$candidate"
+  fresh=$(cat "$state/latest-checkpoint")
+  [[ "$fresh" != "$backup" && -f "$backup/SHA256SUMS" ]]
+  backup="$fresh"
+  # The same guard used by ordinary lifecycle startup refuses even before
+  # reading the installed source, and the marker has no legacy recovery authority.
+  if refusal=$(require_installed 2>&1) || [[ "$refusal" != *'incomplete upgrade or recovery'* ]]; then
+    abort 'normal lifecycle bypassed the transition marker'
+  fi
+  (cd "$backup"; sha256sum --status -c SHA256SUMS)
+  echo 'PASS: fresh native checkpoint fenced ordinary lifecycle; original backup retained'
+fi
 docker start "$provider" >/dev/null
 await_bao
 unseal
@@ -369,7 +396,7 @@ action=native-restore-data
 [[ -f "$state/native-restore-pending" && ! -e "$state/install-mode" && ! -e "$state/native-upgrade-admitted" ]]
 [[ "$(cat "$state/cluster-id")" = "$cluster_id" && "$(cat "$state/recovery-source-project")" = "$src" ]]
 [[ "$(cat "$state/recovery-startup-versions")" = "$native_versions" ]]
-[[ "$(cat "$work/source-state/install-mode")" = native ]]
+[[ "$(cat "$work/$src/install-mode")" = native ]]
 expect_refusal 'recovery databases are not empty' restore_payloads
 [[ "$(query kaori "SELECT fingerprint || ':' || version || ':' || execution_authorized FROM inventory_receipt")" = synthetic-inventory:1:false ]]
 schema_head=$(query kaori 'SELECT version_num FROM public.alembic_version')

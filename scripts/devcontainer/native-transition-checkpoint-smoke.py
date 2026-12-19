@@ -1,6 +1,7 @@
 """Synthetic regression for private read-only transition checkpoint evidence."""
 
 import hashlib
+import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
@@ -9,7 +10,7 @@ import unittest
 from native_transition_evidence import MANIFEST, TransitionRefused, checkpoint_evidence
 
 
-class CheckpointTest(unittest.TestCase):
+class CheckpointFixture(unittest.TestCase):
     def setUp(self):
         fixture = TemporaryDirectory()
         self.addCleanup(fixture.cleanup)
@@ -40,6 +41,8 @@ class CheckpointTest(unittest.TestCase):
     def check(self):
         return checkpoint_evidence(self.path, self.binding, self.pin)
 
+
+class CheckpointTest(CheckpointFixture):
     def test_exact_evidence_passes_without_changes(self):
         before = {p.name: p.stat().st_mtime_ns for p in self.path.iterdir()}
         self.check()
@@ -85,6 +88,88 @@ class CheckpointTest(unittest.TestCase):
         (self.path / "kaori.dump").chmod(0o644)
         with self.assertRaises(TransitionRefused):
             self.check()
+
+
+class TransitionFenceTest(CheckpointFixture):
+    operation = "c5adf794-23c1-4239-9519-3fd00d667ffb"
+    candidate = "c" * 40
+    approval_digest = "d" * 64
+
+    def setUp(self):
+        super().setUp()
+        self.state = self.root / self.binding["source-project"]
+        self.state.mkdir(mode=0o700)
+        (self.state / "backups").mkdir(mode=0o700)
+        target = self.state / "backups" / self.path.name
+        self.path.rename(target)
+        self.path = target
+        self.prior = str(target.with_name("checkpoint.previous"))
+        self.write_receipt("latest-checkpoint", str(target))
+        self.write_receipt(f"native-transition-{self.operation}.spent", f"native-transition-v1 {self.approval_digest}")
+
+    def write_receipt(self, name, value):
+        receipt = self.state / name
+        receipt.write_text(value + "\n", encoding="ascii")
+        receipt.chmod(0o600)
+
+    def fence(self):
+        import native_transition_evidence as evidence
+        publish = getattr(evidence, "publish_transition_fence", None)
+        self.assertIsNotNone(publish, "fresh checkpoint is not bound to a durable installer fence")
+        return publish(self.state, self.path, self.binding, self.pin, self.prior,
+                       self.operation, self.approval_digest, self.candidate)
+
+    def test_fence_binds_fresh_checkpoint_and_is_not_legacy_recovery_receipt(self):
+        self.fence()
+        marker = self.state / "upgrade-pending"
+        receipt = json.loads(marker.read_bytes())
+        self.assertEqual(receipt["checkpoint"], self.path.name)
+        self.assertEqual(receipt["checkpoint_manifest_sha256"], self.pin)
+        self.assertEqual(receipt["candidate_sha"], self.candidate)
+        self.assertEqual(receipt["approval_sha256"], self.approval_digest)
+        self.assertEqual(receipt["operation"], self.operation)
+        self.assertEqual(marker.stat().st_mode & 0o777, 0o600)
+        self.assertFalse((self.state / "upgrade-source-before").exists())
+        before = marker.read_bytes()
+        with self.assertRaises(TransitionRefused):
+            self.fence()
+        self.assertEqual(marker.read_bytes(), before)
+
+    def test_unchanged_checkpoint_cannot_fence(self):
+        self.prior = str(self.path)
+        with self.assertRaises(TransitionRefused):
+            self.fence()
+        self.assertFalse((self.state / "upgrade-pending").exists())
+
+    def test_unconsumed_or_mismatched_approval_cannot_fence(self):
+        self.write_receipt(f"native-transition-{self.operation}.spent", "native-transition-v1 " + "e" * 64)
+        with self.assertRaises(TransitionRefused):
+            self.fence()
+        self.assertFalse((self.state / "upgrade-pending").exists())
+
+    def test_changed_payload_cannot_fence(self):
+        self.put("kaori.dump", "wrong")
+        with self.assertRaises(TransitionRefused):
+            self.fence()
+        self.assertFalse((self.state / "upgrade-pending").exists())
+
+    def test_pointer_must_match_verified_checkpoint(self):
+        self.write_receipt("latest-checkpoint", self.prior)
+        with self.assertRaises(TransitionRefused):
+            self.fence()
+        self.assertFalse((self.state / "upgrade-pending").exists())
+
+    def test_other_pending_transaction_even_as_dangling_symlink_is_refused(self):
+        (self.state / "config-pending").symlink_to(self.state / "missing")
+        with self.assertRaises(TransitionRefused):
+            self.fence()
+        self.assertFalse((self.state / "upgrade-pending").exists())
+
+    def test_sync_failure_holds_instead_of_clearing_existing_marker(self):
+        with patch("native_transition_evidence.os.fsync", side_effect=OSError("fixture disk error")):
+            with self.assertRaises(TransitionRefused):
+                self.fence()
+        self.assertTrue((self.state / "upgrade-pending").is_file())
 
 
 if __name__ == "__main__":

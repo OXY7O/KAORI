@@ -558,3 +558,24 @@ never reached service operations. The live 5564 lock-file modes match
 the existing protocol; the locks were not acquired on the live target.
 The next adapter must supply the genuine Docker/installer observation
 and service operations; the test injection is not a user-facing override.
+
+### Fresh checkpoint to lifecycle fence
+
+The installer now has one private primitive for a transition: capture a
+new quiesced checkpoint with the existing native function, verify the
+published pointer and every payload digest, then write an exclusive,
+synced recovery fence. Its caller must hold both lifecycle locks, have
+already consumed the exact approved operation, drained all writers and
+qualified startup references. Call as a simple command under Bash
+errexit, not in a conditional or command substitution. An old checkpoint
+cannot substitute for the fresh capture.
+
+The fence records the operation, approval digest, candidate source and
+new manifest. It uses the existing pending-upgrade guard so ordinary
+resume refuses even from older code, but its structured contents are not
+a valid legacy upgrade SHA and convey no authority to recover or switch.
+An uncertain write holds, never retries or clears the marker. Isolated
+tests verify the checkpoint/fence and exercise native restore; this leaf
+does not admit a service driver or change X300. The outer driver must
+still qualify and perform exact pinned service recreation, receipt commit
+and independently verified recovery under the same locks.

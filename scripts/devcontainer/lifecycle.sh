@@ -407,6 +407,31 @@ checkpoint() {
   printf '%s\n' "$backup_dir"
 }
 
+# Internal transition primitive: caller holds both lifecycle locks, has spent
+# the approval, drained writers, and qualified the live startup references.
+# No ordinary lifecycle command can invoke this path.
+checkpoint_and_fence_native_transition() {
+  local operation="$1" approval_pin="$2" candidate="$3" previous='' captured manifest_pin web_port
+  if [[ -e "$state/latest-checkpoint" || -L "$state/latest-checkpoint" ]]; then
+    [[ -f "$state/latest-checkpoint" && ! -L "$state/latest-checkpoint" ]] || abort 'invalid prior checkpoint pointer'
+    previous=$(cat -- "$state/latest-checkpoint")
+  fi
+  # No command substitution around checkpoint: preserve its errexit behavior.
+  checkpoint >/dev/null
+  captured=$(cat -- "$state/latest-checkpoint")
+  [[ "$captured" = "$state/"backups/checkpoint.* && "$captured" != "$previous" ]] ||
+    abort 'fresh transition checkpoint not published'
+  manifest_pin=$(sha256sum -- "$captured/SHA256SUMS")
+  web_port=$(cat -- "$state/web-port")
+  ensure_quiescent
+  python3 -I -B "$root/scripts/devcontainer/native_transition_evidence.py" \
+    --fence-transition-state "$state" --prior-checkpoint "$previous" \
+    --operation "$operation" --approval-sha256 "$approval_pin" --candidate-sha "$candidate" \
+    --checkpoint "$captured" --manifest-sha256 "${manifest_pin%% *}" \
+    --source-project "$project" --source-sha "$installed_sha" --cluster-id "$cluster_id" \
+    --web-port "$web_port" --provider-image "$image"
+}
+
 restore_payloads() {
     [[ "$action" = native-restore-data ]] || abort 'native data restore required'
     ensure_quiescent

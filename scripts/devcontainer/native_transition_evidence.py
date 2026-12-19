@@ -1,12 +1,14 @@
-"""Read-only checkpoint binding for review; never grants deployment authority."""
+"""Validate a native checkpoint and record the internal transition fence."""
 
 import argparse
 from contextlib import contextmanager
 import hashlib
+import json
 import os
 from pathlib import Path
 import re
 import stat
+from uuid import UUID
 
 MANIFEST = (
     "kaori.dump", "openbao.dump", "instance.tar", "source-sha", "cluster-id",
@@ -77,16 +79,97 @@ def checkpoint_evidence(path, binding, pin, *, sync=False):
         raise TransitionRefused("checkpoint unavailable or not private") from exc
 
 
+def publish_transition_fence(state, path, binding, pin, previous, operation, approval_pin, candidate):
+    """Fence normal lifecycle commands after a fresh capture, under caller-owned locks.
+
+    Deliberately not a legacy upgrade SHA or a portable recovery receipt.
+    An incomplete marker still holds the old lifecycle. Never clear it here.
+    """
+    try:
+        identity = UUID(operation)
+        if (
+            str(identity) != operation or not identity.int
+            or not re.fullmatch(r"[a-f0-9]{64}", approval_pin)
+            or not re.fullmatch(r"[a-f0-9]{40}", candidate)
+            or candidate == binding.get("source-sha")
+            or not state.is_absolute() or state.resolve(strict=True) != state
+            or state.name != binding.get("source-project")
+            or path.parent != state / "backups"
+            or not re.fullmatch(r"checkpoint\.[A-Za-z0-9]+", path.name)
+            or previous == str(path)
+        ):
+            raise TransitionRefused("fresh exact checkpoint and transition identity required")
+
+        directory = os.open(state, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            if not _private(os.fstat(directory), stat.S_ISDIR, 0o700):
+                raise TransitionRefused("transition state must be private")
+            for pending in ("upgrade-pending", "native-restore-pending", "config-pending",
+                            "portable-editor-rebuild-pending", "worker-recreate-pending"):
+                try:
+                    os.stat(pending, dir_fd=directory, follow_symlinks=False)
+                except FileNotFoundError:
+                    continue
+                else:
+                    raise TransitionRefused("another lifecycle transaction is pending")
+            with _member(directory, f"native-transition-{operation}.spent") as spent:
+                if spent.read(128) != f"native-transition-v1 {approval_pin}\n".encode("ascii"):
+                    raise TransitionRefused("transition operation consumption differs")
+            with _member(directory, "latest-checkpoint") as pointer:
+                if pointer.read(4097) != (str(path) + "\n").encode():
+                    raise TransitionRefused("published checkpoint pointer differs")
+            checkpoint_evidence(path, binding, pin)
+            receipt = {
+                "format": "native-transition-pending-v1",
+                "operation": operation,
+                "approval_sha256": approval_pin,
+                "checkpoint": path.name,
+                "checkpoint_manifest_sha256": pin,
+                "installed_sha": binding["source-sha"],
+                "candidate_sha": candidate,
+                "project": binding["source-project"],
+            }
+            fd = os.open("upgrade-pending", os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                         0o600, dir_fd=directory)
+            with os.fdopen(fd, "w", encoding="ascii") as stream:
+                json.dump(receipt, stream, sort_keys=True, separators=(",", ":"))
+                stream.write("\n")
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.fsync(directory)
+        finally:
+            os.close(directory)
+    except TransitionRefused:
+        raise
+    except (OSError, UnicodeError, ValueError) as exc:
+        raise TransitionRefused("transition fence unavailable or durability unconfirmed") from exc
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--checkpoint", required=True, type=Path)
     parser.add_argument("--manifest-sha256", required=True)
     parser.add_argument("--sync-capture", action="store_true", help="Sync verified installer capture before publication.")
+    parser.add_argument("--fence-transition-state", type=Path, help=argparse.SUPPRESS)
+    parser.add_argument("--prior-checkpoint", help=argparse.SUPPRESS)
+    parser.add_argument("--operation", help=argparse.SUPPRESS)
+    parser.add_argument("--approval-sha256", help=argparse.SUPPRESS)
+    parser.add_argument("--candidate-sha", help=argparse.SUPPRESS)
     for field in BINDING:
         parser.add_argument(f"--{field}", required=True)
     args = vars(parser.parse_args())
     binding = {field: args[field.replace("-", "_")] for field in BINDING}
     try:
+        fields = ("prior_checkpoint", "operation", "approval_sha256", "candidate_sha")
+        if args["fence_transition_state"] is not None:
+            if args["sync_capture"] or any(args[field] is None for field in fields):
+                raise TransitionRefused("complete internal fence parameters required")
+            publish_transition_fence(args["fence_transition_state"], args["checkpoint"], binding,
+                                     args["manifest_sha256"], *(args[field] for field in fields))
+            print("NATIVE_TRANSITION_FENCE=PASS; services not switched")
+            return
+        if any(args[field] is not None for field in fields):
+            raise TransitionRefused("fence state is required")
         checkpoint_evidence(args["checkpoint"], binding, args["manifest_sha256"], sync=args["sync_capture"])
     except TransitionRefused as exc:
         parser.exit(1, f"ABORT: {exc}\n")
