@@ -265,3 +265,39 @@ def test_stop_writers_checks_separately_managed_publisher_before_stopping_servic
             assert result.returncode == 1
             assert not result.stdout
             assert 'publisher' in result.stderr
+
+
+def test_recovered_start_keeps_original_and_publisher_offline(tmp_path):
+    source = (ROOT / 'scripts/devcontainer/lifecycle.sh').read_text()
+    gate = source.partition('\nverify_recovered_publication_boundary() {\n')[2].split('\n}\n', 1)[0]
+    shell = (
+        'set -eu\nstate=$1\nproject=kaori-dev-fresh-fixture-dst\nmode=$2\n'
+        'abort() { printf "%s\\n" "$*" >&2; exit 1; }\n'
+        'docker_local() { '
+        '[[ "$*" == "ps -q --filter label=com.docker.compose.project=kaori-dev-fresh-fixture-src" ]] || exit 9; '
+        'case "$mode" in peer-running) echo aabb ;; inspect-failed) return 4 ;; esac; }\n'
+        'require_checkpoint_publisher_inactive() { '
+        'if [[ "$mode" == publisher-running ]]; then abort "publisher still active"; fi; }\n'
+        'verify_recovered_publication_boundary() {\n' + (gate or ':') +
+        '\n}\nverify_recovered_publication_boundary\necho core-may-proceed\n'
+    )
+    receipt = tmp_path / 'recovery-source-project'
+    receipt.write_text('kaori-dev-fresh-fixture-src\n')
+    for mode in ('peer-running', 'inspect-failed', 'publisher-running', 'inactive'):
+        result = subprocess.run(
+            ['bash', '-c', shell, 'recovery-fixture', str(tmp_path), mode],
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+        if mode == 'inactive':
+            assert result.returncode == 0
+            assert result.stdout == 'core-may-proceed\n'
+        else:
+            assert result.returncode == 1
+            assert not result.stdout
+    for name, next_name in (('start', 'resume'), ('resume', 'web|editor'), ('web|editor', 'editor-build')):
+        action = source.split(f'\n  {name})\n', 1)[1].split(f'\n  {next_name})\n', 1)[0]
+        assert action.index('verify_recovered_publication_boundary') < action.index('verify_registration' if name == 'web|editor' else 'verify_peer_inactive')
+    compose = (ROOT / 'scripts/devcontainer/fresh-compose.sh').read_text()
+    assert 'inventory-publisher.compose.yml' not in compose

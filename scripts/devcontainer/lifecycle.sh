@@ -313,7 +313,22 @@ require_checkpoint_publisher_inactive() {
   running=$(docker_local ps -q --filter "label=com.docker.compose.project=$project" \
     --filter 'label=com.docker.compose.service=native-inventory-publisher') ||
     abort 'cannot verify separately managed inventory publisher state'
-  [[ -z "$running" ]] || abort 'drain and stop the separately admitted inventory publisher before stopping core services'
+  [[ -z "$running" ]] || abort 'drain and stop the separately admitted inventory publisher before this lifecycle action'
+}
+
+verify_recovered_publication_boundary() {
+  local receipt="$state/recovery-source-project" recovery_source running
+  [[ -e "$receipt" || -L "$receipt" ]] || return 0
+  [[ -f "$receipt" && ! -L "$receipt" ]] || abort 'invalid recovery source receipt'
+  recovery_source=$(cat "$receipt") || abort 'cannot read recovery source receipt'
+  [[ "$recovery_source" =~ ^kaori-dev-fresh-[a-z0-9][a-z0-9-]{0,23}$ && "$recovery_source" != "$project" ]] ||
+    abort 'invalid recovery source receipt'
+  running=$(docker_local ps -q --filter "label=com.docker.compose.project=$recovery_source") ||
+    abort 'cannot verify original recovery source is stopped'
+  [[ -z "$running" ]] || abort 'original recovered provider target is active'
+  # Base recovery does not restore publisher attempt markers or authorize
+  # reactivation of an optional inventory-publication overlay.
+  require_checkpoint_publisher_inactive
 }
 
 stop_writers() {
@@ -671,6 +686,7 @@ except Exception:
   start)
     [[ $# -eq 0 ]] || abort 'start takes no additional arguments'
     require_same_source
+    verify_recovered_publication_boundary
     verify_peer_inactive
     # Start existing DB/provider/workspace only; never run init or migrations.
     "${compose[@]}" up -d --no-recreate --wait db redis
@@ -708,13 +724,7 @@ except Exception:
   resume)
     [[ $# -eq 0 ]] || abort 'resume takes no additional arguments'
     require_same_source
-    if [[ -f "$state/recovery-source-project" ]]; then
-      recovery_source=$(cat "$state/recovery-source-project")
-      [[ "$recovery_source" =~ ^kaori-dev-fresh-[a-z0-9][a-z0-9-]{0,23}$ && "$recovery_source" != "$project" ]] ||
-        abort 'invalid recovery source receipt'
-      running=$(docker_local ps -q --filter "label=com.docker.compose.project=$recovery_source")
-      [[ -z "$running" ]] || abort 'original recovered provider target is active'
-    fi
+    verify_recovered_publication_boundary
     verify_peer_inactive
     verify_native_ready
     verify_storage
@@ -763,6 +773,7 @@ except Exception:
   web|editor)
     [[ $# -eq 0 ]] || abort 'web/editor takes no additional arguments'
     require_same_source
+    verify_recovered_publication_boundary
     verify_registration
     require_native_registration_admission
     verify_storage

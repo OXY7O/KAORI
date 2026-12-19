@@ -278,3 +278,20 @@ preserve and independently qualify those markers or keep the publisher
 disabled; do not reopen uncertain or unconsumed approvals by treating an
 empty marker directory as recovery. Do not copy the private key or
 credential envelope into a general checkpoint.
+
+### Rollback defaults to core KAORI only
+
+The candidate evaluates the recorded recovery source before `start`,
+`resume`, and web/editor entry. It refuses to start core services if the
+old source is still running, its container state cannot be verified, or
+the recovery target already has an active inventory publisher. Ordinary
+Compose does not load the optional publisher overlay. This deliberately
+does not restore publisher custody or acknowledge its attempt markers.
+
+Consequently the default recovery plan can return core KAORI without
+reopening old publication jobs. Publisher reactivation is a separate
+decision: first reconcile committed inventory, audit/approval state, and
+retained attempt markers. Uncertain attempts stay closed to replay.
+Ordinary checkpoint validation and the existing execution HOLD are
+unchanged. These are local code/contract results, not permission to run
+maintenance or change the active X300 installation.
