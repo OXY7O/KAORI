@@ -147,3 +147,14 @@ def test_installer_routes_enroll_to_the_existing_locked_action_only():
     assert '--native-inventory-publisher-enroll' in setup
     assert 'inventory enrollment requires a pinned qualification bundle' in setup
     assert 'inventory enrollment requires bundled PostgreSQL' in setup
+
+
+def test_publisher_workspace_image_has_its_own_root_owned_source():
+    """The isolated writer must not depend on the editor's writable checkout bind."""
+    dockerfile = (ROOT / 'Dockerfile').read_text()
+    stage_name = 'FROM development AS development-inventory-publisher'
+    assert stage_name in dockerfile
+    stage = dockerfile.split(stage_name, 1)[1].split('\nFROM ', 1)[0]
+    assert 'COPY --chown=0:0 app/ /workspace/kaori/app/' in stage
+    assert 'COPY --chown=0:0 scripts/ /workspace/kaori/scripts/' in stage
+    assert 'USER vscode' in stage

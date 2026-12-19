@@ -189,6 +189,13 @@ separate non-root publisher. The publisher connects to that target's
 private `db` service as `kaori_runtime` with `verify-full` against the
 pinned PostgreSQL CA. It exposes no port.
 
+For a qualified local installation, build the opt-in
+`development-inventory-publisher` Docker target from the exact admitted Git
+source. Bind the same immutable image ID to the local workspace and writer;
+the writer has no checkout mount. The ordinary editor image is not sufficient
+because its application code normally comes from the editor's checkout bind.
+Do not treat another image built from the same commit as the enrolled image.
+
 Rendering the overlay does not enroll or activate the service. A lifecycle
 owner must still bind the exact enrollment receipt and protected materials
 before adding it to the target, then verify the live socket and end-to-end
