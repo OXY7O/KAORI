@@ -59,8 +59,16 @@ def _private_input_digests(inventory: Path, profile: ProvisionRunnerProfile) -> 
         or profile.settings != root / 'env' / 'settings'
     ):
         raise _deny()
-    _private(root, directory=True)
-    _private(root / 'env', directory=True)
+    for directory in (root, root / 'env', root / 'home', root / 'local', root / 'tmp'):
+        _private(directory, directory=True)
+    # Runner may discover control files on its own. Bind the complete input
+    # layout, not just the bytes of the three files we explicitly passed.
+    if (
+        {item.name for item in root.iterdir()} != {'ansible.cfg', 'inventory.yaml', 'env', 'home', 'local', 'tmp'}
+        or {item.name for item in (root / 'env').iterdir()} != {'settings'}
+        or any(next((root / name).iterdir(), None) is not None for name in ('home', 'local', 'tmp'))
+    ):
+        raise _deny()
     digests = []
     for path in (inventory, profile.config, profile.settings):
         flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK

@@ -9,6 +9,7 @@ from app.infrastructure_automation.kubernetes.provision_launch_claim import _obs
 from app.infrastructure_automation.kubernetes.provision_launch_coordinator import (
     CommittedProvisionEvidence,
     _commit_current_provision_launch,
+    _recheck_current_provision_plan,
 )
 from app.infrastructure_automation.kubernetes.provision_runtime_guard import provision_cancel_guard
 from app.infrastructure_automation.kubernetes.provision_source import (
@@ -70,7 +71,9 @@ def prepare_provision_worker(
         return None
 
     def still_current() -> bool:
-        return _observe_committed_provision_claim(
+        return _recheck_current_provision_plan(
+            evidence=committed, task_id=task_id, provision_source=source
+        ) and _observe_committed_provision_claim(
             claim=committed.claim, current=committed.binding, task_id=task_id, expected_grant=committed.grant
         )
 
