@@ -3,4 +3,4 @@
 # No database migration, provider replacement, initialization or production authority.
 430d633ff2c472cf0132fd0468c84f6413f5fbd4	0df97caa58a8612132f0a92230b3f639ef987341
 # Exact X300 source-only worker rebuild; provider and database unchanged.
-eddb10f797bd3ce956125ee072ae0a6534e4665b	e4f33b430b709cb37d1f735526858bf2bc96563b
+eddb10f797bd3ce956125ee072ae0a6534e4665b	d70dad0d56dc79251d199763c4511d74c1a6721d
