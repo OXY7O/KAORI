@@ -115,6 +115,7 @@ FROM development AS development-inventory-publisher
 
 COPY --chown=0:0 app/ /workspace/kaori/app/
 COPY --chown=0:0 scripts/ /workspace/kaori/scripts/
+COPY --chown=0:0 migrations/ /workspace/kaori/migrations/
 
 # Retain the named editor user; the publisher overlay runs as a separate UID.
 # hadolint ignore=DL3066

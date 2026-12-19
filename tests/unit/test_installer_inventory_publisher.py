@@ -158,3 +158,19 @@ def test_publisher_workspace_image_has_its_own_root_owned_source():
     assert 'COPY --chown=0:0 app/ /workspace/kaori/app/' in stage
     assert 'COPY --chown=0:0 scripts/ /workspace/kaori/scripts/' in stage
     assert 'USER vscode' in stage
+
+
+@pytest.mark.parametrize('table', ['capsule_handoff_audit_batches', 'capsule_handoff_resource_consent_records'])
+def test_local_grant_refresh_keeps_publisher_evidence_append_only(table):
+    sql = (ROOT / 'scripts/devcontainer/grant_postgres_runtime.sql').read_text()
+    assert f"to_regclass('public.{table}') IS NULL" in sql
+    assert f'REVOKE ALL PRIVILEGES ON TABLE public.{table} FROM kaori_runtime;' in sql
+    assert f'GRANT SELECT, INSERT ON TABLE public.{table} TO kaori_runtime;' in sql
+    for forbidden in ('UPDATE', 'DELETE', 'TRUNCATE'):
+        assert f"has_table_privilege('kaori_runtime', 'public.{table}', '{forbidden}')" in sql
+
+
+def test_local_publisher_image_carries_the_release_schema_manifest():
+    dockerfile = (ROOT / 'Dockerfile').read_text()
+    stage = dockerfile.split('FROM development AS development-inventory-publisher', 1)[1].split('\nFROM ', 1)[0]
+    assert 'COPY --chown=0:0 migrations/ /workspace/kaori/migrations/' in stage
