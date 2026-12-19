@@ -17,13 +17,20 @@ def test_local_check_is_available_only_through_own_installer_entrypoint():
     lifecycle = (ROOT / 'scripts/devcontainer/lifecycle.sh').read_text()
     assert 'ssh-credential-check-local)' in lifecycle
     source = (ROOT / 'scripts/devcontainer/local-recovery-bootstrap.sh').read_text()
-    check = source.split('check_local_ssh_enrollment() (', 1)[1]
+    job = source.split('check_local_ssh_enrollment() (', 1)[1]
+    check, mutation = job.split('  [[ -t 0 && -t 1 && -t 2 ]]', 1)
     assert 'native-local-recovery-verified' in check
     assert 'portable_editor_source_compatible' in check
     assert '--network none' in check and '--pull never' in check
     assert 'recovery-readback' not in check and 'issuer-token' not in check
     assert 'admission.json' in check and 'reviewer.pub' in check and 'custodian.pub' in check
     assert 'check-local' in check and 'recover-ssh-enrollment' not in check
+    assert 'ssh-credential-recover-local)' in entry and 'ssh-credential-recover-local)' in lifecycle
+    ordered = ('verify_native_ready', 'confirm ', 'set -C', 'recover-ssh-enrollment', 'tokens=retired', '> "$verified"')
+    start = 0
+    for step in ordered:
+        start = mutation.index(step, start) + len(step)
+    assert 'credential,readonly' in mutation and 'issuer-token' not in mutation
 
 
 @pytest.mark.parametrize(
@@ -70,3 +77,30 @@ def test_local_intake_rejects_writable_mount(tmp_path):
     assert installer.read_private_file(path, 4096) == b'evidence'
     with pytest.raises(SecretProviderError):
         installer.read_private_file(path, 4096, read_only=True)
+
+
+def test_local_recovery_needs_exclusive_installer_opt_in(monkeypatch):
+    from scripts import openbao_native_recovery as recovery
+
+    target = 'kaori-dev-fresh-sshfixture'
+    action = 'recover-ssh-enrollment'
+    assert recovery.recovery_target('', target, action) is None
+    assert recovery.recovery_target('', target, action, local_ssh=True) == target
+    assert recovery.recovery_target('kaori-app-uat-other', target, action, local_ssh=True) is None
+    assert recovery.recovery_target('kaori-app-cloud', '', action, local_ssh=True) is None
+
+    monkeypatch.setenv('KAORI_LOCAL_RECOVERY_TARGET', target)
+    monkeypatch.setenv('KAORI_NATIVE_RECOVERY_IMAGE', 'sha256:' + '2' * 64)
+    monkeypatch.setenv('APP_BUILD_SHA', '1' * 40)
+    monkeypatch.setenv('KAORI_NATIVE_SSH_ADMISSION_DIGEST', '3' * 64)
+    monkeypatch.setenv('KAORI_NATIVE_SSH_RECOVERY', '1')
+    monkeypatch.delenv('KAORI_SERVER_NATIVE_TARGET', raising=False)
+    monkeypatch.setattr(recovery.os, 'geteuid', lambda: 1000)
+    with pytest.raises((SecretProviderError, RuntimeError)):
+        recovery.ssh_recovery_admission(target, 'cluster')
+    monkeypatch.setenv('KAORI_LOCAL_SSH_RECOVERY', '1')
+    monkeypatch.setattr(installer.SSHRecoveryIntake, 'validate', lambda self: None)
+    assert recovery.ssh_recovery_admission(target, 'cluster').local is True
+    monkeypatch.setattr(recovery.os, 'geteuid', lambda: 0)
+    with pytest.raises((SecretProviderError, RuntimeError)):
+        recovery.ssh_recovery_admission(target, 'cluster')

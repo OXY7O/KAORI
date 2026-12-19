@@ -82,9 +82,12 @@ enroll_local_inventory_writer_with_recovery() {
   printf '%s\n' 'LOCAL_INVENTORY_PUBLISHER_ENROLLED=PASS; no inventory published or execution authorized.'
 }
 
-# Read-only approval precheck. Never acquires or consumes recovery authority.
+# Same exact precheck for diagnostics and explicitly requested recovery.
 check_local_ssh_enrollment() (
   set +x
+  set +a
+  local operation="${1:-check}"
+  [[ "$operation" = check || "$operation" = recovery ]] || abort 'invalid local SSH action'
   require_installed
   require_clean
   [[ -z "$(git -C "$root" ls-files --others --exclude-standard -- app scripts)" ]] ||
@@ -113,16 +116,64 @@ check_local_ssh_enrollment() (
   [[ "$workspace" =~ ^[a-f0-9]{64}$ ]] || abort 'unique workspace unavailable'
   image_id=$(docker_local inspect --type container --format '{{.Image}}' "$workspace")
   [[ "$image_id" =~ ^sha256:[a-f0-9]{64}$ ]] || abort 'immutable workspace image unavailable'
-  evidence=$(docker_local run --rm --no-healthcheck --pull never --network none --user 1000:1000 \
-    --workdir /workspace/kaori --entrypoint python --read-only --cap-drop ALL --security-opt no-new-privileges:true \
-    --mount "type=bind,source=$root/app,target=/workspace/kaori/app,readonly" \
-    --mount "type=bind,source=$root/scripts,target=/workspace/kaori/scripts,readonly" \
-    --mount "type=bind,source=$packet,target=/run/kaori/ssh-enrollment/admission.json,readonly" \
-    --mount "type=bind,source=$review,target=/run/kaori/ssh-enrollment/reviewer.pub,readonly" \
-    --mount "type=bind,source=$custody,target=/run/kaori/ssh-enrollment/custodian.pub,readonly" \
+  local -a sandbox=(--no-healthcheck --pull never --user 1000:1000
+    --workdir /workspace/kaori --entrypoint python --read-only --cap-drop ALL --security-opt no-new-privileges:true
+    --mount "type=bind,source=$root/app,target=/workspace/kaori/app,readonly"
+    --mount "type=bind,source=$root/scripts,target=/workspace/kaori/scripts,readonly"
+    --mount "type=bind,source=$packet,target=/run/kaori/ssh-enrollment/admission.json,readonly"
+    --mount "type=bind,source=$review,target=/run/kaori/ssh-enrollment/reviewer.pub,readonly"
+    --mount "type=bind,source=$custody,target=/run/kaori/ssh-enrollment/custodian.pub,readonly")
+  evidence=$(docker_local run --rm --network none "${sandbox[@]}" \
     -e KAORI_LOCAL_SSH_APPROVAL_CHECK=1 -e "KAORI_LOCAL_RECOVERY_TARGET=$project" \
     "$image_id" -B -m scripts.ssh_native_enrollment check-local "$project" "$source_sha" "$image_id" "$cluster_id") ||
     abort 'signed DevContainer SSH approval denied'
-  [[ "$evidence" =~ ^[a-f0-9-]{36}\ [a-f0-9]{64}\ (create|verify)$ ]] || abort 'malformed SSH approval evidence'
-  printf '%s\n' 'LOCAL_SSH_APPROVAL_CHECK=PASS; no credentials enrolled, no host access authorized.'
+  [[ "$evidence" =~ ^([a-f0-9-]{36})\ ([a-f0-9]{64})\ (create|verify)$ ]] ||
+    abort 'malformed SSH approval evidence'
+  local record_id="${BASH_REMATCH[1]}" digest="${BASH_REMATCH[2]}" mode="${BASH_REMATCH[3]}"
+  if [[ "$operation" = check ]]; then
+    printf '%s\n' 'LOCAL_SSH_APPROVAL_CHECK=PASS; no credentials enrolled, no host access authorized.'
+    return 0
+  fi
+  [[ -t 0 && -t 1 && -t 2 ]] || abort 'private terminal of the native local installer is required'
+  local pending="$state/local-ssh-enrollment.pending"
+  local verified="$state/local-ssh-enrollment-$record_id-$digest.verified"
+  [[ ! -e "$pending" && ! -L "$pending" && ! -e "$verified" && ! -L "$verified" ]] ||
+    abort 'SSH enrollment pending or already recorded; reconcile provider audit before another attempt'
+  local intake="/run/user/1000/kaori/$project/ssh-enrollment-intake"
+  local credential="$intake/credential" ca="$state/public-ca.crt"
+  [[ -d "$intake" && ! -L "$intake" && "$(realpath -e -- "$intake")" = "$intake" &&
+     "$(stat -c %u:%a "$intake")" = 1000:700 && "$(stat -f -c %T "$intake")" = tmpfs &&
+     -f "$credential" && ! -L "$credential" && -s "$credential" &&
+     "$(stat -c %u:%a:%h "$credential")" = 1000:600:1 && "$(stat -c %s "$credential")" -le 16384 &&
+     -f "$ca" && ! -L "$ca" ]] || abort 'private local SSH intake or approved provider trust unavailable'
+  [[ "$(docker_local network inspect --format '{{index .Labels "com.docker.compose.project"}}' "${project}_default")" = "$project" ]] ||
+    abort 'native local provider network differs'
+  verify_native_ready
+  confirm 'Enroll the independently approved SSH key for this target only; no host access or execution'
+  local readback result
+  (set -C; printf '%s %s %s %s %s %s\n' "$source_sha" "$image_id" "$cluster_id" "$record_id" "$digest" "$mode" > "$pending") ||
+    abort 'SSH enrollment pending; preserve it for audit reconciliation'
+  readback=$(mktemp "$intake/.ssh-readback.XXXXXXXX") || abort 'could not stage sanitized recovery readback'
+  docker_local run --rm -it --network "${project}_default" "${sandbox[@]}" \
+    --tmpfs /tmp:rw,noexec,nosuid,nodev,size=32m \
+    --mount "type=bind,source=$ca,target=/run/kaori/operator-ca.crt,readonly" \
+    --mount "type=bind,source=$credential,target=/run/kaori/ssh-enrollment/credential,readonly" \
+    --mount "type=bind,source=$readback,target=/run/kaori/ssh-enrollment/recovery-readback" \
+    -e APP_ENV=production -e "KAORI_LOCAL_RECOVERY_TARGET=$project" \
+    -e KAORI_NATIVE_SSH_RECOVERY=1 -e KAORI_LOCAL_SSH_RECOVERY=1 -e "APP_BUILD_SHA=$source_sha" \
+    -e "KAORI_NATIVE_RECOVERY_IMAGE=$image_id" -e "KAORI_NATIVE_SSH_ADMISSION_DIGEST=$digest" \
+    -e INTEGRATION_OPENBAO_ALLOWED_ORIGINS=https://secret-store:8200 \
+    -e INTEGRATION_OPENBAO_CA_BUNDLE=/run/kaori/operator-ca.crt \
+    "$image_id" -B -m scripts.openbao_native_recovery recover-ssh-enrollment "$cluster_id" ||
+    abort 'SSH recovery incomplete; preserve pending evidence and reconcile provider audit'
+  [[ -f "$readback" && ! -L "$readback" && "$(stat -c %u:%a:%h "$readback")" = 1000:600:1 &&
+     "$(stat -c %s "$readback")" -le 256 ]] || abort 'SSH recovery readback unavailable'
+  result=$(<"$readback")
+  [[ "$result" =~ ^NATIVE_SSH_READBACK=PASS\ version=1\ tokens=retired\ issuer=retired\ execution=denied\ created_at=([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{6}Z)$ ]] ||
+    abort 'SSH readback or token retirement uncertain; preserve pending evidence'
+  (set -C; printf '%s %s %s %s %s %s version=1 created_at=%s\n' \
+    "$source_sha" "$image_id" "$cluster_id" "$record_id" "$digest" "$mode" "${BASH_REMATCH[1]}" > "$verified") ||
+    abort 'cannot commit verified local enrollment receipt'
+  rm -- "$readback" "$pending"
+  printf '%s\n' 'LOCAL_SSH_ENROLLMENT=PASS; metadata collection and host access review remain separate.'
 )

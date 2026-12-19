@@ -45,7 +45,7 @@ if [[ $(docker inspect --format '{{.State.Running}}' "$container") != true ]]; t
   docker logs "$container" 2>&1
   exit 1
 fi
-if ! docker run --rm --pull never --network "$network" --read-only --cap-drop=ALL --security-opt=no-new-privileges --tmpfs /tmp:rw,noexec,nosuid,nodev -e PYTHONDONTWRITEBYTECODE=1 -e PYTHONPATH=/src -v "$root:/src:ro" -v "$d/tls.crt:/qa-ca.pem:ro" --entrypoint python "$runner" /src/scripts/native_ssh_enrollment_smoke.py; then
+if ! docker run --rm --pull never --user 1000:1000 --network "$network" --read-only --cap-drop=ALL --security-opt=no-new-privileges --tmpfs /tmp:rw,noexec,nosuid,nodev -e PYTHONDONTWRITEBYTECODE=1 -e PYTHONPATH=/src -v "$root:/src:ro" -v "$d/tls.crt:/qa-ca.pem:ro" --entrypoint python "$runner" /src/scripts/native_ssh_enrollment_smoke.py; then
   docker inspect --format 'Disposable server: {{.State.Status}} / exit {{.State.ExitCode}}' "$container"
   exit 1
 fi

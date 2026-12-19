@@ -53,6 +53,7 @@ Usage: ./kaori COMMAND [OPTIONS]
   ssh-credential-enroll-recovery Same scoped enrollment via authorized native recovery
   inventory-publisher-recovery Existing supported local target with verified recovery custody
   ssh-credential-check-local   Check the SSH approval offline for an installed DevContainer
+  ssh-credential-recover-local Enroll one approved credential via native DevContainer recovery
   doctor     Verify worker replies, Beat, registration and local HTTP readiness
   logs       Inspect recent logs for one named local service (private terminal)
   backup     Capture a private, quiesced native paired checkpoint (local candidate)
@@ -196,6 +197,9 @@ case "${1:-}" in
   inventory-publisher-check)
     shift
     exec python3 -I "$root/scripts/setup/inventory_publisher_check.py" "$@" ;;
+  ssh-credential-recover-local)
+    [[ $# = 3 && "$2" = --project ]] || abort 'usage: ssh-credential-recover-local --project EXISTING_LOCAL_PROJECT'
+    exec bash "$root/scripts/devcontainer/lifecycle.sh" ssh-credential-recover-local "$3" ;;
   ssh-credential-check-local)
     [[ $# = 3 && "$2" = --project ]] || abort 'usage: ssh-credential-check-local --project EXISTING_LOCAL_PROJECT'
     exec bash "$root/scripts/devcontainer/lifecycle.sh" ssh-credential-check-local "$3" ;;

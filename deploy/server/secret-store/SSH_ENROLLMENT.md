@@ -146,3 +146,12 @@ It requires the installation's verified recovery receipt and the approved
 package and two public signer pins from deployment custody. The checker uses
 the installed workspace image and a network-disabled, read-only container.
 A successful check does not enroll the SSH key, connect to OpenBao, or grant host access.
+
+The separate local action `./kaori ssh-credential-recover-local --project EXISTING_LOCAL_PROJECT`
+runs only on the qualified existing DevContainer. In a private terminal it uses
+the independent OpenBao operator and original recovery shares, then enrolls only
+the exact reviewed record. Custody stages the credential in the user-runtime
+tmpfs; it is never an argument, environment variable or repository file. The
+installer records success only after exact OpenBao version-1 readback and
+retirement of temporary authority. Keep pending evidence on interruption; do
+not automatically retry. This action neither enables SSH nor admits Apply.

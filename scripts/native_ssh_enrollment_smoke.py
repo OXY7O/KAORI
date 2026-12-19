@@ -247,6 +247,7 @@ with (
     recovery_password = token_hex(24)
     recovery.enroll(transport, cluster, root, recovery_password)
     operator = recovery.operator_login(transport, recovery_password)
+    fixture_recovery_password = recovery_password
     del recovery_password
     recovery_now = datetime.now(UTC)
     approved = producer.make_enrollment_payload(
@@ -304,3 +305,74 @@ with (
         request('GET', 'auth/token/roles/' + role, statuses=(404,))
     request('GET', 'auth/token/lookup-self', token=operator, statuses=(403,))
     print('PASS: native recovery quorum, exact issuer bootstrap, cleanup, and sanitized readback')
+
+    local_target = 'kaori-dev-fresh-ssh-smoke'
+    local_image = 'sha256:' + 'd' * 64
+    local_source = 'e' * 40
+    local_record = str(uuid4())
+    local_scope = dict(
+        target=local_target,
+        image=local_image,
+        source=local_source,
+        cluster=cluster,
+        local=True,
+        trust=trust,
+        now=datetime.now(UTC),
+    )
+    approved = producer.make_enrollment_payload(
+        **local_scope,
+        record=local_record,
+        mode='create',
+        username=payload['username'],
+        public_credential=key.public_key().public_bytes(
+            serialization.Encoding.OpenSSH, serialization.PublicFormat.OpenSSH
+        ),
+    )
+    owner_signature = owner.sign(producer.custodian_statement(approved, **local_scope))
+    packet = producer.package_approval(
+        approved, owner_signature=owner_signature, reviewer_signature=signer.sign(approved), **local_scope
+    )
+    (intake / 'admission.json').write_bytes(packet)
+    readback.write_bytes(b'')
+    selected = dict(
+        KAORI_SERVER_NATIVE_TARGET='',
+        KAORI_LOCAL_RECOVERY_TARGET=local_target,
+        KAORI_NATIVE_SSH_RECOVERY='1',
+        KAORI_LOCAL_SSH_RECOVERY='1',
+        APP_BUILD_SHA=local_source,
+        KAORI_NATIVE_RECOVERY_IMAGE=local_image,
+        KAORI_NATIVE_SSH_ADMISSION_DIGEST=sha256(packet).hexdigest(),
+    )
+    # The single-process TLS fixture uses temp files, not the installer's
+    # individual readonly Docker binds. Those are exercised separately.
+    read_file = installer.read_private_file
+
+    def read_fixture_file(path, max_size, *, read_only=False):
+        assert read_only
+        return read_file(path, max_size)
+
+    operator = recovery.operator_login(transport, fixture_recovery_password)
+    with patch.dict(os.environ, selected), patch.object(installer, 'read_private_file', read_fixture_file):
+        approval = recovery.ssh_recovery_admission(local_target, cluster)
+        try:
+            receipt = recovery.prove_quorum(
+                transport,
+                cluster,
+                operator,
+                lambda _: (_ for _ in ()).throw(AssertionError('unexpected prompt')),
+                verify_identity=True,
+                prepared_shares=synthetic_shares,
+                ssh_enrollment=approval,
+            )
+        finally:
+            recovery.revoke(transport, operator)
+        assert receipt is not None and receipt.record_id == local_record and receipt.version == 1
+        approval.write_recovery_readback(receipt)
+        recovered_plan = issuer_plan(approval.validate().scope)
+    assert 'execution=denied' in readback.read_text(encoding='ascii')
+    for name in (*recovered_plan.policies, recovered_plan.name):
+        request('GET', 'sys/policies/acl/' + name, statuses=(404,))
+    for role in recovered_plan.roles:
+        request('GET', 'auth/token/roles/' + role, statuses=(404,))
+    request('GET', 'auth/token/lookup-self', token=operator, statuses=(403,))
+    print('PASS: DevContainer recovery quorum, scoped bootstrap, token and ACL retirement, readback only')

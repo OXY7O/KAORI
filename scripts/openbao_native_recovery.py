@@ -119,13 +119,22 @@ def inventory_recovery_admission(target: str, cluster: str) -> InventoryRecovery
 def ssh_recovery_admission(target: str, cluster: str):
     from scripts.ssh_native_enrollment import SSHRecoveryIntake
 
-    require(os.getenv('KAORI_NATIVE_SSH_RECOVERY') == '1' and os.geteuid() == 0 and target.startswith('kaori-app-uat-'))
+    server = os.getenv('KAORI_SERVER_NATIVE_TARGET', '')
+    local_target = os.getenv('KAORI_LOCAL_RECOVERY_TARGET', '')
+    local = bool(local_target)
+    require(
+        os.getenv('KAORI_NATIVE_SSH_RECOVERY') == '1'
+        and recovery_target(server, local_target, _SSH_RECOVERY_ACTION, local_ssh=_local_ssh_recovery_enabled())
+        == target
+        and os.geteuid() == (1000 if local else 0)
+    )
     intake = SSHRecoveryIntake(
         target=target,
         source=os.getenv('APP_BUILD_SHA', ''),
         image=os.getenv('KAORI_NATIVE_RECOVERY_IMAGE', ''),
         cluster=cluster,
         digest=os.getenv('KAORI_NATIVE_SSH_ADMISSION_DIGEST', ''),
+        local=local,
     )
     intake.validate()
     return intake
@@ -988,13 +997,20 @@ def installer_handoff(stream: TextIO, target: str) -> tuple[str, str]:
     return root, password
 
 
-def recovery_target(server: str, local: str, action: str) -> str | None:
+def _local_ssh_recovery_enabled() -> bool:
+    return os.getenv('KAORI_LOCAL_SSH_RECOVERY') == '1' and os.getenv('KAORI_NATIVE_SSH_RECOVERY') == '1'
+
+
+def recovery_target(server: str, local: str, action: str, *, local_ssh: bool = False) -> str | None:
     """Keep local installer custody separate from server and recovery actions."""
     if local:
         if (
             not server
             and re.fullmatch(r'kaori-dev-fresh-[a-z0-9][a-z0-9-]{0,23}', local)
-            and action in {'enroll-installer-stdin', 'verify-install-recovery', _INVENTORY_RECOVERY_ACTION}
+            and (
+                action in {'enroll-installer-stdin', 'verify-install-recovery', _INVENTORY_RECOVERY_ACTION}
+                or (action == _SSH_RECOVERY_ACTION and local_ssh)
+            )
         ):
             return local
         return None
@@ -1064,7 +1080,12 @@ def main() -> None:
             require(sys.stdin.isatty() and sys.stdout.isatty())
         stage = 'isolated recovery environment validation'
         local_target = os.getenv('KAORI_LOCAL_RECOVERY_TARGET', '')
-        target = recovery_target(os.getenv('KAORI_SERVER_NATIVE_TARGET', ''), local_target, requested_action)
+        target = recovery_target(
+            os.getenv('KAORI_SERVER_NATIVE_TARGET', ''),
+            local_target,
+            requested_action,
+            local_ssh=_local_ssh_recovery_enabled(),
+        )
         require(
             os.getenv('APP_ENV') == 'production'
             and target is not None

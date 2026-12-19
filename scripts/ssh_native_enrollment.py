@@ -237,9 +237,10 @@ class SSHRecoveryIntake:
     image: str
     cluster: str
     digest: str
+    local: bool = False
 
     def validate(self) -> Admission:
-        approval, actual = read_bound_intake(self.target, self.source, self.image, self.cluster)
+        approval, actual = read_bound_intake(self.target, self.source, self.image, self.cluster, local=self.local)
         if re.fullmatch(r'[a-f0-9]{64}', self.digest) is None or not hmac.compare_digest(self.digest, actual):
             raise _deny()
         return approval
@@ -257,6 +258,7 @@ class SSHRecoveryIntake:
                 writer=writer,
                 verifier=verifier,
                 current=lambda: self.validate() == approval,
+                read_only=self.local,
             ),
         )
 
@@ -314,12 +316,15 @@ def run_approved_enrollment(
     writer: str,
     verifier: str,
     current: Callable[[], bool],
+    read_only: bool = False,
 ) -> enrollment.SSHEnrollmentReceipt:
     return enrollment.enroll_ssh_credential(
         approval.scope,
         writer_token=writer,
         verifier_token=verifier,
-        load_payload=lambda: matching_credential(approval, read_private_file(_BASE / 'credential', 16384)),
+        load_payload=lambda: matching_credential(
+            approval, read_private_file(_BASE / 'credential', 16384, read_only=read_only)
+        ),
         authority_current=current,
         verify_existing=approval.mode == 'verify',
         transport=transport,
