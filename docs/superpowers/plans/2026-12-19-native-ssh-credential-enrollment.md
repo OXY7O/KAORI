@@ -408,3 +408,38 @@ images, protected startup material, readback, receipt continuity, and
 exact-source rollback. The real checkpoint has been hash-verified, not
 restored. Do not substitute a permissive source anchor, replay Publish, or
 use SSH/Apply as transition checks.
+
+### Dedicated local deployment transition: implementation boundary
+
+Keep ordinary upgrade, portable refresh, and exact-source restore unchanged.
+Use a separate lifecycle entry point, not a portable anchor or a switch in
+the normal upgrade command. Reuse lifecycle locking, native registration,
+startup readback, and rollback rather than implementing a second installer.
+
+1. **Read-only admission check.** Bind the trial project, installed/reviewed
+   Git revisions, provider identity, checkpoint manifest hash, and exact
+   installed/candidate workspace, worker and publisher images to one
+   reviewed transition. Compare actual selected Compose services and
+   effective grants. Reject absent/expired authority, mismatched images or
+   checkpoint, or any provider/volume/network topology changes. Commit no
+   live target receipt in this step.
+2. **Isolated transition rehearsal.** Run the transition on disposable
+   PostgreSQL/OpenBao fixtures with the same provider identity across the
+   switch. Once writers are quiescent, retain the paired checkpoint and
+   lock before changing grants or images. Require both positive and
+   forced-failure cases: the positive case preserves inventory/parser
+   receipts and passes the real startup gates with execution disabled;
+   the failure case keeps the source receipt unpublished and restores the
+   old source into a separate virgin fixture, with the new instance off.
+   The publisher stays off on rollback until attempt evidence is reconciled.
+3. **Separate 5564 maintenance decision.** Only after the exact artifacts
+   and the rehearsal are verified, request the bounded trial change.
+   Neither this plan nor a passed regression is that permission.
+
+Regression baseline: `python3 scripts/devcontainer/native-transition-refusal-smoke.py`
+executes the current installer inside a temporary Git checkout and private
+synthetic HOME. It proves ordinary upgrade rejects a deployment delta
+before Docker, checkout, or recovery receipt changes. Separately, the
+full-schema synthetic checkpoint test at `1b5206013` passed same-source
+restore, 5/5 native startup equivalence, readiness and a targeted worker
+pong. Neither result is yet a live transition or a rollback of trial data.
