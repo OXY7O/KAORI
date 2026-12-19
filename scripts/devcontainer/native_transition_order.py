@@ -11,12 +11,19 @@ class TransitionState(Enum):
     HOLD = "manual-inspection-required"
 
 
-class TransitionBackend(Protocol):
-    """Private installer adapter; every gate raises on absence or uncertainty.
+class TransitionGate(Protocol):
+    """Verify authority, hold shared lifecycle locks, and consume once."""
 
-    approve verifies independently supplied, exact and fresh authority.
-    recheck repeats live readback under the shared lifecycle lock.
-    consume durably records the verified operation before maintenance.
+    def approve(self) -> bool: ...
+    def lock(self) -> None: ...
+    def recheck(self) -> None: ...
+    def consume(self) -> None: ...
+    def unlock(self) -> None: ...
+
+
+class TransitionBackend(Protocol):
+    """Private service adapter; every gate raises on absence or uncertainty.
+
     checkpoint pins a newly drained checkpoint, not a running-source copy.
     fence blocks resume/replay and retains both revision and checkpoint pins.
     commit alone publishes the new receipt after all readbacks pass.
@@ -24,10 +31,6 @@ class TransitionBackend(Protocol):
     it must never overwrite the source or reactivate the old publisher.
     """
 
-    def approve(self) -> bool: ...
-    def lock(self) -> None: ...
-    def recheck(self) -> None: ...
-    def consume(self) -> None: ...
     def drain(self) -> None: ...
     def checkpoint(self) -> None: ...
     def fence(self) -> None: ...
@@ -37,16 +40,15 @@ class TransitionBackend(Protocol):
     def stop_candidate(self) -> None: ...
     def restore_original(self) -> None: ...
     def verify_original(self) -> None: ...
-    def unlock(self) -> None: ...
 
 
-def _under_lock(backend: TransitionBackend) -> TransitionState:
+def _under_lock(backend: TransitionBackend, gate: TransitionGate) -> TransitionState:
     try:
-        backend.recheck()
+        gate.recheck()
     except Exception:
         return TransitionState.REFUSED
     try:
-        backend.consume()
+        gate.consume()
     except Exception:
         return TransitionState.HOLD
     try:
@@ -76,15 +78,15 @@ def _under_lock(backend: TransitionBackend) -> TransitionState:
     return TransitionState.COMPLETE
 
 
-def run_transition(backend: TransitionBackend) -> TransitionState:
+def run_transition(backend: TransitionBackend, *, gate: TransitionGate) -> TransitionState:
     """Run once; the backend owns durable receipts, authority, and exclusion."""
     try:
-        if backend.approve() is not True:
+        if gate.approve() is not True:
             return TransitionState.REFUSED
-        backend.lock()
+        gate.lock()
     except Exception:
         return TransitionState.REFUSED
     try:
-        return _under_lock(backend)
+        return _under_lock(backend, gate)
     finally:
-        backend.unlock()
+        gate.unlock()

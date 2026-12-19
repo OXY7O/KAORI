@@ -61,9 +61,9 @@ class ConsumptionTest(unittest.TestCase):
         backend.approve.return_value = True
         backend.consume.side_effect = lambda: consume_approval(self.path, OPERATION, DIGEST)
         backend.drain.side_effect = lambda: self.assertIn(DIGEST, self.record.read_text())
-        self.assertEqual(run_transition(backend), TransitionState.COMPLETE)
+        self.assertEqual(run_transition(backend, gate=backend), TransitionState.COMPLETE)
         backend.reset_mock()
-        self.assertEqual(run_transition(backend), TransitionState.HOLD)
+        self.assertEqual(run_transition(backend, gate=backend), TransitionState.HOLD)
         backend.drain.assert_not_called()
         backend.apply_candidate.assert_not_called()
 

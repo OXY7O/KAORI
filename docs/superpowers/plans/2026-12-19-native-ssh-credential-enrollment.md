@@ -547,3 +547,14 @@ created under 5564. The production adapter must still reverify the signed
 packet under the real lifecycle lock and keep operation records on the
 installer host across recovery; a fresh target is not an excuse to
 replay an operation signed for the old target.
+
+The installer gate now uses the real lifecycle lock protocol: acquire
+the host-wide lock and then the exclusive target lock, with no creation
+or truncation of either file. It rechecks observed pins and expiry while
+both are held, and consumes the approved operation before drain. Four
+isolated integration tests used real file locks, signed fixture packets
+and durable spending: contention, drift, expiry, and a repeated request
+never reached service operations. The live 5564 lock-file modes match
+the existing protocol; the locks were not acquired on the live target.
+The next adapter must supply the genuine Docker/installer observation
+and service operations; the test injection is not a user-facing override.
