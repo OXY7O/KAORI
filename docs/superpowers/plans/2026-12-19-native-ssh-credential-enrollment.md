@@ -126,3 +126,26 @@ use the app-only upgrade to apply this deployment change. After both
 qualification and separate approval of a live transition, the actual SSH
 enrollment still requires independent custody approval. No VM power-on,
 network preflight, or Apply is part of this review.
+
+### Native paired payload rehearsal
+
+Run the existing lifecycle's checkpoint, exact-source manifest validation, and
+payload-restore functions against fresh, synthetic fixtures:
+
+    KAORI_QA_POSTGRES_IMAGE=<verified-local-PostgreSQL-image-id> \
+      bash scripts/devcontainer/native-paired-checkpoint-smoke.sh
+
+The harness uses a private internal network, two PostgreSQL fixtures, two TLS
+OpenBao processes, and temporary instance volumes; it publishes no ports and
+uses only locally cached images. Docker targeting and preconditions are test
+adapters, not a replacement for lifecycle dispatch. The restored provider must
+start initialized and sealed, retain the same cluster ID, and return KV version
+1 matching the application receipt. A newer source-only version must be
+absent. The runtime grant check, installer pending receipts, and persistent
+instance artifact must survive; transient Beat state must not. Damaged
+payloads, a different source, and replay into populated storage are refused.
+
+This qualifies logical payload capture and restore, not the full installer
+workflow. The synthetic startup version references do not prove native Proxy
+startup delivery, quiescing across actual workers, or service admission.
+Existing app-only upgrade and X300 live transition remain on HOLD.
