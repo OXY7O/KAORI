@@ -18,6 +18,7 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
 
 from app.bootstrap import ssh_credential_enrollment as enrollment
+from app.bootstrap import ssh_task_issuer as issuance
 from app.common.credential_version_proof import canonical_statement
 from app.common.secret_provider_contracts import SecretProviderError
 from app.integrations.secrets_management.secrets_pki.providers.kv2_http import KV2HTTPTransport, KV2TransportPolicy
@@ -253,9 +254,7 @@ def main() -> None:
             return
         if not hmac.compare_digest(digest, sys.argv[6]):
             raise _deny()
-        tokens = read_private_file(_BASE / 'tokens', 8200).decode('ascii').splitlines()
-        if len(tokens) != 2:
-            raise _deny()
+        issuer_token = read_private_file(_BASE / 'issuer-token', 4097).decode('ascii').removesuffix('\n')
         transport = KV2HTTPTransport(
             endpoint=enrollment.native.ENDPOINT,
             policy=KV2TransportPolicy(
@@ -264,19 +263,32 @@ def main() -> None:
                 ca_bundle_env='INTEGRATION_OPENBAO_CA_BUNDLE',
             ),
         )
-        result = enrollment.enroll_ssh_credential(
+
+        def current() -> bool:
+            return read_admission() == (review, digest)
+
+        def enroll(writer: str, verifier: str) -> enrollment.SSHEnrollmentReceipt:
+            return enrollment.enroll_ssh_credential(
+                review.scope,
+                writer_token=writer,
+                verifier_token=verifier,
+                load_payload=lambda: matching_credential(review, read_private_file(_BASE / 'credential', 16384)),
+                authority_current=current,
+                verify_existing=review.mode == 'verify',
+                transport=transport,
+            )
+
+        result = issuance.with_issued_task_tokens(
             review.scope,
-            writer_token=tokens[0],
-            verifier_token=tokens[1],
-            load_payload=lambda: matching_credential(review, read_private_file(_BASE / 'credential', 16384)),
-            authority_current=lambda: read_admission() == (review, digest),
-            verify_existing=review.mode == 'verify',
             transport=transport,
+            issuer_token=issuer_token,
+            authority_current=current,
+            run=enroll,
         )
         if result.record_id != review.scope.record_id or result.version != 1 or result.execution_authorized:
             raise _deny()
         stamp = result.created_at.isoformat(timespec='microseconds').replace('+00:00', 'Z')
-        print(f'NATIVE_SSH_READBACK=PASS version=1 tokens=retired execution=denied created_at={stamp}')
+        print(f'NATIVE_SSH_READBACK=PASS version=1 tokens=retired issuer=retired execution=denied created_at={stamp}')
     except Exception:
         raise SystemExit(str(_deny())) from None
 

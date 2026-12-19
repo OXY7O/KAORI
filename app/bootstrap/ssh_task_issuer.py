@@ -1,0 +1,165 @@
+"""Mint short-lived native SSH task tokens using an already scoped installer identity."""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import UTC, datetime
+
+from app.bootstrap import ssh_credential_enrollment as enrollment
+from app.common.secret_provider_contracts import SecretProviderError
+from app.integrations.secrets_management.secrets_pki.providers.openbao import bootstrap as native
+
+_TTL = 120
+
+
+@dataclass(frozen=True, slots=True)
+class TaskIssuerPlan:
+    name: str
+    policy: str
+    roles: dict[str, dict[str, object]]
+    policies: dict[str, str]
+
+
+def _deny() -> SecretProviderError:
+    return SecretProviderError('Exact SSH task issuer is not qualified; preserve installer evidence.')
+
+
+def issuer_plan(scope: enrollment.SSHEnrollmentScope) -> TaskIssuerPlan:
+    """Render approved ACL/role objects for the deployment control plane; never install them."""
+    policies = dict(enrollment.enrollment_policies(scope).values())
+    name = f'kaori-ssh-{scope.record_id}-issuer'
+    roles: dict[str, dict[str, object]] = {
+        policy: {
+            'allowed_policies': [policy],
+            'disallowed_policies': ['default'],
+            'orphan': False,
+            'renewable': False,
+            'token_no_default_policy': True,
+            'token_explicit_max_ttl': _TTL,
+            'token_type': 'service',
+        }
+        for policy in policies
+    }
+    policy = native._policy(
+        ('auth/token/lookup-self', ('read',)),
+        ('auth/token/revoke-self', ('update',)),
+        ('sys/policies/acl/' + name, ('read',)),
+        *((f'sys/policies/acl/{role}', ('read',)) for role in roles),
+        *((f'auth/token/roles/{role}', ('read',)) for role in roles),
+        *((f'auth/token/create/{role}', ('update',)) for role in roles),
+    )
+    return TaskIssuerPlan(name, policy, roles, policies)
+
+
+def _check_role(transport: native.KV2HTTPTransport, token: str, plan: TaskIssuerPlan, role: str) -> None:
+    current = native._data(transport, token, '/v1/auth/token/roles/' + role)
+    policy = native._data(transport, token, '/v1/sys/policies/acl/' + role)
+    if (
+        current is None
+        or current.get('name') != role
+        or policy is None
+        or not native._policy_matches(policy, plan.policies[role])
+        or any(
+            type(current.get(key)) is not type(value) or current[key] != value
+            for key, value in plan.roles[role].items()
+        )
+        or any(
+            current.get(key) not in (None, [], '')
+            for key in (
+                'allowed_policies_glob',
+                'disallowed_policies_glob',
+                'allowed_entity_aliases',
+                'token_bound_cidrs',
+                'path_suffix',
+                'token_audience',
+            )
+        )
+        or any(
+            current.get(key) not in (None, 0, False)
+            for key in ('period', 'token_period', 'token_num_uses', 'token_strictly_bind_ip')
+        )
+        or current.get('explicit_max_ttl') not in (None, 0, _TTL)
+    ):
+        raise _deny()
+
+
+def with_issued_task_tokens(
+    scope: enrollment.SSHEnrollmentScope,
+    *,
+    transport: native.KV2HTTPTransport,
+    issuer_token: str,
+    authority_current: Callable[[], bool],
+    run: Callable[[str, str], enrollment.SSHEnrollmentReceipt],
+) -> enrollment.SSHEnrollmentReceipt:
+    """Use exact non-orphan token roles, with no root or arbitrary token creation.
+
+    The custodian owns initial policy/role provisioning. The signed intake must
+    stay valid throughout the operation. An already-qualified issuer is always
+    retired; parent revocation also covers a child whose creation was ambiguous.
+    """
+    try:
+        if transport.endpoint != native.ENDPOINT or transport.namespace or not enrollment._token_format(issuer_token):
+            raise _deny()
+        plan = issuer_plan(scope)
+        native._require_current_cluster(transport, cluster_id=scope.cluster_id)
+        enrollment._qualify_token(transport, issuer_token, (plan.name, plan.policy))
+        children = []
+        try:
+            enrollment._current(scope, authority_current)
+            for role in plan.roles:
+                _check_role(transport, issuer_token, plan, role)
+            for role in plan.roles:
+                enrollment._current(scope, authority_current)
+                native._require_current_cluster(transport, cluster_id=scope.cluster_id)
+                _check_role(transport, issuer_token, plan, role)
+                remaining = int((scope.expires_at - datetime.now(UTC)).total_seconds())
+                if remaining < 1:
+                    raise _deny()
+                ttl = min(_TTL, remaining)
+                status, response = transport._request(
+                    '/v1/auth/token/create/' + role,
+                    method='POST',
+                    token=issuer_token,
+                    payload={'policies': [role], 'no_default_policy': True, 'renewable': False, 'ttl': f'{ttl}s'},
+                )
+                auth = response.get('auth')
+                if (
+                    status != 200
+                    or not isinstance(auth, dict)
+                    or auth.get('token_policies') != [role]
+                    or auth.get('identity_policies') not in (None, [])
+                    or auth.get('renewable') is not False
+                    or type(auth.get('lease_duration')) is not int
+                    or not 0 < auth['lease_duration'] <= ttl
+                ):
+                    raise _deny()
+                token = auth.get('client_token')
+                if (
+                    not isinstance(token, str)
+                    or not enrollment._token_format(token)
+                    or token in (*children, issuer_token)
+                ):
+                    raise _deny()
+                children.append(token)
+                enrollment._qualify_token(transport, token, (role, plan.policies[role]))
+                child = native._data(transport, token, '/v1/auth/token/lookup-self')
+                if child is None or child.get('orphan') is not False:
+                    raise _deny()
+            enrollment._current(scope, authority_current)
+            result = run(children[0], children[1])
+        finally:
+            enrollment._retire(transport, scope, [issuer_token])
+            if any(transport._request('/v1/auth/token/lookup-self', token=token)[0] != 403 for token in children):
+                raise _deny()
+        enrollment._current(scope, authority_current)
+        if (
+            not isinstance(result, enrollment.SSHEnrollmentReceipt)
+            or result.record_id != scope.record_id
+            or result.version != 1
+            or result.execution_authorized is not False
+        ):
+            raise _deny()
+        return result
+    except Exception:
+        raise _deny() from None

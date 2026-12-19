@@ -19,6 +19,7 @@ from app.bootstrap.ssh_credential_enrollment import (
     enroll_ssh_credential,
     enrollment_policies,
 )
+from app.bootstrap.ssh_task_issuer import issuer_plan
 from app.common.secret_provider_contracts import SecretProviderError
 from app.integrations.secrets_management.secrets_pki.providers.kv2_http import KV2HTTPTransport, KV2TransportPolicy
 from app.integrations.secrets_management.secrets_pki.providers.kv2_metadata import collect_kv2_metadata_with_token
@@ -180,15 +181,20 @@ with (
         trust=trust,
         now=now,
     )
-    scoped = enrollment_policies(SSHEnrollmentScope(cluster, record_id, now + timedelta(seconds=150)))
-    for policy_name, acl in scoped.values():
+    scope = SSHEnrollmentScope(cluster, record_id, now + timedelta(seconds=150))
+    plan = issuer_plan(scope)
+    for policy_name, acl in (plan.policies | {plan.name: plan.policy}).items():
         request('PUT', 'sys/policies/acl/' + policy_name, {'policy': acl})
-    writer, verifier = [token(scoped[operation][0]) for operation in ('writer', 'verifier')]
+    for role, config in plan.roles.items():
+        request('POST', 'auth/token/roles/' + role, config)
+    broker = token(plan.name)
+    request('GET', 'kaori-automation/data/ssh-enrollment/' + record_id, token=broker, statuses=(403,))
+    request('POST', 'auth/token/create', {'policies': ['root']}, token=broker, statuses=(403,))
     for name, raw in {
         'admission.json': packet,
         'reviewer.pub': reviewer_pin,
         'custodian.pub': custody_pin,
-        'tokens': (writer + '\n' + verifier + '\n').encode(),
+        'issuer-token': (broker + '\n').encode(),
         'credential': payload['private_key'].encode(),
     }.items():
         with (intake / name).open('xb') as file:
@@ -205,11 +211,10 @@ with (
         sys.argv = ['ssh_native_enrollment', 'enroll', target, source, release, cluster, admitted_digest]
         installer.main()
     result, stamp = output.getvalue().strip().split(' created_at=')
-    assert result == 'NATIVE_SSH_READBACK=PASS version=1 tokens=retired execution=denied'
+    assert result == 'NATIVE_SSH_READBACK=PASS version=1 tokens=retired issuer=retired execution=denied'
     assert datetime.fromisoformat(stamp).utcoffset() == timedelta(0)
-    for used in (writer, verifier):
-        request('GET', 'auth/token/lookup-self', token=used, statuses=(403,))
-    print('PASS: signed native installer intake, exact key, verified version and retired task identities')
+    request('GET', 'auth/token/lookup-self', token=broker, statuses=(403,))
+    print('PASS: signed installer intake and delegated token roles; parent and task identities retired')
 
     name, acl = ssh_inventory.enrolled_metadata_policy()
     request('PUT', 'sys/policies/acl/' + name, {'policy': acl})

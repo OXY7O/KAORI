@@ -34,21 +34,38 @@ decision and cannot substitute for either enrollment signature. No active
 X300 signer assignment, live packet issuance, task identity provisioning
 or real credential import is established by isolated qualification.
 
-The independently authorized credential and two disposable task tokens are
-consumed from a root-owned temporary intake on tmpfs. No token or private key
-is accepted in arguments, environment variables, web input or receipt.
-Admission, tokens and key are mounted read-only into the operator job. Approval
-is checked before reading key material and again before the provider operation.
-The writer can only create the one approved credential record; the verifier
-can only read its exact material and metadata. The installer does not mint
-these tokens, provision the authority pin, or create a metadata-scope grant;
-those remain deployment-owned, independently approved steps. Do not borrow
-the inventory publisher's credentials.
+The independently authorized credential and a short-lived scoped issuer
+identity are consumed from a root-owned temporary intake on tmpfs. The
+installer does not take separate writer and verifier tokens from the
+operator. After rechecking both approvals, it validates the issuer ACL
+and the two exact native token roles, then obtains task tokens in memory.
+The issuer cannot read material, write a policy or role, or use the generic
+token-create endpoint. It may only issue children through the exact writer
+and verifier roles for the signed record.
+
+The task tokens are non-renewable, are never orphaned from the issuer, and
+are bounded to at most two minutes and the remaining signed validity.
+On failure, self-revocation of the qualified parent also invalidates any
+child that was created but not delivered. The installer verifies that the
+issued tokens and parent can no longer authenticate before reporting
+success. This uses the provider's existing [token role and parent lifecycle](https://openbao.org/docs/api/auth/token/#createupdate-token-role).
+
+The writer can only create the one approved credential record; the
+verifier can only read its exact material and metadata. No token or
+private key is accepted in arguments, environment variables, web input,
+or receipt. The intake is mounted read-only in the operator job and key
+material is not loaded before the approval and task identities qualify.
+
+Provisioning the exact issuer policy and token roles remains a task for
+the independently authorized deployment control plane, using the
+`issuer_plan` contract. The installer does not turn an existing root,
+inventory publisher, or human operator token into that issuer. The
+metadata-collection identity and user metadata scope remain independent.
 
 A pending marker after any uncertain outcome is intentionally retained. Do
 not clear it and retry the write; reconcile OpenBao audit and exact version
 readback through the deployment custodian first. A success receipt proves
-version 1 and verified revocation of the two task tokens, not worker access.
+version 1 and verified revocation of the task tokens and issuer, not worker access.
 
 The focused tests and disposable native smoke cover the command's approval
 validation and provider effects. They do not show a built or admitted release

@@ -36,8 +36,8 @@ services:
         bind:
           create_host_path: false
       - type: bind
-        source: ${KAORI_SSH_INTAKE:?Supply private installer intake}/tokens
-        target: /run/kaori/ssh-enrollment/tokens
+        source: ${KAORI_SSH_INTAKE:?Supply private installer intake}/issuer-token
+        target: /run/kaori/ssh-enrollment/issuer-token
         read_only: true
         bind:
           create_host_path: false
