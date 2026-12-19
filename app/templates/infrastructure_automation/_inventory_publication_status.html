@@ -35,6 +35,16 @@
             {% endif %}
         </div>
     </div>
+    {% if parser_fingerprint %}
+        <form method="post"
+              action="{{ url_for('platform_operations.infrastructure_automation_plan.inventory_parser_review', connection_id=connection_id) }}"
+              class="flex items-center justify-between gap-3 bg-surface-subtle px-4 py-3">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <input type="hidden" name="fingerprint" value="{{ parser_fingerprint }}">
+            <p class="text-xs text-content-secondary">Validate the stored inventory offline without contacting hosts.</p>
+            <button type="submit" class="{{ action_button.classes('primary') }} shrink-0">Verify Ansible Inventory</button>
+        </form>
+    {% endif %}
     {% if publish_review_id %}
         <form method="post"
               action="{{ url_for('platform_operations.infrastructure_automation_plan.publish_inventory_configuration', connection_id=connection_id) }}"

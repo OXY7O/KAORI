@@ -26,6 +26,10 @@ from app.infrastructure_automation.host_enrollment import get_enrollment_connect
 from app.infrastructure_automation.issuer_setup_review import record_setup_review, setup_review_posture
 from app.infrastructure_automation.kubernetes import inventory_publication_handoff
 from app.infrastructure_automation.kubernetes.inventory_document import is_source_only_inventory_preparation
+from app.infrastructure_automation.kubernetes.inventory_parser_job import (
+    dispatch_inventory_parser_review,
+    parser_review_enabled,
+)
 from app.infrastructure_automation.kubernetes.inventory_publication_audit import (
     dispatch_inventory_approval,
     inventory_review_status,
@@ -215,6 +219,7 @@ def inventory_publication_status(connection_id: int) -> ResponseReturnValue:
     receipt_matches_review = False
     reviewed_snapshot_needs_publish = False
     parser_verified = False
+    parser_fingerprint = None
     actor_id = int(current_user.id)
     try:
         snapshot = inventory_review_status_inputs(connection_id, viewer_id=actor_id)
@@ -224,6 +229,13 @@ def inventory_publication_status(connection_id: int) -> ResponseReturnValue:
             status = inventory_review_status(intent, viewer_id=actor_id, expected_event_id=event_id)
         receipt = committed_inventory_receipt_review(connection)
         receipt_state, parser_verified = receipt.state, receipt.parser_verified
+        if (
+            parser_review_enabled()
+            and receipt_state == 'parser_unchecked'
+            and receipt.provider_label == 'OpenBao'
+            and current_user.has_permission('jobs.execute')
+        ):
+            parser_fingerprint = receipt.fingerprint
         if status == 'reviewed' and snapshot is not None:
             expected = _current_publish_fingerprint(connection_id, actor_id, snapshot[0])
             receipt_matches_review = (
@@ -252,6 +264,54 @@ def inventory_publication_status(connection_id: int) -> ResponseReturnValue:
         reviewed_snapshot_needs_publish=reviewed_snapshot_needs_publish,
         connection_id=connection_id,
         publish_review_id=publish_review_id,
+        parser_fingerprint=parser_fingerprint,
+    )
+
+
+@bp.post('/<int:connection_id>/inventory-parser-review')
+@permission_required('integrations.manage')
+@permission_required('inventory.view')
+@permission_required('jobs.execute')
+def inventory_parser_review(connection_id: int) -> ResponseReturnValue:
+    """Queue offline validation of the exact committed receipt, never remote work."""
+    if not local_security_review_enabled() or not parser_review_enabled():
+        abort(404)
+    if not login_fresh() or not has_recent_kaori_admission(current_user, now=datetime.now(UTC)):
+        abort(403)
+    if (
+        request.mimetype != 'application/x-www-form-urlencoded'
+        or not 0 < (request.content_length or 0) <= 512
+        or set(request.form) != {'csrf_token', 'fingerprint'}
+        or any(len(request.form.getlist(key)) != 1 for key in request.form)
+        or re.fullmatch(r'[a-f0-9]{64}', request.form['fingerprint']) is None
+    ):
+        abort(400)
+    try:
+        validate_csrf(request.form['csrf_token'])
+    except ValidationError:
+        abort(400)
+    connection = get_enrollment_connection(connection_id)
+    if connection is None or not is_source_only_inventory_preparation(connection):
+        abort(404)
+    try:
+        _, created = dispatch_inventory_parser_review(
+            connection, fingerprint=request.form['fingerprint'], actor_id=int(current_user.id)
+        )
+        queue_transient_feedback(
+            status='info',
+            title='Inventory parser review queued' if created else 'Matching inventory parser review already exists',
+            message='Open Publication Status to check the result. No hosts will be contacted.',
+        )
+    except (JobWorkerUnavailable, SQLAlchemyError, ValueError, Conflict):
+        db.session.rollback()
+        queue_transient_feedback(
+            status='warning',
+            title='Inventory parser review unavailable',
+            message='Check the inventory receipt and dedicated automation worker before retrying.',
+        )
+    return redirect(
+        url_for('platform_operations.infrastructure_automation.index', tab='inventory', connection_id=connection_id),
+        code=303,
     )
 
 
@@ -299,9 +359,7 @@ def publish_inventory_configuration(connection_id: int) -> ResponseReturnValue:
                 current = get_enrollment_connection(connection_id)
                 if current is not None:
                     receipt = committed_inventory_receipt_review(current)
-                    confirmed = (
-                        receipt.state in _COMMITTED_INVENTORY_RECEIPTS and receipt.fingerprint == expected
-                    )
+                    confirmed = receipt.state in _COMMITTED_INVENTORY_RECEIPTS and receipt.fingerprint == expected
     except (OSError, ValueError, SQLAlchemyError, SecretProviderError):
         confirmed = False
     finally:

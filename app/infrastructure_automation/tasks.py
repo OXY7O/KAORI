@@ -224,3 +224,53 @@ def materialize_remote_preflight_review(self: Any, *, connection_id: int, job_ex
     return run_remote_preflight_review(
         job_id=job_execution_id, task_id=task_id, connection_id=connection_id, worker_identity=worker
     )
+
+
+@shared_task(
+    name='app.infrastructure_automation.tasks.verify_committed_kubespray_inventory_parser',
+    bind=True,
+    acks_late=True,
+    reject_on_worker_lost=True,
+)
+def verify_committed_kubespray_inventory_parser(
+    self: Any, *, connection_id: int, fingerprint: str, job_execution_id: int
+) -> dict[str, str]:
+    """Parse the historical readback without any SSH, Runner, or provider request."""
+    from app.infrastructure_automation.kubernetes.inventory_parser_job import (
+        PARSER_OPERATION,
+        commit_inventory_parser_review,
+        parser_parameters,
+        parser_review_enabled,
+        qualifies_parser_job,
+    )
+
+    task_id = str(self.request.id or '')
+    if not parser_review_enabled() or type(job_execution_id) is not int or job_execution_id < 1:
+        return {'status': 'blocked'}
+    try:
+        params = parser_parameters(fingerprint)
+        row = db.session.get(JobExecution, job_execution_id)
+        if not qualifies_parser_job(row, connection_id, fingerprint, task_id):
+            return {'status': 'blocked'}
+    except ValueError:
+        return {'status': 'blocked'}
+    finally:
+        db.session.rollback()
+    context = JobExecutionContext(task_id=task_id, job_execution_id=job_execution_id)
+    try:
+        context.start(message='Checking the exact stored inventory with the offline Ansible parser', stage='validation')
+        context.checkpoint(message='Checking current snapshot and requester access', stage='validation')
+        commit_inventory_parser_review(
+            job_execution_id=job_execution_id, task_id=task_id, connection_id=connection_id, fingerprint=fingerprint
+        )
+        context.succeed(result_summary=params, result_type=PARSER_OPERATION)
+        return {'status': 'succeeded'}
+    except JobExecutionUnavailable:
+        return {'status': 'blocked'}
+    except JobCancellationRequested:
+        context.canceled(message='Offline inventory parser review canceled before evidence commit.')
+        return {'status': 'canceled'}
+    except Exception:
+        db.session.rollback()
+        context.fail('Offline inventory parser review did not qualify.', error_code='inventory_parser_unqualified')
+        return {'status': 'failed'}
