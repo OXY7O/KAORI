@@ -239,12 +239,13 @@ def test_portable_development_activation_rejects_topology_drift(drift):
 
 def test_worker_artifact_candidate_is_read_only_and_distinguishes_digest_authority() -> None:
     workflow = (ROOT / '.github/workflows/ansible-worker-preflight.yml').read_text(encoding='utf-8')
-    artifact_job = workflow.split('  automation-worker-image:', 1)[1].split('  native-linux-facts:', 1)[0]
+    artifact_job = workflow.split('  automation-worker-image:', 1)[1].split('  publish-worker-image:', 1)[0]
+    read_only_workflow = workflow.split('  publish-worker-image:', 1)[0] + workflow.split('  native-linux-facts:', 1)[1]
     assert '      - kaori/issue-6394-worker-artifact-qualification' in workflow
     assert 'permissions:\n  contents: read' in workflow
-    assert 'packages: write' not in workflow
-    assert 'id-token: write' not in workflow
-    assert 'docker push' not in workflow
+    assert 'packages: write' not in read_only_workflow
+    assert 'id-token: write' not in read_only_workflow
+    assert 'docker push' not in read_only_workflow
     assert 'ref: 63db48309cbb6d261c27cf54f60bfe885a21f770' in artifact_job
     assert 'org.opencontainers.image.revision=$GITHUB_SHA' in artifact_job
     assert 'docker save "$image" | gzip -n > worker-image.tar.gz' in artifact_job
@@ -275,9 +276,23 @@ def test_bundled_worker_draft_scan_does_not_upload_or_publish() -> None:
     assert '      - kaori/issue-6394-bundled-worker-review' in workflow
     scan = workflow.split('      - name: Scan qualified worker image and generate SPDX SBOM', 1)[1]
     scan, remaining = scan.split('      - name: Retain exact tested worker image', 1)
-    assert ref in scan and '--format spdx-json' in scan and '--exit-code 1' in scan
+    assert ref in scan and '--format spdx-json' in scan and '--exit-code 10' in scan
     assert 'SPDX SBOM SHA-256:' in scan
-    upload = remaining.split('  native-linux-facts:', 1)[0]
+    upload = remaining.split('  publish-worker-image:', 1)[0]
     assert ref not in upload
     assert upload.count("github.ref == 'refs/heads/kaori/issue-6394-worker-artifact-qualification'") == 2
-    assert 'docker push' not in workflow and 'id-token: write' not in workflow and 'packages: write' not in workflow
+
+
+def test_worker_publisher_is_separately_gated_on_the_official_build_branch() -> None:
+    workflow = (ROOT / '.github/workflows/ansible-worker-preflight.yml').read_text(encoding='utf-8')
+    job = workflow.split('  publish-worker-image:', 1)[1].split('  native-linux-facts:', 1)[0]
+    assert "github.repository == 'OXY7O/KAORI'" in job
+    assert "github.event_name == 'push'" in job
+    assert "github.ref == 'refs/heads/kaori/worker-image-build'" in job
+    assert "contains(github.event.head_commit.message, '[request-worker-publish]')" in job
+    assert 'needs: automation-worker-image' in job
+    assert 'environment: worker-public-publish' in job
+    assert 'WORKER_PACKAGE: ghcr.io/oxy7o/kaori-automation-worker' in job
+    assert job.index('Scan qualified worker image') < job.index('docker push')
+    assert job.index('docker push') < job.index('Verify signature and both attestations')
+    assert 'actions/upload-artifact' not in job
