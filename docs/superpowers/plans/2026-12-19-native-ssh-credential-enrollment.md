@@ -36,3 +36,29 @@ uncertain outcomes. Qualification uses synthetic signed intake and transient
 tokens on a disposable OpenBao only. The independent custody producer and
 metadata collection/UI scope remain follow-on integration; no actual
 credential was used. See [the installer contract](../../../deploy/server/secret-store/SSH_ENROLLMENT.md).
+
+## X300 handoff: installed source differs from the isolated recovery candidate
+
+The X300 trial records install source `9bf54f6c07dcd00d5dc3c591569ce36a6e74971b`.
+The isolated working installer candidate is
+`f3a438ac6634afe56fda803fa2c52a2e65c34b04`. Git ancestry and unchanged
+Alembic files are not enough: the existing source-only guard correctly refuses
+this pair. The candidate changes deployment tooling and the PostgreSQL runtime
+grant contract; it is not an ordinary editor refresh or a supported app-only
+upgrade. Do not add a portable anchor, rewrite the installed source receipt,
+or reuse inventory-publisher approval to force admission.
+
+The PostgreSQL grant delta from `dabe9a543` makes audit batches and consent
+records append-only for the runtime role. A fresh network-disabled PostgreSQL
+fixture, with synthetic records and no real volumes, showed the base grant
+allowed UPDATE/DELETE; the candidate allowed SELECT/INSERT only on both
+tables. The original test rows and migration marker remained unchanged.
+This establishes the required authorization difference; it does not establish
+the state of the active X300 PostgreSQL.
+
+Continue by qualifying the exact deployment transition on disposable state,
+including read-only checks for the expected schema, effective grants, and
+preserved inventory/parser evidence. Separate admission is required for any
+live transition or privilege refresh. Only after installer admission and
+independent approval of the actual record may a custodian enroll the real key.
+No VM access, host binding, or execution admission is implied by either step.

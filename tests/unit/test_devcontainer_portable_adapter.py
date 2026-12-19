@@ -795,7 +795,10 @@ def test_portable_native_observation_exact_blob_boundary(old_mode, old_blob, new
     assert result.returncode == expected
 
 
-@pytest.mark.parametrize('storage_drift', [None, 'compose.yml', '.devcontainer/compose.fresh-native.yml'])
+@pytest.mark.parametrize(
+    'storage_drift',
+    [None, 'compose.yml', '.devcontainer/compose.fresh-native.yml', 'scripts/devcontainer/grant_postgres_runtime.sql'],
+)
 def test_historical_portable_transition_requires_exact_reviewed_anchor(tmp_path, storage_drift):
     root = tmp_path / 'checkout'
     root.mkdir()
@@ -822,10 +825,12 @@ def test_historical_portable_transition_requires_exact_reviewed_anchor(tmp_path,
     installed = commit('installed')
     (root / 'Dockerfile').write_text('reviewed app image')
     if storage_drift:
-        (root / storage_drift).write_text('changed storage')
+        changed = root / storage_drift
+        changed.parent.mkdir(parents=True, exist_ok=True)
+        changed.write_text('changed storage')
     anchor = commit('reviewed anchor')
     policy = root / 'scripts/devcontainer/portable-source-transitions.tsv'
-    policy.parent.mkdir(parents=True)
+    policy.parent.mkdir(parents=True, exist_ok=True)
     policy.write_text(f'{installed} {anchor}\n')
     current = commit('exact transition policy')
     script = ROOT / 'scripts/devcontainer/fresh-common.sh'
@@ -851,7 +856,12 @@ def test_historical_portable_transition_requires_exact_reviewed_anchor(tmp_path,
         ).returncode
 
     if storage_drift:
+        original_marker = state / 'installed-source'
+        original_marker.write_text(installed + '\n')
         assert probe('portable_editor_source_compatible') != 0
+        assert probe('record_portable_editor_source') != 0
+        assert original_marker.read_text() == installed + '\n'
+        assert not (state / 'portable-editor-source').exists()
         return
 
     assert probe('portable_editor_source_compatible') == 0
