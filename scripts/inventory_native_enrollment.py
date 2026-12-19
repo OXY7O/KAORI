@@ -8,6 +8,7 @@ import re
 import stat
 import sys
 from datetime import UTC, datetime, timedelta
+from hashlib import sha256
 
 from app.bootstrap import inventory_publisher_operator as operator
 from app.common.secret_provider_contracts import SecretProviderError
@@ -78,6 +79,54 @@ def parse_admission(
         return reference, keys[0]
     except (AttributeError, IndexError, KeyError, TypeError, ValueError):
         raise _deny() from None
+
+
+def verify_completed_local_enrollment(
+    raw: bytes,
+    receipt: bytes,
+    *,
+    target: str,
+    source: str,
+    original_image: str,
+    cluster: str,
+    recorded_at: datetime,
+    now: datetime,
+    pending: bool,
+) -> tuple[InventoryStoreReference, str]:
+    """Verify past recovery evidence; this never admits a new publisher or a publication.
+
+    The caller must have independently checked the installation's state directory,
+    receipt ownership and absence of links, and held its lifecycle lock. The
+    recorded timestamp is when the installer opened the completed transaction,
+    not a substitute for the current time of any future operation.
+    """
+    if (
+        pending is not False
+        or type(raw) is not bytes
+        or not 0 < len(raw) <= _MAX_ADMISSION
+        or not raw.isascii()
+        or not isinstance(recorded_at, datetime)
+        or not isinstance(now, datetime)
+        or recorded_at.utcoffset() != timedelta(0)
+        or now.utcoffset() != timedelta(0)
+        or recorded_at > now
+        or not isinstance(source, str)
+        or re.fullmatch(r'[a-f0-9]{40}', source) is None
+        or not isinstance(cluster, str)
+        or re.fullmatch(r'[a-f0-9-]{36}', cluster) is None
+    ):
+        raise _deny()
+    if receipt != f'{cluster} {source} {sha256(raw).hexdigest()}\n'.encode('ascii'):
+        raise _deny()
+    return parse_admission(
+        raw.decode('ascii'),
+        target=target,
+        source=source,
+        image=original_image,
+        cluster=cluster,
+        now=recorded_at,
+        local=True,
+    )
 
 
 def run_enrollment(

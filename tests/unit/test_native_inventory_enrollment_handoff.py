@@ -305,3 +305,48 @@ def test_local_enrollment_binds_separate_schema_and_immutable_workspace_image(pu
         runner.parse_admission(json.dumps(packet | {'image': 'latest'}), **(args | {'image': 'latest'}), local=True)
     assert recovery.recovery_target('', target, 'recover-inventory-publisher') == target
     assert recovery.recovery_target(TARGET, target, 'recover-inventory-publisher') is None
+
+
+@pytest.mark.parametrize('case', ['complete', 'pending', 'changed', 'wrong_image', 'late', 'future'])
+def test_completed_local_enrollment_is_only_historical_evidence(public_key, case):
+    from hashlib import sha256
+
+    from scripts.inventory_native_enrollment import parse_admission, verify_completed_local_enrollment
+
+    target = 'kaori-dev-fresh-x300-publish2'
+    image = 'sha256:' + 'b' * 64
+    completed = NOW + timedelta(minutes=1)
+    observed = NOW + timedelta(hours=1)
+    envelope = _envelope(public_key) | {
+        'schema': 'kaori.inventory.publisher.local_admission.v1',
+        'target': target,
+        'image': image,
+    }
+    raw = json.dumps(envelope).encode('ascii')
+    receipt = f'{CLUSTER} {SHA} {sha256(raw).hexdigest()}\n'.encode('ascii')
+    if case == 'changed':
+        raw += b' '
+    if case == 'wrong_image':
+        image = 'sha256:' + 'd' * 64
+    if case == 'late':
+        completed = NOW + timedelta(minutes=11)
+    if case == 'future':
+        completed, observed = NOW + timedelta(minutes=2), NOW + timedelta(minutes=1)
+    args = dict(
+        target=target,
+        source=SHA,
+        original_image=image,
+        cluster=CLUSTER,
+        recorded_at=completed,
+        now=observed,
+        pending=case == 'pending',
+    )
+    if case == 'complete':
+        assert verify_completed_local_enrollment(raw, receipt, **args) == (REF, public_key)
+        with pytest.raises(ValueError, match='expired'):
+            parse_admission(
+                raw.decode(), target=target, source=SHA, image=image, cluster=CLUSTER, now=observed, local=True
+            )
+    else:
+        with pytest.raises(ValueError):
+            verify_completed_local_enrollment(raw, receipt, **args)
