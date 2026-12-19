@@ -24,3 +24,43 @@ References: [#5204](https://github.com/OXY7O/KAORI/issues/5204), [#6403](https:/
 - Isolated native provider: qualified credential is created once, readback matches version, a repeat introduces no new version, temporary token no longer works, and the metadata identity cannot read secret data.
 - KAORI UI: the reference is invisible without independently approved metadata scope; afterward the approved reference can be linked to three existing host revisions. The prior inventory receipt and parser result remain unchanged.
 - The work does not finish with this design or with synthetic tests. Record live enrollment and independent trust separately. No automatic SSH, toggling execution, or Apply.
+
+## Existing X300 transition boundary
+
+Read-only reconciliation of the X300 trial found recorded source
+`9bf54f6c07dcd00d5dc3c591569ce36a6e74971b` and candidate
+`cff3e000825380615e88d3915aa25ee954549452`. The native recovery
+receipt file exists (its validity was not assumed). The checkpoint pointer,
+SSH approval packet and both public signer pins are absent. The checkout
+is clean and the existing portable source guard refuses the pair. No
+approval can be issued before the actual deployment source and workspace
+image are known; signing against the old image would require repeating it.
+
+### Deployment qualification before a live maintenance decision
+
+1. Preserve the accepted inventory and parser receipts. Candidate review
+   binds the exact installed source, candidate source, published worker
+   digest, target project, and exact workspace/publisher image identities.
+   Component smoke tests do not constitute that binding.
+2. The first live authorization, when a supported maintenance procedure
+   is ready, is only to drain services and capture a paired checkpoint
+   using the installed source. The publisher is a separately admitted
+   service. Prove its quiescence and preserve attempt evidence;
+   don't start maintenance on the existing trial until the procedure
+   can return the source to service if capture fails.
+3. Preserve the source receipt and native rollback point independently of
+   the new candidate. Existing restore requires the exact checkpoint
+   revision, and the normal upgrade command expressly rejects deployment
+   and grant changes. A separate installer transition is required. Its
+   acceptance is a disposable, supported same-identity transition that
+   verifies schema, runtime grants, Native Proxy startup material,
+   readiness, committed inventory/parser continuity, and a working
+   rollback, with only one instance active for the provider.
+4. Only after a live transition decision and verified installed runtime,
+   prepare the exact-target SSH admission packet. No custodian private
+   material in chat. Metadata collection and the three host bindings come
+   before requesting VM power-on for read-only preflight. Do not reuse this
+   review as Apply authority.
+
+The fastest current engineering route is to qualify this installer
+transition, **not** reset X300, force an editor refresh, or repeat Publish.
