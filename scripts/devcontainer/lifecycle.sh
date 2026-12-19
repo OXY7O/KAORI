@@ -92,6 +92,7 @@ else
   flock -n 9 || abort 'another lifecycle command is active'
 fi
 compose=(bash "$root/scripts/devcontainer/fresh-compose.sh" "$project")
+source "$root/scripts/devcontainer/local-recovery-bootstrap.sh"
 workers=(inventory-worker registry-security-worker maintenance-worker runtime-worker validation-worker
   analytics-worker reports-worker forecasting-worker resolver-execution-worker resolver-maintenance-worker beat)
 writers=(workspace "${workers[@]}" db-first-run db-bootstrap secret-store)
@@ -614,14 +615,20 @@ except Exception:
         *) abort 'unexpected administrator state' ;;
       esac
       verify_app
+      enroll_local_recovery_operator
+      prove_local_install_recovery
       qualify_native_checkpoint_material native_proxy
       start_native_proxy native-registration-proxy
       printf '%s\n' "$bootstrap_root" | "${compose[@]}" run --rm --no-deps -T native-registration bootstrap-secret-store --apply --cluster-id "$cluster_id" --installer-stdin --enroll-native-proxy
       wait_registration_proxy
-      printf '%s\n' "$bootstrap_root" | "${compose[@]}" run --rm --no-deps -T native-registration bootstrap-secret-store --apply --cluster-id "$cluster_id" --installer-stdin --native-proxy
+      retirement_result=$(printf '%s\n' "$bootstrap_root" | "${compose[@]}" run --rm --no-deps -T native-registration bootstrap-secret-store --apply --cluster-id "$cluster_id" --installer-stdin --native-proxy)
       unset bootstrap_root
+      grep -Fxq 'ROOT_TOKEN_RETIREMENT=PASS' <<< "$retirement_result" &&
+        grep -Fxq 'REGISTRATION_AUTH_METHOD=native_proxy' <<< "$retirement_result" ||
+        abort 'initial root retirement not confirmed; preserve installation and recovery custody'
       stop_native_proxy native-registration-proxy
       verify_registration
+      prove_local_install_recovery
       printf "%s\n" "$cluster_id" > "$state/cluster-id"
       printf "%s\n" "$source_sha" > "$state/installed-source"
       cli_evidence 'Database and administrator prepared; complete service startup and first login' 'FRESH_NATIVE_BOOTSTRAP=PASS; resume and complete first login/UAT.'

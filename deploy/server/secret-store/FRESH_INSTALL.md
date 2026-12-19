@@ -75,6 +75,23 @@ fresh=(bash scripts/devcontainer/fresh-compose.sh kaori-dev-fresh-native01)
 "${fresh[@]}" exec secret-store sh
 ```
 
+### Guided local installer and OpenBao recovery access
+
+For a genuinely new Dev Container target, the guided local installer asks the
+designated custodian to choose a dedicated OpenBao recovery password. This is
+not the KAORI administrator password. Keep it in approved custody separately
+from the five unseal shares. The installer passes bootstrap authority directly
+to an isolated operator job in memory, and verifies the recovery account with
+three of the five original shares before and after retiring the initial root.
+The installer writes its completion receipt only after both checks succeed.
+There is no persistent root token and no routine provider token to copy.
+
+This fresh bootstrap step does not modify an existing OpenBao, install an
+inventory publisher, or admit SSH/Apply. If a bootstrap step fails, preserve
+the target and custody; do not initialize again or replay a partial attempt.
+The existing install's lack of recovery credentials is not repaired by
+reopening the Dev Container.
+
 Use the native init/unseal and recovery custody procedure in [DEVCONTAINER.md](DEVCONTAINER.md). The installer already copies the approved HCL with declarative `audit "file" "kaori-operator"`, path `/openbao/audit/audit.jsonl` and non-raw logging. Do not run `bao audit enable`: OpenBao 2.7.3 rejects API audit management under this configuration. Canonical bootstrap verifies the exact device automatically; use `bao audit list` only for privileged diagnosis. Independently observe the new cluster UUID; do not paste credentials, root token or unseal shares into tickets or chat. Then exit the provider shell and run:
 
 ```bash

@@ -842,11 +842,27 @@ def installer_handoff(stream: TextIO, target: str) -> tuple[str, str]:
     return root, password
 
 
+def recovery_target(server: str, local: str, action: str) -> str | None:
+    """Keep local installer custody separate from server and recovery actions."""
+    if local:
+        if (
+            not server
+            and re.fullmatch(r'kaori-dev-fresh-[a-z0-9][a-z0-9-]{0,23}', local)
+            and action in {'enroll-installer-stdin', 'verify-install-recovery'}
+        ):
+            return local
+        return None
+    if re.fullmatch(r'kaori-app-[a-z0-9]+(?:-[a-z0-9]+)*', server):
+        return server
+    return None
+
+
 def main() -> None:
     stage = 'recovery command validation'
     try:
         require(len(sys.argv) in (3, 7, 8, 9))
         action, cluster_id = sys.argv[1:3]
+        requested_action = action
         install_proof = action == 'verify-install-recovery'
         if install_proof:
             action = 'verify-recovery'
@@ -897,10 +913,11 @@ def main() -> None:
         else:
             require(sys.stdin.isatty() and sys.stdout.isatty())
         stage = 'isolated recovery environment validation'
+        local_target = os.getenv('KAORI_LOCAL_RECOVERY_TARGET', '')
+        target = recovery_target(os.getenv('KAORI_SERVER_NATIVE_TARGET', ''), local_target, requested_action)
         require(
             os.getenv('APP_ENV') == 'production'
-            and re.fullmatch(r'kaori-app-[a-z0-9]+(?:-[a-z0-9]+)*', os.getenv('KAORI_SERVER_NATIVE_TARGET', ''))
-            is not None
+            and target is not None
             and os.getenv(OpenBaoClient.allowed_origins_env) == 'https://secret-store:8200'
             and os.getenv(OpenBaoClient.ca_bundle_env) == '/run/kaori/operator-ca.crt'
             and not any(
@@ -916,9 +933,9 @@ def main() -> None:
                 )
             )
         )
-        target = os.environ['KAORI_SERVER_NATIVE_TARGET']
+        assert target is not None
         if install_proof:
-            require(target.startswith('kaori-app-uat-') or target == 'kaori-app-cloud')
+            require(bool(local_target) or target.startswith('kaori-app-uat-') or target == 'kaori-app-cloud')
             print(f'Installation recovery verification: {target.removeprefix("kaori-app-uat-")}', flush=True)
         elif not installer:
             confirm_recovery_input(target, 'Confirm the application instance for this recovery operation.')

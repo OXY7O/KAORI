@@ -24,6 +24,26 @@ if [[ "$1" = editor-config ]]; then
   export KAORI_PORTABLE_EDITOR=1
   set -- config --no-env-resolution --format json
 fi
+# Recovery operator overlay is selected only for the two bootstrap actions.
+# Ordinary editor projections, lifecycle starts and service builds never load it.
+recovery_overlay=()
+if [[ "$1" = local-recovery-bootstrap ]]; then
+  [[ $# = 3 && "$3" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]] ||
+    abort 'exact recovery bootstrap action and cluster required'
+  [[ "$(readlink -- "/proc/$$/fd/8")" = "$HOME/.kaori-dev/fresh/lifecycle.lock" &&
+     "$(readlink -- "/proc/$$/fd/9")" = "$state/lifecycle.lock" ]] &&
+    flock -n 8 && flock -n 9 || abort 'bound lifecycle locks required for recovery bootstrap'
+  recovery_overlay=(-f "$root/scripts/devcontainer/recovery-operator.compose.yml")
+  tty_args=()
+  case "$2" in
+    enroll-installer-stdin) tty_args=(-T) ;;
+    verify-install-recovery) [[ -t 0 && -t 1 ]] || abort 'private recovery terminal required' ;;
+    *) abort 'unsupported local recovery action' ;;
+  esac
+  [[ ! -e "$state/installed-source" && ! -L "$state/installed-source" && -f "$state/native-schema-ready" &&
+     ! -L "$state/native-schema-ready" ]] || abort 'fresh local bootstrap required for recovery enrollment'
+  set -- run --rm --no-deps --pull never "${tty_args[@]}" native-local-recovery-operator "$2" "$3"
+fi
 # Reject Compose global flags that could escape the reviewed target.
 case "$1" in
   ps|exec|logs|config|up|stop|restart|run|start) ;;
@@ -101,4 +121,4 @@ docker_local compose --project-directory "$root" --env-file "$root/.env" \
   -f "$root/.devcontainer/compose.secret-store.yml" \
   -f "$root/.devcontainer/compose.fresh-openbao.yml" \
   -f "$root/.devcontainer/compose.fresh-native.yml" \
-  "${profile[@]}" "$@"
+  "${recovery_overlay[@]}" "${profile[@]}" "$@"
