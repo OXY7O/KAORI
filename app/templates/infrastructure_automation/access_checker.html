@@ -17,6 +17,27 @@
                 </div>
             </div>
         </section>
+        {% if metadata_rows %}
+            <section class="{{ table_ui.block_classes() }}" aria-label="OpenBao metadata visibility">
+                <div class="space-y-3 px-5 py-4">
+                    <h2 class="text-base font-semibold text-content-primary">OpenBao Metadata Review</h2>
+                    <p class="text-sm text-content-secondary">Approve 15-minute visibility of references only. SSH trust and execution stay separate.</p>
+                    {% for row in metadata_rows %}
+                        <div class="flex flex-wrap items-center justify-between gap-2">
+                            <p class="text-sm text-content-primary">{{ row.username }} · Expires {{ row.effective_until }}</p>
+                            {% if fresh %}
+                                <form method="post"
+                                      action="{{ url_for('platform_operations.infrastructure_automation_hosts.approve_metadata_review', connection_id=connection.id, policy_id=row.id) }}">
+                                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                                    <input type="hidden" name="revision" value="{{ row.revision_number }}">
+                                    <button type="submit" class="{{ action_button.classes('secondary') }}">Approve Metadata Visibility</button>
+                                </form>
+                            {% endif %}
+                        </div>
+                    {% endfor %}
+                </div>
+            </section>
+        {% endif %}
         <section class="{{ table_ui.block_classes() }}"
                  aria-label="Independent access preparation">
             <div class="space-y-2 px-5 py-4">

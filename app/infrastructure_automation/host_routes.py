@@ -6,6 +6,7 @@ import base64
 import re
 from datetime import UTC, datetime, timedelta
 from hmac import compare_digest
+from os import getenv
 
 from flask import Blueprint, abort, current_app, redirect, render_template, request, url_for
 from flask.typing import ResponseReturnValue
@@ -17,7 +18,13 @@ from wtforms.validators import ValidationError
 
 from app.access.authentication.mfa.service import has_recent_kaori_admission
 from app.access.rbac.decorators import permission_required
-from app.access.scoped_grants import ScopedGrantRejected, ScopeGrantValidity
+from app.access.scope_policy import KUBESPRAY_METADATA_REVIEW_REASON
+from app.access.scoped_grants import (
+    ScopedGrantRejected,
+    ScopeGrantValidity,
+    approve_kubespray_metadata_grant,
+    request_kubespray_metadata_grant,
+)
 from app.extensions.db import db
 from app.infrastructure_automation.credential_grants import (
     CredentialGrantIntent,
@@ -74,8 +81,13 @@ from app.infrastructure_automation.ssh_trust_lifecycle import (
     latest_host_trust_revision,
     record_source_only_console_trust,
 )
+from app.integrations.secrets_management.secrets_pki.providers.openbao.inventory_scope import (
+    current_local_inventory_source,
+)
 from app.models.automation import AutomationHostAccessBinding, AutomationHostAsset, AutomationInventoryAssignment
+from app.models.integration import IntegrationInstance
 from app.models.scope_access import AutomationCredentialScopeTarget, ScopeAccessPolicy, ScopeAccessPolicyRevision
+from app.models.secrets_pki import SecretInventoryCollectionState, SecretProviderRepresentation
 from app.models.user import User
 from app.platform_operations.notifications.service import queue_transient_feedback, record_operational_activity
 
@@ -395,6 +407,191 @@ _HOST_REFERENCE_FIELDS = {
 }
 
 
+def _metadata_provider_id() -> int | None:
+    raw = getenv('KAORI_LOCAL_OPENBAO_INVENTORY_PROVIDER_ID', '')
+    if re.fullmatch(r'[1-9][0-9]{0,8}', raw) is None:
+        return None
+    identity = db.session.get(IntegrationInstance, int(raw))
+    scope = current_local_inventory_source(identity, namespace='', mount='kaori-automation', lock=False)
+    return int(raw) if scope is not None and scope.ownership == 'internal' else None
+
+
+def _metadata_draft_rows(instance_id: int, *, principal_id: int | None = None, checker_id: int | None = None):
+    query = (
+        select(
+            ScopeAccessPolicy.id,
+            ScopeAccessPolicyRevision.revision_number,
+            ScopeAccessPolicyRevision.effective_until,
+            User.username,
+        )
+        .join(
+            ScopeAccessPolicyRevision,
+            (
+                (ScopeAccessPolicyRevision.policy_id == ScopeAccessPolicy.id)
+                & (ScopeAccessPolicyRevision.revision_number == ScopeAccessPolicy.current_revision)
+            ),
+        )
+        .join(User, User.id == ScopeAccessPolicy.principal_user_id)
+        .where(
+            ScopeAccessPolicy.integration_instance_id == instance_id,
+            ScopeAccessPolicy.permission_key == 'secrets_pki.view',
+            ScopeAccessPolicy.scope_level == 'openbao_mount',
+            ScopeAccessPolicy.provider_namespace == '',
+            ScopeAccessPolicy.mount == 'kaori-automation',
+            ScopeAccessPolicyRevision.change_reason == KUBESPRAY_METADATA_REVIEW_REASON,
+            ScopeAccessPolicyRevision.lifecycle_status == 'draft',
+            ScopeAccessPolicyRevision.requested_by_user_id == ScopeAccessPolicy.principal_user_id,
+            ScopeAccessPolicyRevision.effective_until > datetime.now(UTC),
+            User.account_is_active.is_(True),
+            User.deleted_at.is_(None),
+        )
+        .order_by(ScopeAccessPolicyRevision.id)
+        .limit(33)
+    )
+    if principal_id is not None:
+        query = query.where(ScopeAccessPolicy.principal_user_id == principal_id)
+    elif checker_id is not None:
+        query = query.where(ScopeAccessPolicy.principal_user_id != checker_id)
+    else:
+        return []
+    return list(db.session.execute(query).mappings())
+
+
+def _metadata_collection_present(instance_id: int) -> bool:
+    result = db.session.scalar(
+        select(SecretInventoryCollectionState.id)
+        .join(
+            SecretProviderRepresentation,
+            (
+                (
+                    SecretProviderRepresentation.integration_instance_id
+                    == SecretInventoryCollectionState.integration_instance_id
+                )
+                & (SecretProviderRepresentation.provider_namespace == SecretInventoryCollectionState.provider_namespace)
+                & (SecretProviderRepresentation.mount == SecretInventoryCollectionState.mount)
+                & (SecretProviderRepresentation.last_observed_at == SecretInventoryCollectionState.last_observed_at)
+            ),
+        )
+        .where(
+            SecretInventoryCollectionState.integration_instance_id == instance_id,
+            SecretInventoryCollectionState.provider_namespace == '',
+            SecretInventoryCollectionState.mount == 'kaori-automation',
+            SecretInventoryCollectionState.status == 'ready',
+            SecretInventoryCollectionState.last_observed_at >= datetime.now(UTC) - timedelta(hours=24),
+            SecretProviderRepresentation.provider_key == 'openbao',
+            SecretProviderRepresentation.representation_role == 'material_authority',
+            SecretProviderRepresentation.observation_status == 'observed',
+            SecretProviderRepresentation.current_version == 1,
+            SecretProviderRepresentation.path.like('ssh-enrollment/%'),
+        )
+        .limit(1)
+    )
+    return result is not None
+
+
+def _metadata_post(fields: set[str]) -> None:
+    if (
+        request.mimetype != 'application/x-www-form-urlencoded'
+        or not 0 < (request.content_length or 0) <= 4096
+        or set(request.form) != fields | {'csrf_token'}
+        or any(len(request.form.getlist(name)) != 1 for name in request.form)
+    ):
+        abort(400)
+    try:
+        validate_csrf(request.form['csrf_token'])
+    except ValidationError:
+        abort(400)
+
+
+def _metadata_review_connection(connection_id: int):
+    if not local_security_review_enabled():
+        abort(404)
+    if not login_fresh() or not has_recent_kaori_admission(current_user, now=datetime.now(UTC)):
+        abort(403)
+    connection = get_enrollment_connection(connection_id)
+    if connection is None or not is_source_only_inventory_preparation(connection):
+        abort(404)
+    return connection
+
+
+@bp.post('/<int:connection_id>/<uuid:host_id>/metadata-review')
+@permission_required('integrations.manage')
+@permission_required('inventory.view')
+@permission_required('secrets_pki.view')
+def request_metadata_review(connection_id: int, host_id) -> ResponseReturnValue:
+    _metadata_review_connection(connection_id)
+    _metadata_post(set())
+    _scoped_assignment(connection_id, str(host_id))
+    instance_id = _metadata_provider_id()
+    if instance_id is None:
+        abort(409)
+    actor_id = int(current_user.id)
+    db.session.rollback()
+    try:
+        request_kubespray_metadata_grant(actor_user_id=actor_id, instance_id=instance_id)
+    except (ScopedGrantRejected, AutomationSecurityReviewDenied, SQLAlchemyError):
+        db.session.rollback()
+        queue_transient_feedback(
+            status='warning',
+            title='Metadata review not submitted',
+            message='Check the current OpenBao collection or an existing request.',
+        )
+    else:
+        queue_transient_feedback(
+            status='success',
+            title='Metadata review requested',
+            message='An independent Super Admin can review it.',
+        )
+    return redirect(
+        url_for(
+            'platform_operations.infrastructure_automation_hosts.access_reference_picker',
+            connection_id=connection_id,
+            host_id=host_id,
+        ),
+        code=303,
+    )
+
+
+@bp.post('/<int:connection_id>/access-checker/metadata-review/<uuid:policy_id>')
+@permission_required('integrations.manage')
+@permission_required('inventory.view')
+@permission_required('secrets_pki.view')
+@permission_required('roles.manage')
+@permission_required('users.manage')
+def approve_metadata_review(connection_id: int, policy_id) -> ResponseReturnValue:
+    _metadata_review_connection(connection_id)
+    _metadata_post({'revision'})
+    if not current_user.is_super_admin or current_user.auth_source != 'database':
+        abort(403)
+    reviewer_id = int(current_user.id)
+    raw = request.form['revision']
+    if re.fullmatch(r'[1-9][0-9]{0,8}', raw) is None:
+        abort(400)
+    instance_id = _metadata_provider_id()
+    if instance_id is None or not any(
+        row['id'] == str(policy_id) and row['revision_number'] == int(raw)
+        for row in _metadata_draft_rows(instance_id, checker_id=reviewer_id)
+    ):
+        abort(409)
+    db.session.rollback()
+    try:
+        approve_kubespray_metadata_grant(
+            policy_id=str(policy_id), approver_user_id=reviewer_id, expected_revision=int(raw)
+        )
+    except (ScopedGrantRejected, AutomationSecurityReviewDenied, SQLAlchemyError):
+        db.session.rollback()
+        abort(409)
+    queue_transient_feedback(
+        status='success',
+        title='Metadata visibility approved',
+        message='Credential use and SSH trust are unchanged.',
+    )
+    return redirect(
+        url_for('platform_operations.infrastructure_automation_hosts.access_checker', connection_id=connection_id),
+        code=303,
+    )
+
+
 @bp.get('/<int:connection_id>/<uuid:host_id>/access-reference')
 @permission_required('integrations.manage')
 @permission_required('inventory.view')
@@ -414,8 +611,12 @@ def access_reference_picker(connection_id: int, host_id) -> ResponseReturnValue:
         choices = available_host_access_references(actor_id=int(current_user.id), connection=connection)
     except HostAccessBindingDenied:
         abort(403)
+    instance_id = _metadata_provider_id() if not choices else None
+    pending_metadata = bool(instance_id and _metadata_draft_rows(instance_id, principal_id=int(current_user.id)))
     return render_template(
         'infrastructure_automation/_access_reference_picker.html',
+        metadata_ready=bool(instance_id and _metadata_collection_present(instance_id)),
+        metadata_pending=pending_metadata,
         connection_id=connection_id,
         host_id=host_id,
         host_name=assignment.host.name,
@@ -627,8 +828,15 @@ def access_checker(connection_id: int) -> ResponseReturnValue:
         )
     fresh = login_fresh() and has_recent_kaori_admission(current_user, now=datetime.now(UTC))
     if request.method == 'GET':
+        instance_id = (
+            _metadata_provider_id() if current_user.is_super_admin and current_user.auth_source == 'database' else None
+        )
+        metadata_rows = _metadata_draft_rows(instance_id, checker_id=checker_id) if instance_id else []
+        if len(metadata_rows) > 32:
+            abort(409)
         return render_template(
             'infrastructure_automation/access_checker.html',
+            metadata_rows=metadata_rows,
             connection=connection,
             rows=rows,
             form=form,

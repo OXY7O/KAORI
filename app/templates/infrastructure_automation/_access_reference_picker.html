@@ -9,9 +9,18 @@
         </p>
         {% if not choices %}
             <p class="text-sm font-medium text-content-primary">No scoped references available</p>
-            <p class="text-sm text-content-secondary">
-                Ask the credential owner to register the reference and verify its scope. Do not upload or paste a private key here.
-            </p>
+            {% if metadata_pending %}
+                <p role="status" class="text-sm text-content-secondary">Waiting for independent Super Admin review.</p>
+            {% elif metadata_ready %}
+                <form method="post"
+                      action="{{ url_for('platform_operations.infrastructure_automation_hosts.request_metadata_review', connection_id=connection_id, host_id=host_id) }}">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                    <p class="mb-2 text-sm text-content-secondary">Request visibility of OpenBao metadata only. This does not allow SSH or private key access.</p>
+                    <button type="submit" class="{{ action_button.classes('secondary') }}">Request Metadata Review</button>
+                </form>
+            {% else %}
+                <p class="text-sm text-content-secondary">The credential owner must complete enrollment and metadata collection. Do not upload or paste a private key here.</p>
+            {% endif %}
         {% else %}
             {% for choice in choices %}
                 <details class="rounded-lg border border-outline-default p-3">

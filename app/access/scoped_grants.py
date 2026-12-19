@@ -9,22 +9,27 @@ from __future__ import annotations
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
-from app.access.scope_policy import VAULT_CASE_OPERATOR_PERMISSION
+from sqlalchemy import select
+
+from app.access.scope_policy import KUBESPRAY_METADATA_REVIEW_REASON, VAULT_CASE_OPERATOR_PERMISSION
 from app.extensions.db import db
+from app.infrastructure_automation.security_review import begin_security_review_transaction
 from app.integrations.secrets_management.secrets_pki.providers.openbao.inventory_scope import (
     current_local_inventory_source,
 )
 from app.models.integration import IntegrationInstance
 from app.models.scope_access import ScopeAccessPolicy, ScopeAccessPolicyRevision
+from app.models.secrets_pki import SecretInventoryCollectionState, SecretProviderRepresentation
 from app.models.user import User
 from app.models.vault import VaultInstance
 from app.platform_operations.notifications.service import stage_operational_activity
 
 _ADMIN_PERMISSIONS = frozenset({'roles.manage', 'users.manage'})
 _SUPPORTED_PERMISSION = 'secrets_pki.view'
-_REASON_CODES = frozenset({'operational_access', 'incident_response', 'audit_review'})
+_KUBESPRAY_MOUNT = 'kaori-automation'
+_REASON_CODES = frozenset({'operational_access', 'incident_response', 'audit_review', KUBESPRAY_METADATA_REVIEW_REASON})
 
 
 class ScopedGrantRejected(ValueError):
@@ -241,8 +246,23 @@ def _request_grant(
     validity: ScopeGrantValidity,
     reason_code: str,
     permission_key: str,
+    metadata_self_request: bool = False,
 ) -> ScopeAccessPolicy:
-    require_scope_grant_administrator(actor_user_id)
+    if metadata_self_request:
+        if (
+            actor_user_id != principal_user_id
+            or permission_key != _SUPPORTED_PERMISSION
+            or target.scope_level != 'openbao_mount'
+            or target.provider_namespace != ''
+            or target.mount != _KUBESPRAY_MOUNT
+            or reason_code != KUBESPRAY_METADATA_REVIEW_REASON
+        ):
+            raise ScopedGrantRejected('Exact self-requested metadata scope required.')
+        _require_kubespray_metadata_principal(actor_user_id)
+    else:
+        if reason_code == KUBESPRAY_METADATA_REVIEW_REASON:
+            raise ScopedGrantRejected('Dedicated local metadata review required.')
+        require_scope_grant_administrator(actor_user_id)
     _require_supported_grant_scope(permission_key=permission_key, scope_level=target.scope_level)
     require_scope_grant_principal(principal_user_id, permission_key)
     namespace, exact_mount = _target(
@@ -300,13 +320,142 @@ def _lock_current(policy_id: str) -> tuple[ScopeAccessPolicy, ScopeAccessPolicyR
     return policy, revision
 
 
+def _require_kubespray_metadata_principal(actor_user_id: int) -> User:
+    user = db.session.get(User, actor_user_id, populate_existing=True, with_for_update=True)
+    if (
+        user is None
+        or not user.is_active
+        or user.role_record is None
+        or not user.role_record.is_active
+        or not {'integrations.manage', 'inventory.view', _SUPPORTED_PERMISSION}.issubset(
+            user.role_record.permission_keys()
+        )
+    ):
+        raise ScopedGrantRejected('Kubespray metadata requester is not eligible.')
+    return user
+
+
+def _require_kubespray_metadata_source(*, instance_id: int, now: datetime) -> None:
+    instance = db.session.get(IntegrationInstance, instance_id, populate_existing=True, with_for_update=True)
+    scope = current_local_inventory_source(instance, namespace='', mount=_KUBESPRAY_MOUNT, lock=True)
+    if scope is None or scope.ownership != 'internal' or scope.endpoint != 'https://secret-store:8200':
+        raise ScopedGrantRejected('Exact local OpenBao metadata scope is not available.')
+    state = db.session.scalar(
+        select(SecretInventoryCollectionState)
+        .where(
+            SecretInventoryCollectionState.integration_instance_id == instance_id,
+            SecretInventoryCollectionState.provider_namespace == '',
+            SecretInventoryCollectionState.mount == _KUBESPRAY_MOUNT,
+        )
+        .with_for_update()
+    )
+    if (
+        state is None
+        or state.status != 'ready'
+        or not 1 <= (state.observed_count or 0) <= 200
+        or state.last_observed_at is None
+        or state.last_committed_at is None
+        or not now - timedelta(hours=24) <= _persisted_window(state.last_observed_at) <= now
+    ):
+        raise ScopedGrantRejected('Current enrolled SSH metadata is not yet available.')
+    observed = db.session.scalar(
+        select(SecretProviderRepresentation.id)
+        .where(
+            SecretProviderRepresentation.integration_instance_id == instance_id,
+            SecretProviderRepresentation.provider_key == 'openbao',
+            SecretProviderRepresentation.provider_namespace == '',
+            SecretProviderRepresentation.mount == _KUBESPRAY_MOUNT,
+            SecretProviderRepresentation.representation_role == 'material_authority',
+            SecretProviderRepresentation.observation_status == 'observed',
+            SecretProviderRepresentation.current_version == 1,
+            SecretProviderRepresentation.last_observed_at == state.last_observed_at,
+            SecretProviderRepresentation.path.like('ssh-enrollment/%'),
+        )
+        .limit(1)
+    )
+    if observed is None:
+        raise ScopedGrantRejected('Current enrolled SSH metadata is not yet available.')
+
+
+def request_kubespray_metadata_grant(*, actor_user_id: int, instance_id: int) -> ScopeAccessPolicy:
+    """Local self-request only. Never approve or qualify credential material."""
+    with _rollback_incomplete_grant_transition():
+        begin_security_review_transaction()
+        now = datetime.now(UTC)
+        _require_kubespray_metadata_principal(actor_user_id)
+        _require_kubespray_metadata_source(instance_id=instance_id, now=now)
+        duplicate = db.session.scalar(
+            select(ScopeAccessPolicy.id)
+            .join(
+                ScopeAccessPolicyRevision,
+                (
+                    (ScopeAccessPolicyRevision.policy_id == ScopeAccessPolicy.id)
+                    & (ScopeAccessPolicyRevision.revision_number == ScopeAccessPolicy.current_revision)
+                ),
+            )
+            .where(
+                ScopeAccessPolicy.principal_user_id == actor_user_id,
+                ScopeAccessPolicy.integration_instance_id == instance_id,
+                ScopeAccessPolicy.permission_key == _SUPPORTED_PERMISSION,
+                ScopeAccessPolicy.scope_level == 'openbao_mount',
+                ScopeAccessPolicy.provider_namespace == '',
+                ScopeAccessPolicy.mount == _KUBESPRAY_MOUNT,
+                ScopeAccessPolicyRevision.lifecycle_status.in_(('draft', 'active')),
+                ScopeAccessPolicyRevision.effective_until > now,
+            )
+            .limit(1)
+        )
+        if duplicate is not None:
+            raise ScopedGrantRejected('A current metadata request or grant already exists.')
+        return _request_grant(
+            actor_user_id=actor_user_id,
+            principal_user_id=actor_user_id,
+            target=_ScopeGrantTarget(instance_id, 'openbao_mount', '', _KUBESPRAY_MOUNT),
+            validity=ScopeGrantValidity(now, now + timedelta(minutes=15)),
+            reason_code=KUBESPRAY_METADATA_REVIEW_REASON,
+            permission_key=_SUPPORTED_PERMISSION,
+            metadata_self_request=True,
+        )
+
+
+def approve_kubespray_metadata_grant(
+    *,
+    policy_id: str,
+    approver_user_id: int,
+    expected_revision: int,
+) -> ScopeAccessPolicy:
+    """Only the dedicated local checker may approve this marker."""
+    with _rollback_incomplete_grant_transition():
+        begin_security_review_transaction()
+        return _approve_scope_grant(
+            policy_id=policy_id,
+            approver_user_id=approver_user_id,
+            expected_revision=expected_revision,
+            kubespray_metadata=True,
+        )
+
+
 def approve_scope_grant(
     *,
     policy_id: str,
     approver_user_id: int,
     expected_revision: int,
 ) -> ScopeAccessPolicy:
-    """Independently approve an exact draft and commit mandatory audit atomically."""
+    """Independently approve an exact ordinary draft and commit audit atomically."""
+    return _approve_scope_grant(
+        policy_id=policy_id,
+        approver_user_id=approver_user_id,
+        expected_revision=expected_revision,
+    )
+
+
+def _approve_scope_grant(
+    *,
+    policy_id: str,
+    approver_user_id: int,
+    expected_revision: int,
+    kubespray_metadata: bool = False,
+) -> ScopeAccessPolicy:
     require_scope_grant_administrator(approver_user_id)
     with _rollback_incomplete_grant_transition():
         policy, current = _lock_current(policy_id)
@@ -316,6 +465,25 @@ def approve_scope_grant(
             or current.requested_by_user_id == approver_user_id
         ):
             raise ScopedGrantRejected('Grant approval is stale or is not independent.')
+        if (current.change_reason == KUBESPRAY_METADATA_REVIEW_REASON) != kubespray_metadata:
+            raise ScopedGrantRejected('Dedicated local metadata review required.')
+        if kubespray_metadata:
+            reviewer = db.session.get(User, approver_user_id, populate_existing=True, with_for_update=True)
+            if (
+                reviewer is None
+                or not reviewer.is_active
+                or not reviewer.is_super_admin
+                or reviewer.auth_source != 'database'
+                or policy.principal_user_id == approver_user_id
+                or current.requested_by_user_id != policy.principal_user_id
+                or policy.permission_key != _SUPPORTED_PERMISSION
+                or policy.scope_level != 'openbao_mount'
+                or policy.provider_namespace != ''
+                or policy.mount != _KUBESPRAY_MOUNT
+            ):
+                raise ScopedGrantRejected('Independent active Local Database Super Admin required.')
+            _require_kubespray_metadata_principal(policy.principal_user_id)
+            _require_kubespray_metadata_source(instance_id=policy.integration_instance_id, now=datetime.now(UTC))
         _require_supported_grant_scope(permission_key=policy.permission_key, scope_level=policy.scope_level)
         require_scope_grant_principal(policy.principal_user_id, policy.permission_key)
         _target(

@@ -54,3 +54,19 @@ rejected. On success, the token is revoked and rechecked before committing
 the full metadata snapshot. Failure on this path does not replace an
 earlier successful collection. The operation never requests credential
 data, creates a scope grant, or marks a host trusted.
+
+## Independent KAORI metadata review
+
+In the opt-in local security review, a source-only Kubespray connection
+shows **Request Metadata Review** in **Choose Host Access Reference** when
+the configured internal mount has current enrolled SSH metadata. The
+requester can only ask for their own `secrets_pki.view` on this exact
+metadata mount. The request is a draft, not access.
+
+A different active Local Database Super Admin with Access administration
+permissions can select **Approve Metadata Visibility** in **Access Checker**.
+The request and grant share one 15-minute window. Approval and metadata
+reads recheck current authority; a demoted approver no longer qualifies.
+Maker/checker decisions use the existing scoped policy and audit transaction.
+These UI controls do not publish credential materials or satisfy issuer,
+per-host SSH trust, remote preflight, or execution admission.
