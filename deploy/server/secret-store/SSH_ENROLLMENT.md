@@ -130,3 +130,12 @@ The browser check exposed a real PostgreSQL rejection when locking an eager
 outer join (`0A000`). Locking the intended User and IntegrationInstance tables
 only fixed it; the browser flow then passed. No real key, VM, or installed
 X300 state was used. The disposable browser and database were removed.
+
+### DevContainer approval evidence (local review only)
+
+The public-only approval utility accepts `--local-devcontainer` for an exact
+`kaori-dev-fresh-*` project, source SHA, Docker image ID and OpenBao cluster ID.
+Both independent signatures are still required. The signed DevContainer schema
+is not accepted by the server UAT installer. This mode creates approval evidence
+only; it does not enable the SSH recovery action, enroll credentials or grant
+host access in an existing DevContainer.

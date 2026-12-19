@@ -152,12 +152,27 @@ def test_installer_requires_both_distinct_custody_signatures(evidence):
         parse_dual_approval(json.dumps(packet).encode(), trust.custodian_pin, trust.reviewer_pin, now=NOW, **TARGET)
 
 
-def test_cli_emits_only_the_dual_approved_packet(evidence, tmp_path, monkeypatch, capsysbinary):
+@pytest.mark.parametrize('local', [False, True])
+def test_cli_emits_only_the_dual_approved_packet(evidence, tmp_path, monkeypatch, capsysbinary, local):
     import json
     import sys
     from datetime import datetime as real_datetime
 
-    owner, reviewer, _, trust, payload = evidence
+    owner, reviewer, host, trust, payload = evidence
+    target = TARGET
+    scope = target
+    if local:
+        target = TARGET | {'target': 'kaori-dev-fresh-sshfixture', 'image': 'sha256:' + '2' * 64}
+        scope = target | {'local': True}
+        payload = producer.make_enrollment_payload(
+            **scope,
+            record=RECORD,
+            mode='create',
+            username='qa-operator',
+            public_credential=_pem(host),
+            trust=trust,
+            now=NOW,
+        )
 
     class FixedClock:
         @staticmethod
@@ -165,11 +180,11 @@ def test_cli_emits_only_the_dual_approved_packet(evidence, tmp_path, monkeypatch
             return NOW
 
     monkeypatch.setattr(producer, 'datetime', FixedClock)
-    owner_sig = owner.sign(producer.custodian_statement(payload, trust=trust, now=NOW, **TARGET))
+    owner_sig = owner.sign(producer.custodian_statement(payload, trust=trust, now=NOW, **scope))
     paths = {}
     for name, value in {
         'authority': json.dumps(
-            TARGET
+            target
             | {
                 'requester': trust.requester,
                 'checker': trust.checker,
@@ -202,12 +217,59 @@ def test_cli_emits_only_the_dual_approved_packet(evidence, tmp_path, monkeypatch
             paths['reviewer'],
         ],
     )
+    if local:
+        assert producer.main() == 1
+        assert not capsysbinary.readouterr().out
+        monkeypatch.setattr(sys, 'argv', [sys.argv[0], '--local-devcontainer', *sys.argv[1:]])
     assert producer.main() == 0
     output = capsysbinary.readouterr()
     assert not output.err and real_datetime.fromisoformat(json.loads(payload)['issued_at']) == NOW
-    assert parse_dual_approval(output.out, trust.custodian_pin, trust.reviewer_pin, now=NOW, **TARGET).mode == 'create'
+    assert parse_dual_approval(output.out, trust.custodian_pin, trust.reviewer_pin, now=NOW, **scope).mode == 'create'
 
     (tmp_path / 'owner').write_bytes(b'0' * 128)
     assert producer.main() == 1
     result = capsysbinary.readouterr()
     assert not result.out and b'no output written' in result.err
+
+
+def test_local_packet_is_bound_to_exact_devcontainer_and_opt_in(evidence):
+    owner, reviewer, host, trust, native_payload = evidence
+    local_target = TARGET | {'target': 'kaori-dev-fresh-sshfixture', 'image': 'sha256:' + '2' * 64}
+    scope = local_target | {'local': True}
+    payload = producer.make_enrollment_payload(
+        **scope,
+        record=RECORD,
+        mode='create',
+        username='qa-operator',
+        public_credential=_pem(host),
+        trust=trust,
+        now=NOW,
+    )
+    owner_sig = owner.sign(producer.custodian_statement(payload, trust=trust, now=NOW, **scope))
+    bundle = producer.package_approval(
+        payload,
+        owner_signature=owner_sig,
+        reviewer_signature=reviewer.sign(payload),
+        trust=trust,
+        now=NOW,
+        **scope,
+    )
+
+    def parse(packet, **selected):
+        return parse_dual_approval(packet, trust.custodian_pin, trust.reviewer_pin, now=NOW, **selected)
+
+    assert parse(bundle, **scope).scope.record_id == RECORD
+    for rejected in (
+        local_target,
+        scope | {'target': 'kaori-dev-fresh-different'},
+        scope | {'source': '3' * 40},
+        scope | {'image': 'sha256:' + '3' * 64},
+        scope | {'cluster': RECORD},
+        scope | {'image': TARGET['image']},
+        TARGET | {'local': True},
+        TARGET,
+    ):
+        with pytest.raises(SecretProviderError):
+            parse(bundle, **rejected)
+    with pytest.raises(SecretProviderError):
+        producer.custodian_statement(native_payload, trust=trust, now=NOW, local=True, **TARGET)

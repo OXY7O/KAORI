@@ -19,6 +19,7 @@ from app.common.credential_version_proof import canonical_statement
 from app.common.secret_provider_contracts import SecretProviderError
 from scripts.ssh_native_enrollment import (
     CUSTODY_PURPOSE,
+    LOCAL_SCHEMA,
     SCHEMA,
     _unique,
     parse_dual_approval,
@@ -72,13 +73,14 @@ def _statement(
     image: str,
     cluster: str,
     now: datetime,
+    local: bool = False,
 ) -> tuple[Ed25519PublicKey, Ed25519PublicKey]:
     if not isinstance(payload, bytes) or not 0 < len(payload) <= _LIMIT or not payload.isascii():
         raise _deny()
     owner, reviewer = _trust_keys(trust)
     statement = json.loads(payload, object_pairs_hook=_unique)
     admission = qualify_admission_statement(
-        payload, target=target, source=source, image=image, cluster=cluster, now=now
+        payload, target=target, source=source, image=image, cluster=cluster, now=now, local=local
     )
     if (
         payload != canonical_statement(statement)
@@ -102,6 +104,7 @@ def make_enrollment_payload(
     public_credential: bytes,
     trust: ApprovalTrust,
     now: datetime,
+    local: bool = False,
 ) -> bytes:
     try:
         if not isinstance(public_credential, bytes) or not 0 < len(public_credential) <= 4096:
@@ -117,7 +120,7 @@ def make_enrollment_payload(
             raise _deny()
         payload = canonical_statement(
             {
-                'schema': SCHEMA,
+                'schema': LOCAL_SCHEMA if local else SCHEMA,
                 'target': target,
                 'source': source,
                 'image': image,
@@ -132,17 +135,29 @@ def make_enrollment_payload(
                 'expires_at': (now + timedelta(minutes=5)).isoformat(),
             }
         )
-        _statement(payload, trust=trust, target=target, source=source, image=image, cluster=cluster, now=now)
+        _statement(
+            payload, trust=trust, target=target, source=source, image=image, cluster=cluster, now=now, local=local
+        )
         return payload
     except Exception:
         raise _deny() from None
 
 
 def custodian_statement(
-    payload: bytes, *, trust: ApprovalTrust, target: str, source: str, image: str, cluster: str, now: datetime
+    payload: bytes,
+    *,
+    trust: ApprovalTrust,
+    target: str,
+    source: str,
+    image: str,
+    cluster: str,
+    now: datetime,
+    local: bool = False,
 ) -> bytes:
     try:
-        _statement(payload, trust=trust, target=target, source=source, image=image, cluster=cluster, now=now)
+        _statement(
+            payload, trust=trust, target=target, source=source, image=image, cluster=cluster, now=now, local=local
+        )
         return CUSTODY_PURPOSE + payload
     except Exception:
         raise _deny() from None
@@ -158,9 +173,12 @@ def review_statement(
     image: str,
     cluster: str,
     now: datetime,
+    local: bool = False,
 ) -> bytes:
     try:
-        owner, _ = _statement(payload, trust=trust, target=target, source=source, image=image, cluster=cluster, now=now)
+        owner, _ = _statement(
+            payload, trust=trust, target=target, source=source, image=image, cluster=cluster, now=now, local=local
+        )
         if len(owner_signature) != 64:
             raise _deny()
         owner.verify(owner_signature, CUSTODY_PURPOSE + payload)
@@ -180,6 +198,7 @@ def package_approval(
     image: str,
     cluster: str,
     now: datetime,
+    local: bool = False,
 ) -> bytes:
     try:
         reviewed = review_statement(
@@ -191,6 +210,7 @@ def package_approval(
             image=image,
             cluster=cluster,
             now=now,
+            local=local,
         )
         if len(reviewer_signature) != 64:
             raise _deny()
@@ -210,6 +230,7 @@ def package_approval(
             image=image,
             cluster=cluster,
             now=now,
+            local=local,
         )
         return packet
     except Exception:
@@ -243,8 +264,9 @@ def _signature(path: Path) -> bytes:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--authority', type=Path, required=True, help='Deployment-owned exact target and public pins.')
     parser.add_argument(
-        '--authority', type=Path, required=True, help='Deployment-owned exact UAT selector and public pins.'
+        '--local-devcontainer', action='store_true', help='Prepare local review evidence only; does not enroll SSH.'
     )
     actions = parser.add_subparsers(dest='action', required=True)
     prepare = actions.add_parser('prepare')
@@ -266,6 +288,7 @@ def main() -> int:
         if args.action == 'prepare':
             output = make_enrollment_payload(
                 **scope,
+                local=args.local_devcontainer,
                 record=args.record,
                 mode=args.mode,
                 username=args.username,
@@ -276,11 +299,12 @@ def main() -> int:
         else:
             payload = read_private_file(args.payload, _LIMIT)
             if args.action == 'custodian-statement':
-                output = custodian_statement(payload, **scope, trust=trust, now=now)
+                output = custodian_statement(payload, **scope, local=args.local_devcontainer, trust=trust, now=now)
             elif args.action == 'review-statement':
                 output = review_statement(
                     payload,
                     **scope,
+                    local=args.local_devcontainer,
                     owner_signature=_signature(args.custodian_signature),
                     trust=trust,
                     now=now,
@@ -289,6 +313,7 @@ def main() -> int:
                 output = package_approval(
                     payload,
                     **scope,
+                    local=args.local_devcontainer,
                     owner_signature=_signature(args.custodian_signature),
                     reviewer_signature=_signature(args.reviewer_signature),
                     trust=trust,

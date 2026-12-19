@@ -26,6 +26,7 @@ from app.integrations.secrets_management.secrets_pki.providers.kv2_http import K
 from app.integrations.secrets_management.secrets_pki.providers.ssh_credential_material import SCHEMA as KEY_SCHEMA
 
 SCHEMA = 'kaori.ssh.native_enrollment.admission.v1'
+LOCAL_SCHEMA = 'kaori.ssh.devcontainer_enrollment.admission.v1'
 CUSTODY_PURPOSE = b'kaori.ssh.native_enrollment.custodian.v1\n'
 _MAX_ADMISSION = 16384
 _BASE = Path('/run/kaori/ssh-enrollment')
@@ -57,7 +58,15 @@ def public_key_sha256(key: Ed25519PublicKey) -> str:
 
 
 def parse_admission(
-    raw: bytes, public_key: bytes, *, target: str, source: str, image: str, cluster: str, now: datetime
+    raw: bytes,
+    public_key: bytes,
+    *,
+    target: str,
+    source: str,
+    image: str,
+    cluster: str,
+    now: datetime,
+    local: bool = False,
 ) -> Admission:
     try:
         if not 0 < len(raw) <= _MAX_ADMISSION or not raw.isascii():
@@ -71,15 +80,19 @@ def parse_admission(
         if not isinstance(key, Ed25519PublicKey):
             raise _deny()
         key.verify(signature, payload)
-        return qualify_admission_statement(payload, target=target, source=source, image=image, cluster=cluster, now=now)
+        return qualify_admission_statement(
+            payload, target=target, source=source, image=image, cluster=cluster, now=now, local=local
+        )
     except Exception:
         raise _deny() from None
 
 
 def qualify_admission_statement(
-    payload: bytes, *, target: str, source: str, image: str, cluster: str, now: datetime
+    payload: bytes, *, target: str, source: str, image: str, cluster: str, now: datetime, local: bool = False
 ) -> Admission:
     """Validate statement fields only. This does NOT verify or grant approval."""
+    target_pattern = r'kaori-dev-fresh-[a-z0-9][a-z0-9-]{0,23}' if local else r'kaori-app-uat-[a-z0-9]+(?:-[a-z0-9]+)*'
+    image_pattern = r'sha256:[a-f0-9]{64}' if local else r'ghcr\.io/oxy7o/kaori@sha256:[a-f0-9]{64}'
     try:
         if not isinstance(payload, bytes) or not 0 < len(payload) <= _MAX_ADMISSION or not payload.isascii():
             raise _deny()
@@ -103,10 +116,10 @@ def qualify_admission_statement(
                 'expires_at',
             }
             or not all(isinstance(value, str) for value in values.values())
-            or values['schema'] != SCHEMA
-            or re.fullmatch(r'kaori-app-uat-[a-z0-9]+(?:-[a-z0-9]+)*', target) is None
+            or values['schema'] != (LOCAL_SCHEMA if local else SCHEMA)
+            or re.fullmatch(target_pattern, target) is None
             or re.fullmatch(r'[a-f0-9]{40}', source) is None
-            or re.fullmatch(r'ghcr\.io/oxy7o/kaori@sha256:[a-f0-9]{64}', image) is None
+            or re.fullmatch(image_pattern, image) is None
             or tuple(values[field] for field in ('target', 'source', 'image', 'cluster'))
             != (target, source, image, cluster)
             or values['mode'] not in ('create', 'verify')
@@ -140,6 +153,7 @@ def parse_dual_approval(
     image: str,
     cluster: str,
     now: datetime,
+    local: bool = False,
 ) -> Admission:
     """The installer requires separate, pinned custody and review signatures."""
     try:
@@ -167,6 +181,7 @@ def parse_dual_approval(
             image=image,
             cluster=cluster,
             now=now,
+            local=local,
         )
         if any(hmac.compare_digest(admitted.fingerprint, public_key_sha256(key)) for key in (owner, reviewer)):
             raise _deny()
