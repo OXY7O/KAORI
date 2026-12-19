@@ -87,9 +87,15 @@ production process re-derives the locked snapshot and commits version 1
 readback before acknowledging the request; the web process checks that receipt
 again. An uncertain response is not retried automatically.
 
-The listener, admission mount and independent credential resolution still have
-to be started by the installation operator. Do not configure the listener
-inside Flask or give the web or shared worker access to the publisher credential.
+The optional installer overlay `compose.inventory-publisher.yml` gives the
+web process only read-only access to the admission and shared socket. The
+one-shot writer uses a separate non-root UID and the approved socket group.
+It mounts only its protected PostgreSQL runtime material, provider/PG trust,
+public operation admission, and writer-owned key. It does not start Flask
+HTTP, load signing material for user sessions, load Redis credentials, or
+expose a port. The overlay has no default lifecycle activation or restart.
+The deployment operator must first qualify the exact installed target and its
+stable publisher enrollment. Rendering the Compose model is not activation.
 
 The application image packages `python -m scripts.inventory_native_publish`.
 The independent deployment job supplies the admitted read-only intent and

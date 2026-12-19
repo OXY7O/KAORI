@@ -116,3 +116,56 @@ def test_snapshot_login_uses_signed_claims_and_exact_mount(monkeypatch):
     transport = SimpleNamespace(endpoint=listener.operator.native.ENDPOINT, namespace='', _request=request)
     enrollment, token = listener.acquire(INTENT, scope, transport)
     assert token == 'test-publisher' and enrollment.reference.fingerprint == INTENT.fingerprint
+
+
+def test_writer_app_accepts_only_bundled_protected_database_runtime(monkeypatch):
+    monkeypatch.setenv('APP_ENV', 'production')
+    monkeypatch.setenv('KAORI_CONFIG_ENV_MODE', 'process')
+    monkeypatch.setenv('DATABASE_URL_SOURCE', 'protected-file')
+    monkeypatch.delenv('DATABASE_URL', raising=False)
+
+    for location in ('other:5432/kaori', 'postgres:5433/kaori', 'postgres:5432/kaori_secret_store'):
+        monkeypatch.setattr(
+            listener,
+            'runtime_database_url',
+            lambda location=location: f'postgresql://kaori_runtime:fixture@{location}',
+            raising=False,
+        )
+        with pytest.raises(ValueError):
+            listener.create_publisher_app()
+
+    monkeypatch.setattr(
+        listener,
+        'runtime_database_url',
+        lambda: 'postgresql://kaori_runtime:fixture@postgres:5432/kaori',
+        raising=False,
+    )
+    app = listener.create_publisher_app()
+    assert not app.url_map._rules
+    assert app.config['APP_ENV'] == 'production'
+    assert app.config['SECRET_KEY'] is None
+    monkeypatch.setenv('DATABASE_URL', 'postgresql://kaori_runtime:fixture@postgres/kaori')
+    with pytest.raises(ValueError):
+        listener.create_publisher_app()
+
+
+def test_installer_overlay_keeps_private_mounts_out_of_web_and_all_workers():
+    from pathlib import Path
+
+    import yaml
+
+    root = Path(__file__).resolve().parents[2]
+    contents = (root / 'deploy/server/secret-store/compose.inventory-publisher.yml').read_text()
+    overlay = yaml.safe_load(contents)['services']
+    assert set(overlay) == {'web', 'native-inventory-publisher'}
+    writer = overlay['native-inventory-publisher']
+    assert writer['profiles'] == ['inventory-publication']
+    assert 'env_file' not in writer and 'ports' not in writer and 'depends_on' not in writer
+    assert writer['read_only'] is True and writer['cap_drop'] == ['ALL']
+    assert writer['restart'] == 'no'
+    assert writer['environment']['DATABASE_URL_SOURCE'] == 'protected-file'
+    web_paths = {mount['target'] for mount in overlay['web']['volumes']}
+    assert web_paths == {'/run/kaori/inventory-publication-authority', '/run/kaori/inventory-publication'}
+    assert all(mount['read_only'] is True for mount in overlay['web']['volumes'])
+    assert all(mount['bind']['create_host_path'] is False for mount in writer['volumes'])
+    assert all(material not in contents for material in ('flask-signing', 'redis-clients', 'integration-keyring'))

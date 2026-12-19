@@ -15,10 +15,12 @@ from uuid import uuid4
 
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
+from flask import Flask
+from sqlalchemy.engine import make_url
 
-from app import create_app
 from app.bootstrap import inventory_publisher_operator as operator
 from app.bootstrap.inventory_publisher_operator import InventoryPublisherReadback, publish_inventory_for_admitted_peer
+from app.extensions.db import db
 from app.infrastructure_automation.kubernetes import inventory_publication_handoff as handoff
 from app.infrastructure_automation.kubernetes.inventory_kv import InventoryStoreReference
 from app.infrastructure_automation.kubernetes.inventory_publication_review import InventoryPublisherEnrollment
@@ -32,6 +34,7 @@ from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_w
     _protected_runtime_key,
 )
 from app.security.authority_files import read_authority_file
+from scripts.server_database_boundary import runtime_database_url, runtime_guard
 
 PUBLISHER_KEY = '/run/kaori/inventory-publication-identity/publisher.pem'
 
@@ -164,6 +167,38 @@ def _reserve(directory: Path, operation: str) -> None:
         os.close(fd)
 
 
+def create_publisher_app() -> Flask:
+    """Use only the protected native DB runtime material, not the web configuration."""
+    if (
+        os.getenv('APP_ENV') != 'production'
+        or os.getenv('KAORI_CONFIG_ENV_MODE') != 'process'
+        or os.getenv('DATABASE_URL_SOURCE') != 'protected-file'
+        or 'DATABASE_URL' in os.environ
+        or any(
+            name in os.environ for name in ('KAORI_DB_MIGRATION_URL', 'POSTGRES_PASSWORD', 'KAORI_MIGRATOR_PASSWORD')
+        )
+    ):
+        raise ValueError('Publisher requires protected database runtime material')
+    url = make_url(runtime_database_url())
+    if (
+        url.drivername not in ('postgresql', 'postgresql+psycopg2')
+        or url.username != 'kaori_runtime'
+        or url.host != 'postgres'
+        or url.port not in (None, 5432)
+        or url.database != 'kaori'
+    ):
+        raise ValueError('Publisher database runtime identity not qualified')
+    app = Flask(__name__, static_folder=None)
+    app.config.update(
+        APP_ENV='production',
+        SQLALCHEMY_DATABASE_URI=url,
+        SQLALCHEMY_TRACK_MODIFICATIONS=False,
+        SQLALCHEMY_ENGINE_OPTIONS={'pool_pre_ping': True, 'connect_args': {'connect_timeout': 5}},
+    )
+    db.init_app(app)
+    return app
+
+
 def launch(approved: handoff.PublicationIntent) -> None:
     raw = read_authority_file(handoff.AUTHORITY, 'publisher-scope.json', max_bytes=1024)
     if raw is None:
@@ -179,7 +214,9 @@ def launch(approved: handoff.PublicationIntent) -> None:
         or not os.getenv('INTEGRATION_OPENBAO_CA_BUNDLE', '').strip()
     ):
         raise ValueError('Publisher socket directory or trust not qualified')
-    app = create_app('production')
+    app = create_publisher_app()
+    with app.app_context(), db.engine.connect() as connection, connection.connection.cursor() as cursor:
+        runtime_guard(cursor)
     transport = operator.native._transport(approved.cluster)
     with app.app_context(), socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as server:
         old_mask = os.umask(0o117)
