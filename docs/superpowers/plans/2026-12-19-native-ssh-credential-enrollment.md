@@ -314,3 +314,22 @@ parser, SSH admission, host binding and static/committed preflight passed
 243 tests; 10 PostgreSQL-only cases were initially skipped. A second run
 on a private disposable PostgreSQL fixture passed all 63 binding tests,
 including those 10. No real SSH material, host probe or execution occurred.
+
+### Immutable local publisher build for deployment review
+
+* Source: `34d81cbb7b02b77a13749132137ef9d57a265746`.
+* Official Dockerfile target: `development-inventory-publisher`; build
+  context was the committed Git archive, not the installed worktree.
+* Local tag: `kaori-inventory-publisher:x300-review-34d81cbb7b02`.
+* Immutable local image ID (also read back from a disposable container):
+  `sha256:325b8d1f3b680b49b6c5747e3a2698906914720b0e392c7bde230f1743210247`.
+* In an isolated network-disabled test of the built image, the listener
+  matched the source checksum with no code overlay and refused startup
+  without deployment authority. Twelve listener tests passed (two
+  source-layout overlay tests were outside this image-only run).
+
+The running X300 publisher still uses its old image; nothing was retagged,
+published or switched. This is an immutable local artifact for reviewing
+the transition, not a GHCR release, signed enrollment packet, or permission
+to deploy. A separately reviewed backup/rollback path and overlay admission
+are still required before use with the real database or provider.
