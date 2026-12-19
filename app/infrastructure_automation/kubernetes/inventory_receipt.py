@@ -249,6 +249,46 @@ def review_inventory_receipt(
     )
 
 
+def verify_parser_for_readback(
+    receipt: dict[str, Any],
+    *,
+    expected_fingerprint: str,
+    connection_id: int,
+    inventory: dict[str, Any],
+    provider_id: int,
+    provider_key: str,
+    endpoint: str,
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    """Parse exactly the historically read-back bytes; preserve observation and Run HOLD."""
+    from app.infrastructure_automation.kubernetes.inventory_parser import verify_ansible_inventory
+
+    review = review_inventory_receipt(
+        receipt,
+        connection_id=connection_id,
+        inventory=inventory,
+        provider_id=provider_id,
+        provider_key=provider_key,
+        endpoint=endpoint,
+        now=now,
+    )
+    if (
+        provider_key != 'openbao'
+        or review.state not in {'parser_unchecked', 'historical_aligned'}
+        or not isinstance(expected_fingerprint, str)
+        or review.fingerprint != expected_fingerprint
+    ):
+        raise ValueError('Committed OpenBao inventory no longer matches the requested parser snapshot.')
+    if review.parser_verified:
+        return dict(receipt)
+    verify_ansible_inventory(inventory)
+    return {
+        **receipt,
+        'ansible_inventory_parser': 'verified',
+        'ansible_core_version': ANSIBLE_CORE_VERSION,
+    }
+
+
 def committed_inventory_receipt_review(connection: IntegrationInstance) -> InventoryReceiptReview:
     """Bounded committed-state projection for an inventory-authorized operator."""
     metadata = connection.metadata_json if type(connection.metadata_json) is dict else {}

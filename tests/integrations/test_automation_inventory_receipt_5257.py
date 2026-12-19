@@ -218,3 +218,47 @@ def test_plan_inventory_binding_denies_unqualified_receipt(field, value):
     receipt, inventory = _evidence()
     receipt[field] = value
     assert _plan_binding(receipt, inventory) is None
+
+
+@pytest.mark.parametrize('case', ['match', 'wrong_hash', 'drift', 'parser_failure', 'already_verified'])
+def test_parser_evidence_preserves_original_readback_and_execution_hold(monkeypatch, case):
+    from app.infrastructure_automation.kubernetes import inventory_parser, inventory_receipt
+
+    receipt, inventory = _evidence(parser='verified' if case == 'already_verified' else 'not_checked')
+    expected = 'd' * 64 if case == 'wrong_hash' else receipt['fingerprint']
+    time_before = receipt['observed_at']
+    if case == 'drift':
+        inventory['host_registry_fingerprint'] = 'f' * 64
+    calls = []
+
+    def parser(document):
+        calls.append(document)
+        if case == 'parser_failure':
+            raise ValueError('parser failed')
+
+    monkeypatch.setattr(inventory_parser, 'verify_ansible_inventory', parser)
+    request = dict(
+        expected_fingerprint=expected,
+        connection_id=11,
+        inventory=inventory,
+        provider_id=22,
+        provider_key='openbao',
+        endpoint=ENDPOINT,
+        now=NOW,
+    )
+    if case in {'wrong_hash', 'drift', 'parser_failure'}:
+        with pytest.raises(ValueError):
+            inventory_receipt.verify_parser_for_readback(receipt, **request)
+        assert len(calls) == (case == 'parser_failure')
+        assert receipt['ansible_inventory_parser'] == 'not_checked'
+        return
+    result = inventory_receipt.verify_parser_for_readback(receipt, **request)
+    assert result['observed_at'] == time_before
+    assert result['execution_authorized'] is False
+    assert result['fingerprint'] == expected
+    assert result['ansible_inventory_parser'] == 'verified'
+    assert result['ansible_core_version'] == ANSIBLE_CORE_VERSION
+    assert _review(result, inventory).state == 'historical_aligned'
+    assert calls == ([inventory] if case == 'match' else [])
+    if case == 'match':
+        assert receipt['ansible_inventory_parser'] == 'not_checked'
