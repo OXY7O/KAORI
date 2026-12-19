@@ -21,9 +21,11 @@
         <span class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-surface-subtle text-content-secondary"
               aria-hidden="true"><i data-lucide="database" class="h-4 w-4"></i></span>
         <div>
-            {% if receipt_state == 'historical_aligned' %}
+            {% if receipt_state in ('parser_unchecked', 'historical_aligned') %}
                 <p class="text-sm font-semibold text-content-primary">Inventory receipt recorded</p>
-                <p class="text-xs leading-5 text-content-secondary">Historical OpenBao readback. Ansible parser {{ 'verified' if parser_verified else 'not checked' }}.</p>
+                <p class="text-xs leading-5 text-content-secondary">
+                    Stored and read back from OpenBao. {{ 'Ansible parser verified.' if parser_verified else 'Ansible parser check pending.' }}
+                </p>
             {% elif receipt_state == 'not_recorded' %}
                 <p class="text-sm font-semibold text-content-primary">Receipt not recorded</p>
                 <p class="text-xs leading-5 text-content-secondary">KAORI has no saved readback for this connection.</p>
@@ -42,12 +44,12 @@
             <p class="text-xs text-content-secondary">Publish this reviewed snapshot to OpenBao. This does not start Kubespray.</p>
             <button type="submit" class="{{ action_button.classes('primary') }} shrink-0">Publish Inventory</button>
         </form>
-    {% elif receipt_state != 'historical_aligned' %}
+    {% elif reviewed_snapshot_needs_publish or receipt_state not in ('parser_unchecked', 'historical_aligned') %}
         <div class="flex items-start gap-3 bg-surface-subtle px-4 py-3">
             <i data-lucide="lock-keyhole" class="mt-0.5 h-4 w-4 shrink-0 text-content-secondary" aria-hidden="true"></i>
             <div>
                 <p class="text-sm font-semibold text-content-primary">Separate publication authority required</p>
-                <p class="text-xs leading-5 text-content-secondary">Publishing must use a separately authorized OpenBao identity scoped to this inventory. This screen does not publish.</p>
+                <p class="text-xs leading-5 text-content-secondary">A separately authorized OpenBao publisher must be available for this reviewed inventory.</p>
             </div>
         </div>
     {% endif %}

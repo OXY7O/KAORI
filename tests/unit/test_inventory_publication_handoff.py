@@ -45,7 +45,7 @@ def test_publish_route_accepts_only_event_id_then_rechecks_committed_receipt(mon
 
     app = create_app('testing')
     approved = SimpleNamespace(fingerprint='a' * 64)
-    connection = SimpleNamespace(id=4)
+    connection = SimpleNamespace(id=4, metadata_json={})
     seen = []
     monkeypatch.setattr(plan_routes, 'current_user', SimpleNamespace(id=3))
     monkeypatch.setattr(plan_routes, 'login_fresh', lambda: True)
@@ -61,7 +61,7 @@ def test_publish_route_accepts_only_event_id_then_rechecks_committed_receipt(mon
 
     monkeypatch.setattr(handoff, 'submit', publish)
     monkeypatch.setattr(plan_routes, 'inventory_review_status_inputs', lambda *args, **kwargs: (5, 'p', 's'))
-    monkeypatch.setattr(plan_routes, '_current_publish_requester', lambda *args: False)
+    monkeypatch.setattr(plan_routes, '_current_publish_fingerprint', lambda *args: None)
 
     monkeypatch.setattr(plan_routes, 'queue_transient_feedback', lambda **kwargs: seen.append(kwargs['status']))
     monkeypatch.setattr(
@@ -81,19 +81,24 @@ def test_publish_route_accepts_only_event_id_then_rechecks_committed_receipt(mon
         with pytest.raises(Conflict):
             handler(4)
     assert seen == []
-    monkeypatch.setattr(plan_routes, '_current_publish_requester', lambda *args: True)
+    monkeypatch.setattr(plan_routes, '_current_publish_fingerprint', lambda *args: approved.fingerprint)
     with app.test_request_context(method='POST', data={'csrf_token': 'test', 'review_event': '5'}):
         assert handler(4).status_code == 303
     assert seen == [approved, 'warning']
 
-    monkeypatch.setattr(
-        plan_routes,
-        'committed_inventory_receipt_review',
-        lambda *_: SimpleNamespace(state='historical_aligned', fingerprint=approved.fingerprint),
-    )
+    def read_receipt(_):
+        if seen.count(approved) == 2:
+            return SimpleNamespace(state='parser_unchecked', fingerprint=approved.fingerprint)
+        return SimpleNamespace(state='not_recorded', fingerprint=None)
+
+    monkeypatch.setattr(plan_routes, 'committed_inventory_receipt_review', read_receipt)
     with app.test_request_context(method='POST', data={'csrf_token': 'test', 'review_event': '5'}):
         assert handler(4).status_code == 303
     assert seen == [approved, 'warning', approved, 'success']
+
+    with app.test_request_context(method='POST', data={'csrf_token': 'test', 'review_event': '5'}):
+        assert handler(4).status_code == 303
+    assert seen == [approved, 'warning', approved, 'success', 'success']
 
 
 @pytest.mark.parametrize('result', ['committed', 'stale', 'commit_failed', 'retire_failed', 'scope_lost'])
@@ -196,3 +201,53 @@ def test_publication_modal_only_renders_form_for_admitted_review():
     assert 'name="review_event" value="5"' in admitted
     assert 'name="csrf_token"' in admitted and 'Publish Inventory' in admitted
     assert 'name="token"' not in admitted and 'name="provider_id"' not in admitted
+
+
+def test_publication_status_distinguishes_stored_inventory_from_parser_verification():
+    from flask import render_template
+
+    from app import create_app
+
+    app = create_app('testing')
+    with app.test_request_context():
+        pending = render_template(
+            'infrastructure_automation/_inventory_publication_status.html',
+            connection_id=4,
+            review_status='reviewed',
+            receipt_state='parser_unchecked',
+            reviewed_snapshot_needs_publish=False,
+            parser_verified=False,
+            publish_review_id=None,
+        )
+    assert 'Inventory receipt recorded' in pending
+    assert 'Ansible parser check pending' in pending
+    assert 'Publish Inventory' not in pending
+    assert 'Separate publication authority required' not in pending
+
+
+@pytest.mark.parametrize('old', [True, False])
+def test_publish_status_checks_exact_review_even_with_a_prior_receipt(monkeypatch, old):
+    from inspect import unwrap
+
+    from app import create_app
+    from app.infrastructure_automation import plan_routes
+
+    app = create_app('testing')
+    receipt = SimpleNamespace(state='parser_unchecked', fingerprint='a' * 64, parser_verified=False)
+    review_fingerprint = 'b' * 64 if old else receipt.fingerprint
+    monkeypatch.setattr(plan_routes, 'local_security_review_enabled', lambda: True)
+    monkeypatch.setattr(plan_routes, 'is_htmx_request', lambda: True)
+    monkeypatch.setattr(plan_routes, 'htmx_target', lambda: 'automation-inventory-publication-status-content-4')
+    monkeypatch.setattr(plan_routes, 'get_enrollment_connection', lambda *_: object())
+    monkeypatch.setattr(plan_routes, 'is_source_only_inventory_preparation', lambda *_: True)
+    monkeypatch.setattr(plan_routes, 'current_user', SimpleNamespace(id=3))
+    monkeypatch.setattr(plan_routes, 'inventory_review_status_inputs', lambda *a, **kw: (5, 'pod', 'service'))
+    monkeypatch.setattr(plan_routes, '_inventory_review_intent', lambda *a, **kw: object())
+    monkeypatch.setattr(plan_routes, 'inventory_review_status', lambda *a, **kw: 'reviewed')
+    monkeypatch.setattr(plan_routes, 'committed_inventory_receipt_review', lambda *_: receipt)
+    monkeypatch.setattr(plan_routes, '_current_publish_fingerprint', lambda *_: review_fingerprint)
+    monkeypatch.setattr(handoff, 'for_review', lambda **kw: object())
+    with app.test_request_context():
+        html = unwrap(plan_routes.inventory_publication_status)(4)
+    assert ('>Publish Inventory<' in html) is old
+    assert 'Ansible parser check pending' in html

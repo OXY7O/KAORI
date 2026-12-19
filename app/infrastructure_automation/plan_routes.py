@@ -184,14 +184,17 @@ def _inventory_review_intent(
     return LocalInventoryStoreIntent(connection.id, provider_id, row.cluster_id, mount, pod_cidr, service_cidr)
 
 
-def _current_publish_requester(connection_id: int, actor_id: int, review_event: int) -> bool:
+_COMMITTED_INVENTORY_RECEIPTS = frozenset({'parser_unchecked', 'historical_aligned'})
+
+
+def _current_publish_fingerprint(connection_id: int, actor_id: int, review_event: int) -> str | None:
     try:
-        dispatch_inventory_approval(
+        fingerprint, _pod, _service, _expires = dispatch_inventory_approval(
             connection_id, requester_id=actor_id, expected_review_id=review_event, now=datetime.now(UTC)
         )
     except InventoryPublicationReviewDenied:
-        return False
-    return True
+        return None
+    return fingerprint
 
 
 @bp.get('/<int:connection_id>/inventory-publication-status')
@@ -209,6 +212,8 @@ def inventory_publication_status(connection_id: int) -> ResponseReturnValue:
     status = None
     publish_review_id = None
     receipt_state = 'unavailable'
+    receipt_matches_review = False
+    reviewed_snapshot_needs_publish = False
     parser_verified = False
     actor_id = int(current_user.id)
     try:
@@ -219,17 +224,22 @@ def inventory_publication_status(connection_id: int) -> ResponseReturnValue:
             status = inventory_review_status(intent, viewer_id=actor_id, expected_event_id=event_id)
         receipt = committed_inventory_receipt_review(connection)
         receipt_state, parser_verified = receipt.state, receipt.parser_verified
-        if (
-            status == 'reviewed'
-            and snapshot is not None
-            and receipt_state != 'historical_aligned'
-            and inventory_publication_handoff.for_review(
-                actor=actor_id, connection=connection_id, review_event=snapshot[0]
+        if status == 'reviewed' and snapshot is not None:
+            expected = _current_publish_fingerprint(connection_id, actor_id, snapshot[0])
+            receipt_matches_review = (
+                expected is not None
+                and receipt_state in _COMMITTED_INVENTORY_RECEIPTS
+                and receipt.fingerprint == expected
             )
-            is not None
-            and _current_publish_requester(connection_id, actor_id, snapshot[0])
-        ):
-            publish_review_id = snapshot[0]
+            reviewed_snapshot_needs_publish = expected is not None and not receipt_matches_review
+            if (
+                reviewed_snapshot_needs_publish
+                and inventory_publication_handoff.for_review(
+                    actor=actor_id, connection=connection_id, review_event=snapshot[0]
+                )
+                is not None
+            ):
+                publish_review_id = snapshot[0]
     except (InventoryPublicationReviewDenied, SecretProviderError, SQLAlchemyError, ValueError):
         status = 'unavailable'
     finally:
@@ -239,6 +249,7 @@ def inventory_publication_status(connection_id: int) -> ResponseReturnValue:
         review_status=status,
         receipt_state=receipt_state,
         parser_verified=parser_verified,
+        reviewed_snapshot_needs_publish=reviewed_snapshot_needs_publish,
         connection_id=connection_id,
         publish_review_id=publish_review_id,
     )
@@ -274,21 +285,23 @@ def publish_inventory_configuration(connection_id: int) -> ResponseReturnValue:
     if approved is None:
         abort(503)
     snapshot = inventory_review_status_inputs(connection_id, viewer_id=actor_id)
-    if (
-        snapshot is None
-        or snapshot[0] != review_event
-        or not _current_publish_requester(connection_id, actor_id, review_event)
-    ):
+    expected = _current_publish_fingerprint(connection_id, actor_id, review_event)
+    if snapshot is None or snapshot[0] != review_event or expected is None:
         abort(409)
-    db.session.rollback()  # The publisher acquires and holds its own database locks.
     confirmed = False
     try:
-        published_fingerprint = inventory_publication_handoff.submit(approved)
-        if published_fingerprint is not None:
-            current = get_enrollment_connection(connection_id)
-            if current is not None:
-                receipt = committed_inventory_receipt_review(current)
-                confirmed = receipt.state == 'historical_aligned' and receipt.fingerprint == published_fingerprint
+        previous = committed_inventory_receipt_review(connection)
+        confirmed = previous.state in _COMMITTED_INVENTORY_RECEIPTS and previous.fingerprint == expected
+        db.session.rollback()  # The publisher acquires and holds its own database locks.
+        if not confirmed:
+            published_fingerprint = inventory_publication_handoff.submit(approved)
+            if published_fingerprint == expected:
+                current = get_enrollment_connection(connection_id)
+                if current is not None:
+                    receipt = committed_inventory_receipt_review(current)
+                    confirmed = (
+                        receipt.state in _COMMITTED_INVENTORY_RECEIPTS and receipt.fingerprint == expected
+                    )
     except (OSError, ValueError, SQLAlchemyError, SecretProviderError):
         confirmed = False
     finally:
