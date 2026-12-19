@@ -514,3 +514,14 @@ pin. The manifest used here was computed locally from the observed
 checkpoint; independent authorization is still separate. Publisher and
 workspace remain unchanged. The mutating installer transaction is not
 implemented or admitted by this check.
+
+The transition order is now an internal, non-CLI component in
+`native_transition_order.py`. Its backend contract distinguishes fresh
+checkpoint capture, durable fencing, verified candidate commit, and
+verified virgin-target rollback. The failure paths stop before mutation
+when authority or locked readback fails; after an incomplete checkpoint,
+uncertain fence, uncertain stop, or ambiguous commit they return HOLD
+instead of retrying or overwriting. Eight disconnected tests exercised
+the ordering. This module deliberately has no live backend or authority
+parser. Wiring those to existing installer primitives and qualifying the
+adapter are required before a mutating CLI exists.
