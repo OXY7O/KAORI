@@ -55,6 +55,10 @@ mkdir -p "$installer_root/scripts/devcontainer"
 for path in scripts/devcontainer/lifecycle.sh scripts/devcontainer/grant_postgres_runtime.sql; do
   git show "$checkpoint_source:$path" > "$installer_root/$path"
 done
+checkpoint_evidence=scripts/devcontainer/native_transition_evidence.py
+if git cat-file -e "$checkpoint_source:$checkpoint_evidence" 2>/dev/null; then
+  git show "$checkpoint_source:$checkpoint_evidence" > "$installer_root/$checkpoint_evidence"
+fi
 for fn in validate_native_backup checkpoint restore_payloads verify_app; do
   awk -v prefix="$fn() {" '$0 == prefix { active=1 }
     active { print; if ($0 == "}") { found=1; exit } }

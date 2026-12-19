@@ -34,7 +34,7 @@ def _member(directory, name):
         yield stream
 
 
-def checkpoint_evidence(path, binding, pin):
+def checkpoint_evidence(path, binding, pin, *, sync=False):
     """Validate an externally supplied manifest pin and exact checkpoint identity."""
     if set(binding) != set(BINDING) or not re.fullmatch(r"[0-9a-f]{64}", pin):
         raise TransitionRefused("exact checkpoint identity and manifest pin required")
@@ -49,6 +49,8 @@ def checkpoint_evidence(path, binding, pin):
                 raise TransitionRefused("unexpected checkpoint members")
             with _member(directory, "SHA256SUMS") as stream:
                 recorded = stream.read(2049)
+                if sync:
+                    os.fsync(stream.fileno())
             if len(recorded) > 2048 or hashlib.sha256(recorded).hexdigest() != pin:
                 raise TransitionRefused("checkpoint manifest pin differs")
             expected = {**binding, "checkpoint-format": "native-v1"}
@@ -62,9 +64,13 @@ def checkpoint_evidence(path, binding, pin):
                         digest = hashlib.sha256(data)
                     else:
                         digest = hashlib.file_digest(stream, "sha256")
+                    if sync:
+                        os.fsync(stream.fileno())
                 checksums.append(f"{digest.hexdigest()}  {name}\n")
             if recorded != "".join(checksums).encode("ascii"):
                 raise TransitionRefused("checkpoint member checksum differs")
+            if sync:
+                os.fsync(directory)
         finally:
             os.close(directory)
     except (OSError, UnicodeError) as exc:
@@ -75,12 +81,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--checkpoint", required=True, type=Path)
     parser.add_argument("--manifest-sha256", required=True)
+    parser.add_argument("--sync-capture", action="store_true", help="Sync verified installer capture before publication.")
     for field in BINDING:
         parser.add_argument(f"--{field}", required=True)
     args = vars(parser.parse_args())
     binding = {field: args[field.replace("-", "_")] for field in BINDING}
     try:
-        checkpoint_evidence(args["checkpoint"], binding, args["manifest_sha256"])
+        checkpoint_evidence(args["checkpoint"], binding, args["manifest_sha256"], sync=args["sync_capture"])
     except TransitionRefused as exc:
         parser.exit(1, f"ABORT: {exc}\n")
     print("CHECKPOINT_EVIDENCE=PASS; reviewed identity and all ten member checksums; no deployment authority")

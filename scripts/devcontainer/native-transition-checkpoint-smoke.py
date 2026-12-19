@@ -3,6 +3,7 @@
 import hashlib
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
 import unittest
 
 from native_transition_evidence import MANIFEST, TransitionRefused, checkpoint_evidence
@@ -43,6 +44,16 @@ class CheckpointTest(unittest.TestCase):
         before = {p.name: p.stat().st_mtime_ns for p in self.path.iterdir()}
         self.check()
         self.assertEqual(before, {p.name: p.stat().st_mtime_ns for p in self.path.iterdir()})
+
+    def test_capture_sync_includes_every_private_file_and_directory(self):
+        with patch("native_transition_evidence.os.fsync") as sync:
+            checkpoint_evidence(self.path, self.binding, self.pin, sync=True)
+        self.assertEqual(sync.call_count, 12)
+
+    def test_capture_sync_failure_refuses_publication(self):
+        with patch("native_transition_evidence.os.fsync", side_effect=OSError("fixture disk error")):
+            with self.assertRaises(TransitionRefused):
+                checkpoint_evidence(self.path, self.binding, self.pin, sync=True)
 
     def test_changed_archive_fails(self):
         self.put("openbao.dump", "different")

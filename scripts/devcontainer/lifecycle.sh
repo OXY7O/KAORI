@@ -389,10 +389,21 @@ checkpoint() {
       abort 'checkpoint file is incomplete or not private'
   done
   (cd "$backup_dir"; sha256sum "${manifest[@]}" > SHA256SUMS; sha256sum -c --status SHA256SUMS)
+  local manifest_pin
+  manifest_pin=$(sha256sum -- "$backup_dir/SHA256SUMS")
+  python3 -I -B "$root/scripts/devcontainer/native_transition_evidence.py" --sync-capture \
+    --checkpoint "$backup_dir" --manifest-sha256 "${manifest_pin%% *}" \
+    --source-project "$project" --source-sha "$installed_sha" --cluster-id "$cluster_id" \
+    --web-port "$web_port" --provider-image "$image" >&2
+  # The backup directory name and temporary pointer must survive interruption
+  # before publishing the new checkpoint pointer.
+  sync -- "$state/backups"
   local pointer
   pointer=$(mktemp "$state/latest-checkpoint.XXXXXXXX")
   printf '%s\n' "$backup_dir" > "$pointer"
+  sync -- "$pointer"
   mv -T -- "$pointer" "$state/latest-checkpoint"
+  sync -- "$state"
   printf '%s\n' "$backup_dir"
 }
 
