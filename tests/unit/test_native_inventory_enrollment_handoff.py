@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 
 import pytest
 from cryptography.hazmat.primitives import serialization
@@ -136,3 +137,46 @@ def test_bundle_routes_enrollment_only_through_native_operator():
     assert len(job['volumes']) == 1
     assert job['volumes'][0]['target'] == '/run/kaori/operator-ca.crt'
     assert job['volumes'][0]['read_only'] is True
+
+
+@pytest.mark.parametrize('readback_kind', ['canonical', 'provider-trimmed', 'wrong-key', 'extra-key'])
+def test_enrollment_readback_accepts_only_same_pem_with_optional_terminal_lf(monkeypatch, public_key, readback_kind):
+    from app.integrations.secrets_management.secrets_pki.providers.openbao import bootstrap
+    from app.integrations.secrets_management.secrets_pki.providers.openbao.runtime_workload_identity import (
+        WorkloadEnrollment,
+    )
+
+    p = plan_inventory_publisher_enrollment(REF, public_key)
+    role = p['role_config']
+    config = dict(p['auth_config'])
+    if readback_kind == 'provider-trimmed':
+        config['jwt_validation_pubkeys'] = [public_key.removesuffix('\n')]
+    elif readback_kind == 'wrong-key':
+        config['jwt_validation_pubkeys'] = [public_key.replace('PUBLIC KEY', 'OTHER KEY')]
+    elif readback_kind == 'extra-key':
+        config['jwt_validation_pubkeys'] = [public_key, public_key]
+    mount = p['auth_mount']
+    path = f'/v1/auth/{mount}'
+    responses = {path + '/config': config, path + '/role/publisher': role}
+    monkeypatch.setattr(bootstrap, '_data', lambda _transport, _token, target: responses.get(target))
+    transport = SimpleNamespace(_request=lambda *_a, **_kw: (200, {'data': {'keys': ['publisher']}}))
+    enrollment = WorkloadEnrollment(mount, 'publisher', p['auth_config'], role)
+    pending = []
+
+    def plan():
+        bootstrap._plan_runtime_reader_enrollment(
+            transport, 'fixture', {mount + '/': {'type': 'jwt'}}, {}, [enrollment], pending
+        )
+
+    def verify():
+        bootstrap._verify_runtime_reader_enrollment(transport, 'fixture', {}, [enrollment])
+
+    if readback_kind in {'canonical', 'provider-trimmed'}:
+        plan()
+        verify()
+        assert pending == []
+    else:
+        with pytest.raises(bootstrap.SecretProviderError):
+            plan()
+        with pytest.raises(bootstrap.SecretProviderError):
+            verify()
