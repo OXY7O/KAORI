@@ -97,3 +97,32 @@ Alembic marker, audit rows and inventory/parser evidence. The source fixture
 keeps the original grants and rows throughout. This is evidence for the
 PostgreSQL restore step only: it does not qualify a coordinated checkpoint of
 PostgreSQL, OpenBao and installer state, nor does it admit an X300 upgrade.
+
+### Review record: X300 deployment transition is on HOLD
+
+| Check | Result |
+| --- | --- |
+| Installed trial source | `9bf54f6c07dcd00d5dc3c591569ce36a6e74971b` |
+| Candidate exercised in this review | `2a57644485b1385cca62f0ac5fac690c38454922` |
+| Git and migration files | Candidate descends from the installed source; no files under `migrations/` changed. The installed migration head was not queried. |
+| Portable source guard | Same-source control accepted; candidate refused. |
+| Installer and runtime-grant contracts | 216 tests passed on the exact candidate. No live installer command ran. |
+| PostgreSQL fixture | Restored baseline preserves grants and evidence; candidate grants verify after restore. |
+| Full deployment transition | Not qualified. Dockerfile, native recovery wiring and PostgreSQL grant inputs changed. The documented app-only upgrade does not cover this change. |
+
+The next review is to admit a **deployment-transition design for the existing
+installation**, not to rerun inventory review, reinstall X300, or authorize SSH
+use. Preserve the installed source and backup receipts as evidence. The
+separate design must identify the exact source pair and immutable images,
+prove a paired recovery of PostgreSQL, OpenBao and installer state on a
+disposable target, and show that a failed worker/issuer or grants check
+cannot admit services. After restore or transition, check schema and effective
+runtime rights, inventory receipt and parser job continuity, unchanged
+provider identity, and that no plan or execution is authorized. Specify which
+evidence establishes the rollback point before proposing any live change.
+
+Do not add a portable-source exception, rewrite the installed receipt, or
+use the app-only upgrade to apply this deployment change. After both
+qualification and separate approval of a live transition, the actual SSH
+enrollment still requires independent custody approval. No VM power-on,
+network preflight, or Apply is part of this review.
