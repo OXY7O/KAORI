@@ -149,10 +149,15 @@ USER vscode
 
 FROM base AS automation-worker-build
 
+ARG SHADOW_MIN_VERSION=1:4.13.1+dfsg1-0+deb12u1
 RUN apt-get update \
+    && apt-get install -y --no-install-recommends --only-upgrade login passwd \
     && apt-get install -y --no-install-recommends \
         git \
         openssh-client \
+    && for shadow_package in login passwd; do \
+        dpkg --compare-versions "$(dpkg-query -W -f='${Version}' "$shadow_package")" ge "$SHADOW_MIN_VERSION" || exit 1; \
+    done \
     && rm -rf /var/lib/apt/lists/*
 
 COPY requirements/automation-worker.txt /tmp/requirements/automation-worker.txt
