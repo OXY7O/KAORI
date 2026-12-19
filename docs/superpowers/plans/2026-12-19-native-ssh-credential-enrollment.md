@@ -157,9 +157,35 @@ admission, leaving the restore pending. The published dedicated worker has
 no Alembic migration graph; the migration check belongs to the lifecycle
 before worker start, not a forced worker-only WAIT_FOR_SCHEMA mode.
 
-This qualifies logical payload and certificate Proxy continuity plus
+The default mode qualifies logical payload and certificate Proxy continuity plus
 negative workspace admission. It does not qualify recovery of live startup
 material, successful workspace or worker start, or a deployment transition.
 A disposable target with the complete reviewed schema and actual startup
 admission checks is required for positive worker readiness. The existing
 X300 deployment hold remains in force.
+
+### Full-schema recovery and worker readiness fixture
+
+The same rehearsal accepts `--full-schema` and a locally cached
+`KAORI_QA_WORKER_IMAGE=ghcr.io/oxy7o/kaori-automation-worker@sha256:<digest>`.
+It applies KAORI's actual migration graph and runtime grants and uses the
+application CLI to seed a first administrator with synthetic credentials.
+The fixture creates only an inactive provider reference for paired capture;
+it neither establishes normal provider registration nor grants execution.
+The database uses local fixture authentication on the private Docker
+network; this is not production database transport or authentication proof.
+
+On the restored target, the workspace gate requires the current migration
+head and restricted role before any worker launch. The application readiness
+endpoint and a single Celery ping addressed specifically to the published
+worker are the positive checks. The worker uses a disposable, empty,
+password-protected Redis broker with automation execution disabled. The
+synthetic pending marker is not replaced with an installation or upgrade
+receipt. No hosts are contacted and no playbook is started.
+
+Local positive readback: the actual migration head and runtime ACL check
+passed after restore; `/health/ready` returned HTTP 200, and worker digest
+`sha256:0946a3ed2319fbe4b441266e9cf076c62c0cb3d577df211d9d5e1af05ea7f1ea`
+returned a targeted Celery pong. All 51 focused startup and checkpoint tests
+passed. This does not change the separate admission requirement for a live
+X300 installer transition.

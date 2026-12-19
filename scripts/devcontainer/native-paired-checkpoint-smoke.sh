@@ -3,10 +3,20 @@
 set -euo pipefail
 shopt -s inherit_errexit
 umask 077
+[[ "$(id -u)" != 0 ]] || { echo "Use the non-root local review account" >&2; exit 1; }
 root=$(git rev-parse --show-toplevel)
 cd "$root"
 pg=$(docker image inspect --format '{{.Id}}' "${KAORI_QA_POSTGRES_IMAGE:?Supply cached PostgreSQL image}")
 runner=$(docker image inspect --format '{{.Id}}' "${KAORI_QA_WORKSPACE_IMAGE:?Supply the cached KAORI development image}")
+case "${1:-}" in
+  '') full=false ;;
+  --full-schema)
+    full=true
+    worker=${KAORI_QA_WORKER_IMAGE:?Supply the cached official worker digest}
+    [[ "$worker" =~ ^ghcr\.io/oxy7o/kaori-automation-worker@sha256:[a-f0-9]{64}$ ]]
+    docker image inspect "$worker" redis:7-alpine >/dev/null ;;
+  *) echo 'Usage: native-paired-checkpoint-smoke.sh [--full-schema]' >&2; exit 2 ;;
+esac
 source scripts/devcontainer/fresh-common.sh
 docker image inspect "$image" python:3.12-alpine >/dev/null
 work=$(mktemp -d /tmp/kaori-checkpoint-qa.XXXXXXXX)
@@ -16,7 +26,7 @@ dst="kaori-dev-fresh-qa-dst-$suffix"
 net="kaori-checkpoint-qa-$suffix"
 cleanup() {
   for target in "$src" "$dst"; do
-    docker rm -f "$target-proxy" "$target-bao" "$target-db" >/dev/null 2>&1 || true
+    docker rm -f "$target-worker" "$target-redis" "$target-proxy" "$target-bao" "$target-db" >/dev/null 2>&1 || true
     docker volume rm "${target}_kaori_instance_data" >/dev/null 2>&1 || true
   done
   docker network rm "$net" >/dev/null 2>&1 || true
@@ -100,6 +110,15 @@ cp "$work/ca.crt" "$work/client.crt" "$work/client.key" "$work/proxy/"
 cp deploy/server/secret-store/checkpoint-proxy.hcl "$work/proxy/proxy.hcl"
 printf 'KAORI_RUNTIME_PASSWORD=%s\n' "$(openssl rand -hex 32)" > "$work/postgres.input"
 printf 'REDIS_PASSWORD=%s\n' "$(openssl rand -hex 32)" > "$work/redis.input"
+openssl rand -hex 32 > "$work/migrator.input"
+printf 'Checkpoint-QA!%s\n' "$(openssl rand -hex 32)" > "$work/admin.input"
+echo "requirepass $(cut -d= -f2 "$work/redis.input")" > "$work/redis.conf"
+start_redis() {
+  docker run -d --pull never --network "$net" --network-alias redis --name "$1-redis" \
+    --user "$(id -u):$(id -g)" --cap-drop ALL --read-only --tmpfs /data \
+    -v "$work/redis.conf:/qa/redis.conf:ro" redis:7-alpine redis-server /qa/redis.conf \
+    --save '' --appendonly no >/dev/null
+}
 start_bao() {
   local target="$1"
   cat > "$work/$target.hcl" <<EOF
@@ -166,6 +185,20 @@ startup_job() {
     -v "$work/ca.crt:/run/kaori/openbao-ca.crt:ro" -v "$root:/src:ro" -w /src \
     "$@"
 }
+runtime_env=(
+  -e SECRET_KEY_SOURCE=protected-file -e FLASK_OPENBAO_VERSION=1
+  -e FLASK_SIGNING_KEY_FILE=/run/kaori/native-startup/flask-signing.json
+  -e INTEGRATION_CREDENTIAL_KEY_SOURCE=protected-file -e INTEGRATION_OPENBAO_VERSION=1
+  -e INTEGRATION_KEYRING_FILE=/run/kaori/native-startup/integration-keyring.json
+  -e RESOLVER_TOKEN_SIGNING_KEY_SOURCE=protected-file -e RESOLVER_OPENBAO_VERSION=1
+  -e RESOLVER_SIGNING_KEY_FILE=/run/kaori/native-startup/resolver-signing.json
+  -e DATABASE_URL_SOURCE=protected-file -e DATABASE_OPENBAO_VERSION=1
+  -e DATABASE_MATERIAL_FILE=/run/kaori/native-startup/postgresql-runtime.json
+  -e REDIS_CONNECTION_SOURCE=protected-file -e REDIS_OPENBAO_VERSION=1
+  -e REDIS_MATERIAL_FILE=/run/kaori/native-startup/redis-clients.json
+  -e AUTOMATION_EXECUTION_ENABLED=false
+  -v "$work/startup:/run/kaori/native-startup:ro"
+)
 start_db "$src"
 start_bao "$src"
 bao operator init -key-shares=5 -key-threshold=3 -format=json > "$work/init"
@@ -179,6 +212,37 @@ startup_job "$net" -v "$work/startup:/run/kaori/native-startup" \
   -m scripts.devcontainer.provision_native_startup "$cluster_id" --proxy-installer-stdin < "$work/token"
 authenticated secrets enable -path=inventory kv-v2 >/dev/null
 authenticated kv put -mount=inventory x300 fingerprint=synthetic-inventory execution_authorized=false >/dev/null
+if [[ "$full" = true ]]; then
+  start_redis "$src"
+  docker run --rm --pull never --network none -v "${src}_kaori_instance_data:/data" python:3.12-alpine \
+    chown "$(id -u):$(id -g)" /data
+  # Product schema and first-admin commands on a disposable database.
+  startup_job "$net" "${runtime_env[@]}" -v "${src}_kaori_instance_data:/src/instance" \
+    -v "$work/migrator.input:/qa/migrator.input:ro" -v "$work/admin.input:/qa/admin.input:ro" \
+    --entrypoint sh "$runner" -ec '
+      export KAORI_MIGRATOR_PASSWORD=$(cat /qa/migrator.input)
+      export KAORI_NATIVE_FRESH_BOOTSTRAP=1 KAORI_NATIVE_SCHEMA_ONLY=1
+      sh scripts/devcontainer/bootstrap-db.sh --fresh-native
+      unset KAORI_MIGRATOR_PASSWORD
+      export ADMIN_USERNAME=checkpoint-qa ADMIN_EMAIL=checkpoint-qa@example.invalid
+      export ADMIN_PASSWORD=$(cat /qa/admin.input)
+      flask --app run:app bootstrap-admin
+    '
+  # Inactive reference used only by the paired checkpoint identity check.
+  # Provider registration and execution authority are not under test here.
+  docker exec -i "$db" psql -Xq -v ON_ERROR_STOP=1 -U kaori_migrator -d kaori -v cluster="$cluster_id" <<'SQL'
+WITH fixture AS (
+    INSERT INTO public.integration_instances
+      (integration_type, provider_key, adapter_key, name, enabled, lifecycle_status, created_at, updated_at)
+      VALUES ('secrets_pki', 'openbao', 'openbao', 'Synthetic checkpoint reference', false, 'active', now(), now())
+    RETURNING id
+)
+INSERT INTO public.openbao_instances
+  (integration_instance_id, ownership, internal_slot, endpoint, cluster_id, auth_mount, role_id, secret_id)
+SELECT id, 'internal', 'bundled', 'https://secret-store:8200', :'cluster', 'disabled-fixture', 'disabled', 'disabled'
+FROM fixture;
+SQL
+else
 docker exec -i "$db" psql -Xq -v ON_ERROR_STOP=1 -U kaori_migrator -d kaori -v cluster="$cluster_id" <<'SQL'
 CREATE TABLE public.openbao_instances (internal_slot text PRIMARY KEY, cluster_id text NOT NULL);
 INSERT INTO public.openbao_instances VALUES ('bundled', :'cluster');
@@ -188,12 +252,16 @@ CREATE TABLE public.capsule_handoff_resource_consent_records (id integer);
 CREATE TABLE public.audit_events (id integer);
 CREATE TABLE public.alembic_version (version_num text);
 INSERT INTO public.alembic_version VALUES ('synthetic_head');
+SQL
+fi
+docker exec -i "$db" psql -Xq -v ON_ERROR_STOP=1 -U kaori_migrator -d kaori -v cluster="$cluster_id" <<'SQL'
 CREATE TABLE public.inventory_receipt (fingerprint text, version integer, execution_authorized boolean);
 INSERT INTO public.inventory_receipt VALUES ('synthetic-inventory', 1, false);
 SQL
 docker run --rm --pull never --network none -v "${src}_kaori_instance_data:/data" python:3.12-alpine \
   sh -ec 'echo synthetic-report > /data/report; mkdir /data/celery-beat; touch /data/celery-beat/transient'
 docker stop "$provider" >/dev/null
+if [[ "$full" = true ]]; then docker stop "$src-redis" >/dev/null; fi
 project="$src"
 state="$work/source-state"
 mkdir "$state"
@@ -237,7 +305,8 @@ restore_payloads
 [[ "$(cat "$work/source-state/install-mode")" = native ]]
 expect_refusal 'recovery databases are not empty' restore_payloads
 [[ "$(query kaori "SELECT fingerprint || ':' || version || ':' || execution_authorized FROM inventory_receipt")" = synthetic-inventory:1:false ]]
-probe=$(docker exec -i "$db" psql -Xq -v ON_ERROR_STOP=1 -U kaori_runtime -d kaori -v expected_head=synthetic_head \
+schema_head=$(query kaori 'SELECT version_num FROM public.alembic_version')
+probe=$(docker exec -i "$db" psql -Xq -v ON_ERROR_STOP=1 -U kaori_runtime -d kaori -v expected_head="$schema_head" \
   < scripts/devcontainer/verify_postgres_runtime_grants.sql)
 [[ "$probe" = DEVCONTAINER_RUNTIME_GRANTS=PASS ]]
 docker run --rm --pull never --network none -v "${dst}_kaori_instance_data:/data:ro" python:3.12-alpine \
@@ -296,12 +365,46 @@ fixture_app_compose() {
     -e DATABASE_MATERIAL_FILE=/run/kaori/native-startup/postgresql-runtime.json \
     -v "$work/startup:/run/kaori/native-startup:ro" --entrypoint python "$runner" "${@:2}"
 }
-fixture_app_compose exec -T -u vscode workspace python -c '
+compose=(fixture_app_compose)
+if [[ "$full" = false ]]; then
+  fixture_app_compose exec -T -u vscode workspace python -c '
 from scripts.wait_for_db import _current_migration_heads, _database_url
 assert _current_migration_heads(_database_url()) == {"synthetic_head"}
 print("PASS: workspace resolved protected database material and read restored Alembic marker")
 '
-compose=(fixture_app_compose)
-expect_refusal 'schema/head or runtime boundary not qualified' verify_app
-[[ -f "$state/native-restore-pending" && ! -e "$state/installed-source" ]]
-echo 'PASS: the installer workspace gate refused schema admission; the automation worker was not started'
+  expect_refusal 'schema/head or runtime boundary not qualified' verify_app
+  [[ -f "$state/native-restore-pending" && ! -e "$state/installed-source" ]]
+  echo 'PASS: the installer workspace gate refused schema admission; the automation worker was not started'
+else
+  verify_app
+  start_redis "$dst"
+  startup_job "$net" "${runtime_env[@]}" --entrypoint python "$runner" -c '
+from run import app
+assert app.config["AUTOMATION_EXECUTION_ENABLED"] is False
+response = app.test_client().get("/health/ready")
+assert response.status_code == 200, (response.status_code, response.get_json())
+print("PASS: KAORI readiness endpoint returned HTTP 200 with restored startup and storage")
+'
+  # Actual image CMD consumes only the fresh synthetic broker's empty queue.
+  worker_name="$dst-worker"
+  docker run -d --pull never --network "$net" --name "$worker_name" \
+    --user "$(id -u):$(id -g)" --cap-drop ALL --security-opt no-new-privileges \
+    -e APP_ENV=development -e KAORI_CONFIG_ENV_MODE=process -e FLASK_SKIP_DOTENV=1 \
+    -e HOME=/tmp -e WAIT_FOR_DB=true "${runtime_env[@]}" "$worker" >/dev/null
+  worker_host=$(docker exec "$worker_name" hostname)
+  for _ in {1..12}; do
+    [[ "$(docker inspect --format '{{.State.Running}}' "$worker_name")" = true ]] || {
+      docker logs "$worker_name" 2>&1 | grep -E 'Error|ABORT|unqualified' | tail -5 >&2 || true
+      exit 1
+    }
+    if reply=$(docker exec "$worker_name" celery --app celery_worker:celery_app inspect \
+        --timeout 4 --destination "automation@$worker_host" ping 2>/dev/null) &&
+       [[ "$reply" == *"automation@$worker_host: OK"* && "$reply" == *pong* ]]; then
+      echo 'PASS: published automation worker returned targeted Celery pong after restored schema and runtime ACL admission'
+      exit 0
+    fi
+    sleep .5
+  done
+  echo 'Worker did not return a targeted pong' >&2
+  exit 1
+fi
