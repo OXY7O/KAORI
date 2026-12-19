@@ -807,10 +807,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -Eeuo pipefail
-          export DOCKER_CONFIG="$RUNNER_TEMP/kaori-worker-docker-auth"
-          install -m 700 -d "$DOCKER_CONFIG"
-          printf 'DOCKER_CONFIG=%s\n' "$DOCKER_CONFIG" >> "$GITHUB_ENV"
+          # The attestation action and Go registry clients use the runner's standard Docker config.
+          unset DOCKER_CONFIG
+          install -m 700 -d "$HOME/.docker"
           printf '%s' "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          test -s "$HOME/.docker/config.json"
           image=kaori-automation-worker:preflight
           [[ "$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$image")" == "$GITHUB_SHA" ]]
           tag="candidate-${GITHUB_SHA:0:12}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
@@ -831,7 +832,7 @@ jobs:
           docker run --rm --user 0:0 \
             --env ACTIONS_ID_TOKEN_REQUEST_TOKEN --env ACTIONS_ID_TOKEN_REQUEST_URL \
             --env DOCKER_CONFIG=/root/.docker \
-            --volume "$DOCKER_CONFIG:/root/.docker:ro" \
+            --volume "$HOME/.docker:/root/.docker:ro" \
             "$COSIGN_IMAGE" sign --yes "$WORKER_IMAGE_REF"
       - name: Attest original build provenance for exact digest
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
@@ -853,7 +854,7 @@ jobs:
           set -Eeuo pipefail
           identity="https://github.com/${GITHUB_REPOSITORY}/.github/workflows/ansible-worker-preflight.yml@${GITHUB_REF}"
           docker run --rm --user 0:0 --env DOCKER_CONFIG=/root/.docker \
-            --volume "$DOCKER_CONFIG:/root/.docker:ro" "$COSIGN_IMAGE" \
+            --volume "$HOME/.docker:/root/.docker:ro" "$COSIGN_IMAGE" \
             verify --certificate-identity "$identity" \
               --certificate-oidc-issuer https://token.actions.githubusercontent.com "$WORKER_IMAGE_REF" >/dev/null
           gh attestation verify "oci://$WORKER_IMAGE_REF" --repo "$GITHUB_REPOSITORY" \
@@ -868,8 +869,12 @@ jobs:
           printf 'Verified registry reference: %s\n\n' "$WORKER_IMAGE_REF" >> "$GITHUB_STEP_SUMMARY"
           printf 'Verified build run, signature, provenance, and SPDX. Visibility and deployment were not changed.\n' >> "$GITHUB_STEP_SUMMARY"
       - name: Log out from registry
-        if: always() && env.DOCKER_CONFIG != ''
-        run: docker logout ghcr.io
+        if: always()
+        run: |
+          unset DOCKER_CONFIG
+          if [ -s "$HOME/.docker/config.json" ]; then
+            docker logout ghcr.io
+          fi
 
   native-linux-facts:
     if: github.ref != 'refs/heads/kaori/issue-6394-bundled-worker-review' && github.ref != 'refs/heads/kaori/worker-image-build'
