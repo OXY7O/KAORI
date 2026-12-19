@@ -180,3 +180,60 @@ def test_enrollment_readback_accepts_only_same_pem_with_optional_terminal_lf(mon
             plan()
         with pytest.raises(bootstrap.SecretProviderError):
             verify()
+
+
+@pytest.mark.parametrize('stage', ['success', 'not_root', 'policy_exists', 'retirement_uncertain'])
+def test_installer_issues_disposable_enrollment_credential_without_export(monkeypatch, public_key, stage):
+    from scripts import inventory_native_enrollment as runner
+
+    state = []
+    installed = stage == 'policy_exists'
+    name, expected_acl = runner.operator.native_inventory_enrollment_operator_acl(REF, public_key)
+    path = '/v1/sys/policies/acl/' + name
+
+    def request(target, *, method='GET', token, payload=None):
+        nonlocal installed
+        assert token == 'fixture-installer-root'
+        state.append((method, target))
+        if target == '/v1/auth/token/lookup-self':
+            return 200, {'data': {'policies': ['root' if stage != 'not_root' else 'default']}}
+        if target == path and method == 'GET':
+            return (200, {'data': {'policy': expected_acl}}) if installed else (404, {})
+        if target == path:
+            assert method == 'DELETE' or payload == {'policy': expected_acl}
+            installed = method != 'DELETE'
+            return 204, {}
+        assert method == 'POST' and target == '/v1/auth/token/create'
+        assert payload == {
+            'policies': [name],
+            'no_default_policy': True,
+            'renewable': False,
+            'type': 'service',
+            'ttl': '300s',
+            'explicit_max_ttl': '300s',
+        }
+        return 200, {'auth': {'client_token': 'fixture-short-lived-child'}}
+
+    transport = SimpleNamespace(endpoint=runner.operator.native.ENDPOINT, namespace='', _request=request)
+    monkeypatch.setattr(runner.operator.native, '_require_current_cluster', lambda *a, **kw: None)
+    monkeypatch.setattr(runner.operator.native, '_read_metadata', lambda *a, **kw: {})
+    monkeypatch.setattr(runner.operator.native, '_verify_internal_audit', lambda *_: None)
+
+    def enroll(_transport, _ref, _key, *, token):
+        assert token == 'fixture-short-lived-child'
+        state.append(('SCOPED', '/enroll'))
+        if stage == 'retirement_uncertain':
+            raise runner.SecretProviderError('fixture incomplete retirement')
+        return runner.operator.InventoryPublisherEnrollmentResult(4)
+
+    monkeypatch.setattr(runner, 'run_enrollment', enroll)
+    if stage == 'success':
+        result = runner.run_installer_enrollment(transport, REF, public_key, bootstrap_root='fixture-installer-root')
+        assert result.objects_created == 4
+        assert state[-4:] == [('SCOPED', '/enroll'), ('GET', path), ('DELETE', path), ('GET', path)]
+    else:
+        with pytest.raises((ValueError, runner.SecretProviderError)):
+            runner.run_installer_enrollment(transport, REF, public_key, bootstrap_root='fixture-installer-root')
+        assert ('DELETE', path) not in state
+        if stage in {'not_root', 'policy_exists'}:
+            assert all(method == 'GET' for method, target in state)

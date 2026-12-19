@@ -106,6 +106,28 @@ A pending marker without a verified receipt requires provider audit
 reconciliation. Do not delete it to retry. The Cloud and local debug
 allowlists are unchanged; this is not their production admission.
 
+## Private installer enrollment mode
+
+The bundled operator contains an explicit installer-only mode for a verified
+UAT admission. It accepts the exact public plan and initial bootstrap
+authority through one private pipe in the installer process. It is not a
+normal lifecycle command and does not provide authority to an existing
+Dev Container.
+
+The mode checks the exact cluster and audit boundary, refuses an existing
+temporary enrollment policy, and creates a non-renewable scoped child token
+with a hard limit of five minutes. Only the child token can perform writer
+registration. Success requires exact provider readback, verified child-token
+retirement and removal of that exact temporary policy. The initial root stays
+in the installer's custody and is retired by the existing bootstrap sequence.
+No token is returned to the person using KAORI.
+
+Wire this mode only from the locked, reviewed first-install workflow after
+canonical connection and enrollment approval exist. Do not invoke it against
+an existing target or use recovery verification as an enrollment fallback.
+No writer starts, inventory is published, or cluster execution is authorized
+by enrollment. An uncertain result requires audit reconciliation, not retry.
+
 ## Connecting the inventory modal
 
 Use the installer-owned, root-managed read-only `publisher-scope.json` once

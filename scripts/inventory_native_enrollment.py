@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import stat
 import sys
 from datetime import UTC, datetime, timedelta
 
@@ -103,12 +104,83 @@ def run_enrollment(
             ) from None
 
 
+def run_installer_enrollment(
+    transport: KV2HTTPTransport, reference: InventoryStoreReference, public_key: str, *, bootstrap_root: str
+) -> operator.InventoryPublisherEnrollmentResult:
+    """Use in-memory installer authority only to delegate the bounded enrollment.
+
+    The installer still owns the initial root and its retirement. The enrollment
+    itself only receives the disposable child token; no root token is passed to
+    provider role creation, kept by the writer, or returned to the caller.
+    """
+    native = operator.native
+    if (
+        transport.endpoint != native.ENDPOINT
+        or transport.namespace
+        or not 1 <= len(bootstrap_root) <= _MAX_TOKEN
+        or not bootstrap_root.isascii()
+        or any(not 33 <= ord(char) <= 126 for char in bootstrap_root)
+    ):
+        raise _deny()
+    native._require_current_cluster(transport, cluster_id=reference.cluster_id)
+    authority = native._data(transport, bootstrap_root, '/v1/auth/token/lookup-self')
+    if (
+        authority is None
+        or authority.get('policies') != ['root']
+        or authority.get('identity_policies') not in (None, [])
+    ):
+        raise _deny()
+    native._verify_internal_audit(native._read_metadata(transport, bootstrap_root, '/v1/sys/audit'))
+    name, acl = operator.native_inventory_enrollment_operator_acl(reference, public_key)
+    policy_path = '/v1/sys/policies/acl/' + name
+    if native._data(transport, bootstrap_root, policy_path) is not None:
+        raise _deny()
+    native._require_current_cluster(transport, cluster_id=reference.cluster_id)
+    native._write(transport, bootstrap_root, policy_path, {'policy': acl})
+    status, response = transport._request(
+        '/v1/auth/token/create',
+        token=bootstrap_root,
+        method='POST',
+        payload={
+            'policies': [name],
+            'no_default_policy': True,
+            'renewable': False,
+            'type': 'service',
+            'ttl': '300s',
+            'explicit_max_ttl': '300s',
+        },
+    )
+    auth = response.get('auth')
+    child = auth.get('client_token') if isinstance(auth, dict) else None
+    if status != 200 or not isinstance(child, str) or child == bootstrap_root:
+        raise _deny()
+    # An uncertain enrollment or revocation must keep the policy for audit;
+    # the issued child is non-renewable and time-limited by the provider.
+    result = run_enrollment(transport, reference, public_key, token=child)
+    del child, auth, response
+    native._require_current_cluster(transport, cluster_id=reference.cluster_id)
+    current_policy = native._data(transport, bootstrap_root, policy_path)
+    if current_policy is None or not native._policy_matches(current_policy, acl):
+        raise _deny()
+    status, _ = transport._request(policy_path, token=bootstrap_root, method='DELETE')
+    if status != 204 or native._data(transport, bootstrap_root, policy_path) is not None:
+        raise _deny()
+    native._require_current_cluster(transport, cluster_id=reference.cluster_id)
+    return result
+
+
 def main() -> None:
     token = ''
     try:
-        if os.getenv('APP_ENV') != 'production' or len(sys.argv) != 5:
+        installer = len(sys.argv) == 6 and sys.argv[5] == '--installer-bootstrap'
+        if os.getenv('APP_ENV') != 'production' or (len(sys.argv) != 5 and not installer):
             raise _deny()
-        target, source, image, cluster = sys.argv[1:]
+        target, source, image, cluster = sys.argv[1:5]
+        if installer and (
+            os.getenv('KAORI_NATIVE_INVENTORY_INSTALLER_BOOTSTRAP') != '1'
+            or not stat.S_ISFIFO(os.fstat(sys.stdin.fileno()).st_mode)
+        ):
+            raise _deny()
         if os.getenv('KAORI_SERVER_NATIVE_TARGET') != target:
             raise _deny()
         admission = sys.stdin.readline(_MAX_ADMISSION + 2).removesuffix('\n')
@@ -126,7 +198,10 @@ def main() -> None:
                 ca_bundle_env='INTEGRATION_OPENBAO_CA_BUNDLE',
             ),
         )
-        result = run_enrollment(transport, reference, public_key, token=token)
+        if installer:
+            result = run_installer_enrollment(transport, reference, public_key, bootstrap_root=token)
+        else:
+            result = run_enrollment(transport, reference, public_key, token=token)
         print(f'NATIVE_INVENTORY_ENROLLMENT_READBACK=PASS objects_created={result.objects_created} credential=retired')
     except Exception:
         raise SystemExit(
