@@ -151,3 +151,53 @@ def test_automation_review_scope_is_optional_and_cannot_override_environment(tmp
         path.write_text(malformed)
         with pytest.raises(ValueError):
             read_scope(path)
+
+
+def test_https_launch_creates_private_pair_once_after_workspace_recreation(tmp_path) -> None:
+    import runpy
+    import ssl
+    import stat
+    import subprocess
+
+    launcher = runpy.run_path(str(ROOT / '.vscode/automation-review.py'))
+    assert 'ensure_local_https_pair' in launcher, 'F5 has no recovery for a recreated workspace'
+    home = tmp_path / 'home'
+    home.mkdir()
+    cert, key = launcher['ensure_local_https_pair'](home)
+    assert cert.parent == home / '.config/kaori/dev-tls'
+    assert key.parent == cert.parent
+    assert stat.S_IMODE(key.stat().st_mode) == 0o600
+    ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER).load_cert_chain(cert, key)
+    for kind, value in (('-checkhost', 'localhost'), ('-checkip', '127.0.0.1'), ('-checkip', '::1')):
+        result = subprocess.run(
+            ['openssl', 'x509', '-in', str(cert), '-noout', kind, value], check=True, capture_output=True
+        )
+        assert b'does match' in result.stdout
+    original = cert.read_bytes()
+    assert launcher['ensure_local_https_pair'](home) == (cert, key)
+    assert cert.read_bytes() == original
+
+
+def test_https_recovery_refuses_partial_pair_and_symlink(tmp_path) -> None:
+    import runpy
+
+    import pytest
+
+    ensure = runpy.run_path(str(ROOT / '.vscode/automation-review.py'))['ensure_local_https_pair']
+    home = tmp_path / 'home'
+    home.mkdir()
+    outside = tmp_path / 'outside'
+    outside.mkdir()
+    config = home / '.config'
+    config.symlink_to(outside, target_is_directory=True)
+    with pytest.raises(ValueError, match='local HTTPS directory'):
+        ensure(home)
+    assert list(outside.iterdir()) == []
+    config.unlink()
+    directory = config / 'kaori/dev-tls'
+    directory.mkdir(parents=True, mode=0o700)
+    (directory / 'localhost.crt').write_text('old certificate')
+    with pytest.raises(ValueError, match='incomplete'):
+        ensure(home)
+    assert (directory / 'localhost.crt').read_text() == 'old certificate'
+    assert not (directory / 'localhost.key').exists()
