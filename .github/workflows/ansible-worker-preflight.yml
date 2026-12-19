@@ -541,10 +541,15 @@ jobs:
           mkdir -p "$RUNNER_TEMP/worker-artifact"
           docker run --rm --volume /var/run/docker.sock:/var/run/docker.sock \
             --volume kaori-trivy-cache:/root/.cache/trivy "$CI_TOOLCHAIN_IMAGE" \
-            trivy image --cache-dir /root/.cache/trivy --exit-code 1 --ignore-unfixed \
+            trivy image --cache-dir /root/.cache/trivy --exit-code 10 --ignore-unfixed \
               --severity HIGH,CRITICAL --scanners vuln kaori-automation-worker:preflight \
               > "$RUNNER_TEMP/worker-image-scan.log" 2>&1 || {
-                echo "::error::Worker vulnerability scan did not pass or could not complete."
+                scan_status=$?
+                if [ "$scan_status" -eq 10 ]; then
+                  echo "::error::Worker vulnerability scan found fixable HIGH/CRITICAL findings."
+                else
+                  echo "::error::Worker vulnerability scan did not complete (exit $scan_status)."
+                fi
                 exit 1
               }
           docker run --rm --volume /var/run/docker.sock:/var/run/docker.sock \
