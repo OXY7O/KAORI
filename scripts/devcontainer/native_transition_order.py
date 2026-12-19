@@ -16,6 +16,7 @@ class TransitionBackend(Protocol):
 
     approve verifies independently supplied, exact and fresh authority.
     recheck repeats live readback under the shared lifecycle lock.
+    consume durably records the verified operation before maintenance.
     checkpoint pins a newly drained checkpoint, not a running-source copy.
     fence blocks resume/replay and retains both revision and checkpoint pins.
     commit alone publishes the new receipt after all readbacks pass.
@@ -26,6 +27,7 @@ class TransitionBackend(Protocol):
     def approve(self) -> bool: ...
     def lock(self) -> None: ...
     def recheck(self) -> None: ...
+    def consume(self) -> None: ...
     def drain(self) -> None: ...
     def checkpoint(self) -> None: ...
     def fence(self) -> None: ...
@@ -43,6 +45,10 @@ def _under_lock(backend: TransitionBackend) -> TransitionState:
         backend.recheck()
     except Exception:
         return TransitionState.REFUSED
+    try:
+        backend.consume()
+    except Exception:
+        return TransitionState.HOLD
     try:
         backend.drain()
         backend.checkpoint()

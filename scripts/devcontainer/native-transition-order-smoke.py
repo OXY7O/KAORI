@@ -19,7 +19,7 @@ class TransitionOrderTest(unittest.TestCase):
     def test_rechecks_under_lock_and_promotes_only_after_readback(self):
         self.assertEqual(run_transition(self.backend), TransitionState.COMPLETE)
         self.assertEqual(self.backend.mock_calls, [
-            call.approve(), call.lock(), call.recheck(), call.drain(), call.checkpoint(),
+            call.approve(), call.lock(), call.recheck(), call.consume(), call.drain(), call.checkpoint(),
             call.fence(), call.apply_candidate(), call.verify_candidate(), call.commit(), call.unlock()
         ])
 
@@ -51,6 +51,14 @@ class TransitionOrderTest(unittest.TestCase):
         self.backend.drain.assert_not_called()
         self.backend.fence.assert_not_called()
         self.backend.restore_original.assert_not_called()
+
+    def test_reused_or_uncertain_approval_never_drains(self):
+        self.backend.consume.side_effect = RuntimeError("record already exists")
+        self.assertEqual(run_transition(self.backend), TransitionState.HOLD)
+        self.backend.drain.assert_not_called()
+        self.backend.checkpoint.assert_not_called()
+        self.backend.apply_candidate.assert_not_called()
+        self.backend.unlock.assert_called_once()
 
     def test_checkpoint_failure_never_applies_or_restores_unverified_data(self):
         self.backend.checkpoint.side_effect = RuntimeError("capture incomplete")

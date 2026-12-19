@@ -536,3 +536,14 @@ source artifacts/checkpoint, stale packets, a shared signer and a wrong
 signature purpose are refused. The caller must still obtain trusted pins,
 consume the operation exactly once under lock, and capture a fresh
 drained checkpoint. No signing key or real approval is provisioned here.
+
+The internal transaction now consumes the approved operation under lock,
+after recheck and before drain. The private record uses exclusive
+creation and file/directory sync; even an incomplete record blocks reuse.
+The fixture tested concurrent duplicates, symlinks, nonprivate state,
+uncertain sync, and the actual order component calling the file-backed
+consumer. Six record tests and nine order tests passed. No record was
+created under 5564. The production adapter must still reverify the signed
+packet under the real lifecycle lock and keep operation records on the
+installer host across recovery; a fresh target is not an excuse to
+replay an operation signed for the old target.
