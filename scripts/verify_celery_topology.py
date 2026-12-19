@@ -214,16 +214,23 @@ def validate_automation_pilot(
     errors: list[str] = []
     automation_tasks = {name for name, queue in routes.items() if queue == _AUTOMATION_QUEUE}
     if automation_tasks != _AUTOMATION_TASKS:
-        errors.append('Automation queue must route exactly the two approved Infrastructure Automation tasks.')
+        errors.append('Automation queue must route exactly the three approved Infrastructure Automation tasks.')
     if _AUTOMATION_QUEUE in default_worker_queues or 'automation-worker' in default_compose_source:
         errors.append('Automation pilot must not be consumed or started by the default Compose fleet.')
     if 'KAORI_AUTOMATION_LOCALHOST_PILOT_ENABLED' in default_compose_source:
         errors.append('Default Compose must not activate the localhost automation pilot.')
 
     stages = re.split(r'(?m)^FROM ', dockerfile)[1:]
-    pilot_stages = [stage for stage in stages if stage.splitlines()[0] == 'base AS automation-worker']
+    build_stages = [stage for stage in stages if stage.splitlines()[0] == 'base AS automation-worker-build']
+    pilot_stages = [
+        stage for stage in stages if stage.splitlines()[0] == 'automation-worker-build AS automation-worker'
+    ]
+    if len(build_stages) != 1 or (
+        'COPY requirements/automation-worker.txt /tmp/requirements/automation-worker.txt' not in build_stages[0]
+    ):
+        errors.append('Automation worker requires its isolated pinned dependency manifest.')
     if len(pilot_stages) != 1:
-        errors.append('Automation queue requires the dedicated base AS automation-worker Dockerfile target.')
+        errors.append('Automation queue requires the dedicated automation-worker Dockerfile target.')
     else:
         stage = pilot_stages[0]
         users = re.findall(r'(?m)^USER (.+)$', stage)
@@ -245,14 +252,20 @@ def validate_automation_pilot(
             command = None
         if users != ['kaori'] or command != expected_command:
             errors.append('Automation worker must run unprivileged with the exact isolated queue and bounded command.')
-        if 'COPY requirements/automation-worker.txt /tmp/requirements/automation-worker.txt' not in stage:
-            errors.append('Automation worker requires its isolated pinned dependency manifest.')
 
     if not stages or stages[-1].splitlines()[0] != 'base AS production':
         errors.append('Production must remain the final independent default Dockerfile target.')
-    if re.search(r'(?im)^(?:FROM automation-worker\b|COPY .*--from=automation-worker\b)', dockerfile):
-        errors.append('No other Dockerfile target may inherit or copy from the opt-in automation worker.')
-    if 'requirements/automation-worker.txt' in ''.join(stage for stage in stages if stage not in pilot_stages):
+    allowed_children = {
+        'automation-worker-build AS automation-worker',
+        'automation-worker-build AS automation-kubespray-worker',
+    }
+    if any(
+        stage.splitlines()[0].split()[0].lower() in {'automation-worker-build', 'automation-worker'}
+        and stage.splitlines()[0] not in allowed_children
+        for stage in stages
+    ) or re.search(r'(?im)^COPY .*--from=automation-worker(?:-build)?(?:\s|$)', dockerfile):
+        errors.append('Default images must not inherit or copy from the isolated automation worker stages.')
+    if 'requirements/automation-worker.txt' in ''.join(stage for stage in stages if stage not in build_stages):
         errors.append('Automation worker dependencies must remain outside default image stages.')
 
     config_tree = ast.parse(config_source)

@@ -66,11 +66,7 @@ def _private_input_digests(inventory: Path, profile: ProvisionRunnerProfile) -> 
         flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
         with os.fdopen(os.open(path, flags), 'rb') as stream:
             info = os.fstat(stream.fileno())
-            if (
-                not stat.S_ISREG(info.st_mode)
-                or info.st_uid != os.geteuid()
-                or stat.S_IMODE(info.st_mode) != 0o600
-            ):
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or stat.S_IMODE(info.st_mode) != 0o600:
                 raise _deny()
             data = stream.read(_MAX_PRIVATE_INPUT_BYTES + 1)
         if not 0 < len(data) <= _MAX_PRIVATE_INPUT_BYTES:

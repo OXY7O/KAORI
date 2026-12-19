@@ -92,6 +92,7 @@ htmlcov/
 !.vscode/settings.json
 !.vscode/extensions.json
 !.vscode/launch.json
+!.vscode/automation-review.py
 !.vscode/compose-debug.env
 !.vscode/tasks.json
 
@@ -201,3 +202,5 @@ instance/*
 
 /*.zip
 
+# Per-installation scope for the opt-in F5 inventory review profile.
+/.vscode/automation-inventory-review.local.env
