@@ -94,3 +94,21 @@ attempt marker, exchanges a snapshot-bound JWT directly with OpenBao,
 commits the exact readback, and confirms token retirement before replying.
 No browser or shared worker receives any token or key. Preserve the marker
 after an uncertain outcome and verify the native audit and committed receipt.
+
+## Installer check and existing installations
+
+- On an existing local DevContainer, `./kaori inventory-publisher-check
+  --project EXACT_PROJECT` reads only selected Docker fields. It does not
+  connect to OpenBao, inspect secrets, run Compose, change state, or grant
+  publication. Missing mounts mean the publisher is not connected, not that
+  the installation should be reset. Mounted directories are not proof of
+  enrollment.
+- In an already installed, qualified native UAT target with bundled
+  PostgreSQL, run `./kaori inventory-publisher-enroll --qualification
+  --target EXACT_TARGET` from the pinned verified installer. The installed
+  artifact, source, CA, worker and protected admission must match. The
+  existing locked deployment action still requires a separately authorized
+  scoped OpenBao operator and verifies exact readback and token retirement.
+  The installer does not become an authority on an already initialized
+  OpenBao, does not recover root, and never enrolls as a side effect of
+  install, start, or upgrade.
