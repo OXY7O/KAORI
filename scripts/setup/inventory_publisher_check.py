@@ -17,18 +17,40 @@ WRITER_PRIVATE_MOUNTS = {
     '/run/kaori/inventory-publication-identity/publisher.pem',
     '/run/kaori/inventory-database/postgresql-runtime.json',
 }
-WRITER_READ_ONLY = (WEB_MOUNTS - {SOCKET}) | WRITER_PRIVATE_MOUNTS | {
-    '/run/kaori/inventory-provider-ca.crt',
-    '/run/kaori/postgres-ca.crt',
-}
+WRITER_READ_ONLY = (
+    (WEB_MOUNTS - {SOCKET})
+    | WRITER_PRIVATE_MOUNTS
+    | {
+        '/run/kaori/inventory-provider-ca.crt',
+        '/run/kaori/postgres-ca.crt',
+    }
+)
 SERVICES = {'workspace', 'automation-worker', 'secret-store', WRITER_SERVICE}
 # Never fetch Config.Env, host mount sources, or runtime logs.
 INSPECT_FORMAT = (
     '{"Config":{"Labels":{{json .Config.Labels}},"Image":{{json .Config.Image}}},'
+    '"ImageID":{{json .Image}},'
+    '"WriterSecurity":{"User":{{json .Config.User}},"ReadOnlyRootfs":{{json .HostConfig.ReadonlyRootfs}},'
+    '"Privileged":{{json .HostConfig.Privileged}},"CapAdd":{{json .HostConfig.CapAdd}},'
+    '"CapDrop":{{json .HostConfig.CapDrop}},"SecurityOpt":{{json .HostConfig.SecurityOpt}}},'
     '"State":{"Running":{{json .State.Running}}},"Mounts":['
     '{{range $i,$m := .Mounts}}{{if $i}},{{end}}'
     '{"Destination":{{json $m.Destination}},"Type":{{json $m.Type}},"RW":{{json $m.RW}}}{{end}}]}'
 )
+
+
+def _writer_process_isolated(writer: dict[str, Any]) -> bool:
+    security = writer.get('WriterSecurity', {})
+    identity = re.fullmatch(r'([1-9][0-9]{0,8}):[1-9][0-9]{0,8}', security.get('User', ''))
+    return (
+        identity is not None
+        and identity[1] != '1000'
+        and security.get('ReadOnlyRootfs') is True
+        and security.get('Privileged') is False
+        and security.get('CapAdd') in (None, [])
+        and security.get('CapDrop') == ['ALL']
+        and security.get('SecurityOpt') in (['no-new-privileges:true'], ['no-new-privileges'])
+    )
 
 
 def review_project(project: str, documents: list[dict[str, Any]]) -> dict[str, str | bool]:
@@ -64,9 +86,11 @@ def review_project(project: str, documents: list[dict[str, Any]]) -> dict[str, s
     writer_by_target = {m['Destination']: m for m in writer_mounts}
     if web.get('State', {}).get('Running') is not True or not store_running or not worker_running or not worker_pinned:
         status = 'runtime_not_ready'
-    elif misplaced_material or any(m.get('RW') is not False or m.get('Type') != 'bind' for m in mounts) or len(
-        mounts
-    ) > len({m['Destination'] for m in mounts}):
+    elif (
+        misplaced_material
+        or any(m.get('RW') is not False or m.get('Type') != 'bind' for m in mounts)
+        or len(mounts) > len({m['Destination'] for m in mounts})
+    ):
         status = 'publisher_mount_unsafe'
     elif {m['Destination'] for m in mounts} != WEB_MOUNTS:
         status = 'publisher_not_configured'
@@ -78,6 +102,10 @@ def review_project(project: str, documents: list[dict[str, Any]]) -> dict[str, s
         or any(m.get('Type') != 'bind' or m.get('RW') is not (path == SOCKET) for path, m in writer_by_target.items())
     ):
         status = 'publisher_mount_unsafe'
+    elif not re.fullmatch(r'sha256:[a-f0-9]{64}', web.get('ImageID', '')) or writer.get('ImageID') != web['ImageID']:
+        status = 'publisher_image_mismatch'
+    elif not _writer_process_isolated(writer):
+        status = 'publisher_process_unsafe'
     else:
         status = 'verify_native_enrollment'
     return {

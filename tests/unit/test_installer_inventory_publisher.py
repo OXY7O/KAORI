@@ -11,11 +11,23 @@ PROJECT = 'kaori-dev-fresh-vscode-899c53eeb1450103'
 PIN = 'ghcr.io/oxy7o/kaori-automation-worker@sha256:' + 'a' * 64
 
 
+IMAGE_ID = 'sha256:' + 'b' * 64
+
+
 def service(name, *, running=True, image='ignored', mounts=()):
     return {
         'Config': {
             'Labels': {'com.docker.compose.project': PROJECT, 'com.docker.compose.service': name},
             'Image': image,
+        },
+        'ImageID': IMAGE_ID,
+        'WriterSecurity': {
+            'User': '1001:1002',
+            'ReadOnlyRootfs': True,
+            'Privileged': False,
+            'CapAdd': None,
+            'CapDrop': ['ALL'],
+            'SecurityOpt': ['no-new-privileges:true'],
         },
         'State': {'Running': running},
         'Mounts': list(mounts),
@@ -74,6 +86,46 @@ def test_running_writer_must_have_exact_isolated_mounts_before_enrollment_readba
     docs[0]['Mounts'].pop()
     docs[3]['Mounts'].pop()
     assert check.review_project(PROJECT, docs)['status'] == 'publisher_mount_unsafe'
+
+
+@pytest.mark.parametrize(
+    ('field', 'bad'),
+    [
+        ('User', '0:1002'),
+        ('User', '1000:1002'),
+        ('User', '1001:0'),
+        ('ReadOnlyRootfs', False),
+        ('Privileged', True),
+        ('CapAdd', ['NET_ADMIN']),
+        ('CapDrop', []),
+        ('SecurityOpt', []),
+        ('SecurityOpt', ['no-new-privileges:true', 'seccomp:unconfined']),
+    ],
+)
+def test_refuses_writer_with_an_unsafe_process_profile(field, bad):
+    docs = configured_runtime()
+    docs[-1]['WriterSecurity'][field] = bad
+    assert check.review_project(PROJECT, docs)['status'] == 'publisher_process_unsafe'
+
+
+def test_writer_must_run_the_same_immutable_image_as_workspace():
+    docs = configured_runtime()
+    docs[-1]['ImageID'] = 'sha256:' + 'c' * 64
+    assert check.review_project(PROJECT, docs)['status'] == 'publisher_image_mismatch'
+
+
+def configured_runtime():
+    web = [{'Destination': target, 'Type': 'bind', 'RW': False} for target in check.WEB_MOUNTS]
+    writer = [
+        {'Destination': target, 'Type': 'bind', 'RW': target == check.SOCKET}
+        for target in check.WRITER_READ_ONLY | {check.SOCKET}
+    ]
+    return [
+        service('workspace', mounts=web),
+        service('secret-store'),
+        service('automation-worker', image=PIN),
+        service('native-inventory-publisher', mounts=writer),
+    ]
 
 
 def test_rejects_unrelated_or_ambiguous_targets():
