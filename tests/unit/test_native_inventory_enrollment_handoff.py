@@ -253,14 +253,14 @@ def test_recovery_enrollment_revalidates_admission_before_any_provider_write(mon
         intake.enroll(object(), 'fixture-ephemeral-recovery-root')
 
 
-def test_recovery_command_disallows_inventory_enrollment_in_local_or_cloud_contexts():
+def test_recovery_command_distinguishes_local_adapter_and_rejects_cloud_context():
     from scripts import openbao_native_recovery as recovery
 
     assert recovery.recovery_target(TARGET, '', 'recover-inventory-publisher') == TARGET
     assert recovery.recovery_target('kaori-app-cloud', '', 'recover-inventory-publisher') is None
-    assert (
-        recovery.recovery_target('', 'kaori-dev-fresh-vscode-0123456789abcdef', 'recover-inventory-publisher') is None
-    )
+    local = 'kaori-dev-fresh-vscode-0123456789abcdef'
+    assert recovery.recovery_target('', local, 'recover-inventory-publisher') == local
+    assert recovery.recovery_target(TARGET, local, 'recover-inventory-publisher') is None
 
 
 def test_recovery_overlay_uses_only_public_admission_and_private_terminal():
@@ -284,3 +284,24 @@ def test_recovery_overlay_uses_only_public_admission_and_private_terminal():
     assert service['entrypoint'] == ['python', '-B', '-m', 'scripts.openbao_native_recovery']
     assert len(service['volumes']) == 1 and service['volumes'][0]['read_only'] is True
     assert service['volumes'][0]['target'] == '/run/kaori/inventory-enrollment-admission.json'
+
+
+def test_local_enrollment_binds_separate_schema_and_immutable_workspace_image(public_key):
+    from scripts import inventory_native_enrollment as runner
+    from scripts import openbao_native_recovery as recovery
+
+    target = 'kaori-dev-fresh-vscode-0123456789abcdef'
+    image = 'sha256:' + 'd' * 64
+    args = dict(target=target, source=SHA, image=image, cluster=CLUSTER, now=NOW)
+    packet = _envelope(public_key) | {
+        'schema': 'kaori.inventory.publisher.local_admission.v1',
+        'target': target,
+        'image': image,
+    }
+    assert runner.parse_admission(json.dumps(packet), **args, local=True) == (REF, public_key)
+    with pytest.raises(ValueError):
+        runner.parse_admission(json.dumps(packet), **args)
+    with pytest.raises(ValueError):
+        runner.parse_admission(json.dumps(packet | {'image': 'latest'}), **(args | {'image': 'latest'}), local=True)
+    assert recovery.recovery_target('', target, 'recover-inventory-publisher') == target
+    assert recovery.recovery_target(TARGET, target, 'recover-inventory-publisher') is None

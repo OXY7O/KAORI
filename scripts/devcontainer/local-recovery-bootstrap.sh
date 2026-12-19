@@ -29,3 +29,55 @@ prove_local_install_recovery() {
   "${compose[@]}" local-recovery-bootstrap verify-install-recovery "$cluster_id" ||
     abort 'independent recovery proof failed; preserve installation and custody'
 }
+
+enroll_local_inventory_writer_with_recovery() {
+  require_installed
+  require_clean
+  if [[ "$source_sha" != "$installed_sha" ]]; then
+    portable_editor_source_compatible "$installed_sha" "$source_sha" ||
+      abort 'enrollment requires exact installed or reviewed portable source'
+  fi
+  [[ "$(cat "$state/install-mode")" = native && -t 0 && -t 1 && -t 2 && "$(id -u)" = 1000 ]] ||
+    abort 'private terminal of the native local installer is required'
+  local recovery="$state/native-local-recovery-verified"
+  [[ -f "$recovery" && ! -L "$recovery" && "$(stat -c %u:%a:%h "$recovery")" = 1000:600:1 ]] &&
+    printf '%s %s\n' "$installed_sha" "$cluster_id" | cmp -s - "$recovery" ||
+    abort 'this installation has no verified independent OpenBao recovery'
+  local admission="$state/local-inventory-enrollment-admission.json"
+  [[ -f "$admission" && ! -L "$admission" && "$(stat -c %u:%a:%h "$admission")" = 1000:444:1 &&
+     "$(stat -c %s "$admission")" -le 32768 ]] ||
+    abort 'verified public enrollment admission unavailable'
+  verify_native_ready
+  local workspace image_id binding
+  workspace=$(docker_local ps --no-trunc -q --filter "label=com.docker.compose.project=$project" \
+    --filter 'label=com.docker.compose.service=workspace')
+  [[ "$workspace" =~ ^[a-f0-9]{64}$ ]] || abort 'unique workspace image unavailable'
+  image_id=$(docker_local inspect --type container --format '{{.Image}}' "$workspace")
+  [[ "$image_id" =~ ^sha256:[a-f0-9]{64}$ ]] || abort 'immutable workspace image unavailable'
+  [[ "$(docker_local network inspect --format '{{index .Labels "com.docker.compose.project"}}' "${project}_default")" = "$project" ]] ||
+    abort 'native local provider network differs'
+  binding=$(sha256sum -- "$admission")
+  binding=${binding%% *}
+  local verified="$state/local-inventory-enrollment-$binding.verified"
+  [[ ! -e "$verified" && ! -L "$verified" ]] || abort 'exact enrollment already verified'
+  confirm 'Enroll the independently approved inventory writer; no Publish or Apply'
+  local marker="$state/local-inventory-enrollment.pending"
+  (set -C; printf '%s %s %s\n' "$cluster_id" "$source_sha" "$binding" > "$marker") ||
+    abort 'inventory enrollment pending; preserve it for audit reconciliation'
+  docker_local run --rm -it --no-healthcheck --pull never --network "${project}_default" --user 1000:1000 \
+    --workdir /workspace/kaori --entrypoint python --read-only \
+    --tmpfs /tmp:rw,noexec,nosuid,nodev,size=32m --cap-drop ALL --security-opt no-new-privileges:true \
+    --mount "type=bind,source=$root/app,target=/workspace/kaori/app,readonly" \
+    --mount "type=bind,source=$root/scripts,target=/workspace/kaori/scripts,readonly" \
+    --mount "type=bind,source=$state/public-ca.crt,target=/run/kaori/operator-ca.crt,readonly" \
+    --mount "type=bind,source=$admission,target=/run/kaori/inventory-enrollment-admission.json,readonly" \
+    -e APP_ENV=production -e "KAORI_LOCAL_RECOVERY_TARGET=$project" \
+    -e KAORI_NATIVE_INVENTORY_RECOVERY=1 -e KAORI_LOCAL_INVENTORY_RECOVERY=1 -e "APP_BUILD_SHA=$source_sha" \
+    -e "KAORI_NATIVE_RECOVERY_IMAGE=$image_id" -e INTEGRATION_OPENBAO_ALLOWED_ORIGINS=https://secret-store:8200 \
+    -e INTEGRATION_OPENBAO_CA_BUNDLE=/run/kaori/operator-ca.crt \
+    "$image_id" -B -m scripts.openbao_native_recovery recover-inventory-publisher "$cluster_id" ||
+    abort 'local recovery enrollment incomplete; preserve pending receipt and audit'
+  ln -- "$marker" "$verified" || abort 'cannot commit verified local enrollment receipt'
+  rm -- "$marker"
+  printf '%s\n' 'LOCAL_INVENTORY_PUBLISHER_ENROLLED=PASS; no inventory published or execution authorized.'
+}

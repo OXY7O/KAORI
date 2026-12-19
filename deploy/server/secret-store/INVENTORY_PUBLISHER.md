@@ -70,9 +70,14 @@ it does not read tokens, enroll a writer, change the target, or admit Publish.
 | `publisher_mount_unsafe` | Stop activation; reconcile mount scope with the reviewed overlay. Do not move publisher credentials to web or the worker. |
 | `verify_native_enrollment` | Runtime wiring looks compatible. Verify the exact OpenBao role and policy by readback; this result does not grant Publish. |
 
-The currently shipped mutating enrollment command accepts only an independently
-qualified native UAT bundle. It does **not** accept an existing Dev Container.
-Keep the Dev Container and its data in place; do not use reinstall, the initial
+Native UAT enrollment remains distinct from local enrollment. The local
+installer operator may run `./kaori inventory-publisher-recovery --project
+EXISTING_LOCAL_PROJECT` only when that installation has an intact independent
+recovery receipt and an independently approved, protected local admission.
+The operator runs from the lifecycle-owning environment with access to its
+private state, not from the web or an ordinary editor terminal. Installations
+created without independent recovery do not become eligible by changing code.
+Keep such a Dev Container and its data in place; do not use reinstall, the initial
 root token, unseal shares, routine operator credentials, fresh review requests,
 or the recovery verification command as an enrollment workaround. A fresh
 install alone does not create the publisher. Bootstrap/recovery, service
@@ -143,8 +148,8 @@ The dedicated action verifies and retires the generated root and its scoped
 child before the host records enrollment success. The normal `verify-recovery`
 action remains read-only. The recovery overlay has only the provider CA and the
 read-only public admission; it does not mount application or workload secrets.
-Cloud, the Dev Container, and external PostgreSQL remain outside this action's
-scope. Enrollment does not publish or start the writer.
+Cloud, the Dev Container, and external PostgreSQL remain outside this server
+action's scope. The local lifecycle action has its own admission schema. Enrollment does not publish or start the writer.
 
 ## Connecting the inventory modal
 

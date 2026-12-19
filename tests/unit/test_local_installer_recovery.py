@@ -51,3 +51,23 @@ def test_local_recovery_job_mounts_no_app_provider_or_database_credentials():
     provider_ca = job['volumes'][2]
     assert provider_ca['target'] == '/run/kaori/operator-ca.crt'
     assert provider_ca['read_only'] and not provider_ca['bind']['create_host_path']
+
+
+def test_existing_local_enrollment_requires_proven_recovery_and_private_intake():
+    source = (ROOT / 'scripts/devcontainer/local-recovery-bootstrap.sh').read_text()
+    enrollment = source.split('enroll_local_inventory_writer_with_recovery() {', 1)[1]
+    ordered = (
+        'native-local-recovery-verified',
+        'local-inventory-enrollment-admission.json',
+        'verify_native_ready',
+        'workspace image',
+        'confirm ',
+        'local-inventory-enrollment.pending',
+        'recover-inventory-publisher',
+        'LOCAL_INVENTORY_PUBLISHER_ENROLLED=PASS',
+    )
+    at = 0
+    for step in ordered:
+        at = enrollment.index(step, at) + len(step)
+    assert 'operator init' not in enrollment
+    assert 'bootstrap_root' not in enrollment

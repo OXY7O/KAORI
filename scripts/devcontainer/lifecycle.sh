@@ -629,6 +629,8 @@ except Exception:
       stop_native_proxy native-registration-proxy
       verify_registration
       prove_local_install_recovery
+      (set -C; printf '%s %s\n' "$source_sha" "$cluster_id" > "$state/native-local-recovery-verified") ||
+        abort 'recovery proof receipt unavailable; preserve target'
       printf "%s\n" "$cluster_id" > "$state/cluster-id"
       printf "%s\n" "$source_sha" > "$state/installed-source"
       cli_evidence 'Database and administrator prepared; complete service startup and first login' 'FRESH_NATIVE_BOOTSTRAP=PASS; resume and complete first login/UAT.'
@@ -949,6 +951,10 @@ print(f"CONFIG_WORKER_DRAIN=PASS {sys.argv[1]}/{sys.argv[1]}")
     echo 'Foreground web remains stopped. Use start and doctor; verify browser and actual scheduled tasks.'
     ;;
 
+  inventory-publisher-recovery)
+    [[ $# -eq 0 ]] || abort 'inventory publisher recovery takes no additional arguments'
+    enroll_local_inventory_writer_with_recovery
+    ;;
   native-checkpoint)
     [[ $# -eq 0 && "$(cat "$state/install-mode")" = native ]] ||
       abort 'native-checkpoint requires a completed native target'

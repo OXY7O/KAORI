@@ -54,6 +54,7 @@ class InventoryRecoveryAdmission:
     image: str
     cluster: str
     raw: str
+    local: bool = False
 
     def validate(self):
         from scripts.inventory_native_enrollment import parse_admission
@@ -65,6 +66,7 @@ class InventoryRecoveryAdmission:
             image=self.image,
             cluster=self.cluster,
             now=_inventory_recovery_now(),
+            local=self.local,
         )
 
     def enroll(self, transport: KV2HTTPTransport, temporary_root: str) -> None:
@@ -76,13 +78,21 @@ class InventoryRecoveryAdmission:
 
 def inventory_recovery_admission(target: str, cluster: str) -> InventoryRecoveryAdmission:
     require(os.getenv('KAORI_NATIVE_INVENTORY_RECOVERY') == '1')
-    require(target.startswith('kaori-app-uat-'))
+    local = target == os.getenv('KAORI_LOCAL_RECOVERY_TARGET', '')
+    if local:
+        require(
+            not os.getenv('KAORI_SERVER_NATIVE_TARGET')
+            and os.geteuid() == 1000
+            and os.getenv('KAORI_LOCAL_INVENTORY_RECOVERY') == '1'
+        )
+    else:
+        require(target.startswith('kaori-app-uat-'))
     fd = os.open(_INVENTORY_RECOVERY_INTAKE, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     with os.fdopen(fd, 'rb') as stream:
         info = os.fstat(stream.fileno())
         require(
             stat.S_ISREG(info.st_mode)
-            and info.st_uid == 0
+            and info.st_uid == (1000 if local else 0)
             and stat.S_IMODE(info.st_mode) == 0o444
             and info.st_nlink == 1
             and 0 < info.st_size <= 32768
@@ -95,6 +105,7 @@ def inventory_recovery_admission(target: str, cluster: str) -> InventoryRecovery
         os.getenv('KAORI_NATIVE_RECOVERY_IMAGE', ''),
         cluster,
         raw,
+        local=local,
     )
     admission.validate()
     return admission
@@ -922,7 +933,7 @@ def recovery_target(server: str, local: str, action: str) -> str | None:
         if (
             not server
             and re.fullmatch(r'kaori-dev-fresh-[a-z0-9][a-z0-9-]{0,23}', local)
-            and action in {'enroll-installer-stdin', 'verify-install-recovery'}
+            and action in {'enroll-installer-stdin', 'verify-install-recovery', _INVENTORY_RECOVERY_ACTION}
         ):
             return local
         return None

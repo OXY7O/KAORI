@@ -33,20 +33,27 @@ def _unique(pairs: list[tuple[str, object]]) -> dict[str, object]:
 
 
 def parse_admission(
-    raw: str, *, target: str, source: str, image: str, cluster: str, now: datetime
+    raw: str, *, target: str, source: str, image: str, cluster: str, now: datetime, local: bool = False
 ) -> tuple[InventoryStoreReference, str]:
     """Rebuild the plan from its public inputs; reject substituted provider rules."""
     if len(raw) > _MAX_ADMISSION or not raw.isascii() or now.utcoffset() is None:
         raise _deny()
     try:
         packet = json.loads(raw, object_pairs_hook=_unique)
+        schema = (
+            'kaori.inventory.publisher.local_admission.v1' if local else 'kaori.inventory.publisher.native_admission.v1'
+        )
+        target_pattern = (
+            r'kaori-dev-fresh-[a-z0-9][a-z0-9-]{0,23}' if local else r'kaori-app-uat-[a-z0-9]+(?:-[a-z0-9]+)*'
+        )
+        image_pattern = r'sha256:[a-f0-9]{64}' if local else r'ghcr\.io/oxy7o/kaori@sha256:[a-f0-9]{64}'
         if (
             not isinstance(packet, dict)
             or set(packet) != {'schema', 'target', 'source_sha', 'image', 'cluster_id', 'expires_at', 'plan'}
-            or packet['schema'] != 'kaori.inventory.publisher.native_admission.v1'
-            or re.fullmatch(r'kaori-app-uat-[a-z0-9]+(?:-[a-z0-9]+)*', target) is None
+            or packet['schema'] != schema
+            or re.fullmatch(target_pattern, target) is None
             or re.fullmatch(r'[a-f0-9]{40}', source) is None
-            or re.fullmatch(r'ghcr\.io/oxy7o/kaori@sha256:[a-f0-9]{64}', image) is None
+            or re.fullmatch(image_pattern, image) is None
             or (packet['target'], packet['source_sha'], packet['image'], packet['cluster_id'])
             != (target, source, image, cluster)
         ):
