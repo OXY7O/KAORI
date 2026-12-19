@@ -430,3 +430,17 @@ def test_inventory_cli_plan_and_conflicts_never_prompt_or_observe(monkeypatch, f
         plan.assert_not_called()
     prompt.assert_not_called()
     observe.assert_not_called()
+
+
+def test_inventory_policy_is_exact_create_only():
+    from app.infrastructure_automation.kubernetes.inventory_kv import render_inventory_publication_policy
+
+    ref = InventoryStoreReference(1, 'openbao', 'cluster', 'kaori-automation', 3, 'a' * 64)
+    policy = render_inventory_publication_policy(ref)
+    assert 'path "auth/token/lookup-self"' in policy
+    assert f'path "kaori-automation/data/kubespray/connection-3/{ref.fingerprint}"' in policy
+    assert 'capabilities = ["create", "read"]' in policy
+    assert not any(capability in policy for capability in ('"update"', '"delete"', '"sudo"', '"list"', '*'))
+    bad = InventoryStoreReference(1, 'openbao', 'cluster', 'kaori-automation/*', 3, 'a' * 64)
+    with pytest.raises(ValueError):
+        render_inventory_publication_policy(bad)

@@ -136,7 +136,7 @@ def provider(monkeypatch):
         status=Obj(observed_generation=2, replicas=2, updated_replicas=2, ready_replicas=2, available_replicas=2),
     )
     apps = Obj(api_client=api_client, read_namespaced_deployment=lambda *args, **kwargs: deployment)
-    version = Obj(api_client=api_client, get_code=lambda **kwargs: Obj(major='1', minor='36'))
+    version = Obj(api_client=api_client, get_code=lambda **kwargs: Obj(major='1', minor='36', git_version='v1.36.2'))
     discovery = Obj(api_client=api_client, list_namespaced_endpoint_slice=lambda *args, **kwargs: slices)
     client = Obj(
         core_api=lambda: core, apps_api=lambda: apps, version_api=lambda: version, discovery_api=lambda: discovery
@@ -521,7 +521,14 @@ def test_unqualified_network_intent_denies_before_provider(provider, monkeypatch
 
 @pytest.mark.parametrize(
     'drift',
-    ('missing_cluster', 'missing_instance', 'missing_binding', 'duplicate_binding', 'foreign_asset', 'foreign_instance'),
+    (
+        'missing_cluster',
+        'missing_instance',
+        'missing_binding',
+        'duplicate_binding',
+        'foreign_asset',
+        'foreign_instance',
+    ),
 )
 def test_partial_or_ambiguous_registration_cannot_open_pilot_transport(provider, monkeypatch, drift):
     connection, *_ = provider
@@ -604,6 +611,17 @@ def test_observer_never_returns_evidence_after_late_api_identity_or_health_drift
 
     assert calls.count(('GET', '/readyz')) == (1 if drift == 'namespace' else 2)
     assert calls.count(('GET', '/readyz/etcd')) == (1 if drift == 'namespace' else 2)
+
+
+def test_observer_rejects_api_patch_change_within_the_same_minor(provider):
+    connection, *_ = provider
+    client = service.build_kubernetes_client(connection)
+    version = client.version_api()
+    releases = iter(('v1.36.2', 'v1.36.3'))
+    version.get_code = lambda **kwargs: Obj(major='1', minor='36', git_version=next(releases))
+
+    with pytest.raises(service.PilotVerificationDenied):
+        service.observe_independent_pilot_api(connection, _INTENT)
 
 
 @pytest.mark.parametrize(

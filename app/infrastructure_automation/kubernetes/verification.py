@@ -564,6 +564,19 @@ def _require_current_pilot_connection(
         raise _deny()
 
 
+def _observe_pilot_release(version: Any) -> str:
+    info = version.get_code(_request_timeout=_TIMEOUT)
+    git_version = getattr(info, 'git_version', None)
+    expected_minor = KUBESPRAY_KUBERNETES_MINOR
+    if (
+        f'{info.major}.{info.minor}' != expected_minor
+        or type(git_version) is not str
+        or re.fullmatch(rf'v{re.escape(expected_minor)}\.(?:0|[1-9][0-9]{{0,5}})', git_version) is None
+    ):
+        raise _deny()
+    return git_version
+
+
 def _observe_pilot_health_reads(
     *,
     core: Any,
@@ -579,9 +592,7 @@ def _observe_pilot_health_reads(
     uid = _namespace_uid(core)
     if uid != namespace_uid:
         raise _deny()
-    info = version.get_code(_request_timeout=_TIMEOUT)
-    if f'{info.major}.{info.minor}' != KUBESPRAY_KUBERNETES_MINOR:
-        raise _deny()
+    release = _observe_pilot_release(version)
     _require_ready_endpoint(core.api_client, '/readyz')
     _require_ready_endpoint(core.api_client, '/readyz/etcd')
     observed_nodes = core.list_node(limit=4, _request_timeout=_TIMEOUT)
@@ -608,6 +619,8 @@ def _observe_pilot_health_reads(
         raise _deny()
     _require_ready_endpoint(core.api_client, '/readyz')
     _require_ready_endpoint(core.api_client, '/readyz/etcd')
+    if _observe_pilot_release(version) != release:
+        raise _deny()
     return nodes, runtime, dns_endpoints
 
 

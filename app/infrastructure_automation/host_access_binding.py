@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from uuid import UUID
 
+from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import load_only
 
@@ -19,6 +20,9 @@ from app.extensions.db import db
 from app.infrastructure_automation.host_access_reference import (
     HostAccessReferenceEvidence,
     HostAccessReferenceReview,
+    _current_collection,
+    _current_secret_version,
+    _matching_provider_source,
     assess_scoped_host_access_references,
 )
 from app.infrastructure_automation.host_enrollment import get_scoped_host_assignment, host_revision
@@ -99,7 +103,7 @@ def _require_actor(actor_id: int) -> None:
         raise _deny()
 
 
-def _require_scope(actor_id: int, scope_ref: str, instant: datetime) -> ScopeAccessPolicy:
+def _require_scope(actor_id: int, scope_ref: str, instant: datetime, *, lock: bool = True) -> ScopeAccessPolicy:
     policy = db.session.get(ScopeAccessPolicy, scope_ref)
     if (
         policy is None
@@ -117,7 +121,7 @@ def _require_scope(actor_id: int, scope_ref: str, instant: datetime) -> ScopeAcc
         provider_namespace=policy.provider_namespace,
         mount=policy.mount,
         now=instant,
-        lock_for_read=True,
+        lock_for_read=lock,
     )
     if (
         not admission.allowed
@@ -130,16 +134,13 @@ def _require_scope(actor_id: int, scope_ref: str, instant: datetime) -> ScopeAcc
     return policy
 
 
-def _locked_collection(policy: ScopeAccessPolicy) -> SecretInventoryCollectionState:
-    collection = (
-        SecretInventoryCollectionState.query.filter_by(
-            integration_instance_id=policy.integration_instance_id,
-            provider_namespace=policy.provider_namespace,
-            mount=policy.mount,
-        )
-        .with_for_update()
-        .one_or_none()
+def _locked_collection(policy: ScopeAccessPolicy, *, lock: bool = True) -> SecretInventoryCollectionState:
+    query = SecretInventoryCollectionState.query.filter_by(
+        integration_instance_id=policy.integration_instance_id,
+        provider_namespace=policy.provider_namespace,
+        mount=policy.mount,
     )
+    collection = (query.with_for_update() if lock else query).one_or_none()
     if (
         collection is None
         or collection.status != 'ready'
@@ -205,6 +206,100 @@ def _selected_version(representation: SecretProviderRepresentation, expected_ver
     return version
 
 
+def available_host_access_references(*, actor_id: int, connection: IntegrationInstance) -> list[dict[str, str | int]]:
+    """List bounded, actor-scoped current metadata, never paths or key material."""
+    _require_actor(actor_id)
+    if not is_source_only_inventory_preparation(connection):
+        return []
+    now = datetime.now(UTC)
+    policies = db.session.scalars(
+        select(ScopeAccessPolicy.id)
+        .where(
+            ScopeAccessPolicy.principal_user_id == actor_id,
+            ScopeAccessPolicy.permission_key == 'secrets_pki.view',
+            ScopeAccessPolicy.scope_level.in_(('openbao_mount', 'vault_mount')),
+        )
+        .order_by(ScopeAccessPolicy.id)
+        .limit(25)
+    ).all()
+    if len(policies) > 24:
+        return []
+    choices: list[dict[str, str | int]] = []
+    for policy_id in policies:
+        try:
+            policy = _require_scope(actor_id, policy_id, now, lock=False)
+            collection = _locked_collection(policy, lock=False)
+        except HostAccessBindingDenied:
+            continue
+        provider = db.session.get(IntegrationInstance, policy.integration_instance_id)
+        if provider is None:
+            continue
+        if (
+            policy.scope_level == 'openbao_mount'
+            and local_inventory_deployment_ref(
+                provider,
+                namespace=policy.provider_namespace,
+                mount=policy.mount,
+                environment=connection.environment,
+                lock=False,
+            )
+            is None
+        ):
+            continue
+        rows = db.session.execute(
+            select(SecretProviderRepresentation, SecretVersionObservation)
+            .options(
+                load_only(
+                    SecretProviderRepresentation.id,
+                    SecretProviderRepresentation.secret_identity_id,
+                    SecretProviderRepresentation.integration_instance_id,
+                    SecretProviderRepresentation.provider_key,
+                    SecretProviderRepresentation.provider_namespace,
+                    SecretProviderRepresentation.mount,
+                    SecretProviderRepresentation.path_sha256,
+                    SecretProviderRepresentation.current_version,
+                    SecretProviderRepresentation.last_observed_at,
+                )
+            )
+            .join(
+                SecretVersionObservation,
+                (SecretVersionObservation.representation_id == SecretProviderRepresentation.id)
+                & (SecretVersionObservation.version == SecretProviderRepresentation.current_version),
+            )
+            .where(
+                SecretProviderRepresentation.integration_instance_id == provider.id,
+                SecretProviderRepresentation.provider_namespace == policy.provider_namespace,
+                SecretProviderRepresentation.mount == policy.mount,
+                SecretProviderRepresentation.representation_role == 'material_authority',
+                SecretProviderRepresentation.observation_status == 'observed',
+            )
+            .order_by(SecretProviderRepresentation.id)
+            .limit(_MAX_RECORDS + 1)
+        ).all()
+        if len(rows) != collection.observed_count:
+            continue
+        for representation, version in rows:
+            if (
+                not _matching_provider_source(connection, provider, representation)
+                or not _current_collection(representation, collection, now)
+                or not _current_secret_version(representation, version, now)
+            ):
+                continue
+            choices.append(
+                {
+                    'scope_ref': policy.id,
+                    'secret_identity_id': representation.secret_identity_id,
+                    'version': version.version,
+                    'mount': representation.mount,
+                    'provider': representation.provider_key,
+                    'fingerprint_hint': representation.path_sha256[:12],
+                }
+            )
+            if len(choices) > 24:
+                return []
+    return choices
+
+
 def record_host_access_reference(
     *, actor_id: int, intent: HostAccessBindingIntent, allow_source_only_preparation: bool = False
 ) -> HostAccessReferenceReview:
@@ -212,7 +307,7 @@ def record_host_access_reference(
 
     Create-only metadata selection; no replacement, grant, secret-use policy
     or trusted host-key verification. Explicit source-only preparation is
-    local-security-review gated; no HTTP caller is enabled in this slice.
+    local-security-review gated, including the local metadata-only HTTP caller.
     """
     committed = False
     try:

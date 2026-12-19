@@ -20,7 +20,7 @@ from app.platform_operations.jobs.dispatcher import JobDispatchOptions, enqueue_
 def dispatch_remote_preflight_review(*, actor_id: int, connection_id: int) -> tuple[JobExecution, bool]:
     """Enqueue only the redacted evidence review under the initiating human.
 
-    No browser route is enabled. Never accepts source paths, worker names,
+    Only the permission-gated local review route can call this from the browser. Never accepts source paths, worker names,
     inventory, credentials or commands; the worker requalifies canonical
     evidence immediately before committing the review.
     """

@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 from dataclasses import dataclass
 
 from sqlalchemy import select
@@ -43,6 +44,12 @@ def _source_scope(
     identity: IntegrationInstance | None, instance_id: int, mount: str, *, lock: bool
 ) -> LocalOpenBaoInventoryScope:
     _require_selected(instance_id, mount)
+    return _read_source_scope(identity, instance_id, mount, lock=lock)
+
+
+def _read_source_scope(
+    identity: IntegrationInstance | None, instance_id: int, mount: str, *, lock: bool
+) -> LocalOpenBaoInventoryScope:
     if (
         identity is None
         or identity.id != instance_id
@@ -115,6 +122,23 @@ def current_local_inventory_source(
         return _source_scope(identity, identity.id, mount, lock=lock)
     except ValueError:
         return None
+
+
+def current_native_setup_inventory_source(identity: IntegrationInstance, *, mount: str) -> tuple[str, str] | None:
+    """Public identity only for the operator-selected native setup request, never runtime access."""
+    if (
+        os.getenv('APP_ENV') != 'development'
+        or os.getenv('KAORI_DEV_VSCODE_NATIVE') != '1'
+        or re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_-]{0,62}', mount) is None
+        or identity.health_status != 'connected'
+        or identity.readiness_status not in ('degraded', 'ready')
+    ):
+        return None
+    try:
+        source = _read_source_scope(identity, identity.id, mount, lock=False)
+    except ValueError:
+        return None
+    return (source.endpoint, source.cluster_id) if source.ownership == 'internal' else None
 
 
 def local_inventory_deployment_ref(

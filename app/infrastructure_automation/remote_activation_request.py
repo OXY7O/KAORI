@@ -548,10 +548,9 @@ def review_activation_handoff(*, connection_id: int, actor_id: int, now: datetim
             raise _deny()
         available = now >= expiry
         if not available:
-            reviewer_id = previous.actor_user_id
-            if type(reviewer_id) is not int:
-                raise _deny()
-            current = review_current_activation_request(connection_id=connection_id, actor_id=reviewer_id, now=now)
+            current = review_current_activation_request(
+                connection_id=connection_id, actor_id=previous.actor_user_id, now=now
+            )
     selection = None
     if available:
         try:

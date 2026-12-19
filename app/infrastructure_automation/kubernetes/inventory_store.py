@@ -13,7 +13,11 @@ from app.common.kubespray_inventory_contracts import InventoryProviderHandle
 from app.common.local_provider_policy import require_local_inventory_provider_scope
 from app.common.secret_provider_contracts import SecretProviderError
 from app.extensions.db import db
-from app.infrastructure_automation.kubernetes.inventory_document import build_inventory_document, digest
+from app.infrastructure_automation.kubernetes.inventory_document import (
+    build_inventory_document,
+    digest,
+    is_source_only_inventory_preparation,
+)
 from app.infrastructure_automation.kubernetes.inventory_kv import InventoryStoreReference, stored_document
 from app.infrastructure_automation.kubernetes.inventory_parser import verify_ansible_inventory
 from app.infrastructure_automation.kubernetes.source_policy import ANSIBLE_CORE_VERSION
@@ -133,6 +137,41 @@ def _commit_receipt(
     )
     db.session.commit()
     return receipt
+
+
+def preview_inventory_configuration(
+    *, connection: IntegrationInstance, pod_cidr: str, service_cidr: str
+) -> dict[str, int]:
+    """Check committed source and inventory shape; never open a provider or host connection."""
+    if not is_source_only_inventory_preparation(connection):
+        raise ValueError('An active source-only lab connection is required.')
+    assignments = (
+        AutomationInventoryAssignment.query.options(joinedload(AutomationInventoryAssignment.host))
+        .filter_by(integration_instance_id=connection.id, enabled=True)
+        .limit(4)
+        .all()
+    )
+    document = build_inventory_document(
+        connection,
+        assignments,
+        pod_cidr=pod_cidr,
+        service_cidr=service_cidr,
+        allow_source_only_preparation=True,
+    )
+    return {
+        'control_planes': sum(host['role'] == 'control_plane' for host in document['hosts']),
+        'workers': sum(host['role'] == 'worker' for host in document['hosts']),
+    }
+
+
+def reference_for_inventory_review(intent: LocalInventoryStoreIntent) -> InventoryStoreReference:
+    """Re-derive exact source-only inventory under the caller's review transaction."""
+    _require_scope(intent)
+    connection, inventory = _source(intent, lock=True)
+    if not is_source_only_inventory_preparation(connection):
+        raise ValueError('An active source-only lab connection is required.')
+    provider = _provider(intent)
+    return _reference(intent, provider.provider_key, inventory)
 
 
 def plan_inventory_store(intent: LocalInventoryStoreIntent) -> InventoryStoreReference:

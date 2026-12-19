@@ -133,6 +133,11 @@ def _signed_payload(name: str, schema: str, now: datetime) -> tuple[dict[str, ob
 
 def deployment_identity_ref(scope: CredentialIssuerScope, transit: TransitIssuerBinding) -> str:
     """Canonical deployment identity excludes rotating issuer key material."""
+    return scoped_deployment_reference(scope, endpoint=transit.endpoint, cluster_id=transit.cluster_id)
+
+
+def scoped_deployment_reference(scope: CredentialIssuerScope, *, endpoint: str, cluster_id: str) -> str:
+    """Compute only the metadata selector, without inventing Transit identity or authority."""
     return sha256(
         canonical_statement(
             {
@@ -141,8 +146,8 @@ def deployment_identity_ref(scope: CredentialIssuerScope, transit: TransitIssuer
                 'provider_key': scope.provider_key,
                 'provider_namespace': scope.provider_namespace,
                 'mount': scope.mount,
-                'endpoint': transit.endpoint,
-                'cluster_id': transit.cluster_id,
+                'endpoint': endpoint,
+                'cluster_id': cluster_id,
             }
         )
     ).hexdigest()
