@@ -443,3 +443,16 @@ before Docker, checkout, or recovery receipt changes. Separately, the
 full-schema synthetic checkpoint test at `1b5206013` passed same-source
 restore, 5/5 native startup equivalence, readiness and a targeted worker
 pong. Neither result is yet a live transition or a rollback of trial data.
+
+The read-only checkpoint component is
+`scripts/devcontainer/native_transition_evidence.py`. Supply the canonical
+operator-owned checkpoint directory, its separately recorded manifest
+SHA-256, and exact expected project, source, cluster, port and pinned
+provider image. The checker emits only a result, not paths or record values.
+It neither validates deployment authority nor replaces the restore guard.
+Six synthetic cases passed. On trial 5564 the checkpoint identifiers
+also matched the installed source, live OpenBao identity and all ten
+checksums. The manifest digest for this observation was calculated locally
+from the existing checkpoint, not received as an independent approval pin.
+The cached publisher has a prior source label; an exact candidate
+workspace/publisher pair and its independent review remain outstanding.
