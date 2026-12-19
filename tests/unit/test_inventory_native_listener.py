@@ -160,3 +160,26 @@ def test_installer_overlay_keeps_private_mounts_out_of_web_and_all_workers():
     assert all(mount['read_only'] is True for mount in overlay['web']['volumes'])
     assert all(mount['bind']['create_host_path'] is False for mount in writer['volumes'])
     assert all(material not in contents for material in ('flask-signing', 'redis-clients', 'integration-keyring'))
+
+
+def test_successful_login_with_wrong_policy_retires_token_before_denial(monkeypatch):
+    from cryptography.hazmat.primitives.asymmetric import rsa
+
+    key = rsa.generate_private_key(public_exponent=65537, key_size=3072)
+    monkeypatch.setattr(listener, '_protected_runtime_key', lambda *_: key)
+    monkeypatch.setattr(listener.handoff, 'publisher_scope', lambda: SCOPE)
+    monkeypatch.setattr(listener.operator.native, '_require_current_cluster', lambda *a, **kw: None)
+    retired = []
+    monkeypatch.setattr(listener, 'retire', lambda _intent, _transport, token: retired.append(token))
+    scope = LocalInventoryStoreIntent(4, 12, INTENT.cluster, 'kaori-automation', '10.233.64.0/18', '10.233.0.0/18')
+    transport = SimpleNamespace(
+        endpoint=listener.operator.native.ENDPOINT,
+        namespace='',
+        _request=lambda *a, **kw: (
+            200,
+            {'auth': {'client_token': 'synthetic-issued-token', 'policies': ['unexpected'], 'lease_duration': 30}},
+        ),
+    )
+    with pytest.raises(ValueError, match='Publisher login policy unqualified'):
+        listener.acquire(INTENT, scope, transport)
+    assert retired == ['synthetic-issued-token']

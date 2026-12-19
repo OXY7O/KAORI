@@ -115,11 +115,16 @@ def acquire(
         payload={'role': plan['role'], 'jwt': assertion},
     )
     auth = response.get('auth')
-    if status != 200 or not isinstance(auth, dict) or auth.get('policies') != [plan['policy_name']]:
+    if status != 200 or not isinstance(auth, dict):
         raise ValueError('Publisher login rejected')
     token = auth.get('client_token')
     if not isinstance(token, str) or not 1 <= len(token) <= 4096 or any(not 33 <= ord(c) <= 126 for c in token):
         raise ValueError('Publisher returned invalid credential')
+    if auth.get('policies') != [plan['policy_name']]:
+        # A successful login may still issue a credential with unexpected
+        # policy. Never use it for publication, and confirm self-retirement.
+        retire(approved, transport, token)
+        raise ValueError('Publisher login policy unqualified')
     duration = auth.get('lease_duration')
     if type(duration) is not int or not 0 < duration <= PUBLISHER_MAX_TTL_SECONDS:
         retire(approved, transport, token)
