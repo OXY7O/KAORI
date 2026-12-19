@@ -6,6 +6,13 @@ umask 077
 [[ "$(id -u)" != 0 ]] || { echo "Use the non-root local review account" >&2; exit 1; }
 root=$(git rev-parse --show-toplevel)
 cd "$root"
+review_head=$(git rev-parse HEAD)
+checkpoint_source=${KAORI_QA_INSTALLED_SOURCE:-$review_head}
+[[ "$checkpoint_source" =~ ^[a-f0-9]{40}$ ]]
+git merge-base --is-ancestor "$checkpoint_source" "$review_head"
+# Only replay a same-schema historical source in this fixture. This is not
+# an installed marker or permission to change deployment authority.
+git diff --quiet "$checkpoint_source" "$review_head" -- migrations scripts/devcontainer/provision_native_startup.py
 pg=$(docker image inspect --format '{{.Id}}' "${KAORI_QA_POSTGRES_IMAGE:?Supply cached PostgreSQL image}")
 runner=$(docker image inspect --format '{{.Id}}' "${KAORI_QA_WORKSPACE_IMAGE:?Supply the cached KAORI development image}")
 case "${1:-}" in
@@ -34,10 +41,15 @@ cleanup() {
 }
 trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
+installer_root="$work/checkpoint-source"
+mkdir -p "$installer_root/scripts/devcontainer"
+for path in scripts/devcontainer/lifecycle.sh scripts/devcontainer/grant_postgres_runtime.sql; do
+  git show "$checkpoint_source:$path" > "$installer_root/$path"
+done
 for fn in validate_native_backup checkpoint restore_payloads verify_app; do
   awk -v prefix="$fn() {" '$0 == prefix { active=1 }
     active { print; if ($0 == "}") { found=1; exit } }
-    END { if (!found) exit 1 }' scripts/devcontainer/lifecycle.sh >> "$work/functions"
+    END { if (!found) exit 1 }' "$installer_root/scripts/devcontainer/lifecycle.sh" >> "$work/functions"
 done
 source "$work/functions"
 docker network create --internal "$net" >/dev/null
@@ -218,6 +230,7 @@ if [[ "$full" = true ]]; then
     chown "$(id -u):$(id -g)" /data
   # Product schema and first-admin commands on a disposable database.
   startup_job "$net" "${runtime_env[@]}" -v "${src}_kaori_instance_data:/src/instance" \
+    -v "$installer_root/scripts/devcontainer/grant_postgres_runtime.sql:/src/scripts/devcontainer/grant_postgres_runtime.sql:ro" \
     -v "$work/migrator.input:/qa/migrator.input:ro" -v "$work/admin.input:/qa/admin.input:ro" \
     --entrypoint sh "$runner" -ec '
       export KAORI_MIGRATOR_PASSWORD=$(cat /qa/migrator.input)
@@ -267,7 +280,7 @@ state="$work/source-state"
 mkdir "$state"
 printf '5566\n' > "$state/web-port"
 printf 'native\n' > "$state/install-mode"
-installed_sha=$(git rev-parse HEAD)
+installed_sha="$checkpoint_source"
 native_versions=$(printf '%s_OPENBAO_VERSION=1\n' FLASK INTEGRATION RESOLVER DATABASE REDIS)
 backup=$(checkpoint)
 [[ "$(cat "$state/latest-checkpoint")" = "$backup" ]]
@@ -295,10 +308,14 @@ expect_refusal 'checkpoint checksum mismatch' validate_native_backup "$backup" 5
 cp "$work/openbao.clean" "$backup/openbao.dump"
 (source_sha=0000000000000000000000000000000000000000
  expect_refusal 'exact format, source' validate_native_backup "$backup" 5567)
+if [[ "$review_head" != "$checkpoint_source" ]]; then
+  (source_sha="$review_head"; expect_refusal 'exact format, source' validate_native_backup "$backup" 5567)
+  echo 'PASS: historical checkpoint refused the review candidate source as a direct restore target'
+fi
 validate_native_backup "$backup" 5567
 start_db "$dst"
 action=native-restore-data
-restore_payloads
+(root="$installer_root"; restore_payloads)
 [[ -f "$state/native-restore-pending" && ! -e "$state/install-mode" && ! -e "$state/native-upgrade-admitted" ]]
 [[ "$(cat "$state/cluster-id")" = "$cluster_id" && "$(cat "$state/recovery-source-project")" = "$src" ]]
 [[ "$(cat "$state/recovery-startup-versions")" = "$native_versions" ]]
@@ -306,9 +323,19 @@ restore_payloads
 expect_refusal 'recovery databases are not empty' restore_payloads
 [[ "$(query kaori "SELECT fingerprint || ':' || version || ':' || execution_authorized FROM inventory_receipt")" = synthetic-inventory:1:false ]]
 schema_head=$(query kaori 'SELECT version_num FROM public.alembic_version')
-probe=$(docker exec -i "$db" psql -Xq -v ON_ERROR_STOP=1 -U kaori_runtime -d kaori -v expected_head="$schema_head" \
-  < scripts/devcontainer/verify_postgres_runtime_grants.sql)
-[[ "$probe" = DEVCONTAINER_RUNTIME_GRANTS=PASS ]]
+verify_restored_grants() {
+  docker exec -i "$db" psql -Xq -v ON_ERROR_STOP=1 -U kaori_runtime -d kaori -v expected_head="$schema_head" \
+    < scripts/devcontainer/verify_postgres_runtime_grants.sql
+}
+if git diff --quiet "$checkpoint_source" "$review_head" -- scripts/devcontainer/grant_postgres_runtime.sql; then
+  [[ "$(verify_restored_grants)" = DEVCONTAINER_RUNTIME_GRANTS=PASS ]]
+else
+  # This historical baseline must retain the original write access; do not
+  # apply the candidate ACL just to make a rollback check pass.
+  [[ "$(query kaori "SELECT has_table_privilege('kaori_runtime', 'public.capsule_handoff_audit_batches', 'UPDATE,DELETE') AND has_table_privilege('kaori_runtime', 'public.capsule_handoff_resource_consent_records', 'UPDATE,DELETE')")" = t ]]
+  expect_refusal 'Runtime grant qualification refused for public.capsule_handoff_audit_batches' verify_restored_grants
+  echo 'PASS: rollback retained installed-source ACLs; candidate runtime grant verifier still refused'
+fi
 docker run --rm --pull never --network none -v "${dst}_kaori_instance_data:/data:ro" python:3.12-alpine \
   sh -ec 'test "$(cat /data/report)" = synthetic-report && test ! -e /data/celery-beat'
 start_bao "$dst"

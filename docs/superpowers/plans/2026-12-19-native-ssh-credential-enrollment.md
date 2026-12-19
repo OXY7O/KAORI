@@ -333,3 +333,23 @@ published or switched. This is an immutable local artifact for reviewing
 the transition, not a GHCR release, signed enrollment packet, or permission
 to deploy. A separately reviewed backup/rollback path and overlay admission
 are still required before use with the real database or provider.
+
+### Rollback baseline at the recorded X300 source
+
+`KAORI_QA_INSTALLED_SOURCE` selects the Git revision of the installer
+payload functions and grants in the disposable full-schema rehearsal.
+It accepts an ancestor only, and rejects changes to the migration graph or
+startup provisioner relative to the review checkout. It never uses data,
+runtime state or source markers from the installed X300 trial. The
+read-only live inspection confirmed the trial's tracked checkout still
+matches the installed source; its untracked parser projection was not
+changed or moved.
+
+The historical checkpoint must refuse the actual review SHA as a direct
+restore target. A rollback at the exact historical SHA must preserve the
+provider identity, inventory reference, and original ACLs, rather than
+silently applying the candidate grants. This distinguishes a tested
+rollback baseline from the still-unqualified deployment transition.
+Before live checkpoint capture, the old publisher needs a supervised,
+reversible drain/resume path and a downtime decision; no live backup has
+been taken.
