@@ -24,6 +24,12 @@ services:
         bind:
           create_host_path: false
       - type: bind
+        source: ${KAORI_SSH_CUSTODIAN_PIN:?Supply installer-owned custodian verification key}
+        target: /run/kaori/ssh-enrollment/custodian.pub
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
         source: ${KAORI_SSH_INTAKE:?Supply private installer intake}/admission.json
         target: /run/kaori/ssh-enrollment/admission.json
         read_only: true

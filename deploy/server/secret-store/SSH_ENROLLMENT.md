@@ -8,13 +8,31 @@ It is not triggered by installation, start, web requests, jobs, or upgrades.
 
 ## Custody contract
 
-The installer requires a deployment-owned pinned Ed25519 review public key in
-the private target state. The approval producer and custodian are external to
-the operator job. They must provide a signed intake for the exact release,
-cluster, record UUID, expiration, reviewer and requester, non-root SSH user,
-and SHA-256 of the raw Ed25519 public key. The signed action is either create
-or verify; the latter never writes. The review key itself conveys no OpenBao
-permission.
+The installer requires **two distinct deployment-owned Ed25519 public pins**
+in private target state: the credential custodian and independent reviewer.
+The two signatures bind the same exact release, cluster, record UUID,
+expiration, reviewer and requester, non-root SSH user, and SHA-256 of the raw
+Ed25519 public key. The signed action is create or verify; the latter never
+writes. Neither key conveys OpenBao permission.
+
+The deployment-side, keyless producer is `python -m scripts.ssh_enrollment_approval`.
+It takes a private operator-owned authority document with the exact target,
+source, image and cluster, two actor names, and two PEM **public** pins.
+The `prepare` step uses only the SSH credential's public key. The
+`custodian-statement` step emits purpose-separated bytes for the custodian's
+existing signer. Only after validating that detached signature does
+`review-statement` emit the canonical bytes for the independent reviewer.
+`package` validates both detached signatures and writes only the public
+installer packet. The installer independently rechecks both signatures with
+its pinned public keys. Missing, same-key, altered or expired evidence is
+rejected. Signing remains with the designated custodians; this tool never
+opens a signing or SSH private key or generates a provider token.
+
+A reviewer pin identifies the independently designated deployment reviewer;
+the later KAORI Super Admin approval is a separate metadata visibility
+decision and cannot substitute for either enrollment signature. No active
+X300 signer assignment, live packet issuance, task identity provisioning
+or real credential import is established by isolated qualification.
 
 The independently authorized credential and two disposable task tokens are
 consumed from a root-owned temporary intake on tmpfs. No token or private key

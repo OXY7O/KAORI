@@ -154,4 +154,4 @@ def test_release_only_dispatch_and_bounded_compose_job():
     assert all(
         v['type'] == 'bind' and v['read_only'] and v['bind']['create_host_path'] is False for v in job['volumes']
     )
-    assert len(job['volumes']) == 5
+    assert len(job['volumes']) == 6

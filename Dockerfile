@@ -261,6 +261,7 @@ COPY --chown=kaori:kaori \
     scripts/server_native_migrate.py \
     scripts/inventory_native_enrollment.py \
     scripts/ssh_native_enrollment.py \
+    scripts/ssh_enrollment_approval.py \
     scripts/inventory_native_publish.py \
     scripts/report_native_publication.py \
     scripts/report_publication_handoff_writer.py \

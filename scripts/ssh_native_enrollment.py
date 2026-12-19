@@ -18,11 +18,13 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
 
 from app.bootstrap import ssh_credential_enrollment as enrollment
+from app.common.credential_version_proof import canonical_statement
 from app.common.secret_provider_contracts import SecretProviderError
 from app.integrations.secrets_management.secrets_pki.providers.kv2_http import KV2HTTPTransport, KV2TransportPolicy
 from app.integrations.secrets_management.secrets_pki.providers.ssh_credential_material import SCHEMA as KEY_SCHEMA
 
 SCHEMA = 'kaori.ssh.native_enrollment.admission.v1'
+CUSTODY_PURPOSE = b'kaori.ssh.native_enrollment.custodian.v1\n'
 _MAX_ADMISSION = 16384
 _BASE = Path('/run/kaori/ssh-enrollment')
 
@@ -67,6 +69,18 @@ def parse_admission(
         if not isinstance(key, Ed25519PublicKey):
             raise _deny()
         key.verify(signature, payload)
+        return qualify_admission_statement(payload, target=target, source=source, image=image, cluster=cluster, now=now)
+    except Exception:
+        raise _deny() from None
+
+
+def qualify_admission_statement(
+    payload: bytes, *, target: str, source: str, image: str, cluster: str, now: datetime
+) -> Admission:
+    """Validate statement fields only. This does NOT verify or grant approval."""
+    try:
+        if not isinstance(payload, bytes) or not 0 < len(payload) <= _MAX_ADMISSION or not payload.isascii():
+            raise _deny()
         values = json.loads(payload, object_pairs_hook=_unique)
         if (
             not isinstance(values, dict)
@@ -110,6 +124,51 @@ def parse_admission(
         scope = enrollment.SSHEnrollmentScope(cluster, values['record'], deadline)
         enrollment.enrollment_policies(scope)
         return Admission(scope, values['mode'], values['username'], values['public_key_sha256'])
+    except Exception:
+        raise _deny() from None
+
+
+def parse_dual_approval(
+    raw: bytes,
+    custodian_pin: bytes,
+    reviewer_pin: bytes,
+    *,
+    target: str,
+    source: str,
+    image: str,
+    cluster: str,
+    now: datetime,
+) -> Admission:
+    """The installer requires separate, pinned custody and review signatures."""
+    try:
+        if not 0 < len(raw) <= _MAX_ADMISSION or not raw.isascii():
+            raise _deny()
+        envelope = json.loads(raw, object_pairs_hook=_unique)
+        if not isinstance(envelope, dict) or set(envelope) != {'admission', 'signature', 'custodian_signature'}:
+            raise _deny()
+        payload = base64.b64decode(envelope['admission'], validate=True)
+        owner_signature = base64.b64decode(envelope.pop('custodian_signature'), validate=True)
+        owner, reviewer = (serialization.load_pem_public_key(pin) for pin in (custodian_pin, reviewer_pin))
+        if (
+            not isinstance(owner, Ed25519PublicKey)
+            or not isinstance(reviewer, Ed25519PublicKey)
+            or hmac.compare_digest(public_key_sha256(owner), public_key_sha256(reviewer))
+            or len(owner_signature) != 64
+        ):
+            raise _deny()
+        owner.verify(owner_signature, CUSTODY_PURPOSE + payload)
+        admitted = parse_admission(
+            canonical_statement(envelope),
+            reviewer_pin,
+            target=target,
+            source=source,
+            image=image,
+            cluster=cluster,
+            now=now,
+        )
+        if any(hmac.compare_digest(admitted.fingerprint, public_key_sha256(key)) for key in (owner, reviewer)):
+            raise _deny()
+        return admitted
     except Exception:
         raise _deny() from None
 
@@ -173,9 +232,17 @@ def main() -> None:
         def read_admission() -> tuple[Admission, str]:
             packet = read_private_file(_BASE / 'admission.json', _MAX_ADMISSION)
             pin = read_private_file(_BASE / 'reviewer.pub', 4096)
+            custody_pin = read_private_file(_BASE / 'custodian.pub', 4096)
             return (
-                parse_admission(
-                    packet, pin, target=target, source=source, image=image, cluster=cluster, now=datetime.now(UTC)
+                parse_dual_approval(
+                    packet,
+                    custody_pin,
+                    pin,
+                    target=target,
+                    source=source,
+                    image=image,
+                    cluster=cluster,
+                    now=datetime.now(UTC),
                 ),
                 sha256(packet).hexdigest(),
             )

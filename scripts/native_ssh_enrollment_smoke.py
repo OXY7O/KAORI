@@ -1,7 +1,5 @@
-import base64
 import contextlib
 import io
-import json
 import os
 import sys
 import time
@@ -27,6 +25,7 @@ from app.integrations.secrets_management.secrets_pki.providers.kv2_metadata impo
 from app.integrations.secrets_management.secrets_pki.providers.openbao import ssh_inventory
 from app.integrations.secrets_management.secrets_pki.providers.openbao.inventory_scope import LocalOpenBaoInventoryScope
 from app.integrations.secrets_management.secrets_pki.providers.ssh_credential_material import SCHEMA
+from scripts import ssh_enrollment_approval as producer
 from scripts import ssh_native_enrollment as installer
 
 os.environ['APP_ENV'] = 'development'
@@ -147,43 +146,48 @@ with (
     release = 'ghcr.io/oxy7o/kaori@sha256:' + 'a' * 64
     target = 'kaori-app-uat-ssh-smoke'
     source = 'b' * 40
-    signer = Ed25519PrivateKey.generate()
+    signer, owner = (Ed25519PrivateKey.generate() for _ in range(2))
+    reviewer_pin, custody_pin = (
+        signing_key.public_key().public_bytes(
+            serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo
+        )
+        for signing_key in (signer, owner)
+    )
     record_id = str(uuid4())
     now = datetime.now(UTC)
-    approved = json.dumps(
-        {
-            'schema': installer.SCHEMA,
-            'target': target,
-            'source': source,
-            'image': release,
-            'cluster': cluster,
-            'record': record_id,
-            'mode': 'create',
-            'username': payload['username'],
-            'requester': 'synthetic-custodian',
-            'checker': 'synthetic-checker',
-            'public_key_sha256': installer.public_key_sha256(key.public_key()),
-            'issued_at': now.isoformat(),
-            'expires_at': (now + timedelta(seconds=150)).isoformat(),
-        },
-        sort_keys=True,
-        separators=(',', ':'),
-    ).encode('ascii')
+    approved_scope = dict(target=target, source=source, image=release, cluster=cluster)
+    trust = producer.ApprovalTrust('synthetic-custodian', 'synthetic-reviewer', custody_pin, reviewer_pin)
+    approved = producer.make_enrollment_payload(
+        **approved_scope,
+        record=record_id,
+        mode='create',
+        username=payload['username'],
+        public_credential=key.public_key().public_bytes(
+            serialization.Encoding.OpenSSH, serialization.PublicFormat.OpenSSH
+        ),
+        trust=trust,
+        now=now,
+    )
+    owner_signature = owner.sign(producer.custodian_statement(approved, **approved_scope, trust=trust, now=now))
+    reviewed = producer.review_statement(
+        approved, **approved_scope, owner_signature=owner_signature, trust=trust, now=now
+    )
+    packet = producer.package_approval(
+        approved,
+        **approved_scope,
+        owner_signature=owner_signature,
+        reviewer_signature=signer.sign(reviewed),
+        trust=trust,
+        now=now,
+    )
     scoped = enrollment_policies(SSHEnrollmentScope(cluster, record_id, now + timedelta(seconds=150)))
     for policy_name, acl in scoped.values():
         request('PUT', 'sys/policies/acl/' + policy_name, {'policy': acl})
     writer, verifier = [token(scoped[operation][0]) for operation in ('writer', 'verifier')]
     for name, raw in {
-        'admission.json': json.dumps(
-            {
-                'admission': base64.b64encode(approved).decode(),
-                'signature': base64.b64encode(signer.sign(approved)).decode(),
-            }
-        ).encode(),
-        'reviewer.pub': signer.public_key().public_bytes(
-            serialization.Encoding.PEM,
-            serialization.PublicFormat.SubjectPublicKeyInfo,
-        ),
+        'admission.json': packet,
+        'reviewer.pub': reviewer_pin,
+        'custodian.pub': custody_pin,
         'tokens': (writer + '\n' + verifier + '\n').encode(),
         'credential': payload['private_key'].encode(),
     }.items():
