@@ -830,7 +830,7 @@ def test_inventory_preview_uses_config_only(monkeypatch):
     conn = SimpleNamespace(id=11)
     monkeypatch.setattr(plan_routes, 'local_security_review_enabled', lambda: True)
     monkeypatch.setattr(plan_routes, 'login_fresh', lambda: True)
-    actor = SimpleNamespace(id=9, auth_source='database', is_super_admin=False)
+    actor = SimpleNamespace(id=9, auth_source='database', is_super_admin=False, has_permission=lambda _: False)
     monkeypatch.setattr(plan_routes, 'current_user', actor)
     monkeypatch.delenv('KAORI_LOCAL_INVENTORY_PROVIDER_ID', raising=False)
     monkeypatch.setattr(plan_routes, 'has_recent_kaori_admission', lambda *args, **kwargs: False)
@@ -863,6 +863,26 @@ def test_inventory_preview_uses_config_only(monkeypatch):
         assert result['template'] == 'infrastructure_automation/_inventory_check_content.html'
         assert result['preview'] == {'control_planes': 1, 'workers': 2}
         assert result['review_sign_in_required'] is True
+    monkeypatch.setattr(
+        plan_routes,
+        'build_automation_workspace',
+        lambda **kwargs: {'details': {'connection': conn}} if kwargs['connection_id'] == 11 else {},
+    )
+    with app.test_request_context(method='POST', data=payload):
+        fallback = handler(11)
+        assert fallback['template'] == 'infrastructure_automation/index.html'
+        assert fallback['active_tab'] == 'inventory'
+        assert fallback['inventory_check_fallback']['preview'] == {'control_planes': 1, 'workers': 2}
+        assert fallback['inventory_check_fallback']['pod_cidr'] == payload['pod_cidr']
+    with app.test_request_context():
+        dialog = render_template(
+            'infrastructure_automation/_inventory_check_dialog.html',
+            details=fallback['details'],
+            inventory_check_fallback=fallback['inventory_check_fallback'],
+        )
+    assert 'data-kaori-dialog-auto-open' in dialog
+    assert 'Configuration checked' in dialog
+    assert f'value="{payload["pod_cidr"]}"' in dialog
     actor.is_super_admin = True
     with app.test_request_context('/inventory-preview?request_event=7', method='GET'):
         result = handler(11)
@@ -924,7 +944,7 @@ def test_inventory_preview_uses_config_only(monkeypatch):
             with pytest.raises(HTTPException) as denied:
                 unwrap(action)(11)
             assert denied.value.code == 403
-    assert calls == [{'connection': conn, 'pod_cidr': payload['pod_cidr'], 'service_cidr': payload['service_cidr']}]
+    assert calls == [{'connection': conn, 'pod_cidr': payload['pod_cidr'], 'service_cidr': payload['service_cidr']}] * 2
 
 
 def test_inventory_review_http_does_not_accept_provider_or_actor_overrides(monkeypatch):
@@ -961,7 +981,7 @@ def test_inventory_review_http_does_not_accept_provider_or_actor_overrides(monke
             assert denial.value.code == 400
     assert calls == []
     with app.test_request_context(method='POST', data=fields):
-        assert handler(3).status_code == 302
+        assert handler(3).status_code == 303
     assert calls == [{'actor_id': 9, 'expected_snapshot': 'a' * 64}]
 
 
@@ -1019,6 +1039,12 @@ def test_inventory_request_modal_keeps_response_inline_and_writer_transaction_cl
         assert 'id="automation-inventory-request-3"' in failure
         assert 'internal detail' not in failure
         assert 'Recheck the configuration and OpenBao scope, then retry.' in failure
+    monkeypatch.setattr(plan_routes, 'queue_transient_feedback', lambda **kwargs: None)
+    with app.test_request_context(method='POST', data=payload):
+        fallback = handler(3)
+        assert fallback.status_code == 303
+        assert 'tab=inventory' in fallback.location and 'connection_id=3' in fallback.location
+        assert 'inventory-preview' not in fallback.location
 
 
 def test_inventory_review_locks_user_without_locking_optional_joined_role(monkeypatch):

@@ -54,6 +54,7 @@ from app.infrastructure_automation.security_review import (
     local_security_review_enabled,
 )
 from app.infrastructure_automation.source import AutomationPilotDenied
+from app.infrastructure_automation.workspace import build_automation_workspace
 from app.models.integration import IntegrationInstance
 from app.models.openbao import OpenBaoInstance
 from app.platform_operations.jobs.dispatcher import JobWorkerUnavailable
@@ -229,7 +230,8 @@ def inventory_publication_review(connection_id: int) -> ResponseReturnValue:
         )
     queue_transient_feedback(status='success' if recorded else 'warning', title=title, message=message)
     return redirect(
-        url_for('platform_operations.infrastructure_automation_plan.inventory_preview', connection_id=connection_id)
+        url_for('platform_operations.infrastructure_automation.index', tab='inventory', connection_id=connection_id),
+        code=303,
     )
 
 
@@ -390,6 +392,42 @@ def inventory_preview(connection_id: int) -> ResponseReturnValue:
             preview=preview,
             error=error,
             decision_request=decision_request,
+        )
+    if request.method == 'POST' and not inventory_check_modal:
+        if is_htmx_request():
+            abort(400)
+        # A native POST during script startup or without HTMX must show the
+        # same workspace and dialog, not the legacy standalone results page.
+        try:
+            workspace = build_automation_workspace(
+                connection_id=connection_id,
+                can_inventory=True,
+                can_jobs=bool(current_user.has_permission('jobs.view')),
+            )
+        except ValueError:
+            abort(404)
+        details = workspace['details']
+        if (
+            details is None
+            or details['connection'].id != connection_id
+            or not is_source_only_inventory_preparation(details['connection'])
+        ):
+            abort(404)
+        details['inventory_preview_available'] = True
+        return render_template(
+            'infrastructure_automation/index.html',
+            active_tab='inventory',
+            selecting_scope=False,
+            inventory_check_fallback={
+                'pod_cidr': pod_cidr,
+                'service_cidr': service_cidr,
+                'preview': preview,
+                'error': error,
+                'review_snapshot': review_snapshot,
+                'review_status': review_status,
+                'review_sign_in_required': review_sign_in_required,
+            },
+            **workspace,
         )
     return render_template(
         'infrastructure_automation/_inventory_check_content.html'

@@ -2,6 +2,7 @@
 {% set inventory_check_id = 'automation-inventory-check-' ~ details.connection.id %}
 <dialog id="{{ inventory_check_id }}"
         data-kaori-native-dialog
+        {% if inventory_check_fallback %} data-kaori-dialog-auto-open {% endif %}
         aria-labelledby="{{ inventory_check_id }}-title"
         aria-describedby="{{ inventory_check_id }}-help"
         class="kaori-native-dialog m-auto w-[calc(100vw-1.5rem)] max-w-2xl overflow-hidden rounded-2xl border border-outline-default bg-surface-card p-0 shadow-2xl sm:w-[calc(100vw-3rem)]">
@@ -27,7 +28,8 @@
             </button>
         </header>
         <div class="min-h-0 flex-1 overflow-y-auto overscroll-contain bg-surface-page p-5 sm:p-6">
-            {% with connection_id=details.connection.id, inventory_check_modal=true, pod_cidr='', service_cidr='', preview=none, error=none %}
+            {% set fallback = inventory_check_fallback|default({}) %}
+            {% with connection_id=details.connection.id, inventory_check_modal=true, pod_cidr=fallback.get('pod_cidr', ''), service_cidr=fallback.get('service_cidr', ''), preview=fallback.get('preview'), error=fallback.get('error'), review_snapshot=fallback.get('review_snapshot'), review_status=fallback.get('review_status'), review_sign_in_required=fallback.get('review_sign_in_required') %}
                 {% include "infrastructure_automation/_inventory_check_content.html" %}
             {% endwith %}
         </div>
