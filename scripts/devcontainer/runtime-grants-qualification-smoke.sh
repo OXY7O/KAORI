@@ -50,10 +50,43 @@ CREATE TABLE public.alembic_version (version_num text);
 INSERT INTO public.alembic_version VALUES ('synthetic_head');
 INSERT INTO public.capsule_handoff_audit_batches VALUES (1);
 INSERT INTO public.capsule_handoff_resource_consent_records VALUES (2);
+-- Minimal PostgreSQL fixture using the persisted field names in KAORI.
+CREATE TABLE public.integration_instances (id integer PRIMARY KEY, metadata_json json);
+CREATE TABLE public.job_executions (
+  id integer PRIMARY KEY, integration_instance_id integer REFERENCES public.integration_instances,
+  operation text, status text, result_summary_json json
+);
+INSERT INTO public.integration_instances VALUES
+  (11, json_build_object('local_inventory_store_receipt', json_build_object(
+    'schema_version', 1, 'provider_key', 'openbao', 'version', 1, 'fingerprint', repeat('a', 64),
+    'ansible_inventory_parser', 'verified', 'ansible_core_version', '2.19.15', 'execution_authorized', false
+  )));
+INSERT INTO public.job_executions VALUES
+  (57, 11, 'kubespray_inventory_parser_review', 'succeeded', json_build_object(
+    'fingerprint', repeat('a', 64), 'execution_authorized', false
+  ));
 SQL
 baseline=${KAORI_QA_BASE_SOURCE:?Set the compared baseline Git commit}
 [[ "$baseline" =~ ^[a-f0-9]{40}$ ]]
 git -C "$root" show "$baseline:scripts/devcontainer/grant_postgres_runtime.sql" | migrator
+receipt_snapshot() {
+  psql_at -U kaori_runtime -d kaori -At <<'SQL'
+BEGIN READ ONLY;
+SELECT i.metadata_json::jsonb, to_jsonb(j)
+FROM public.integration_instances i
+JOIN public.job_executions j ON j.integration_instance_id = i.id
+WHERE i.id = 11 AND j.id = 57 AND j.status = 'succeeded'
+  AND j.operation = 'kubespray_inventory_parser_review'
+  AND i.metadata_json #>> '{local_inventory_store_receipt,ansible_inventory_parser}' = 'verified'
+  AND (i.metadata_json #> '{local_inventory_store_receipt,version}')::jsonb = '1'::jsonb
+  AND (i.metadata_json #> '{local_inventory_store_receipt,execution_authorized}')::jsonb = 'false'::jsonb
+  AND j.result_summary_json ->> 'fingerprint' = i.metadata_json #>> '{local_inventory_store_receipt,fingerprint}'
+  AND (j.result_summary_json -> 'execution_authorized')::jsonb = 'false'::jsonb;
+ROLLBACK;
+SQL
+}
+before=$(receipt_snapshot)
+[[ -n "$before" ]]
 assert_refused 'Runtime grant qualification refused for public.capsule_handoff_audit_batches' synthetic_head
 migrator < "$root/scripts/devcontainer/grant_postgres_runtime.sql"
 [[ "$(verify synthetic_head)" = DEVCONTAINER_RUNTIME_GRANTS=PASS ]]
@@ -67,4 +100,10 @@ migrator -c 'REVOKE UPDATE(id) ON public.capsule_handoff_audit_batches FROM synt
 result=$(psql_at -U postgres -d kaori -At -c \
   "SELECT (SELECT version_num FROM alembic_version) || ':' || (SELECT id FROM capsule_handoff_audit_batches) || ':' || (SELECT id FROM capsule_handoff_resource_consent_records)")
 [[ "$result" = 'synthetic_head:1:2' ]]
+[[ "$(receipt_snapshot)" = "$before" ]]
+# A plan/execute bit is never accepted as retained parser evidence.
+migrator -c "UPDATE public.job_executions SET result_summary_json =
+  jsonb_set(result_summary_json::jsonb, '{execution_authorized}', 'true') WHERE id = 57"
+[[ -z "$(receipt_snapshot)" ]]
+echo 'PASS: persisted inventory receipt and matching terminal parser job are unchanged; execution bit rejected'
 echo 'PASS: exact grants qualified; inherited column mutation, wrong login and wrong head refused; synthetic rows preserved'

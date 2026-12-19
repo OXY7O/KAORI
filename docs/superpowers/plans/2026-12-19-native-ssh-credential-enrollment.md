@@ -80,3 +80,11 @@ KAORI_QA_BASE_SOURCE=9bf54f6c07dcd00d5dc3c591569ce36a6e74971b \
 A baseline grant, incorrect schema head, wrong login and inherited column
 UPDATE must all fail. The reviewed grant must pass without changing any row
 or migration marker. No production or installed database has been checked.
+
+The rehearsal also preserves the exact synthetic PostgreSQL receipt and
+associated terminal parser job across the grants change. A read-only query
+as runtime requires KV version 1, a matching fingerprint, parser verified,
+a successful canonical parser job, and execution still denied. Changing the
+synthetic job to claim execution causes the comparison to fail. Separately,
+49 receipt and parser tests pass. This checks preservation and interpretation
+of stored evidence, not the active UI, OpenBao content, or a deployed upgrade.
