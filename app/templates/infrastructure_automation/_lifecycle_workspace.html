@@ -394,6 +394,9 @@
                         {{ section_intro.render('Host Access & Trust', 'Review host references, credential records and SSH trust before preflight.', 'automation-host-access-heading') }}
                         {% include "infrastructure_automation/_pilot_access_progress.html" %}
                     {% endif %}
+                    {% if ssh_import_event %}
+                        {% include "infrastructure_automation/_ssh_import_review_dialog.html" %}
+                    {% endif %}
                     {{ section_intro.render('Readiness & Plan', 'Review technical prerequisites and independent execution governance.', 'automation-readiness-heading') }}
                     {% if details.issuer_setup_available or details.issuer_setup_review %}
                         {% call record_detail_modal.render('automation-issuer-setup-guide', 'issuer-setup', 'Kubespray · Readiness & Plan', 'OpenBao Issuer Setup', 'Prepare the evidence KAORI needs before you run Kubespray.', icon='key-round', footer_text='A setup request does not authorize a Kubespray Run.', size='standard') %}

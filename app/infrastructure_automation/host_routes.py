@@ -14,6 +14,7 @@ from flask_login import current_user, login_fresh
 from flask_wtf.csrf import validate_csrf
 from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
+from werkzeug.exceptions import Forbidden
 from wtforms.validators import ValidationError
 
 from app.access.authentication.mfa.service import has_recent_kaori_admission
@@ -25,6 +26,7 @@ from app.access.scoped_grants import (
     approve_kubespray_metadata_grant,
     request_kubespray_metadata_grant,
 )
+from app.common.http import htmx_target, is_htmx_request
 from app.extensions.db import db
 from app.infrastructure_automation.credential_grants import (
     CredentialGrantIntent,
@@ -652,8 +654,32 @@ def ssh_import_review(connection_id: int, review_id: int) -> ResponseReturnValue
 
     if not is_local_break_glass(current_user) or current_user.username != 'super':
         abort(403)
-    _metadata_review_connection(connection_id)
+    if not local_security_review_enabled() or not 0 < review_id < 10**18:
+        abort(404)
     approve = request.method == 'POST'
+    fragment = is_htmx_request() and htmx_target() == f'automation-ssh-import-review-content-{connection_id}'
+    plans = url_for('platform_operations.infrastructure_automation.index', tab='plans', connection_id=connection_id)
+    if not approve and not fragment:
+        response = redirect(url_for(
+            'platform_operations.infrastructure_automation.index', tab='plans',
+            connection_id=connection_id, ssh_import_event=review_id,
+        ), code=303)
+    else:
+        response = _ssh_import_review_response(connection_id, review_id, approve=approve, fragment=fragment, plans=plans)
+    response.cache_control.no_store = True
+    response.vary.update(('HX-Request', 'HX-Target'))
+    return response
+
+
+def _ssh_import_review_response(connection_id: int, review_id: int, *, approve: bool, fragment: bool, plans: str):
+    template = 'infrastructure_automation/_ssh_import_review.html'
+    context = {'connection_id': connection_id, 'review_id': review_id}
+    try:
+        _metadata_review_connection(connection_id)
+    except Forbidden:
+        if not fragment:
+            raise
+        return make_response(render_template(template, reauth=True, **context))
     if approve:
         _metadata_post(set())
     actor_id = int(current_user.id)
@@ -662,8 +688,13 @@ def ssh_import_review(connection_id: int, review_id: int) -> ResponseReturnValue
         review = review_import(connection_id, review_id, actor_id=actor_id, approve=approve)
     except (ImportReviewDenied, AutomationSecurityReviewDenied, SQLAlchemyError):
         db.session.rollback()
-        return render_template('infrastructure_automation/_ssh_import_review.html', unavailable=True), 409
-    return render_template('infrastructure_automation/_ssh_import_review.html', review=review, approved=approve)
+        return make_response(render_template(template, unavailable=True, **context), 200 if fragment else 409)
+    if approve and not fragment:
+        queue_transient_feedback(
+            status='success', title='SSH import review approved', message='The credential has not been imported.',
+        )
+        return redirect(plans, code=303)
+    return make_response(render_template(template, review=review, approved=approve, **context))
 
 
 @bp.get('/<int:connection_id>/<uuid:host_id>/access-reference')

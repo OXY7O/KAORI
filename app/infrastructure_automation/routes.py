@@ -70,6 +70,19 @@ def index() -> ResponseReturnValue:
         abort(404)
     can_jobs = bool(current_user.has_permission('jobs.view'))
     can_inventory = bool(current_user.has_permission('inventory.view'))
+    ssh_import_event = request.args.get('ssh_import_event')
+    if ssh_import_event is not None and (
+        tab != 'lifecycle'
+        or connection_id is None
+        or choose_scope is not None
+        or re.fullmatch(r'[1-9][0-9]{0,17}', ssh_import_event) is None
+        or not can_inventory
+        or not current_user.has_permission('secrets_pki.view')
+        or not local_security_review_enabled()
+        or not is_local_break_glass(current_user)
+        or current_user.username != 'super'
+    ):
+        abort(404)
     review_event = request.args.get('review_event')
     if review_event is not None and (
         tab != 'inventory'
@@ -143,7 +156,7 @@ def index() -> ResponseReturnValue:
     )
     selecting_scope = tab in scoped_tabs and (choose_scope == '1' or context['details'] is None)
     details = context['details']
-    if review_event is not None and (
+    if (review_event is not None or ssh_import_event is not None) and (
         details is None
         or details['connection'].id != connection_id
         or not is_source_only_inventory_preparation(details['connection'])
@@ -203,7 +216,8 @@ def index() -> ResponseReturnValue:
         details['inbox_plan_changed'] = True
         details.pop('plan_acknowledgement', None)
     return render_template(
-        template, active_tab=tab, selecting_scope=selecting_scope, review_event=review_event, **context
+        template, active_tab=tab, selecting_scope=selecting_scope, review_event=review_event,
+        ssh_import_event=ssh_import_event, **context
     )
 
 
