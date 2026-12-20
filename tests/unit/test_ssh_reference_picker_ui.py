@@ -44,3 +44,47 @@ def test_picker_shows_only_the_next_valid_ssh_action(choices, ready, pending, re
     assert ("name=\"csrf_token\"" in html) is (action is not None)
     assert ("Request Metadata Review</button>" in html) is (action == "Request Metadata Review")
     assert ("Link Reference</button>" in html) is (action == "Link Reference")
+
+
+def test_plans_opens_native_ssh_modal_and_scopes_fragment_swaps():
+    root = Path(__file__).resolve().parents[2] / "app/templates/infrastructure_automation"
+    plans = (root / "_pilot_access_progress.html").read_text()
+    modal = (root / "_access_reference_dialog.html").read_text()
+    content = (root / "_access_reference_content.html").read_text()
+    assert 'data-dialog-target="automation-ssh-reference-dialog"' in plans
+    assert 'hx-target="#automation-ssh-reference-slot"' in plans
+    assert 'hx-select="[data-kaori-ssh-reference-content]"' in plans
+    assert 'id="automation-ssh-reference-slot"' in modal
+    assert "data-kaori-native-dialog" in modal
+    assert content.count('hx-select="[data-kaori-ssh-reference-content]"') == 2
+    assert content.count('name="csrf_token"') == 2
+
+
+@pytest.mark.parametrize(("fragment", "expected_status"), [(False, 403), (True, 200)])
+def test_stale_picker_has_no_secret_lookup_and_varies_on_request(fragment, expected_status, monkeypatch):
+    from inspect import unwrap
+    from unittest.mock import Mock
+
+    from flask import Flask
+
+    from app.infrastructure_automation import host_routes
+
+    app = Flask(__name__)
+    lookup = Mock(side_effect=AssertionError("stale requests must not inspect the connection"))
+    render = Mock(return_value="<div data-kaori-ssh-reference-content>Sign in again</div>")
+    monkeypatch.setattr(host_routes, "local_security_review_enabled", lambda: True)
+    monkeypatch.setattr(host_routes, "login_fresh", lambda: False)
+    monkeypatch.setattr(host_routes, "get_enrollment_connection", lookup)
+    monkeypatch.setattr(host_routes, "render_template", render)
+    headers = {"HX-Request": "true"} if fragment else {}
+    with app.test_request_context(headers=headers):
+        response = unwrap(host_routes.access_reference_picker)(2, "test-host")
+    assert response.status_code == expected_status
+    assert response.cache_control.no_store
+    assert "HX-Request" in response.vary
+    assert render.call_args.kwargs["choices"] == ()
+    assert render.call_args.kwargs["reauth_required"] is True
+    assert render.call_args.args[0].endswith(
+        "_access_reference_content.html" if fragment else "_access_reference_picker.html"
+    )
+    lookup.assert_not_called()

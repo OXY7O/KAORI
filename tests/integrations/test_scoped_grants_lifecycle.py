@@ -806,7 +806,7 @@ def test_metadata_review_controls_are_separate_and_csrf_protected():
     from pathlib import Path
 
     root = Path(__file__).resolve().parents[2]
-    picker = (root / 'app/templates/infrastructure_automation/_access_reference_picker.html').read_text()
+    picker = (root / 'app/templates/infrastructure_automation/_access_reference_content.html').read_text()
     checker = (root / 'app/templates/infrastructure_automation/access_checker.html').read_text()
     routes = (root / 'app/infrastructure_automation/host_routes.py').read_text()
     assert 'Request Metadata Review' in picker and 'csrf_token' in picker

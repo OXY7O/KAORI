@@ -74,7 +74,14 @@
                             {{ integration_status('info' if host.reference == 'Recorded' else ('unknown' if host.reference == 'Not Recorded' else 'warning') , host.reference, display='indicator') }}
                             {% if host.link_host_id is defined %}
                                 <a href="{{ url_for('platform_operations.infrastructure_automation_hosts.access_reference_picker', connection_id=details.connection.id, host_id=host.link_host_id) }}"
-                                   class="{{ action_button.classes('secondary') }} mt-2">Choose Reference</a>
+                                   class="{{ action_button.classes('secondary') }} mt-2"
+                                   data-kaori-dialog-open
+                                   data-dialog-target="automation-ssh-reference-dialog"
+                                   hx-get="{{ url_for('platform_operations.infrastructure_automation_hosts.access_reference_picker', connection_id=details.connection.id, host_id=host.link_host_id) }}"
+                                   hx-target="#automation-ssh-reference-slot"
+                                   hx-swap="innerHTML"
+                                   hx-select="[data-kaori-ssh-reference-content]"
+                                   hx-sync="#automation-ssh-reference-slot:replace">Choose Reference</a>
                             {% endif %}
                         </td>
                         <td class="{{ table_ui.cell_classes() }}">
@@ -122,3 +129,7 @@
         </p>
     </div>
 </section>
+
+{% if pilot_access.rows|selectattr("link_host_id", "defined")|list %}
+    {% include "infrastructure_automation/_access_reference_dialog.html" %}
+{% endif %}

@@ -127,6 +127,27 @@
         }
     })
 
+    // Replace only the SSH modal body and discard any previous host's controls.
+    document.addEventListener('htmx:beforeRequest', (event) => {
+        const slot = event.detail?.target
+        const source = event.detail?.elt
+        if (slot?.id !== 'automation-ssh-reference-slot' || !source?.matches('[data-kaori-dialog-open]')) return
+        const status = document.createElement('p')
+        status.setAttribute('role', 'status')
+        status.textContent = 'Loading SSH reference…'
+        slot.replaceChildren(status)
+    })
+    for (const type of ['htmx:responseError', 'htmx:sendError', 'htmx:timeout']) {
+        document.addEventListener(type, (event) => {
+            const slot = event.detail?.target
+            if (slot?.id !== 'automation-ssh-reference-slot') return
+            const status = document.createElement('p')
+            status.setAttribute('role', 'alert')
+            status.textContent = 'KAORI could not complete this request. Close and reopen the reference picker to check its current status.'
+            slot.replaceChildren(status)
+        })
+    }
+
     const closeDialog = (control) => {
         if (!(control instanceof HTMLElement)) return
         const dialog = control.closest('dialog')

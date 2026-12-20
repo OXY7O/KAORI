@@ -1,0 +1,33 @@
+{% import "components/action_button.html" as action_button %}
+<dialog id="automation-ssh-reference-dialog"
+        data-kaori-native-dialog
+        aria-labelledby="automation-ssh-reference-title"
+        class="kaori-native-dialog m-auto w-[calc(100vw-1.5rem)] max-w-2xl overflow-hidden rounded-2xl border border-outline-default bg-surface-card p-0 shadow-2xl sm:w-[calc(100vw-3rem)]">
+    <section class="flex max-h-[calc(100dvh-2rem)] min-h-0 flex-col overflow-hidden">
+        <header class="flex shrink-0 items-start gap-3 border-b border-outline-subtle bg-surface-card px-5 py-4 sm:px-6">
+            <span class="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-kaori-soft text-kaori-primary"
+                  aria-hidden="true">
+                <i data-lucide="key-round" class="h-5 w-5"></i>
+            </span>
+            <div class="min-w-0 flex-1">
+                <h2 id="automation-ssh-reference-title" tabindex="-1" autofocus
+                    class="text-lg font-semibold leading-6 text-content-primary">Choose Host Access Reference</h2>
+                <p class="mt-1 text-sm leading-5 text-content-secondary">Link an approved SSH credential reference to one host.</p>
+            </div>
+            <button type="button"
+                    class="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-outline-default bg-surface-card text-content-muted transition hover:border-outline-focus hover:bg-kaori-soft hover:text-content-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-outline-focus"
+                    aria-label="Close SSH reference picker"
+                    data-kaori-dialog-close>
+                <i data-lucide="x" class="h-4 w-4" aria-hidden="true"></i>
+            </button>
+        </header>
+        <div id="automation-ssh-reference-slot"
+             class="min-h-0 flex-1 overflow-y-auto overscroll-contain bg-surface-page p-5 sm:p-6">
+            <p class="text-sm text-content-secondary" role="status">Loading SSH reference…</p>
+        </div>
+        <footer class="flex shrink-0 items-center justify-between gap-3 border-t border-outline-subtle bg-surface-card px-5 py-3 sm:px-6">
+            <p class="text-xs leading-5 text-content-muted">A reference is not SSH trust or execution approval.</p>
+            <button type="button" data-kaori-dialog-close class="{{ action_button.classes('secondary') }} shrink-0">Close</button>
+        </footer>
+    </section>
+</dialog>

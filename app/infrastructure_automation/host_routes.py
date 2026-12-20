@@ -8,7 +8,7 @@ from datetime import UTC, datetime, timedelta
 from hmac import compare_digest
 from os import getenv
 
-from flask import Blueprint, abort, current_app, redirect, render_template, request, url_for
+from flask import Blueprint, abort, current_app, make_response, redirect, render_template, request, url_for
 from flask.typing import ResponseReturnValue
 from flask_login import current_user, login_fresh
 from flask_wtf.csrf import validate_csrf
@@ -592,6 +592,27 @@ def approve_metadata_review(connection_id: int, policy_id) -> ResponseReturnValu
     )
 
 
+def _is_ssh_reference_fragment() -> bool:
+    return request.headers.get('HX-Request') == 'true'
+
+
+def _render_ssh_reference_picker(*, reauth_required: bool = False, **context) -> ResponseReturnValue:
+    fragment = _is_ssh_reference_fragment()
+    template = '_access_reference_content.html' if fragment else '_access_reference_picker.html'
+    response = make_response(
+        render_template(
+            f'infrastructure_automation/{template}',
+            reauth_required=reauth_required,
+            ssh_reference_modal=fragment,
+            **context,
+        ),
+        403 if reauth_required and not fragment else 200,
+    )
+    response.vary.add('HX-Request')
+    response.cache_control.no_store = True
+    return response
+
+
 @bp.get('/<int:connection_id>/<uuid:host_id>/access-reference')
 @permission_required('integrations.manage')
 @permission_required('inventory.view')
@@ -600,12 +621,11 @@ def access_reference_picker(connection_id: int, host_id) -> ResponseReturnValue:
     if not local_security_review_enabled():
         abort(404)
     if not login_fresh() or not has_recent_kaori_admission(current_user, now=datetime.now(UTC)):
-        return render_template(
-            'infrastructure_automation/_access_reference_picker.html',
+        return _render_ssh_reference_picker(
             reauth_required=True,
             choices=(),
             connection_id=connection_id,
-        ), 403
+        )
     connection = get_enrollment_connection(connection_id)
     if connection is None or not is_source_only_inventory_preparation(connection):
         abort(404)
@@ -618,8 +638,7 @@ def access_reference_picker(connection_id: int, host_id) -> ResponseReturnValue:
         abort(403)
     instance_id = _metadata_provider_id() if not choices else None
     pending_metadata = bool(instance_id and _metadata_draft_rows(instance_id, principal_id=int(current_user.id)))
-    return render_template(
-        'infrastructure_automation/_access_reference_picker.html',
+    return _render_ssh_reference_picker(
         metadata_ready=bool(instance_id and _metadata_collection_present(instance_id)),
         metadata_pending=pending_metadata,
         connection_id=connection_id,
@@ -681,9 +700,10 @@ def link_access_reference(connection_id: int, host_id) -> ResponseReturnValue:
             title='Host access reference recorded',
             message='Credential-use approval and independent SSH trust are still required. No Run was admitted.',
         )
-    return redirect(
-        url_for('platform_operations.infrastructure_automation.index', tab='plans', connection_id=connection_id)
-    )
+    plans_url = url_for('platform_operations.infrastructure_automation.index', tab='plans', connection_id=connection_id)
+    if _is_ssh_reference_fragment():
+        return '', 204, {'HX-Redirect': plans_url}
+    return redirect(plans_url, code=303)
 
 
 @bp.post('/<int:connection_id>/<uuid:host_id>/credential-draft')
