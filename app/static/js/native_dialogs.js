@@ -148,13 +148,21 @@
         })
     }
 
+    document.addEventListener('click', (event) => {
+        const button = event.target instanceof Element
+            ? event.target.closest('[data-kaori-ssh-public-file-browse]') : null
+        button?.form?.querySelector('[data-kaori-ssh-public-file]')?.click()
+    })
+
     document.addEventListener('change', async (event) => {
         const input = event.target
         if (!(input instanceof HTMLInputElement) || !input.matches('[data-kaori-ssh-public-file]')) return
         const form = input.form
         const field = form?.elements.namedItem('public_key')
         const status = form?.querySelector('[data-kaori-ssh-public-file-status]')
-        if (!(field instanceof HTMLInputElement) || !status) return
+        const submit = form?.querySelector('[data-kaori-ssh-public-file-submit]')
+        if (!(field instanceof HTMLInputElement) || !status || !(submit instanceof HTMLButtonElement)) return
+        submit.disabled = true
         const file = input.files?.[0]
         field.value = ''
         status.textContent = ''
@@ -171,7 +179,8 @@
                 return
             }
             field.value = key
-            status.textContent = 'Public key loaded. Confirm the request to send it for review.'
+            submit.disabled = false
+            status.textContent = 'Selected: ' + file.name
         } catch {
             if (input.files?.[0] === file) status.textContent = 'Could not read that public key file.'
         }

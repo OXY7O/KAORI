@@ -45,6 +45,14 @@ def test_picker_shows_only_the_next_valid_ssh_action(choices, ready, pending, re
     assert ("Request Metadata Review</button>" in html) is (action == "Request Metadata Review")
     assert ("Request SSH Import</button>" in html) is (action == "Request SSH Import")
     assert ("Link Reference</button>" in html) is (action == "Link Reference")
+    if action == "Request SSH Import":
+        assert "Browse File</button>" in html
+        assert 'type="file" accept=".pub"' in html
+        assert 'type="hidden" name="public_key"' in html
+        assert 'data-kaori-ssh-public-file-submit disabled' in html
+        assert 'name="public_key" type="text"' not in html
+    else:
+        assert "Browse File</button>" not in html
 
 
 def test_plans_opens_native_ssh_modal_and_scopes_fragment_swaps():

@@ -50,11 +50,16 @@
             <form method="post" action="{{ import_url }}" class="space-y-2"
                   {% if ssh_reference_modal %} hx-post="{{ import_url }}" hx-target="#automation-ssh-reference-slot" hx-swap="none" {% endif %}>
                 <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-                <label for="ssh-import-public-key" class="block text-sm text-content-primary">SSH public key</label>
-                <input id="ssh-import-public-key" name="public_key" type="text" maxlength="512" required autocomplete="off"
-                       placeholder="ssh-ed25519 … (contents of the .pub file)"
-                       class="block w-full rounded-lg border border-outline-default bg-surface-card px-3 py-2 text-sm">
-                <button type="submit" class="{{ action_button.classes('secondary') }}">Request SSH Import</button>
+                <p id="ssh-import-file-help" class="text-sm text-content-primary">Select your SSH public key (.pub).</p>
+                <input type="file" accept=".pub" data-kaori-ssh-public-file hidden>
+                <input type="hidden" name="public_key">
+                <div class="flex flex-wrap items-center gap-2">
+                    <button type="button" class="{{ action_button.classes('secondary') }}"
+                            data-kaori-ssh-public-file-browse aria-describedby="ssh-import-file-help">Browse File</button>
+                    <button type="submit" class="{{ action_button.classes('secondary') }}"
+                            data-kaori-ssh-public-file-submit disabled>Request SSH Import</button>
+                </div>
+                <p data-kaori-ssh-public-file-status role="status" class="break-all text-xs text-content-secondary"></p>
             </form>
         {% endif %}
         <p class="text-xs text-content-secondary">Do not upload or paste a private key here.</p>
