@@ -162,7 +162,7 @@ def operator_args(
     *, workspace_image: str | None = None,
 ) -> list[str]:
     require(re.fullmatch(r'[a-f0-9]{64}', identity) is not None and
-            action in {'observe', 'install', 'start', 'ssh-check', 'issuer-prepare', 'publisher-stage', 'publisher-recover', 'publisher-web-switch'},
+            action in {'observe', 'install', 'start', 'ssh-check', 'issuer-prepare', 'publisher-stage', 'publisher-recover', 'publisher-web-switch', 'publisher-web-reconcile', 'publisher-web-resume', 'publisher-web-stage-decision', 'publisher-web-review-decision'},
             'invalid portable action')
     require(
         (connection is None and action != 'issuer-prepare') or (
@@ -170,14 +170,14 @@ def operator_args(
         ), 'invalid portable issuer connection',
     )
     require(
-        (action == 'publisher-web-switch') == (workspace_image is not None)
+        (action in {'publisher-web-switch', 'publisher-web-stage-decision', 'publisher-web-review-decision'}) == (workspace_image is not None)
         and (workspace_image is None or re.fullmatch(r'sha256:[a-f0-9]{64}', workspace_image) is not None),
         'exact publisher workspace image required',
     )
     project = 'kaori-dev-fresh-vscode-' + identity[:16]
     # BuildKit can request registry tokens from the Docker client session.
     # Only interactive lifecycle operations need that client egress.
-    network = 'none' if action in {'observe', 'ssh-check', 'publisher-stage', 'publisher-web-switch'} else 'bridge'
+    network = 'none' if action in {'observe', 'ssh-check', 'publisher-stage', 'publisher-web-switch', 'publisher-web-reconcile', 'publisher-web-resume', 'publisher-web-stage-decision', 'publisher-web-review-decision'} else 'bridge'
     args = ['run', '--rm', '--name', 'kaori-portable-operator-' + identity[:16], '--network', network,
             '--cap-drop', 'ALL', '--cap-add', 'CHOWN', '--cap-add', 'DAC_OVERRIDE',
             '--cap-add', 'SETUID', '--cap-add', 'SETGID',
@@ -186,9 +186,9 @@ def operator_args(
             '--mount', 'type=bind,source=' + str(ROOT) + ',target=/workspace/kaori',
             '--mount', 'type=bind,source=' + socket_source + ',target=/var/run/docker.sock',
             '--mount', 'type=volume,source=' + STATE_VOLUME + ',target=/home/vscode/.kaori-dev/fresh,volume-nocopy']
-    if action in {'install', 'start', 'publisher-recover', 'publisher-web-switch'}:
+    if action in {'install', 'start', 'publisher-recover', 'publisher-web-switch', 'publisher-web-reconcile', 'publisher-web-resume'}:
         args.extend(['--interactive', '--tty'])
-    elif action == 'publisher-stage':
+    elif action in {'publisher-stage', 'publisher-web-stage-decision'}:
         args.append('--interactive')
     selector = connection or workspace_image
     return [*args, image, project, identity, action, *([selector] if selector else [])]
@@ -542,9 +542,26 @@ if __name__ == '__main__':
             action = 'publisher-recover' if recovery else 'publisher-stage'
             args = operator_args(socket_source, identity, image, action)
             raise SystemExit(docker(context, args, **({} if recovery else {'input': payload})).returncode)
-        if len(sys.argv) == 3 and sys.argv[1] == '--switch-inventory-publisher-workspace':
+        if len(sys.argv) == 3 and sys.argv[1] == '--stage-inventory-publisher-workspace-decision':
             candidate = sys.argv[2]
             require(re.fullmatch(r'sha256:[a-f0-9]{64}', candidate) is not None, 'exact publisher workspace image required')
+            payload = sys.stdin.buffer.read(4097)
+            require(0 < len(payload) <= 4096 and payload.isascii(), 'bounded signed workspace decision required')
+            context, socket_source, identity, sha = preflight()
+            existing = docker(context, ['volume', 'inspect', '--format', '{{index .Labels "io.kaori.role"}}',
+                                        STATE_VOLUME], capture_output=True, text=True)
+            require(existing.returncode == 0 and existing.stdout.strip() == VOLUME_LABEL.split('=', 1)[1],
+                    'existing portable state volume is required')
+            operator = prepare_operator(context, sha)
+            args = operator_args(socket_source, identity, operator, 'publisher-web-stage-decision', workspace_image=candidate)
+            raise SystemExit(docker(context, args, input=payload).returncode)
+        switch = len(sys.argv) == 3 and sys.argv[1] == '--switch-inventory-publisher-workspace'
+        reconcile = sys.argv[1:] == ['--reconcile-inventory-publisher-workspace']
+        resume = sys.argv[1:] == ['--resume-inventory-publisher-workspace']
+        if switch or reconcile or resume:
+            candidate = sys.argv[2] if switch else None
+            require(candidate is None or re.fullmatch(r'sha256:[a-f0-9]{64}', candidate) is not None,
+                    'exact publisher workspace image required')
             require(all(stream.isatty() for stream in (sys.stdin, sys.stdout, sys.stderr)),
                     'confirm publisher workspace switch in a separate private terminal')
             context, socket_source, identity, sha = preflight()
@@ -553,7 +570,8 @@ if __name__ == '__main__':
             require(existing.returncode == 0 and existing.stdout.strip() == VOLUME_LABEL.split('=', 1)[1],
                     'existing portable state volume is required')
             operator = prepare_operator(context, sha)
-            args = operator_args(socket_source, identity, operator, 'publisher-web-switch', workspace_image=candidate)
+            action = 'publisher-web-switch' if switch else ('publisher-web-reconcile' if reconcile else 'publisher-web-resume')
+            args = operator_args(socket_source, identity, operator, action, workspace_image=candidate)
             raise SystemExit(docker(context, args).returncode)
         if sys.argv[1:] == ['--check-ssh-approval']:
             raise SystemExit(check_ssh_approval())

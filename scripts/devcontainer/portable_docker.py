@@ -635,13 +635,10 @@ PUBLISHER_WORKSPACE_OPERATION = [
 ]
 
 
-def apply_publisher_workspace(
-    command: list[str], project: str, source: str, host_root: str, image: str, *,
-    issuer_authority: bool, revision: str, fragment: Path,
-) -> int:
-    """Only the locked installer may project and recreate one existing workspace."""
+def require_publisher_workspace_image(image: str, revision: str) -> None:
+    """One read-only admission rule for both preflight and apply."""
     require(
-        PROJECT.fullmatch(project) is not None and re.fullmatch(r'sha256:[a-f0-9]{64}', image) is not None
+        re.fullmatch(r'sha256:[a-f0-9]{64}', image) is not None
         and re.fullmatch(r'[a-f0-9]{40}', revision) is not None,
         'exact publisher workspace image and source required',
     )
@@ -657,6 +654,15 @@ def apply_publisher_workspace(
         and not labels.get('io.kaori.purpose', '').startswith('isolated-'),
         'publisher image does not identify the admitted source',
     )
+
+
+def apply_publisher_workspace(
+    command: list[str], project: str, source: str, host_root: str, image: str, *,
+    issuer_authority: bool, revision: str, fragment: Path,
+) -> int:
+    """Only the locked installer may project and recreate one existing workspace."""
+    require(PROJECT.fullmatch(project) is not None, 'exact portable publisher project required')
+    require_publisher_workspace_image(image, revision)
     content = plan_immutable_workspace(command, project, source, host_root, image, issuer_authority=issuer_authority)
     with fragment.open('x', encoding='utf-8') as stream:
         stream.write(content)
@@ -915,6 +921,10 @@ def main(args: list[str]) -> int:
     source = os.environ['KAORI_PORTABLE_SOURCE']
     require(PROJECT.fullmatch(project) is not None, 'invalid operator identity')
     source_path(source, '.')
+    if args[0] == 'publisher-workspace-image-check':
+        require(len(args) == 3, 'publisher workspace image check needs exact image and source')
+        require_publisher_workspace_image(args[1], args[2])
+        return 0
     if args[0] == 'compose':
         return compose(args, project, source)
     if args[0] == 'run':

@@ -189,3 +189,29 @@ def test_host_operator_switch_only_accepts_a_local_exact_image():
     for action, candidate in (('publisher-web-switch', 'latest'), ('publish-stage', IMAGE), ('start', IMAGE)):
         with pytest.raises(RuntimeError):
             args('/var/run/docker.sock', 'a' * 64, 'fixture-operator', action, workspace_image=candidate)
+
+
+@pytest.mark.parametrize('purpose', ['', 'isolated-transition-review'])
+def test_portable_preflight_shares_apply_image_admission_and_cannot_start_services(monkeypatch, purpose):
+    from types import SimpleNamespace
+
+    revision = 'b' * 40
+    monkeypatch.setenv('KAORI_PORTABLE_PROJECT', TARGET)
+    monkeypatch.setenv('KAORI_PORTABLE_SOURCE', CHECKOUT)
+    inspected = []
+
+    def run(argv, **_kwargs):
+        inspected.append(argv)
+        assert argv == ['docker', 'image', 'inspect', IMAGE]
+        labels = {'org.opencontainers.image.revision': revision, 'io.kaori.purpose': purpose}
+        return SimpleNamespace(returncode=0, stdout=json.dumps([{'Id': IMAGE, 'Config': {'Labels': labels}}]))
+
+    monkeypatch.setattr(portable_docker.subprocess, 'run', run)
+    monkeypatch.setattr(portable_docker.subprocess, 'call', lambda *_: pytest.fail('preflight is read-only'))
+    command = ['publisher-workspace-image-check', IMAGE, revision]
+    if purpose:
+        with pytest.raises(ValueError, match='admitted source'):
+            portable_docker.main(command)
+    else:
+        assert portable_docker.main(command) == 0
+    assert inspected == [['docker', 'image', 'inspect', IMAGE]]

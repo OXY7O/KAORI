@@ -118,6 +118,12 @@ launch_private() {
 
 check_installed() {
   require_native_target
+  if [[ -e "$state/publisher-web-switch.pending" || -L "$state/publisher-web-switch.pending" ]]; then
+    abort 'publisher web transition pending; use the private --reconcile-inventory-publisher-workspace action'
+  fi
+  if [[ -e "$state/publisher-web-switch.verified" || -L "$state/publisher-web-switch.verified" ]]; then
+    abort 'immutable publisher web workspace; use the private --resume-inventory-publisher-workspace action'
+  fi
   require_native_db_credentials
   for receipt in installed-source cluster-id; do
     [[ -f "$state/$receipt" && ! -L "$state/$receipt" &&

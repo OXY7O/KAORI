@@ -212,9 +212,21 @@ It requires an eligible source transition, an exact cached source-labeled
 image, verified original recovery, the existing certificate and scope, and
 target-specific confirmation. It recreates only the workspace using its
 existing volumes, then checks the immutable image and certificate-verified
-login endpoint. A failed switch keeps its pending marker and blocks ordinary
-editor recreation. A verified switch still grants neither enrollment nor
-publication; the normal review and independent deployment approval must
+login endpoint. A failure before recreation clears pending only when the
+original container remains unchanged and healthy. After recreation, use the
+private `--reconcile-inventory-publisher-workspace` action under the same
+installer lock. It can start only the existing recorded workspace, with
+operator confirmation, and finalizes only after the exact image, target
+review bundle and HTTPS certificate are verified. Missing, foreign or
+unhealthy workspaces retain pending; this path does not rebuild, roll back
+or discard application data. To reopen a verified workspace, use the
+private `--resume-inventory-publisher-workspace` action and open the
+existing KAORI HTTPS address in the browser. It verifies an already-running
+workspace without restarting it. If stopped, it can start only the existing
+recorded container after confirmation. It never recreates the editor or
+changes the transition receipt. Ordinary Dev Container reopen intentionally
+refuses to replace this separately managed workspace. A verified switch
+still grants neither enrollment nor publication; the normal review and independent deployment approval must
 remain current and bound to that live image.
 
 Rendering the overlay does not enroll or activate the service. A lifecycle
@@ -253,6 +265,29 @@ Only then does it stage the protected intake file without overwriting an
 existing intake or pending operation. Staging alone does not enroll or
 activate the publisher. Use the reviewed native source transition when the
 installed source differs; do not bypass the exact-source check.
+
+An application-source transition is a different decision from enrollment
+or a tooling-only change. Its offline decision format binds the local
+target, OpenBao cluster, installed and candidate commits, and the original
+and candidate workspace image IDs. A custodian must confirm the displayed
+scope before signing; verification uses the target's pre-provisioned
+read-only deployment pin and a five-minute decision lifetime. This
+packet does not itself switch the workspace or grant enrollment, inventory
+publication, or execution. From the exact reviewed checkout, the deployment
+custodian runs `python3 -B -m scripts.devcontainer.publisher_workspace_decision
+--approve-local IMAGE_ID` in a private Linux/WSL terminal. It reads the
+manifest from the installer, displays the exact target and images, and
+only after confirmation signs with the existing deployment signer. It
+passes the result directly to the installer for staging without printing
+or exporting the packet. No SSH credential or OpenBao operator token is
+needed. A newly verified decision can replace an unused staged decision
+without a reinstall or manual marker cleanup.
+The separate switch command verifies the decision both before and after
+local confirmation, then records its digest with the exact source and
+image. Reconcile/resume may only use the recorded workspace and matching
+installer decision; the five-minute approval is needed to begin a switch,
+not to reopen an already recorded workspace. Without a staged decision,
+the existing tooling-only policy is unchanged.
 
 On an existing portable install, publisher staging may use its exact
 reviewed tooling transition. This does not advance the installed source

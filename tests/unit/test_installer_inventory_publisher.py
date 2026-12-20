@@ -220,6 +220,7 @@ def test_publisher_runtime_transition_keeps_source_and_recovery_gates_before_wor
     transition = lifecycle.split('\n  inventory-publisher-workspace-switch)', 1)[1].split('\n  inventory-publisher-stage)', 1)[0]
     for precondition in (
         'require_publisher_stage_source',
+        'publisher-workspace-image-check',
         'native-local-recovery-verified',
         'require_checkpoint_publisher_inactive',
         'verify_native_ready',
@@ -231,3 +232,259 @@ def test_publisher_runtime_transition_keeps_source_and_recovery_gates_before_wor
     assert 'verify_ready_publisher_workspace' in transition.split('publisher-workspace-switch "$candidate"', 1)[1]
     assert 'verified; no enrollment or publication' in transition
     assert 'native-inventory-publisher' not in transition
+
+
+def test_failed_cutover_only_clears_pending_when_original_workspace_is_still_healthy():
+    lifecycle = (ROOT / 'scripts/devcontainer/lifecycle.sh').read_text()
+    switch = lifecycle.split('\n  inventory-publisher-workspace-switch)', 1)[1].split('\n  inventory-publisher-stage)', 1)[0]
+    assert switch.index('publisher_workspace_identity') < switch.index('publisher-web-switch.pending')
+    fail = switch.split('publisher-workspace-switch "$candidate" "$source_sha"', 1)[1].split(
+        'verify_ready_publisher_workspace "$candidate"', 1
+    )[0]
+    assert 'publisher_original_workspace_intact "$before"' in fail
+    assert fail.count('rm -- "$pending"') == 1
+    assert 'workspace switch incomplete; retain pending receipt and inspect' in fail
+
+    start = lifecycle.index('\npublisher_original_workspace_intact()')
+    end = lifecycle.index('\nverify_ready_publisher_workspace()', start)
+    checker = lifecycle[start:end]
+    fixture = """
+publisher_workspace_identity() { printf '%s\\n' "$fixture_identity"; }
+compose=(fixture_tls)
+fixture_tls() { if [[ "$healthy" = drifts ]]; then fixture_identity=replacement; return 0; fi; [[ "$healthy" = yes ]]; }
+"""
+    for observed, healthy, expected in (('original', 'yes', 0), ('replacement', 'yes', 1), ('original', 'no', 1), ('original', 'drifts', 1)):
+        result = subprocess.run(
+            ['bash', '-c', fixture + checker + '\nfixture_identity=$1; healthy=$2; publisher_original_workspace_intact original',
+             'test', observed, healthy],
+            check=False, capture_output=True, text=True,
+        )
+        assert result.returncode == expected, result.stderr
+
+
+@pytest.mark.parametrize('observed,healthy,expected_start,success', [
+    ('running', 'yes', False, True),
+    ('exited', 'yes', True, True),
+    ('exited', 'no', True, False),
+    ('running', 'no', False, False),
+    ('foreign', 'yes', False, False),
+])
+def test_reconcile_only_resumes_or_finalizes_the_recorded_workspace(
+    tmp_path, observed, healthy, expected_start, success,
+):
+    lifecycle = (ROOT / 'scripts/devcontainer/lifecycle.sh').read_text()
+    start = lifecycle.index('\npublisher_resume_recorded_workspace()')
+    end = lifecycle.index('\nverify_native_ready()', start)
+    fixture = """
+get_pending_publisher_workspace() {
+  [[ "$fixture_status" != foreign ]] || return 1
+  printf '%s %s\\n' "$fixture_id" "$fixture_status"
+}
+docker_local() {
+  [[ "$#" = 2 && "$1" = start && "$2" = "$fixture_id" ]] || return 91
+  printf 'start\\n' >> "$events"
+}
+verify_ready_publisher_workspace() { [[ "$healthy" = yes && "$1" = "$admitted_image" && "$2" = "$cert_sha" ]]; }
+confirm() { printf 'confirm\\n' >> "$events"; }
+finalize_publisher_workspace_receipt() { printf 'verified\\n' >> "$events"; }
+"""
+    events = tmp_path / 'events'
+    candidate = 'sha256:' + '2' * 64
+    cert = '3' * 64
+    script = fixture + lifecycle[start:end] + """
+fixture_status=$1; healthy=$2; events=$3; fixture_id=$4; admitted_image=$5; cert_sha=$6
+publisher_reconcile_workspace "$admitted_image" "$cert_sha"
+"""
+    run = subprocess.run(
+        ['bash', '-c', script, 'fixture', observed, healthy, str(events), 'a' * 64, candidate, cert],
+        capture_output=True, text=True, check=False,
+    )
+    assert (run.returncode == 0) == success, run.stderr
+    seen = events.read_text().splitlines() if events.exists() else []
+    assert seen == (['confirm', 'start'] if expected_start else []) + (['verified'] if success else [])
+
+
+def test_reconcile_operator_is_private_and_checks_existing_installation():
+    lifecycle = (ROOT / 'scripts/devcontainer/lifecycle.sh').read_text()
+    case = lifecycle.split('\n  inventory-publisher-workspace-reconcile)', 1)[1].split('\n  inventory-publisher-stage)', 1)[0]
+    assert 'require_publisher_stage_source' in case
+    assert 'native-local-recovery-verified' in case
+    assert 'require_checkpoint_publisher_inactive' in case
+    assert 'verify_native_ready' in case
+    assert 'publisher_reconcile_workspace "$candidate" "$fingerprint"' in case
+    assert 'up -d' not in case
+
+
+@pytest.mark.parametrize('outcome', ['first', 'interrupted_link', 'foreign', 'symlink'])
+def test_reconciliation_does_not_rewrite_the_verified_switch_receipt(tmp_path, outcome):
+    lifecycle = (ROOT / 'scripts/devcontainer/lifecycle.sh').read_text()
+    start = lifecycle.index('\nfinalize_publisher_workspace_receipt()')
+    end = lifecycle.index('\npublisher_reconcile_workspace()', start)
+    pending = tmp_path / 'publisher-web-switch.pending'
+    verified = tmp_path / 'publisher-web-switch.verified'
+    pending.write_text('fixture receipt\n')
+    if outcome == 'interrupted_link':
+        verified.hardlink_to(pending)
+    elif outcome == 'foreign':
+        verified.write_text('independent state\n')
+    elif outcome == 'symlink':
+        verified.symlink_to(pending)
+
+    result = subprocess.run(
+        ['bash', '-c', lifecycle[start:end] + '\nstate=$1; finalize_publisher_workspace_receipt', 'fixture', str(tmp_path)],
+        capture_output=True, text=True, check=False,
+    )
+    if outcome in {'first', 'interrupted_link'}:
+        assert result.returncode == 0, result.stderr
+        assert not pending.exists() and verified.read_text() == 'fixture receipt\n'
+    else:
+        assert result.returncode != 0 and pending.exists()
+        assert verified.read_text() == ('independent state\n' if outcome == 'foreign' else 'fixture receipt\n')
+
+
+def test_host_reconcile_accepts_no_caller_supplied_image():
+    import runpy
+
+    args = runpy.run_path(str(ROOT / '.devcontainer/initialize-portable.py'))['operator_args']
+    options = args('/var/run/docker.sock', 'a' * 64, 'fixture-operator', 'publisher-web-reconcile')
+    assert options[-1] == 'publisher-web-reconcile'
+    assert '--interactive' in options and '--tty' in options
+    with pytest.raises(RuntimeError):
+        args('/var/run/docker.sock', 'a' * 64, 'fixture-operator', 'publisher-web-reconcile',
+             workspace_image='sha256:' + 'b' * 64)
+
+
+@pytest.mark.parametrize('subpath_matches', [True, False])
+def test_reconcile_refuses_web_bundle_from_another_target(subpath_matches):
+    lifecycle = (ROOT / 'scripts/devcontainer/lifecycle.sh').read_text()
+    start = lifecycle.index('\nget_pending_publisher_workspace()')
+    end = lifecycle.index('\nverify_ready_publisher_workspace()', start)
+    fixture = """
+project=kaori-dev-fresh-vscode-aaaaaaaaaaaaaaaa
+fixture_id=$(printf '%064d' 9)
+digest=sha256:$(printf '%064d' 8)
+docker_local() {
+  case "$1" in
+    ps) printf '%s\\n' "$fixture_id" ;;
+    inspect)
+      case "$3" in
+        *State.Status*) printf '%s true 1000:1000 exited\\n' "$digest" ;;
+        *HostConfig.Mounts*) printf '/run/kaori/local-review volume kaori-dev-native-portable-state-v1 true %s/publisher-web-review\\n' "$bundle_project" ;;
+        *) printf '/run/kaori/local-review volume kaori-dev-native-portable-state-v1 false\\n' ;;
+      esac ;;
+    *) return 99 ;;
+  esac
+}
+bundle_project=$project
+[[ "$1" = yes ]] || bundle_project=kaori-dev-fresh-vscode-bbbbbbbbbbbbbbbb
+"""
+    result = subprocess.run(
+        ['bash', '-c', fixture + lifecycle[start:end] + '\nget_pending_publisher_workspace "$digest"',
+         'fixture', 'yes' if subpath_matches else 'no'],
+        capture_output=True, text=True, check=False,
+    )
+    assert (result.returncode == 0) == subpath_matches, result.stderr
+
+
+@pytest.mark.parametrize('current,expected_operations', [
+    ('running', ['verify']),
+    ('exited', ['confirm', 'start', 'verify']),
+    ('foreign', []),
+])
+def test_verified_publisher_resume_never_recreates_or_updates_receipts(tmp_path, current, expected_operations):
+    lifecycle = (ROOT / 'scripts/devcontainer/lifecycle.sh').read_text()
+    start = lifecycle.index('\npublisher_resume_recorded_workspace()')
+    end = lifecycle.index('\npublisher_reconcile_workspace()', start)
+    events = tmp_path / 'events'
+    fixture = """
+fixture_id=$(printf '%064d' 9)
+get_pending_publisher_workspace() {
+  [[ "$fixture_state" != foreign ]] || return 1
+  printf '%s %s\\n' "$fixture_id" "$fixture_state"
+}
+docker_local() {
+  [[ "$#" = 2 && "$1" = start && "$2" = "$fixture_id" ]] || return 92
+  printf 'start\\n' >>"$events"
+}
+verify_ready_publisher_workspace() { printf 'verify\\n' >>"$events"; }
+confirm() { printf 'confirm\\n' >>"$events"; }
+finalize_publisher_workspace_receipt() { printf 'unexpected-write\\n' >>"$events"; }
+"""
+    run = subprocess.run(
+        ['bash', '-c', fixture + lifecycle[start:end] +
+         '\nfixture_state=$1; events=$2; publisher_resume_recorded_workspace image fingerprint',
+         'fixture', current, str(events)],
+        capture_output=True, text=True, check=False,
+    )
+    assert (run.returncode == 0) == (current != 'foreign'), run.stderr
+    assert (events.read_text().splitlines() if events.exists() else []) == expected_operations
+
+
+def test_verified_workspace_resume_requires_installer_admission_and_never_finalizes_pending():
+    lifecycle = (ROOT / 'scripts/devcontainer/lifecycle.sh').read_text()
+    branch = lifecycle.split('\n  inventory-publisher-workspace-resume)', 1)[1].split(
+        '\n  inventory-publisher-stage)', 1
+    )[0]
+    assert 'require_publisher_stage_source' in branch
+    assert 'read_verified_publisher_workspace_receipt' in branch
+    assert 'publisher-workspace-image-check' in branch
+    assert 'verify_native_ready' in branch
+    assert 'publisher_resume_recorded_workspace "$candidate" "$fingerprint"' in branch
+    assert 'publisher_reconcile_workspace' not in branch
+    assert 'up -d' not in branch
+
+
+@pytest.mark.parametrize('defect', [
+    None, 'pending', 'wrong_source', 'linked', 'extra_content',
+    'signed', 'signed_missing', 'signed_changed',
+])
+def test_verified_resume_receipt_binds_source_and_refuses_pending_or_linked_state(tmp_path, defect):
+    lifecycle = (ROOT / 'scripts/devcontainer/lifecycle.sh').read_text()
+    start = lifecycle.index('\nread_verified_publisher_workspace_receipt()')
+    end = lifecycle.index('\nverify_native_ready()', start)
+    receipt = tmp_path / 'publisher-web-switch.verified'
+    installed, source = 'a' * 40, 'b' * 40
+    cluster = 'a1aaae88-0a9c-49d8-95a3-a38b48f46762'
+    image, fingerprint = 'sha256:' + 'c' * 64, 'd' * 64
+    data = f"{installed} {'e' * 40 if defect == 'wrong_source' else source} {cluster} {image} {fingerprint}\n"
+    if defect in {'signed', 'signed_missing', 'signed_changed'}:
+        from hashlib import sha256
+
+        decision = tmp_path / 'publisher-workspace-switch-decision.json'
+        payload = b'previously verified decision'
+        data = data.rstrip('\n') + ' signed-v1:' + sha256(payload).hexdigest() + '\n'
+        if defect != 'signed_missing':
+            decision.write_bytes(b'replacement bytes' if defect == 'signed_changed' else payload)
+            decision.chmod(0o444)
+    receipt.write_text(data + ('unexpected\n' if defect == 'extra_content' else ''))
+    receipt.chmod(0o600)
+    if defect == 'pending':
+        (tmp_path / 'publisher-web-switch.pending').touch()
+    elif defect == 'linked':
+        (tmp_path / 'other-receipt').hardlink_to(receipt)
+    fixture = """
+stat() {
+  if [[ "$2" = %u:%a:%h ]]; then
+    printf '1000:%s\\n' "$(command stat -c %a:%h "$3")"
+  else
+    command stat "$@"
+  fi
+}
+state=$1; installed_sha=$2; source_sha=$3; cluster_id=$4
+read_verified_publisher_workspace_receipt || exit 1
+printf '%s %s\\n' "$candidate" "$fingerprint"
+"""
+    observed = subprocess.run(
+        ['bash', '-c', lifecycle[start:end] + fixture, 'fixture', str(tmp_path), installed, source, cluster],
+        capture_output=True, text=True, check=False,
+    )
+    assert (observed.returncode == 0) == (defect in {None, 'signed'}), observed.stderr
+    if defect in {None, 'signed'}:
+        assert observed.stdout == f'{image} {fingerprint}\n'
+
+
+def test_ordinary_devcontainer_reopen_stops_before_projecting_editor_runtime():
+    native = (ROOT / '.devcontainer/initialize-native.sh').read_text()
+    check = native.split('\ncheck_installed() {', 1)[1].split('\nif [[ ! -e "$state"', 1)[0]
+    assert 'publisher-web-switch.pending' in check and '--reconcile-inventory-publisher-workspace' in check
+    assert 'publisher-web-switch.verified' in check and '--resume-inventory-publisher-workspace' in check
