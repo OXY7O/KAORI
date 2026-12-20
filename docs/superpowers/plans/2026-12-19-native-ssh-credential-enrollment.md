@@ -579,3 +579,10 @@ tests verify the checkpoint/fence and exercise native restore; this leaf
 does not admit a service driver or change X300. The outer driver must
 still qualify and perform exact pinned service recreation, receipt commit
 and independently verified recovery under the same locks.
+
+`native-image-switch-smoke.sh` exercised actual Compose recreation from
+the old cached image to the exact candidate for both services. It checked
+baked source, the idle publisher's socket shutdown, the preserved attempt
+marker and reverting the workspace without restarting the publisher.
+This is a disposable dev smoke, not the real application start or Publish:
+its publisher database and provider are fixture stubs, and 5564 is untouched.
