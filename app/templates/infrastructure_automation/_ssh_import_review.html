@@ -1,0 +1,23 @@
+{% extends "layouts/app.html" %}
+{% import "components/action_button.html" as action_button %}
+{% block title %}Review SSH Import · KAORI{% endblock title %}
+{% block dashboard_content %}
+    <section class="mx-auto max-w-2xl space-y-4 rounded-xl border border-outline-default bg-surface-card p-5">
+        <h1 class="text-xl font-semibold text-content-primary">Review SSH Import</h1>
+        {% if unavailable %}
+            <p role="status" class="text-sm text-content-secondary">This request has expired, changed, or already been decided.</p>
+        {% elif approved %}
+            <p role="status" class="text-sm text-content-secondary">Approval recorded. The credential has not been imported.</p>
+        {% else %}
+            <dl class="space-y-2 text-sm">
+                <div><dt class="text-content-secondary">Requested by</dt><dd>{{ review.requester }}</dd></div>
+                <div><dt class="text-content-secondary">Public key fingerprint</dt><dd class="break-all font-mono">{{ review.fingerprint }}</dd></div>
+            </dl>
+            <p class="text-sm text-content-secondary">This decision reviews the fingerprint only. It does not import a private key, grant SSH access, or authorize Run.</p>
+            <form method="post">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                <button type="submit" class="{{ action_button.classes('primary') }}">Approve Import Review</button>
+            </form>
+        {% endif %}
+    </section>
+{% endblock dashboard_content %}

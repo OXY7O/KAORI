@@ -10,7 +10,7 @@ from jinja2 import ChoiceLoader, DictLoader, Environment, FileSystemLoader, sele
     ("choices", "ready", "pending", "reauth", "title", "action"),
     [
         ([], False, False, True, "Sign in again to continue", None),
-        ([], False, False, False, "SSH credential not available", None),
+        ([], False, False, False, "SSH credential not available", "Request SSH Import"),
         ([], True, False, False, "Request visibility for this credential", "Request Metadata Review"),
         ([], True, True, False, "Waiting for Super Admin", None),
         (
@@ -43,6 +43,7 @@ def test_picker_shows_only_the_next_valid_ssh_action(choices, ready, pending, re
     assert "Do not upload or paste a private key" in html
     assert ("name=\"csrf_token\"" in html) is (action is not None)
     assert ("Request Metadata Review</button>" in html) is (action == "Request Metadata Review")
+    assert ("Request SSH Import</button>" in html) is (action == "Request SSH Import")
     assert ("Link Reference</button>" in html) is (action == "Link Reference")
 
 
@@ -57,7 +58,7 @@ def test_plans_opens_native_ssh_modal_and_scopes_fragment_swaps():
     assert 'id="automation-ssh-reference-slot"' in modal
     assert "data-kaori-native-dialog" in modal
     assert content.count('hx-select="[data-kaori-ssh-reference-content]"') == 2
-    assert content.count('name="csrf_token"') == 2
+    assert content.count('name="csrf_token"') == 3
 
 
 @pytest.mark.parametrize(("fragment", "expected_status"), [(False, 403), (True, 200)])

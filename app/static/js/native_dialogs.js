@@ -148,6 +148,35 @@
         })
     }
 
+    document.addEventListener('change', async (event) => {
+        const input = event.target
+        if (!(input instanceof HTMLInputElement) || !input.matches('[data-kaori-ssh-public-file]')) return
+        const form = input.form
+        const field = form?.elements.namedItem('public_key')
+        const status = form?.querySelector('[data-kaori-ssh-public-file-status]')
+        if (!(field instanceof HTMLInputElement) || !status) return
+        const file = input.files?.[0]
+        field.value = ''
+        status.textContent = ''
+        if (!file) return
+        if (file.size > 512 || !file.name.endsWith('.pub')) {
+            status.textContent = 'Choose an Ed25519 public .pub file, not the private key.'
+            return
+        }
+        try {
+            const key = (await file.text()).trim()
+            if (!form.isConnected || input.files?.[0] !== file) return
+            if (!/^ssh-ed25519 [A-Za-z0-9+/]+={0,2}(?: [^\r\n]*)?$/.test(key)) {
+                status.textContent = 'This is not an OpenSSH Ed25519 public key. No file was sent.'
+                return
+            }
+            field.value = key
+            status.textContent = 'Public key loaded. Confirm the request to send it for review.'
+        } catch {
+            if (input.files?.[0] === file) status.textContent = 'Could not read that public key file.'
+        }
+    })
+
     const closeDialog = (control) => {
         if (!(control instanceof HTMLElement)) return
         const dialog = control.closest('dialog')

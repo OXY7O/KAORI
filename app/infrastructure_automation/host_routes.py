@@ -76,6 +76,7 @@ from app.infrastructure_automation.security_review import (
     begin_security_review_transaction,
     local_security_review_enabled,
 )
+from app.infrastructure_automation.ssh_import_review import ImportReviewDenied, request_import_review, review_import
 from app.infrastructure_automation.ssh_trust_lifecycle import (
     SSHTrustTransitionDenied,
     latest_host_trust_revision,
@@ -611,6 +612,58 @@ def _render_ssh_reference_picker(*, reauth_required: bool = False, **context) ->
     response.vary.add('HX-Request')
     response.cache_control.no_store = True
     return response
+
+
+@bp.post('/<int:connection_id>/<uuid:host_id>/ssh-import-request')
+@permission_required('integrations.manage')
+@permission_required('inventory.view')
+@permission_required('secrets_pki.view')
+def ssh_import_request(connection_id: int, host_id) -> ResponseReturnValue:
+    _metadata_review_connection(connection_id)
+    _metadata_post({'public_key'})
+    _scoped_assignment(connection_id, str(host_id))
+    actor_id = int(current_user.id)
+    key = request.form['public_key']
+    db.session.rollback()
+    try:
+        request_import_review(connection_id, actor_id=actor_id, public_key=key)
+    except (ImportReviewDenied, AutomationSecurityReviewDenied, SQLAlchemyError):
+        db.session.rollback()
+        title = 'SSH import request not recorded'
+        status = 'warning'
+        message = 'Check that the key is public, the connection is current and no request is already pending.'
+    else:
+        title = 'SSH import review requested'
+        status = 'success'
+        message = 'The request is in Super Admin Work Inbox. No key was imported.'
+    queue_transient_feedback(status=status, title=title, message=message)
+    plans = url_for('platform_operations.infrastructure_automation.index', tab='plans', connection_id=connection_id)
+    if _is_ssh_reference_fragment():
+        return '', 204, {'HX-Redirect': plans}
+    return redirect(plans, code=303)
+
+
+@bp.route('/<int:connection_id>/ssh-import-review/<int:review_id>', methods=['GET', 'POST'])
+@permission_required('integrations.manage')
+@permission_required('inventory.view')
+@permission_required('secrets_pki.view')
+def ssh_import_review(connection_id: int, review_id: int) -> ResponseReturnValue:
+    from app.access.rbac.policy import is_local_break_glass
+
+    if not is_local_break_glass(current_user) or current_user.username != 'super':
+        abort(403)
+    _metadata_review_connection(connection_id)
+    approve = request.method == 'POST'
+    if approve:
+        _metadata_post(set())
+    actor_id = int(current_user.id)
+    db.session.rollback()
+    try:
+        review = review_import(connection_id, review_id, actor_id=actor_id, approve=approve)
+    except (ImportReviewDenied, AutomationSecurityReviewDenied, SQLAlchemyError):
+        db.session.rollback()
+        return render_template('infrastructure_automation/_ssh_import_review.html', unavailable=True), 409
+    return render_template('infrastructure_automation/_ssh_import_review.html', review=review, approved=approve)
 
 
 @bp.get('/<int:connection_id>/<uuid:host_id>/access-reference')

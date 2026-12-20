@@ -845,3 +845,53 @@ def test_metadata_routes_reject_bad_csrf_and_non_super_before_grant_write(monkey
     ):
         unwrap(host_routes.approve_metadata_review)(1, policy)
     writer.assert_not_called()
+
+
+def test_ssh_import_request_and_super_admin_decision_share_real_inbox_and_audit(scope_store, monkeypatch):
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+
+    from app.infrastructure_automation import ssh_import_review as review
+    from app.models.audit import AuditEvent
+    from app.platform_operations.notifications.constants import WORK_INBOX_EVENT_TYPES
+
+    AuditEvent.__table__.create(bind=db.engine)
+    maker = db.session.get(User, scope_store['viewer'])
+    checker = db.session.get(User, scope_store['approver'])
+    maker.username, maker.auth_source = 'lethisa', 'database'
+    checker.username, checker.auth_source, checker.is_super_admin = 'super', 'database', True
+    db.session.commit()
+    maker_id, checker_id = maker.id, checker.id
+    db.session.rollback()
+    # SQLite fixture exercises persisted audit and notification rows. The
+    # production path uses the existing PostgreSQL lock and permission gate.
+    monkeypatch.setattr(review, 'begin_security_review_transaction', lambda: None)
+    monkeypatch.setattr(review, 'lock_explicit_permissions', lambda *_: True)
+    monkeypatch.setattr(review, '_binding', lambda *_args, **_kwargs: ('dev-cluster', 'a' * 40))
+    monkeypatch.setattr(review, 'url_for', lambda _endpoint, connection_id, review_id: f'/review/{connection_id}/{review_id}')
+
+    raw = Ed25519PrivateKey.generate().public_key().public_bytes(Encoding.OpenSSH, PublicFormat.OpenSSH).decode()
+    review.request_import_review(2, actor_id=maker_id, public_key=raw)
+    pending = AuditEvent.query.one()
+    inbox = Notification.query.one()
+    assert inbox.event_type in WORK_INBOX_EVENT_TYPES and inbox.user_id == checker_id
+    assert str(pending.id) in inbox.action_url
+    assert raw not in str(pending.metadata_json)
+    assert pending.metadata_json['provider_write'] is False
+    with pytest.raises(review.ImportReviewDenied):
+        review.review_import(2, pending.id, actor_id=maker_id, approve=True)
+    db.session.rollback()
+    with pytest.raises(review.ImportReviewDenied):
+        review.request_import_review(2, actor_id=maker_id, public_key=raw)
+    db.session.rollback()
+
+    review.review_import(2, pending.id, actor_id=checker_id, approve=True)
+    decision = AuditEvent.query.order_by(AuditEvent.id.desc()).first()
+    assert decision.actor_user_id == checker_id and decision.metadata_json['request_event_id'] == pending.id
+    assert decision.metadata_json['provider_write'] is False
+    assert not db.session.get(Notification, inbox.id).deck_visible
+    assert Notification.query.filter_by(user_id=maker_id, event_type='automation_ssh_import_review_approved').count() == 1
+    with pytest.raises(review.ImportReviewDenied):
+        review.review_import(2, pending.id, actor_id=checker_id, approve=True)
+    db.session.rollback()
+    AuditEvent.__table__.drop(bind=db.engine)
