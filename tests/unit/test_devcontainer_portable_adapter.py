@@ -1138,3 +1138,74 @@ def test_portable_ssh_precheck_is_noninteractive_and_offline():
     assert args[-3:] == [PROJECT, 'a' * 64, 'ssh-check']
     with pytest.raises(RuntimeError, match='invalid portable action'):
         HOST['operator_args']('/var/run/docker.sock', 'a' * 64, 'operator:sha', 'ssh-recover')
+
+
+def test_deployment_pin_requires_independently_pinned_public_bytes(tmp_path):
+    import hashlib
+
+    root = tmp_path / 'root.pub'
+    pin = b'a1' * 32
+    expected = hashlib.sha256(bytes.fromhex(pin.decode())).hexdigest()
+    root.write_bytes(pin + b'\n')
+    assert HOST['qualified_issuer_root'](root, expected) == pin + b'\n'
+    with pytest.raises(RuntimeError, match='fingerprint'):
+        HOST['qualified_issuer_root'](root, '0' * 64)
+    root.write_bytes(b'-----BEGIN OPENSSH PRIVATE KEY-----\n')
+    with pytest.raises(RuntimeError, match='public'):
+        HOST['qualified_issuer_root'](root, expected)
+
+
+def test_issuer_root_install_writer_refuses_replacement(tmp_path):
+    writer = HOST['_WRITE_ISSUER_ROOT']
+    root = tmp_path / 'root.pub'
+    def stage(value):
+        return subprocess.run(
+            [os.sys.executable, '-I', '-c', writer, str(tmp_path)], input=value, capture_output=True, check=False,
+        )
+    first = b'a1' * 32 + b'\n'
+    assert stage(first).returncode == 0
+    assert stage(first).returncode == 0
+    assert stage(b'b1' * 32 + b'\n').returncode != 0
+    assert root.read_bytes() == first
+    assert root.stat().st_mode & 0o777 == 0o444
+
+
+@pytest.mark.parametrize('qualified', [True, False])
+def test_stage_issuer_root_is_isolated_and_does_not_touch_foreign_volume(tmp_path, monkeypatch, qualified):
+    import hashlib
+
+    pin = b'a1' * 32
+    root = tmp_path / 'root.pub'
+    root.write_bytes(pin)
+    digest = hashlib.sha256(bytes.fromhex(pin.decode())).hexdigest()
+    stage = HOST['stage_issuer_root']
+    scope = stage.__globals__
+    calls = []
+    volume = PROJECT + '-issuer-authority'
+
+    def docker_call(context, args, **kwargs):
+        assert context == 'local'
+        calls.append((args, kwargs))
+        if args[:2] == ['volume', 'ls']:
+            return subprocess.CompletedProcess(args, 0, stdout=volume + '\n')
+        if args[:2] == ['volume', 'inspect']:
+            label = PROJECT if qualified else 'different-project'
+            info = {'Name': volume, 'Driver': 'local', 'Labels': {'org.kaori.issuer-authority.project': label}}
+            return subprocess.CompletedProcess(args, 0, stdout=json.dumps([info]))
+        return subprocess.CompletedProcess(args, 0)
+
+    monkeypatch.setitem(scope, 'preflight', lambda: ('local', '/var/run/docker.sock', 'a' * 64, 'b' * 40))
+    monkeypatch.setitem(scope, 'prepare_operator', lambda *_: 'test-operator')
+    monkeypatch.setitem(scope, 'docker', docker_call)
+    if not qualified:
+        with pytest.raises(RuntimeError, match='not qualified'):
+            stage(root, digest)
+        assert len(calls) == 2
+        return
+    assert stage(root, digest) == 0
+    argv, kwargs = calls[-1]
+    assert argv[:2] == ['run', '--rm']
+    assert argv[argv.index('--network') + 1] == 'none'
+    assert argv.count('--mount') == 1
+    assert 'docker.sock' not in ' '.join(argv)
+    assert kwargs['input'] == pin + b'\n'

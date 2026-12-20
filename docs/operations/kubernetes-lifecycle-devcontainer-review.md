@@ -1345,9 +1345,18 @@ authority mount. The portable X300 adapter accepts an existing local
 Docker volume named `<project>-issuer-authority` with label
 `org.kaori.issuer-authority.project=<project>` and no driver options.
 It mounts the volume read-only in the workspace and dedicated automation
-worker only; it never creates or populates it. When the operator publishes
-the signed evidence, follow the reviewed local resume flow to pick up the
-mount. The application still validates ownership, read-only filesystem
+worker only; the normal container startup never creates or populates it.
+The deployment operator or authenticated deployment pipeline can stage the
+public pin once with
+`python3 .devcontainer/initialize-portable.py --stage-issuer-root ROOT_PUB APPROVED_SHA256`.
+Supply the raw Ed25519 public key as 64 lowercase hex characters and the
+independently approved SHA-256 of the decoded 32 public bytes. Do not obtain
+the expected digest from the same untrusted handoff as the file. The installer
+targets only the current checkout's volume, refuses a different existing pin,
+and never receives the signing private key. When deployment publishes the signed
+receipt, follow the reviewed local resume flow to pick up the mount. Day-to-day
+KAORI users do not upload signing pins from the SSH request screen. Neither this
+pin nor the receipt is the separate dual approval for SSH credential import. The application still validates ownership, read-only filesystem
 flags, and the receipts independently. The verifier can prepare/check the canonical public
 handoff; it does not sign or install it. See the
 [authority contract](../architecture/ansible-ssh-access-reference-review-v1.md#native-provider-key-and-independent-receipt-resolution)

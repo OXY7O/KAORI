@@ -7,12 +7,15 @@ The temporary operator holds daemon authority; application services do not.
 from __future__ import annotations
 
 import hashlib
+import hmac
+import json
 import ntpath
 import os
 import re
 import shlex
 import shutil
 import socket
+import stat
 import subprocess
 import sys
 import tempfile
@@ -221,6 +224,87 @@ def private_main(action: str, result: Path, expected_context: str, identity: str
                 pass
 
 
+def qualified_issuer_root(path: Path, expected: str) -> bytes:
+    """Accept exactly the public Ed25519 hex pin named by deployment policy."""
+    require(re.fullmatch(r'[a-f0-9]{64}', expected) is not None, 'invalid approved SHA-256 fingerprint')
+    require(path.is_file() and not path.is_symlink(), 'regular public pin file required')
+    flags = os.O_RDONLY | getattr(os, 'O_BINARY', 0) | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_NONBLOCK', 0)
+    with os.fdopen(os.open(path, flags), 'rb') as source:
+        info = os.fstat(source.fileno())
+        require(stat.S_ISREG(info.st_mode) and 64 <= info.st_size <= 66, 'invalid public pin file')
+        raw = source.read(67)
+    require(re.fullmatch(rb'[a-f0-9]{64}(?:\r?\n)?', raw) is not None, 'invalid Ed25519 public pin')
+    pin = raw.rstrip(b'\r\n')
+    digest = hashlib.sha256(bytes.fromhex(pin.decode('ascii'))).hexdigest()
+    require(hmac.compare_digest(digest, expected), 'issuer root fingerprint differs from approved configuration')
+    return pin + b'\n'
+
+
+_WRITE_ISSUER_ROOT = r"""
+import os, re, stat, sys, tempfile
+from pathlib import Path
+
+data = sys.stdin.buffer.read(66)
+if not re.fullmatch(rb'[a-f0-9]{64}\n', data):
+    sys.exit('Invalid issuer public pin')
+volume = Path(sys.argv[1])
+info = volume.lstat()
+if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o022:
+    sys.exit('Invalid issuer authority directory')
+pin = volume / 'root.pub'
+fd, staged = tempfile.mkstemp(prefix='.root-pin-', dir=volume)
+try:
+    with os.fdopen(fd, 'wb') as output:
+        output.write(data)
+        output.flush()
+        os.fchmod(output.fileno(), 0o444)
+        os.fsync(output.fileno())
+    try:
+        os.link(staged, pin)
+    except FileExistsError:
+        with os.fdopen(os.open(pin, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), 'rb') as existing:
+            info = os.fstat(existing.fileno())
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+                    or info.st_mode & 0o022 or existing.read(67).rstrip(b'\r\n') != data[:-1]):
+                sys.exit('Existing issuer root differs; use the approved rotation procedure')
+finally:
+    os.unlink(staged)
+"""
+
+
+def stage_issuer_root(pin_path: Path, expected: str) -> int:
+    pin = qualified_issuer_root(pin_path, expected)
+    context, _, identity, sha = preflight()
+    project = 'kaori-dev-fresh-vscode-' + identity[:16]
+    volume = project + '-issuer-authority'
+    label = 'org.kaori.issuer-authority.project'
+    listed = docker(context, ['volume', 'ls', '--filter', 'name=' + volume, '--format', '{{.Name}}'],
+                    capture_output=True, text=True)
+    require(listed.returncode == 0, 'issuer authority volume discovery failed')
+    if volume not in listed.stdout.splitlines():
+        created = docker(context, ['volume', 'create', '--label', label + '=' + project, volume],
+                         capture_output=True, text=True)
+        require(created.returncode == 0 and created.stdout.strip() == volume, 'issuer authority creation failed')
+    inspected = docker(context, ['volume', 'inspect', volume], capture_output=True, text=True)
+    require(inspected.returncode == 0, 'issuer authority volume inspection failed')
+    items = json.loads(inspected.stdout)
+    require(
+        len(items) == 1 and items[0].get('Name') == volume and items[0].get('Driver') == 'local'
+        and not items[0].get('Options') and (items[0].get('Labels') or {}).get(label) == project,
+        'issuer authority volume is not qualified for this checkout',
+    )
+    image = prepare_operator(context, sha)
+    run = docker(context, [
+        'run', '--rm', '--pull', 'never', '--network', 'none', '--read-only', '--user', '0:0', '--cap-drop', 'ALL',
+        '--security-opt', 'no-new-privileges:true', '--interactive', '--entrypoint', 'python',
+        '--mount', 'type=volume,source=' + volume + ',target=/issuer-authority,volume-nocopy',
+        image, '-I', '-c', _WRITE_ISSUER_ROOT, '/issuer-authority',
+    ], input=pin)
+    require(run.returncode == 0, 'issuer root pin not installed')
+    print('ISSUER_ROOT_PIN=STAGED; signed receipt and broker approval are separate.')
+    return 0
+
+
 def check_ssh_approval() -> int:
     context, socket_source, identity, sha = preflight()
     inspected = docker(context, ['volume', 'inspect', '--format', '{{index .Labels "io.kaori.role"}}', STATE_VOLUME],
@@ -264,6 +348,8 @@ if __name__ == '__main__':
     try:
         if len(sys.argv) == 7 and sys.argv[1] == '--private' and sys.argv[2] in {'install', 'start'}:
             raise SystemExit(private_main(sys.argv[2], Path(sys.argv[3]), *sys.argv[4:]))
+        if len(sys.argv) == 4 and sys.argv[1] == '--stage-issuer-root':
+            raise SystemExit(stage_issuer_root(Path(sys.argv[2]), sys.argv[3]))
         if sys.argv[1:] == ['--check-ssh-approval']:
             raise SystemExit(check_ssh_approval())
         require(len(sys.argv) == 1, 'unsupported host entrypoint argument')
