@@ -191,6 +191,10 @@ RUN chmod -R a+rX /app/app /app/scripts \
 
 FROM automation-worker-build AS automation-worker
 
+# Ansible creates private per-process directories beneath this writable root.
+# Keep application code read-only for the unprivileged parser.
+ENV ANSIBLE_LOCAL_TEMP=/tmp
+
 # The bundled review worker carries the same pinned Kubespray toolchain.
 COPY requirements/kubespray-apply-worker.txt /tmp/requirements/kubespray-apply-worker.txt
 RUN --mount=type=cache,target=/root/.cache/pip \
