@@ -415,3 +415,4 @@ def test_openbao_request_can_be_filed_from_active_nonfresh_session_but_not_appro
         assert b'Request sent to the Super Admin Inbox' in response.data
     else:
         record.assert_not_called()
+        assert response.headers['X-Kaori-Issuer-Review'] == 'recent-sign-in-required'

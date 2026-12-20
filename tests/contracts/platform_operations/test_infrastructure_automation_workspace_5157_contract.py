@@ -786,6 +786,26 @@ def test_issuer_review_explains_the_out_of_band_deployment_step():
     assert 'Verify Receipt and Notify Requester' in source
 
 
+def test_issuer_review_explains_stale_checker_session_before_submission():
+    app = create_app('testing')
+    template = 'infrastructure_automation/_issuer_setup_review.html'
+    pending = {
+        'state': 'pending', 'can_approve': True, 'deployment_ref': 'a' * 64, 'revision': 2,
+    }
+    with app.test_request_context():
+        stale = render_template(template, setup={**pending, 'recent_sign_in_required': True}, connection_id=2)
+        assert 'You are still signed in.' in stale
+        assert 'within 5 minutes' in stale
+        assert 'The existing request will still be there' in stale
+        assert 'data-kaori-issuer-review-form' not in stale
+        fresh = render_template(template, setup=pending, connection_id=2)
+        assert 'data-kaori-issuer-review-form' in fresh
+        assert 'Approve Setup Request' in fresh
+        request = render_template(template, setup={'state': None, 'can_request': True}, connection_id=2)
+        assert 'Request Setup Review' in request
+        assert 'You are still signed in.' not in request
+
+
 def test_host_access_panel_explains_next_blocker():
     app = create_app('testing')
     template = '_pilot_access_progress.html'

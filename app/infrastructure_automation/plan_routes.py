@@ -804,7 +804,9 @@ def issuer_setup_review(connection_id: int) -> ResponseReturnValue:
     if action != 'request' and (
         not login_fresh() or not has_recent_kaori_admission(current_user, now=datetime.now(UTC))
     ):
-        abort(403, description='Sign in again before approving or verifying OpenBao issuer setup.')
+        if is_htmx_request():
+            return '', 403, {'X-Kaori-Issuer-Review': 'recent-sign-in-required', 'Cache-Control': 'no-store'}
+        abort(403, description='This setup decision requires a recent sign-in. The existing request was not changed.')
     revision = request.form.get('revision', type=int)
     if revision is None or revision < 0 or request.form.get('deployment_ref') != scope.deployment_ref:
         abort(409)

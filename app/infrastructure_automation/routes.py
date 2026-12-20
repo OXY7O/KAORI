@@ -173,7 +173,12 @@ def index() -> ResponseReturnValue:
         details['issuer_setup_available'] = issuer_setup_entry()
         issuer_scope = local_issuer_setup_review_scope()
         if issuer_scope is not None:
-            details['issuer_setup_review'] = setup_review_posture(details['connection'], issuer_scope, current_user)
+            setup = setup_review_posture(details['connection'], issuer_scope, current_user)
+            if setup and (setup['can_approve'] or setup['can_verify']):
+                setup['recent_sign_in_required'] = not (
+                    login_fresh() and has_recent_kaori_admission(current_user, now=datetime.now(UTC))
+                )
+            details['issuer_setup_review'] = setup
 
     if (
         tab == 'lifecycle'

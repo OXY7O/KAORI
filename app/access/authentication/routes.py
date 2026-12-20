@@ -1,3 +1,5 @@
+import os
+import re
 from datetime import UTC, datetime
 from math import isfinite
 from typing import cast
@@ -104,6 +106,7 @@ def _complete_successful_login(
     *,
     remember_requested: bool = False,
     next_url: object = None,
+    confirm_issuer: int | None = None,
 ):
     user = result.user
     if user is None:
@@ -121,7 +124,10 @@ def _complete_successful_login(
     # Every required factor must be verified before generation issuance (#3121).
     decision = mfa_decision(user)
     if decision.gate in (MfaGate.CHALLENGE, MfaGate.ENROLLMENT_REQUIRED):
-        session.clear()
+        if confirm_issuer is None:
+            session.clear()
+        elif decision.gate == MfaGate.ENROLLMENT_REQUIRED:
+            raise AuthSessionError('Complete authenticator enrollment before confirming this decision.')
         pending_context = {
             'user_id': user.id,
             'source': result.source,
@@ -139,6 +145,8 @@ def _complete_successful_login(
                     'provider_link_id': external_proof.link_id,
                 }
             )
+        if confirm_issuer is not None:
+            pending_context['confirm_issuer'] = confirm_issuer
         session[MFA_PENDING_SESSION_KEY] = pending_context
         return redirect(url_for('auth.mfa_challenge'))
     remember_requested = bool(remember_requested and read_session_policy().regular_remember)
@@ -161,6 +169,38 @@ def _complete_successful_login(
     return redirect(safe_next_url(next_url) or url_for('welcome.index'))
 
 
+def _issuer_return_url(connection_id: int) -> str:
+    return url_for(
+        'platform_operations.infrastructure_automation.index',
+        tab='plans',
+        connection_id=connection_id,
+        _anchor='automation-issuer-setup-entry',
+    )
+
+
+def _issuer_confirmation_available() -> bool:
+    return (
+        current_app.config.get('APP_ENV') == 'development'
+        and os.getenv('APP_ENV') == 'development'
+        and os.getenv('KAORI_DEV_VSCODE_NATIVE') == '1'
+    )
+
+
+def _active_local_issuer_checker() -> bool:
+    if not (
+        current_user.is_authenticated
+        and current_user.is_active
+        and current_user.is_super_admin
+        and current_user.auth_source == 'database'
+    ):
+        return False
+    try:
+        user_id, generation = parse_authenticated_user_identifier(session.get('_user_id'))
+    except (TypeError, ValueError):
+        return False
+    return generation is not None and (user_id, generation) == (current_user.id, current_user.auth_session_version)
+
+
 @auth_bp.route('/login', methods=['GET', 'POST'])
 @limiter.limit(
     lambda: current_app.config.get('AUTH_LOGIN_RATE_LIMIT', '5 per minute'),
@@ -181,18 +221,38 @@ def login():
             503,
         )
 
-    if current_user.is_authenticated:
+    confirm_values = request.args.getlist('confirm_issuer')
+    confirm_issuer = None
+    if confirm_values:
+        if not _issuer_confirmation_available():
+            abort(404)
+        if len(confirm_values) != 1 or re.fullmatch(r'[1-9][0-9]{0,8}', confirm_values[0]) is None:
+            abort(400)
+        confirm_issuer = int(confirm_values[0])
+        if not current_user.is_authenticated:
+            return redirect(url_for('auth.login', next=_issuer_return_url(confirm_issuer)))
+        if not _active_local_issuer_checker():
+            abort(403)
+    elif current_user.is_authenticated:
         return redirect(safe_next_url(request.args.get('next')) or url_for('welcome.index'))
 
+    confirmation_return = _issuer_return_url(confirm_issuer) if confirm_issuer is not None else None
     try:
         bot_state = bot_policy_state()
     except BotConfigurationError:
         return 'Authentication protection is temporarily unavailable.', 503
 
     form = LoginForm()
-    if request.method == 'GET':
+    if confirmation_return is not None:
+        form.submit.label.text = 'Confirm Identity'
+        form.next.data = confirmation_return
+        if request.method == 'GET':
+            form.username.data = current_user.username
+    elif request.method == 'GET':
         form.next.data = safe_next_url(request.args.get('next')) or ''
     if form.validate_on_submit():
+        if confirm_issuer is not None and form.username.data != current_user.username:
+            abort(403)
         if not bot_token_verified(request.form.get('cf-turnstile-response'), bot_state):
             record_authentication_activity(
                 action='login',
@@ -206,7 +266,7 @@ def login():
                 title='Sign-in verification failed',
                 message='Complete the security challenge and try again.',
             )
-            return redirect(url_for('auth.login'))
+            return redirect(url_for('auth.login', confirm_issuer=confirm_issuer))
         username = form.username.data or ''
         password = form.password.data or ''
         try:
@@ -224,11 +284,20 @@ def login():
             return DATABASE_UNAVAILABLE_MESSAGE, 503, {'Cache-Control': 'no-store'}
 
         if result.success and result.user:
+            if confirm_issuer is not None and not (
+                result.source == 'database'
+                and result.user.id == current_user.id
+                and result.local_credential_proof is not None
+                and result.local_credential_proof.generation == current_user.auth_session_version
+            ):
+                abort(403)
             try:
+                context = {'confirm_issuer': confirm_issuer} if confirm_issuer is not None else {}
                 response = _complete_successful_login(
                     result,
-                    remember_requested=bool(form.remember.data),
-                    next_url=form.next.data,
+                    remember_requested=confirm_issuer is None and bool(form.remember.data),
+                    next_url=confirmation_return or form.next.data,
+                    **context,
                 )
             except SQLAlchemyError:
                 rollback_authentication_attempt()
@@ -260,19 +329,20 @@ def login():
         message = credential_failure_message(result)
         queue_transient_feedback(
             status='error',
-            title='Sign-in failed',
+            title='Identity confirmation failed' if confirmation_return else 'Sign-in failed',
             message=message,
         )
 
     sso_provider_rows = [
         {'record': provider, 'definition': provider_definition(provider.provider_key)}
-        for provider in enabled_sso_providers()
+        for provider in (enabled_sso_providers() if confirmation_return is None else ())
     ]
     return render_template(
         'access/authentication/index.html',
         form=form,
         sso_provider_rows=sso_provider_rows,
         bot_state=bot_state,
+        confirmation_return=confirmation_return,
     )
 
 
@@ -594,6 +664,19 @@ def mfa_challenge():
         session.pop(MFA_PENDING_SESSION_KEY, None)
         return redirect(url_for('auth.login'))
 
+    confirm_issuer = pending.get('confirm_issuer')
+    if confirm_issuer is not None and (
+        not _issuer_confirmation_available()
+        or type(confirm_issuer) is not int
+        or not 0 < confirm_issuer < 1_000_000_000
+        or not _active_local_issuer_checker()
+        or session.get('_user_id') != f"{pending['user_id']}:{pending['version']}"
+        or pending.get('source') != 'database'
+        or pending.get('next_url') != _issuer_return_url(confirm_issuer)
+    ):
+        session.pop(MFA_PENDING_SESSION_KEY, None)
+        abort(403)
+
     external_proof = parse_external_credential_proof(pending)
     if pending.get('source') != 'database' and external_proof is None:
         session.pop(MFA_PENDING_SESSION_KEY, None)
@@ -619,6 +702,9 @@ def mfa_challenge():
 
     form = MfaChallengeForm()
     if decision.gate == MfaGate.ENROLLMENT_REQUIRED:
+        if confirm_issuer is not None:
+            session.pop(MFA_PENDING_SESSION_KEY, None)
+            abort(403, description='Complete authenticator enrollment before confirming this decision.')
         return pending_enrollment_response(user, pending, form, external_proof)
     error = None
     if form.validate_on_submit():
@@ -659,7 +745,9 @@ def mfa_challenge():
                 return redirect(url_for('settings.initial_password'))
             return redirect(safe_next_url(pending.get('next_url')) or url_for('welcome.index'))
 
-    return render_template('access/authentication/mfa_challenge.html', form=form, error=error)
+    return render_template(
+        'access/authentication/mfa_challenge.html', form=form, error=error, confirm_issuer=confirm_issuer
+    )
 
 
 def _session_lifecycle_payload(deadlines: SessionDeadlines, policy: SessionPolicy):

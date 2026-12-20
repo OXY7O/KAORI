@@ -39,10 +39,10 @@
                 <span class="text-xs text-content-muted">or</span>
                 <span class="h-px flex-1 bg-outline-subtle"></span>
             </div>
-            <a href="{{ url_for('auth.login') }}"
+            <a href="{{ url_for('auth.login', confirm_issuer=confirm_issuer) if confirm_issuer else url_for('auth.login') }}"
                class="mt-3 inline-flex min-h-11 w-full items-center justify-center gap-2 rounded-lg text-sm font-semibold text-kaori-primary hover:bg-kaori-soft focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-outline-focus">
                 <i data-lucide="log-in" class="h-4 w-4" aria-hidden="true"></i>
-                Start a New Sign In
+                {{ "Restart Identity Confirmation" if confirm_issuer else "Start a New Sign In" }}
             </a>
         </section>
     </main>

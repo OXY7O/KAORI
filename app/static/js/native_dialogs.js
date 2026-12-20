@@ -80,16 +80,22 @@
             const alert = form?.querySelector('[data-kaori-issuer-review-error]')
             if (!(alert instanceof HTMLElement)) return
             const status = event.detail?.xhr?.status
-            const decision = form.querySelector('input[name="action"]')?.value !== 'request'
+            const needsRecentSignIn =
+                event.detail?.xhr?.getResponseHeader?.('X-Kaori-Issuer-Review') === 'recent-sign-in-required'
             alert.textContent =
-                status === 403 && decision
-                    ? 'This decision was blocked. Use the assigned Super Admin account and sign in again.'
+                status === 403 && needsRecentSignIn
+                    ? 'You are still signed in, but the 5-minute window for this decision ended. Select Confirm Identity to continue without signing out. Nothing was changed.'
                     : status === 403
-                      ? 'KAORI blocked this request. Check that your operator account is still signed in and has access.'
+                      ? 'This account cannot complete the action. Check that you are using the assigned account.'
                       : status === 400 || status === 409
                         ? 'The request did not go through. Reload the workspace to get the current setup before trying again.'
                         : 'KAORI could not confirm this submission. Reload the workspace and check the status before trying again.'
             alert.hidden = false
+            const confirmation = form.querySelector('[data-kaori-issuer-confirmation]')
+            if (status === 403 && needsRecentSignIn && confirmation instanceof HTMLAnchorElement) {
+                confirmation.hidden = false
+                confirmation.focus()
+            }
         })
     }
 
