@@ -36,6 +36,20 @@ BOOTSTRAP_PATHS = (
 )
 
 
+# This narrower allowlist applies only to the worker-only action. It never
+# opens/rebuilds the editor and cannot run installation, recovery or SSH.
+WORKER_REFRESH_PATHS = (
+    '.gitattributes', 'compose.yml', '.env.example', '.devcontainer/initialize-portable.py',
+    '.devcontainer/Dockerfile.portable-operator', '.devcontainer/portable-operator.sh',
+    '.devcontainer/automation-worker-image', '.devcontainer/compose.devcontainer.yml',
+    '.devcontainer/compose.secret-store.yml', '.devcontainer/compose.fresh-openbao.yml',
+    '.devcontainer/compose.fresh-native.yml', 'scripts/devcontainer/portable_docker.py',
+    'scripts/devcontainer/portable_worker_refresh.py', 'scripts/devcontainer/lifecycle.sh',
+    'scripts/devcontainer/fresh-compose.sh', 'scripts/devcontainer/fresh-common.sh',
+    'scripts/devcontainer/local-recovery-bootstrap.sh',
+)
+
+
 def require(condition: bool, message: str) -> None:
     if not condition:
         raise RuntimeError(message)
@@ -92,7 +106,7 @@ def verify_shell_line_endings() -> None:
                 'Linux shell files require LF; use a fresh exact-source clone')
 
 
-def preflight() -> tuple[str, str, str, str]:
+def preflight(*, worker_refresh: bool = False) -> tuple[str, str, str, str]:
     require(sys.version_info >= (3, 10), 'host Python 3.10 or newer required')
     platform = sys.platform
     require(platform in {'win32', 'darwin'} or platform.startswith('linux'), 'unsupported host OS')
@@ -110,7 +124,7 @@ def preflight() -> tuple[str, str, str, str]:
     sha = capture(['git', 'rev-parse', 'HEAD'])
     require(re.fullmatch(r'[a-f0-9]{40}', sha) is not None, 'exact source identity unavailable')
     for mode in ([], ['--cached']):
-        result = subprocess.run(['git', 'diff', '--quiet', *mode, '--', *BOOTSTRAP_PATHS], cwd=ROOT, check=False)
+        result = subprocess.run(['git', 'diff', '--quiet', *mode, '--', *(WORKER_REFRESH_PATHS if worker_refresh else BOOTSTRAP_PATHS)], cwd=ROOT, check=False)
         require(result.returncode == 0, 'commit bootstrap authority changes before opening the DevContainer')
     verify_shell_line_endings()
     context = capture(['docker', 'context', 'show'])
@@ -162,7 +176,7 @@ def operator_args(
     *, workspace_image: str | None = None,
 ) -> list[str]:
     require(re.fullmatch(r'[a-f0-9]{64}', identity) is not None and
-            action in {'observe', 'install', 'start', 'ssh-check', 'issuer-prepare', 'publisher-stage', 'publisher-recover', 'publisher-web-switch', 'publisher-web-reconcile', 'publisher-web-resume', 'publisher-web-repair-review', 'publisher-activate-plan', 'publisher-activate', 'publisher-web-stage-decision', 'publisher-web-review-decision'},
+            action in {'observe', 'install', 'start', 'ssh-check', 'worker-refresh', 'issuer-prepare', 'publisher-stage', 'publisher-recover', 'publisher-web-switch', 'publisher-web-reconcile', 'publisher-web-resume', 'publisher-web-repair-review', 'publisher-activate-plan', 'publisher-activate', 'publisher-web-stage-decision', 'publisher-web-review-decision'},
             'invalid portable action')
     require(
         (connection is None and action != 'issuer-prepare') or (
@@ -177,7 +191,7 @@ def operator_args(
     project = 'kaori-dev-fresh-vscode-' + identity[:16]
     # BuildKit can request registry tokens from the Docker client session.
     # Only interactive lifecycle operations need that client egress.
-    network = 'none' if action in {'observe', 'ssh-check', 'publisher-stage', 'publisher-web-switch', 'publisher-web-reconcile', 'publisher-web-resume', 'publisher-web-repair-review', 'publisher-activate-plan', 'publisher-activate', 'publisher-web-stage-decision', 'publisher-web-review-decision'} else 'bridge'
+    network = 'none' if action in {'observe', 'ssh-check', 'worker-refresh', 'publisher-stage', 'publisher-web-switch', 'publisher-web-reconcile', 'publisher-web-resume', 'publisher-web-repair-review', 'publisher-activate-plan', 'publisher-activate', 'publisher-web-stage-decision', 'publisher-web-review-decision'} else 'bridge'
     args = ['run', '--rm', '--name', 'kaori-portable-operator-' + identity[:16], '--network', network,
             '--cap-drop', 'ALL', '--cap-add', 'CHOWN', '--cap-add', 'DAC_OVERRIDE',
             '--cap-add', 'SETUID', '--cap-add', 'SETGID',
@@ -587,6 +601,14 @@ if __name__ == '__main__':
             operator = prepare_operator(context, sha)
             action = 'publisher-activate' if apply else 'publisher-activate-plan'
             raise SystemExit(docker(context, operator_args(socket_source, identity, operator, action)).returncode)
+        if sys.argv[1:] == ['--refresh-automation-worker']:
+            context, socket_source, identity, sha = preflight(worker_refresh=True)
+            existing = docker(context, ['volume', 'inspect', '--format', '{{index .Labels "io.kaori.role"}}',
+                                        STATE_VOLUME], capture_output=True, text=True)
+            require(existing.returncode == 0 and existing.stdout.strip() == VOLUME_LABEL.split('=', 1)[1],
+                    'existing portable state volume is required')
+            operator = prepare_operator(context, sha)
+            raise SystemExit(docker(context, operator_args(socket_source, identity, operator, 'worker-refresh')).returncode)
         if sys.argv[1:] == ['--check-ssh-approval']:
             raise SystemExit(check_ssh_approval())
         require(len(sys.argv) == 1, 'unsupported host entrypoint argument')

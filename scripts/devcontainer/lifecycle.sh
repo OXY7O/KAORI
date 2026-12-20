@@ -1507,6 +1507,11 @@ assert os.getenv("KAORI_LOCAL_REMOTE_PREFLIGHT_REVIEW") == "0"
     printf '%s\n' 'Local inventory review enabled; original image retained, no enrollment or publication.'
     ;;
 
+  worker-refresh)
+    [[ $# = 0 && "${KAORI_PORTABLE_PROJECT:-}" = "$project" ]] || abort 'bound worker refresh required'
+    require_installed
+    python3 -m scripts.devcontainer.portable_worker_refresh "$project"
+    ;;
   inventory-publisher-activation-plan|inventory-publisher-activate)
     [[ $# = 0 && "$project" = "${KAORI_PORTABLE_PROJECT:-}" &&
        "$project" =~ ^kaori-dev-fresh-vscode-[a-f0-9]{16}$ ]] || abort 'exact portable publisher target required'

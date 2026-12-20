@@ -1,0 +1,53 @@
+import pytest
+
+from scripts.devcontainer.portable_worker_refresh import refresh_worker_only
+
+PROJECT = 'kaori-dev-fresh-vscode-' + 'a' * 16
+PIN = 'ghcr.io/oxy7o/kaori-automation-worker@sha256:' + 'b' * 64
+IMAGE = 'sha256:' + 'c' * 64
+
+
+def metadata(service, *, candidate=False, started='2026-12-20T13:44:08Z'):
+    return {
+        'Id': ('f' if candidate else 'd' if service == 'workspace' else 'e') * 64,
+        'Image': IMAGE if candidate else 'sha256:' + 'a' * 64,
+        'State': {'Running': True, 'Restarting': False, 'StartedAt': started},
+        'HostConfig': {'Privileged': False, 'PortBindings': {}},
+        'Config': {
+            'Labels': {'com.docker.compose.project': PROJECT, 'com.docker.compose.service': service},
+            'Env': ['AUTOMATION_EXECUTION_ENABLED=false'], 'User': '1000:1000',
+        },
+        'Mounts': [{'Type': 'volume', 'RW': False}],
+    }
+
+
+@pytest.mark.parametrize('case', ['valid', 'already_new', 'busy', 'invalid_pin', 'privileged', 'changed_web', 'wrong_image'])
+def test_refresh_never_targets_the_editor_or_dependencies(case):
+    calls = []
+    checks = []
+    data = {service: [metadata(service)] for service in ('workspace', 'automation-worker')}
+    if case == 'already_new':
+        data['automation-worker'] = [metadata('automation-worker', candidate=True)]
+    if case == 'privileged':
+        data['automation-worker'][0]['HostConfig']['Privileged'] = True
+
+    def compose(argv):
+        calls.append(argv)
+        data['automation-worker'] = [metadata('automation-worker', candidate=case != 'wrong_image')]
+        if case == 'changed_web':
+            data['workspace'][0]['State']['StartedAt'] = '2026-12-20T13:44:30Z'
+        return 0
+
+    args = dict(project=PROJECT, pin=PIN if case != 'invalid_pin' else 'latest', expected_image=IMAGE,
+                inspect=data.__getitem__, check_cache=checks.append, compose_call=compose,
+                confirmed_idle=lambda _: case != 'busy')
+    if case in ('valid', 'already_new'):
+        assert refresh_worker_only(**args) is (case == 'valid')
+    else:
+        with pytest.raises(ValueError):
+            refresh_worker_only(**args)
+    if case in ('valid', 'changed_web', 'wrong_image'):
+        assert calls == [['up', '-d', '--no-deps', '--no-build', '--pull', 'never', '--force-recreate', 'automation-worker']]
+        assert checks == [PIN]
+    else:
+        assert not calls
