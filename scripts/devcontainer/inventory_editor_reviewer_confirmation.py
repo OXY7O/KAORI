@@ -1,0 +1,234 @@
+"""Independent single-operation reviewer form; not registered on the editor web app."""
+
+from __future__ import annotations
+
+import hmac
+import ipaddress
+import json
+import secrets
+from collections import deque
+from collections.abc import Callable
+from dataclasses import asdict
+from datetime import UTC, datetime
+from pathlib import Path
+from threading import Lock
+from time import monotonic
+
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from cryptography.hazmat.primitives.serialization import load_pem_private_key
+from flask import Flask, abort, render_template_string, request
+
+from app.infrastructure_automation.kubernetes.editor_inventory_publish_authority import editor_publication_binding
+from app.infrastructure_automation.kubernetes.inventory_publication_handoff import (
+    PublicationDispatch,
+    PublicationIntent,
+)
+from scripts.devcontainer.inventory_editor_grant import issue_editor_grant, load_current_editor_review
+from scripts.devcontainer.inventory_editor_reviewer_credential import (
+    _protected_bytes,
+    reviewer_credential_enrolled,
+    verify_reviewer_credential,
+)
+from scripts.devcontainer.inventory_editor_reviewer_identity import ReviewerBinding
+
+_HOST = 'reviewer.localhost:5444'
+_ORIGIN = 'https://' + _HOST
+_FORM = """<!doctype html><html lang="en"><meta charset="utf-8">
+<title>KAORI inventory publication review</title>
+<h1>Confirm inventory publication</h1>
+<p>Connection {{ intent.connection }} · review {{ intent.review_event }}</p>
+<p>Requester {{ intent.actor }} · cluster {{ intent.cluster }}</p>
+<p>Inventory fingerprint: <code>{{ intent.fingerprint }}</code></p>
+<p>This grants one inventory publication. It does not run Kubespray.</p>
+<form method="post" action="/confirm">
+<input type="hidden" name="challenge" value="{{ challenge }}">
+<label>Reviewer passphrase <input type="password" name="reviewer_passphrase"
+autocomplete="current-password" required maxlength="512"></label>
+<button type="submit">Authorize this inventory publication</button>
+</form></html>"""
+
+
+def create_reviewer_confirmation_app(
+    *,
+    resolve: Callable[[], PublicationIntent],
+    authenticate: Callable[[bytes], bool],
+    deliver: Callable[[PublicationIntent, datetime], None],
+) -> Flask:
+    """Bind one reviewed operation to an installer-owned service on its own origin.
+
+    The installer, not the editor, supplies the fixed operation, credential
+    verifier and guarded grant delivery callback. No cookies or browser-supplied
+    actor, review, credential target or snapshot fields are accepted.
+    """
+    app = Flask(__name__, static_folder=None)
+    app.config.update(MAX_CONTENT_LENGTH=4096, MAX_FORM_MEMORY_SIZE=4096)
+    lock = Lock()
+    issued: dict[str, tuple[float, dict[str, str | int]]] = {}
+    attempts: deque[float] = deque()
+    used = False
+
+    @app.before_request
+    def origin_boundary() -> None:
+        try:
+            loopback = ipaddress.ip_address(request.remote_addr or '').is_loopback
+        except ValueError:
+            loopback = False
+        if (
+            not loopback
+            or request.host != _HOST
+            or not request.is_secure
+            or any(
+                key.lower() == 'forwarded' or key.lower().startswith('x-forwarded-') for key in request.headers.keys()
+            )
+        ):
+            abort(403)
+        if request.method == 'POST' and (
+            request.headers.get('Origin') != _ORIGIN or request.mimetype != 'application/x-www-form-urlencoded'
+        ):
+            abort(403)
+
+    @app.after_request
+    def protect_response(response):
+        response.headers.update(
+            {
+                'Cache-Control': 'no-store',
+                'Referrer-Policy': 'no-referrer',
+                'X-Content-Type-Options': 'nosniff',
+                'Content-Security-Policy': "default-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+            }
+        )
+        return response
+
+    def current() -> PublicationIntent:
+        try:
+            return resolve()
+        except (ValueError, LookupError, OSError):
+            abort(409)
+
+    @app.get('/confirm')
+    def preview() -> str:
+        with lock:
+            if used:
+                abort(409)
+            stamp = monotonic()
+            expired = [token for token, (deadline, _) in issued.items() if stamp >= deadline]
+            for token in expired:
+                issued.pop(token)
+            if len(issued) >= 16:
+                abort(429)
+            intent = current()
+            challenge = secrets.token_urlsafe(32)
+            issued[challenge] = (stamp + 120, editor_publication_binding(intent))
+        return render_template_string(_FORM, intent=intent, challenge=challenge)
+
+    @app.post('/confirm')
+    def approve() -> tuple[str, int]:
+        nonlocal used
+        if set(request.form) != {'challenge', 'reviewer_passphrase'} or any(
+            len(request.form.getlist(field)) != 1 for field in request.form
+        ):
+            abort(403)
+        with lock:
+            stamp = monotonic()
+            if used:
+                abort(409)
+            pending = issued.pop(request.form['challenge'], None)
+            if pending is None or stamp >= pending[0]:
+                abort(409)
+            while attempts and stamp - attempts[0] >= 60:
+                attempts.popleft()
+            if len(attempts) >= 5:
+                abort(429)
+            attempts.append(stamp)
+            intent = current()
+            if editor_publication_binding(intent) != pending[1]:
+                abort(409)
+            if not authenticate(request.form['reviewer_passphrase'].encode('utf-8')):
+                abort(403)
+            authenticated_at = datetime.now(UTC)
+            if monotonic() >= pending[0] or editor_publication_binding(current()) != pending[1]:
+                abort(409)
+            # Uncertain protected delivery must not be replayed automatically.
+            used = True
+            issued.clear()
+            try:
+                deliver(intent, authenticated_at)
+            except (ValueError, OSError):
+                abort(409)
+        return 'Authorized for this snapshot. Return to KAORI to publish inventory.', 200
+
+    return app
+
+
+def create_bound_reviewer_confirmation_app(
+    *,
+    custody: Path,
+    binding: ReviewerBinding,
+    dispatch: PublicationDispatch,
+    deliver_grant: Callable[[PublicationIntent, bytes], None] | None = None,
+    installer_socket: Path | None = None,
+    resolve_review: Callable[[PublicationDispatch], tuple[PublicationIntent, int]] | None = None,
+) -> Flask:
+    """Wire the separate reviewer UI to its exact enrolled principal and signing key.
+
+    Installer callers must use an immutable code image and protect the custody
+    mount. The delivery callback crosses a separate installer-owned boundary;
+    the app never gets an OpenBao token, direct provider route or writer inbox.
+    """
+    if (deliver_grant is None) == (installer_socket is None):
+        raise ValueError('Configure exactly one independent grant delivery channel.')
+    expected = {'schema': 'kaori.inventory.editor_reviewer_binding.v1', **asdict(binding)}
+    protected = json.loads(_protected_bytes(custody, 'binding.json'))
+    if (
+        type(protected) is not dict
+        or protected.keys() != expected.keys()
+        or any(type(protected[name]) is not type(value) or protected[name] != value for name, value in expected.items())
+        or dispatch.actor == binding.reviewer_id
+        or (dispatch.scope.connection, dispatch.scope.cluster) != (binding.connection, binding.cluster)
+        or not reviewer_credential_enrolled(custody)
+    ):
+        raise ValueError('Local reviewer custody is not admitted for this operation.')
+    signing_key = load_pem_private_key(_protected_bytes(custody, 'root.key'), password=None)
+    if not isinstance(signing_key, Ed25519PrivateKey) or not hmac.compare_digest(
+        signing_key.public_key().public_bytes_raw().hex().encode('ascii'),
+        _protected_bytes(custody, 'root.pub').strip(),
+    ):
+        raise ValueError('Reviewer signing key does not match the protected pin.')
+
+    def current() -> tuple[PublicationIntent, int]:
+        resolve = resolve_review if resolve_review is not None else load_current_editor_review
+        intent, checker = resolve(dispatch)
+        if checker != binding.reviewer_id or intent.dispatch != dispatch:
+            raise ValueError('Reviewer or operation changed.')
+        return intent, checker
+
+    def deliver(confirmed: PublicationIntent, authenticated_at: datetime) -> None:
+        approved_binding = editor_publication_binding(confirmed)
+
+        def still_confirmed() -> tuple[PublicationIntent, int]:
+            intent, checker = current()
+            if editor_publication_binding(intent) != approved_binding:
+                raise ValueError('Confirmed inventory changed.')
+            return intent, checker
+
+        grant = issue_editor_grant(
+            current=still_confirmed,
+            authenticated_reviewer=binding.reviewer_id,
+            authenticated_at=authenticated_at,
+            confirm=lambda _summary: True,
+            sign=signing_key.sign,
+            clock=lambda: datetime.now(UTC),
+        )
+        latest, _ = still_confirmed()
+        if installer_socket is not None:
+            from scripts.devcontainer.inventory_editor_grant_ipc import deliver_to_installer
+
+            deliver_to_installer(installer_socket, grant)
+        elif deliver_grant is not None:
+            deliver_grant(latest, grant)
+
+    return create_reviewer_confirmation_app(
+        resolve=lambda: current()[0],
+        authenticate=lambda password: verify_reviewer_credential(custody, password),
+        deliver=deliver,
+    )

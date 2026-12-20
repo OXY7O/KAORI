@@ -352,3 +352,25 @@ that socket read-only. It verifies the original HTTPS certificate and
 the socket from the web side before committing the activation receipt.
 A failure preserves the pending receipt for reconciliation; do not retry
 blindly. Activation does not publish inventory or authorize execution.
+
+### Live-reloading editor compatibility (not admitted)
+
+The editor-writer preview projects only the isolated writer and never
+adds a consumer mount or authority to the editor. It selects the
+`--editor-bridge` entry point, which refuses requests without a current
+independent grant, before it reserves an attempt or contacts OpenBao.
+The immutable-workspace activation path is unchanged.
+
+The writer resolves the current approved inventory from PostgreSQL, then
+verifies a deployment-pinned reviewer signature for the exact operation,
+actor, review, connection, provider, cluster and inventory fingerprint.
+The grant expires no later than the underlying review. The reviewer pin and
+grant must come from an independently authenticated issuer and be mounted
+read-only in the writer only. The live editor must neither mint those grants
+nor have write access to their directory. The writer's existing one-attempt
+reservation and OpenBao CAS/readback rules still apply.
+
+The preview is not an installer action. Keep live activation blocked until
+issuer authentication, protected delivery, exact enrollment, and editor
+restart/reopen behavior are verified on the existing target. No provider
+credential or publisher signing key belongs in the editor.

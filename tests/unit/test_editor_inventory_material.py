@@ -1,0 +1,70 @@
+import json
+import os
+from datetime import timedelta
+from pathlib import Path
+
+import pytest
+from cryptography import x509
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from cryptography.hazmat.primitives.serialization import Encoding, NoEncryption, PrivateFormat
+from cryptography.x509.oid import NameOID
+
+from scripts.devcontainer import inventory_editor_material as material
+from scripts.devcontainer.inventory_editor_reviewer_identity import ReviewerBinding
+from tests.unit.test_editor_inventory_publish_authority import INTENT, NOW
+
+
+@pytest.mark.parametrize('case', ['valid', 'overwrite', 'pin', 'database_version', 'unsafe_directory'])
+def test_stages_exact_material_atomically_only_on_approved_owner(case, tmp_path, monkeypatch):
+    if os.geteuid() != 0:
+        pytest.skip('requires synthetic protected installer fixture')
+    project = 'kaori-dev-fresh-vscode-' + 'e' * 16
+    enrollment = tmp_path / project / 'inventory-publisher' / ('a' * 64)
+    enrollment.mkdir(parents=True, mode=0o755)
+    binding = ReviewerBinding(project, INTENT.cluster, INTENT.connection, 11)
+    signer = Ed25519PrivateKey.generate()
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, 'reviewer.localhost')])
+    cert = (
+        x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(signer.public_key())
+        .serial_number(41).not_valid_before(NOW).not_valid_after(NOW + timedelta(days=2)).sign(signer, None)
+    )
+    custody = {
+        'binding.json': json.dumps(dict(schema='kaori.inventory.editor_reviewer_binding.v1', project=project,
+                                        cluster=INTENT.cluster, connection=2, reviewer_id=11)).encode(),
+        'root.pub': b'9' * 64 if case == 'pin' else signer.public_key().public_bytes_raw().hex().encode(),
+        'root.key': signer.private_bytes(Encoding.PEM, PrivateFormat.PKCS8, NoEncryption()),
+        'reviewer-credential.json': b'synthetic-verifier',
+        'tls.crt': cert.public_bytes(Encoding.PEM),
+        'tls.key': b'synthetic-separate-tls-key',
+    }
+    db = b'{"version":4,"material":"synthetic"}'
+    monkeypatch.setattr(material, 'qualify_database_payload', lambda value: value)
+    target = enrollment / 'editor-review'
+    if case == 'overwrite':
+        target.mkdir()
+        (target / 'preserve').touch()
+    if case == 'unsafe_directory':
+        enrollment.chmod(0o777)
+    args = dict(binding=binding, dispatch=INTENT.dispatch, custody=custody, receiver_db=db, reviewer_db=db,
+                database_version=5 if case == 'database_version' else 4)
+    if case != 'valid':
+        with pytest.raises(ValueError):
+            material.stage_editor_review_material(enrollment, **args)
+        assert target.exists() is (case == 'overwrite')
+        assert not list(enrollment.glob('.editor-stage-*'))
+        if case == 'overwrite':
+            assert list(target.iterdir()) == [target / 'preserve']
+        return
+    material.stage_editor_review_material(enrollment, **args)
+
+    def mode(path: str) -> tuple[int, int, int]:
+        file = (target / Path(path)).stat()
+        return file.st_uid, file.st_gid, file.st_mode & 0o777
+
+    assert mode('authority/editor-publish-reviewer.pub') == (0, 0, 0o444)
+    assert mode('channel') == (0, 1202, 0o710)
+    assert mode('receiver-postgresql-runtime.json') == (0, 0, 0o600)
+    assert mode('reviewer-postgresql-runtime.json') == (1202, 1202, 0o600)
+    assert mode('custody/root.key') == (1202, 1202, 0o600)
+    assert json.loads((target / 'config/review.json').read_bytes())['review_event'] == INTENT.review_event
+    assert not list(enrollment.glob('.editor-stage-*'))

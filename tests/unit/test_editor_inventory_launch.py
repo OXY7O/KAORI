@@ -1,0 +1,56 @@
+import json
+from dataclasses import replace
+
+import pytest
+
+from scripts.devcontainer import inventory_editor_launch as launch
+from tests.unit.test_editor_inventory_publish_authority import INTENT
+
+PROJECT = 'kaori-dev-fresh-vscode-' + 'a' * 16
+
+
+@pytest.mark.parametrize('case', ['valid', 'scope', 'project', 'same_user', 'bool_id', 'missing', 'role_collision'])
+def test_launcher_only_accepts_fixed_authority_matching_active_project(case, monkeypatch):
+    scope = INTENT.dispatch.scope
+    record = dict(schema='kaori.inventory.editor_runtime.v1', project=PROJECT, actor=INTENT.actor,
+                  reviewer_id=11, review_event=INTENT.review_event, cluster=scope.cluster,
+                  provider_id=scope.provider_id, connection=scope.connection, tls_sha256='b' * 64)
+    patch = {
+        'scope': dict(connection=9), 'project': dict(project=PROJECT.replace('a' * 16, 'b' * 16)),
+        'same_user': dict(reviewer_id=INTENT.actor), 'bool_id': dict(reviewer_id=True),
+    }
+    record.update(patch.get(case, {}))
+    if case == 'role_collision':
+        scope = replace(scope, writer_uid=1202)
+    monkeypatch.setenv('KAORI_LOCAL_INVENTORY_WRITER_TARGET', PROJECT)
+    monkeypatch.setattr(launch, 'publisher_scope', lambda: scope)
+    monkeypatch.setattr(launch, 'read_authority_file', lambda *_a, **_kw:
+                        None if case == 'missing' else json.dumps(record).encode())
+    if case == 'valid':
+        binding, dispatch, pin = launch.read_review()
+        assert binding.reviewer_id == 11 and dispatch == INTENT.dispatch and pin == 'b' * 64
+    else:
+        with pytest.raises(ValueError):
+            launch.read_review()
+
+
+@pytest.mark.parametrize('role,uid,gid', [('reviewer', 0, 0), ('receiver', 1202, 1202), ('reviewer', 1202, 1000)])
+def test_wrong_service_identity_never_reads_configuration(role, uid, gid, monkeypatch):
+    monkeypatch.setattr(launch.os, 'geteuid', lambda: uid)
+    monkeypatch.setattr(launch.os, 'getegid', lambda: gid)
+    monkeypatch.setattr(launch, 'read_review', lambda: pytest.fail('configuration must not be read'))
+    with pytest.raises(ValueError, match='identity'):
+        launch.run(role)
+
+
+def test_reviewer_rejects_unpinned_tls_before_serving(monkeypatch):
+    binding = launch.ReviewerBinding(PROJECT, INTENT.cluster, INTENT.connection, 11)
+    monkeypatch.setattr(launch.os, 'geteuid', lambda: 1202)
+    monkeypatch.setattr(launch.os, 'getegid', lambda: 1202)
+    monkeypatch.setattr(launch, 'read_review', lambda: (binding, INTENT.dispatch, 'a' * 64))
+    monkeypatch.setattr(launch, 'create_publisher_app', object)
+    monkeypatch.setattr(launch.shutil, 'which', lambda _: '/trusted/openssl')
+    monkeypatch.setattr(launch, '_check', lambda *_: 'b' * 64)
+    monkeypatch.setattr(launch, '_serve_reviewer', lambda *_: pytest.fail('reviewer must not start'))
+    with pytest.raises(ValueError, match='TLS pin'):
+        launch.run('reviewer')

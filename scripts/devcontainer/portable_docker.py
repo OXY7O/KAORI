@@ -757,6 +757,151 @@ def render_local_activation(
     }
 
 
+
+def plan_editor_inventory_writer(
+    verified: dict, *, expected_target: str, expected_image: str, db_version: int,
+) -> dict:
+    """Project only the independently enrolled writer; never grant the editor its socket."""
+    plan = render_local_activation(
+        verified, expected_target=expected_target, expected_image=expected_image, db_version=db_version,
+    )
+    writer = plan['compose']['services']['native-inventory-publisher']
+    writer['entrypoint'].append('--editor-bridge')
+    writer['volumes'].append({
+        'type': 'volume', 'source': VOLUME_KEY, 'target': '/run/kaori/inventory-editor-publish-authority',
+        'read_only': True, 'volume': {
+            'nocopy': True, 'subpath': private_subpath(
+                expected_target, f"inventory-publisher/{plan['enrollment_sha256']}/editor-authority",
+            ),
+        },
+    })
+    return {
+        'schema': 'kaori.inventory.publisher.editor_writer_plan.v1',
+        'enrollment_sha256': plan['enrollment_sha256'],
+        'scope': plan['scope'],
+        'compose': {'services': {
+            'native-inventory-publisher': writer,
+        }},
+        'editor_dispatch_authorized': False,
+        'publication_authorized': False,
+        'execution_authorized': False,
+    }
+
+
+def plan_editor_inventory_services(
+    verified: dict, *, expected_target: str, expected_image: str, db_version: int,
+) -> dict:
+    """Preview the isolated services only; no workspace, port binding or permission change."""
+    writer_plan = plan_editor_inventory_writer(
+        verified, expected_target=expected_target, expected_image=expected_image, db_version=db_version,
+    )
+    services = writer_plan['compose']['services']
+    writer = services['native-inventory-publisher']
+    material = 'inventory-publisher/' + writer_plan['enrollment_sha256']
+
+    def volume(name: str, target: str, *, readonly: bool = True) -> dict:
+        return {
+            'type': 'volume', 'source': VOLUME_KEY, 'target': target, 'read_only': readonly,
+            'volume': {'nocopy': True, 'subpath': private_subpath(expected_target, f'{material}/{name}')},
+        }
+
+    review_config = volume('editor-review/config', '/run/kaori/editor-inventory-review')
+    scope = volume('authority', '/run/kaori/inventory-publication-authority')
+    database_ca = volume('trust/postgres-ca.crt', '/run/kaori/postgres-ca.crt')
+    common_environment = {
+        'APP_ENV': 'production', 'FLASK_SKIP_DOTENV': '1', 'KAORI_CONFIG_ENV_MODE': 'process',
+        'KAORI_LOCAL_INVENTORY_WRITER_TARGET': expected_target, 'DATABASE_URL_SOURCE': 'protected-file',
+        'DATABASE_OPENBAO_VERSION': str(db_version),
+        'DATABASE_MATERIAL_FILE': '/run/kaori/inventory-database/postgresql-runtime.json',
+    }
+
+    def service(role: str, uid: int) -> dict:
+        return {
+            'image': expected_image, 'pull_policy': 'never', 'profiles': ['local-inventory-editor-review'],
+            'user': f'{uid}:{uid}', 'working_dir': '/workspace/kaori',
+            'entrypoint': ['python', '-B', '-m', 'scripts.devcontainer.inventory_editor_launch', role],
+            'environment': dict(common_environment),
+            'volumes': [
+                scope, review_config, database_ca,
+                volume(f'editor-review/{role}-postgresql-runtime.json',
+                       '/run/kaori/inventory-database/postgresql-runtime.json'),
+                volume('editor-review/channel', '/run/kaori/editor-inventory-channel', readonly=role == 'reviewer'),
+            ],
+            'networks': ['default'], 'read_only': True, 'tmpfs': ['/tmp:rw,noexec,nosuid,nodev,size=32m'],
+            'cap_drop': ['ALL'], 'security_opt': ['no-new-privileges:true'], 'restart': 'no',
+        }
+
+    receiver = service('receiver', 0)
+    receiver['volumes'].append(
+        volume('editor-review/authority', '/run/kaori/inventory-editor-publish-authority', readonly=False),
+    )
+    writer['volumes'][-1] = volume('editor-review/authority', '/run/kaori/inventory-editor-publish-authority')
+    # Required only to assign the freshly created directory entry to the installer-selected reviewer group.
+    receiver['cap_add'] = ['CHOWN']
+    reviewer = service('reviewer', 1202)
+    reviewer['volumes'].append(volume('editor-review/custody', '/run/kaori/editor-inventory-custody'))
+    writer['profiles'] = ['local-inventory-editor-review']
+    services.update({'editor-inventory-grant-receiver': receiver, 'editor-inventory-reviewer': reviewer})
+    return {
+        **writer_plan, 'schema': 'kaori.inventory.publisher.editor_services_preview.v1',
+        'reviewer_ingress_authorized': False,
+    }
+
+
+def start_editor_inventory_services(
+    command: list[str],
+    *,
+    verified: dict,
+    target: str,
+    image: str,
+    db_version: int,
+    fragment: Path,
+    pending: Path,
+    started: Path,
+    compose_call: Callable[[list[str]], int],
+    verify_material: Callable[[dict], bool],
+    ready: Callable[[str], bool],
+) -> None:
+    """Start only the three editor-mode sidecars under the installer target lock.
+
+    The caller supplies the canonical base Compose command, a protected
+    receipt directory, and live readbacks for the exact material and services.
+    This neither mounts the socket in the editor nor authorizes publication.
+    """
+    plan = plan_editor_inventory_services(verified, expected_target=target, expected_image=image, db_version=db_version)
+    require(not os.path.lexists(pending) and not os.path.lexists(started),
+            'preserve existing editor inventory startup receipts')
+    require_publisher_workspace_image(image, verified['installed_source'])
+    require(verify_material(plan) is True, 'editor inventory material or browser endpoint not ready')
+    with fragment.open('x', encoding='utf-8') as stream:
+        json.dump(plan['compose'], stream, sort_keys=True)
+    argv = [*command, '-f', str(fragment), '--profile', 'local-inventory-editor-review']
+    require(compose_call([*argv, 'config', '--quiet']) == 0, 'editor inventory sidecar Compose preflight refused')
+    reservation = {
+        'schema': 'kaori.inventory.publisher.editor_services_start.v1', 'target': target, 'image': image,
+        'enrollment_sha256': plan['enrollment_sha256'], 'publication_authorized': False,
+        'execution_authorized': False, 'editor_dispatch_authorized': False,
+    }
+    fd = os.open(pending, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, 'w', encoding='ascii') as receipt:
+        json.dump(reservation, receipt, sort_keys=True)
+        receipt.flush()
+        os.fsync(receipt.fileno())
+    directory_fd = os.open(pending.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        os.fsync(directory_fd)
+        for service in ('native-inventory-publisher', 'editor-inventory-grant-receiver', 'editor-inventory-reviewer'):
+            operation = ['up', '-d', '--no-deps', '--no-build', '--pull', 'never', '--no-recreate', service]
+            require(compose_call([*argv, *operation]) == 0, f'{service} start not confirmed; preserve pending receipt')
+            require(ready(service) is True, f'{service} readiness not confirmed; preserve pending receipt')
+        os.link(pending, started, follow_symlinks=False)
+        os.fsync(directory_fd)
+        pending.unlink()
+        os.fsync(directory_fd)
+    finally:
+        os.close(directory_fd)
+
+
 def apply_activation_transaction(
     *, command, workspace_fragment, activation_fragment, pending, verified, receipt,
     compose_call, writer_ready, workspace_ready,

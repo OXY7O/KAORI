@@ -1,0 +1,90 @@
+import socket
+from concurrent.futures import ThreadPoolExecutor
+
+import pytest
+
+from scripts.devcontainer.inventory_editor_browser_bridge import qualify_reviewer_endpoint
+from scripts.devcontainer.inventory_editor_browser_pipe import copy_tls
+
+PROJECT = 'kaori-dev-fresh-vscode-' + 'a' * 16
+IMAGE = 'sha256:' + 'b' * 64
+
+
+@pytest.mark.parametrize('case', ['valid', 'editor', 'writes', 'wrong_image', 'publish_port', 'root'])
+def test_bridge_targets_only_exact_independent_immutable_reviewer(case):
+    record = {
+        'Id': 'c' * 64, 'Image': IMAGE, 'State': {'Running': True},
+        'HostConfig': {'ReadonlyRootfs': True, 'Privileged': False, 'PortBindings': {}},
+        'Config': {
+            'Labels': {'com.docker.compose.project': PROJECT, 'com.docker.compose.service': 'editor-inventory-reviewer'},
+            'User': '1202:1202',
+            'Entrypoint': ['python', '-B', '-m', 'scripts.devcontainer.inventory_editor_launch', 'reviewer'],
+        },
+        'Mounts': [{'Type': 'volume', 'RW': False}],
+    }
+    if case == 'editor':
+        record['Config']['Labels']['com.docker.compose.service'] = 'workspace'
+    elif case == 'writes':
+        record['Mounts'][0]['RW'] = True
+    elif case == 'wrong_image':
+        record['Image'] = 'sha256:' + 'd' * 64
+    elif case == 'publish_port':
+        record['HostConfig']['PortBindings'] = {'5444/tcp': [{}]}
+    elif case == 'root':
+        record['Config']['User'] = '0:0'
+    if case == 'valid':
+        assert qualify_reviewer_endpoint([record], project=PROJECT, image=IMAGE) == 'c' * 64
+    else:
+        with pytest.raises(ValueError):
+            qualify_reviewer_endpoint([record], project=PROJECT, image=IMAGE)
+
+
+def test_tls_pipe_roundtrip_and_half_close_without_interpreting_bytes():
+    a, ingress = socket.socketpair()
+    egress, b = socket.socketpair()
+    with a, ingress, egress, b, ThreadPoolExecutor(max_workers=1) as pool:
+        a.settimeout(2)
+        b.settimeout(2)
+        result = pool.submit(copy_tls, ingress.fileno(), ingress.fileno(), egress, lifetime=2)
+        a.sendall(b'\x16\x03\x01\x00\x00')
+        assert b.recv(5) == b'\x16\x03\x01\x00\x00'
+        a.shutdown(socket.SHUT_WR)
+        assert b.recv(5) == b''
+        b.sendall(b'\x17\x03\x03\x00\x00')
+        b.shutdown(socket.SHUT_WR)
+        assert a.recv(5) == b'\x17\x03\x03\x00\x00'
+        result.result(timeout=3)
+
+
+def test_browser_and_reviewer_copies_across_stdio_preserve_request_half_close():
+    import os
+
+    browser, host = socket.socketpair()
+    service, backend = socket.socketpair()
+    req_reader, req_writer = os.pipe()
+    reply_reader, reply_writer = os.pipe()
+    with (
+        browser, host, service, backend,
+        os.fdopen(req_reader, 'rb', buffering=0) as receiver_input,
+        os.fdopen(req_writer, 'wb', buffering=0) as bridge_output,
+        os.fdopen(reply_reader, 'rb', buffering=0) as bridge_input,
+        ThreadPoolExecutor(max_workers=2) as pool,
+    ):
+        def service_copy():
+            with os.fdopen(reply_writer, 'wb', buffering=0) as receiver_output:
+                copy_tls(receiver_input.fileno(), receiver_output.fileno(), service, lifetime=3)
+
+        service_task = pool.submit(service_copy)
+        bridge_task = pool.submit(copy_tls, bridge_input.fileno(), bridge_output.fileno(), host,
+                                  lifetime=3, close_local_input=bridge_output.close)
+        browser.settimeout(2)
+        backend.settimeout(2)
+        browser.sendall(b'review')
+        browser.shutdown(socket.SHUT_WR)
+        assert backend.recv(32) == b'review'
+        assert backend.recv(32) == b''
+        backend.sendall(b'acknowledged')
+        backend.shutdown(socket.SHUT_WR)
+        assert browser.recv(32) == b'acknowledged'
+        bridge_task.result(timeout=3)
+        service_task.result(timeout=3)

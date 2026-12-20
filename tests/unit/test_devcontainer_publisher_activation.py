@@ -259,3 +259,126 @@ def test_activation_transport_uses_the_portable_environment_allowlist_and_attest
     shell = (root / 'lifecycle.sh').read_text().split('  inventory-publisher-activation-plan|inventory-publisher-activate)', 1)[1]
     assert 'KAORI_PORTABLE_PUBLISHER_ACTIVATION' in docker_local.split('\n  do', 1)[0]
     assert shell.index('PUBLISHER_ACTIVATION_PROJECTION_VERIFIED=PASS') < shell.index("confirm 'Start the enrolled")
+
+
+def test_editor_publisher_preview_keeps_web_and_socket_consumer_out_of_projection():
+    from scripts.devcontainer.portable_docker import plan_editor_inventory_writer
+
+    result = plan_editor_inventory_writer(
+        _verified_activation_input(), expected_target=TARGET, expected_image=IMAGE, db_version=4
+    )
+    assert result['schema'] == 'kaori.inventory.publisher.editor_writer_plan.v1'
+    assert result['publication_authorized'] is False
+    assert result['execution_authorized'] is False
+    assert result['editor_dispatch_authorized'] is False
+    assert set(result['compose']['services']) == {'native-inventory-publisher'}
+    writer = result['compose']['services']['native-inventory-publisher']
+    assert writer['image'] == IMAGE
+    assert writer['read_only'] is True
+    assert writer['user'] == '1201:1201'
+    assert 'ports' not in writer
+    assert writer['entrypoint'][-1] == '--editor-bridge'
+    (inbox,) = [m for m in writer['volumes'] if m['target'] == '/run/kaori/inventory-editor-publish-authority']
+    assert inbox['read_only'] is True
+    assert inbox['volume']['subpath'] == f"{TARGET}/inventory-publisher/{'e' * 64}/editor-authority"
+    assert all(m['type'] == 'volume' for m in writer['volumes'])
+
+
+def test_editor_publisher_preview_cannot_use_unenrolled_image():
+    from scripts.devcontainer.portable_docker import plan_editor_inventory_writer
+
+    with pytest.raises(ValueError, match='qualified enrollment'):
+        plan_editor_inventory_writer(
+            _verified_activation_input(), expected_target=TARGET, expected_image='sha256:' + 'c' * 64, db_version=4
+        )
+
+
+def test_editor_service_preview_separates_provider_signer_inbox_and_reviewer_custody():
+    from scripts.devcontainer.portable_docker import plan_editor_inventory_services
+
+    result = plan_editor_inventory_services(
+        _verified_activation_input(), expected_target=TARGET, expected_image=IMAGE, db_version=4,
+    )
+    assert result['schema'] == 'kaori.inventory.publisher.editor_services_preview.v1'
+    assert all(result[key] is False for key in (
+        'reviewer_ingress_authorized', 'editor_dispatch_authorized', 'publication_authorized', 'execution_authorized',
+    ))
+    services = result['compose']['services']
+    assert set(services) == {
+        'native-inventory-publisher', 'editor-inventory-grant-receiver', 'editor-inventory-reviewer',
+    }
+    writer, receiver, reviewer = (services[name] for name in (
+        'native-inventory-publisher', 'editor-inventory-grant-receiver', 'editor-inventory-reviewer',
+    ))
+    for service in services.values():
+        assert service['image'] == IMAGE and service['pull_policy'] == 'never'
+        assert service['profiles'] == ['local-inventory-editor-review']
+        assert not set(service) & {'ports', 'privileged', 'build', 'env_file'}
+        assert all(mount['type'] == 'volume' for mount in service['volumes'])
+    assert [service['user'] for service in (writer, receiver, reviewer)] == ['1201:1201', '0:0', '1202:1202']
+    assert receiver['cap_add'] == ['CHOWN'] and 'cap_add' not in reviewer
+    by_role = [{entry['target']: entry for entry in service['volumes']} for service in (writer, receiver, reviewer)]
+    w, r, v = by_role
+    custody = '/run/kaori/editor-inventory-custody'
+    inbox = '/run/kaori/inventory-editor-publish-authority'
+    channel = '/run/kaori/editor-inventory-channel'
+    assert custody not in w and custody not in r and v[custody]['read_only']
+    assert w[inbox]['read_only'] and not r[inbox]['read_only'] and inbox not in v
+    assert channel not in w and not r[channel]['read_only'] and v[channel]['read_only']
+    assert not any('provider-ca' in key or 'publisher.pem' in key for entries in (r, v) for key in entries)
+    db = '/run/kaori/inventory-database/postgresql-runtime.json'
+    assert len({entries[db]['volume']['subpath'] for entries in by_role}) == 3
+
+
+@pytest.mark.parametrize('case', ['ready', 'bad_material', 'pending', 'receiver_not_ready', 'bad_compose', 'wrong_image'])
+def test_editor_sidecar_startup_only_targets_three_services_and_keeps_partial_receipt(case, tmp_path, monkeypatch):
+    import json
+
+    from scripts.devcontainer import portable_docker as docker
+
+    pending, started, fragment = (tmp_path / name for name in ('pending', 'started', 'sidecars.json'))
+    if case == 'pending':
+        pending.write_bytes(b'preserve')
+    calls = []
+    readings = []
+    services = ['native-inventory-publisher', 'editor-inventory-grant-receiver', 'editor-inventory-reviewer']
+
+    def check_image(image, source):
+        assert (image, source) == (IMAGE, SOURCE)
+        if case == 'wrong_image':
+            raise RuntimeError('Publisher source not admitted.')
+
+    def compose(argv):
+        calls.append(argv)
+        if case == 'bad_compose':
+            return 1
+        return 0
+
+    def ready(service):
+        assert pending.exists()
+        readings.append(service)
+        return not (case == 'receiver_not_ready' and service == services[1])
+
+    monkeypatch.setattr(docker, 'require_publisher_workspace_image', check_image)
+    args = dict(verified=_verified_activation_input(), target=TARGET, image=IMAGE, db_version=4, fragment=fragment,
+                pending=pending, started=started, compose_call=compose, ready=ready,
+                verify_material=lambda plan: case != 'bad_material' and plan['reviewer_ingress_authorized'] is False)
+    if case == 'ready':
+        docker.start_editor_inventory_services(['docker', 'compose'], **args)
+        assert readings == services
+        assert started.exists() and not pending.exists()
+        receipt = json.loads(started.read_bytes())
+        assert receipt['publication_authorized'] is False and receipt['editor_dispatch_authorized'] is False
+    else:
+        with pytest.raises((RuntimeError, ValueError)):
+            docker.start_editor_inventory_services(['docker', 'compose'], **args)
+        assert not started.exists()
+        assert readings == (services[:2] if case == 'receiver_not_ready' else [])
+        assert pending.exists() is (case in ('pending', 'receiver_not_ready'))
+        if case == 'pending':
+            assert pending.read_bytes() == b'preserve'
+    assert [call[-1] for call in calls if 'up' in call] == readings
+    for call in calls:
+        assert 'workspace' not in call and '--force-recreate' not in call
+        if 'up' in call:
+            assert '--no-recreate' in call and '--no-deps' in call and '--no-build' in call

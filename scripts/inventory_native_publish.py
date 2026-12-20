@@ -12,6 +12,7 @@ import socket
 import stat
 import sys
 from collections.abc import Callable
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from uuid import NAMESPACE_OID, uuid4, uuid5
@@ -25,6 +26,7 @@ from app.bootstrap import inventory_publisher_operator as operator
 from app.bootstrap.inventory_publisher_operator import InventoryPublisherReadback, publish_inventory_for_admitted_peer
 from app.extensions.db import db
 from app.infrastructure_automation.kubernetes import inventory_publication_handoff as handoff
+from app.infrastructure_automation.kubernetes.editor_inventory_publish_authority import editor_publication_deadline
 from app.infrastructure_automation.kubernetes.inventory_kv import InventoryStoreReference
 from app.infrastructure_automation.kubernetes.inventory_publication_audit import dispatch_inventory_approval
 from app.infrastructure_automation.kubernetes.inventory_publication_review import InventoryPublisherEnrollment
@@ -264,7 +266,29 @@ def publisher_transport(scope: handoff.PublisherScope) -> KV2HTTPTransport:
     return transport
 
 
-def launch(scope: handoff.PublisherScope, *, shutdown_requested: Callable[[], bool]) -> None:
+def process_dispatch(
+    dispatch: handoff.PublicationDispatch,
+    directory: Path,
+    transport: KV2HTTPTransport,
+    *,
+    require_editor_grant: bool,
+) -> InventoryPublisherReadback:
+    approved, intent = resolve_operation(dispatch)
+    if require_editor_grant:
+        deadline = editor_publication_deadline(approved, now=datetime.now(UTC))
+        if deadline is None:
+            raise ValueError('Independent inventory publication grant required')
+        approved = replace(approved, expires=deadline)
+    _reserve(directory, approved.operation)
+    return publish_once(approved, intent, transport)
+
+
+def launch(
+    scope: handoff.PublisherScope,
+    *,
+    shutdown_requested: Callable[[], bool],
+    require_editor_grant: bool = False,
+) -> None:
     path = handoff.SOCKET_PATH
     parent = path.parent.lstat()
     if (
@@ -282,9 +306,7 @@ def launch(scope: handoff.PublisherScope, *, shutdown_requested: Callable[[], bo
 
     def handle(dispatch: handoff.PublicationDispatch) -> InventoryPublisherReadback:
         with app.app_context():
-            approved, intent = resolve_operation(dispatch)
-            _reserve(path.parent, approved.operation)
-            return publish_once(approved, intent, transport)
+            return process_dispatch(dispatch, path.parent, transport, require_editor_grant=require_editor_grant)
 
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as server:
         old_mask = os.umask(0o117)
@@ -322,7 +344,12 @@ def launch(scope: handoff.PublisherScope, *, shutdown_requested: Callable[[], bo
 def main() -> None:
     try:
         scope = handoff.publisher_scope()
-        if sys.argv[1:] or os.getenv('APP_ENV') != 'production' or scope is None or os.geteuid() != scope.writer_uid:
+        if (
+            sys.argv[1:] not in ([], ['--editor-bridge'])
+            or os.getenv('APP_ENV') != 'production'
+            or scope is None
+            or os.geteuid() != scope.writer_uid
+        ):
             raise ValueError('Publisher authority unavailable')
         stopping = False
 
@@ -334,7 +361,7 @@ def main() -> None:
 
         previous = signal.signal(signal.SIGTERM, request_shutdown)
         try:
-            launch(scope, shutdown_requested=lambda: stopping)
+            launch(scope, shutdown_requested=lambda: stopping, require_editor_grant=sys.argv[1:] == ['--editor-bridge'])
         finally:
             signal.signal(signal.SIGTERM, previous)
     except Exception:

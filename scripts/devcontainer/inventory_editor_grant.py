@@ -1,0 +1,197 @@
+"""Build a short-lived Publish grant inside an independent reviewer service."""
+
+from __future__ import annotations
+
+import os
+import re
+import stat
+from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from uuid import UUID, uuid4
+
+from app.common.credential_version_proof import canonical_statement
+from app.infrastructure_automation.kubernetes.editor_inventory_publish_authority import (
+    editor_publication_binding,
+    editor_publication_grant_name,
+    verify_editor_publication_grant,
+)
+from app.infrastructure_automation.kubernetes.inventory_publication_handoff import (
+    PublicationDispatch,
+    PublicationIntent,
+)
+
+
+def issue_editor_grant(
+    *,
+    current: Callable[[], tuple[PublicationIntent, int]],
+    authenticated_reviewer: int,
+    authenticated_at: datetime,
+    confirm: Callable[[str], bool],
+    sign: Callable[[bytes], bytes],
+    clock: Callable[[], datetime],
+) -> bytes:
+    """Issue only from trusted reviewer authentication and a live independently resolved DB approval.
+
+    The enclosing service owns reviewer authentication, the protected signer and
+    confirmation. This function is not a Flask route and does not write OpenBao.
+    """
+
+    def eligible(intent: PublicationIntent, reviewer: int, now: datetime) -> bool:
+        try:
+            return (
+                all(
+                    type(n) is int and 0 < n < 2**63
+                    for n in (
+                        reviewer,
+                        authenticated_reviewer,
+                        intent.actor,
+                        intent.connection,
+                        intent.dispatch.scope.provider_id,
+                        intent.review_event,
+                    )
+                )
+                and reviewer == authenticated_reviewer != intent.actor
+                and now.tzinfo == authenticated_at.tzinfo == intent.expires.tzinfo == UTC
+                and timedelta(0) <= now - authenticated_at < timedelta(minutes=5)
+                and now < intent.expires
+                and str(UUID(intent.cluster)) == intent.cluster
+                and str(UUID(intent.operation)) == intent.operation
+                and re.fullmatch(r'[a-f0-9]{64}', intent.fingerprint) is not None
+            )
+        except (AttributeError, TypeError, ValueError):
+            return False
+
+    original, reviewer = current()
+    initial = clock()
+    if not eligible(original, reviewer, initial):
+        raise ValueError('No current independently authenticated inventory reviewer.')
+    binding = editor_publication_binding(original)
+    if (
+        confirm(
+            f'Publish reviewed inventory {original.review_event}; connection {original.connection}; '
+            f'provider {original.dispatch.scope.provider_id}; cluster {original.cluster}; '
+            f'operator {original.actor}; fingerprint {original.fingerprint}. No execution.'
+        )
+        is not True
+    ):
+        raise ValueError('Inventory publication not confirmed.')
+
+    candidate, live_reviewer = current()
+    issued = clock()
+    if (
+        issued < initial
+        or reviewer != live_reviewer
+        or not eligible(candidate, live_reviewer, issued)
+        or editor_publication_binding(candidate) != binding
+    ):
+        raise ValueError('Inventory review changed or expired during confirmation.')
+    payload = {
+        **binding,
+        'issued_at': issued.isoformat(),
+        'expires_at': min(original.expires, candidate.expires, issued + timedelta(minutes=2)).isoformat(),
+    }
+    if datetime.fromisoformat(payload['expires_at']) <= issued:
+        raise ValueError('Inventory review expired during confirmation.')
+    signature = sign(canonical_statement(payload))
+    if type(signature) is not bytes or len(signature) != 64:
+        raise ValueError('Independent inventory signer refused.')
+    return canonical_statement({'payload': payload, 'signature': signature.hex()})
+
+
+def load_current_editor_review(dispatch: PublicationDispatch) -> tuple[PublicationIntent, int]:
+    """Resolve the independently reviewed DB snapshot; no provider call or write."""
+    from app.extensions.db import db
+    from app.infrastructure_automation.kubernetes.inventory_publication_audit import load_inventory_publication_approval
+    from app.infrastructure_automation.kubernetes.inventory_store import reference_for_inventory_review
+    from scripts.inventory_native_publish import resolve_operation
+
+    approved, store = resolve_operation(dispatch)
+    try:
+        reference = reference_for_inventory_review(store)
+        if reference.fingerprint != approved.fingerprint:
+            raise ValueError('Current inventory fingerprint changed.')
+        _, review = load_inventory_publication_approval(
+            reference,
+            requester_id=approved.actor,
+            expected_review_id=approved.review_event,
+            now=datetime.now(UTC),
+        )
+        return approved, review.reviewer_id
+    finally:
+        db.session.rollback()
+
+
+def stage_editor_grant(directory: Path, intent: PublicationIntent, grant: bytes, *, now: datetime) -> None:
+    """Deliver one verified grant from the installer side, never from the editor."""
+    if os.geteuid() != 0:
+        raise ValueError('Protected grant delivery requires the independent installer.')
+    name = editor_publication_grant_name(intent)
+    temporary = '.grant-' + uuid4().hex
+    try:
+        parent = os.open(directory, os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY)
+    except OSError:
+        raise ValueError('Protected writer inbox unavailable.') from None
+    created = False
+    try:
+        info = os.fstat(parent)
+        if info.st_uid != 0 or info.st_mode & 0o022:
+            raise ValueError('Writer inbox ownership or mode refused.')
+        pin_fd = os.open(
+            'editor-publish-reviewer.pub',
+            os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
+            dir_fd=parent,
+        )
+        with os.fdopen(pin_fd, 'rb') as reader:
+            pin_info = os.fstat(reader.fileno())
+            if pin_info.st_uid != 0 or not stat.S_ISREG(pin_info.st_mode) or pin_info.st_mode & 0o022:
+                raise ValueError('Reviewer pin ownership or mode refused.')
+            pin = reader.read(129)
+        if verify_editor_publication_grant(intent, raw=grant, pin=pin, now=now) is None:
+            raise ValueError('Grant did not match the pinned reviewer and current inventory.')
+        fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=parent)
+        created = True
+        with os.fdopen(fd, 'wb') as writer:
+            writer.write(grant)
+            writer.flush()
+            os.fchmod(writer.fileno(), 0o444)
+            os.fsync(writer.fileno())
+        os.link(temporary, name, src_dir_fd=parent, dst_dir_fd=parent, follow_symlinks=False)
+        os.fsync(parent)
+    except OSError:
+        raise ValueError('Grant delivery refused; preserve existing writer evidence.') from None
+    finally:
+        try:
+            if created:
+                os.unlink(temporary, dir_fd=parent)
+        finally:
+            os.close(parent)
+
+
+def issue_and_stage_editor_grant(
+    dispatch: PublicationDispatch,
+    *,
+    directory: Path,
+    authenticated_reviewer: int,
+    authenticated_at: datetime,
+    confirm: Callable[[str], bool],
+    sign: Callable[[bytes], bytes],
+    clock: Callable[[], datetime],
+) -> None:
+    """Issue and deliver from the independent service, with no grant returned to the editor."""
+
+    def current() -> tuple[PublicationIntent, int]:
+        return load_current_editor_review(dispatch)
+
+    grant = issue_editor_grant(
+        current=current,
+        authenticated_reviewer=authenticated_reviewer,
+        authenticated_at=authenticated_at,
+        confirm=confirm,
+        sign=sign,
+        clock=clock,
+    )
+    approved, reviewer = current()
+    if reviewer != authenticated_reviewer:
+        raise ValueError('Reviewer changed before grant delivery.')
+    stage_editor_grant(directory, approved, grant, now=clock())
