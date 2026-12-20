@@ -7,7 +7,6 @@ import fcntl
 import hmac
 import json
 import os
-import re
 import stat
 import sys
 from contextlib import nullcontext
@@ -15,8 +14,8 @@ from datetime import UTC, datetime
 from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from uuid import UUID
 
+from scripts.devcontainer.portable_docker import render_local_activation
 from scripts.inventory_native_enrollment import verify_completed_local_enrollment
 
 
@@ -89,92 +88,6 @@ def activation_inputs(
         'publisher_public_sha256': sha256(public_pem.encode('ascii')).hexdigest(),
         'publication_authorized': False,
         'execution_authorized': False,
-    }
-
-
-def render_local_activation(
-    verified: dict, *, expected_target: str, expected_image: str, db_version: int,
-) -> dict:
-    """Plan mounts for a completed enrollment, without provisioning or starting anything."""
-    from scripts.devcontainer.portable_docker import PROJECT, VOLUME_KEY, private_subpath
-
-    fields = {
-        'schema', 'target', 'installed_source', 'enrollment_image', 'enrollment_sha256',
-        'scope', 'publisher_public_sha256', 'publication_authorized', 'execution_authorized',
-    }
-    if (
-        type(verified) is not dict or set(verified) != fields
-        or verified.get('schema') != 'kaori.inventory.publisher.local_activation_inputs.v1'
-        or not isinstance(expected_target, str) or PROJECT.fullmatch(expected_target) is None
-        or not isinstance(expected_image, str) or re.fullmatch(r'sha256:[a-f0-9]{64}', expected_image) is None
-        or verified['target'] != expected_target or verified['enrollment_image'] != expected_image
-        or verified['publication_authorized'] is not False or verified['execution_authorized'] is not False
-        or type(db_version) is not int or not 1 <= db_version <= 2_147_483_647
-        or any(
-            not isinstance(verified[name], str) or re.fullmatch(pattern, verified[name]) is None
-            for name, pattern in (
-                ('installed_source', r'[a-f0-9]{40}'),
-                ('enrollment_sha256', r'[a-f0-9]{64}'),
-                ('publisher_public_sha256', r'[a-f0-9]{64}'),
-            )
-        )
-    ):
-        raise ValueError('Activation plan requires qualified enrollment and exact local runtime metadata.')
-    provider = verified['scope']
-    if (
-        type(provider) is not dict or set(provider) != {'connection', 'provider_id', 'cluster'}
-        or any(type(provider[name]) is not int or not 1 <= provider[name] <= 2**63 - 1
-               for name in ('connection', 'provider_id'))
-        or not isinstance(provider['cluster'], str) or str(UUID(provider['cluster'])) != provider['cluster']
-    ):
-        raise ValueError('Activation plan requires an exact enrolled provider scope.')
-
-    material = 'inventory-publisher/' + verified['enrollment_sha256']
-    web_uid, writer_uid, socket_gid = 1000, 1201, 1201
-    scope = {**provider, 'web_uid': web_uid, 'writer_uid': writer_uid}
-
-    def volume(name: str, target: str, *, read_only: bool = True) -> dict:
-        return {
-            'type': 'volume', 'source': VOLUME_KEY, 'target': target, 'read_only': read_only,
-            'volume': {'nocopy': True, 'subpath': private_subpath(expected_target, f'{material}/{name}')},
-        }
-
-    authority = volume('authority', '/run/kaori/inventory-publication-authority')
-    socket = volume('socket', '/run/kaori/inventory-publication')
-    writer = {
-        'image': expected_image, 'pull_policy': 'never', 'profiles': ['local-inventory-publication'],
-        'user': f'{writer_uid}:{socket_gid}', 'working_dir': '/workspace/kaori',
-        'entrypoint': ['python', '-B', '-m', 'scripts.inventory_native_publish'],
-        'environment': {
-            'APP_ENV': 'production', 'FLASK_SKIP_DOTENV': '1', 'KAORI_CONFIG_ENV_MODE': 'process',
-            'KAORI_LOCAL_INVENTORY_WRITER_TARGET': expected_target, 'DATABASE_URL_SOURCE': 'protected-file',
-            'DATABASE_OPENBAO_VERSION': str(db_version),
-            'DATABASE_MATERIAL_FILE': '/run/kaori/inventory-database/postgresql-runtime.json',
-            'KAORI_INTERNAL_SECRET_STORE_PROVIDER': 'openbao',
-            'KAORI_INTERNAL_SECRET_STORE_ENDPOINT': 'https://secret-store:8200',
-            'INTEGRATION_OPENBAO_ALLOWED_ORIGINS': 'https://secret-store:8200',
-            'INTEGRATION_OPENBAO_CA_BUNDLE': '/run/kaori/inventory-provider-ca.crt',
-        },
-        'volumes': [
-            authority, {**socket, 'read_only': False},
-            volume('private/publisher.pem', '/run/kaori/inventory-publication-identity/publisher.pem'),
-            volume('private/postgresql-runtime.json', '/run/kaori/inventory-database/postgresql-runtime.json'),
-            volume('trust/openbao-ca.crt', '/run/kaori/inventory-provider-ca.crt'),
-            volume('trust/postgres-ca.crt', '/run/kaori/postgres-ca.crt'),
-        ],
-        'networks': ['default'], 'read_only': True, 'tmpfs': ['/tmp:rw,noexec,nosuid,nodev,size=32m'],
-        'cap_drop': ['ALL'], 'security_opt': ['no-new-privileges:true'], 'restart': 'no',
-    }
-    return {
-        'schema': 'kaori.inventory.publisher.local_activation_plan.v1',
-        'enrollment_sha256': verified['enrollment_sha256'], 'scope': scope,
-        'compose': {
-            'services': {
-                'workspace': {'group_add': [str(socket_gid)], 'volumes': [authority, socket]},
-                'native-inventory-publisher': writer,
-            },
-        },
-        'publication_authorized': False, 'execution_authorized': False,
     }
 
 

@@ -191,3 +191,55 @@ def test_staging_does_not_create_material_for_rejected_sources(monkeypatch, tmp_
         activation.stage_local_material(state, state, _verified_activation_input(), expected_target=TARGET,
                                         expected_image=IMAGE, db_version=4, key_mount=tmp_path / 'fixture-key')
     assert not list(state.iterdir())
+
+
+@pytest.mark.parametrize('failure', ['', 'preflight', 'writer-start', 'writer-proof', 'workspace-start', 'workspace-proof'])
+def test_apply_compose_activation_gates_web_on_writer_and_keeps_failed_receipt(tmp_path, failure):
+    from scripts.devcontainer import portable_docker as transport
+
+    command = ['docker', 'compose', '--project-name', TARGET]
+    events = []
+    pending = tmp_path / 'activation.pending'
+    verified = tmp_path / 'activation.verified'
+    writer = ['up', '-d', '--no-deps', '--no-build', '--pull', 'never', '--no-recreate', 'native-inventory-publisher']
+    switch = ['up', '-d', '--no-deps', '--no-build', '--pull', 'never', '--force-recreate', 'workspace']
+
+    def compose(argv):
+        assert argv[:len(command)] == command
+        if argv[-2:] == ['config', '--quiet']:
+            stage = 'preflight'
+            assert not pending.exists()
+        elif argv[-len(writer):] == writer:
+            stage = 'writer-start'
+            assert pending.is_file()
+        elif argv[-len(switch):] == switch:
+            stage = 'workspace-start'
+            assert pending.is_file() and 'writer-proof' in events
+        else:
+            raise AssertionError(argv)
+        events.append(stage)
+        return int(stage == failure)
+
+    def proven(stage):
+        events.append(stage)
+        return stage != failure
+
+    kwargs = dict(
+        command=command, workspace_fragment=tmp_path/'workspace.yml', activation_fragment=tmp_path/'writer.json',
+        pending=pending, verified=verified, receipt=b'exact fixture binding\n',
+        compose_call=compose, writer_ready=lambda: proven('writer-proof'),
+        workspace_ready=lambda: proven('workspace-proof'),
+    )
+    steps = ['preflight', 'writer-start', 'writer-proof', 'workspace-start', 'workspace-proof']
+    if failure:
+        with pytest.raises(transport.TransportRefusal):
+            transport.apply_activation_transaction(**kwargs)
+        assert not verified.exists()
+        assert pending.exists() == (failure != 'preflight')
+        assert events == steps[:steps.index(failure)+1]
+    else:
+        assert transport.apply_activation_transaction(**kwargs) is None
+        assert events == steps and not pending.exists() and verified.read_bytes() == b'exact fixture binding\n'
+        with pytest.raises(transport.TransportRefusal):
+            transport.apply_activation_transaction(**kwargs)
+        assert events == steps

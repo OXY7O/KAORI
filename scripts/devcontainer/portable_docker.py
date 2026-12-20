@@ -15,8 +15,10 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 from collections.abc import Callable
 from pathlib import Path, PurePosixPath, PureWindowsPath
+from uuid import UUID
 
 ROOT = Path('/workspace/kaori')
 PARENT = Path('/home/vscode/.kaori-dev/fresh')
@@ -671,6 +673,266 @@ def apply_publisher_workspace(
     return subprocess.call([*command, '-f', str(fragment), *PUBLISHER_WORKSPACE_OPERATION])
 
 
+def render_local_activation(
+    verified: dict, *, expected_target: str, expected_image: str, db_version: int,
+) -> dict:
+    """Plan mounts for a completed enrollment, without provisioning or starting anything."""
+    fields = {
+        'schema', 'target', 'installed_source', 'enrollment_image', 'enrollment_sha256',
+        'scope', 'publisher_public_sha256', 'publication_authorized', 'execution_authorized',
+    }
+    if (
+        type(verified) is not dict or set(verified) != fields
+        or verified.get('schema') != 'kaori.inventory.publisher.local_activation_inputs.v1'
+        or not isinstance(expected_target, str) or PROJECT.fullmatch(expected_target) is None
+        or not isinstance(expected_image, str) or re.fullmatch(r'sha256:[a-f0-9]{64}', expected_image) is None
+        or verified['target'] != expected_target or verified['enrollment_image'] != expected_image
+        or verified['publication_authorized'] is not False or verified['execution_authorized'] is not False
+        or type(db_version) is not int or not 1 <= db_version <= 2_147_483_647
+        or any(
+            not isinstance(verified[name], str) or re.fullmatch(pattern, verified[name]) is None
+            for name, pattern in (
+                ('installed_source', r'[a-f0-9]{40}'),
+                ('enrollment_sha256', r'[a-f0-9]{64}'),
+                ('publisher_public_sha256', r'[a-f0-9]{64}'),
+            )
+        )
+    ):
+        raise ValueError('Activation plan requires qualified enrollment and exact local runtime metadata.')
+    provider = verified['scope']
+    if (
+        type(provider) is not dict or set(provider) != {'connection', 'provider_id', 'cluster'}
+        or any(type(provider[name]) is not int or not 1 <= provider[name] <= 2**63 - 1
+               for name in ('connection', 'provider_id'))
+        or not isinstance(provider['cluster'], str) or str(UUID(provider['cluster'])) != provider['cluster']
+    ):
+        raise ValueError('Activation plan requires an exact enrolled provider scope.')
+
+    material = 'inventory-publisher/' + verified['enrollment_sha256']
+    web_uid, writer_uid, socket_gid = 1000, 1201, 1201
+    scope = {**provider, 'web_uid': web_uid, 'writer_uid': writer_uid}
+
+    def volume(name: str, target: str, *, read_only: bool = True) -> dict:
+        return {
+            'type': 'volume', 'source': VOLUME_KEY, 'target': target, 'read_only': read_only,
+            'volume': {'nocopy': True, 'subpath': private_subpath(expected_target, f'{material}/{name}')},
+        }
+
+    authority = volume('authority', '/run/kaori/inventory-publication-authority')
+    socket = volume('socket', '/run/kaori/inventory-publication')
+    writer = {
+        'image': expected_image, 'pull_policy': 'never', 'profiles': ['local-inventory-publication'],
+        'user': f'{writer_uid}:{socket_gid}', 'working_dir': '/workspace/kaori',
+        'entrypoint': ['python', '-B', '-m', 'scripts.inventory_native_publish'],
+        'environment': {
+            'APP_ENV': 'production', 'FLASK_SKIP_DOTENV': '1', 'KAORI_CONFIG_ENV_MODE': 'process',
+            'KAORI_LOCAL_INVENTORY_WRITER_TARGET': expected_target, 'DATABASE_URL_SOURCE': 'protected-file',
+            'DATABASE_OPENBAO_VERSION': str(db_version),
+            'DATABASE_MATERIAL_FILE': '/run/kaori/inventory-database/postgresql-runtime.json',
+            'KAORI_INTERNAL_SECRET_STORE_PROVIDER': 'openbao',
+            'KAORI_INTERNAL_SECRET_STORE_ENDPOINT': 'https://secret-store:8200',
+            'INTEGRATION_OPENBAO_ALLOWED_ORIGINS': 'https://secret-store:8200',
+            'INTEGRATION_OPENBAO_CA_BUNDLE': '/run/kaori/inventory-provider-ca.crt',
+        },
+        'volumes': [
+            authority, {**socket, 'read_only': False},
+            volume('private/publisher.pem', '/run/kaori/inventory-publication-identity/publisher.pem'),
+            volume('private/postgresql-runtime.json', '/run/kaori/inventory-database/postgresql-runtime.json'),
+            volume('trust/openbao-ca.crt', '/run/kaori/inventory-provider-ca.crt'),
+            volume('trust/postgres-ca.crt', '/run/kaori/postgres-ca.crt'),
+        ],
+        'networks': ['default'], 'read_only': True, 'tmpfs': ['/tmp:rw,noexec,nosuid,nodev,size=32m'],
+        'cap_drop': ['ALL'], 'security_opt': ['no-new-privileges:true'], 'restart': 'no',
+    }
+    return {
+        'schema': 'kaori.inventory.publisher.local_activation_plan.v1',
+        'enrollment_sha256': verified['enrollment_sha256'], 'scope': scope,
+        'compose': {
+            'services': {
+                'workspace': {'group_add': [str(socket_gid)], 'volumes': [authority, socket]},
+                'native-inventory-publisher': writer,
+            },
+        },
+        'publication_authorized': False, 'execution_authorized': False,
+    }
+
+
+def apply_activation_transaction(
+    *, command, workspace_fragment, activation_fragment, pending, verified, receipt,
+    compose_call, writer_ready, workspace_ready,
+) -> None:
+    """Run under installer locks; never overwrite an ambiguous activation."""
+    require(not os.path.lexists(pending) and not os.path.lexists(verified), 'preserve publisher activation receipt')
+    argv = [*command, '-f', str(workspace_fragment), '-f', str(activation_fragment),
+            '--profile', 'local-inventory-publication']
+    require(compose_call([*argv, 'config', '--quiet']) == 0, 'publisher activation Compose preflight refused')
+    with os.fdopen(os.open(pending, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600), 'wb') as record:
+        record.write(receipt)
+        record.flush()
+        os.fsync(record.fileno())
+    writer = ['up', '-d', '--no-deps', '--no-build', '--pull', 'never', '--no-recreate', 'native-inventory-publisher']
+    require(compose_call([*argv, *writer]) == 0, 'publisher writer start not confirmed; preserve pending activation')
+    require(writer_ready(), 'publisher socket not healthy; web unchanged and pending retained')
+    require(compose_call([*argv, *PUBLISHER_WORKSPACE_OPERATION]) == 0,
+            'publisher web activation not confirmed; preserve pending activation')
+    require(workspace_ready(), 'publisher workspace socket or pinned HTTPS unavailable; preserve pending activation')
+    os.link(pending, verified, follow_symlinks=False)
+    pending.unlink()
+
+
+def _activation_service_ready(project: str, service: str, image: str, scope: dict, fingerprint: str) -> bool:
+    web = service == 'workspace'
+    uid = 1000 if web else 1201
+    probe = """
+import hashlib, http.client, json, os, ssl, stat, sys
+from dataclasses import asdict
+from app.infrastructure_automation.kubernetes import inventory_publication_handoff as h
+assert asdict(h.publisher_scope()) == json.loads(sys.argv[1])
+socket = h.SOCKET_PATH.lstat()
+assert stat.S_ISSOCK(socket.st_mode) and stat.S_IMODE(socket.st_mode) == 0o660
+assert socket.st_uid == 1201 and socket.st_gid == 1201
+assert os.statvfs(h.SOCKET_PATH.parent).f_flag & os.ST_RDONLY == (os.ST_RDONLY if sys.argv[2] else 0)
+if sys.argv[2]:
+    assert 1201 in os.getgroups() and h.socket_ready(h.publisher_scope())
+    assert not os.path.lexists("/run/kaori/inventory-publication-identity/publisher.pem")
+    assert not os.path.lexists("/run/kaori/inventory-database/postgresql-runtime.json")
+    context = ssl.create_default_context(cafile="/run/kaori/local-review/localhost.crt")
+    client = http.client.HTTPSConnection("localhost", 5000, context=context, timeout=3)
+    try:
+        client.connect()
+        assert hashlib.sha256(client.sock.getpeercert(binary_form=True)).hexdigest() == sys.argv[2]
+        client.request("GET", "/auth/login")
+        assert client.getresponse().status == 200
+    finally:
+        client.close()
+"""
+    for _ in range(20):
+        listed = subprocess.run(
+            ['docker', 'ps', '-q', '--no-trunc', '--filter', f'label=com.docker.compose.project={project}',
+             '--filter', f'label=com.docker.compose.service={service}'],
+            capture_output=True, text=True, check=False,
+        )
+        container = listed.stdout.strip()
+        if listed.returncode or re.fullmatch(r'[a-f0-9]{64}', container) is None:
+            time.sleep(1)
+            continue
+        info = subprocess.run(['docker', 'inspect', '--format',
+            '{{.Image}} {{.HostConfig.ReadonlyRootfs}} {{.State.Running}}', container],
+            capture_output=True, text=True, check=False)
+        if info.returncode or info.stdout.strip() != f'{image} true true':
+            return False
+        checked = subprocess.run(
+            ['docker', 'exec', '-u', str(uid), container, 'python', '-B', '-c', probe,
+             json.dumps(scope), fingerprint if web else ''], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            check=False, timeout=10,
+        )
+        if checked.returncode == 0:
+            return True
+        time.sleep(1)
+    return False
+
+
+def qualified_activation_metadata(project: str, image: str, installed: str, cluster: str) -> dict:
+    """Read only the installed enrollment and the exact private material binding."""
+    probe = """
+import hmac, json, os, stat, sys
+from datetime import UTC, datetime
+from hashlib import sha256
+from pathlib import Path
+from cryptography.hazmat.primitives import serialization
+from scripts.inventory_native_enrollment import verify_completed_local_enrollment
+from scripts.devcontainer.inventory_publisher_activation import read_protected
+from app.security.authority_files import read_authority_file
+from app.security.protected_startup_material import parse_version
+
+root = Path("/state")
+project, image, installed, cluster = sys.argv[1:]
+def protected_dir(path, uid, mode):
+    i=path.lstat()
+    assert stat.S_ISDIR(i.st_mode) and i.st_uid == uid and stat.S_IMODE(i.st_mode) == mode
+def protected_file(path, owner, size):
+    fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as f:
+        st=os.fstat(f.fileno())
+        assert stat.S_ISREG(st.st_mode) and st.st_uid==owner and st.st_nlink==1
+        assert stat.S_IMODE(st.st_mode)==0o600 and 0<st.st_size<=size
+        assert os.fstatvfs(fd).f_flag & os.ST_RDONLY
+        raw=f.read(size+1)
+        assert len(raw)==st.st_size
+        return raw
+assert not os.path.lexists(root/"local-inventory-enrollment.pending")
+raw,_=read_protected(root,"local-inventory-enrollment-admission.json",0o444)
+digest=sha256(raw).hexdigest()
+staged,_=read_protected(root,"local-inventory-enrollment-staged",0o444,size=512)
+src,tooling,cl,img,dg=staged.decode("ascii").strip().split(" ")
+assert (src,cl,img,dg)==(installed,cluster,image,digest)
+receipt,recorded=read_protected(root,f"local-inventory-enrollment-{digest}.verified",0o600,size=512)
+reference, enrolled_key = verify_completed_local_enrollment(raw, receipt, target=project, source=installed,
+    original_image=image, cluster=cluster, recorded_at=recorded, now=datetime.now(UTC), pending=False)
+bundle=root/"inventory-publisher"/digest
+protected_dir(bundle.parent,0,0o700); protected_dir(bundle,0,0o700)
+protected_dir(bundle/"private",1201,0o700); protected_dir(bundle/"socket",1201,0o750)
+protected_dir(bundle/"trust",0,0o755)
+key=serialization.load_pem_private_key(protected_file(bundle/"private/publisher.pem",1201,8192),password=None)
+public=key.public_key().public_bytes(serialization.Encoding.PEM,serialization.PublicFormat.SubjectPublicKeyInfo)
+assert hmac.compare_digest(public,enrolled_key.encode("ascii"))
+authority=read_authority_file(bundle/"authority","publisher-scope.json",max_bytes=1024)
+assert authority is not None
+scope={"connection": reference.connection_id,"provider_id": reference.provider_id,"cluster": cluster}
+assert json.loads(authority)=={**scope,"web_uid":1000,"writer_uid":1201}
+version=parse_version(json.loads(protected_file(bundle/"private/postgresql-runtime.json",1201,32768))["version"])
+print(json.dumps({"verified":{"schema":"kaori.inventory.publisher.local_activation_inputs.v1",
+    "target":project,"installed_source":installed,"enrollment_image":image,"enrollment_sha256":digest,
+    "scope":scope,"publisher_public_sha256":sha256(public).hexdigest(),
+    "publication_authorized":False,"execution_authorized":False},"version":version,"tooling":tooling}))
+"""
+    result = subprocess.run(
+        ['docker', 'run', '--rm', '--pull', 'never', '--network', 'none', '--read-only', '--user', '0:0',
+         '--cap-drop', 'ALL', '--cap-add', 'DAC_OVERRIDE', '--security-opt', 'no-new-privileges:true',
+         '--mount', f'type=volume,source={VOLUME},target=/state,readonly,volume-nocopy,volume-subpath={project}',
+         '--entrypoint', 'python', image, '-B', '-c', probe, project, image, installed, cluster],
+        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=False, timeout=30,
+    )
+    require(result.returncode == 0 and 0 < len(result.stdout) <= 4096, 'prepared publisher identity or enrollment refused')
+    return json.loads(result.stdout)
+
+
+def combine_activation_fragments(
+    command: list[str], project: str, source: str, host_root: str, *, mode: str, image: str, revision: str,
+    installed: str, cluster: str, fingerprint: str, issuer_authority: bool, temporary: Path,
+) -> int:
+    require_publisher_workspace_image(image, revision)
+    metadata = qualified_activation_metadata(project, image, installed, cluster)
+    tooling = metadata['tooling']
+    require(re.fullmatch(r'[a-f0-9]{40}', tooling) is not None, 'invalid enrolled tooling revision')
+    plan = render_local_activation(metadata['verified'], expected_target=project,
+                                   expected_image=image, db_version=metadata['version'])
+    workspace_fragment = temporary / 'publisher-immutable-web.yml'
+    activation_fragment = temporary / 'publisher-activation.json'
+    workspace_fragment.write_text(plan_immutable_workspace(
+        command, project, source, host_root, image, issuer_authority=issuer_authority), encoding='utf-8')
+    activation_fragment.write_text(json.dumps(plan['compose']), encoding='utf-8')
+    if mode == 'plan':
+        return subprocess.call([*command, '-f', str(workspace_fragment), '-f', str(activation_fragment),
+                                '--profile', 'local-inventory-publication', 'config', '--quiet'])
+    require(mode == 'apply', 'unknown publisher activation operation')
+    state = PARENT / project
+    existing = subprocess.run(['docker', 'ps', '-a', '-q', '--filter', f'label=com.docker.compose.project={project}',
+        '--filter', 'label=com.docker.compose.service=native-inventory-publisher'], capture_output=True, text=True, check=False)
+    require(existing.returncode == 0 and not existing.stdout.strip(), 'preserve existing publisher service')
+    digest = plan['enrollment_sha256']
+    receipt = f'{project} {installed} {revision} {image} {fingerprint} {tooling} {cluster} {digest}\n'.encode('ascii')
+    apply_activation_transaction(
+        command=command, workspace_fragment=workspace_fragment, activation_fragment=activation_fragment,
+        pending=state/'local-inventory-activation.pending', verified=state/'local-inventory-activation.verified',
+        receipt=receipt, compose_call=subprocess.call,
+        writer_ready=lambda: _activation_service_ready(project, 'native-inventory-publisher', image, plan['scope'], ''),
+        workspace_ready=lambda: _activation_service_ready(project, 'workspace', image, plan['scope'], fingerprint),
+    )
+    print('LOCAL_INVENTORY_PUBLISHER_ACTIVATED=PASS; no inventory published or execution authorized.')
+    return 0
+
+
 def write_editor(model: dict) -> None:
     directory = ROOT / 'secrets/devcontainer'
     require(directory.resolve() == directory and directory.is_dir(), 'invalid editor output directory')
@@ -869,6 +1131,23 @@ def compose(args: list[str], project: str, source: str) -> int:
             authority = tmp / 'issuer-authority.json'
             authority.write_text(json.dumps(issuer_authority_fragment(project)), encoding='utf-8')
             command.extend(['-f', str(authority)])
+        if activation := os.environ.get('KAORI_PORTABLE_PUBLISHER_ACTIVATION'):
+            require(not profile and operation == ['config', '--no-env-resolution', '--format', 'json']
+                    and os.environ.get('KAORI_PORTABLE_EDITOR') != '1'
+                    and not os.environ.get('KAORI_PORTABLE_PUBLISHER_SWITCH')
+                    and not os.environ.get('KAORI_PORTABLE_PUBLISHER_PLAN'), 'invalid publisher activation transport')
+            parts = activation.split()
+            require(len(parts) == 6 and parts[0] in {'plan', 'apply'}
+                    and re.fullmatch(r'sha256:[a-f0-9]{64}', parts[1]) is not None
+                    and all(re.fullmatch(r'[a-f0-9]{40}', v) is not None for v in parts[2:4])
+                    and NATIVE_CLUSTER.fullmatch(parts[4]) is not None
+                    and re.fullmatch(r'[a-f0-9]{64}', parts[5]) is not None, 'invalid publisher activation bindings')
+            mode, image, revision, installed, cluster, fingerprint = parts
+            return combine_activation_fragments(
+                command, project, source, os.environ['KAORI_PORTABLE_HOST_ROOT'], mode=mode, image=image,
+                revision=revision, installed=installed, cluster=cluster, fingerprint=fingerprint,
+                issuer_authority=issuer_authority, temporary=tmp,
+            )
         if switch := os.environ.get('KAORI_PORTABLE_PUBLISHER_SWITCH'):
             require(
                 not profile and operation == PUBLISHER_WORKSPACE_OPERATION

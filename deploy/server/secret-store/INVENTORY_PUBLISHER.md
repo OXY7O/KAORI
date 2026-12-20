@@ -338,5 +338,17 @@ decision internally. It does not invoke recovery or activation.
 Before local activation, the offline activation preflight matches the
 completed enrollment receipt to the original installed source, exact
 tooling, workspace image, OpenBao cluster and the dedicated publisher public
-key. It refuses a pending enrollment and produces only metadata needed to
-prepare the publisher scope. It does not change Compose or grant Publish.
+key. Material preparation uses a private installer lock and stages the key
+and PostgreSQL envelope for the writer UID only.
+
+On the same portable target, the installer option
+`--plan-inventory-publisher-activation` checks the prepared material and
+merged Compose configuration without starting or recreating services.
+`--activate-inventory-publisher` requires private confirmation and the
+same checks under the lifecycle lock. It records a pending activation,
+starts the separate writer from the verified local image, and waits for
+its qualifying socket before recreating only the web workspace to attach
+that socket read-only. It verifies the original HTTPS certificate and
+the socket from the web side before committing the activation receipt.
+A failure preserves the pending receipt for reconciliation; do not retry
+blindly. Activation does not publish inventory or authorize execution.

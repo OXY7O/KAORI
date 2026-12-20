@@ -109,7 +109,7 @@ require_installed() {
   fi
   if [[ -e "$state/publisher-web-switch.verified" || -L "$state/publisher-web-switch.verified" ]]; then
     case "$action" in
-      doctor|inventory-publisher-stage|inventory-publisher-recovery|inventory-publisher-workspace-reconcile|inventory-publisher-workspace-resume|inventory-publisher-workspace-repair-review) ;;
+      doctor|inventory-publisher-stage|inventory-publisher-recovery|inventory-publisher-workspace-reconcile|inventory-publisher-workspace-resume|inventory-publisher-workspace-repair-review|inventory-publisher-activation-plan|inventory-publisher-activate) ;;
       *) abort 'immutable publisher workspace is managed by its separate installer lifecycle' ;;
     esac
   fi
@@ -171,7 +171,9 @@ read_verified_publisher_runtime_source() {
           scripts/devcontainer/lifecycle.sh|scripts/devcontainer/local-recovery-bootstrap.sh|\
           deploy/server/secret-store/INVENTORY_PUBLISHER.md|tests/unit/test_devcontainer_publisher_source_transition.py|\
           tests/unit/test_devcontainer_inventory_enrollment_intake.py|tests/unit/test_devcontainer_publisher_workspace_overlay.py|\
-          .devcontainer/initialize-portable.py|.devcontainer/portable-operator.sh|scripts/devcontainer/portable_docker.py) ;;
+          .devcontainer/initialize-portable.py|.devcontainer/portable-operator.sh|scripts/devcontainer/portable_docker.py|\
+          scripts/devcontainer/fresh-compose.sh|scripts/devcontainer/inventory_publisher_activation.py|\
+          tests/unit/test_devcontainer_publisher_activation.py) ;;
           *) return 1 ;;
         esac
       done <<< "$changed"
@@ -1503,6 +1505,41 @@ assert os.getenv("KAORI_LOCAL_AUTOMATION_SECURITY_REVIEW") == "1"
 assert os.getenv("KAORI_LOCAL_REMOTE_PREFLIGHT_REVIEW") == "0"
 ' || abort 'local review configuration did not match the fixed scope'
     printf '%s\n' 'Local inventory review enabled; original image retained, no enrollment or publication.'
+    ;;
+
+  inventory-publisher-activation-plan|inventory-publisher-activate)
+    [[ $# = 0 && "$project" = "${KAORI_PORTABLE_PROJECT:-}" &&
+       "$project" =~ ^kaori-dev-fresh-vscode-[a-f0-9]{16}$ ]] || abort 'exact portable publisher target required'
+    mode=plan
+    if [[ "$action" = inventory-publisher-activate ]]; then
+      [[ -t 0 && -t 1 && -t 2 ]] || abort 'private publisher activation terminal required'
+      mode=apply
+    fi
+    require_installed
+    require_clean
+    [[ "$(cat "$state/install-mode")" = native &&
+       -z "$(git -C "$root" ls-files --others --exclude-standard -- app scripts)" ]] ||
+      abort 'publisher activation requires exact native installer source'
+    read_verified_publisher_runtime_source || abort 'publisher activation requires a signed and verified web workspace'
+    verify_native_ready >&2
+    require_checkpoint_publisher_inactive
+    verify_ready_publisher_workspace "$candidate" "$fingerprint" ||
+      abort 'existing verified workspace image and HTTPS must be healthy'
+    observed=$(publisher_workspace_identity) || abort 'unique running web workspace required'
+    if [[ "$mode" = apply ]]; then
+      "${compose[@]}" publisher-activation plan "$candidate" "$publisher_verified_runtime_source" \
+        "$installed_sha" "$cluster_id" "$fingerprint"
+      confirm 'Start the enrolled local inventory publisher and restart only web to attach its socket; no Publish or Apply'
+      [[ "$(publisher_workspace_identity)" = "$observed" &&
+         "$(git -C "$root" rev-parse HEAD)" = "$source_sha" ]] || abort 'workspace or source changed during confirmation'
+      require_clean
+      read_verified_publisher_runtime_source || abort 'verified workspace changed during confirmation'
+    fi
+    "${compose[@]}" publisher-activation "$mode" "$candidate" "$publisher_verified_runtime_source" \
+      "$installed_sha" "$cluster_id" "$fingerprint"
+    if [[ "$mode" = plan ]]; then
+      printf '%s\n' 'LOCAL_INVENTORY_ACTIVATION_PLAN=PASS; no writer or workspace changes.'
+    fi
     ;;
 
   inventory-publisher-stage)

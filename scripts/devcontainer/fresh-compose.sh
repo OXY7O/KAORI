@@ -27,7 +27,19 @@ if [[ "$1" = editor-config ]]; then
   export KAORI_PORTABLE_EDITOR=1
   set -- config --no-env-resolution --format json
 fi
-unset KAORI_PORTABLE_PUBLISHER_PLAN KAORI_PORTABLE_PUBLISHER_SWITCH
+unset KAORI_PORTABLE_PUBLISHER_PLAN KAORI_PORTABLE_PUBLISHER_SWITCH KAORI_PORTABLE_PUBLISHER_ACTIVATION
+if [[ "$1" = publisher-activation ]]; then
+  [[ $# = 7 && "${KAORI_PORTABLE_PROJECT:-}" = "$project" &&
+     ( "$2" = plan || "$2" = apply ) && "$3" =~ ^sha256:[a-f0-9]{64}$ &&
+     "$4" =~ ^[a-f0-9]{40}$ && "$5" =~ ^[a-f0-9]{40}$ &&
+     "$6" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ &&
+     "$7" =~ ^[a-f0-9]{64}$ ]] || abort 'exact bound publisher activation required'
+  [[ "$(readlink -- "/proc/$$/fd/8")" = "$HOME/.kaori-dev/fresh/lifecycle.lock" &&
+     "$(readlink -- "/proc/$$/fd/9")" = "$state/lifecycle.lock" ]] &&
+    flock -n 8 && flock -n 9 || abort 'bound lifecycle locks required for publisher activation'
+  export KAORI_PORTABLE_PUBLISHER_ACTIVATION="$2 $3 $4 $5 $6 $7"
+  set -- config --no-env-resolution --format json
+fi
 if [[ "$1" = publisher-workspace-switch ]]; then
   [[ $# = 3 && "${KAORI_PORTABLE_PROJECT:-}" = "$project" && "$2" =~ ^sha256:[a-f0-9]{64}$ &&
      "$3" =~ ^[a-f0-9]{40}$ ]] || abort 'bound portable operator and exact image/source required'
