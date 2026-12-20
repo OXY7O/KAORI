@@ -73,7 +73,7 @@ enroll_local_inventory_writer_with_recovery() {
   [[ ! -e "$verified" && ! -L "$verified" ]] || abort 'exact enrollment already verified'
   confirm 'Enroll the independently approved inventory writer; no Publish or Apply'
   local marker="$state/local-inventory-enrollment.pending"
-  (set -C; printf '%s %s %s\n' "$cluster_id" "$source_sha" "$binding" > "$marker") ||
+  (set -C; printf '%s %s %s\n' "$cluster_id" "$admission_source" "$binding" > "$marker") ||
     abort 'inventory enrollment pending; preserve it for audit reconciliation'
   docker_local run --rm -it --no-healthcheck --pull never --network "${project}_default" --user 1000:1000 \
     --workdir /workspace/kaori --entrypoint python --read-only \

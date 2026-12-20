@@ -268,3 +268,9 @@ inventory directly. It returns a status only and does not generate a new
 review. In the deployment custodian's private terminal, the corresponding
 `review` action shows the candidate for confirmation and passes the signed
 decision internally. It does not invoke recovery or activation.
+
+Before local activation, the offline activation preflight matches the
+completed enrollment receipt to the original installed source, exact
+tooling, workspace image, OpenBao cluster and the dedicated publisher public
+key. It refuses a pending enrollment and produces only metadata needed to
+prepare the publisher scope. It does not change Compose or grant Publish.
