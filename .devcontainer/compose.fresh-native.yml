@@ -458,6 +458,50 @@ services:
     security_opt: ["no-new-privileges:true"]
     restart: "no"
 
+  native-issuer-receipt-prepare:
+    profiles: [operator-bootstrap]
+    image: ${KAORI_FRESH_PROJECT:?Supply fresh project}-workspace
+    user: "1000:1000"
+    working_dir: /workspace/kaori
+    entrypoint: ["python", "-m", "scripts.devcontainer.issuer_receipt"]
+    env_file:
+      - .env
+    environment:
+      <<: *runtime-env
+      APP_ENV: development
+      KAORI_DEV_VSCODE_NATIVE: "1"
+      KAORI_ISSUER_RECEIPT_PREPARATION: "1"
+      PYTHONUNBUFFERED: "1"
+      WAIT_FOR_DB: "false"
+      KAORI_DEV_SESSION_NAMESPACE: ${KAORI_FRESH_PROJECT:?Supply fresh project}
+      KAORI_INTERNAL_SECRET_STORE_PROVIDER: openbao
+      KAORI_INTERNAL_SECRET_STORE_ENDPOINT: https://secret-store:8200
+      INTEGRATION_OPENBAO_ALLOWED_ORIGINS: https://secret-store:8200
+      INTEGRATION_OPENBAO_CA_BUNDLE: /run/kaori/openbao-ca.crt
+      PYTHONDONTWRITEBYTECODE: "1"
+    volumes:
+      - *flask-signing
+      - *integration-keyring
+      - *resolver-signing
+      - *postgresql-runtime
+      - *redis-clients
+      - ./app:/workspace/kaori/app:ro
+      - ./scripts:/workspace/kaori/scripts:ro
+      - ./run.py:/workspace/kaori/run.py:ro
+      - kaori_instance_data:/workspace/kaori/instance:ro
+      - type: bind
+        source: ${KAORI_FRESH_PUBLIC_CA_FILE:?Supply approved public CA}
+        target: /run/kaori/openbao-ca.crt
+        read_only: true
+        bind:
+          create_host_path: false
+    network_mode: service:native-checkpoint-proxy
+    read_only: true
+    tmpfs: ["/tmp:rw,noexec,nosuid,size=32m"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: "no"
+
   native-startup-proxy-compare:
     profiles: [operator-bootstrap]
     build: *startup-build

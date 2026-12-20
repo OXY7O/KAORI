@@ -30,6 +30,7 @@ from app.integrations.secrets_management.secrets_pki.providers.openbao.inventory
     current_native_setup_inventory_source,
 )
 from app.models.integration import IntegrationInstance
+from app.models.openbao import OpenBaoInstance
 from app.models.scope_access import ScopeAccessPolicy, ScopeAccessPolicyRevision
 from app.models.secrets_pki import SecretCredentialIssuerChallenge, SecretCredentialIssuerRevision
 from app.secrets_pki.credential_issuer_resolution import issuer_possession_statement
@@ -246,8 +247,10 @@ def _can_download_setup() -> bool:
 
 
 def _native_setup_deployment() -> tuple[CredentialIssuerScope, str, str] | None:
-    # Owner-provisioned local selection for unsigned downloads only. It is
-    # never consumed by the issuer enrollment, grant or runtime paths.
+    # Native setup review is metadata-only. A fresh install discovers its
+    # bundled registration; an existing explicit selector takes precedence.
+    if os.getenv('APP_ENV') != 'development' or os.getenv('KAORI_DEV_VSCODE_NATIVE') != '1':
+        return None
     selector = Path.home() / '.config' / 'kaori' / 'issuer-setup-scope.json'
     try:
         fd = os.open(selector, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
@@ -259,6 +262,18 @@ def _native_setup_deployment() -> tuple[CredentialIssuerScope, str, str] | None:
         if len(raw) > 1024:
             return None
         payload = json.loads(raw)
+    except FileNotFoundError:
+        # Do not silently fall back when an explicit (for example dangling) selector exists.
+        if os.path.lexists(selector):
+            return None
+        provider_id = db.session.scalar(
+            select(OpenBaoInstance.integration_instance_id).where(
+                OpenBaoInstance.ownership == 'internal', OpenBaoInstance.internal_slot == 'bundled',
+            )
+        )
+        if type(provider_id) is not int or provider_id <= 0:
+            return None
+        return _read_configured_deployment(str(provider_id), 'kaori-automation', 'development', native_setup=True)
     except (OSError, AttributeError, ValueError, RecursionError):
         return None
     if not isinstance(payload, dict) or set(payload) != {'provider_id', 'mount'}:

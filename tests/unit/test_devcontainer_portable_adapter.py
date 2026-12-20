@@ -1263,3 +1263,93 @@ def test_private_installer_stages_signer_only_for_fresh_install(tmp_path, monkey
     prefix = [('custody', '.kaori-deployment-signers'), ('pin', pin)] if action == 'install' else []
     assert calls == [*prefix, ('lifecycle', action)]
     assert result.read_text() == '0\n'
+
+
+def test_issuer_prepare_accepts_one_scoped_connection():
+    args = HOST['operator_args']('/var/run/docker.sock', 'a' * 64, 'operator:sha', 'issuer-prepare', '2')
+    assert args[-2:] == ['issuer-prepare', '2']
+    assert '--tty' not in args
+    for invalid in ('0', '../2', '1 --other', '1000000000', None):
+        with pytest.raises(RuntimeError):
+            HOST['operator_args']('/var/run/docker.sock', 'a' * 64, 'operator:sha', 'issuer-prepare', invalid)
+
+
+def test_issuer_preparer_only_uses_checkpoint_proxy_and_public_scope():
+    import yaml
+
+    compose = yaml.load((ROOT / '.devcontainer/compose.fresh-native.yml').read_text(), Loader=yaml.BaseLoader)
+    service = compose['services']['native-issuer-receipt-prepare']
+    assert service['network_mode'] == 'service:native-checkpoint-proxy'
+    assert service['user'] == '1000:1000'
+    assert service['read_only'] == 'true'
+    assert service['profiles'] == ['operator-bootstrap']
+    assert service['entrypoint'] == ['python', '-m', 'scripts.devcontainer.issuer_receipt']
+    mounts = str(service['volumes'])
+    assert 'root.key' not in mounts and 'docker.sock' not in mounts
+
+
+@pytest.mark.parametrize('approved', [True, False])
+def test_host_issuer_publication_stops_before_signing_without_approved_evidence(tmp_path, monkeypatch, approved):
+    import hashlib
+    from types import SimpleNamespace
+
+    publish = HOST['publish_approved_issuer']
+    ns = publish.__globals__
+    identity, sha = 'a' * 64, 'b' * 40
+    custody = tmp_path / '.kaori-deployment-signers' / identity
+    custody.mkdir(parents=True)
+    (custody / 'root.key').touch()
+    (custody / 'root.pub').touch()
+    monkeypatch.setattr(ns['Path'], 'home', lambda: tmp_path)
+    monkeypatch.setitem(ns, 'preflight', lambda: ('local', '/var/run/docker.sock', identity, sha))
+    monkeypatch.setitem(ns, 'prepare_operator', lambda *_: 'approved-operator')
+    monkeypatch.setitem(ns, 'ensure_deployment_signer', lambda _: b'public')
+    monkeypatch.setattr(ns['shutil'], 'which', lambda _: '/usr/bin/openssl')
+    signed_calls = []
+    docker_calls = []
+    payload = {'schema': 'kaori.secrets.issuer_deployment.v1',
+               'scope': {'provider_key': 'openbao', 'deployment_ref': 'c' * 64}}
+    statement = json.dumps(payload, sort_keys=True, separators=(',', ':')).encode()
+    envelope = json.dumps({'payload': payload, 'signature': (b's' * 64).hex()},
+                          sort_keys=True, separators=(',', ':')).encode()
+    receipt = hashlib.sha256(envelope).hexdigest()
+
+    def process(args, **_kwargs):
+        if args[0] == '/usr/bin/openssl':
+            signed_calls.append(args)
+            assert str(custody / 'root.key') in args
+            return SimpleNamespace(returncode=0, stdout=b's' * 64)
+        assert args[:2] == ['git', 'archive']
+        return SimpleNamespace(returncode=0, stdout=b'archive')
+
+    def docker_call(_context, args, **kwargs):
+        docker_calls.append(args)
+        assert str(custody) not in ' '.join(args)
+        if args[0] == 'run' and 'issuer-prepare' in args:
+            return SimpleNamespace(returncode=0 if approved else 1, stdout=statement if approved else b'')
+        if args[:2] == ['volume', 'inspect']:
+            info = {'Name': PROJECT + '-issuer-authority', 'Driver': 'local',
+                    'Labels': {'org.kaori.issuer-authority.project': PROJECT}}
+            return SimpleNamespace(returncode=0, stdout=json.dumps([info]).encode())
+        if args[0] == 'ps':
+            return SimpleNamespace(returncode=0, stdout=b'd' * 64)
+        if args[0] == 'inspect':
+            return SimpleNamespace(returncode=0, stdout=b'sha256:' + b'e' * 64)
+        if args[0] == 'run':
+            assert kwargs['input'] == b'archive'
+            assert args[args.index('--network') + 1] == 'none'
+            return SimpleNamespace(returncode=0, stdout=('ISSUER_RECEIPT_INSTALLED=' + receipt).encode())
+        assert args[0] == 'exec'
+        return SimpleNamespace(returncode=0, stdout=receipt.encode())
+
+    monkeypatch.setattr(ns['subprocess'], 'run', process)
+    monkeypatch.setitem(ns, 'docker', docker_call)
+    if approved:
+        assert publish('2') == 0
+        assert len(signed_calls) == 1
+        assert docker_calls[-1][0] == 'exec'
+    else:
+        with pytest.raises(RuntimeError, match='statement unavailable'):
+            publish('2')
+        assert not signed_calls
+        assert len(docker_calls) == 1

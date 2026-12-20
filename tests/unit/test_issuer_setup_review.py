@@ -255,3 +255,31 @@ def test_request_deadline_same_for_pending_and_approved(state, advance, eligible
     start = datetime(2026, 12, 18, 0, tzinfo=UTC)
     record = {'state': state, 'expires_at': (start + timedelta(days=1)).isoformat()}
     assert next_review_status(record, now=start + timedelta(seconds=advance), actors_eligible=eligible) == expected
+
+
+def test_fresh_native_setup_selects_only_bundled_openbao_without_file(tmp_path, monkeypatch):
+    from unittest.mock import Mock
+
+    from app.secrets_pki import issuer_web
+
+    monkeypatch.setattr(issuer_web.Path, 'home', lambda: tmp_path)
+    monkeypatch.setenv('APP_ENV', 'development')
+    monkeypatch.setenv('KAORI_DEV_VSCODE_NATIVE', '1')
+    session = Mock()
+    session.scalar.return_value = 11
+    monkeypatch.setattr(issuer_web.db, 'session', session)
+    read = Mock(return_value='qualified-bundled-scope')
+    monkeypatch.setattr(issuer_web, '_read_configured_deployment', read)
+    assert issuer_web._native_setup_deployment() == 'qualified-bundled-scope'
+    read.assert_called_once_with('11', 'kaori-automation', 'development', native_setup=True)
+    params = session.scalar.call_args.args[0].compile().params
+    assert set(params.values()) == {'internal', 'bundled'}
+    read.reset_mock()
+    session.scalar.reset_mock()
+    selector = tmp_path / '.config' / 'kaori' / 'issuer-setup-scope.json'
+    selector.parent.mkdir(parents=True)
+    selector.write_text('{}')
+    selector.chmod(0o600)
+    assert issuer_web._native_setup_deployment() is None
+    session.scalar.assert_not_called()
+    read.assert_not_called()

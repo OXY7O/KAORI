@@ -1382,8 +1382,17 @@ key, then verifies its own signed envelope before returning public bytes.
 The isolated installer can now stage the exact signed envelope on the
 deployment authority volume and read it back using the same signature
 verifier as KAORI. An existing different receipt is never overwritten.
-Automatic dispatch from Work Inbox and fresh-install UI acceptance remain
-deployment integration steps; do not use an SSH request to work around them.
+On the exact installed portable checkout, the deployment host (not the
+requesting operator) runs
+`python3 .devcontainer/initialize-portable.py --publish-approved-issuer CONNECTION_ID`
+after the current issuer review is approved. This one-shot action verifies
+native registration, reads public metadata using a temporary checkpoint job,
+signs on the host, publishes to the exact authority volume, and checks the
+receipt again through KAORI's read-only runtime mount. No public payload
+download, key upload, or OpenBao operator token is required for the UI roles.
+The action does not approve the request or mutate SSH, and an unsuccessful
+check must not be treated as verified. Automatic dispatch on the approval
+event and fresh-install UI acceptance remain separate integration steps.
 
 The Kubespray modal selects the configured deployment automatically.
 The separately protected enrollment surface is distinct from Setup Review. A missing scope

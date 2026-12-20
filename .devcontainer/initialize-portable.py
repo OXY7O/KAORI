@@ -6,6 +6,7 @@ The temporary operator holds daemon authority; application services do not.
 """
 from __future__ import annotations
 
+import base64
 import hashlib
 import hmac
 import json
@@ -156,9 +157,17 @@ def prepare_operator(context: str, sha: str) -> str:
     return image
 
 
-def operator_args(socket_source: str, identity: str, image: str, action: str) -> list[str]:
-    require(re.fullmatch(r'[a-f0-9]{64}', identity) is not None and action in {'observe', 'install', 'start', 'ssh-check'},
+def operator_args(
+    socket_source: str, identity: str, image: str, action: str, connection: str | None = None,
+) -> list[str]:
+    require(re.fullmatch(r'[a-f0-9]{64}', identity) is not None and
+            action in {'observe', 'install', 'start', 'ssh-check', 'issuer-prepare'},
             'invalid portable action')
+    require(
+        (connection is None and action != 'issuer-prepare') or (
+            action == 'issuer-prepare' and connection is not None and re.fullmatch(r'[1-9][0-9]{0,8}', connection)
+        ), 'invalid portable issuer connection',
+    )
     project = 'kaori-dev-fresh-vscode-' + identity[:16]
     # BuildKit can request registry tokens from the Docker client session.
     # Only interactive lifecycle operations need that client egress.
@@ -173,7 +182,7 @@ def operator_args(socket_source: str, identity: str, image: str, action: str) ->
             '--mount', 'type=volume,source=' + STATE_VOLUME + ',target=/home/vscode/.kaori-dev/fresh,volume-nocopy']
     if action in {'install', 'start'}:
         args.extend(['--interactive', '--tty'])
-    return [*args, image, project, identity, action]
+    return [*args, image, project, identity, action, *([connection] if connection is not None else [])]
 
 
 def private_terminal(command: list[str]) -> None:
@@ -382,6 +391,93 @@ def check_ssh_approval() -> int:
     return docker(context, operator_args(socket_source, identity, image, 'ssh-check')).returncode
 
 
+def publish_approved_issuer(connection: str) -> int:
+    """One-shot deployment-side publication; never mounts signer custody into Docker."""
+    require(os.name == 'posix' and re.fullmatch(r'[1-9][0-9]{0,8}', connection) is not None,
+            'invalid local issuer publication target')
+    context, socket_source, identity, sha = preflight()
+    project = 'kaori-dev-fresh-vscode-' + identity[:16]
+    custody = Path.home() / '.kaori-deployment-signers' / identity
+    require((custody / 'root.key').is_file() and (custody / 'root.pub').is_file(),
+            'installer deployment signer custody unavailable')
+    ensure_deployment_signer(custody)
+    operator = prepare_operator(context, sha)
+    prepared = docker(context, operator_args(socket_source, identity, operator, 'issuer-prepare', connection),
+                      stdout=subprocess.PIPE)
+    require(prepared.returncode == 0 and 0 < len(prepared.stdout) <= 16384, 'approved issuer statement unavailable')
+    statement = prepared.stdout
+    payload = json.loads(statement)
+    scope = payload['scope']
+    require(
+        json.dumps(payload, sort_keys=True, separators=(',', ':'), ensure_ascii=True).encode('ascii') == statement
+        and payload.get('schema') == 'kaori.secrets.issuer_deployment.v1'
+        and scope.get('provider_key') == 'openbao' and re.fullmatch(r'[a-f0-9]{64}', scope.get('deployment_ref', '')),
+        'public issuer statement scope is invalid',
+    )
+    openssl = shutil.which('openssl')
+    require(openssl is not None, 'deployment signing requires OpenSSL')
+    assert openssl is not None
+    with tempfile.TemporaryDirectory(prefix='kaori-approved-issuer-') as private_directory:
+        source = Path(private_directory) / 'statement'
+        source.write_bytes(statement)
+        signed = subprocess.run(
+            [openssl, 'pkeyutl', '-sign', '-rawin', '-inkey', str(custody / 'root.key'), '-in', str(source)],
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, stdin=subprocess.DEVNULL, check=False,
+        )
+    require(signed.returncode == 0 and len(signed.stdout) == 64, 'deployment signer failed')
+    envelope = json.dumps({'payload': payload, 'signature': signed.stdout.hex()}, sort_keys=True,
+                          separators=(',', ':'), ensure_ascii=True).encode('ascii')
+    volume = project + '-issuer-authority'
+    inspected = docker(context, ['volume', 'inspect', volume], stdout=subprocess.PIPE)
+    items = json.loads(inspected.stdout) if inspected.returncode == 0 else []
+    require(
+        len(items) == 1 and items[0].get('Name') == volume and items[0].get('Driver') == 'local'
+        and not items[0].get('Options')
+        and (items[0].get('Labels') or {}).get('org.kaori.issuer-authority.project') == project,
+        'installed project issuer authority volume is not qualified',
+    )
+    found = docker(context, ['ps', '--no-trunc', '-q', '--filter', 'label=com.docker.compose.project=' + project,
+                             '--filter', 'label=com.docker.compose.service=workspace'], stdout=subprocess.PIPE)
+    container = found.stdout.decode('ascii').strip()
+    require(found.returncode == 0 and re.fullmatch(r'[a-f0-9]{64}', container) is not None,
+            'unique installed workspace unavailable')
+    image_info = docker(context, ['inspect', '--format', '{{.Image}}', container], stdout=subprocess.PIPE)
+    image = image_info.stdout.decode('ascii').strip()
+    require(image_info.returncode == 0 and re.fullmatch(r'sha256:[a-f0-9]{64}', image) is not None,
+            'installed workspace image unavailable')
+    archive = subprocess.run(['git', 'archive', sha, 'app', 'scripts'], cwd=ROOT, stdout=subprocess.PIPE, check=False)
+    require(archive.returncode == 0 and 0 < len(archive.stdout) < 80 * 1024 * 1024,
+            'exact verified issuer implementation unavailable')
+    # Public statement and envelope only. The app never receives the signing key or Docker access.
+    publisher = docker(context, [
+        'run', '--rm', '-i', '--pull', 'never', '--network', 'none', '--read-only', '--user', '0:0',
+        '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges:true', '--tmpfs', '/source:rw,nosuid,nodev,size=96m',
+        '--env', 'PYTHONDONTWRITEBYTECODE=1',
+        '--mount', 'type=volume,source=' + volume + ',target=/run/kaori/issuer-authority,volume-nocopy',
+        '--entrypoint', 'sh', image, '-ec',
+        'tar xf - -C /source; cd /source; printf %s "$1" | base64 -d > approved.json; '
+        'printf %s "$2" | base64 -d > signed.json; '
+        'exec python -m scripts.devcontainer.issuer_receipt approved.json --install-signed signed.json',
+        'issuer-publisher', base64.b64encode(statement).decode('ascii'), base64.b64encode(envelope).decode('ascii'),
+    ], input=archive.stdout, stdout=subprocess.PIPE)
+    expected = 'ISSUER_RECEIPT_INSTALLED=' + hashlib.sha256(envelope).hexdigest()
+    require(publisher.returncode == 0 and publisher.stdout.decode('ascii').strip() == expected,
+            'installed issuer evidence readback did not match the signed envelope')
+    check = docker(context, [
+        'exec', '--user', '1000:1000', '--workdir', '/workspace/kaori', container, 'python', '-B', '-c',
+        'import json,sys; from datetime import UTC,datetime; '
+        'from app.access.scope_policy import CredentialIssuerScope; '
+        'from app.secrets_pki.issuer_authority import resolve_deployment_authority; '
+        'a=resolve_deployment_authority(CredentialIssuerScope(**json.loads(sys.argv[1])),now=datetime.now(UTC)); '
+        'print(a.evidence_ref if a else "")',
+        json.dumps(scope, sort_keys=True, separators=(',', ':')),
+    ], stdout=subprocess.PIPE)
+    require(check.returncode == 0 and check.stdout.decode('ascii').strip() == expected.split('=', 1)[1],
+            'KAORI did not verify the installed receipt through its read-only authority mount')
+    print('KAORI_ISSUER_DEPLOYMENT_EVIDENCE=VERIFIED')
+    return 0
+
+
 def main() -> int:
     context, socket_source, identity, sha = preflight()
     image = prepare_operator(context, sha)
@@ -417,6 +513,8 @@ if __name__ == '__main__':
             raise SystemExit(private_main(sys.argv[2], Path(sys.argv[3]), *sys.argv[4:]))
         if len(sys.argv) == 4 and sys.argv[1] == '--stage-issuer-root':
             raise SystemExit(stage_issuer_root(Path(sys.argv[2]), sys.argv[3]))
+        if len(sys.argv) == 3 and sys.argv[1] == '--publish-approved-issuer':
+            raise SystemExit(publish_approved_issuer(sys.argv[2]))
         if sys.argv[1:] == ['--check-ssh-approval']:
             raise SystemExit(check_ssh_approval())
         require(len(sys.argv) == 1, 'unsupported host entrypoint argument')

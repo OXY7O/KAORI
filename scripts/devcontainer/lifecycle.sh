@@ -1021,6 +1021,25 @@ print(f"CONFIG_WORKER_DRAIN=PASS {sys.argv[1]}/{sys.argv[1]}")
     [[ $# -eq 0 ]] || abort 'inventory publisher recovery takes no additional arguments'
     enroll_local_inventory_writer_with_recovery
     ;;
+  issuer-receipt-prepare)
+    [[ $# -eq 1 && "$1" =~ ^[1-9][0-9]{0,8}$ && "$(cat "$state/install-mode")" = native ]] ||
+      abort 'issuer receipt preparation requires an exact native target and connection ID'
+    require_same_source
+    verify_registration >&2
+    start_native_proxy native-checkpoint-proxy >&2
+    result=''
+    for attempt in {1..8}; do
+      require_running_native_proxy
+      if result=$("${compose[@]}" run --rm --no-deps -T native-issuer-receipt-prepare --prepare-approved "$1"); then
+        break
+      fi
+      result=''
+      sleep 1
+    done
+    [[ -n "$result" ]] || abort 'qualified current approved issuer evidence unavailable'
+    stop_native_proxy native-checkpoint-proxy >&2
+    printf '%s' "$result"
+    ;;
   native-checkpoint)
     [[ $# -eq 0 && "$(cat "$state/install-mode")" = native ]] ||
       abort 'native-checkpoint requires a completed native target'

@@ -15,6 +15,7 @@ import re
 import secrets
 import stat
 import sys
+from contextlib import redirect_stdout
 from dataclasses import asdict
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
@@ -231,12 +232,35 @@ def install_signed_deployment_evidence(signed: bytes, approved: bytes, directory
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('payload', type=Path, help='Completed unsigned deployment payload JSON')
+    parser.add_argument('payload', type=Path, nargs='?', help='Completed unsigned deployment payload JSON')
+    parser.add_argument('--prepare-approved', type=int, metavar='CONNECTION',
+                        help='Read a current approval and verified metadata inside the installer checkpoint job')
     parser.add_argument('--root-pin', type=Path, help='Independently approved root.pub (public hex only)')
     parser.add_argument('--signing-key', type=Path, help='Protected host-side deployment custody; never an app mount')
     parser.add_argument('--install-signed', type=Path, help='Signed envelope to stage on the installer authority mount')
     parser.add_argument('--signature', type=Path, help='Independent Ed25519 signature (hex only)')
     options = parser.parse_args()
+    if options.prepare_approved is not None:
+        if not 0 < options.prepare_approved < 10**9 or any(
+            getattr(options, name) is not None
+            for name in ('payload', 'root_pin', 'signing_key', 'install_signed', 'signature')
+        ):
+            parser.error('--prepare-approved requires only a qualified connection ID')
+        if os.getenv('KAORI_ISSUER_RECEIPT_PREPARATION') != '1' or os.getenv('APP_ENV') != 'development':
+            parser.error('--prepare-approved requires the isolated native issuer installer job')
+        try:
+            with redirect_stdout(sys.stderr):
+                from run import app
+
+                with app.app_context():
+                    result = prepare_approved_deployment_evidence(options.prepare_approved)
+        except Exception:
+            print('Current issuer approval or verified provider metadata unavailable.', file=sys.stderr)
+            return 1
+        sys.stdout.buffer.write(result)
+        return 0
+    if options.payload is None:
+        parser.error('supply a deployment payload')
     if options.install_signed is not None:
         if any(value is not None for value in (options.signing_key, options.root_pin, options.signature)):
             parser.error('--install-signed uses only the existing pin on the deployment authority mount')
