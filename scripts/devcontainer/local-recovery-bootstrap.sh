@@ -31,11 +31,15 @@ prove_local_install_recovery() {
 }
 
 enroll_local_inventory_writer_with_recovery() {
-  require_installed
-  require_clean
-  if [[ "$source_sha" != "$installed_sha" ]]; then
-    portable_editor_source_compatible "$installed_sha" "$source_sha" ||
-      abort 'enrollment requires exact installed or reviewed portable source'
+  local admission_source
+  if [[ -n "${KAORI_PORTABLE_PROJECT:-}" ]]; then
+    [[ "$project" = "$KAORI_PORTABLE_PROJECT" && "$project" =~ ^kaori-dev-fresh-vscode-[a-f0-9]{16}$ ]] ||
+      abort 'publisher recovery requires an exact portable target'
+    require_publisher_stage_source
+    admission_source="$installed_sha"
+  else
+    require_same_source
+    admission_source="$source_sha"
   fi
   [[ "$(cat "$state/install-mode")" = native && -t 0 && -t 1 && -t 2 && "$(id -u)" = 1000 ]] ||
     abort 'private terminal of the native local installer is required'
@@ -58,6 +62,13 @@ enroll_local_inventory_writer_with_recovery() {
     abort 'native local provider network differs'
   binding=$(sha256sum -- "$admission")
   binding=${binding%% *}
+  if [[ -n "${KAORI_PORTABLE_PROJECT:-}" ]]; then
+    local staged="$state/local-inventory-enrollment-staged"
+    [[ -f "$staged" && ! -L "$staged" && "$(stat -c %u:%a:%h "$staged")" = 1000:444:1 ]] &&
+      printf '%s %s %s %s %s
+' "$installed_sha" "$source_sha" "$cluster_id" "$image_id" "$binding" |
+      cmp -s - "$staged" || abort 'qualified portable publisher intake receipt required'
+  fi
   local verified="$state/local-inventory-enrollment-$binding.verified"
   [[ ! -e "$verified" && ! -L "$verified" ]] || abort 'exact enrollment already verified'
   confirm 'Enroll the independently approved inventory writer; no Publish or Apply'
@@ -72,7 +83,7 @@ enroll_local_inventory_writer_with_recovery() {
     --mount "type=bind,source=$state/public-ca.crt,target=/run/kaori/operator-ca.crt,readonly" \
     --mount "type=bind,source=$admission,target=/run/kaori/inventory-enrollment-admission.json,readonly" \
     -e APP_ENV=production -e "KAORI_LOCAL_RECOVERY_TARGET=$project" \
-    -e KAORI_NATIVE_INVENTORY_RECOVERY=1 -e KAORI_LOCAL_INVENTORY_RECOVERY=1 -e "APP_BUILD_SHA=$source_sha" \
+    -e KAORI_NATIVE_INVENTORY_RECOVERY=1 -e KAORI_LOCAL_INVENTORY_RECOVERY=1 -e "APP_BUILD_SHA=$admission_source" \
     -e "KAORI_NATIVE_RECOVERY_IMAGE=$image_id" -e INTEGRATION_OPENBAO_ALLOWED_ORIGINS=https://secret-store:8200 \
     -e INTEGRATION_OPENBAO_CA_BUNDLE=/run/kaori/operator-ca.crt \
     "$image_id" -B -m scripts.openbao_native_recovery recover-inventory-publisher "$cluster_id" ||

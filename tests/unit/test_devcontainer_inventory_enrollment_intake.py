@@ -57,3 +57,18 @@ def test_host_publisher_stage_uses_stdin_without_tty_or_egress():
     assert args[args.index('--network') + 1] == 'none'
     assert '--interactive' in args and '--tty' not in args
     assert args[-1] == 'publisher-stage'
+
+
+def test_portable_recovery_stays_interactive_and_uses_existing_scoped_runner():
+    import runpy
+
+    host = runpy.run_path(str(ROOT / '.devcontainer/initialize-portable.py'))
+    args = host['operator_args']('/var/run/docker.sock', 'a' * 64, 'operator:sha', 'publisher-recover')
+    assert '--interactive' in args and '--tty' in args
+    assert args[-1] == 'publisher-recover'
+    runner = (ROOT / 'scripts/devcontainer/local-recovery-bootstrap.sh').read_text()
+    section = runner.split('enroll_local_inventory_writer_with_recovery() {', 1)[1].split('\n}', 1)[0]
+    assert 'require_publisher_stage_source' in section
+    assert ('APP_BUILD_SHA=$admission_source' in section and 'admission_source="$installed_sha"' in section)
+    assert section.index('qualified portable publisher intake receipt') < section.index("confirm 'Enroll")
+    assert 'readonly' in section and 'recover-inventory-publisher' in section

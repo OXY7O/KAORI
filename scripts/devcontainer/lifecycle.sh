@@ -1037,7 +1037,7 @@ print(f"CONFIG_WORKER_DRAIN=PASS {sys.argv[1]}/{sys.argv[1]}")
       printf '%s %s\n' "$installed_sha" "$cluster_id" | cmp -s - "$recovery" ||
       abort 'independent recovery receipt required'
     admission="$state/local-inventory-enrollment-admission.json"
-    for marker in "$admission" "$state/local-inventory-enrollment.pending"; do
+    for marker in "$admission" "$state/local-inventory-enrollment-staged" "$state/local-inventory-enrollment.pending"; do
       [[ ! -e "$marker" && ! -L "$marker" ]] || abort 'preserve existing publisher intake or pending operation'
     done
     verify_native_ready >&2
@@ -1048,13 +1048,19 @@ print(f"CONFIG_WORKER_DRAIN=PASS {sys.argv[1]}/{sys.argv[1]}")
     [[ "$workspace_image" =~ ^sha256:[a-f0-9]{64}$ ]] || abort 'exact workspace image required'
     (
       temp=$(mktemp "$state/.publisher-intake.XXXXXXXX")
-      trap 'rm -f -- "$temp"' EXIT
+      stamp=$(mktemp "$state/.publisher-stage-receipt.XXXXXXXX")
+      trap 'rm -f -- "$temp" "$stamp"' EXIT
       "${compose[@]}" exec -T -u vscode -e APP_ENV=development -e FLASK_SKIP_DOTENV=1 workspace \
         python -m scripts.devcontainer.inventory_enrollment_intake --target "$project" \
         --source "$installed_sha" --image "$workspace_image" --cluster "$cluster_id" <&7 7<&- > "$temp"
       [[ -s "$temp" && "$(stat -c %s "$temp")" -le 32768 ]] || abort 'verified publisher intake unavailable'
-      chmod 0444 "$temp"
+      binding=$(sha256sum -- "$temp")
+      printf '%s %s %s %s %s
+' "$installed_sha" "$source_sha" "$cluster_id" "$workspace_image" "${binding%% *}" > "$stamp"
+      chmod 0444 "$temp" "$stamp"
       ln -T -- "$temp" "$admission" || abort 'publisher intake already exists'
+      ln -T -- "$stamp" "$state/local-inventory-enrollment-staged" ||
+        abort 'publisher staging receipt not recorded; preserve intake'
     )
     printf '%s\n' 'LOCAL_INVENTORY_PUBLISHER_INTAKE_STAGED=PASS; no enrollment or publication performed.'
     ;;

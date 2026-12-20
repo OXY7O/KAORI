@@ -129,7 +129,7 @@ publisher_tooling_source_compatible() {
   while IFS= read -r path; do
     case "$path" in
       .devcontainer/initialize-portable.py|.devcontainer/portable-operator.sh|\
-      scripts/devcontainer/fresh-common.sh|scripts/devcontainer/lifecycle.sh|\
+      scripts/devcontainer/fresh-common.sh|scripts/devcontainer/lifecycle.sh|scripts/devcontainer/local-recovery-bootstrap.sh|\
       scripts/devcontainer/inventory_enrollment_candidate.py|scripts/devcontainer/inventory_enrollment_decision.py|\
       scripts/devcontainer/inventory_enrollment_intake.py|scripts/devcontainer/inventory_publisher_identity.py|\
       scripts/devcontainer/inventory_publisher_deployment_review.py|\

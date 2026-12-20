@@ -253,3 +253,11 @@ to candidate preparation; the private half remains in protected deployment
 custody, is not mounted into KAORI or the automation worker, and must be
 delivered separately to the dedicated publisher at activation. Repeating
 preparation reuses the exact same identity and rejects mismatched files.
+
+The portable installer option `--recover-inventory-publisher` is a separate
+private-terminal step for the OpenBao recovery custodian. It requires the
+original recovery proof and a staging receipt tied to the intake checksum,
+installed source, exact tooling revision, provider cluster, and workspace
+image. The scoped one-shot recovery job checks the intake before requesting
+the recovery password or shares. Its verified receipt does not activate the
+writer or publish inventory.
