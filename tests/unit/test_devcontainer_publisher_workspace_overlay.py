@@ -224,7 +224,26 @@ def test_local_https_projection_restores_inventory_review_but_not_remote_executi
     )
     assert '      KAORI_LOCAL_AUTOMATION_SECURITY_REVIEW: "1"' in result
     assert '      KAORI_LOCAL_REMOTE_PREFLIGHT_REVIEW: "0"' in result
+    assert '      KAORI_LOCAL_INVENTORY_PARSER_REVIEW: "1"' in result
     read_only = portable_docker.render_publisher_workspace_base(
         _workspace(), checkout=CHECKOUT, target=TARGET, image=IMAGE,
     )
     assert 'KAORI_LOCAL_AUTOMATION_SECURITY_REVIEW' not in read_only
+
+
+def test_inventory_parser_worker_is_local_only_and_cannot_run_automation():
+    from pathlib import Path
+
+    import yaml
+
+    compose = Path(__file__).resolve().parents[2] / '.devcontainer' / 'compose.fresh-native.yml'
+    # Loader is only checking static keys; Compose applies its merge tags at runtime.
+    services = yaml.safe_load(compose.read_text().replace('!override', '').replace('!reset', ''))['services']
+    worker = services['automation-worker']
+    assert worker['profiles'] == ['local-automation']
+    assert worker['environment']['KAORI_LOCAL_INVENTORY_PARSER_REVIEW'] == '1'
+    assert worker['environment']['AUTOMATION_EXECUTION_ENABLED'] == 'false'
+    assert all(
+        'KAORI_LOCAL_INVENTORY_PARSER_REVIEW' not in (service.get('environment') or {})
+        for name, service in services.items() if name != 'automation-worker'
+    )

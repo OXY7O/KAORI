@@ -211,6 +211,7 @@ services:
       APP_ENV: development
       HOME: /tmp
       AUTOMATION_EXECUTION_ENABLED: "false"
+      KAORI_LOCAL_INVENTORY_PARSER_REVIEW: "1"
       WAIT_FOR_DB: "true"
     volumes:
       - *flask-signing

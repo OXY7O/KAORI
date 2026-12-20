@@ -607,6 +607,7 @@ def render_publisher_workspace_base(
             '    environment:\n'
             '      KAORI_LOCAL_REVIEW_IMMUTABLE: "1"\n'
             '      KAORI_LOCAL_AUTOMATION_SECURITY_REVIEW: "1"\n'
+            '      KAORI_LOCAL_INVENTORY_PARSER_REVIEW: "1"\n'
             '      KAORI_LOCAL_REMOTE_PREFLIGHT_REVIEW: "0"\n'
             '      KAORI_LOCAL_DEV_RELOAD: "0"\n'
             '      FLASK_DEBUG: "0"\n'
