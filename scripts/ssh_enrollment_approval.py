@@ -105,8 +105,14 @@ def make_enrollment_payload(
     trust: ApprovalTrust,
     now: datetime,
     local: bool = False,
+    review_expires_at: datetime | None = None,
 ) -> bytes:
     try:
+        deadline = now + timedelta(minutes=5)
+        if review_expires_at is not None:
+            if not local or review_expires_at.utcoffset() != timedelta(0) or review_expires_at <= now:
+                raise _deny()
+            deadline = min(deadline, review_expires_at)
         if not isinstance(public_credential, bytes) or not 0 < len(public_credential) <= 4096:
             raise _deny()
         raw = public_credential.strip()
@@ -132,7 +138,7 @@ def make_enrollment_payload(
                 'requester': trust.requester,
                 'checker': trust.checker,
                 'issued_at': now.isoformat(),
-                'expires_at': (now + timedelta(minutes=5)).isoformat(),
+                'expires_at': deadline.isoformat(),
             }
         )
         _statement(

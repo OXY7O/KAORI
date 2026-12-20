@@ -159,19 +159,25 @@ def prepare_operator(context: str, sha: str) -> str:
 
 def operator_args(
     socket_source: str, identity: str, image: str, action: str, connection: str | None = None,
+    *, workspace_image: str | None = None,
 ) -> list[str]:
     require(re.fullmatch(r'[a-f0-9]{64}', identity) is not None and
-            action in {'observe', 'install', 'start', 'ssh-check', 'issuer-prepare', 'publisher-stage', 'publisher-recover'},
+            action in {'observe', 'install', 'start', 'ssh-check', 'issuer-prepare', 'publisher-stage', 'publisher-recover', 'publisher-web-switch'},
             'invalid portable action')
     require(
         (connection is None and action != 'issuer-prepare') or (
             action == 'issuer-prepare' and connection is not None and re.fullmatch(r'[1-9][0-9]{0,8}', connection)
         ), 'invalid portable issuer connection',
     )
+    require(
+        (action == 'publisher-web-switch') == (workspace_image is not None)
+        and (workspace_image is None or re.fullmatch(r'sha256:[a-f0-9]{64}', workspace_image) is not None),
+        'exact publisher workspace image required',
+    )
     project = 'kaori-dev-fresh-vscode-' + identity[:16]
     # BuildKit can request registry tokens from the Docker client session.
     # Only interactive lifecycle operations need that client egress.
-    network = 'none' if action in {'observe', 'ssh-check', 'publisher-stage'} else 'bridge'
+    network = 'none' if action in {'observe', 'ssh-check', 'publisher-stage', 'publisher-web-switch'} else 'bridge'
     args = ['run', '--rm', '--name', 'kaori-portable-operator-' + identity[:16], '--network', network,
             '--cap-drop', 'ALL', '--cap-add', 'CHOWN', '--cap-add', 'DAC_OVERRIDE',
             '--cap-add', 'SETUID', '--cap-add', 'SETGID',
@@ -180,11 +186,12 @@ def operator_args(
             '--mount', 'type=bind,source=' + str(ROOT) + ',target=/workspace/kaori',
             '--mount', 'type=bind,source=' + socket_source + ',target=/var/run/docker.sock',
             '--mount', 'type=volume,source=' + STATE_VOLUME + ',target=/home/vscode/.kaori-dev/fresh,volume-nocopy']
-    if action in {'install', 'start', 'publisher-recover'}:
+    if action in {'install', 'start', 'publisher-recover', 'publisher-web-switch'}:
         args.extend(['--interactive', '--tty'])
     elif action == 'publisher-stage':
         args.append('--interactive')
-    return [*args, image, project, identity, action, *([connection] if connection is not None else [])]
+    selector = connection or workspace_image
+    return [*args, image, project, identity, action, *([selector] if selector else [])]
 
 
 def private_terminal(command: list[str]) -> None:
@@ -535,6 +542,19 @@ if __name__ == '__main__':
             action = 'publisher-recover' if recovery else 'publisher-stage'
             args = operator_args(socket_source, identity, image, action)
             raise SystemExit(docker(context, args, **({} if recovery else {'input': payload})).returncode)
+        if len(sys.argv) == 3 and sys.argv[1] == '--switch-inventory-publisher-workspace':
+            candidate = sys.argv[2]
+            require(re.fullmatch(r'sha256:[a-f0-9]{64}', candidate) is not None, 'exact publisher workspace image required')
+            require(all(stream.isatty() for stream in (sys.stdin, sys.stdout, sys.stderr)),
+                    'confirm publisher workspace switch in a separate private terminal')
+            context, socket_source, identity, sha = preflight()
+            existing = docker(context, ['volume', 'inspect', '--format', '{{index .Labels "io.kaori.role"}}',
+                                        STATE_VOLUME], capture_output=True, text=True)
+            require(existing.returncode == 0 and existing.stdout.strip() == VOLUME_LABEL.split('=', 1)[1],
+                    'existing portable state volume is required')
+            operator = prepare_operator(context, sha)
+            args = operator_args(socket_source, identity, operator, 'publisher-web-switch', workspace_image=candidate)
+            raise SystemExit(docker(context, args).returncode)
         if sys.argv[1:] == ['--check-ssh-approval']:
             raise SystemExit(check_ssh_approval())
         require(len(sys.argv) == 1, 'unsupported host entrypoint argument')

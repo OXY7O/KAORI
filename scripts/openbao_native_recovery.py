@@ -41,10 +41,12 @@ from app.integrations.secrets_management.secrets_pki.providers.openbao.qualifica
 
 if TYPE_CHECKING:
     from app.bootstrap.ssh_credential_enrollment import SSHEnrollmentReceipt
+    from scripts.ssh_metadata_delegation import MetadataDelegation
     from scripts.ssh_native_enrollment import SSHRecoveryIntake
 
 _INVENTORY_RECOVERY_ACTION = 'recover-inventory-publisher'
 _SSH_RECOVERY_ACTION = 'recover-ssh-enrollment'
+_SSH_METADATA_ACTION = 'delegate-ssh-metadata'
 _INVENTORY_RECOVERY_INTAKE = '/run/kaori/inventory-enrollment-admission.json'
 
 
@@ -840,11 +842,18 @@ def prove_quorum(
     prepared_shares: tuple[bytes, ...] | None = None,
     inventory_enrollment: InventoryRecoveryAdmission | None = None,
     ssh_enrollment: SSHRecoveryIntake | None = None,
+    ssh_metadata: MetadataDelegation | None = None,
 ) -> SSHEnrollmentReceipt | None:
     """Generate, perform the fixed admitted operation, then retire root."""
     require(startup_references is None or certificate_fingerprints is None)
     require(external_source is None or startup_references is not None)
     require(not negative_proof or certificate_fingerprints is not None)
+    if ssh_metadata is not None:
+        require(
+            verify_identity and ssh_enrollment is None and inventory_enrollment is None
+            and startup_references is None and certificate_fingerprints is None
+            and ssh_metadata.expected.cluster_id == cluster_id
+        )
     if ssh_enrollment is not None:
         require(
             verify_identity
@@ -939,6 +948,8 @@ def prove_quorum(
             inventory_enrollment.enroll(transport, generated)
         if ssh_enrollment is not None:
             ssh_receipt = ssh_enrollment.enroll(transport, generated)
+        if ssh_metadata is not None:
+            ssh_metadata.enroll(transport, generated)
         retiring = generated
         generated = None
         revoke(transport, retiring)
@@ -1009,10 +1020,12 @@ def recovery_target(server: str, local: str, action: str, *, local_ssh: bool = F
             and re.fullmatch(r'kaori-dev-fresh-[a-z0-9][a-z0-9-]{0,23}', local)
             and (
                 action in {'enroll-installer-stdin', 'verify-install-recovery', _INVENTORY_RECOVERY_ACTION}
-                or (action == _SSH_RECOVERY_ACTION and local_ssh)
+                or (action in (_SSH_RECOVERY_ACTION, _SSH_METADATA_ACTION) and local_ssh)
             )
         ):
             return local
+        return None
+    if action == _SSH_METADATA_ACTION:
         return None
     if re.fullmatch(r'kaori-app-[a-z0-9]+(?:-[a-z0-9]+)*', server):
         if action in (_INVENTORY_RECOVERY_ACTION, _SSH_RECOVERY_ACTION) and not server.startswith('kaori-app-uat-'):
@@ -1024,7 +1037,7 @@ def recovery_target(server: str, local: str, action: str, *, local_ssh: bool = F
 def main() -> None:
     stage = 'recovery command validation'
     try:
-        require(len(sys.argv) in (3, 7, 8, 9))
+        require(len(sys.argv) in (3, 4, 7, 8, 9))
         action, cluster_id = sys.argv[1:3]
         requested_action = action
         install_proof = action == 'verify-install-recovery'
@@ -1044,6 +1057,7 @@ def main() -> None:
                 'recover-certificates-negative',
                 _INVENTORY_RECOVERY_ACTION,
                 _SSH_RECOVERY_ACTION,
+                _SSH_METADATA_ACTION,
             )
         )
         require(
@@ -1055,7 +1069,7 @@ def main() -> None:
                 if action == 'recover-startup'
                 else 7
                 if action in ('recover-certificates', 'recover-certificates-negative')
-                else 3
+                else 4 if action == _SSH_METADATA_ACTION else 3
             )
         )
         external_source = sys.argv[3] if action == 'recover-external-startup' else None
@@ -1136,6 +1150,13 @@ def main() -> None:
         _require_current_cluster(transport, cluster_id=cluster_id)
         enrollment = inventory_recovery_admission(target, cluster_id) if action == _INVENTORY_RECOVERY_ACTION else None
         ssh_enrollment = ssh_recovery_admission(target, cluster_id) if action == _SSH_RECOVERY_ACTION else None
+        ssh_metadata = None
+        if action == _SSH_METADATA_ACTION:
+            from scripts.ssh_metadata_delegation import from_verified_receipt
+
+            require(bool(local_target) and os.geteuid() == 1000
+                    and os.getenv('KAORI_LOCAL_SSH_METADATA_RECOVERY') == '1')
+            ssh_metadata = from_verified_receipt(cluster_id, sys.argv[3])
         ssh_receipt = None
 
         if references is not None:
@@ -1158,6 +1179,7 @@ def main() -> None:
             'recover-certificates-negative',
             _INVENTORY_RECOVERY_ACTION,
             _SSH_RECOVERY_ACTION,
+            _SSH_METADATA_ACTION,
         ):
             stage = 'independent recovery confirmation'
             confirmation = (
@@ -1176,6 +1198,8 @@ def main() -> None:
                 confirm_recovery_input(
                     'ENROLL-SSH', f'Enroll only SSH record {preview.scope.record_id}; no host access. {message}'
                 )
+            elif ssh_metadata is not None:
+                confirm_recovery_input('READ-SSH-METADATA', 'Delegate metadata only, never key material. ' + message)
             elif install_proof:
                 print(message, flush=True)
             else:
@@ -1207,6 +1231,7 @@ def main() -> None:
                 'recover-certificates-negative',
                 _INVENTORY_RECOVERY_ACTION,
                 _SSH_RECOVERY_ACTION,
+                _SSH_METADATA_ACTION,
             ):
                 stage = 'three-share recovery proof'
                 require(prepared_shares is not None)
@@ -1223,12 +1248,15 @@ def main() -> None:
                     **({'negative_proof': True} if negative_proof else {}),
                     **({'inventory_enrollment': enrollment} if enrollment is not None else {}),
                     **({'ssh_enrollment': ssh_enrollment} if ssh_enrollment is not None else {}),
+                    **({'ssh_metadata': ssh_metadata} if ssh_metadata is not None else {}),
                 )
         finally:
             revoke(transport, token)
         if ssh_enrollment is not None:
             require(ssh_receipt is not None)
             ssh_enrollment.write_recovery_readback(ssh_receipt)
+        if ssh_metadata is not None:
+            ssh_metadata.write_handoff()
         if install_proof and os.getenv('KAORI_TECHNICAL_OUTPUT') == '0':
             print('Recovery verification completed.')
             return
@@ -1239,6 +1267,7 @@ def main() -> None:
                 'verify-recovery': 'NATIVE_RECOVERY_IDENTITY=PASS; metadata only',
                 _INVENTORY_RECOVERY_ACTION: 'NATIVE_RECOVERY_INVENTORY_ENROLLMENT=PASS; tokens retired; no publish',
                 _SSH_RECOVERY_ACTION: 'NATIVE_RECOVERY_SSH_ENROLLMENT=PASS; temporary authority retired; no SSH',
+                _SSH_METADATA_ACTION: 'NATIVE_SSH_METADATA_DELEGATION=PASS; no credential data access',
                 'recover-startup': 'NATIVE_INDEPENDENT_STARTUP_RECOVERY=PASS; five exact envelopes; tokens retired',
                 'recover-external-startup': 'NATIVE_EXTERNAL_STARTUP_RECOVERY=PASS; five exact envelopes; tokens retired',
                 'recover-certificates': 'NATIVE_CERTIFICATE_REPLACEMENT=PASS; login qualification pending',

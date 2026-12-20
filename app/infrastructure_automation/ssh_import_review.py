@@ -119,7 +119,12 @@ def ssh_import_review_status(connection_id: int, *, actor_id: int) -> str | None
             or event.actor_user_id != (reviewer.id if event.action == _APPROVED else maker.id)
         ):
             return None
-        require_reviewable(data, actor=reviewer.id, cluster=cluster, source=source, now=datetime.now(UTC))
+        now = datetime.now(UTC)
+        expires = _expiry(data)
+        if maker.id == reviewer.id or data.get('cluster') != cluster or data.get('source') != source:
+            return None
+        if now >= expires:
+            return 'expired'
     except (ImportReviewDenied, KeyError):
         return None
     return 'approved' if event.action == _APPROVED else 'pending'

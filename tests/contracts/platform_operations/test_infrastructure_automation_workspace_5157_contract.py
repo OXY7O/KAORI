@@ -1141,6 +1141,8 @@ def test_inventory_publication_status_modal_is_evidence_only(monkeypatch):
         lambda selected: SimpleNamespace(state='not_recorded', parser_verified=False),
         raising=False,
     )
+    monkeypatch.setattr(plan_routes, '_current_publish_fingerprint', lambda *args: 'a' * 64)
+    monkeypatch.setattr(plan_routes.inventory_publication_handoff, 'for_review', lambda **kwargs: None)
     assert hasattr(plan_routes, 'inventory_publication_status')
     handler = unwrap(plan_routes.inventory_publication_status)
     assert 'POST' not in next(
@@ -1154,3 +1156,18 @@ def test_inventory_publication_status_modal_is_evidence_only(monkeypatch):
     assert 'Separate publication authority required' in html
     assert '<form' not in html and 'hx-post' not in html
     assert '10.233.' not in html
+
+
+def test_reviewed_inventory_opens_read_only_publication_status():
+    app = create_app('testing')
+    with app.test_request_context():
+        context = dict(connection_id=11, inventory_check_modal=True, preview={'control_planes': 1, 'workers': 2})
+        template = 'infrastructure_automation/_inventory_check_content.html'
+        reviewed = render_template(template, review_status='reviewed', **context)
+        pending = render_template(template, review_status='pending', **context)
+    assert 'Open Publication Status' in reviewed
+    assert 'data-kaori-dialog-transition' in reviewed
+    assert 'hx-target="#automation-inventory-publication-status-content-11"' in reviewed
+    assert 'hx-get=' in reviewed
+    assert '>Publish Inventory<' not in reviewed
+    assert 'Open Publication Status' not in pending

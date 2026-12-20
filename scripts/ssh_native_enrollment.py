@@ -352,24 +352,36 @@ def main() -> None:
         if len(sys.argv) == 6 and sys.argv[1] == 'check-local':
             check_local(*sys.argv[2:])
             return
-        if (
-            len(sys.argv) not in (6, 7)
-            or not _installer_operator()
-            or os.getenv('APP_ENV') != 'production'
-            or os.getenv('KAORI_SERVER_NATIVE_TARGET') != sys.argv[2]
-        ):
+        if len(sys.argv) not in (6, 7) or os.getenv('APP_ENV') != 'production':
             raise _deny()
         action, target, source, image, cluster = sys.argv[1:6]
-        if (action, len(sys.argv)) not in (('check', 6), ('enroll', 7)):
+        local = action == 'enroll-local'
+        if local:
+            # This is a dedicated installer job, not a web/application role.
+            if (
+                len(sys.argv) != 7
+                or os.geteuid() != 1000
+                or re.fullmatch(r'kaori-dev-fresh-vscode-[a-f0-9]{16}', target) is None
+                or os.getenv('KAORI_LOCAL_SSH_ENROLLMENT') != '1'
+                or os.getenv('KAORI_LOCAL_RECOVERY_TARGET') != target
+                or os.getenv('KAORI_SERVER_NATIVE_TARGET')
+                or os.getenv('KAORI_LOCAL_SSH_APPROVAL_CHECK')
+            ):
+                raise _deny()
+        elif (
+            (action, len(sys.argv)) not in (('check', 6), ('enroll', 7))
+            or not _installer_operator()
+            or os.getenv('KAORI_SERVER_NATIVE_TARGET') != target
+        ):
             raise _deny()
 
-        review, digest = read_bound_intake(target, source, image, cluster)
+        review, digest = read_bound_intake(target, source, image, cluster, local=local)
         if action == 'check':
             print(f'{review.scope.record_id} {digest} {review.mode}')
             return
         if not hmac.compare_digest(digest, sys.argv[6]):
             raise _deny()
-        issuer_token = read_private_file(_BASE / 'issuer-token', 4097).decode('ascii').removesuffix('\n')
+        issuer_token = read_private_file(_BASE / 'issuer-token', 4097, read_only=local).decode('ascii').removesuffix('\n')
         transport = KV2HTTPTransport(
             endpoint=enrollment.native.ENDPOINT,
             policy=KV2TransportPolicy(
@@ -380,7 +392,7 @@ def main() -> None:
         )
 
         def current() -> bool:
-            return read_bound_intake(target, source, image, cluster) == (review, digest)
+            return read_bound_intake(target, source, image, cluster, local=local) == (review, digest)
 
         def enroll(writer: str, verifier: str) -> enrollment.SSHEnrollmentReceipt:
             return run_approved_enrollment(
@@ -389,6 +401,7 @@ def main() -> None:
                 writer=writer,
                 verifier=verifier,
                 current=current,
+                read_only=local,
             )
 
         result = issuance.with_issued_task_tokens(

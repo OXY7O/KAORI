@@ -103,6 +103,15 @@ require_clean() {
 }
 
 require_installed() {
+  if [[ -e "$state/publisher-web-switch.pending" || -L "$state/publisher-web-switch.pending" ]]; then
+    abort 'incomplete publisher workspace switch; preserve target and inspect before any recreation'
+  fi
+  if [[ -e "$state/publisher-web-switch.verified" || -L "$state/publisher-web-switch.verified" ]]; then
+    case "$action" in
+      doctor|inventory-publisher-stage|inventory-publisher-recovery) ;;
+      *) abort 'immutable publisher workspace is managed by its separate installer lifecycle' ;;
+    esac
+  fi
   [[ ! -e "$state/upgrade-pending" && ! -e "$state/native-restore-pending" ]] ||
     abort 'incomplete upgrade or recovery; inspect paired checkpoint before activation'
   if [[ "$action" != config-rollback ]]; then
@@ -188,6 +197,28 @@ verify_peer_inactive() {
     [[ -z "$running" ]] ||
       abort "same-cluster peer target $peer is running; stop it before activating $project"
   done
+}
+
+verify_ready_publisher_workspace() {
+  local expected="$1" id info attempt
+  for attempt in {1..20}; do
+    id=$(docker_local ps --no-trunc -q --filter "label=com.docker.compose.project=$project" \
+      --filter 'label=com.docker.compose.service=workspace') || return 1
+    if [[ "$id" =~ ^[a-f0-9]{64}$ ]]; then
+      info=$(docker_local inspect --format '{{.Image}} {{.HostConfig.ReadonlyRootfs}}' "$id") || return 1
+      [[ "$info" = "$expected true" ]] || return 1
+      docker_local inspect --format '{{range .Mounts}}{{println .Destination}}{{end}}' "$id" |
+        awk '$0=="/workspace/kaori"{bad=1} END{exit bad}' || return 1
+      if docker_local exec -u 1000 "$id" python -B -c '
+import ssl, urllib.request
+context = ssl.create_default_context(cafile="/run/kaori/local-review/localhost.crt")
+with urllib.request.urlopen("https://localhost:5000/auth/login", context=context, timeout=2) as reply:
+    assert reply.status == 200
+' >/dev/null 2>&1; then return 0; fi
+    fi
+    sleep 1
+  done
+  return 1
 }
 
 verify_native_ready() {
@@ -1024,6 +1055,59 @@ print(f"CONFIG_WORKER_DRAIN=PASS {sys.argv[1]}/{sys.argv[1]}")
     [[ $# -eq 0 ]] || abort 'SSH approval precheck takes no additional arguments'
     check_local_ssh_enrollment
     ;;
+  inventory-publisher-workspace-switch)
+    [[ $# = 1 && "$1" =~ ^sha256:[a-f0-9]{64}$ && -t 0 && -t 1 && -t 2 &&
+       "$project" = "${KAORI_PORTABLE_PROJECT:-}" && "$project" =~ ^kaori-dev-fresh-vscode-[a-f0-9]{16}$ ]] ||
+      abort 'portable native installer and private target confirmation required'
+    candidate="$1"
+    require_publisher_stage_source
+    [[ -z "$(git -C "$root" ls-files --others --exclude-standard -- app scripts)" ]] ||
+      abort 'publisher workspace requires exact application and installer source'
+    [[ "$(cat "$state/install-mode")" = native ]] || abort 'native target required'
+    recovery="$state/native-local-recovery-verified"
+    [[ -f "$recovery" && ! -L "$recovery" && "$(stat -c %u:%a:%h "$recovery")" = 1000:600:1 ]] &&
+      printf '%s %s\n' "$installed_sha" "$cluster_id" | cmp -s - "$recovery" ||
+      abort 'independent recovery receipt required'
+    require_checkpoint_publisher_inactive
+    verify_native_ready >&2
+    for marker in "$state/local-inventory-enrollment-admission.json" "$state/local-inventory-enrollment-staged" \
+      "$state/local-inventory-enrollment.pending"; do
+      [[ ! -e "$marker" && ! -L "$marker" ]] || abort 'preserve existing publisher enrollment state'
+    done
+    metadata=$(docker_local image inspect --format '{{.Id}} {{index .Config.Labels "org.opencontainers.image.revision"}}' \
+      "$candidate") || abort 'candidate image unavailable'
+    [[ "$metadata" = "$candidate $source_sha" ]] || abort 'candidate image does not identify admitted installer source'
+    previous=$("${compose[@]}" exec -T -u vscode workspace openssl x509 -in \
+      /home/vscode/.config/kaori/dev-tls/localhost.crt -noout -fingerprint -sha256) ||
+      abort 'existing HTTPS certificate unavailable'
+    [[ "$previous" =~ ^sha256[[:space:]]Fingerprint=[A-F0-9:]{95}$ ]] ||
+      abort 'cannot identify existing HTTPS certificate'
+    staged=$(docker_local run --rm --network none --pull never --read-only --user 1000:1000 \
+      --cap-drop ALL --security-opt no-new-privileges --entrypoint python \
+      --mount "type=bind,source=$state/publisher-web-review,destination=/run/kaori/local-review,readonly" \
+      "$candidate" -B -c '
+import runpy, subprocess
+from pathlib import Path
+loader = runpy.run_path(".vscode/automation-review.py")
+cert, _, _ = loader["load_immutable_review_bundle"](Path("/run/kaori/local-review"))
+print(subprocess.check_output(["openssl","x509","-in",str(cert),"-noout","-fingerprint","-sha256"],text=True).strip())
+') || abort 'protected HTTPS and OpenBao scope could not be verified'
+    [[ "$previous" = "$staged" ]] || abort 'protected HTTPS certificate differs from current workspace'
+    "${compose[@]}" publisher-workspace-plan "$candidate" >/dev/null
+    confirm 'Switch only the local web workspace to the admitted image; preserve existing volumes'
+    pending="$state/publisher-web-switch.pending"
+    (umask 077; set -o noclobber; printf '%s %s %s %s\n' "$installed_sha" "$source_sha" "$cluster_id" "$candidate" > "$pending") ||
+      abort 'could not record exclusive workspace switch'
+    "${compose[@]}" publisher-workspace-switch "$candidate" "$source_sha" ||
+      abort 'workspace switch incomplete; retain pending receipt and inspect'
+    verify_ready_publisher_workspace "$candidate" ||
+      abort 'HTTPS workspace failed verification; retain pending receipt and inspect'
+    ln -T -- "$pending" "$state/publisher-web-switch.verified" ||
+      abort 'workspace ready but verification receipt could not be recorded'
+    rm -- "$pending"
+    printf '%s\n' 'Publisher workspace HTTPS verified; no enrollment or publication performed.'
+    ;;
+
   inventory-publisher-stage)
     [[ $# -eq 0 && "$project" = "${KAORI_PORTABLE_PROJECT:-}" && "$project" =~ ^kaori-dev-fresh-vscode-[a-f0-9]{16}$ ]] ||
       abort 'portable native installer required for publisher staging'

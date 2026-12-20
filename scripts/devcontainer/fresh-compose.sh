@@ -20,8 +20,27 @@ port=$(cat "$state/web-port")
 # Never inherit the internal projection flag from the caller.
 unset KAORI_PORTABLE_EDITOR
 if [[ "$1" = editor-config ]]; then
+  for marker in "$state/publisher-web-switch.pending" "$state/publisher-web-switch.verified"; do
+    [[ ! -e "$marker" && ! -L "$marker" ]] || abort 'preserve separately managed publisher workspace'
+  done
   [[ $# = 1 && -n "${KAORI_PORTABLE_PROJECT:-}" ]] || abort 'portable editor projection requires operator'
   export KAORI_PORTABLE_EDITOR=1
+  set -- config --no-env-resolution --format json
+fi
+unset KAORI_PORTABLE_PUBLISHER_PLAN KAORI_PORTABLE_PUBLISHER_SWITCH
+if [[ "$1" = publisher-workspace-switch ]]; then
+  [[ $# = 3 && "${KAORI_PORTABLE_PROJECT:-}" = "$project" && "$2" =~ ^sha256:[a-f0-9]{64}$ &&
+     "$3" =~ ^[a-f0-9]{40}$ ]] || abort 'bound portable operator and exact image/source required'
+  [[ "$(readlink -- "/proc/$$/fd/8")" = "$HOME/.kaori-dev/fresh/lifecycle.lock" &&
+     "$(readlink -- "/proc/$$/fd/9")" = "$state/lifecycle.lock" ]] &&
+    flock -n 8 && flock -n 9 || abort 'bound lifecycle locks required for publisher workspace switch'
+  export KAORI_PORTABLE_PUBLISHER_SWITCH="$2:$3"
+  set -- up -d --no-deps --no-build --pull never --force-recreate workspace
+fi
+if [[ "$1" = publisher-workspace-plan ]]; then
+  [[ $# = 2 && -n "${KAORI_PORTABLE_PROJECT:-}" && "$2" =~ ^sha256:[a-f0-9]{64}$ ]] ||
+    abort 'bound portable operator and exact image required'
+  export KAORI_PORTABLE_PUBLISHER_PLAN="$2"
   set -- config --no-env-resolution --format json
 fi
 # Recovery operator overlay is selected only for the two bootstrap actions.
@@ -65,7 +84,7 @@ case "$1" in
     ;;
   *) abort 'use a target-scoped command; no global flags or destructive teardown' ;;
 esac
-if [[ "$1" = config && "${KAORI_PORTABLE_EDITOR:-}" != 1 && ( $# -ne 2 || "$2" != --quiet ) ]]; then
+if [[ "$1" = config && "${KAORI_PORTABLE_EDITOR:-}" != 1 && -z "${KAORI_PORTABLE_PUBLISHER_PLAN:-}" && ( $# -ne 2 || "$2" != --quiet ) ]]; then
   abort 'config is allowed only with --quiet; resolved ENV contains credentials'
 fi
 # Global target flags are excluded by the command allowlist. Only inspect

@@ -1140,6 +1140,19 @@ def test_portable_ssh_precheck_is_noninteractive_and_offline():
         HOST['operator_args']('/var/run/docker.sock', 'a' * 64, 'operator:sha', 'ssh-recover')
 
 
+
+def test_portable_ssh_check_reads_installed_archive_without_cleaning_worktree():
+    script = (ROOT / 'scripts/devcontainer/local-recovery-bootstrap.sh').read_text()
+    check = script.split('check_local_ssh_enrollment() (', 1)[1]
+    assert check.index('if [[ "$portable_check" != true ]]') < check.index('  [[ "$(id -u)"')
+    guarded = check.split('if [[ "$portable_check" != true ]]', 1)[1].split('  fi', 1)[0]
+    assert 'require_clean' in guarded
+    assert 'ls-files --others' in guarded
+    assert 'archive "$installed_sha" app scripts' in check
+    assert 'docker_local run --rm -i --network none' in check
+    assert 'portable broker permits only the explicit approval precheck' in check
+
+
 def test_deployment_pin_requires_independently_pinned_public_bytes(tmp_path):
     import hashlib
 

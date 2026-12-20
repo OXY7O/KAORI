@@ -539,6 +539,130 @@ def workspace_model(model: dict, project: str, source: str, host_root: str, *, i
     return result
 
 
+def render_publisher_workspace_base(
+    workspace: dict, *, checkout: str, target: str, image: str, https_runtime: bool = False,
+) -> str:
+    """Render only the immutable workspace delta, before the writer overlay."""
+    if not PROJECT.fullmatch(target) or not re.fullmatch(r'sha256:[0-9a-f]{64}', image):
+        raise ValueError('Exact portable target and workspace image are required.')
+    mounts = workspace.get('volumes')
+    if not isinstance(mounts, list):
+        raise ValueError('Normalized portable workspace mounts are required.')
+    ordinary = {
+        '/workspace/kaori/instance': 'kaori_instance_data',
+        '/workspace/kaori/node_modules': 'kaori_node_modules',
+    }
+    required = {str(ROOT), *ordinary, *WORKSPACE_PRIVATE}
+    issuer = issuer_authority_fragment(target)['services']['workspace']['volumes'][0]
+    preserved, seen = [], set()
+    for mount in mounts:
+        destination = mount.get('target') if isinstance(mount, dict) else None
+        if not isinstance(destination, str) or destination in seen:
+            raise ValueError('Invalid or duplicate workspace mount.')
+        seen.add(destination)
+        if destination == str(ROOT):
+            if mount.get('type') != 'bind' or mount.get('source') != checkout:
+                raise ValueError('Unexpected workspace source bind.')
+            continue
+        if destination in ordinary:
+            allowed = {'type': 'volume', 'source': ordinary[destination], 'target': destination}
+            if mount != allowed and mount != {**allowed, 'volume': {}}:
+                raise ValueError('Unexpected workspace data volume.')
+        elif destination in WORKSPACE_PRIVATE:
+            relative = WORKSPACE_PRIVATE[destination]
+            allowed = {
+                'type': 'volume', 'source': VOLUME_KEY, 'target': destination,
+                'read_only': True, 'volume': {'nocopy': True, 'subpath': private_subpath(target, relative)},
+            }
+            if mount != allowed:
+                raise ValueError('Unexpected workspace private volume.')
+        elif mount != issuer:
+            raise ValueError('Unexpected workspace mount.')
+        preserved.append(mount)
+    if not required <= seen:
+        raise ValueError('Workspace is missing required mounts.')
+    runtime = ''
+    if https_runtime:
+        review_dir = '/run/kaori/local-review'
+        preserved.append({
+            'type': 'volume', 'source': VOLUME_KEY, 'target': review_dir, 'read_only': True,
+            'volume': {'nocopy': True, 'subpath': private_subpath(target, 'publisher-web-review')},
+        })
+        command = [
+            'python', '-B', '.vscode/automation-review.py', '--app', 'run:app', 'run',
+            '--host=0.0.0.0', '--port=5000', '--no-reload', '--no-debugger',
+            f'--cert={review_dir}/localhost.crt', f'--key={review_dir}/localhost.key',
+        ]
+        runtime = (
+            '    user: "1000:1000"\n'
+            '    read_only: true\n'
+            '    cap_drop: [ALL]\n'
+            '    security_opt: ["no-new-privileges:true"]\n'
+            '    tmpfs: ["/tmp:rw,noexec,nosuid,nodev,mode=1777,size=64m"]\n'
+            '    environment:\n'
+            '      KAORI_LOCAL_REVIEW_IMMUTABLE: "1"\n'
+            '      KAORI_LOCAL_DEV_RELOAD: "0"\n'
+            '      FLASK_DEBUG: "0"\n'
+            f'    command: !override {json.dumps(command)}\n'
+        )
+    return (
+        'services:\n  workspace:\n'
+        f'    image: {json.dumps(image)}\n'
+        '    build: !reset null\n'
+        '    pull_policy: never\n'
+        f'{runtime}'
+        f'    volumes: !override {json.dumps(preserved, separators=(",", ":"))}\n'
+    )
+
+
+def plan_immutable_workspace(
+    command: list[str], project: str, source: str, host_root: str, image: str, *, issuer_authority: bool,
+) -> str:
+    """Validate the canonical Compose projection; never start or recreate it."""
+    result = subprocess.run(
+        [*command, 'config', '--no-env-resolution', '--format', 'json'],
+        capture_output=True, text=True, check=False,
+    )
+    require(result.returncode == 0, 'publisher workspace Compose model unavailable')
+    normalized = workspace_model(json.loads(result.stdout), project, source, host_root, issuer_authority=issuer_authority)
+    return render_publisher_workspace_base(
+        normalized['services']['workspace'], checkout=host_root, target=project, image=image, https_runtime=True,
+    )
+
+
+PUBLISHER_WORKSPACE_OPERATION = [
+    'up', '-d', '--no-deps', '--no-build', '--pull', 'never', '--force-recreate', 'workspace',
+]
+
+
+def apply_publisher_workspace(
+    command: list[str], project: str, source: str, host_root: str, image: str, *,
+    issuer_authority: bool, revision: str, fragment: Path,
+) -> int:
+    """Only the locked installer may project and recreate one existing workspace."""
+    require(
+        PROJECT.fullmatch(project) is not None and re.fullmatch(r'sha256:[a-f0-9]{64}', image) is not None
+        and re.fullmatch(r'[a-f0-9]{40}', revision) is not None,
+        'exact publisher workspace image and source required',
+    )
+    inspection = subprocess.run(
+        ['docker', 'image', 'inspect', image], capture_output=True, text=True, check=False,
+    )
+    require(inspection.returncode == 0, 'publisher workspace image is not cached')
+    metadata = json.loads(inspection.stdout)
+    require(isinstance(metadata, list) and len(metadata) == 1, 'ambiguous publisher image metadata')
+    labels = metadata[0].get('Config', {}).get('Labels') or {}
+    require(
+        metadata[0].get('Id') == image and labels.get('org.opencontainers.image.revision') == revision
+        and not labels.get('io.kaori.purpose', '').startswith('isolated-'),
+        'publisher image does not identify the admitted source',
+    )
+    content = plan_immutable_workspace(command, project, source, host_root, image, issuer_authority=issuer_authority)
+    with fragment.open('x', encoding='utf-8') as stream:
+        stream.write(content)
+    return subprocess.call([*command, '-f', str(fragment), *PUBLISHER_WORKSPACE_OPERATION])
+
+
 def write_editor(model: dict) -> None:
     directory = ROOT / 'secrets/devcontainer'
     require(directory.resolve() == directory and directory.is_dir(), 'invalid editor output directory')
@@ -737,6 +861,31 @@ def compose(args: list[str], project: str, source: str) -> int:
             authority = tmp / 'issuer-authority.json'
             authority.write_text(json.dumps(issuer_authority_fragment(project)), encoding='utf-8')
             command.extend(['-f', str(authority)])
+        if switch := os.environ.get('KAORI_PORTABLE_PUBLISHER_SWITCH'):
+            require(
+                not profile and operation == PUBLISHER_WORKSPACE_OPERATION
+                and not os.environ.get('KAORI_PORTABLE_PUBLISHER_PLAN')
+                and os.environ.get('KAORI_PORTABLE_EDITOR') != '1',
+                'invalid publisher workspace switch operation',
+            )
+            identity = re.fullmatch(r'(sha256:[a-f0-9]{64}):([a-f0-9]{40})', switch)
+            require(identity is not None, 'invalid publisher switch image or source')
+            image, revision = identity.groups()
+            return apply_publisher_workspace(
+                command, project, source, os.environ['KAORI_PORTABLE_HOST_ROOT'], image,
+                issuer_authority=issuer_authority, revision=revision, fragment=tmp / 'publisher-workspace.yml',
+            )
+        if publisher_image := os.environ.get('KAORI_PORTABLE_PUBLISHER_PLAN'):
+            require(
+                not profile and operation == ['config', '--no-env-resolution', '--format', 'json']
+                and os.environ.get('KAORI_PORTABLE_EDITOR') != '1',
+                'invalid publisher workspace plan operation',
+            )
+            print(plan_immutable_workspace(
+                command, project, source, os.environ['KAORI_PORTABLE_HOST_ROOT'], publisher_image,
+                issuer_authority=issuer_authority,
+            ), end='')
+            return 0
         command.extend([*profile, *operation])
         if os.environ.get('KAORI_PORTABLE_EDITOR') == '1':
             require(operation == ['config', '--no-env-resolution', '--format', 'json'], 'invalid editor operation')

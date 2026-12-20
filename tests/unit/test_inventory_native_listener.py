@@ -259,7 +259,9 @@ def test_local_writer_overlay_only_gives_workspace_scope_and_socket():
 
     root = Path(__file__).resolve().parents[2]
     contents = (root / 'scripts/devcontainer/inventory-publisher.compose.yml').read_text()
-    services = yaml.safe_load(contents)['services']
+    # PyYAML is not Compose: normalize this one explicit reset for the structural check.
+    services = yaml.safe_load(contents.replace('build: !reset null', 'build: null'))['services']
+    assert services['workspace']['build'] is None
     assert set(services) == {'workspace', 'native-inventory-publisher'}
     web = services['workspace']
     assert {x['target'] for x in web['volumes']} == {

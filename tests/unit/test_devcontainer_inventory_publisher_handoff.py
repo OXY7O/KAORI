@@ -39,3 +39,22 @@ def test_current_review_is_derived_from_database_not_operator_input(monkeypatch,
         return
     assert handoff.current_candidate(**args) == {'requester': 6, 'candidate': {'public': True}}
     assert prepared == [{**args, 'requester': 6, 'review_event': 9}]
+
+
+def test_dirty_worktree_is_rejected_before_any_publisher_preparation(tmp_path, monkeypatch):
+    import subprocess
+
+    from scripts.devcontainer import inventory_publisher_handoff as handoff
+
+    def git(*args: str):
+        subprocess.run(['git', *args], cwd=tmp_path, check=True, capture_output=True)
+
+    git('init', '-q')
+    source = tmp_path / 'editor.py'
+    source.write_text('original\n')
+    git('add', 'editor.py')
+    git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', 'fixture')
+    source.write_text('uncommitted\n')
+    monkeypatch.setattr(handoff, 'ROOT', tmp_path)
+    monkeypatch.setattr(handoff.runpy, 'run_path', lambda *_: pytest.fail('publisher preparation started'))
+    assert handoff.local_handoff(2, review=False) == 43

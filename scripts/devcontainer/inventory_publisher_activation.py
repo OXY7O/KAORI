@@ -54,7 +54,9 @@ def activation_inputs(
         raw, _ = read_protected(state, 'local-inventory-enrollment-admission.json', 0o444)
         staged, _ = read_protected(state, 'local-inventory-enrollment-staged', 0o444, size=512)
         digest = sha256(raw).hexdigest()
-        if not hmac.compare_digest(staged, f'{cluster} {source} {tooling} {image} {digest}\n'.encode('ascii')):
+        # The portable staging writer and recovery reader both use this order.
+        expected_stage = f'{source} {tooling} {cluster} {image} {digest}\n'.encode('ascii')
+        if not hmac.compare_digest(staged, expected_stage):
             raise ValueError()
         receipt, recorded_at = read_protected(state, f'local-inventory-enrollment-{digest}.verified', 0o600, size=512)
         reference, enrolled_key = verify_completed_local_enrollment(

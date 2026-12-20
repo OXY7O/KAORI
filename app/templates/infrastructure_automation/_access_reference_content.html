@@ -55,11 +55,20 @@
                 </p>
             </div>
         {% else %}
-            <h2 id="ssh-next-action" class="text-sm font-semibold text-content-primary">SSH credential not available</h2>
-            <p class="text-sm text-content-secondary">
-                Request an import review below. A Super Admin reviews the public fingerprint before the broker can import.
-                Inventory approval does not enroll a credential.
-            </p>
+            {% if ssh_import_status == 'expired' %}
+                <div role="status">
+                    <h2 id="ssh-next-action" class="text-sm font-semibold text-content-primary">SSH import review expired</h2>
+                    <p class="mt-1 text-sm text-content-secondary">
+                        This review can no longer authorize an import. Request a new review only when the broker is ready.
+                    </p>
+                </div>
+            {% else %}
+                <h2 id="ssh-next-action" class="text-sm font-semibold text-content-primary">SSH credential not available</h2>
+                <p class="text-sm text-content-secondary">
+                    Request an import review below. A Super Admin reviews the public fingerprint before the broker can import.
+                    Inventory approval does not enroll a credential.
+                </p>
+            {% endif %}
             {% set import_url = url_for('platform_operations.infrastructure_automation_hosts.ssh_import_request', connection_id=connection_id, host_id=host_id) %}
             <form method="post" action="{{ import_url }}" class="space-y-2"
                   {% if ssh_reference_modal %} hx-post="{{ import_url }}" hx-target="#automation-ssh-reference-slot" hx-swap="none" {% endif %}>

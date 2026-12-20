@@ -62,10 +62,7 @@ def workspace_prepare(args) -> int:
     if os.environ.get('APP_ENV') != 'development' or os.geteuid() != 1000:
         raise ValueError('Local workspace required.')
     launcher = ROOT / '.vscode/automation-review.py'
-    local_scope = runpy.run_path(str(launcher))['read_inventory_scope'](
-        launcher.with_name('automation-inventory-review.local.env')
-    )
-    os.environ.update(local_scope)
+    os.environ.update(runpy.run_path(str(launcher))['publisher_review_scope']())
     provider = int(os.environ.get('KAORI_LOCAL_INVENTORY_PROVIDER_ID', '0'))
     if provider < 1 or os.environ.get('KAORI_LOCAL_INVENTORY_KV_MOUNT') != 'kaori-automation':
         raise ValueError('Approved local inventory scope unavailable.')
@@ -93,11 +90,31 @@ def workspace_prepare(args) -> int:
     return 0
 
 
+def _stage_source_clean() -> bool:
+    """Apply the existing staging prerequisites before asking the signer to act."""
+    for mode in ([], ['--cached']):
+        status = subprocess.run(
+            ['git', 'diff', '--quiet', *mode, '--'], cwd=ROOT, check=False, timeout=10
+        ).returncode
+        if status == 1:
+            return False
+        if status != 0:
+            raise ValueError('Could not verify publisher stage source.')
+    untracked = subprocess.check_output(
+        ['git', 'ls-files', '--others', '--exclude-standard', '-z', '--', 'app', 'scripts'],
+        cwd=ROOT, timeout=10,
+    )
+    return not untracked
+
+
 def local_handoff(connection: int, *, review: bool) -> int:
     from scripts.devcontainer.inventory_publisher_identity import ensure_publisher_identity
 
     if review and not all(stream.isatty() for stream in (sys.stdin, sys.stdout, sys.stderr)):
         raise ValueError('Use the private deployment terminal for approval.')
+    if not _stage_source_clean():
+        print('PUBLISHER_HANDOFF=BLOCKED_UNREVIEWED_LOCAL_SOURCE', file=sys.stderr)
+        return 43
     host = runpy.run_path(str(ROOT / '.devcontainer/initialize-portable.py'))
     context, _, identity, tool_source = host['preflight']()
     project = 'kaori-dev-fresh-vscode-' + identity[:16]

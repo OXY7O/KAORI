@@ -69,3 +69,47 @@ def test_handoff_uses_only_the_exact_current_approved_review(monkeypatch, case):
         expires=data['expires'],
         provider_write=False,
     )
+
+
+@pytest.mark.parametrize('case', ['valid', 'new_approval', 'other_credential', 'ui_deadline_shortened'])
+def test_signed_packet_qualifies_only_for_original_current_ui_approval(case):
+    from dataclasses import replace
+
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+
+    from app.common.secret_provider_contracts import SecretProviderError
+    from scripts import ssh_enrollment_approval as producer
+    from scripts.devcontainer import ssh_import_handoff as handoff
+
+    owner, checker, host, other_host = (Ed25519PrivateKey.generate() for _ in range(4))
+    custody_pin = owner.public_key().public_bytes(Encoding.PEM, PublicFormat.SubjectPublicKeyInfo)
+    reviewer_pin = checker.public_key().public_bytes(Encoding.PEM, PublicFormat.SubjectPublicKeyInfo)
+    trust = producer.ApprovalTrust('lethisa', 'super', custody_pin, reviewer_pin)
+    target = dict(
+        target='kaori-dev-fresh-vscode-1234567890abcdef',
+        source='1' * 40,
+        image='sha256:' + '2' * 64,
+        cluster='c4aaae88-0a9c-49d8-95a3-a38b48f46763',
+    )
+    public = host.public_key().public_bytes(Encoding.OpenSSH, PublicFormat.OpenSSH)
+    reviewed = handoff.BrokerReview(
+        2, 45, 46, trust.requester, trust.checker, review.public_fingerprint(public.decode()),
+        target['cluster'], NOW + timedelta(minutes=3),
+    )
+    payload = handoff.prepare_reviewed_packet(reviewed, trust, target, public, 'qa-operator', NOW)
+    options = dict(trust=trust, now=NOW, local=True, **target)
+    owner_sig = owner.sign(producer.custodian_statement(payload, **options))
+    checker_sig = checker.sign(producer.review_statement(payload, owner_signature=owner_sig, **options))
+    packet = producer.package_approval(payload, owner_signature=owner_sig, reviewer_signature=checker_sig, **options)
+    if case == 'new_approval':
+        reviewed = replace(reviewed, request_event=47, approval_event=48)
+    elif case == 'other_credential':
+        public = other_host.public_key().public_bytes(Encoding.OpenSSH, PublicFormat.OpenSSH)
+    elif case == 'ui_deadline_shortened':
+        reviewed = replace(reviewed, expires=NOW + timedelta(seconds=1))
+    if case == 'valid':
+        assert handoff.verify_reviewed_packet(reviewed, trust, target, public, 'qa-operator', NOW, packet)
+    else:
+        with pytest.raises(SecretProviderError):
+            handoff.verify_reviewed_packet(reviewed, trust, target, public, 'qa-operator', NOW, packet)

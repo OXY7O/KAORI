@@ -11,6 +11,10 @@ x-authority: &authority
 
 services:
   workspace:
+    # A previously reviewed local image is required; never inherit the editor build.
+    image: ${KAORI_LOCAL_INVENTORY_WRITER_IMAGE:?Required approved workspace image ID}
+    build: !reset null
+    pull_policy: never
     group_add:
       - "${KAORI_LOCAL_INVENTORY_SOCKET_GID:?Required approved socket group}"
     volumes:
@@ -23,6 +27,7 @@ services:
           create_host_path: false
 
   native-inventory-publisher:
+    pull_policy: never
     profiles: [local-inventory-publication]
     image: ${KAORI_LOCAL_INVENTORY_WRITER_IMAGE:?Required approved workspace image ID}
     user: "${KAORI_LOCAL_INVENTORY_WRITER_UID:?Required separate writer UID}:${KAORI_LOCAL_INVENTORY_SOCKET_GID:?Required approved socket group}"

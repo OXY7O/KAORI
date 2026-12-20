@@ -108,20 +108,6 @@ USER vscode
 CMD ["sleep", "infinity"]
 
 
-# Opt-in common image for an admitted local workspace and inventory publisher.
-# The publisher has no editor checkout bind; its code is part of the image.
-# Build from the exact admitted Git source, not an unreviewed worktree.
-FROM development AS development-inventory-publisher
-
-COPY --chown=0:0 app/ /workspace/kaori/app/
-COPY --chown=0:0 scripts/ /workspace/kaori/scripts/
-COPY --chown=0:0 migrations/ /workspace/kaori/migrations/
-
-# Retain the named editor user; the publisher overlay runs as a separate UID.
-# hadolint ignore=DL3066
-USER vscode
-
-
 FROM node:22.23.2-alpine AS frontend-build
 
 RUN npm install --global npm@10.9.9
@@ -144,6 +130,23 @@ COPY app/static/vendor/cytoscape ./app/static/vendor/cytoscape
 RUN mkdir -p app/static/css app/static/vendor app/static/fonts \
     && npm run build-frontend \
     && npm run verify-frontend
+
+
+# Opt-in common image for an admitted local workspace and inventory publisher.
+# The publisher has no editor checkout bind; its code is part of the image.
+# Build from the exact admitted Git source, not an unreviewed worktree.
+FROM development AS development-inventory-publisher
+
+COPY --chown=0:0 app/ /workspace/kaori/app/
+COPY --chown=0:0 scripts/ /workspace/kaori/scripts/
+COPY --chown=0:0 migrations/ /workspace/kaori/migrations/
+COPY --chown=0:0 run.py /workspace/kaori/run.py
+COPY --chown=0:0 .vscode/automation-review.py /workspace/kaori/.vscode/automation-review.py
+COPY --from=frontend-build --chown=0:0 /build/app/static/css/output.css /workspace/kaori/app/static/css/output.css
+
+# Retain the named editor user; the publisher overlay runs as a separate UID.
+# hadolint ignore=DL3066
+USER vscode
 
 
 # Dedicated, unprivileged Ansible execution image; build only by explicit target.

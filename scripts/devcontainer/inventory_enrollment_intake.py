@@ -60,8 +60,7 @@ def main() -> None:
         raise SystemExit('Publisher intake requires the local workspace identity.')
     try:
         launcher = Path(__file__).resolve().parents[2] / '.vscode' / 'automation-review.py'
-        scope_loader = runpy.run_path(str(launcher))['read_inventory_scope']
-        os.environ.update(scope_loader(launcher.with_name('automation-inventory-review.local.env')))
+        os.environ.update(runpy.run_path(str(launcher))['publisher_review_scope']())
         with redirect_stdout(sys.stderr):
             from run import app
 

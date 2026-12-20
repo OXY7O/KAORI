@@ -92,13 +92,26 @@
                 {% if review_status == 'pending' %}
                     Waiting for review by a Super Admin.
                 {% elif review_status == 'reviewed' %}
-                    Reviewed. Inventory publication and provisioning are not authorized.
+                    Snapshot approved. An authorized publisher must still save it to OpenBao. No provisioning was started.
                 {% elif review_status == 'expired' %}
                     Review expired. Request a new review for the current configuration.
                 {% else %}
                     The snapshot or review access changed. The previous request does not cover this configuration.
                 {% endif %}
             </p>
+        {% endif %}
+        {% if review_status == 'reviewed' and inventory_check_modal %}
+            <button type="button"
+                    class="{{ action_button.classes('secondary') }}"
+                    data-kaori-dialog-open
+                    data-kaori-dialog-transition
+                    data-dialog-target="automation-inventory-publication-status-{{ connection_id }}"
+                    aria-haspopup="dialog"
+                    hx-get="{{ url_for('platform_operations.infrastructure_automation_plan.inventory_publication_status', connection_id=connection_id) }}"
+                    hx-target="#automation-inventory-publication-status-content-{{ connection_id }}"
+                    hx-swap="innerHTML">
+                Open Publication Status
+            </button>
         {% endif %}
         {% if decision_request %}
             <form action="{{ url_for('platform_operations.infrastructure_automation_plan.inventory_publication_decision', connection_id=connection_id) }}"

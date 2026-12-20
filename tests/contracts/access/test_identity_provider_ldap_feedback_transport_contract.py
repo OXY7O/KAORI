@@ -153,6 +153,31 @@ def test_automation_review_scope_is_optional_and_cannot_override_environment(tmp
             read_scope(path)
 
 
+def test_automation_review_openbao_metadata_scope_is_explicit(tmp_path) -> None:
+    import runpy
+
+    import pytest
+
+    read_scope = runpy.run_path(str(ROOT / '.vscode/automation-review.py'))['read_inventory_scope']
+    path = tmp_path / 'scope.env'
+    provider = 'KAORI_LOCAL_OPENBAO_INVENTORY_PROVIDER_ID'
+    mount = 'KAORI_LOCAL_OPENBAO_INVENTORY_MOUNT'
+    valid = f'{provider}=1\n{mount}=kaori-automation\n'
+    path.write_text(valid)
+    assert read_scope(path) == {provider: '1', mount: 'kaori-automation'}
+    environment = 'KAORI_LOCAL_OPENBAO_AUTOMATION_ENVIRONMENT'
+    dev = f'{environment}=development\n'
+    path.write_text(valid + dev)
+    assert read_scope(path) == {provider: '1', mount: 'kaori-automation', environment: 'development'}
+    for bad_scope in (
+        f'{provider}=1\n', valid.replace('kaori-automation', 'transit'), valid + valid,
+        dev, valid + dev.replace('development', 'production'),
+    ):
+        path.write_text(bad_scope)
+        with pytest.raises(ValueError):
+            read_scope(path)
+
+
 def test_https_launch_creates_private_pair_once_after_workspace_recreation(tmp_path) -> None:
     import runpy
     import ssl

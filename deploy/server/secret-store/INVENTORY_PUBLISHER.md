@@ -196,6 +196,27 @@ the writer has no checkout mount. The ordinary editor image is not sufficient
 because its application code normally comes from the editor's checkout bind.
 Do not treat another image built from the same commit as the enrolled image.
 
+For portable activation planning, render the immutable workspace fragment
+from the target's normalized editor mounts. Apply it after the base
+configuration and before the writer overlay. It removes the checkout bind
+before the image can be used as authority, preserves existing instance data
+and target-bound startup material, and rejects unexpected mounts. It does
+not publish inventory or apply the fragment. Before staging an enrollment
+tied to the new image, the installer must transition the workspace and
+verify the live image, source mounts and web readiness. Only after the
+matching enrollment is verified may it start the writer.
+
+The private portable operator action
+`--switch-inventory-publisher-workspace IMAGE_ID` is separate from enrollment.
+It requires an eligible source transition, an exact cached source-labeled
+image, verified original recovery, the existing certificate and scope, and
+target-specific confirmation. It recreates only the workspace using its
+existing volumes, then checks the immutable image and certificate-verified
+login endpoint. A failed switch keeps its pending marker and blocks ordinary
+editor recreation. A verified switch still grants neither enrollment nor
+publication; the normal review and independent deployment approval must
+remain current and bound to that live image.
+
 Rendering the overlay does not enroll or activate the service. A lifecycle
 owner must still bind the exact enrollment receipt and protected materials
 before adding it to the target, then verify the live socket and end-to-end

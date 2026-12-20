@@ -1,0 +1,191 @@
+import json
+
+import pytest
+
+from scripts.devcontainer import portable_docker
+
+IMAGE = 'sha256:' + '1' * 64
+CHECKOUT = '/home/dev/kaori'
+STATE = 'kaori_portable_state'
+TARGET = 'kaori-dev-fresh-vscode-' + 'a' * 16
+
+
+def _workspace():
+    return {
+        'build': {'context': CHECKOUT, 'target': 'development-editor'},
+        'volumes': [
+            {'type': 'bind', 'source': CHECKOUT, 'target': '/workspace/kaori'},
+            {'type': 'volume', 'source': 'kaori_instance_data', 'target': '/workspace/kaori/instance'},
+            {'type': 'volume', 'source': 'kaori_node_modules', 'target': '/workspace/kaori/node_modules'},
+            *(
+                {'type': 'volume', 'source': STATE, 'target': destination, 'read_only': True,
+                 'volume': {'nocopy': True, 'subpath': f'{TARGET}/{relative}'}}
+                for destination, relative in {
+                    '/run/kaori/startup/flask-signing.json': 'startup/flask-signing.json',
+                    '/run/kaori/startup/integration-keyring.json': 'startup/integration-keyring.json',
+                    '/run/kaori/startup/resolver-signing.json': 'startup/resolver-signing.json',
+                    '/run/kaori/startup/postgresql-runtime.json': 'startup/postgresql-runtime.json',
+                    '/run/kaori/startup/redis-clients.json': 'startup/redis-clients.json',
+                    '/run/kaori/openbao-ca.crt': 'public-ca.crt',
+                    '/workspace/kaori/app/static/vendor': 'frontend/vendor',
+                    '/workspace/kaori/app/static/fonts': 'frontend/fonts',
+                }.items()
+            ),
+        ],
+        'environment': {'NOT_FOR_THE_FRAGMENT': 'synthetic-sensitive-value'},
+    }
+
+
+def test_transition_uses_the_image_and_keeps_existing_target_mounts():
+    workspace = _workspace()
+    result = portable_docker.render_publisher_workspace_base(workspace, checkout=CHECKOUT, target=TARGET, image=IMAGE)
+    assert f'image: "{IMAGE}"' in result
+    assert 'build: !reset null' in result
+    assert 'pull_policy: never' in result
+    preserved = json.loads(result.split('volumes: !override ', 1)[1])
+    assert preserved == workspace['volumes'][1:]
+    assert CHECKOUT not in result
+    assert 'synthetic-sensitive-value' not in result
+
+
+@pytest.mark.parametrize('drift', ['checkout', 'missing', 'unexpected', 'foreign-state', 'writable', 'noncanonical', 'bad-pin'])
+def test_transition_refuses_mount_or_image_drift(drift):
+    workspace = _workspace()
+    image = IMAGE
+    volumes = workspace['volumes']
+    if drift == 'checkout':
+        volumes[0]['source'] = '/another/checkout'
+    elif drift == 'missing':
+        volumes.pop()
+    elif drift == 'unexpected':
+        volumes.append({'type': 'bind', 'source': CHECKOUT, 'target': '/workspace/kaori/app'})
+    elif drift == 'foreign-state':
+        volumes[-1]['volume']['subpath'] = 'another-installation/frontend/fonts'
+    elif drift == 'writable':
+        volumes[-1]['read_only'] = False
+    elif drift == 'noncanonical':
+        volumes[-1]['target'] = '/workspace/kaori/app/static/../app.py'
+    else:
+        image = 'local:latest'
+    with pytest.raises(ValueError):
+        portable_docker.render_publisher_workspace_base(workspace, checkout=CHECKOUT, target=TARGET, image=image)
+
+
+def test_installer_dry_run_uses_only_canonical_compose_config(monkeypatch):
+    import subprocess
+    from types import SimpleNamespace
+
+    workspace = _workspace()
+    model = {'name': TARGET, 'services': {'workspace': workspace}}
+    calls = []
+    command = ['docker', 'compose', '--project-name', TARGET, '-f', '/canonical/base.yml']
+
+    def config(argv, **kwargs):
+        calls.append(argv)
+        assert kwargs == {'capture_output': True, 'text': True, 'check': False}
+        return SimpleNamespace(returncode=0, stdout=json.dumps(model))
+
+    def verified_model(full, project, source, host_root, *, issuer_authority):
+        assert (project, source, host_root, issuer_authority) == (TARGET, CHECKOUT, CHECKOUT, True)
+        assert full == model
+        return full
+
+    monkeypatch.setattr(portable_docker.subprocess, 'run', config)
+    monkeypatch.setattr(portable_docker, 'workspace_model', verified_model)
+    result = portable_docker.plan_immutable_workspace(
+        command, TARGET, CHECKOUT, CHECKOUT, IMAGE, issuer_authority=True,
+    )
+    assert calls == [[*command, 'config', '--no-env-resolution', '--format', 'json']]
+    assert 'volumes: !override' in result
+    assert 'synthetic-sensitive-value' not in result
+    assert subprocess.run is config
+
+
+def test_installer_plan_pins_protected_review_inputs_and_starts_https_without_editor(monkeypatch):
+    from types import SimpleNamespace
+
+    workspace = _workspace()
+    model = {'name': TARGET, 'services': {'workspace': workspace}}
+    monkeypatch.setattr(portable_docker, 'workspace_model', lambda *_, **__: model)
+    monkeypatch.setattr(
+        portable_docker.subprocess, 'run',
+        lambda *_, **__: SimpleNamespace(returncode=0, stdout=json.dumps(model)),
+    )
+    result = portable_docker.plan_immutable_workspace(
+        ['docker', 'compose'], TARGET, CHECKOUT, CHECKOUT, IMAGE, issuer_authority=False,
+    )
+    lines = result.splitlines()
+    mounts = json.loads(next(line.split('!override ', 1)[1] for line in lines if 'volumes:' in line))
+    assert mounts[-1] == {
+        'type': 'volume', 'source': STATE, 'target': '/run/kaori/local-review', 'read_only': True,
+        'volume': {'nocopy': True, 'subpath': f'{TARGET}/publisher-web-review'},
+    }
+    command = json.loads(next(line.split('!override ', 1)[1] for line in lines if 'command:' in line))
+    assert command == [
+        'python', '-B', '.vscode/automation-review.py', '--app', 'run:app', 'run', '--host=0.0.0.0',
+        '--port=5000', '--no-reload', '--no-debugger', '--cert=/run/kaori/local-review/localhost.crt',
+        '--key=/run/kaori/local-review/localhost.key',
+    ]
+    assert '    user: "1000:1000"' in result
+    assert '    read_only: true' in result
+    assert '      KAORI_LOCAL_REVIEW_IMMUTABLE: "1"' in result
+
+
+@pytest.mark.parametrize('variant', ['exact', 'wrong_image', 'wrong_source', 'test_image', 'bad_projection'])
+def test_cutover_only_recreates_the_workspace_after_exact_image_checks(tmp_path, monkeypatch, variant):
+    from types import SimpleNamespace
+
+    revision = 'b' * 40
+    workspace = _workspace()
+    model = {'name': TARGET, 'services': {'workspace': workspace}}
+    command = ['docker', 'compose', '--project-name', TARGET]
+    fragment = tmp_path / 'workspace.yml'
+    operations = []
+
+    def run(argv, **_kwargs):
+        if argv[:3] == ['docker', 'image', 'inspect']:
+            image_meta = {
+                'Id': IMAGE if variant != 'wrong_image' else 'sha256:' + 'f' * 64,
+                'Config': {'Labels': {
+                    'org.opencontainers.image.revision': revision if variant != 'wrong_source' else 'c' * 40,
+                    'io.kaori.purpose': 'isolated-worktree-qualification' if variant == 'test_image' else '',
+                }},
+            }
+            return SimpleNamespace(returncode=0, stdout=json.dumps([image_meta]))
+        assert argv == [*command, 'config', '--no-env-resolution', '--format', 'json']
+        return SimpleNamespace(returncode=1 if variant == 'bad_projection' else 0, stdout=json.dumps(model))
+
+    def apply(argv):
+        operations.append(argv)
+        assert fragment.is_file() and 'KAORI_LOCAL_REVIEW_IMMUTABLE' in fragment.read_text()
+        return 0
+
+    monkeypatch.setattr(portable_docker.subprocess, 'run', run)
+    monkeypatch.setattr(portable_docker.subprocess, 'call', apply)
+    monkeypatch.setattr(portable_docker, 'workspace_model', lambda *_a, **_kw: model)
+    kwargs = dict(issuer_authority=False, revision=revision, fragment=fragment)
+    if variant != 'exact':
+        with pytest.raises(ValueError):
+            portable_docker.apply_publisher_workspace(command, TARGET, CHECKOUT, CHECKOUT, IMAGE, **kwargs)
+        assert not operations and not fragment.exists()
+        return
+    assert portable_docker.apply_publisher_workspace(command, TARGET, CHECKOUT, CHECKOUT, IMAGE, **kwargs) == 0
+    assert operations == [[
+        *command, '-f', str(fragment), 'up', '-d', '--no-deps', '--no-build', '--pull', 'never',
+        '--force-recreate', 'workspace',
+    ]]
+
+
+def test_host_operator_switch_only_accepts_a_local_exact_image():
+    import runpy
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[2]
+    args = runpy.run_path(str(root / '.devcontainer/initialize-portable.py'))['operator_args']
+    exact = args('/var/run/docker.sock', 'a' * 64, 'fixture-operator', 'publisher-web-switch', workspace_image=IMAGE)
+    assert exact[-4:] == [TARGET, 'a' * 64, 'publisher-web-switch', IMAGE]
+    assert exact[exact.index('--network') + 1] == 'none'
+    assert '--interactive' in exact and '--tty' in exact
+    for action, candidate in (('publisher-web-switch', 'latest'), ('publish-stage', IMAGE), ('start', IMAGE)):
+        with pytest.raises(RuntimeError):
+            args('/var/run/docker.sock', 'a' * 64, 'fixture-operator', action, workspace_image=candidate)

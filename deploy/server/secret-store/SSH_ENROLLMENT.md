@@ -86,6 +86,9 @@ The enrollment audit receipt includes the native creation timestamp for
 version 1. After receipt validation and explicit local source selection,
 the deployment operator can run `flask collect-enrolled-openbao-ssh` with
 the registered provider ID, exact cluster, record ID and creation timestamp.
+For a local verified installer receipt, supply the provider ID and
+`--installer-receipt` instead of transcribing the three selectors. That receipt
+selects a record only; it never supplies the collection identity or grants access.
 Use only the separately issued metadata identity over a private one-line
 pipe. The command does not prompt and does not accept a token in arguments.
 

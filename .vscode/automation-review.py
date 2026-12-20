@@ -13,12 +13,18 @@ import tempfile
 from pathlib import Path
 
 _SCOPE_FILE = Path(__file__).with_name('automation-inventory-review.local.env')
+_IMMUTABLE_REVIEW_BUNDLE = Path('/run/kaori/local-review')
 _PROVIDER = 'KAORI_LOCAL_INVENTORY_PROVIDER_ID'
 _MOUNT = 'KAORI_LOCAL_INVENTORY_KV_MOUNT'
+_OPENBAO_PROVIDER = 'KAORI_LOCAL_OPENBAO_INVENTORY_PROVIDER_ID'
+_OPENBAO_MOUNT = 'KAORI_LOCAL_OPENBAO_INVENTORY_MOUNT'
+_SCOPE_PAIRS = ((_PROVIDER, _MOUNT), (_OPENBAO_PROVIDER, _OPENBAO_MOUNT))
+_OPENBAO_ENVIRONMENT = 'KAORI_LOCAL_OPENBAO_AUTOMATION_ENVIRONMENT'
+_SCOPE_KEYS = frozenset(key for pair in _SCOPE_PAIRS for key in pair) | {_OPENBAO_ENVIRONMENT}
 
 
 def read_inventory_scope(path: Path) -> dict[str, str]:
-    """Read only two nonsecret selectors, never other environment or credentials."""
+    """Read only explicit, nonsecret scope pairs for the local review."""
     if path.is_symlink():
         raise ValueError('Inventory review scope must be a local file.')
     try:
@@ -34,13 +40,18 @@ def read_inventory_scope(path: Path) -> dict[str, str]:
         if not line or line.startswith('#'):
             continue
         key, sep, value = line.partition('=')
-        if sep != '=' or key not in {_PROVIDER, _MOUNT} or key in values:
+        if sep != '=' or key not in _SCOPE_KEYS or key in values:
             raise ValueError('Inventory review scope only accepts provider ID and KV mount once each.')
         values[key] = value
-    if not values:
-        return {}
-    if re.fullmatch(r'[1-9][0-9]{0,8}', values.get(_PROVIDER, '')) is None or values.get(_MOUNT) != 'kaori-automation':
-        raise ValueError('Inventory review needs a valid local provider ID and the kaori-automation mount.')
+    for provider, mount in _SCOPE_PAIRS:
+        if provider not in values and mount not in values:
+            continue
+        if re.fullmatch(r'[1-9][0-9]{0,8}', values.get(provider, '')) is None or values.get(mount) != 'kaori-automation':
+            raise ValueError('Inventory review needs a valid local provider ID and the kaori-automation mount.')
+    if _OPENBAO_ENVIRONMENT in values and (
+        values[_OPENBAO_ENVIRONMENT] != 'development' or _OPENBAO_PROVIDER not in values
+    ):
+        raise ValueError('OpenBao host references need an explicit local development scope.')
     return values
 
 
@@ -127,16 +138,69 @@ def ensure_local_https_pair(home: Path) -> tuple[Path, Path]:
     return cert, key
 
 
+def load_immutable_review_bundle(root: Path) -> tuple[Path, Path, dict[str, str]]:
+    """Reuse installer-owned HTTPS and scope material without creating files."""
+    directory = root.lstat()
+    if (
+        not stat.S_ISDIR(directory.st_mode)
+        or directory.st_uid != os.getuid()
+        or stat.S_IMODE(directory.st_mode) != 0o700
+        or not os.statvfs(root).f_flag & os.ST_RDONLY
+    ):
+        raise ValueError('Protected read-only review directory is required.')
+    cert, key, scope = (root / name for name in ('localhost.crt', 'localhost.key', 'inventory.env'))
+    for path in (cert, key, scope):
+        info = path.lstat()
+        if (
+            not stat.S_ISREG(info.st_mode)
+            or info.st_uid != os.getuid()
+            or info.st_nlink != 1
+            or stat.S_IMODE(info.st_mode) != 0o600
+        ):
+            raise ValueError('Protected review files are required.')
+    values = read_inventory_scope(scope)
+    if set(values) != _SCOPE_KEYS:
+        raise ValueError('Complete local inventory and OpenBao review scope is required.')
+    ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER).load_cert_chain(cert, key)
+    return cert, key, values
+
+
+def publisher_review_scope() -> dict[str, str]:
+    """Resolve the same scope for the web process and installer intake."""
+    immutable = os.getenv('KAORI_LOCAL_REVIEW_IMMUTABLE', '0')
+    if immutable == '1':
+        return load_immutable_review_bundle(_IMMUTABLE_REVIEW_BUNDLE)[2]
+    if immutable != '0':
+        raise ValueError('Invalid immutable review mode.')
+    return read_inventory_scope(_SCOPE_FILE)
+
+
 def main() -> None:
     from flask.cli import main as flask_main
 
     if os.environ.get('APP_ENV') != 'development':
         raise SystemExit('The VS Code automation review launcher is local-development only.')
+    tls_args = [arg for arg in sys.argv[1:] if arg.startswith(('--cert=', '--key='))]
+    immutable = os.getenv('KAORI_LOCAL_REVIEW_IMMUTABLE', '0')
+    if immutable not in {'0', '1'}:
+        raise SystemExit('Invalid immutable review mode.')
+    if immutable == '1':
+        try:
+            cert, key, values = load_immutable_review_bundle(_IMMUTABLE_REVIEW_BUNDLE)
+        except (OSError, ValueError):
+            raise SystemExit('Cannot load protected HTTPS and inventory review material.') from None
+        required = ['--no-reload', '--no-debugger', f'--cert={cert}', f'--key={key}']
+        if any(sys.argv.count(arg) != 1 for arg in required) or tls_args != required[2:]:
+            raise SystemExit('Immutable review requires the protected HTTPS pair without reload or debugger.')
+        if '--reload' in sys.argv or '--debugger' in sys.argv or '--debug' in sys.argv:
+            raise SystemExit('Immutable review refuses the debugger and reloader.')
+        os.environ.update(values)
+        flask_main()
+        return
     try:
         os.environ.update(read_inventory_scope(_SCOPE_FILE))
     except (OSError, ValueError) as exc:
         raise SystemExit(f'Cannot load local inventory review configuration: {exc}') from None
-    tls_args = [arg for arg in sys.argv[1:] if arg.startswith(('--cert=', '--key='))]
     if tls_args:
         home = Path.home()
         directory = home / '.config/kaori/dev-tls'

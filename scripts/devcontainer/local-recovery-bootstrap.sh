@@ -100,9 +100,6 @@ check_local_ssh_enrollment() (
   local operation="${1:-check}"
   [[ "$operation" = check || "$operation" = recovery ]] || abort 'invalid local SSH action'
   require_installed
-  require_clean
-  [[ -z "$(git -C "$root" ls-files --others --exclude-standard -- app scripts)" ]] ||
-    abort 'SSH approval check requires clean application and installer source'
   local portable_check=false
   if [[ -n "${KAORI_PORTABLE_PROJECT:-}" ]]; then
     [[ "$operation" = check && "$project" = "$KAORI_PORTABLE_PROJECT" &&
@@ -113,9 +110,17 @@ check_local_ssh_enrollment() (
       git -C "$root" merge-base --is-ancestor "$installed_sha" "$source_sha" ||
       abort 'portable precheck requires the installed source in this checkout'
     portable_check=true
-  elif [[ "$source_sha" != "$installed_sha" ]]; then
-    portable_editor_source_compatible "$installed_sha" "$source_sha" ||
-      abort 'SSH approval check requires installed or reviewed portable source'
+  fi
+  # The offline portable verifier reads only the exact installed Git archive.
+  # Native recovery (which can write) must still reject dirty source.
+  if [[ "$portable_check" != true ]]; then
+    require_clean
+    [[ -z "$(git -C "$root" ls-files --others --exclude-standard -- app scripts)" ]] ||
+      abort 'SSH approval check requires clean application and installer source'
+    if [[ "$source_sha" != "$installed_sha" ]]; then
+      portable_editor_source_compatible "$installed_sha" "$source_sha" ||
+        abort 'SSH approval check requires installed or reviewed portable source'
+    fi
   fi
   [[ "$(id -u)" = 1000 && "$(cat "$state/install-mode")" = native ]] ||
     abort 'existing native DevContainer required'

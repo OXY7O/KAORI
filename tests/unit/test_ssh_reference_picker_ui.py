@@ -13,6 +13,7 @@ from jinja2 import ChoiceLoader, DictLoader, Environment, FileSystemLoader, sele
         ([], False, False, False, None, "SSH credential not available", "Request SSH Import"),
         ([], False, False, False, "approved", "Approved · Awaiting import", None),
         ([], False, False, False, "pending", "SSH import review pending", None),
+        ([], False, False, False, "expired", "SSH import review expired", "Request SSH Import"),
         ([], True, False, False, None, "Request visibility for this credential", "Request Metadata Review"),
         ([], True, True, False, None, "Waiting for Super Admin", None),
         (

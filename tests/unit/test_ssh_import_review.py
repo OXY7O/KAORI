@@ -111,4 +111,10 @@ def test_status_is_scoped_to_current_parties_and_target(monkeypatch):
     assert service.ssh_import_review_status(2, actor_id=7) is None
     parties[1].role_id = 20
     event.metadata_json['expires'] = (datetime.now(UTC) - timedelta(seconds=1)).isoformat()
+    assert service.ssh_import_review_status(2, actor_id=7) == 'expired'
+    event.action = service._APPROVED
+    event.actor_user_id = 1
+    assert service.ssh_import_review_status(2, actor_id=7) == 'expired'
+    assert service.ssh_import_review_status(2, actor_id=99) is None
+    event.metadata_json['source'] = 'b' * 40
     assert service.ssh_import_review_status(2, actor_id=7) is None

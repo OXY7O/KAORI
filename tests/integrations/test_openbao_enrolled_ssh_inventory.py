@@ -187,3 +187,47 @@ def test_post_enrollment_command_uses_metadata_identity_and_exact_scope(monkeypa
     mismatched = app.test_cli_runner().invoke(args=args)
     assert mismatched.exit_code != 0
     collect.assert_not_called()
+
+
+@pytest.mark.parametrize('case', ['valid', 'wrong_cluster', 'symlink', 'verify_only', 'mixed'])
+def test_metadata_command_consumes_the_exact_local_installer_receipt(monkeypatch, tmp_path, case):
+    from types import SimpleNamespace
+
+    from flask import Flask
+
+    from app.commands import openbao
+
+    app = Flask(__name__)
+    app.cli.add_command(openbao.collect_enrolled_ssh_inventory)
+    collect = Mock(return_value=SimpleNamespace(observed_secret_count=1))
+    read_token = Mock(return_value='synthetic-only')
+    monkeypatch.setattr(openbao, 'collect_local_inventory', collect)
+    monkeypatch.setattr(openbao, 'resolve_local_inventory_scope', lambda *_: SCOPE)
+    monkeypatch.setattr(openbao, '_read_deployment_metadata_token', read_token)
+    digest = 'd' * 64
+    verified = tmp_path / f'local-ssh-enrollment-{RECORD}-{digest}.verified'
+    target = verified if case != 'symlink' else tmp_path / 'other-file'
+    cluster = RECORD if case == 'wrong_cluster' else CLUSTER
+    mode = 'verify' if case == 'verify_only' else 'create'
+    target.write_text(
+        f"{'a' * 40} sha256:{'b' * 64} {cluster} {RECORD} {digest} {mode}"
+        f" version=1 created_at={STAMP.isoformat(timespec='microseconds').replace('+00:00', 'Z')}\n",
+        encoding='ascii',
+    )
+    target.chmod(0o600)
+    if case == 'symlink':
+        verified.symlink_to(target)
+    args = ['collect-enrolled-openbao-ssh', '--instance-id', '1', '--installer-receipt', str(verified)]
+    if case == 'mixed':
+        args.extend(['--cluster-id', CLUSTER])
+    result = app.test_cli_runner().invoke(args=args)
+    if case == 'valid':
+        assert result.exit_code == 0, result.output
+        collect.assert_called_once_with(
+            SCOPE, token='synthetic-only', expected_ssh=ssh_inventory.EnrolledSSHVersion(CLUSTER, RECORD, STAMP)
+        )
+        assert 'synthetic-only' not in result.output
+    else:
+        assert result.exit_code != 0
+        read_token.assert_not_called()
+        collect.assert_not_called()

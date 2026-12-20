@@ -1,5 +1,6 @@
 """Installer inventory checks preserve the target and never grant authority."""
 
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -143,9 +144,19 @@ def test_installer_routes_enroll_to_the_existing_locked_action_only():
     cli = (ROOT / 'kaori').read_text()
     setup = (ROOT / 'scripts/setup/environment.sh').read_text()
     assert 'inventory-publisher-check)' in cli
-    assert 'inventory-publisher-enroll)' in cli
+    assert 'inventory-publisher-enroll|ssh-credential-enroll|ssh-credential-enroll-recovery)' in cli
+    rejected = subprocess.run(
+        ['bash', str(ROOT / 'kaori'), 'inventory-publisher-enroll', '--environment', 'development'],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=10,
+    )
+    assert rejected.returncode != 0
+    assert 'unknown or not-yet-admitted command' in rejected.stderr
     assert '--native-inventory-publisher-enroll' in setup
-    assert 'inventory enrollment requires a pinned qualification bundle' in setup
+    assert 'enrollment requires a pinned qualification bundle and exact existing UAT target' in setup
     assert 'inventory enrollment requires bundled PostgreSQL' in setup
 
 
@@ -174,3 +185,49 @@ def test_local_publisher_image_carries_the_release_schema_manifest():
     dockerfile = (ROOT / 'Dockerfile').read_text()
     stage = dockerfile.split('FROM development AS development-inventory-publisher', 1)[1].split('\nFROM ', 1)[0]
     assert 'COPY --chown=0:0 migrations/ /workspace/kaori/migrations/' in stage
+
+
+def test_optional_publisher_overlay_pins_both_services_to_the_admitted_image():
+    overlay = (ROOT / 'scripts/devcontainer/inventory-publisher.compose.yml').read_text()
+    workspace, writer = overlay.split('  workspace:\n', 1)[1].split('  native-inventory-publisher:\n', 1)
+    pinned = 'image: ${KAORI_LOCAL_INVENTORY_WRITER_IMAGE:?Required approved workspace image ID}'
+    for service_config in (workspace, writer):
+        assert pinned in service_config
+        assert 'pull_policy: never' in service_config
+    assert 'build: !reset null' in workspace
+
+
+def test_publisher_image_includes_only_the_review_launcher_and_wsgi_entrypoint():
+    dockerfile = (ROOT / 'Dockerfile').read_text()
+    stage = dockerfile.split('FROM development AS development-inventory-publisher', 1)[1].split('\nFROM ', 1)[0]
+    assert 'COPY --chown=0:0 run.py /workspace/kaori/run.py' in stage
+    assert 'COPY --chown=0:0 .vscode/automation-review.py /workspace/kaori/.vscode/automation-review.py' in stage
+    assert 'COPY --chown=0:0 .vscode/' not in stage.replace('.vscode/automation-review.py', '')
+    ignore = (ROOT / '.dockerignore').read_text().splitlines()
+    vscode_rules = [line for line in ignore if line.lstrip('!').startswith('.vscode')]
+    assert vscode_rules == ['.vscode/*', '!.vscode/automation-review.py']
+
+
+def test_immutable_publisher_workspace_carries_verified_login_stylesheet():
+    dockerfile = (ROOT / 'Dockerfile').read_text()
+    workspace = dockerfile.split('FROM development AS development-inventory-publisher', 1)[1].split('\nFROM ', 1)[0]
+    assert 'COPY --from=frontend-build --chown=0:0 /build/app/static/css/output.css /workspace/kaori/app/static/css/output.css' in workspace
+    assert '/app/static/css/output.css' in (ROOT / '.dockerignore').read_text().splitlines()
+
+
+def test_publisher_runtime_transition_keeps_source_and_recovery_gates_before_workspace_mutation():
+    lifecycle = (ROOT / 'scripts/devcontainer/lifecycle.sh').read_text()
+    transition = lifecycle.split('\n  inventory-publisher-workspace-switch)', 1)[1].split('\n  inventory-publisher-stage)', 1)[0]
+    for precondition in (
+        'require_publisher_stage_source',
+        'native-local-recovery-verified',
+        'require_checkpoint_publisher_inactive',
+        'verify_native_ready',
+        'load_immutable_review_bundle',
+        'confirm ',
+        'publisher-web-switch.pending',
+    ):
+        assert transition.index(precondition) < transition.index('publisher-workspace-switch "$candidate"')
+    assert 'verify_ready_publisher_workspace' in transition.split('publisher-workspace-switch "$candidate"', 1)[1]
+    assert 'verified; no enrollment or publication' in transition
+    assert 'native-inventory-publisher' not in transition

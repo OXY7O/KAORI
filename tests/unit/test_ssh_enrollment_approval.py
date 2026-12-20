@@ -273,3 +273,32 @@ def test_local_packet_is_bound_to_exact_devcontainer_and_opt_in(evidence):
             parse(bundle, **rejected)
     with pytest.raises(SecretProviderError):
         producer.custodian_statement(native_payload, trust=trust, now=NOW, local=True, **TARGET)
+
+
+def test_local_handoff_caps_signed_statement_at_ui_approval_expiry(evidence):
+    import json
+
+    _, _, host, trust, _ = evidence
+    public = host.public_key().public_bytes(
+        serialization.Encoding.OpenSSH, serialization.PublicFormat.OpenSSH
+    )
+    deadline = NOW + timedelta(seconds=45)
+    payload = producer.make_enrollment_payload(
+        **{**TARGET, 'target': 'kaori-dev-fresh-vscode-1234567890abcdef', 'image': 'sha256:' + '2' * 64},
+        record=RECORD, mode='create', username='qa-operator', public_credential=public,
+        trust=trust, now=NOW, local=True, review_expires_at=deadline,
+    )
+    assert datetime.fromisoformat(json.loads(payload)['expires_at']) == deadline
+
+
+def test_expired_ui_approval_cannot_produce_a_fresh_enrollment_statement(evidence):
+    _, _, host, trust, _ = evidence
+    public = host.public_key().public_bytes(
+        serialization.Encoding.OpenSSH, serialization.PublicFormat.OpenSSH
+    )
+    with pytest.raises(SecretProviderError):
+        producer.make_enrollment_payload(
+            **{**TARGET, 'target': 'kaori-dev-fresh-vscode-1234567890abcdef', 'image': 'sha256:' + '2' * 64},
+            record=RECORD, mode='create', username='qa-operator', public_credential=public,
+            trust=trust, now=NOW, local=True, review_expires_at=NOW,
+        )

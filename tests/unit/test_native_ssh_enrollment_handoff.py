@@ -155,3 +155,61 @@ def test_release_only_dispatch_and_bounded_compose_job():
         v['type'] == 'bind' and v['read_only'] and v['bind']['create_host_path'] is False for v in job['volumes']
     )
     assert len(job['volumes']) == 5
+
+
+@pytest.mark.parametrize('case', ['valid', 'wrong_uid', 'wrong_digest', 'not_enabled', 'server_target'])
+def test_local_installer_writes_only_via_readonly_intake_and_exact_scoped_issuer(monkeypatch, case, capsys):
+    from datetime import UTC, datetime, timedelta
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    from scripts import ssh_native_enrollment as native
+
+    target = 'kaori-dev-fresh-vscode-1234567890abcdef'
+    digest = 'a' * 64
+    source = 'b' * 40
+    image = 'sha256:' + 'c' * 64
+    cluster = 'c4aaae88-0a9c-49d8-95a3-a38b48f46763'
+    record = '79358be5-ecf4-451f-9ccd-058af7b03e04'
+    scope = native.enrollment.SSHEnrollmentScope(cluster, record, datetime.now(UTC) + timedelta(minutes=1))
+    approval = native.Admission(scope, 'create', 'qa-operator', 'd' * 64)
+    receipt = SimpleNamespace(record_id=record, version=1, execution_authorized=False, created_at=datetime.now(UTC))
+    monkeypatch.setenv('APP_ENV', 'production')
+    monkeypatch.setenv('KAORI_LOCAL_RECOVERY_TARGET', target)
+    monkeypatch.delenv('KAORI_LOCAL_SSH_APPROVAL_CHECK', raising=False)
+    monkeypatch.delenv('KAORI_SERVER_NATIVE_TARGET', raising=False)
+    monkeypatch.setenv('KAORI_LOCAL_SSH_ENROLLMENT', '0' if case == 'not_enabled' else '1')
+    if case == 'server_target':
+        monkeypatch.setenv('KAORI_SERVER_NATIVE_TARGET', target)
+    monkeypatch.setattr(native.os, 'geteuid', lambda: 0 if case == 'wrong_uid' else 1000)
+    monkeypatch.setattr(native.sys, 'argv', [
+        'installer', 'enroll-local', target, source, image, cluster, 'f' * 64 if case == 'wrong_digest' else digest
+    ])
+    intake = Mock(return_value=(approval, digest))
+    issuer = Mock(return_value=b'synthetic-scoped-issuer\n')
+    write = Mock(return_value=receipt)
+    monkeypatch.setattr(native, 'read_bound_intake', intake)
+    monkeypatch.setattr(native, 'read_private_file', issuer)
+    monkeypatch.setattr(native, 'run_approved_enrollment', write)
+    monkeypatch.setattr(native, 'KV2HTTPTransport', lambda **_: object())
+
+    def issue(actual_scope, *, transport, issuer_token, authority_current, run):
+        assert actual_scope == scope
+        assert issuer_token == 'synthetic-scoped-issuer'
+        assert authority_current()
+        return run('scoped-demo-writer', 'scoped-demo-verifier')
+
+    dispatch = Mock(side_effect=issue)
+    monkeypatch.setattr(native.issuance, 'with_issued_task_tokens', dispatch)
+    if case != 'valid':
+        with pytest.raises(SystemExit):
+            native.main()
+        issuer.assert_not_called()
+        dispatch.assert_not_called()
+        write.assert_not_called()
+        return
+    native.main()
+    intake.assert_called_with(target, source, image, cluster, local=True)
+    issuer.assert_called_once_with(native._BASE / 'issuer-token', 4097, read_only=True)
+    assert write.call_args.kwargs['read_only'] is True
+    assert 'version=1 tokens=retired issuer=retired execution=denied' in capsys.readouterr().out
