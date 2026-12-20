@@ -154,12 +154,12 @@ def prepare_operator(context: str, sha: str) -> str:
 
 
 def operator_args(socket_source: str, identity: str, image: str, action: str) -> list[str]:
-    require(re.fullmatch(r'[a-f0-9]{64}', identity) is not None and action in {'observe', 'install', 'start'},
+    require(re.fullmatch(r'[a-f0-9]{64}', identity) is not None and action in {'observe', 'install', 'start', 'ssh-check'},
             'invalid portable action')
     project = 'kaori-dev-fresh-vscode-' + identity[:16]
     # BuildKit can request registry tokens from the Docker client session.
     # Only interactive lifecycle operations need that client egress.
-    network = 'none' if action == 'observe' else 'bridge'
+    network = 'none' if action in {'observe', 'ssh-check'} else 'bridge'
     args = ['run', '--rm', '--name', 'kaori-portable-operator-' + identity[:16], '--network', network,
             '--cap-drop', 'ALL', '--cap-add', 'CHOWN', '--cap-add', 'DAC_OVERRIDE',
             '--cap-add', 'SETUID', '--cap-add', 'SETGID',
@@ -168,7 +168,7 @@ def operator_args(socket_source: str, identity: str, image: str, action: str) ->
             '--mount', 'type=bind,source=' + str(ROOT) + ',target=/workspace/kaori',
             '--mount', 'type=bind,source=' + socket_source + ',target=/var/run/docker.sock',
             '--mount', 'type=volume,source=' + STATE_VOLUME + ',target=/home/vscode/.kaori-dev/fresh,volume-nocopy']
-    if action != 'observe':
+    if action in {'install', 'start'}:
         args.extend(['--interactive', '--tty'])
     return [*args, image, project, identity, action]
 
@@ -221,6 +221,16 @@ def private_main(action: str, result: Path, expected_context: str, identity: str
                 pass
 
 
+def check_ssh_approval() -> int:
+    context, socket_source, identity, sha = preflight()
+    inspected = docker(context, ['volume', 'inspect', '--format', '{{index .Labels "io.kaori.role"}}', STATE_VOLUME],
+                       capture_output=True, text=True)
+    require(inspected.returncode == 0 and inspected.stdout.strip() == VOLUME_LABEL.split('=', 1)[1],
+            'existing portable state volume is required')
+    image = prepare_operator(context, sha)
+    return docker(context, operator_args(socket_source, identity, image, 'ssh-check')).returncode
+
+
 def main() -> int:
     context, socket_source, identity, sha = preflight()
     image = prepare_operator(context, sha)
@@ -254,6 +264,8 @@ if __name__ == '__main__':
     try:
         if len(sys.argv) == 7 and sys.argv[1] == '--private' and sys.argv[2] in {'install', 'start'}:
             raise SystemExit(private_main(sys.argv[2], Path(sys.argv[3]), *sys.argv[4:]))
+        if sys.argv[1:] == ['--check-ssh-approval']:
+            raise SystemExit(check_ssh_approval())
         require(len(sys.argv) == 1, 'unsupported host entrypoint argument')
         raise SystemExit(main())
     except RuntimeError as exc:

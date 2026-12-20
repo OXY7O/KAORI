@@ -147,6 +147,16 @@ package and two public signer pins from deployment custody. The checker uses
 the installed workspace image and a network-disabled, read-only container.
 A successful check does not enroll the SSH key, connect to OpenBao, or grant host access.
 
+
+For the VS Code portable target, run
+`python3 .devcontainer/initialize-portable.py --check-ssh-approval`
+from its original trusted checkout. This checks the one checkout-bound
+installation without starting or reinstalling it. Its isolated verifier
+reads the installed Git revision and the three signed/public evidence
+files, without mounting the SSH key or connecting to OpenBao. A missing
+approval is a stop, not an invitation to substitute the inventory approval.
+Portable recovery/import remains separate from this precheck.
+
 The separate local action `./kaori ssh-credential-recover-local --project EXISTING_LOCAL_PROJECT`
 runs only on the qualified existing DevContainer. In a private terminal it uses
 the independent OpenBao operator and original recovery shares, then enrolls only

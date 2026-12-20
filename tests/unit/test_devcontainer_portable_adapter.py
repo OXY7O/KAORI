@@ -1129,3 +1129,12 @@ def test_portable_fresh_recovery_mounts_only_checkout_and_exact_public_ca():
     assert 'source: "/home/vscode/fixture/app"' in actual
     assert 'source: "/home/vscode/fixture/scripts"' in actual
     assert actual.count('read_only: true') == 4
+
+
+def test_portable_ssh_precheck_is_noninteractive_and_offline():
+    args = HOST['operator_args']('/var/run/docker.sock', 'a' * 64, 'operator:sha', 'ssh-check')
+    assert args[args.index('--network') + 1] == 'none'
+    assert '--tty' not in args and '--interactive' not in args
+    assert args[-3:] == [PROJECT, 'a' * 64, 'ssh-check']
+    with pytest.raises(RuntimeError, match='invalid portable action'):
+        HOST['operator_args']('/var/run/docker.sock', 'a' * 64, 'operator:sha', 'ssh-recover')

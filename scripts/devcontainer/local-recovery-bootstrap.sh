@@ -92,7 +92,17 @@ check_local_ssh_enrollment() (
   require_clean
   [[ -z "$(git -C "$root" ls-files --others --exclude-standard -- app scripts)" ]] ||
     abort 'SSH approval check requires clean application and installer source'
-  if [[ "$source_sha" != "$installed_sha" ]]; then
+  local portable_check=false
+  if [[ -n "${KAORI_PORTABLE_PROJECT:-}" ]]; then
+    [[ "$operation" = check && "$project" = "$KAORI_PORTABLE_PROJECT" &&
+       "$project" =~ ^kaori-dev-fresh-vscode-[a-f0-9]{16}$ &&
+       "$root" = /workspace/kaori && "$HOME" = /home/vscode && -S /var/run/docker.sock ]] ||
+      abort 'portable broker permits only the explicit approval precheck'
+    [[ -n "${KAORI_PORTABLE_SOURCE:-}" ]] &&
+      git -C "$root" merge-base --is-ancestor "$installed_sha" "$source_sha" ||
+      abort 'portable precheck requires the installed source in this checkout'
+    portable_check=true
+  elif [[ "$source_sha" != "$installed_sha" ]]; then
     portable_editor_source_compatible "$installed_sha" "$source_sha" ||
       abort 'SSH approval check requires installed or reviewed portable source'
   fi
@@ -123,10 +133,27 @@ check_local_ssh_enrollment() (
     --mount "type=bind,source=$packet,target=/run/kaori/ssh-enrollment/admission.json,readonly"
     --mount "type=bind,source=$review,target=/run/kaori/ssh-enrollment/reviewer.pub,readonly"
     --mount "type=bind,source=$custody,target=/run/kaori/ssh-enrollment/custodian.pub,readonly")
-  evidence=$(docker_local run --rm --network none "${sandbox[@]}" \
-    -e KAORI_LOCAL_SSH_APPROVAL_CHECK=1 -e "KAORI_LOCAL_RECOVERY_TARGET=$project" \
-    "$image_id" -B -m scripts.ssh_native_enrollment check-local "$project" "$source_sha" "$image_id" "$cluster_id") ||
-    abort 'signed DevContainer SSH approval denied'
+  if [[ "$portable_check" = true ]]; then
+    # Stream only the installed Git tree, never the editor checkout or secret
+    # files. The approved packet and public pins are separate read-only mounts.
+    evidence=$(git -C "$root" archive "$installed_sha" app scripts |
+      docker_local run --rm -i --network none --no-healthcheck --pull never --user 1000:1000 \
+        --entrypoint sh --read-only --cap-drop ALL --security-opt no-new-privileges:true \
+        --tmpfs /tmp:rw,noexec,nosuid,nodev,size=96m,uid=1000,gid=1000,mode=0700 \
+        --mount "type=bind,source=$packet,target=/run/kaori/ssh-enrollment/admission.json,readonly" \
+        --mount "type=bind,source=$review,target=/run/kaori/ssh-enrollment/reviewer.pub,readonly" \
+        --mount "type=bind,source=$custody,target=/run/kaori/ssh-enrollment/custodian.pub,readonly" \
+        -e KAORI_LOCAL_SSH_APPROVAL_CHECK=1 -e "KAORI_LOCAL_RECOVERY_TARGET=$project" \
+        "$image_id" -ec 'mkdir /tmp/source; tar -xf - -C /tmp/source; cd /tmp/source
+          exec python -B -m scripts.ssh_native_enrollment check-local "$@"' \
+        kaori-ssh-check "$project" "$installed_sha" "$image_id" "$cluster_id") ||
+      abort 'signed portable SSH approval denied'
+  else
+    evidence=$(docker_local run --rm --network none "${sandbox[@]}" \
+      -e KAORI_LOCAL_SSH_APPROVAL_CHECK=1 -e "KAORI_LOCAL_RECOVERY_TARGET=$project" \
+      "$image_id" -B -m scripts.ssh_native_enrollment check-local "$project" "$source_sha" "$image_id" "$cluster_id") ||
+      abort 'signed DevContainer SSH approval denied'
+  fi
   [[ "$evidence" =~ ^([a-f0-9-]{36})\ ([a-f0-9]{64})\ (create|verify)$ ]] ||
     abort 'malformed SSH approval evidence'
   local record_id="${BASH_REMATCH[1]}" digest="${BASH_REMATCH[2]}" mode="${BASH_REMATCH[3]}"
