@@ -1379,8 +1379,11 @@ and after. Receipt preparation rechecks the review and target, then binds
 the canonical payload to that exact issuer, two actor IDs and the approval
 deadline. The deployment-side signer must match the already-pinned public
 key, then verifies its own signed envelope before returning public bytes.
-This component does not install the signed receipt or trigger from Work
-Inbox by itself; those remain deployment integration steps.
+The isolated installer can now stage the exact signed envelope on the
+deployment authority volume and read it back using the same signature
+verifier as KAORI. An existing different receipt is never overwritten.
+Automatic dispatch from Work Inbox and fresh-install UI acceptance remain
+deployment integration steps; do not use an SSH request to work around them.
 
 The Kubespray modal selects the configured deployment automatically.
 The separately protected enrollment surface is distinct from Setup Review. A missing scope

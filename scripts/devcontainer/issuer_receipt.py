@@ -1,7 +1,8 @@
 """Prepare deployment receipt bytes for an independent OpenBao operator.
 
 Default mode holds no signing key. Only the offline deployment-admin mode
-reads protected host custody. No mode contacts OpenBao or installs authority.
+reads protected host custody. Isolated installer publication consumes public
+bytes only, using the existing deployment pin and exact readback.
 """
 
 from __future__ import annotations
@@ -11,6 +12,7 @@ import hmac
 import json
 import os
 import re
+import secrets
 import stat
 import sys
 from dataclasses import asdict
@@ -23,7 +25,7 @@ from cryptography.hazmat.primitives.serialization import load_pem_private_key
 
 from app.access.scope_policy import CredentialIssuerScope
 from app.common.credential_version_proof import canonical_statement, verify_statement
-from app.secrets_pki.issuer_authority import _DEPLOYMENT_SCHEMA, _deployment_fields, _utc_time
+from app.secrets_pki.issuer_authority import _DEPLOYMENT_SCHEMA, _deployment_fields, _utc_time, inspect_signed_authority
 
 _LIMIT = 16384
 
@@ -159,14 +161,86 @@ def sign_deployment_evidence(
     return canonical_statement({'payload': payload, 'signature': signature.hex()})
 
 
+def _read_public_install_file(directory_fd: int, name: str, limit: int) -> bytes:
+    fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory_fd)
+    with os.fdopen(fd, 'rb') as source:
+        info = os.fstat(source.fileno())
+        if (
+            not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
+            or info.st_mode & 0o022 or not 0 < info.st_size <= limit
+        ):
+            raise ValueError('Deployment authority file is not qualified.')
+        data = source.read(limit + 1)
+        if len(data) != info.st_size:
+            raise ValueError('Deployment authority file changed.')
+    return data
+
+
+def install_signed_deployment_evidence(signed: bytes, approved: bytes, directory: Path, *, now: datetime) -> str:
+    """Installer-only write to the separate authority volume; never call from web or worker."""
+    payload, _, _ = _prepare(approved, now)
+    if canonical_statement(payload) != approved:
+        raise ValueError('Installation requires the exact approved statement.')
+    ref = payload['scope']['deployment_ref']
+    if re.fullmatch(r'[a-f0-9]{64}', ref) is None:
+        raise ValueError('Invalid deployment reference.')
+    name = f'deployment-{ref}.json'
+    directory_fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        info = os.fstat(directory_fd)
+        if info.st_uid != os.geteuid() or info.st_mode & 0o022:
+            raise ValueError('Deployment authority directory is not qualified.')
+        pin = _read_public_install_file(directory_fd, 'root.pub', 66)
+        verified = inspect_signed_authority(signed, pin, schema=_DEPLOYMENT_SCHEMA, now=now)
+        if verified is None or signed.strip() != signed or canonical_statement(verified[0]) != approved:
+            raise ValueError('Signed deployment evidence does not match current approved bytes.')
+        try:
+            previous = _read_public_install_file(directory_fd, name, _LIMIT)
+        except FileNotFoundError:
+            previous = None
+        if previous is None:
+            staging = '.deployment-receipt-' + secrets.token_hex(16)
+            fd = os.open(
+                staging, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o400, dir_fd=directory_fd,
+            )
+            try:
+                with os.fdopen(fd, 'wb') as dest:
+                    dest.write(signed)
+                    dest.flush()
+                    os.fchmod(dest.fileno(), 0o444)
+                    os.fsync(dest.fileno())
+                if _read_public_install_file(directory_fd, 'root.pub', 66) != pin:
+                    raise ValueError('Issuer pin changed before receipt installation.')
+                try:
+                    os.link(staging, name, src_dir_fd=directory_fd, dst_dir_fd=directory_fd, follow_symlinks=False)
+                    os.fsync(directory_fd)
+                except FileExistsError:
+                    pass  # Re-read below; never replace a concurrent publication.
+            finally:
+                os.unlink(staging, dir_fd=directory_fd)
+        actual = _read_public_install_file(directory_fd, name, _LIMIT)
+        if (
+            actual != signed or _read_public_install_file(directory_fd, 'root.pub', 66) != pin
+            or inspect_signed_authority(actual, pin, schema=_DEPLOYMENT_SCHEMA, now=now) != verified
+        ):
+            raise ValueError('Installed issuer receipt differs; preserve existing evidence.')
+        return verified[3]
+    finally:
+        os.close(directory_fd)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('payload', type=Path, help='Completed unsigned deployment payload JSON')
     parser.add_argument('--root-pin', type=Path, help='Independently approved root.pub (public hex only)')
     parser.add_argument('--signing-key', type=Path, help='Protected host-side deployment custody; never an app mount')
+    parser.add_argument('--install-signed', type=Path, help='Signed envelope to stage on the installer authority mount')
     parser.add_argument('--signature', type=Path, help='Independent Ed25519 signature (hex only)')
     options = parser.parse_args()
-    if options.signing_key is not None:
+    if options.install_signed is not None:
+        if any(value is not None for value in (options.signing_key, options.root_pin, options.signature)):
+            parser.error('--install-signed uses only the existing pin on the deployment authority mount')
+    elif options.signing_key is not None:
         if options.root_pin is None or options.signature is not None:
             parser.error('--signing-key requires --root-pin and cannot be combined with --signature')
     elif (options.root_pin is None) != (options.signature is None):
@@ -176,7 +250,14 @@ def main() -> int:
         data = _bounded(options.payload, _LIMIT)
         payload, issued, expires = _prepare(data, now)
         statement = canonical_statement(payload)
-        if options.signing_key is not None and options.root_pin is not None:
+        if options.install_signed is not None:
+            if os.geteuid() != 0:
+                raise ValueError('The isolated deployment installer must own the authority files.')
+            evidence_id = install_signed_deployment_evidence(
+                _bounded(options.install_signed, _LIMIT), data, Path('/run/kaori/issuer-authority'), now=now,
+            )
+            result = f'ISSUER_RECEIPT_INSTALLED={evidence_id}'.encode('ascii')
+        elif options.signing_key is not None and options.root_pin is not None:
             pin = _bounded(options.root_pin, 66).decode('ascii').strip()
             result = sign_deployment_evidence(data, options.signing_key, pin, now=now)
         elif options.root_pin is None or options.signature is None:

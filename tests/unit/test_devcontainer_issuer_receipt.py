@@ -150,3 +150,102 @@ def test_signing_input_is_bound_to_current_approved_actors_and_provider(monkeypa
     selection.side_effect = [(scope, transit.endpoint, transit.cluster_id), None]
     with pytest.raises(ValueError, match='scope changed'):
         issuer_receipt.prepare_approved_deployment_evidence(2)
+
+
+def test_publisher_installs_only_exact_signed_evidence_and_reads_it_back(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    import pytest
+
+    from app.common.credential_version_proof import canonical_statement
+    from app.secrets_pki import issuer_authority
+    from scripts.devcontainer import issuer_receipt
+
+    signing = Ed25519PrivateKey.generate()
+    public = Ed25519PrivateKey.generate().public_key().public_bytes_raw()
+    digest = sha256(public).hexdigest()
+    transit = TransitIssuerBinding(
+        'openbao', 'https://secret-store:8200', '00000000-0000-0000-0000-000000000011',
+        '', 'kaori-x300-issuer', 'kubespray-issuer', 1, digest,
+    )
+    scope = CredentialIssuerScope(11, 'openbao', '', 'kaori-automation', '')
+    scope = replace(scope, deployment_ref=deployment_identity_ref(scope, transit))
+    now = datetime.now(UTC)
+    payload = {
+        'schema': 'kaori.secrets.issuer_deployment.v1', 'state': 'active',
+        'scope': asdict(scope), 'transit': asdict(transit), 'key_sha256': digest,
+        'source_owner_id': 201, 'checker_id': 202,
+        'issued_at': now.isoformat(), 'expires_at': (now + timedelta(minutes=5)).isoformat(),
+    }
+    statement = canonical_statement(payload)
+    signed = canonical_statement({'payload': payload, 'signature': signing.sign(statement).hex()})
+    pin = tmp_path / 'root.pub'
+    pin.write_bytes(signing.public_key().public_bytes_raw().hex().encode())
+    pin.chmod(0o444)
+    name = f'deployment-{scope.deployment_ref}.json'
+    with pytest.raises(ValueError):
+        issuer_receipt.install_signed_deployment_evidence(signed + b'x', statement, tmp_path, now=now)
+    with pytest.raises(ValueError):
+        issuer_receipt.install_signed_deployment_evidence(
+            signed, canonical_statement({**payload, 'checker_id': 203}), tmp_path, now=now,
+        )
+    assert not (tmp_path / name).exists()
+    receipt = issuer_receipt.install_signed_deployment_evidence(signed, statement, tmp_path, now=now)
+    assert receipt == sha256(signed).hexdigest()
+    assert issuer_receipt.install_signed_deployment_evidence(signed, statement, tmp_path, now=now) == receipt
+    monkeypatch.setattr(issuer_authority, '_read_authority_file', lambda name: (Path(tmp_path) / name).read_bytes())
+    resolved = issuer_authority.resolve_deployment_authority(scope, now=now)
+    assert resolved is not None
+    assert resolved.evidence_ref == receipt
+    assert resolved.checker_id == 202
+    existing = (tmp_path / name)
+    assert existing.stat().st_mode & 0o777 == 0o444
+    existing.unlink()
+    (tmp_path / name).symlink_to(pin)
+    with pytest.raises((ValueError, OSError)):
+        issuer_receipt.install_signed_deployment_evidence(signed, statement, tmp_path, now=now)
+
+
+def test_receipt_publication_on_real_read_only_runtime_mount():
+    import os
+    from pathlib import Path
+
+    import pytest
+
+    from app.common.credential_version_proof import canonical_statement
+    from app.secrets_pki.issuer_authority import resolve_deployment_authority
+    from scripts.devcontainer.issuer_receipt import install_signed_deployment_evidence
+
+    if os.getenv('KAORI_TEST_ISOLATED_ISSUER_PUBLICATION') != '1':
+        pytest.skip('requires disposable dual-mount issuer volume')
+    publisher = Path('/publisher')
+    runtime = Path('/run/kaori/issuer-authority')
+    assert os.statvfs(runtime).f_flag & os.ST_RDONLY
+    assert not os.statvfs(publisher).f_flag & os.ST_RDONLY
+    assert not list(publisher.iterdir())
+    signing = Ed25519PrivateKey.generate()
+    digest = sha256(Ed25519PrivateKey.generate().public_key().public_bytes_raw()).hexdigest()
+    transit = TransitIssuerBinding(
+        'openbao', 'https://secret-store:8200', '00000000-0000-0000-0000-000000000011',
+        '', 'kaori-x300-issuer', 'kubespray-issuer', 1, digest,
+    )
+    scope = CredentialIssuerScope(11, 'openbao', '', 'kaori-automation', '')
+    scope = replace(scope, deployment_ref=deployment_identity_ref(scope, transit))
+    now = datetime.now(UTC)
+    payload = {
+        'schema': 'kaori.secrets.issuer_deployment.v1', 'state': 'active', 'scope': asdict(scope),
+        'transit': asdict(transit), 'key_sha256': digest, 'source_owner_id': 201, 'checker_id': 202,
+        'issued_at': now.isoformat(), 'expires_at': (now + timedelta(minutes=2)).isoformat(),
+    }
+    pin = publisher / 'root.pub'
+    pin.write_text(signing.public_key().public_bytes_raw().hex())
+    pin.chmod(0o444)
+    statement = canonical_statement(payload)
+    signed = canonical_statement({'payload': payload, 'signature': signing.sign(statement).hex()})
+    assert resolve_deployment_authority(scope, now=now) is None
+    receipt = install_signed_deployment_evidence(signed, statement, publisher, now=now)
+    installed = resolve_deployment_authority(scope, now=now)
+    assert installed is not None and installed.evidence_ref == receipt
+    assert resolve_deployment_authority(scope, now=now + timedelta(minutes=3)) is None
+    with pytest.raises(OSError):
+        (runtime / 'cannot-write').write_text('denied')

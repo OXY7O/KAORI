@@ -91,11 +91,18 @@ def _utc_time(value: object) -> datetime | None:
 
 def _signed_payload(name: str, schema: str, now: datetime) -> tuple[dict[str, object], datetime, datetime, str] | None:
     """Re-read independent pin and current receipt for every decision; no caching."""
-    if not isinstance(now, datetime) or now.utcoffset() is None:
-        return None
     pin = _read_authority_file('root.pub')
     raw = _read_authority_file(name)
     if pin is None or raw is None:
+        return None
+    return inspect_signed_authority(raw, pin, schema=schema, now=now)
+
+
+def inspect_signed_authority(
+    raw: bytes, pin: bytes, *, schema: str, now: datetime
+) -> tuple[dict[str, object], datetime, datetime, str] | None:
+    """Verify public bytes. This never establishes filesystem or runtime authority."""
+    if not isinstance(now, datetime) or now.utcoffset() is None or not 0 < len(raw) <= _MAX_BYTES:
         return None
     try:
         pin_text = pin.decode('ascii').strip()
