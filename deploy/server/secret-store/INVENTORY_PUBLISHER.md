@@ -246,3 +246,10 @@ a private terminal before signing. Only a matching explicit confirmation
 can use the existing deployment signing key. It pipes the signed decision
 internally to the staging command; there is no browser upload, no key
 transfer and no publisher enrollment at this step.
+
+The local host prepares one RSA-3072 publisher identity per checkout,
+canonical OpenBao cluster, and connection. Public PEM may be passed directly
+to candidate preparation; the private half remains in protected deployment
+custody, is not mounted into KAORI or the automation worker, and must be
+delivered separately to the dedicated publisher at activation. Repeating
+preparation reuses the exact same identity and rejects mismatched files.

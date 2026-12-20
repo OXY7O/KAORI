@@ -131,9 +131,10 @@ publisher_tooling_source_compatible() {
       .devcontainer/initialize-portable.py|.devcontainer/portable-operator.sh|\
       scripts/devcontainer/fresh-common.sh|scripts/devcontainer/lifecycle.sh|\
       scripts/devcontainer/inventory_enrollment_candidate.py|scripts/devcontainer/inventory_enrollment_decision.py|\
-      scripts/devcontainer/inventory_enrollment_intake.py|scripts/devcontainer/inventory_publisher_deployment_review.py|\
+      scripts/devcontainer/inventory_enrollment_intake.py|scripts/devcontainer/inventory_publisher_identity.py|\
+      scripts/devcontainer/inventory_publisher_deployment_review.py|\
       scripts/devcontainer/publisher-tooling-transition.tsv|deploy/server/secret-store/INVENTORY_PUBLISHER.md|\
-      tests/unit/test_devcontainer_publisher_deployment_review.py|\
+      tests/unit/test_devcontainer_publisher_deployment_review.py|tests/unit/test_devcontainer_inventory_publisher_identity.py|\
       tests/unit/test_devcontainer_inventory_enrollment_candidate.py|\
       tests/unit/test_devcontainer_inventory_enrollment_decision.py|\
       tests/unit/test_devcontainer_inventory_enrollment_intake.py|\
