@@ -22,6 +22,7 @@ class RunningService:
     container: str
     image: str
     started: str
+    parser_enabled: bool = False
 
 
 def inspect_running(meta: object, *, project: str, service: str) -> RunningService:
@@ -58,7 +59,10 @@ def inspect_running(meta: object, *, project: str, service: str) -> RunningServi
             or any(type(m) is not dict or m.get('Type') != 'volume' or m.get('RW') is not False for m in mounts)
         ):
             raise ValueError('Automation worker is not in the protected review-only profile.')
-    return RunningService(cid, image, started)
+    parser_enabled = service == _SERVICE and [
+        item for item in env if item.startswith('KAORI_LOCAL_INVENTORY_PARSER_REVIEW=')
+    ] == ['KAORI_LOCAL_INVENTORY_PARSER_REVIEW=1']
+    return RunningService(cid, image, started, parser_enabled)
 
 
 def refresh_worker_only(
@@ -70,6 +74,7 @@ def refresh_worker_only(
     check_cache: Callable[[str], None],
     compose_call: Callable[[list[str]], int],
     confirmed_idle: Callable[[RunningService], bool],
+    require_parser: bool = False,
 ) -> bool:
     """Use the canonical Compose adapter under installer locks, never the web lifecycle."""
     if PROJECT.fullmatch(project) is None or AUTOMATION_WORKER_REFERENCE.fullmatch(pin) is None:
@@ -78,7 +83,7 @@ def refresh_worker_only(
         raise ValueError('Cached worker image identity is required.')
     web = inspect_running(inspect('workspace'), project=project, service='workspace')
     before = inspect_running(inspect(_SERVICE), project=project, service=_SERVICE)
-    if before.image == expected_image:
+    if before.image == expected_image and (not require_parser or before.parser_enabled):
         return False
     if confirmed_idle(before) is not True:
         raise ValueError('Drain the automation worker before its scoped refresh.')
@@ -96,7 +101,7 @@ def refresh_worker_only(
     after = inspect_running(inspect(_SERVICE), project=project, service=_SERVICE)
     if inspect_running(inspect('workspace'), project=project, service='workspace') != web:
         raise ValueError('Workspace runtime changed during worker refresh; inspect before retrying.')
-    if after.container == before.container or after.image != expected_image:
+    if after.container == before.container or after.image != expected_image or (require_parser and not after.parser_enabled):
         raise ValueError('Updated worker image was not confirmed.')
     return True
 
@@ -158,7 +163,7 @@ def main(project: str) -> int:
 
     updated = refresh_worker_only(
         project=project, pin=pin, expected_image=new_image, inspect=inspect,
-        check_cache=require_cached_automation_worker, compose_call=apply, confirmed_idle=idle,
+        check_cache=require_cached_automation_worker, compose_call=apply, confirmed_idle=idle, require_parser=True,
     )
     print('AUTOMATION_WORKER_REFRESH=' + ('PASS' if updated else 'ALREADY_CURRENT'))
     return 0

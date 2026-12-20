@@ -12,6 +12,7 @@ import ntpath
 import os
 import posixpath
 import re
+import stat
 import subprocess
 import sys
 import tempfile
@@ -929,6 +930,32 @@ def apply_activation_transaction(
     pending.unlink()
 
 
+def refresh_activated_publisher_web(
+    *, argv, pending, verified, expected_receipt, compose_call,
+    writer_ready, workspace_ready, parser_ready, apply,
+) -> bool:
+    """Refresh only the admitted web container after matching the unchanged activation receipt."""
+    require(not os.path.lexists(pending), 'preserve pending publisher activation')
+    try:
+        with os.fdopen(os.open(verified, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), 'rb') as receipt:
+            info = os.fstat(receipt.fileno())
+            require(stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid() and info.st_nlink == 1
+                    and stat.S_IMODE(info.st_mode) == 0o600 and 0 < info.st_size <= 512
+                    and receipt.read(513) == expected_receipt, 'existing publisher activation receipt differs')
+    except OSError:
+        require(False, 'existing publisher activation receipt unavailable')
+    require(writer_ready() and workspace_ready(), 'existing publisher or web qualification failed')
+    require(compose_call([*argv, 'config', '--quiet']) == 0, 'publisher refresh Compose preflight refused')
+    if not apply or parser_ready():
+        return False
+    require(writer_ready(), 'publisher changed before workspace refresh')
+    require(compose_call([*argv, *PUBLISHER_WORKSPACE_OPERATION]) == 0,
+            'publisher workspace refresh did not complete; preserve the activation receipt')
+    require(writer_ready() and workspace_ready() and parser_ready(),
+            'publisher workspace refresh not verified; preserve the activation receipt')
+    return True
+
+
 def _activation_service_ready(project: str, service: str, image: str, scope: dict, fingerprint: str) -> bool:
     web = service == 'workspace'
     uid = 1000 if web else 1201
@@ -1061,6 +1088,33 @@ def combine_activation_fragments(
     workspace_fragment.write_text(plan_immutable_workspace(
         command, project, source, host_root, image, issuer_authority=issuer_authority), encoding='utf-8')
     activation_fragment.write_text(json.dumps(plan['compose']), encoding='utf-8')
+    state = PARENT / project
+    digest = plan['enrollment_sha256']
+    receipt = f'{project} {installed} {revision} {image} {fingerprint} {tooling} {cluster} {digest}\n'.encode('ascii')
+    pending, verified = state/'local-inventory-activation.pending', state/'local-inventory-activation.verified'
+    if os.path.lexists(verified):
+        def parser_ready():
+            check = subprocess.run(
+                ['docker', 'exec', '-u', '1000', f'{project}-workspace-1', 'python', '-B', '-c',
+                 'import os; assert os.getenv("KAORI_LOCAL_INVENTORY_PARSER_REVIEW") == "1"; '
+                 'assert os.getenv("KAORI_LOCAL_REMOTE_PREFLIGHT_REVIEW") == "0"'],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False, timeout=10,
+            )
+            return check.returncode == 0
+
+        refreshed = refresh_activated_publisher_web(
+            argv=[*command, '-f', str(workspace_fragment), '-f', str(activation_fragment),
+                  '--profile', 'local-inventory-publication'],
+            pending=pending, verified=verified, expected_receipt=receipt, compose_call=subprocess.call,
+            writer_ready=lambda: _activation_service_ready(project, 'native-inventory-publisher', image, plan['scope'], ''),
+            workspace_ready=lambda: _activation_service_ready(project, 'workspace', image, plan['scope'], fingerprint),
+            parser_ready=parser_ready, apply=mode == 'apply',
+        )
+        if mode == 'plan':
+            print('PUBLISHER_ACTIVATION_PROJECTION_VERIFIED=PASS')
+        else:
+            print('LOCAL_INVENTORY_PARSER_WEB_REFRESH=' + ('PASS' if refreshed else 'ALREADY_CURRENT'))
+        return 0
     if mode == 'plan':
         require(subprocess.call([*command, '-f', str(workspace_fragment), '-f', str(activation_fragment),
                                 '--profile', 'local-inventory-publication', 'config', '--quiet']) == 0,
@@ -1068,15 +1122,12 @@ def combine_activation_fragments(
         print('PUBLISHER_ACTIVATION_PROJECTION_VERIFIED=PASS')
         return 0
     require(mode == 'apply', 'unknown publisher activation operation')
-    state = PARENT / project
     existing = subprocess.run(['docker', 'ps', '-a', '-q', '--filter', f'label=com.docker.compose.project={project}',
         '--filter', 'label=com.docker.compose.service=native-inventory-publisher'], capture_output=True, text=True, check=False)
     require(existing.returncode == 0 and not existing.stdout.strip(), 'preserve existing publisher service')
-    digest = plan['enrollment_sha256']
-    receipt = f'{project} {installed} {revision} {image} {fingerprint} {tooling} {cluster} {digest}\n'.encode('ascii')
     apply_activation_transaction(
         command=command, workspace_fragment=workspace_fragment, activation_fragment=activation_fragment,
-        pending=state/'local-inventory-activation.pending', verified=state/'local-inventory-activation.verified',
+        pending=pending, verified=verified,
         receipt=receipt, compose_call=subprocess.call,
         writer_ready=lambda: _activation_service_ready(project, 'native-inventory-publisher', image, plan['scope'], ''),
         workspace_ready=lambda: _activation_service_ready(project, 'workspace', image, plan['scope'], fingerprint),

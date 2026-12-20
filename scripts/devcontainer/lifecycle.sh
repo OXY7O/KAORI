@@ -173,7 +173,14 @@ read_verified_publisher_runtime_source() {
           tests/unit/test_devcontainer_inventory_enrollment_intake.py|tests/unit/test_devcontainer_publisher_workspace_overlay.py|\
           .devcontainer/initialize-portable.py|.devcontainer/portable-operator.sh|scripts/devcontainer/portable_docker.py|\
           scripts/devcontainer/fresh-compose.sh|scripts/devcontainer/fresh-common.sh|scripts/devcontainer/inventory_publisher_activation.py|\
-          tests/unit/test_devcontainer_publisher_activation.py) ;;
+          tests/unit/test_devcontainer_publisher_activation.py|scripts/devcontainer/portable_worker_refresh.py|\
+          tests/unit/test_portable_worker_refresh.py) ;;
+          .devcontainer/compose.fresh-native.yml)
+            # Admit only the one local review flag, not generic Compose changes.
+            git -C "$root" show "$recorded:$path" |
+              sed '/^      AUTOMATION_EXECUTION_ENABLED: "false"$/a\      KAORI_LOCAL_INVENTORY_PARSER_REVIEW: "1"' |
+              cmp -s - "$root/$path" || return 1
+            ;;
           *) return 1 ;;
         esac
       done <<< "$changed"
@@ -1536,7 +1543,10 @@ assert os.getenv("KAORI_LOCAL_REMOTE_PREFLIGHT_REVIEW") == "0"
       abort 'publisher activation requires exact native installer source'
     read_verified_publisher_runtime_source || abort 'publisher activation requires a signed and verified web workspace'
     verify_native_ready >&2
-    require_checkpoint_publisher_inactive
+    activation_receipt="$state/local-inventory-activation.verified"
+    if [[ ! -e "$activation_receipt" && ! -L "$activation_receipt" ]]; then
+      require_checkpoint_publisher_inactive
+    fi
     verify_ready_publisher_workspace "$candidate" "$fingerprint" ||
       abort 'existing verified workspace image and HTTPS must be healthy'
     observed=$(publisher_workspace_identity) || abort 'unique running web workspace required'
@@ -1548,7 +1558,11 @@ assert os.getenv("KAORI_LOCAL_REMOTE_PREFLIGHT_REVIEW") == "0"
       printf '%s\n' 'LOCAL_INVENTORY_ACTIVATION_PLAN=PASS; no writer or workspace changes.'
       exit 0
     fi
-    confirm 'Start the enrolled local inventory publisher and restart only web to attach its socket; no Publish or Apply'
+    if [[ -e "$activation_receipt" || -L "$activation_receipt" ]]; then
+      confirm 'Refresh only the existing web for offline parser review; preserve publisher, no Publish or Apply'
+    else
+      confirm 'Start the enrolled local inventory publisher and restart only web to attach its socket; no Publish or Apply'
+    fi
     [[ "$(publisher_workspace_identity)" = "$observed" &&
        "$(git -C "$root" rev-parse HEAD)" = "$source_sha" ]] || abort 'workspace or source changed during confirmation'
     require_clean

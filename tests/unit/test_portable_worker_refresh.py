@@ -51,3 +51,24 @@ def test_refresh_never_targets_the_editor_or_dependencies(case):
         assert checks == [PIN]
     else:
         assert not calls
+
+
+def test_same_image_parser_config_drift_recreates_only_worker():
+    data = {service: [metadata(service, candidate=(service == 'automation-worker'))]
+            for service in ('workspace', 'automation-worker')}
+    calls = []
+
+    def compose(argv):
+        calls.append(argv)
+        refreshed = metadata('automation-worker', candidate=True)
+        refreshed['Id'] = '1' * 64
+        refreshed['Config']['Env'].append('KAORI_LOCAL_INVENTORY_PARSER_REVIEW=1')
+        data['automation-worker'] = [refreshed]
+        return 0
+
+    kwargs = dict(project=PROJECT, pin=PIN, expected_image=IMAGE, inspect=data.__getitem__,
+                  check_cache=lambda _: None, compose_call=compose, confirmed_idle=lambda _: True,
+                  require_parser=True)
+    assert refresh_worker_only(**kwargs) is True
+    assert len(calls) == 1 and calls[0][-1] == 'automation-worker'
+    assert refresh_worker_only(**kwargs) is False

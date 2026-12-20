@@ -382,3 +382,36 @@ def test_editor_sidecar_startup_only_targets_three_services_and_keeps_partial_re
         assert 'workspace' not in call and '--force-recreate' not in call
         if 'up' in call:
             assert '--no-recreate' in call and '--no-deps' in call and '--no-build' in call
+
+
+@pytest.mark.parametrize('state', ['exact', 'different', 'pending', 'unhealthy'])
+def test_refresh_registered_web_preserves_writer_and_receipt(tmp_path, state):
+    from scripts.devcontainer.portable_docker import refresh_activated_publisher_web
+
+    expected = b'exact activation receipt\n'
+    actual = b'other receipt\n' if state == 'different' else expected
+    verified = tmp_path / 'verified'
+    verified.write_bytes(actual)
+    verified.chmod(0o600)
+    pending = tmp_path / 'pending'
+    if state == 'pending':
+        pending.write_bytes(expected)
+    calls = []
+
+    def compose(argv):
+        calls.append(argv)
+        return 0
+
+    kwargs = dict(argv=['docker', 'compose'], pending=pending, verified=verified, expected_receipt=expected,
+                  compose_call=compose, writer_ready=lambda: state != 'unhealthy',
+                  workspace_ready=lambda: True, parser_ready=lambda: bool(calls and calls[-1][-1] == 'workspace'),
+                  apply=True)
+    if state != 'exact':
+        with pytest.raises(ValueError):
+            refresh_activated_publisher_web(**kwargs)
+        assert all(call[-1] != 'workspace' for call in calls)
+    else:
+        assert refresh_activated_publisher_web(**kwargs) is True
+        assert calls[0][-2:] == ['config', '--quiet']
+        assert calls[1][-1] == 'workspace' and '--no-deps' in calls[1]
+    assert verified.read_bytes() == actual
