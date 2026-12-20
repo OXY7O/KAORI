@@ -238,3 +238,11 @@ reviewed tooling transition. This does not advance the installed source
 receipt or recovery proof: signed publisher intake still names the original
 installed source and the live workspace image. The transition is not
 available to generic start, upgrade, SSH, or provider recovery actions.
+
+The independent deployment custodian can review the prepared candidate
+with the host-side publisher deployment review helper. It shows the exact
+local target, reviewed inventory, and publisher public-key fingerprint in
+a private terminal before signing. Only a matching explicit confirmation
+can use the existing deployment signing key. It pipes the signed decision
+internally to the staging command; there is no browser upload, no key
+transfer and no publisher enrollment at this step.
