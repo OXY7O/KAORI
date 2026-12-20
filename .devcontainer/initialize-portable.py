@@ -209,6 +209,12 @@ def private_main(action: str, result: Path, expected_context: str, identity: str
         context, socket_source, actual_identity, actual_sha = preflight()
         require((context, actual_identity, actual_sha) == (expected_context, identity, sha), 'host identity changed')
         image = prepare_operator(context, sha)
+        if action == 'install' and os.name == 'posix':
+            custody = Path.home() / '.kaori-deployment-signers' / identity
+            _private_signer_directory(custody.parent)
+            public_pin = ensure_deployment_signer(custody)
+            install_issuer_root(context, identity, image, public_pin)
+            print(f'KAORI deployment signer custody: {custody}', flush=True)
         code = docker(context, operator_args(socket_source, identity, image, action)).returncode
         return code
     finally:
@@ -272,9 +278,73 @@ finally:
 """
 
 
+def _private_signer_directory(path: Path) -> None:
+    path.mkdir(mode=0o700, exist_ok=True)
+    info = path.lstat()
+    require(
+        stat.S_ISDIR(info.st_mode) and info.st_uid == os.getuid() and stat.S_IMODE(info.st_mode) == 0o700,
+        'unsafe deployment signer custody directory',
+    )
+
+
+def ensure_deployment_signer(custody: Path) -> bytes:
+    """Local deployment-admin custody; the runtime receives only the public pin."""
+    _private_signer_directory(custody)
+    private, public = custody / 'root.key', custody / 'root.pub'
+    openssl = shutil.which('openssl')
+    require(openssl is not None, 'OpenSSL is required for initial deployment signing')
+    if not os.path.lexists(private):
+        require(not os.path.lexists(public), 'deployment signer custody is incomplete; restore the original private file')
+        with tempfile.TemporaryDirectory(prefix='.issuer-', dir=custody) as staging:
+            candidate = Path(staging) / 'root.key'
+            result = subprocess.run(
+                [openssl, 'genpkey', '-algorithm', 'ED25519', '-out', str(candidate)],
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False,
+            )
+            require(result.returncode == 0, 'deployment signer creation failed')
+            candidate.chmod(0o600)
+            with candidate.open('rb') as saved:
+                os.fsync(saved.fileno())
+            try:
+                os.link(candidate, private)
+            except FileExistsError:
+                pass  # A concurrent initializer cannot replace existing custody.
+    info = private.lstat()
+    require(
+        stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid() and stat.S_IMODE(info.st_mode) == 0o600
+        and 0 < info.st_size <= 4096,
+        'unsafe deployment signer custody file',
+    )
+    result = subprocess.run(
+        [openssl, 'pkey', '-in', str(private), '-pubout', '-outform', 'DER'],
+        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=False,
+    )
+    prefix = bytes.fromhex('302a300506032b6570032100')
+    require(result.returncode == 0 and result.stdout.startswith(prefix) and len(result.stdout) == len(prefix) + 32,
+            'deployment signer custody does not contain an Ed25519 signing key')
+    pin = result.stdout[len(prefix):].hex().encode('ascii') + b'\n'
+    with tempfile.TemporaryDirectory(prefix='.issuer-public-', dir=custody) as staging:
+        candidate = Path(staging) / 'root.pub'
+        candidate.write_bytes(pin)
+        candidate.chmod(0o600)
+        try:
+            os.link(candidate, public)
+        except FileExistsError:
+            pass
+    expected = hashlib.sha256(result.stdout[len(prefix):]).hexdigest()
+    require(qualified_issuer_root(public, expected) == pin, 'deployment signer custody public key differs')
+    return pin
+
+
 def stage_issuer_root(pin_path: Path, expected: str) -> int:
     pin = qualified_issuer_root(pin_path, expected)
     context, _, identity, sha = preflight()
+    install_issuer_root(context, identity, prepare_operator(context, sha), pin)
+    print('ISSUER_ROOT_PIN=STAGED; signed receipt and broker approval are separate.')
+    return 0
+
+
+def install_issuer_root(context: str, identity: str, image: str, pin: bytes) -> None:
     project = 'kaori-dev-fresh-vscode-' + identity[:16]
     volume = project + '-issuer-authority'
     label = 'org.kaori.issuer-authority.project'
@@ -293,7 +363,6 @@ def stage_issuer_root(pin_path: Path, expected: str) -> int:
         and not items[0].get('Options') and (items[0].get('Labels') or {}).get(label) == project,
         'issuer authority volume is not qualified for this checkout',
     )
-    image = prepare_operator(context, sha)
     run = docker(context, [
         'run', '--rm', '--pull', 'never', '--network', 'none', '--read-only', '--user', '0:0', '--cap-drop', 'ALL',
         '--security-opt', 'no-new-privileges:true', '--interactive', '--entrypoint', 'python',
@@ -301,8 +370,6 @@ def stage_issuer_root(pin_path: Path, expected: str) -> int:
         image, '-I', '-c', _WRITE_ISSUER_ROOT, '/issuer-authority',
     ], input=pin)
     require(run.returncode == 0, 'issuer root pin not installed')
-    print('ISSUER_ROOT_PIN=STAGED; signed receipt and broker approval are separate.')
-    return 0
 
 
 def check_ssh_approval() -> int:

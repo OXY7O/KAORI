@@ -1346,8 +1346,17 @@ Docker volume named `<project>-issuer-authority` with label
 `org.kaori.issuer-authority.project=<project>` and no driver options.
 It mounts the volume read-only in the workspace and dedicated automation
 worker only; the normal container startup never creates or populates it.
-The deployment operator or authenticated deployment pipeline can stage the
-public pin once with
+In the ordinary POSIX host fresh-install flow (including WSL), the private
+setup terminal prepares the Ed25519 signing pair for this checkout and stages
+only the public pin before starting the installation. The deployment admin
+retains the protected `root.key` in `~/.kaori-deployment-signers/<checkout-identity>/`,
+outside Git, OpenBao and runtime volumes. Keep that directory when clearing
+application data. A new installation of the same checkout reuses this custody;
+starting an existing installation does not create a signer. This step prepares
+the signer only. A current signed deployment receipt is still required.
+
+For separately managed signers, the deployment operator or authenticated
+deployment pipeline can stage the public pin once with
 `python3 .devcontainer/initialize-portable.py --stage-issuer-root ROOT_PUB APPROVED_SHA256`.
 Supply the raw Ed25519 public key as 64 lowercase hex characters and the
 independently approved SHA-256 of the decoded 32 public bytes. Do not obtain

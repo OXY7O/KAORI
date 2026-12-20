@@ -1209,3 +1209,57 @@ def test_stage_issuer_root_is_isolated_and_does_not_touch_foreign_volume(tmp_pat
     assert argv.count('--mount') == 1
     assert 'docker.sock' not in ' '.join(argv)
     assert kwargs['input'] == pin + b'\n'
+
+
+def test_fresh_install_custody_survives_deleted_runtime(tmp_path):
+    import shutil
+    import stat
+
+    if shutil.which('openssl') is None:
+        pytest.skip('requires OpenSSL on test host')
+    if os.name != 'posix':
+        pytest.skip('POSIX deployment custody')
+    signer = HOST['ensure_deployment_signer']
+    custody = tmp_path / 'custody'
+    runtime = tmp_path / 'runtime'
+    runtime.mkdir()
+    pin = signer(custody)
+    private = custody / 'root.key'
+    assert stat.S_IMODE(private.stat().st_mode) == 0o600
+    inode = private.stat().st_ino
+    runtime.rmdir()
+    assert signer(custody) == pin
+    assert private.stat().st_ino == inode
+    assert pin == (custody / 'root.pub').read_bytes()
+    private.chmod(0o644)
+    with pytest.raises(RuntimeError, match='custody'):
+        signer(custody)
+
+
+@pytest.mark.parametrize('action', ['install', 'start'])
+def test_private_installer_stages_signer_only_for_fresh_install(tmp_path, monkeypatch, action):
+    from types import SimpleNamespace
+
+    if os.name != 'posix':
+        pytest.skip('POSIX deployment custody')
+    install = HOST['private_main']
+    scope = install.__globals__
+    calls = []
+    identity, sha = 'a' * 64, 'b' * 40
+    pin = b'a1' * 32 + b'\n'
+    monkeypatch.setitem(scope, 'sys', SimpleNamespace(**{
+        name: SimpleNamespace(isatty=lambda: True) for name in ('stdin', 'stdout', 'stderr')
+    }))
+    monkeypatch.setitem(scope, 'preflight', lambda: ('local', '/var/run/docker.sock', identity, sha))
+    monkeypatch.setitem(scope, 'prepare_operator', lambda *_: 'test-operator')
+    monkeypatch.setitem(scope, '_private_signer_directory', lambda path: calls.append(('custody', path.name)))
+    monkeypatch.setitem(scope, 'ensure_deployment_signer', lambda _: pin)
+    monkeypatch.setitem(scope, 'install_issuer_root', lambda *args: calls.append(('pin', args[-1])))
+    monkeypatch.setitem(scope, 'docker', lambda context, args: (
+        calls.append(('lifecycle', args[-1])) or subprocess.CompletedProcess(args, 0)
+    ))
+    result = tmp_path / 'result'
+    assert install(action, result, 'local', identity, sha) == 0
+    prefix = [('custody', '.kaori-deployment-signers'), ('pin', pin)] if action == 'install' else []
+    assert calls == [*prefix, ('lifecycle', action)]
+    assert result.read_text() == '0\n'
