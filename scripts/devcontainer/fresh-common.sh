@@ -108,6 +108,39 @@ portable_editor_source_compatible() {
     portable_editor_transition_anchor "$installed" "$current" >/dev/null
 }
 
+# Publisher staging alone may use an exact reviewed installer-tooling revision.
+# The installed source and recovery proof remain the original authority.
+publisher_tooling_source_compatible() {
+  local installed="$1" candidate="$2" policy pair from anchor extra path changed
+  [[ "$installed" =~ ^[a-f0-9]{40}$ && "$candidate" =~ ^[a-f0-9]{40}$ ]] || return 1
+  [[ "$installed" != "$candidate" ]] || return 0
+  policy=$(git -C "$root" show "$candidate:scripts/devcontainer/publisher-tooling-transition.tsv" 2>/dev/null) ||
+    return 1
+  mapfile -t pair <<< "$policy"
+  [[ ${#pair[@]} -eq 1 ]] || return 1
+  read -r from anchor extra <<< "${pair[0]}"
+  [[ "$from" = "$installed" && "$anchor" =~ ^[a-f0-9]{40}$ && -z "$extra" ]] || return 1
+  git -C "$root" merge-base --is-ancestor "$installed" "$anchor" &&
+    git -C "$root" merge-base --is-ancestor "$anchor" "$candidate" || return 1
+  git -C "$root" diff --quiet "$anchor" "$candidate" -- . \
+    ':(exclude)scripts/devcontainer/publisher-tooling-transition.tsv' || return 1
+  changed=$(git -C "$root" diff --name-only --no-renames "$installed" "$anchor") || return 1
+  [[ -n "$changed" ]] || return 1
+  while IFS= read -r path; do
+    case "$path" in
+      .devcontainer/initialize-portable.py|.devcontainer/portable-operator.sh|\
+      scripts/devcontainer/fresh-common.sh|scripts/devcontainer/lifecycle.sh|\
+      scripts/devcontainer/inventory_enrollment_candidate.py|scripts/devcontainer/inventory_enrollment_decision.py|\
+      scripts/devcontainer/inventory_enrollment_intake.py|deploy/server/secret-store/INVENTORY_PUBLISHER.md|\
+      tests/unit/test_devcontainer_inventory_enrollment_candidate.py|\
+      tests/unit/test_devcontainer_inventory_enrollment_decision.py|\
+      tests/unit/test_devcontainer_inventory_enrollment_intake.py|\
+      tests/unit/test_devcontainer_publisher_source_transition.py) ;;
+      *) return 1 ;;
+    esac
+  done <<< "$changed"
+}
+
 # Only source-refresh evidence, not a backup, migration or installation
 # receipt. Bind it to the original installation and the verified source.
 portable_editor_baseline() {

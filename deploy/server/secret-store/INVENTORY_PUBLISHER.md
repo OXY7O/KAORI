@@ -232,3 +232,9 @@ Only then does it stage the protected intake file without overwriting an
 existing intake or pending operation. Staging alone does not enroll or
 activate the publisher. Use the reviewed native source transition when the
 installed source differs; do not bypass the exact-source check.
+
+On an existing portable install, publisher staging may use its exact
+reviewed tooling transition. This does not advance the installed source
+receipt or recovery proof: signed publisher intake still names the original
+installed source and the live workspace image. The transition is not
+available to generic start, upgrade, SSH, or provider recovery actions.

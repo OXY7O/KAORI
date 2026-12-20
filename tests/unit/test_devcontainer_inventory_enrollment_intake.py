@@ -43,7 +43,7 @@ def test_intake_rederives_candidate_and_uses_protected_pin(monkeypatch, bad_pin)
 def test_lifecycle_stages_public_intake_without_enrolling_or_overwriting():
     source = (ROOT / 'scripts/devcontainer/lifecycle.sh').read_text()
     action = source.split('  inventory-publisher-stage)\n', 1)[1].split('\n    ;;', 1)[0]
-    assert action.index('require_same_source') < action.index('inventory_enrollment_intake') < action.index('ln -T')
+    assert action.index('require_publisher_stage_source') < action.index('inventory_enrollment_intake') < action.index('ln -T')
     assert 'recover-inventory-publisher' not in action
     assert 'verify_native_ready' in action
     assert 'local-inventory-enrollment.pending' in action

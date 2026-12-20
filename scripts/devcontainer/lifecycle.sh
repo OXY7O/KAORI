@@ -137,6 +137,13 @@ require_same_source() {
   fi
 }
 
+require_publisher_stage_source() {
+  require_installed
+  require_clean
+  publisher_tooling_source_compatible "$installed_sha" "$source_sha" ||
+    abort 'publisher staging requires the installed source or an exact tooling transition'
+}
+
 query() {
   "${compose[@]}" exec -T db psql -X -w -U postgres -d "$1" -At -v ON_ERROR_STOP=1 -c "$2"
 }
@@ -1020,7 +1027,8 @@ print(f"CONFIG_WORKER_DRAIN=PASS {sys.argv[1]}/{sys.argv[1]}")
   inventory-publisher-stage)
     [[ $# -eq 0 && "$project" = "${KAORI_PORTABLE_PROJECT:-}" && "$project" =~ ^kaori-dev-fresh-vscode-[a-f0-9]{16}$ ]] ||
       abort 'portable native installer required for publisher staging'
-    require_same_source
+    exec 7<&0 </dev/null
+    require_publisher_stage_source
     [[ -z "$(git -C "$root" ls-files --others --exclude-standard -- app scripts)" ]] ||
       abort 'publisher staging requires exact application and installer source'
     [[ "$(cat "$state/install-mode")" = native ]] || abort 'native publisher staging requires a native target'
@@ -1043,7 +1051,7 @@ print(f"CONFIG_WORKER_DRAIN=PASS {sys.argv[1]}/{sys.argv[1]}")
       trap 'rm -f -- "$temp"' EXIT
       "${compose[@]}" exec -T -u vscode -e APP_ENV=development -e FLASK_SKIP_DOTENV=1 workspace \
         python -m scripts.devcontainer.inventory_enrollment_intake --target "$project" \
-        --source "$installed_sha" --image "$workspace_image" --cluster "$cluster_id" > "$temp"
+        --source "$installed_sha" --image "$workspace_image" --cluster "$cluster_id" <&7 7<&- > "$temp"
       [[ -s "$temp" && "$(stat -c %s "$temp")" -le 32768 ]] || abort 'verified publisher intake unavailable'
       chmod 0444 "$temp"
       ln -T -- "$temp" "$admission" || abort 'publisher intake already exists'
