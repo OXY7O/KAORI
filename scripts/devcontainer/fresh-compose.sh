@@ -38,7 +38,7 @@ if [[ "$1" = publisher-activation ]]; then
      "$(readlink -- "/proc/$$/fd/9")" = "$state/lifecycle.lock" ]] &&
     flock -n 8 && flock -n 9 || abort 'bound lifecycle locks required for publisher activation'
   export KAORI_PORTABLE_PUBLISHER_ACTIVATION="$2 $3 $4 $5 $6 $7"
-  set -- config --no-env-resolution --format json
+  set -- config --quiet
 fi
 if [[ "$1" = publisher-workspace-switch ]]; then
   [[ $# = 3 && "${KAORI_PORTABLE_PROJECT:-}" = "$project" && "$2" =~ ^sha256:[a-f0-9]{64}$ &&

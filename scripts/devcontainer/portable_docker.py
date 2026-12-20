@@ -1132,7 +1132,7 @@ def compose(args: list[str], project: str, source: str) -> int:
             authority.write_text(json.dumps(issuer_authority_fragment(project)), encoding='utf-8')
             command.extend(['-f', str(authority)])
         if activation := os.environ.get('KAORI_PORTABLE_PUBLISHER_ACTIVATION'):
-            require(not profile and operation == ['config', '--no-env-resolution', '--format', 'json']
+            require(not profile and operation == ['config', '--quiet']
                     and os.environ.get('KAORI_PORTABLE_EDITOR') != '1'
                     and not os.environ.get('KAORI_PORTABLE_PUBLISHER_SWITCH')
                     and not os.environ.get('KAORI_PORTABLE_PUBLISHER_PLAN'), 'invalid publisher activation transport')

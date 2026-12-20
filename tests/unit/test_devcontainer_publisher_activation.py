@@ -243,3 +243,11 @@ def test_apply_compose_activation_gates_web_on_writer_and_keeps_failed_receipt(t
         with pytest.raises(transport.TransportRefusal):
             transport.apply_activation_transaction(**kwargs)
         assert events == steps
+
+
+def test_activation_transport_respects_existing_quiet_config_boundary():
+    root = Path(__file__).resolve().parents[2] / 'scripts/devcontainer'
+    shell = (root / 'fresh-compose.sh').read_text().split('if [[ "$1" = publisher-activation ]]; then', 1)[1].split('\nfi', 1)[0]
+    transport = (root / 'portable_docker.py').read_text().split("if activation := os.environ.get('KAORI_PORTABLE_PUBLISHER_ACTIVATION'):", 1)[1]
+    assert 'set -- config --quiet' in shell and '--format json' not in shell
+    assert "operation == ['config', '--quiet']" in transport.split('parts = activation.split()', 1)[0]
