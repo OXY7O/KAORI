@@ -601,6 +601,9 @@ def render_publisher_workspace_base(
             '    cap_drop: [ALL]\n'
             '    security_opt: ["no-new-privileges:true"]\n'
             '    tmpfs: ["/tmp:rw,noexec,nosuid,nodev,mode=1777,size=64m"]\n'
+            # Preserve the interactive dev HTTPS address when VS Code no
+            # longer owns the port forward. The container still serves 5000.
+            '    ports: !override ["127.0.0.1:5443:5000"]\n'
             '    environment:\n'
             '      KAORI_LOCAL_REVIEW_IMMUTABLE: "1"\n'
             '      KAORI_LOCAL_AUTOMATION_SECURITY_REVIEW: "1"\n'

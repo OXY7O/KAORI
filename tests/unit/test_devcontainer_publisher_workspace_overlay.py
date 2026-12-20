@@ -126,6 +126,7 @@ def test_installer_plan_pins_protected_review_inputs_and_starts_https_without_ed
         '--port=5000', '--no-reload', '--no-debugger', '--cert=/run/kaori/local-review/localhost.crt',
         '--key=/run/kaori/local-review/localhost.key',
     ]
+    assert 'ports: !override ["127.0.0.1:5443:5000"]' in result
     assert '    user: "1000:1000"' in result
     assert '    read_only: true' in result
     assert '      KAORI_LOCAL_REVIEW_IMMUTABLE: "1"' in result

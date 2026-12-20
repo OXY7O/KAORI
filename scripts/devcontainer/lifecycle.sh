@@ -285,11 +285,20 @@ publisher_original_workspace_intact() {
   observed=$(publisher_workspace_identity) || return 1
   [[ "$observed" = "$before" ]] || return 1
   "${compose[@]}" exec -T -u vscode workspace python -B -c '
-import ssl, urllib.request
+import ssl, urllib.error, urllib.request
 certificate = "/home/vscode/.config/kaori/dev-tls/localhost.crt"
-with urllib.request.urlopen("https://localhost:5000/auth/login",
-                            context=ssl.create_default_context(cafile=certificate), timeout=3) as reply:
-    assert reply.status == 200
+context = ssl.create_default_context(cafile=certificate)
+# The interactive VS Code launcher listens on 5443, while an installer
+# workspace can already be serving HTTPS at the native container port.
+for port in (5443, 5000):
+    try:
+        with urllib.request.urlopen(f"https://localhost:{port}/auth/login", context=context, timeout=3) as reply:
+            if reply.status == 200:
+                break
+    except urllib.error.URLError:
+        continue
+else:
+    raise SystemExit("original HTTPS workspace is unavailable")
 ' >/dev/null 2>&1 || return 1
   observed=$(publisher_workspace_identity) || return 1
   [[ "$observed" = "$before" ]]
