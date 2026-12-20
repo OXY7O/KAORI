@@ -600,7 +600,12 @@ def access_reference_picker(connection_id: int, host_id) -> ResponseReturnValue:
     if not local_security_review_enabled():
         abort(404)
     if not login_fresh() or not has_recent_kaori_admission(current_user, now=datetime.now(UTC)):
-        abort(403)
+        return render_template(
+            'infrastructure_automation/_access_reference_picker.html',
+            reauth_required=True,
+            choices=(),
+            connection_id=connection_id,
+        ), 403
     connection = get_enrollment_connection(connection_id)
     if connection is None or not is_source_only_inventory_preparation(connection):
         abort(404)

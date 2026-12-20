@@ -5,23 +5,49 @@
     <section class="mx-auto max-w-3xl space-y-4 rounded-xl border border-outline-default bg-surface-card p-5">
         <h1 class="text-xl font-semibold text-content-primary">Choose Host Access Reference</h1>
         <p class="text-sm text-content-secondary">
-            Link an observed reference to {{ host_name }}. This does not grant credential use or start preflight.
+            SSH setup{% if host_name %} for <strong class="text-content-primary">{{ host_name }}</strong>{% endif %}
         </p>
-        {% if not choices %}
-            <p class="text-sm font-medium text-content-primary">No scoped references available</p>
-            {% if metadata_pending %}
-                <p role="status" class="text-sm text-content-secondary">Waiting for independent Super Admin review.</p>
+        <section aria-labelledby="ssh-next-action" class="space-y-2 rounded-lg border border-outline-default p-4">
+            <p class="text-xs font-semibold text-content-secondary">NEXT STEP</p>
+            {% if reauth_required %}
+                <h2 id="ssh-next-action" class="text-sm font-semibold text-content-primary">Sign in again to continue</h2>
+                <p class="text-sm text-content-secondary">
+                    SSH setup requires a recent sign-in. Sign out from the account menu, sign in again, then open Choose Reference from Plans.
+                    No credential information is shown until then.
+                </p>
+            {% elif choices %}
+                <h2 id="ssh-next-action" class="text-sm font-semibold text-content-primary">Choose an approved SSH reference</h2>
+                <p class="text-sm text-content-secondary">
+                    Select a credential reference below and confirm the fingerprint of the host's public key.
+                    Linking a reference does not allow SSH or start preflight.
+                </p>
+            {% elif metadata_pending %}
+                <div role="status">
+                    <h2 id="ssh-next-action" class="text-sm font-semibold text-content-primary">Waiting for Super Admin</h2>
+                    <p class="mt-1 text-sm text-content-secondary">
+                        Your request is in Work Inbox. After approval, reopen this page to choose the reference.
+                    </p>
+                </div>
             {% elif metadata_ready %}
+                <h2 id="ssh-next-action" class="text-sm font-semibold text-content-primary">Request visibility for this credential</h2>
+                <p class="text-sm text-content-secondary">
+                    A Super Admin must let you see the OpenBao reference. This review does not grant access to the key or allow SSH.
+                </p>
                 <form method="post"
                       action="{{ url_for('platform_operations.infrastructure_automation_hosts.request_metadata_review', connection_id=connection_id, host_id=host_id) }}">
                     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-                    <p class="mb-2 text-sm text-content-secondary">Request visibility of OpenBao metadata only. This does not allow SSH or private key access.</p>
                     <button type="submit" class="{{ action_button.classes('secondary') }}">Request Metadata Review</button>
                 </form>
             {% else %}
-                <p class="text-sm text-content-secondary">The credential owner must complete enrollment and metadata collection. Do not upload or paste a private key here.</p>
+                <h2 id="ssh-next-action" class="text-sm font-semibold text-content-primary">SSH credential not available</h2>
+                <p class="text-sm text-content-secondary">
+                    Ask your deployment administrator to enroll the credential in OpenBao and collect its reference.
+                    Then reopen this page to request visibility. Inventory approval does not enroll a credential.
+                </p>
             {% endif %}
-        {% else %}
+            <p class="text-xs text-content-secondary">Do not upload or paste a private key here.</p>
+        </section>
+        {% if choices and not reauth_required %}
             {% for choice in choices %}
                 <details class="rounded-lg border border-outline-default p-3">
                     <summary class="cursor-pointer text-sm font-medium text-content-primary">
