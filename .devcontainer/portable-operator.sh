@@ -12,7 +12,7 @@ action="$3"
 [[ "$project" = "kaori-dev-fresh-vscode-$(printf '%s' "$identity" | cut -c1-16)" ]] ||
   abort 'target binding mismatch'
 case "$action" in
-  observe|install|start|ssh-check) [[ $# = 3 ]] || abort 'unexpected operation argument' ;;
+  observe|install|start|ssh-check|publisher-stage) [[ $# = 3 ]] || abort 'unexpected operation argument' ;;
   issuer-prepare) [[ $# = 4 && "$4" =~ ^[1-9][0-9]{0,8}$ ]] || abort 'invalid issuer connection' ;;
   *) abort 'unsupported operation' ;;
 esac
@@ -43,7 +43,7 @@ admit_private_state() {
     abort 'private state ownership verification failed'
 }
 parent=/home/vscode/.kaori-dev/fresh
-if [[ "$action" = ssh-check || "$action" = issuer-prepare ]]; then
+if [[ "$action" = ssh-check || "$action" = issuer-prepare || "$action" = publisher-stage ]]; then
   [[ -d "$parent" && ! -L "$parent" && "$(stat -c %u:%g:%a "$parent")" = 1000:1000:700 ]] ||
     abort 'existing private portable state required'
 else
@@ -71,10 +71,10 @@ exec setpriv --reuid=1000 --regid=1000 --groups "$groups" --no-new-privs \
     git config --global --add safe.directory /workspace/kaori
     binding_dir="$HOME/.kaori-dev/fresh/.portable-bindings"
     [[ ! -L "$binding_dir" ]] || exit 1
-    if [[ "$action" != ssh-check && "$action" != issuer-prepare ]]; then mkdir -p -m 0700 "$binding_dir"; fi
+    if [[ "$action" != ssh-check && "$action" != issuer-prepare && "$action" != publisher-stage ]]; then mkdir -p -m 0700 "$binding_dir"; fi
     [[ "$(stat -c %u:%a "$binding_dir")" = 1000:700 ]] || exit 1
     binding="$binding_dir/$project"
-    if [[ "$action" != ssh-check && "$action" != issuer-prepare && ! -e "$binding" && ! -L "$binding" ]]; then
+    if [[ "$action" != ssh-check && "$action" != issuer-prepare && "$action" != publisher-stage && ! -e "$binding" && ! -L "$binding" ]]; then
       # The temporary operator container name serializes this target.
       (set -o noclobber; printf "%s\n" "$identity" > "$binding")
     fi
@@ -85,6 +85,9 @@ exec setpriv --reuid=1000 --regid=1000 --groups "$groups" --no-new-privs \
     fi
     if [[ "$action" = ssh-check ]]; then
       exec bash ./kaori ssh-credential-check-local --project "$project"
+    fi
+    if [[ "$action" = publisher-stage ]]; then
+      exec bash scripts/devcontainer/lifecycle.sh inventory-publisher-stage "$project"
     fi
     if [[ "$action" = issuer-prepare ]]; then
       exec bash scripts/devcontainer/lifecycle.sh issuer-receipt-prepare "$project" "$connection"

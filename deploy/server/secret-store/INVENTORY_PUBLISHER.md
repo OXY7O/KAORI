@@ -201,3 +201,34 @@ owner must still bind the exact enrollment receipt and protected materials
 before adding it to the target, then verify the live socket and end-to-end
 Publish from the browser. Do not add the overlay to an unqualified existing
 Dev Container or mount the application's web, Redis, or migration credentials.
+
+### Preparing a local review candidate
+
+The development workspace can prepare a public-only proposal using
+`python -m scripts.devcontainer.inventory_enrollment_candidate` with the
+exact target, source, image, cluster, connection, provider, requester, and
+inventory review event, and the independently configured local inventory scope
+used by the existing review path. Supply only the dedicated writer's RSA public PEM
+on stdin. The installer must confirm those target identifiers from local
+metadata. The tool rechecks the current inventory and Super Admin review
+against PostgreSQL and does not enroll a role, write to OpenBao, or contact
+a host. Its `local_candidate.v1` output is not a recovery admission. Do not
+rename, copy, or stage it as approved input.
+
+Conversion to local intake requires a separate signed deployment decision.
+The decision names enrollment only, binds the digest of the current public
+candidate, and expires no later than the inventory review. The verifier
+uses the independently pinned deployment verification key and checks the
+result with the existing local intake parser; it neither stages files nor
+starts a publisher. The lifecycle integration must rederive the candidate
+against live metadata and current approval before using this verifier.
+
+The portable installer option `--stage-inventory-publisher` accepts the
+bounded decision packet on stdin. It is an internal deployment-operator
+handoff, not a request to upload JSON from the UI. It holds the target lock,
+checks the exact installed revision and verified recovery receipt,
+rebuilds the current candidate and verifies the installed read-only pin.
+Only then does it stage the protected intake file without overwriting an
+existing intake or pending operation. Staging alone does not enroll or
+activate the publisher. Use the reviewed native source transition when the
+installed source differs; do not bypass the exact-source check.

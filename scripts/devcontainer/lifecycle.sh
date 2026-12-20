@@ -1017,6 +1017,39 @@ print(f"CONFIG_WORKER_DRAIN=PASS {sys.argv[1]}/{sys.argv[1]}")
     [[ $# -eq 0 ]] || abort 'SSH approval precheck takes no additional arguments'
     check_local_ssh_enrollment
     ;;
+  inventory-publisher-stage)
+    [[ $# -eq 0 && "$project" = "${KAORI_PORTABLE_PROJECT:-}" && "$project" =~ ^kaori-dev-fresh-vscode-[a-f0-9]{16}$ ]] ||
+      abort 'portable native installer required for publisher staging'
+    require_same_source
+    [[ -z "$(git -C "$root" ls-files --others --exclude-standard -- app scripts)" ]] ||
+      abort 'publisher staging requires exact application and installer source'
+    [[ "$(cat "$state/install-mode")" = native ]] || abort 'native publisher staging requires a native target'
+    recovery="$state/native-local-recovery-verified"
+    [[ -f "$recovery" && ! -L "$recovery" && "$(stat -c %u:%a:%h "$recovery")" = 1000:600:1 ]] &&
+      printf '%s %s\n' "$installed_sha" "$cluster_id" | cmp -s - "$recovery" ||
+      abort 'independent recovery receipt required'
+    admission="$state/local-inventory-enrollment-admission.json"
+    for marker in "$admission" "$state/local-inventory-enrollment.pending"; do
+      [[ ! -e "$marker" && ! -L "$marker" ]] || abort 'preserve existing publisher intake or pending operation'
+    done
+    verify_native_ready >&2
+    workspace=$(docker_local ps --no-trunc -q --filter "label=com.docker.compose.project=$project" \
+      --filter 'label=com.docker.compose.service=workspace')
+    [[ "$workspace" =~ ^[a-f0-9]{64}$ ]] || abort 'unique running workspace required'
+    workspace_image=$(docker_local inspect --type container --format '{{.Image}}' "$workspace")
+    [[ "$workspace_image" =~ ^sha256:[a-f0-9]{64}$ ]] || abort 'exact workspace image required'
+    (
+      temp=$(mktemp "$state/.publisher-intake.XXXXXXXX")
+      trap 'rm -f -- "$temp"' EXIT
+      "${compose[@]}" exec -T -u vscode -e APP_ENV=development -e FLASK_SKIP_DOTENV=1 workspace \
+        python -m scripts.devcontainer.inventory_enrollment_intake --target "$project" \
+        --source "$installed_sha" --image "$workspace_image" --cluster "$cluster_id" > "$temp"
+      [[ -s "$temp" && "$(stat -c %s "$temp")" -le 32768 ]] || abort 'verified publisher intake unavailable'
+      chmod 0444 "$temp"
+      ln -T -- "$temp" "$admission" || abort 'publisher intake already exists'
+    )
+    printf '%s\n' 'LOCAL_INVENTORY_PUBLISHER_INTAKE_STAGED=PASS; no enrollment or publication performed.'
+    ;;
   inventory-publisher-recovery)
     [[ $# -eq 0 ]] || abort 'inventory publisher recovery takes no additional arguments'
     enroll_local_inventory_writer_with_recovery

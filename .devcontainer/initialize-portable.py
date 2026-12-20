@@ -161,7 +161,7 @@ def operator_args(
     socket_source: str, identity: str, image: str, action: str, connection: str | None = None,
 ) -> list[str]:
     require(re.fullmatch(r'[a-f0-9]{64}', identity) is not None and
-            action in {'observe', 'install', 'start', 'ssh-check', 'issuer-prepare'},
+            action in {'observe', 'install', 'start', 'ssh-check', 'issuer-prepare', 'publisher-stage'},
             'invalid portable action')
     require(
         (connection is None and action != 'issuer-prepare') or (
@@ -171,7 +171,7 @@ def operator_args(
     project = 'kaori-dev-fresh-vscode-' + identity[:16]
     # BuildKit can request registry tokens from the Docker client session.
     # Only interactive lifecycle operations need that client egress.
-    network = 'none' if action in {'observe', 'ssh-check'} else 'bridge'
+    network = 'none' if action in {'observe', 'ssh-check', 'publisher-stage'} else 'bridge'
     args = ['run', '--rm', '--name', 'kaori-portable-operator-' + identity[:16], '--network', network,
             '--cap-drop', 'ALL', '--cap-add', 'CHOWN', '--cap-add', 'DAC_OVERRIDE',
             '--cap-add', 'SETUID', '--cap-add', 'SETGID',
@@ -182,6 +182,8 @@ def operator_args(
             '--mount', 'type=volume,source=' + STATE_VOLUME + ',target=/home/vscode/.kaori-dev/fresh,volume-nocopy']
     if action in {'install', 'start'}:
         args.extend(['--interactive', '--tty'])
+    elif action == 'publisher-stage':
+        args.append('--interactive')
     return [*args, image, project, identity, action, *([connection] if connection is not None else [])]
 
 
@@ -515,6 +517,17 @@ if __name__ == '__main__':
             raise SystemExit(stage_issuer_root(Path(sys.argv[2]), sys.argv[3]))
         if len(sys.argv) == 3 and sys.argv[1] == '--publish-approved-issuer':
             raise SystemExit(publish_approved_issuer(sys.argv[2]))
+        if sys.argv[1:] == ['--stage-inventory-publisher']:
+            payload = sys.stdin.buffer.read(8193)
+            require(0 < len(payload) <= 8192 and payload.isascii(), 'bounded signed publisher intake required')
+            context, socket_source, identity, sha = preflight()
+            existing = docker(context, ['volume', 'inspect', '--format', '{{index .Labels "io.kaori.role"}}',
+                                        STATE_VOLUME], capture_output=True, text=True)
+            require(existing.returncode == 0 and existing.stdout.strip() == VOLUME_LABEL.split('=', 1)[1],
+                    'existing portable state volume is required')
+            image = prepare_operator(context, sha)
+            raise SystemExit(docker(context, operator_args(socket_source, identity, image, 'publisher-stage'),
+                                    input=payload).returncode)
         if sys.argv[1:] == ['--check-ssh-approval']:
             raise SystemExit(check_ssh_approval())
         require(len(sys.argv) == 1, 'unsupported host entrypoint argument')
