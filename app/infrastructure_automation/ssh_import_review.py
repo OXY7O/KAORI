@@ -209,3 +209,55 @@ def review_import(connection_id: int, review_id: int, *, actor_id: int, approve:
         _notice(actor, maker.id, decision, pending=False)
         db.session.commit()
     return {'fingerprint': data['fingerprint'], 'requester': maker.username, 'expires': data['expires']}
+
+
+def approved_broker_handoff(connection_id: int, *, fingerprint: str, now: datetime) -> dict:
+    """Read the exact current UI approval; this does not grant a broker import."""
+    try:
+        if type(connection_id) is not int or connection_id <= 0 or now.utcoffset() != timedelta(0):
+            raise ValueError()
+        cluster, source = _binding(connection_id, lock=True)
+        event = _latest(connection_id)
+        if event is None or event.action != _APPROVED or not isinstance(event.metadata_json, dict):
+            raise ValueError()
+        data = dict(event.metadata_json)
+        request_id = data.pop('request_event_id')
+        maker_id, reviewer_id = data['requester'], data['reviewer']
+        if (
+            type(request_id) is not int or not 0 < request_id < event.id
+            or any(type(value) is not int or value <= 0 for value in (maker_id, reviewer_id))
+            or event.actor_user_id != reviewer_id or data.get('provider_write') is not False
+            or not isinstance(fingerprint, str) or not isinstance(data.get('fingerprint'), str)
+            or data['fingerprint'] != fingerprint
+        ):
+            raise ValueError()
+        require_reviewable(data, actor=reviewer_id, cluster=cluster, source=source, now=now)
+        original = db.session.get(AuditEvent, request_id, populate_existing=True, with_for_update=True)
+        if (
+            original is None or original.target_type != _TARGET or original.target_id != str(connection_id)
+            or original.action != _REQUESTED or original.actor_user_id != maker_id or original.metadata_json != data
+        ):
+            raise ValueError()
+        actors = {user_id: _actor(user_id, lock=True) for user_id in sorted({maker_id, reviewer_id})}
+        maker, reviewer = actors[maker_id], actors[reviewer_id]
+        if (
+            maker.role_id != data.get('maker_role') or reviewer.role_id != data.get('reviewer_role')
+            or reviewer.username != 'super' or not is_local_break_glass(reviewer)
+        ):
+            raise ValueError()
+        return {
+            'connection': connection_id,
+            'request_event': request_id,
+            'approval_event': event.id,
+            'requester': maker.username,
+            'checker': reviewer.username,
+            'fingerprint': fingerprint,
+            'cluster': cluster,
+            'source': source,
+            'expires': data['expires'],
+            'provider_write': False,
+        }
+    except (AttributeError, KeyError, TypeError, ValueError):
+        raise ImportReviewDenied('No current SSH import approval matches this key and deployment.') from None
+    finally:
+        db.session.rollback()

@@ -138,7 +138,9 @@ publisher_tooling_source_compatible() {
       tests/unit/test_devcontainer_inventory_enrollment_candidate.py|\
       tests/unit/test_devcontainer_inventory_enrollment_decision.py|\
       tests/unit/test_devcontainer_inventory_enrollment_intake.py|\
-      tests/unit/test_devcontainer_publisher_source_transition.py) ;;
+      tests/unit/test_devcontainer_publisher_source_transition.py|\
+      app/infrastructure_automation/ssh_import_review.py|scripts/devcontainer/ssh_import_handoff.py|\
+      tests/unit/test_ssh_import_broker_handoff.py) ;;
       *) return 1 ;;
     esac
   done <<< "$changed"
