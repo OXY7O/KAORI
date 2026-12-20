@@ -76,3 +76,39 @@ def test_existing_inbox_link_opens_plans_without_deciding(monkeypatch):
     assert response.location == '/automation/?tab=plans&connection_id=2&ssh_import_event=42'
     assert response.cache_control.no_store
     action.assert_not_called()
+
+
+def test_status_is_scoped_to_current_parties_and_target(monkeypatch):
+    from types import SimpleNamespace
+
+    from app.infrastructure_automation import ssh_import_review as service
+
+    source = 'c' * 40
+    parties = {
+        7: SimpleNamespace(id=7, role_id=10, username='maker'),
+        1: SimpleNamespace(id=1, role_id=20, username='super'),
+    }
+    event = SimpleNamespace(
+        action=service._APPROVED,
+        actor_user_id=1,
+        metadata_json={
+            'requester': 7, 'reviewer': 1, 'maker_role': 10, 'reviewer_role': 20, 'provider_write': False,
+            'cluster': 'cluster-a', 'source': source,
+            'expires': (datetime.now(UTC) + timedelta(minutes=5)).isoformat(),
+        },
+    )
+    monkeypatch.setattr(service, '_latest', lambda _: event)
+    monkeypatch.setattr(service, '_binding', lambda _, **kw: ('cluster-a', source))
+    monkeypatch.setattr(service, '_actor', lambda user_id, **kw: parties[user_id])
+    monkeypatch.setattr(service, 'is_local_break_glass', lambda user: user.id == 1)
+    assert service.ssh_import_review_status(2, actor_id=7) == 'approved'
+    assert service.ssh_import_review_status(2, actor_id=99) is None
+    event.actor_user_id = 7
+    assert service.ssh_import_review_status(2, actor_id=7) is None
+    event.action = service._REQUESTED
+    assert service.ssh_import_review_status(2, actor_id=7) == 'pending'
+    parties[1].role_id = 21
+    assert service.ssh_import_review_status(2, actor_id=7) is None
+    parties[1].role_id = 20
+    event.metadata_json['expires'] = (datetime.now(UTC) - timedelta(seconds=1)).isoformat()
+    assert service.ssh_import_review_status(2, actor_id=7) is None

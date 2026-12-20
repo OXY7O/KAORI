@@ -99,6 +99,32 @@ def _actor(user_id: int, *, lock: bool) -> User:
     return user
 
 
+def ssh_import_review_status(connection_id: int, *, actor_id: int) -> str | None:
+    """Read the scoped UI review state only; it is never a broker grant or receipt."""
+    event = _latest(connection_id)
+    if event is None or event.action not in {_REQUESTED, _APPROVED}:
+        return None
+    data = event.metadata_json or {}
+    if actor_id not in (data.get('requester'), data.get('reviewer')) or data.get('provider_write') is not False:
+        return None
+    try:
+        cluster, source = _binding(connection_id, lock=False)
+        maker = _actor(data['requester'], lock=False)
+        reviewer = _actor(data['reviewer'], lock=False)
+        if (
+            not is_local_break_glass(reviewer)
+            or reviewer.username != 'super'
+            or maker.role_id != data.get('maker_role')
+            or reviewer.role_id != data.get('reviewer_role')
+            or event.actor_user_id != (reviewer.id if event.action == _APPROVED else maker.id)
+        ):
+            return None
+        require_reviewable(data, actor=reviewer.id, cluster=cluster, source=source, now=datetime.now(UTC))
+    except (ImportReviewDenied, KeyError):
+        return None
+    return 'approved' if event.action == _APPROVED else 'pending'
+
+
 def _notice(actor: User, recipient_id: int, event: AuditEvent, *, pending: bool) -> None:
     persist_notification(
         user_id=recipient_id,

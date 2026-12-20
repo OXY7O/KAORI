@@ -40,6 +40,20 @@
                 <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                 <button type="submit" class="{{ action_button.classes('secondary') }}">Request Metadata Review</button>
             </form>
+        {% elif ssh_import_status == 'approved' %}
+            <div role="status">
+                <h2 id="ssh-next-action" class="text-sm font-semibold text-content-primary">Approved · Awaiting import</h2>
+                <p class="mt-1 text-sm text-content-secondary">
+                    Super Admin approved your public key. KAORI cannot offer a reference until the broker imports the credential into OpenBao.
+                </p>
+            </div>
+        {% elif ssh_import_status == 'pending' %}
+            <div role="status">
+                <h2 id="ssh-next-action" class="text-sm font-semibold text-content-primary">SSH import review pending</h2>
+                <p class="mt-1 text-sm text-content-secondary">
+                    Super Admin can review your public key in Work Inbox. You do not need to submit it again.
+                </p>
+            </div>
         {% else %}
             <h2 id="ssh-next-action" class="text-sm font-semibold text-content-primary">SSH credential not available</h2>
             <p class="text-sm text-content-secondary">

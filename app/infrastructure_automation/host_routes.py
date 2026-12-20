@@ -78,7 +78,12 @@ from app.infrastructure_automation.security_review import (
     begin_security_review_transaction,
     local_security_review_enabled,
 )
-from app.infrastructure_automation.ssh_import_review import ImportReviewDenied, request_import_review, review_import
+from app.infrastructure_automation.ssh_import_review import (
+    ImportReviewDenied,
+    request_import_review,
+    review_import,
+    ssh_import_review_status,
+)
 from app.infrastructure_automation.ssh_trust_lifecycle import (
     SSHTrustTransitionDenied,
     latest_host_trust_revision,
@@ -722,9 +727,14 @@ def access_reference_picker(connection_id: int, host_id) -> ResponseReturnValue:
         abort(403)
     instance_id = _metadata_provider_id() if not choices else None
     pending_metadata = bool(instance_id and _metadata_draft_rows(instance_id, principal_id=int(current_user.id)))
+    metadata_ready = bool(instance_id and _metadata_collection_present(instance_id))
     return _render_ssh_reference_picker(
-        metadata_ready=bool(instance_id and _metadata_collection_present(instance_id)),
+        metadata_ready=metadata_ready,
         metadata_pending=pending_metadata,
+        ssh_import_status=(
+            ssh_import_review_status(connection_id, actor_id=int(current_user.id))
+            if not choices and not metadata_ready and not pending_metadata else None
+        ),
         connection_id=connection_id,
         host_id=host_id,
         host_name=assignment.host.name,
