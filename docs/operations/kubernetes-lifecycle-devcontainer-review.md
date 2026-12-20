@@ -1371,6 +1371,17 @@ handoff; it does not sign or install it. See the
 [authority contract](../architecture/ansible-ssh-access-reference-review-v1.md#native-provider-key-and-independent-receipt-resolution)
 for receipt naming, trust, expiry and publication requirements.
 
+The public receipt publisher consumes the current issuer setup review, not
+the SSH import review. An approved request must name an active requester
+and an independent reviewer. The installer checkpoint reads only public
+metadata for the fixed Transit issuer and checks the OpenBao cluster before
+and after. Receipt preparation rechecks the review and target, then binds
+the canonical payload to that exact issuer, two actor IDs and the approval
+deadline. The deployment-side signer must match the already-pinned public
+key, then verifies its own signed envelope before returning public bytes.
+This component does not install the signed receipt or trigger from Work
+Inbox by itself; those remain deployment integration steps.
+
 The Kubespray modal selects the configured deployment automatically.
 The separately protected enrollment surface is distinct from Setup Review. A missing scope
 and a missing/unverified receipt are separate blockers. Do not repair

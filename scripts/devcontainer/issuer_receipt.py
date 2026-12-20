@@ -1,20 +1,25 @@
 """Prepare deployment receipt bytes for an independent OpenBao operator.
 
-This tool holds no signing key, never calls OpenBao, and never installs or
-admits a receipt. Its output is not runtime authority.
+Default mode holds no signing key. Only the offline deployment-admin mode
+reads protected host custody. No mode contacts OpenBao or installs authority.
 """
 
 from __future__ import annotations
 
 import argparse
+import hmac
 import json
+import os
 import re
+import stat
 import sys
+from dataclasses import asdict
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 from pathlib import Path
 
-from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey, Ed25519PublicKey
+from cryptography.hazmat.primitives.serialization import load_pem_private_key
 
 from app.access.scope_policy import CredentialIssuerScope
 from app.common.credential_version_proof import canonical_statement, verify_statement
@@ -62,19 +67,119 @@ def _prepare(data: bytes, now: datetime) -> tuple[dict[str, object], datetime, d
     return payload, issued, expires
 
 
+def prepare_approved_deployment_evidence(connection_id: int) -> bytes:
+    """Canonical public signing input from a current approved review and verified installer proxy."""
+    from app.extensions.db import db
+    from app.infrastructure_automation import issuer_setup_review as review
+    from app.integrations.secrets_management.secrets_pki.providers.openbao.native_checkpoint import (
+        read_local_deployment_issuer,
+    )
+    from app.models.integration import IntegrationInstance
+    from app.secrets_pki.issuer_web import _native_setup_deployment
+
+    def approved(scope, *, now):
+        connection = db.session.get(IntegrationInstance, connection_id, populate_existing=True)
+        if not review.local_connection(connection):
+            raise ValueError('Not the qualified local automation connection.')
+        event = review._latest(connection_id, scope)
+        record = (event.metadata_json or {}) if event is not None else {}
+        if (
+            event is None or event.action != review._ACTIONS['approved']
+            or event.actor_user_id != record.get('reviewer_id')
+            or review.next_review_status(record, now=now, actors_eligible=review._participants_current(record))
+            != 'approved'
+        ):
+            raise ValueError('Current independent issuer approval required.')
+        return event.id, record
+
+    selected = _native_setup_deployment()
+    if selected is None:
+        raise ValueError('Installed native issuer scope required.')
+    scope, endpoint, cluster_id = selected
+    event_id, _ = approved(scope, now=datetime.now(UTC))
+    observed = read_local_deployment_issuer(cluster_id)
+    now = datetime.now(UTC)
+    if (
+        observed.binding.endpoint != endpoint or observed.binding.cluster_id != cluster_id
+        or not timedelta(0) <= now - observed.observed_at <= timedelta(seconds=30)
+    ):
+        raise ValueError('Issuer observation differs from the approved target.')
+    # Re-read current scope and review after provider I/O. Runtime independently
+    # verifies the signed scope, participants and receipt before any use.
+    if _native_setup_deployment() != selected:
+        raise ValueError('Installed native issuer scope changed.')
+    latest_id, current = approved(scope, now=now)
+    if latest_id != event_id:
+        raise ValueError('Issuer approval changed.')
+    expires = min(datetime.fromisoformat(current['expires_at']), now + timedelta(hours=24))
+    raw = canonical_statement({
+        'schema': _DEPLOYMENT_SCHEMA, 'state': 'active', 'scope': asdict(scope),
+        'transit': asdict(observed.binding), 'key_sha256': observed.binding.key_sha256,
+        'source_owner_id': current['requester_id'], 'checker_id': current['reviewer_id'],
+        'issued_at': now.isoformat(), 'expires_at': expires.isoformat(),
+    })
+    _prepare(raw, now)
+    return raw
+
+
+def sign_deployment_evidence(
+    data: bytes, signing_key: Path, expected_pin: str, *, now: datetime
+) -> bytes:
+    """Deployment-admin publisher only. Refuse a key that differs from already staged trust."""
+    if not 0 < len(data) <= _LIMIT or re.fullmatch(r'[a-f0-9]{64}', expected_pin) is None:
+        raise ValueError('Invalid publisher input.')
+    payload, issued, expires = _prepare(data, now)
+    statement = canonical_statement(payload)
+    if statement != data:
+        raise ValueError('Publisher requires canonical approved bytes.')
+    fd = os.open(signing_key, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, 'rb') as source:
+        info = os.fstat(source.fileno())
+        if (
+            not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
+            or stat.S_IMODE(info.st_mode) != 0o600 or info.st_nlink != 1
+            or not 0 < info.st_size <= 4096
+        ):
+            raise ValueError('Signing custody is not protected.')
+        raw = source.read(4097)
+        if len(raw) != info.st_size:
+            raise ValueError('Signing custody changed.')
+    key = load_pem_private_key(raw, password=None)
+    if not isinstance(key, Ed25519PrivateKey):
+        raise ValueError('Deployment signing key is not Ed25519.')
+    public_key = key.public_key()
+    public_bytes = public_key.public_bytes_raw()
+    if not hmac.compare_digest(public_bytes.hex(), expected_pin) or sha256(public_bytes).hexdigest() == payload['key_sha256']:
+        raise ValueError('Deployment signer does not match independent trust.')
+    signature = key.sign(statement)
+    if not verify_statement(
+        statement, issued_at=issued, expires_at=expires, signature=signature, verification_key=public_key, now=now,
+    ):
+        raise ValueError('Signed deployment evidence could not be verified.')
+    return canonical_statement({'payload': payload, 'signature': signature.hex()})
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('payload', type=Path, help='Completed unsigned deployment payload JSON')
     parser.add_argument('--root-pin', type=Path, help='Independently approved root.pub (public hex only)')
+    parser.add_argument('--signing-key', type=Path, help='Protected host-side deployment custody; never an app mount')
     parser.add_argument('--signature', type=Path, help='Independent Ed25519 signature (hex only)')
     options = parser.parse_args()
-    if (options.root_pin is None) != (options.signature is None):
+    if options.signing_key is not None:
+        if options.root_pin is None or options.signature is not None:
+            parser.error('--signing-key requires --root-pin and cannot be combined with --signature')
+    elif (options.root_pin is None) != (options.signature is None):
         parser.error('--root-pin and --signature must be supplied together')
     try:
         now = datetime.now(UTC)
-        payload, issued, expires = _prepare(_bounded(options.payload, _LIMIT), now)
+        data = _bounded(options.payload, _LIMIT)
+        payload, issued, expires = _prepare(data, now)
         statement = canonical_statement(payload)
-        if options.root_pin is None or options.signature is None:
+        if options.signing_key is not None and options.root_pin is not None:
+            pin = _bounded(options.root_pin, 66).decode('ascii').strip()
+            result = sign_deployment_evidence(data, options.signing_key, pin, now=now)
+        elif options.root_pin is None or options.signature is None:
             result = statement
         else:
             pin = _bounded(options.root_pin, 66).decode('ascii').strip()

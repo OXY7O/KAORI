@@ -68,6 +68,43 @@ def _identity(session: requests.Session, cluster_id: str) -> None:
         raise _deny()
 
 
+def read_local_deployment_issuer(cluster_id: str):
+    """Observe only the pinned public issuer from the private local installer proxy."""
+    import base64
+    from datetime import UTC, datetime
+    from hashlib import sha256
+
+    from app.integrations.secrets_management.secrets_pki.providers.issuer_transit import (
+        TransitIssuerBinding,
+        TransitIssuerObservation,
+        qualify_transit_public_key,
+    )
+    from app.integrations.secrets_management.secrets_pki.providers.openbao.bootstrap import ENDPOINT
+    from scripts.devcontainer.provision_native_startup import (
+        LOCAL_ISSUER_KEY,
+        LOCAL_ISSUER_MOUNT,
+        LOCAL_ISSUER_READ_PATH,
+    )
+
+    if os.getenv('APP_ENV') != 'development' or str(UUID(cluster_id)) != cluster_id:
+        raise _deny()
+    with requests.Session() as session:
+        session.trust_env = False
+        _identity(session, cluster_id)
+        data = _get(session, LOCAL_ISSUER_READ_PATH).get('data')
+        try:
+            raw = base64.b64decode(data['keys']['1']['public_key'], validate=True)
+        except (KeyError, TypeError, ValueError):
+            raise _deny() from None
+        binding = TransitIssuerBinding(
+            'openbao', ENDPOINT, cluster_id, '', LOCAL_ISSUER_MOUNT, LOCAL_ISSUER_KEY, 1, sha256(raw).hexdigest(),
+        )
+        if qualify_transit_public_key(data, binding) is None:
+            raise _deny()
+        _identity(session, cluster_id)
+    return TransitIssuerObservation(binding, raw.hex(), datetime.now(UTC))
+
+
 def _metadata(session: requests.Session, path: str, version: int) -> None:
     data = _get(session, path).get('data')
     versions = data.get('versions') if isinstance(data, dict) else None
