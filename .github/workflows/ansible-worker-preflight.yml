@@ -479,7 +479,19 @@ jobs:
           assert os.geteuid() != 0, 'Automation worker must not run as root'
           assert version('ansible-core') == '2.19.15'
           assert version('ansible-runner') == '2.4.3'
-          print('Pinned image dependencies and non-root identity PASS')
+          from app.infrastructure_automation.tasks import verify_committed_kubespray_inventory_parser as parser_task
+          from app.infrastructure_automation.kubernetes.inventory_parser import verify_ansible_inventory
+          from app.infrastructure_automation.kubernetes.inventory_parser_job import PARSER_OPERATION
+          assert parser_task.name.endswith('.verify_committed_kubespray_inventory_parser')
+          assert PARSER_OPERATION == 'kubespray_inventory_parser_review'
+          verify_ansible_inventory(dict(
+              schema='kaori.kubespray.inventory_config.v1', execution_authorized=False,
+              hosts=[dict(name=name, role=role, address='192.0.2.' + str(i), ssh_port=22)
+                     for i, (name, role) in enumerate(
+                         [('cp', 'control_plane'), ('worker-a', 'worker'), ('worker-b', 'worker')], 1)],
+              config=dict(pod_cidr='10.244.0.0/16', service_cidr='10.96.0.0/16'),
+          ))
+          print('Pinned dependencies, offline Kubespray parser and non-root identity PASS')
           "
       - name: Qualify native local-only Runner callbacks in isolated image
         run: |
@@ -709,7 +721,19 @@ jobs:
           assert os.geteuid() != 0, 'Automation worker must not run as root'
           assert version('ansible-core') == '2.19.15'
           assert version('ansible-runner') == '2.4.3'
-          print('Pinned image dependencies and non-root identity PASS')
+          from app.infrastructure_automation.tasks import verify_committed_kubespray_inventory_parser as parser_task
+          from app.infrastructure_automation.kubernetes.inventory_parser import verify_ansible_inventory
+          from app.infrastructure_automation.kubernetes.inventory_parser_job import PARSER_OPERATION
+          assert parser_task.name.endswith('.verify_committed_kubespray_inventory_parser')
+          assert PARSER_OPERATION == 'kubespray_inventory_parser_review'
+          verify_ansible_inventory(dict(
+              schema='kaori.kubespray.inventory_config.v1', execution_authorized=False,
+              hosts=[dict(name=name, role=role, address='192.0.2.' + str(i), ssh_port=22)
+                     for i, (name, role) in enumerate(
+                         [('cp', 'control_plane'), ('worker-a', 'worker'), ('worker-b', 'worker')], 1)],
+              config=dict(pod_cidr='10.244.0.0/16', service_cidr='10.96.0.0/16'),
+          ))
+          print('Pinned dependencies, offline Kubespray parser and non-root identity PASS')
           "
       - name: Qualify native local-only Runner callbacks in isolated image
         run: |
