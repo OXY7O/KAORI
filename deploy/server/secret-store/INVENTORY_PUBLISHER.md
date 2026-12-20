@@ -261,3 +261,10 @@ installed source, exact tooling revision, provider cluster, and workspace
 image. The scoped one-shot recovery job checks the intake before requesting
 the recovery password or shares. Its verified receipt does not activate the
 writer or publish inventory.
+
+On the portable host, `python3 -m scripts.devcontainer.inventory_publisher_handoff check --connection ID`
+derives the installation metadata, existing public key and latest approved
+inventory directly. It returns a status only and does not generate a new
+review. In the deployment custodian's private terminal, the corresponding
+`review` action shows the candidate for confirmation and passes the signed
+decision internally. It does not invoke recovery or activation.
