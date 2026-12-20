@@ -251,3 +251,11 @@ def test_activation_transport_respects_existing_quiet_config_boundary():
     transport = (root / 'portable_docker.py').read_text().split("if activation := os.environ.get('KAORI_PORTABLE_PUBLISHER_ACTIVATION'):", 1)[1]
     assert 'set -- config --quiet' in shell and '--format json' not in shell
     assert "operation == ['config', '--quiet']" in transport.split('parts = activation.split()', 1)[0]
+
+
+def test_activation_transport_uses_the_portable_environment_allowlist_and_attests_the_projection():
+    root = Path(__file__).resolve().parents[2] / 'scripts/devcontainer'
+    docker_local = (root / 'fresh-common.sh').read_text().split('docker_local() {', 1)[1].split('\n}', 1)[0]
+    shell = (root / 'lifecycle.sh').read_text().split('  inventory-publisher-activation-plan|inventory-publisher-activate)', 1)[1]
+    assert 'KAORI_PORTABLE_PUBLISHER_ACTIVATION' in docker_local.split('\n  do', 1)[0]
+    assert shell.index('PUBLISHER_ACTIVATION_PROJECTION_VERIFIED=PASS') < shell.index("confirm 'Start the enrolled")

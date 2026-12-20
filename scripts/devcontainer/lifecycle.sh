@@ -172,7 +172,7 @@ read_verified_publisher_runtime_source() {
           deploy/server/secret-store/INVENTORY_PUBLISHER.md|tests/unit/test_devcontainer_publisher_source_transition.py|\
           tests/unit/test_devcontainer_inventory_enrollment_intake.py|tests/unit/test_devcontainer_publisher_workspace_overlay.py|\
           .devcontainer/initialize-portable.py|.devcontainer/portable-operator.sh|scripts/devcontainer/portable_docker.py|\
-          scripts/devcontainer/fresh-compose.sh|scripts/devcontainer/inventory_publisher_activation.py|\
+          scripts/devcontainer/fresh-compose.sh|scripts/devcontainer/fresh-common.sh|scripts/devcontainer/inventory_publisher_activation.py|\
           tests/unit/test_devcontainer_publisher_activation.py) ;;
           *) return 1 ;;
         esac
@@ -1526,20 +1526,21 @@ assert os.getenv("KAORI_LOCAL_REMOTE_PREFLIGHT_REVIEW") == "0"
     verify_ready_publisher_workspace "$candidate" "$fingerprint" ||
       abort 'existing verified workspace image and HTTPS must be healthy'
     observed=$(publisher_workspace_identity) || abort 'unique running web workspace required'
-    if [[ "$mode" = apply ]]; then
-      "${compose[@]}" publisher-activation plan "$candidate" "$publisher_verified_runtime_source" \
-        "$installed_sha" "$cluster_id" "$fingerprint"
-      confirm 'Start the enrolled local inventory publisher and restart only web to attach its socket; no Publish or Apply'
-      [[ "$(publisher_workspace_identity)" = "$observed" &&
-         "$(git -C "$root" rev-parse HEAD)" = "$source_sha" ]] || abort 'workspace or source changed during confirmation'
-      require_clean
-      read_verified_publisher_runtime_source || abort 'verified workspace changed during confirmation'
-    fi
-    "${compose[@]}" publisher-activation "$mode" "$candidate" "$publisher_verified_runtime_source" \
-      "$installed_sha" "$cluster_id" "$fingerprint"
+    projected=$("${compose[@]}" publisher-activation plan "$candidate" "$publisher_verified_runtime_source" \
+      "$installed_sha" "$cluster_id" "$fingerprint") || abort 'publisher activation projection failed'
+    [[ "$projected" = 'PUBLISHER_ACTIVATION_PROJECTION_VERIFIED=PASS' ]] ||
+      abort 'publisher activation transport did not verify the full projection'
     if [[ "$mode" = plan ]]; then
       printf '%s\n' 'LOCAL_INVENTORY_ACTIVATION_PLAN=PASS; no writer or workspace changes.'
+      exit 0
     fi
+    confirm 'Start the enrolled local inventory publisher and restart only web to attach its socket; no Publish or Apply'
+    [[ "$(publisher_workspace_identity)" = "$observed" &&
+       "$(git -C "$root" rev-parse HEAD)" = "$source_sha" ]] || abort 'workspace or source changed during confirmation'
+    require_clean
+    read_verified_publisher_runtime_source || abort 'verified workspace changed during confirmation'
+    "${compose[@]}" publisher-activation apply "$candidate" "$publisher_verified_runtime_source" \
+      "$installed_sha" "$cluster_id" "$fingerprint"
     ;;
 
   inventory-publisher-stage)

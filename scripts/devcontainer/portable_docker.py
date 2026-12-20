@@ -913,8 +913,11 @@ def combine_activation_fragments(
         command, project, source, host_root, image, issuer_authority=issuer_authority), encoding='utf-8')
     activation_fragment.write_text(json.dumps(plan['compose']), encoding='utf-8')
     if mode == 'plan':
-        return subprocess.call([*command, '-f', str(workspace_fragment), '-f', str(activation_fragment),
-                                '--profile', 'local-inventory-publication', 'config', '--quiet'])
+        require(subprocess.call([*command, '-f', str(workspace_fragment), '-f', str(activation_fragment),
+                                '--profile', 'local-inventory-publication', 'config', '--quiet']) == 0,
+                'publisher activation Compose preflight refused')
+        print('PUBLISHER_ACTIVATION_PROJECTION_VERIFIED=PASS')
+        return 0
     require(mode == 'apply', 'unknown publisher activation operation')
     state = PARENT / project
     existing = subprocess.run(['docker', 'ps', '-a', '-q', '--filter', f'label=com.docker.compose.project={project}',
