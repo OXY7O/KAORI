@@ -75,3 +75,119 @@ def test_portable_producer_and_recovery_use_the_same_stage_receipt_field_order()
     recovery = (scripts / 'local-recovery-bootstrap.sh').read_text()
     assert '"$installed_sha" "$source_sha" "$cluster_id" "$workspace_image" "${binding%% *}"' in stage
     assert '"$installed_sha" "$source_sha" "$cluster_id" "$image_id" "$binding"' in recovery
+
+
+def _verified_activation_input():
+    return {
+        'schema': 'kaori.inventory.publisher.local_activation_inputs.v1',
+        'target': TARGET,
+        'installed_source': SOURCE,
+        'enrollment_image': IMAGE,
+        'enrollment_sha256': 'e' * 64,
+        'scope': {'connection': 2, 'provider_id': 1, 'cluster': CLUSTER},
+        'publisher_public_sha256': 'f' * 64,
+        'publication_authorized': False,
+        'execution_authorized': False,
+    }
+
+
+def test_render_activation_only_wires_verified_writer_and_web_socket():
+    from scripts.devcontainer.inventory_publisher_activation import render_local_activation
+
+    result = render_local_activation(_verified_activation_input(), expected_target=TARGET, expected_image=IMAGE, db_version=4)
+    assert result['scope'] == {'connection': 2, 'provider_id': 1, 'cluster': CLUSTER, 'web_uid': 1000, 'writer_uid': 1201}
+    web, writer = (result['compose']['services'][name] for name in ('workspace', 'native-inventory-publisher'))
+    assert set(web) == {'group_add', 'volumes'}
+    assert set(m['target'] for m in web['volumes']) == {
+        '/run/kaori/inventory-publication-authority', '/run/kaori/inventory-publication'
+    }
+    assert all(m['read_only'] for m in web['volumes'])
+    assert writer['image'] == IMAGE and writer['user'] == '1201:1201'
+    assert writer['read_only'] is True and writer['cap_drop'] == ['ALL']
+    assert writer['entrypoint'] == ['python', '-B', '-m', 'scripts.inventory_native_publish']
+    assert all(m['type'] == 'volume' and m['volume']['subpath'].startswith(TARGET + '/') for m in writer['volumes'])
+    assert {m['target'] for m in writer['volumes'] if not m['read_only']} == {'/run/kaori/inventory-publication'}
+    assert not set(writer) & {'ports', 'privileged', 'build', 'env_file'}
+    assert 'DATABASE_URL' not in writer['environment']
+    assert writer['environment']['DATABASE_OPENBAO_VERSION'] == '4'
+
+
+@pytest.mark.parametrize('drift', ['target', 'image', 'publish', 'exec', 'digest', 'scope', 'database_version'])
+def test_activation_projection_refuses_authority_or_metadata_drift(drift):
+    from scripts.devcontainer.inventory_publisher_activation import render_local_activation
+
+    candidate = _verified_activation_input()
+    version = 4
+    if drift == 'target':
+        candidate['target'] = TARGET.replace('1111', '2323')
+    elif drift == 'image':
+        candidate['enrollment_image'] = 'sha256:' + 'd' * 64
+    elif drift == 'publish':
+        candidate['publication_authorized'] = True
+    elif drift == 'exec':
+        candidate['execution_authorized'] = True
+    elif drift == 'digest':
+        candidate['enrollment_sha256'] = '../foreign'
+    elif drift == 'scope':
+        candidate['scope']['connection'] = True
+    else:
+        version = True
+    with pytest.raises(ValueError):
+        render_local_activation(candidate, expected_target=TARGET, expected_image=IMAGE, db_version=version)
+
+
+def test_stage_credentials_separates_web_authority_from_private_writer_material(monkeypatch, tmp_path):
+    import json
+    import os
+
+    from scripts.devcontainer import inventory_publisher_activation as activation
+
+    if os.geteuid() != 0:
+        pytest.skip('ownership integration fixture requires isolated root')
+    approved = _verified_activation_input()
+    state = tmp_path / 'state'
+    state.mkdir(mode=0o700)
+    os.chown(state, 1000, 1000)
+    stub = {'publisher.pem': b'fixture key', 'postgresql-runtime.json': b'fixture db',
+            'openbao-ca.crt': b'fixture bao CA', 'postgres-ca.crt': b'fixture pg CA'}
+
+    monkeypatch.setattr(activation, '_read_qualified_writer_sources', lambda *_args: stub)
+    options = dict(expected_target=TARGET, expected_image=IMAGE, db_version=4, key_mount=tmp_path / 'fixture-key')
+    plan = activation.stage_local_material(state, state, approved, **options)
+    saved = state / 'inventory-publisher' / approved['enrollment_sha256']
+    scope = saved / 'authority' / 'publisher-scope.json'
+    assert json.loads(scope.read_bytes()) == plan['scope']
+    assert scope.stat().st_uid == 0
+    assert not list((saved / 'authority').glob('*.pem'))
+    for name in ('publisher.pem', 'postgresql-runtime.json'):
+        f = saved / 'private' / name
+        assert f.stat().st_uid == 1201 and f.stat().st_mode & 0o777 == 0o600
+        assert f.read_bytes() == stub[name]
+    assert (saved / 'socket').stat().st_gid == 1201
+    assert (saved / 'socket').stat().st_mode & 0o777 == 0o750
+    assert activation.stage_local_material(state, state, approved, **options) == plan
+    (saved / 'private' / 'publisher.pem').write_bytes(b'changed')
+    with pytest.raises(ValueError):
+        activation.stage_local_material(state, state, approved, **options)
+    assert (saved / 'private' / 'publisher.pem').read_bytes() == b'changed'
+
+
+def test_staging_does_not_create_material_for_rejected_sources(monkeypatch, tmp_path):
+    import os
+
+    from scripts.devcontainer import inventory_publisher_activation as activation
+
+    if os.geteuid() != 0:
+        pytest.skip('ownership integration fixture requires isolated root')
+    state = tmp_path / 'state'
+    state.mkdir(mode=0o700)
+    os.chown(state, 1000, 1000)
+
+    def reject(*_args):
+        raise ValueError('fixture source rejected')
+
+    monkeypatch.setattr(activation, '_read_qualified_writer_sources', reject)
+    with pytest.raises(ValueError):
+        activation.stage_local_material(state, state, _verified_activation_input(), expected_target=TARGET,
+                                        expected_image=IMAGE, db_version=4, key_mount=tmp_path / 'fixture-key')
+    assert not list(state.iterdir())
