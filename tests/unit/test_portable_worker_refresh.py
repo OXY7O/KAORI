@@ -72,3 +72,16 @@ def test_same_image_parser_config_drift_recreates_only_worker():
     assert refresh_worker_only(**kwargs) is True
     assert len(calls) == 1 and calls[0][-1] == 'automation-worker'
     assert refresh_worker_only(**kwargs) is False
+
+
+
+def test_installed_publisher_allows_only_qualified_worker_refresh():
+    from pathlib import Path
+
+    lifecycle = (Path(__file__).resolve().parents[2] / 'scripts/devcontainer/lifecycle.sh').read_text()
+    gate = lifecycle.split('require_installed() {', 1)[1].split('incomplete upgrade or recovery', 1)[0]
+    assert 'doctor|worker-refresh|inventory-publisher-stage|' in gate
+    assert 'incomplete publisher workspace switch' in gate
+    branch = lifecycle.split('  worker-refresh)\n', 1)[1].split('\n    ;;', 1)[0]
+    assert branch.index('require_clean') < branch.index('read_verified_publisher_runtime_source')
+    assert branch.index('read_verified_publisher_runtime_source') < branch.index('portable_worker_refresh')

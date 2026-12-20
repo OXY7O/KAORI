@@ -109,7 +109,7 @@ require_installed() {
   fi
   if [[ -e "$state/publisher-web-switch.verified" || -L "$state/publisher-web-switch.verified" ]]; then
     case "$action" in
-      doctor|inventory-publisher-stage|inventory-publisher-recovery|inventory-publisher-workspace-reconcile|inventory-publisher-workspace-resume|inventory-publisher-workspace-repair-review|inventory-publisher-activation-plan|inventory-publisher-activate) ;;
+      doctor|worker-refresh|inventory-publisher-stage|inventory-publisher-recovery|inventory-publisher-workspace-reconcile|inventory-publisher-workspace-resume|inventory-publisher-workspace-repair-review|inventory-publisher-activation-plan|inventory-publisher-activate) ;;
       *) abort 'immutable publisher workspace is managed by its separate installer lifecycle' ;;
     esac
   fi
@@ -1526,6 +1526,10 @@ assert os.getenv("KAORI_LOCAL_REMOTE_PREFLIGHT_REVIEW") == "0"
   worker-refresh)
     [[ $# = 0 && "${KAORI_PORTABLE_PROJECT:-}" = "$project" ]] || abort 'bound worker refresh required'
     require_installed
+    require_clean
+    if [[ -e "$state/publisher-web-switch.verified" || -L "$state/publisher-web-switch.verified" ]]; then
+      read_verified_publisher_runtime_source || abort 'worker refresh requires the unchanged signed workspace'
+    fi
     python3 -m scripts.devcontainer.portable_worker_refresh "$project"
     ;;
   inventory-publisher-activation-plan|inventory-publisher-activate)
