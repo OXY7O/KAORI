@@ -154,6 +154,55 @@ require_publisher_stage_source() {
     abort 'publisher staging requires the installed source or an exact tooling transition'
 }
 
+read_verified_publisher_runtime_source() {
+  local receipt="$state/publisher-web-switch.verified" recorded changed path
+  [[ -f "$receipt" && ! -L "$receipt" && "$(stat -c %u:%a:%h "$receipt")" = 1000:600:1 &&
+     "$(stat -c %s "$receipt")" -le 512 ]] || return 1
+  read -r _ recorded _ < "$receipt" || return 1
+  [[ "$recorded" =~ ^[a-f0-9]{40}$ ]] &&
+    git -C "$root" merge-base --is-ancestor "$recorded" "$source_sha" || return 1
+  if [[ "$recorded" != "$source_sha" ]]; then
+    # A host-only maintenance revision may operate the exact already-admitted
+    # image. Application, Docker, startup and recovery module drift are denied.
+    changed=$(git -C "$root" diff --name-only --no-renames "$recorded" "$source_sha") || return 1
+    if [[ -n "$changed" ]]; then
+      while IFS= read -r path; do
+        case "$path" in
+          scripts/devcontainer/lifecycle.sh|scripts/devcontainer/local-recovery-bootstrap.sh|\
+          deploy/server/secret-store/INVENTORY_PUBLISHER.md|tests/unit/test_devcontainer_publisher_source_transition.py|\
+          tests/unit/test_devcontainer_inventory_enrollment_intake.py) ;;
+          *) return 1 ;;
+        esac
+      done <<< "$changed"
+    fi
+  fi
+  read_verified_publisher_workspace_receipt "$recorded" && [[ -n "$publisher_workspace_approval" ]] || return 1
+  docker_local publisher-workspace-image-check "$candidate" "$recorded" || return 1
+  publisher_verified_runtime_source="$recorded"
+}
+
+require_publisher_enrollment_source() {
+  local candidate fingerprint publisher_workspace_approval publisher_verified_runtime_source
+  publisher_admitted_workspace_image=''
+  require_installed
+  require_clean
+  [[ -z "$(git -C "$root" ls-files --others --exclude-standard -- app scripts)" ]] ||
+    abort 'publisher enrollment requires exact application and installer source'
+  if [[ ! -e "$state/publisher-web-switch.verified" && ! -L "$state/publisher-web-switch.verified" ]]; then
+    require_publisher_stage_source
+    return
+  fi
+  if read_verified_publisher_workspace_receipt && [[ -z "$publisher_workspace_approval" ]]; then
+    require_publisher_stage_source
+  else
+    read_verified_publisher_runtime_source ||
+      abort 'publisher enrollment requires the exact signed and verified workspace'
+  fi
+  verify_ready_publisher_workspace "$candidate" "$fingerprint" ||
+    abort 'verified publisher workspace image or HTTPS no longer matches'
+  publisher_admitted_workspace_image="$candidate"
+}
+
 query() {
   "${compose[@]}" exec -T db psql -X -w -U postgres -d "$1" -At -v ON_ERROR_STOP=1 -c "$2"
 }
@@ -322,14 +371,14 @@ read_verified_publisher_workspace_receipt() {
   [[ ! -e "$state/publisher-web-switch.pending" && ! -L "$state/publisher-web-switch.pending" ]] || return 1
   [[ -f "$verified" && ! -L "$verified" && "$(stat -c %u:%a:%h "$verified")" = 1000:600:1 &&
      "$(stat -c %s "$verified")" -le 512 ]] || return 1
-  read_publisher_workspace_receipt "$verified"
+  read_publisher_workspace_receipt "$verified" "${1:-$source_sha}"
 }
 
 read_publisher_workspace_receipt() {
-  local receipt="$1" original recorded_source recorded_cluster approval extra
+  local receipt="$1" expected_source="${2:-$source_sha}" original recorded_source recorded_cluster approval extra
   local decision="$state/publisher-workspace-switch-decision.json" suffix=''
   read -r original recorded_source recorded_cluster candidate fingerprint approval extra < "$receipt" || return 1
-  [[ "$original" = "$installed_sha" && "$recorded_source" = "$source_sha" && "$recorded_cluster" = "$cluster_id" &&
+  [[ "$original" = "$installed_sha" && "$recorded_source" = "$expected_source" && "$recorded_cluster" = "$cluster_id" &&
      "$candidate" =~ ^sha256:[a-f0-9]{64}$ && "$fingerprint" =~ ^[a-f0-9]{64}$ && -z "$extra" ]] || return 1
   if [[ -n "$approval" ]]; then
     [[ "$approval" =~ ^signed-v1:[a-f0-9]{64}$ &&
@@ -338,7 +387,7 @@ read_publisher_workspace_receipt() {
        "$(sha256sum <"$decision")" = "${approval#signed-v1:}  -" ]] || return 1
     suffix=" $approval"
   fi
-  printf '%s %s %s %s %s%s\n' "$installed_sha" "$source_sha" "$cluster_id" "$candidate" "$fingerprint" "$suffix" |
+  printf '%s %s %s %s %s%s\n' "$installed_sha" "$expected_source" "$cluster_id" "$candidate" "$fingerprint" "$suffix" |
     cmp -s - "$receipt" || return 1
   publisher_workspace_approval="$approval"
 }
@@ -1392,10 +1441,14 @@ print(subprocess.check_output(["openssl","x509","-in",str(cert),"-noout","-finge
       abort 'publisher workspace requires exact application and installer source'
     [[ "$(cat "$state/install-mode")" = native ]] || abort 'native target required'
     candidate='' fingerprint=''
-    read_verified_publisher_workspace_receipt || abort 'verified publisher workspace receipt does not match this installation'
-    if [[ -z "$publisher_workspace_approval" ]]; then require_publisher_stage_source; fi
-    docker_local publisher-workspace-image-check "$candidate" "$source_sha" ||
-      abort 'candidate image is not admitted for the publisher workspace'
+    if read_verified_publisher_workspace_receipt && [[ -z "$publisher_workspace_approval" ]]; then
+      require_publisher_stage_source
+      docker_local publisher-workspace-image-check "$candidate" "$source_sha" ||
+        abort 'candidate image is not admitted for the publisher workspace'
+    else
+      read_verified_publisher_runtime_source ||
+        abort 'verified publisher workspace receipt does not match this installation'
+    fi
     verify_native_ready >&2
     publisher_resume_recorded_workspace "$candidate" "$fingerprint" ||
       abort 'verified workspace did not resume; preserve its existing container and receipts'
@@ -1406,7 +1459,7 @@ print(subprocess.check_output(["openssl","x509","-in",str(cert),"-noout","-finge
     [[ $# -eq 0 && "$project" = "${KAORI_PORTABLE_PROJECT:-}" && "$project" =~ ^kaori-dev-fresh-vscode-[a-f0-9]{16}$ ]] ||
       abort 'portable native installer required for publisher staging'
     exec 7<&0 </dev/null
-    require_publisher_stage_source
+    require_publisher_enrollment_source
     [[ -z "$(git -C "$root" ls-files --others --exclude-standard -- app scripts)" ]] ||
       abort 'publisher staging requires exact application and installer source'
     [[ "$(cat "$state/install-mode")" = native ]] || abort 'native publisher staging requires a native target'
@@ -1423,7 +1476,9 @@ print(subprocess.check_output(["openssl","x509","-in",str(cert),"-noout","-finge
       --filter 'label=com.docker.compose.service=workspace')
     [[ "$workspace" =~ ^[a-f0-9]{64}$ ]] || abort 'unique running workspace required'
     workspace_image=$(docker_local inspect --type container --format '{{.Image}}' "$workspace")
-    [[ "$workspace_image" =~ ^sha256:[a-f0-9]{64}$ ]] || abort 'exact workspace image required'
+    [[ "$workspace_image" =~ ^sha256:[a-f0-9]{64}$ &&
+       ( -z "$publisher_admitted_workspace_image" || "$workspace_image" = "$publisher_admitted_workspace_image" ) ]] ||
+      abort 'exact admitted workspace image required'
     (
       temp=$(mktemp "$state/.publisher-intake.XXXXXXXX")
       stamp=$(mktemp "$state/.publisher-stage-receipt.XXXXXXXX")

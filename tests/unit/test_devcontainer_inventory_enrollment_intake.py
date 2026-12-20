@@ -43,7 +43,7 @@ def test_intake_rederives_candidate_and_uses_protected_pin(monkeypatch, bad_pin)
 def test_lifecycle_stages_public_intake_without_enrolling_or_overwriting():
     source = (ROOT / 'scripts/devcontainer/lifecycle.sh').read_text()
     action = source.split('  inventory-publisher-stage)\n', 1)[1].split('\n    ;;', 1)[0]
-    assert action.index('require_publisher_stage_source') < action.index('inventory_enrollment_intake') < action.index('ln -T')
+    assert action.index('require_publisher_enrollment_source') < action.index('inventory_enrollment_intake') < action.index('ln -T')
     assert 'recover-inventory-publisher' not in action
     assert 'verify_native_ready' in action
     assert 'local-inventory-enrollment.pending' in action
@@ -68,7 +68,11 @@ def test_portable_recovery_stays_interactive_and_uses_existing_scoped_runner():
     assert args[-1] == 'publisher-recover'
     runner = (ROOT / 'scripts/devcontainer/local-recovery-bootstrap.sh').read_text()
     section = runner.split('enroll_local_inventory_writer_with_recovery() {', 1)[1].split('\n}', 1)[0]
-    assert 'require_publisher_stage_source' in section
+    assert 'require_publisher_enrollment_source' in section
+    assert '"$image_id" = "$publisher_admitted_workspace_image"' in section
+    assert 'if [[ -z "$publisher_admitted_workspace_image" ]]; then' in section
+    assert '"${source_mounts[@]}"' in section
+
     assert ('APP_BUILD_SHA=$admission_source' in section and 'admission_source="$installed_sha"' in section)
     assert section.index('qualified portable publisher intake receipt') < section.index("confirm 'Enroll")
     assert 'readonly' in section and 'recover-inventory-publisher' in section

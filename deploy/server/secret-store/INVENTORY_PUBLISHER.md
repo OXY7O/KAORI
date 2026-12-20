@@ -290,10 +290,15 @@ not to reopen an already recorded workspace. Without a staged decision,
 the existing tooling-only policy is unchanged.
 
 On an existing portable install, publisher staging may use its exact
-reviewed tooling transition. This does not advance the installed source
-receipt or recovery proof: signed publisher intake still names the original
-installed source and the live workspace image. The transition is not
-available to generic start, upgrade, SSH, or provider recovery actions.
+reviewed tooling transition or its verified signed workspace switch.
+For a signed workspace, host-only enrollment tooling may advance without
+recreating that workspace, but the installer verifies the recorded image,
+source, and HTTPS before accepting intake. Neither path advances the
+installed source or recovery proof. Signed publisher intake still names the
+original installed source and the live workspace image and requires its
+own approval. Recovery from the signed workspace uses the exact cached
+image, not an application checkout mount. Neither path opens generic
+start, upgrade, SSH, or other provider recovery operations.
 
 The independent deployment custodian can review the prepared candidate
 with the host-side publisher deployment review helper. It shows the exact

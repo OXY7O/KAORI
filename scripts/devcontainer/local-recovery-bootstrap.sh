@@ -31,11 +31,11 @@ prove_local_install_recovery() {
 }
 
 enroll_local_inventory_writer_with_recovery() {
-  local admission_source
+  local admission_source publisher_admitted_workspace_image=''
   if [[ -n "${KAORI_PORTABLE_PROJECT:-}" ]]; then
     [[ "$project" = "$KAORI_PORTABLE_PROJECT" && "$project" =~ ^kaori-dev-fresh-vscode-[a-f0-9]{16}$ ]] ||
       abort 'publisher recovery requires an exact portable target'
-    require_publisher_stage_source
+    require_publisher_enrollment_source
     admission_source="$installed_sha"
   else
     require_same_source
@@ -57,7 +57,9 @@ enroll_local_inventory_writer_with_recovery() {
     --filter 'label=com.docker.compose.service=workspace')
   [[ "$workspace" =~ ^[a-f0-9]{64}$ ]] || abort 'unique workspace image unavailable'
   image_id=$(docker_local inspect --type container --format '{{.Image}}' "$workspace")
-  [[ "$image_id" =~ ^sha256:[a-f0-9]{64}$ ]] || abort 'immutable workspace image unavailable'
+  [[ "$image_id" =~ ^sha256:[a-f0-9]{64}$ &&
+     ( -z "$publisher_admitted_workspace_image" || "$image_id" = "$publisher_admitted_workspace_image" ) ]] ||
+    abort 'immutable admitted workspace image unavailable'
   [[ "$(docker_local network inspect --format '{{index .Labels "com.docker.compose.project"}}' "${project}_default")" = "$project" ]] ||
     abort 'native local provider network differs'
   binding=$(sha256sum -- "$admission")
@@ -75,11 +77,15 @@ enroll_local_inventory_writer_with_recovery() {
   local marker="$state/local-inventory-enrollment.pending"
   (set -C; printf '%s %s %s\n' "$cluster_id" "$admission_source" "$binding" > "$marker") ||
     abort 'inventory enrollment pending; preserve it for audit reconciliation'
+  local -a source_mounts=()
+  if [[ -z "$publisher_admitted_workspace_image" ]]; then
+    source_mounts=(--mount "type=bind,source=$root/app,target=/workspace/kaori/app,readonly"
+                   --mount "type=bind,source=$root/scripts,target=/workspace/kaori/scripts,readonly")
+  fi
   docker_local run --rm -it --no-healthcheck --pull never --network "${project}_default" --user 1000:1000 \
     --workdir /workspace/kaori --entrypoint python --read-only \
     --tmpfs /tmp:rw,noexec,nosuid,nodev,size=32m --cap-drop ALL --security-opt no-new-privileges:true \
-    --mount "type=bind,source=$root/app,target=/workspace/kaori/app,readonly" \
-    --mount "type=bind,source=$root/scripts,target=/workspace/kaori/scripts,readonly" \
+    "${source_mounts[@]}" \
     --mount "type=bind,source=$state/public-ca.crt,target=/run/kaori/operator-ca.crt,readonly" \
     --mount "type=bind,source=$admission,target=/run/kaori/inventory-enrollment-admission.json,readonly" \
     -e APP_ENV=production -e "KAORI_LOCAL_RECOVERY_TARGET=$project" \
