@@ -215,3 +215,15 @@ def test_portable_preflight_shares_apply_image_admission_and_cannot_start_servic
     else:
         assert portable_docker.main(command) == 0
     assert inspected == [['docker', 'image', 'inspect', IMAGE]]
+
+
+def test_local_https_projection_restores_inventory_review_but_not_remote_execution():
+    result = portable_docker.render_publisher_workspace_base(
+        _workspace(), checkout=CHECKOUT, target=TARGET, image=IMAGE, https_runtime=True,
+    )
+    assert '      KAORI_LOCAL_AUTOMATION_SECURITY_REVIEW: "1"' in result
+    assert '      KAORI_LOCAL_REMOTE_PREFLIGHT_REVIEW: "0"' in result
+    read_only = portable_docker.render_publisher_workspace_base(
+        _workspace(), checkout=CHECKOUT, target=TARGET, image=IMAGE,
+    )
+    assert 'KAORI_LOCAL_AUTOMATION_SECURITY_REVIEW' not in read_only

@@ -294,7 +294,12 @@ reviewed tooling transition or its verified signed workspace switch.
 For a signed workspace, host-only enrollment tooling may advance without
 recreating that workspace, but the installer verifies the recorded image,
 source, and HTTPS before accepting intake. Neither path advances the
-installed source or recovery proof. Signed publisher intake still names the
+installed source or recovery proof. If a verified immutable workspace was
+started by older installer tooling without the local inventory review
+setting, `--repair-inventory-publisher-web-review` recreates only that
+web service from its already verified image after private confirmation.
+It restores local review while leaving remote preflight disabled, and
+does not enroll a publisher or write inventory. Signed publisher intake still names the
 original installed source and the live workspace image and requires its
 own approval. Recovery from the signed workspace uses the exact cached
 image, not an application checkout mount. Neither path opens generic

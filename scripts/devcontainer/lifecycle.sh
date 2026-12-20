@@ -109,7 +109,7 @@ require_installed() {
   fi
   if [[ -e "$state/publisher-web-switch.verified" || -L "$state/publisher-web-switch.verified" ]]; then
     case "$action" in
-      doctor|inventory-publisher-stage|inventory-publisher-recovery|inventory-publisher-workspace-reconcile|inventory-publisher-workspace-resume) ;;
+      doctor|inventory-publisher-stage|inventory-publisher-recovery|inventory-publisher-workspace-reconcile|inventory-publisher-workspace-resume|inventory-publisher-workspace-repair-review) ;;
       *) abort 'immutable publisher workspace is managed by its separate installer lifecycle' ;;
     esac
   fi
@@ -170,7 +170,8 @@ read_verified_publisher_runtime_source() {
         case "$path" in
           scripts/devcontainer/lifecycle.sh|scripts/devcontainer/local-recovery-bootstrap.sh|\
           deploy/server/secret-store/INVENTORY_PUBLISHER.md|tests/unit/test_devcontainer_publisher_source_transition.py|\
-          tests/unit/test_devcontainer_inventory_enrollment_intake.py) ;;
+          tests/unit/test_devcontainer_inventory_enrollment_intake.py|tests/unit/test_devcontainer_publisher_workspace_overlay.py|\
+          .devcontainer/initialize-portable.py|.devcontainer/portable-operator.sh|scripts/devcontainer/portable_docker.py) ;;
           *) return 1 ;;
         esac
       done <<< "$changed"
@@ -1453,6 +1454,55 @@ print(subprocess.check_output(["openssl","x509","-in",str(cert),"-noout","-finge
     publisher_resume_recorded_workspace "$candidate" "$fingerprint" ||
       abort 'verified workspace did not resume; preserve its existing container and receipts'
     printf '%s\n' 'Publisher workspace HTTPS ready; existing container retained, no enrollment or publication.'
+    ;;
+
+  inventory-publisher-workspace-repair-review)
+    [[ $# = 0 && -t 0 && -t 1 && -t 2 && "$project" = "${KAORI_PORTABLE_PROJECT:-}" &&
+       "$project" =~ ^kaori-dev-fresh-vscode-[a-f0-9]{16}$ ]] ||
+      abort 'portable native installer and private terminal required'
+    require_installed
+    require_clean
+    [[ -z "$(git -C "$root" ls-files --others --exclude-standard -- app scripts)" &&
+       "$(cat "$state/install-mode")" = native ]] || abort 'exact native installer source required'
+    read_verified_publisher_runtime_source || abort 'exact signed and verified workspace required'
+    require_checkpoint_publisher_inactive
+    verify_native_ready >&2
+    for marker in "$state/local-inventory-enrollment-admission.json" "$state/local-inventory-enrollment-staged" \
+      "$state/local-inventory-enrollment.pending"; do
+      [[ ! -e "$marker" && ! -L "$marker" ]] || abort 'preserve existing publisher enrollment state'
+    done
+    verify_ready_publisher_workspace "$candidate" "$fingerprint" ||
+      abort 'existing verified web workspace is not healthy'
+    observed=$(publisher_workspace_identity) || abort 'unique running web workspace required'
+    read -r workspace _ <<< "$observed"
+    profile=$(docker_local exec -u 1000 "$workspace" python -B -c \
+      'import os; print("enabled" if os.getenv("KAORI_LOCAL_AUTOMATION_SECURITY_REVIEW") == "1" else "disabled")') ||
+      abort 'cannot read the local review setting from the recorded workspace'
+    case "$profile" in
+      enabled) printf '%s\n' 'Local inventory review is already enabled; no recreation performed.'; exit 0 ;;
+      disabled) ;;
+      *) abort 'unexpected local review setting response' ;;
+    esac
+    "${compose[@]}" publisher-workspace-plan "$candidate" >/dev/null
+    confirm 'Restore local inventory review by restarting only the existing web image; no worker or enrollment'
+    [[ "$(publisher_workspace_identity)" = "$observed" ]] || abort 'web workspace changed during confirmation'
+    [[ "$(git -C "$root" rev-parse HEAD)" = "$source_sha" ]] || abort 'installer checkout changed during confirmation'
+    require_clean
+    read_verified_publisher_runtime_source || abort 'admitted workspace evidence changed'
+    # Same image, immutable mounts, target and certificate as the verified switch.
+    "${compose[@]}" publisher-workspace-switch "$candidate" "$publisher_verified_runtime_source" ||
+      abort 'local review configuration not applied; preserve existing workspace receipt'
+    verify_ready_publisher_workspace "$candidate" "$fingerprint" ||
+      abort 'web HTTPS not yet verified; preserve existing workspace receipt'
+    observed=$(publisher_workspace_identity) || abort 'unique running web workspace required'
+    read -r workspace _ <<< "$observed"
+    docker_local exec -u 1000 "$workspace" python -B -c '
+import os
+assert os.getenv("APP_ENV") == "development"
+assert os.getenv("KAORI_LOCAL_AUTOMATION_SECURITY_REVIEW") == "1"
+assert os.getenv("KAORI_LOCAL_REMOTE_PREFLIGHT_REVIEW") == "0"
+' || abort 'local review configuration did not match the fixed scope'
+    printf '%s\n' 'Local inventory review enabled; original image retained, no enrollment or publication.'
     ;;
 
   inventory-publisher-stage)
