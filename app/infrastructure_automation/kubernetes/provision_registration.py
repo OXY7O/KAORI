@@ -22,12 +22,12 @@ from app.infrastructure_automation.kubernetes.provision_admission_readback impor
     _read_bound_plan_inventory,
     read_claim_bound_api_identity,
 )
+from app.infrastructure_automation.kubernetes.provision_launch_binding import ProvisionLaunchBinding
 from app.infrastructure_automation.kubernetes.provision_launch_claim import _lock_committed_provision_claim
 from app.infrastructure_automation.kubernetes.provision_launch_coordinator import (
     CommittedProvisionEvidence,
     _current_provision_launch_binding,
 )
-from app.infrastructure_automation.kubernetes.provision_launch_binding import ProvisionLaunchBinding
 from app.infrastructure_automation.kubernetes.provision_source import ProvisionSourceCandidate
 from app.infrastructure_automation.kubernetes.verification import ExpectedPilotNode, verify_preregistration_identity
 from app.infrastructure_automation.kubernetes.verification_evidence import (
