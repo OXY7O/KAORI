@@ -316,7 +316,7 @@ def record_inventory_review_request(
 def record_inventory_review_decision(
     intent: LocalInventoryStoreIntent, *, actor_id: int, expected_request: str
 ) -> dict[str, Any]:
-    """Append an independent local Super Admin decision; never publish inventory."""
+    """Append an independent local Super Admin decision and return its committed event ID."""
     committed = False
     try:
         begin_security_review_transaction()
@@ -377,16 +377,24 @@ def record_inventory_review_decision(
         _notify_inventory_review(
             audit, actor=checker, recipient_id=maker_id, pending=False, connection_id=intent.connection_id
         )
+        # The notification flush allocates the event ID. Return it only after
+        # the decision and notification commit; this is not publication authority.
+        review_event_id = audit.id
         db.session.commit()
         committed = True
-        return record
+        return {**record, 'review_event_id': review_event_id}
     finally:
         if not committed:
             db.session.rollback()
 
 
 def load_inventory_publication_approval(
-    reference: InventoryStoreReference, *, requester_id: int, expected_review_id: int, now: datetime
+    reference: InventoryStoreReference,
+    *,
+    requester_id: int,
+    expected_review_id: int,
+    now: datetime,
+    expected_request_event_id: int | None = None,
 ) -> tuple[InventoryPublicationRequest, InventoryPublicationReview]:
     """Resolve a current approval under the caller's canonical connection lock.
 
@@ -398,6 +406,10 @@ def load_inventory_publication_approval(
         or requester_id < 1
         or type(expected_review_id) is not int
         or expected_review_id < 1
+        or (
+            expected_request_event_id is not None
+            and (type(expected_request_event_id) is not int or not 0 < expected_request_event_id < expected_review_id)
+        )
         or not isinstance(now, datetime)
         or now.utcoffset() != timedelta(0)
     ):
@@ -418,6 +430,7 @@ def load_inventory_publication_approval(
         or data.get('assigned_reviewer_id') != reviewer_id
         or type(original_id) is not int
         or not 0 < original_id < event.id
+        or (expected_request_event_id is not None and original_id != expected_request_event_id)
         or data.get('requester_id') != requester_id
         or data.get('state') != 'reviewed'
         or data.get('inventory_fingerprint') != reference.fingerprint

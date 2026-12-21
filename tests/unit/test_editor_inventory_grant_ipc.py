@@ -11,7 +11,9 @@ from scripts.devcontainer.inventory_editor_grant import issue_editor_grant
 from tests.unit.test_editor_inventory_publish_authority import INTENT, NOW
 
 
-@pytest.mark.parametrize('case', ['valid', 'editor_peer', 'writer_peer', 'wrong_server', 'drift', 'bad_grant', 'stale'])
+@pytest.mark.parametrize(
+    'case', ['valid', 'lost_ack', 'editor_peer', 'writer_peer', 'wrong_server', 'drift', 'bad_grant', 'stale']
+)
 def test_reviewer_delivery_never_trusts_peer_scope_or_unsigned_grant(case, tmp_path, monkeypatch):
     if ipc.os.geteuid() != 0:
         pytest.skip('requires root for synthetic installer inbox')
@@ -33,6 +35,16 @@ def test_reviewer_delivery_never_trusts_peer_scope_or_unsigned_grant(case, tmp_p
         'writer_peer': INTENT.writer_uid,
     }.get(case, 1202)
     monkeypatch.setattr(ipc, 'peer_uid', lambda s: effective_reviewer if s is left else int(case == 'wrong_server'))
+    if case == 'lost_ack':
+        def drop_staging_ack(connection, frame):
+            if connection is not left:
+                send_frame(connection, frame)
+                return
+            assert frame == {'status': 'staged'}
+            connection.shutdown(socket.SHUT_WR)
+            raise BrokenPipeError('synthetic acknowledgement loss')
+
+        monkeypatch.setattr(ipc, 'send_frame', drop_staging_ack)
     looked_up = []
     current = replace(INTENT, fingerprint='b' * 64) if case == 'drift' else INTENT
 
@@ -49,16 +61,22 @@ def test_reviewer_delivery_never_trusts_peer_scope_or_unsigned_grant(case, tmp_p
             send_frame(right, {'grant': 'bad'})
         elif case == 'valid':
             ipc.send_grant(right, raw)
+        elif case == 'lost_ack':
+            with pytest.raises(ValueError, match='Incomplete publication frame'):
+                ipc.send_grant(right, raw)
         else:
             with pytest.raises(ValueError):
                 ipc.send_grant(right, raw)
         if case == 'wrong_server':
             right.shutdown(socket.SHUT_RDWR)
-        assert result.result(timeout=3) is (case == 'valid')
+        assert result.result(timeout=3) is (case in ('valid', 'lost_ack'))
     output = tmp_path / f'editor-publish-{INTENT.operation}.json'
-    assert output.exists() is (case == 'valid')
-    if case == 'valid':
+    assert output.exists() is (case in ('valid', 'lost_ack'))
+    if case in ('valid', 'lost_ack'):
         assert output.read_bytes() == raw
+    if case == 'lost_ack':
+        assert looked_up == [INTENT.dispatch]
+        assert not list(tmp_path.glob('.grant-*'))
     if case in ('editor_peer', 'writer_peer', 'wrong_server', 'bad_grant'):
         assert looked_up == []
 

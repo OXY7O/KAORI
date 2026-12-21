@@ -80,6 +80,74 @@ def test_live_review_adapter_refuses_fingerprint_drift_and_always_releases_lock(
         assert calls == [125, 'rollback']
 
 
+@pytest.mark.parametrize(
+    'case',
+    [
+        'current',
+        'pending',
+        'wrong_reviewer',
+        'self_review',
+        'different_event',
+        'changed_snapshot',
+        'wrong_scope',
+        'stale',
+        'granted',
+    ],
+)
+def test_committed_review_handoff_resolves_only_the_exact_authoritative_decision(case, monkeypatch):
+    from scripts.devcontainer import inventory_editor_grant as issuer
+
+    result = {
+        'state': 'reviewed',
+        'requester_id': INTENT.actor,
+        'reviewer_id': 11,
+        'request_event_id': INTENT.review_event - 1,
+        'review_event_id': INTENT.review_event,
+        'inventory_fingerprint': INTENT.fingerprint,
+        'publication_authorized': False,
+        'execution_authorized': False,
+    }
+    if case == 'pending':
+        result['state'] = 'pending'
+    elif case == 'self_review':
+        result['reviewer_id'] = INTENT.actor
+    elif case == 'granted':
+        result['publication_authorized'] = True
+
+    calls = []
+
+    def lookup(dispatch, *, expected_request_event_id):
+        calls.append((dispatch, expected_request_event_id))
+        if case == 'stale':
+            raise ValueError('Review expired')
+        actual = INTENT
+        if case == 'different_event':
+            actual = replace(INTENT, dispatch=replace(INTENT.dispatch, review_event=INTENT.review_event + 1))
+        elif case == 'wrong_scope':
+            other_scope = replace(INTENT.dispatch.scope, connection=INTENT.connection + 1)
+            actual = replace(INTENT, dispatch=replace(INTENT.dispatch, scope=other_scope))
+        elif case == 'changed_snapshot':
+            actual = replace(INTENT, fingerprint='b' * 64)
+        return actual, 12 if case == 'wrong_reviewer' else 11
+
+    monkeypatch.setattr(issuer, 'load_current_editor_review', lookup)
+    if case == 'current':
+        assert (
+            issuer.resolve_committed_editor_review(
+                result, protected_scope=INTENT.dispatch.scope, authenticated_reviewer=11
+            )
+            == INTENT
+        )
+        assert calls == [(INTENT.dispatch, result['request_event_id'])]
+    else:
+        with pytest.raises(ValueError):
+            issuer.resolve_committed_editor_review(
+                result, protected_scope=INTENT.dispatch.scope, authenticated_reviewer=11
+            )
+        if case in ('pending', 'self_review', 'granted'):
+            assert not calls
+
+
 @pytest.mark.parametrize('case', ['valid', 'invalid_signature', 'unsafe_directory', 'existing', 'symlink'])
 def test_deliver_grant_only_to_protected_writer_inbox(case, tmp_path, monkeypatch):
     import json
