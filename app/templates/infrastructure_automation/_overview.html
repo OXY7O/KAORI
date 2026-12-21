@@ -17,37 +17,39 @@
         body_classes='p-0', aria_label='Automation estate summary') %}
         {{ resource_posture_grid.render(estate_metrics, columns=5) }}
     {% endcall %}
-    <section class="space-y-4" aria-label="Automation next step and recent runs" data-kaori-automation-oversight>
+    <section class="space-y-4"
+             aria-label="Automation next step and recent runs"
+             data-kaori-automation-oversight>
         {% set source_issue = overview.attention|default([])|first|default(none) %}
         {% if total_connections == 0 %}
-            {% set next_title = 'Register an Automation Source' %}
-            {% set next_detail = 'Add a source to start configuring an automation connection.' %}
-            {% set next_label = 'Add Connection' %}
+            {% set next_title = "Register an Automation Source" %}
+            {% set next_detail = "Add a source to start configuring an automation connection." %}
+            {% set next_label = "Add Connection" %}
             {% set next_url = url_for('integrations.ansible_new_connection') %}
         {% elif total_connections == 1 and source_issue %}
-            {% set next_title = 'Validate the Git Source' %}
+            {% set next_title = "Validate the Git Source" %}
             {% set next_detail = source_issue.name ~ ' needs source validation before readiness can be reviewed.' %}
-            {% set next_label = 'Review Source' %}
+            {% set next_label = "Review Source" %}
             {% set next_url = url_for('integrations.ansible_connection_detail', instance_id=source_issue.id, tab='validation') %}
         {% elif overview.host_assignments is none %}
-            {% set next_title = 'Review Automation Connections' %}
-            {% set next_detail = 'Inventory details require inventory view permission.' %}
-            {% set next_label = 'View Connections' %}
+            {% set next_title = "Review Automation Connections" %}
+            {% set next_detail = "Inventory details require inventory view permission." %}
+            {% set next_label = "View Connections" %}
             {% set next_url = url_for('platform_operations.infrastructure_automation.index', tab='connections') %}
         {% elif total_connections > 1 %}
-            {% set next_title = 'Choose a Connection' %}
-            {% set next_detail = 'Select a connection to review its readiness.' %}
-            {% set next_label = 'Choose Connection' %}
+            {% set next_title = "Choose a Connection" %}
+            {% set next_detail = "Select a connection to review its readiness." %}
+            {% set next_label = "Choose Connection" %}
             {% set next_url = url_for('platform_operations.infrastructure_automation.index', tab='lifecycle', choose_scope='1') %}
         {% elif overview.host_assignments == 0 %}
-            {% set next_title = 'Register Hosts' %}
-            {% set next_detail = 'Add hosts to the connection before reviewing readiness.' %}
-            {% set next_label = 'Open Hosts & Inventories' %}
+            {% set next_title = "Register Hosts" %}
+            {% set next_detail = "Add hosts to the connection before reviewing readiness." %}
+            {% set next_label = "Open Hosts & Inventories" %}
             {% set next_url = url_for('platform_operations.infrastructure_automation.index', tab='inventory') %}
         {% else %}
-            {% set next_title = 'Review Kubespray Readiness' %}
+            {% set next_title = "Review Kubespray Readiness" %}
             {% set next_detail = table_label.count_text(total_connections, 'source')|trim ~ ' registered · ' ~ table_label.count_text(overview.host_assignments, 'host assignment')|trim %}
-            {% set next_label = 'Review Readiness' %}
+            {% set next_label = "Review Readiness" %}
             {% set next_url = url_for('platform_operations.infrastructure_automation.index', tab='lifecycle') %}
         {% endif %}
         {% call operational_section_card.render('Next Step', '', 'arrow-right', id='automation-next-step', aria_label='Automation next step') %}
