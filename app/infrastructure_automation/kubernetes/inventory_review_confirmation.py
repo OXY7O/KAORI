@@ -11,8 +11,16 @@ from hashlib import sha256
 from typing import Any
 
 from app.access.authentication.action_proof import (
+    ActionProofDenied,
     InventoryDecisionProofBinding,
     stage_consume_inventory_decision_proof,
+    stage_verified_inventory_decision_proof,
+)
+from app.access.authentication.login_protection import shared_identity_budget
+from app.access.authentication.mfa.service import (
+    _lock_mfa_user,
+    require_personal_factor_assurance,
+    stage_admin_totp_assurance,
 )
 from app.common.credential_version_proof import canonical_statement
 from app.extensions.db import db
@@ -20,6 +28,7 @@ from app.infrastructure_automation.kubernetes import inventory_publication_audit
 from app.infrastructure_automation.kubernetes.inventory_publication_review import InventoryPublicationReviewDenied
 from app.infrastructure_automation.kubernetes.inventory_store import LocalInventoryStoreIntent
 from app.infrastructure_automation.security_review import begin_security_review_transaction
+from app.models.user import User
 
 
 def inventory_approval_proof_binding(
@@ -78,6 +87,41 @@ def commit_inventory_approval_with_proof(
         db.session.commit()
         committed = True
         return decision
+    finally:
+        if not committed:
+            db.session.rollback()
+
+def confirm_inventory_approval_identity(
+    intent: LocalInventoryStoreIntent, *, checker_id: int, session_generation: int,
+    request_event_id: int, expected_request: str, password: str, totp_code: str,
+) -> str:
+    """Confirm one admitted checker without changing the login or deciding the review.
+
+    This is for a protected boundary that already verified the originating
+    session and CSRF. Do not mount it on the mutable editor web application.
+    """
+    committed = False
+    try:
+        begin_security_review_transaction()
+        actor = db.session.get(User, checker_id)
+        if actor is None or actor.auth_source != 'database' or actor.is_super_admin is not True:
+            raise ActionProofDenied('Inventory identity confirmation unavailable.')
+        # The shared budget is mandatory for this operation, including if the
+        # broader login lockout policy is disabled. Unavailable storage denies.
+        if shared_identity_budget(actor.username):
+            raise ActionProofDenied('Inventory identity confirmation unavailable.')
+        actor = _lock_mfa_user(actor, session_generation, authenticated=True)
+        binding, expiry = inventory_approval_proof_binding(
+            intent, checker_id=checker_id, session_generation=session_generation,
+            request_event_id=request_event_id, expected_request=expected_request,
+        )
+        now = datetime.now(UTC)
+        require_personal_factor_assurance(actor, password, now=now, strict_primary=True)
+        stage_admin_totp_assurance(actor, totp_code)
+        token = stage_verified_inventory_decision_proof(binding, now=now, action_expires_at=expiry)
+        db.session.commit()
+        committed = True
+        return token
     finally:
         if not committed:
             db.session.rollback()
