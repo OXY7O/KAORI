@@ -3,6 +3,7 @@
 {% set inbox_items = center.get('inbox_items', []) %}
 {% set tenant_approval_items = center.get('tenant_approval_inbox_items', []) %}
 {% set local_credential_items = center.get('local_credential_inbox_items', []) %}
+{% set runtime_review_items = center.get('runtime_review_inbox_items', []) %}
 {% set kubespray_plan_items = center.get('kubespray_plan_inbox_items', []) %}
 {% set secret_reveal_approval_items = center.get('secret_reveal_approval_inbox_items', []) %}
 {% set secret_reveal_requester_items = center.get('secret_reveal_requester_inbox_items', []) %}
@@ -70,6 +71,27 @@
                     <a href="{{ item.action_url }}" hx-boost="false"
                        class="mt-2 inline-flex min-h-8 items-center gap-1 text-xs font-semibold text-kaori-primary hover:underline">
                         Review Credentials
+                        <i data-lucide="arrow-up-right" class="h-3.5 w-3.5" aria-hidden="true"></i>
+                    </a>
+                </article>
+            {% endfor %}
+        </section>
+    {% endif %}
+    {% if runtime_review_items %}
+        <section aria-label="Runtime review work" class="space-y-2">
+            {% for item in runtime_review_items %}
+                <article class="rounded-xl border border-outline-subtle bg-surface-card p-3"
+                         aria-label="{{ item.connection_name }} runtime review">
+                    <div class="flex flex-wrap items-start justify-between gap-2">
+                        <div class="min-w-0">
+                            <p class="text-xs font-semibold text-content-primary">Runtime Preparation · {{ item.connection_name }}</p>
+                            <p class="mt-1 text-xs text-content-secondary">Review expires {{ item.expires_at|user_datetime }}. Eligibility is checked on open.</p>
+                        </div>
+                        <span class="rounded-md bg-status-warning-soft px-2 py-1 text-xs font-semibold text-status-warning-text">Pending review</span>
+                    </div>
+                    <a href="{{ item.action_url }}" hx-boost="false"
+                       class="mt-2 inline-flex min-h-8 items-center gap-1 text-xs font-semibold text-kaori-primary hover:underline">
+                        Review Runtime
                         <i data-lucide="arrow-up-right" class="h-3.5 w-3.5" aria-hidden="true"></i>
                     </a>
                 </article>
@@ -169,7 +191,7 @@
         {% for notification in inbox_items %}
             {{ center_item.notification_item(notification, surface='panel', target='#notification-deck-inbox-content', compact=true, swap='innerHTML', view='inbox') }}
         {% endfor %}
-    {% elif not local_credential_items and not kubespray_plan_items and not tenant_approval_items and not secret_reveal_approval_items and not secret_reveal_requester_items %}
+    {% elif not local_credential_items and not runtime_review_items and not kubespray_plan_items and not tenant_approval_items and not secret_reveal_approval_items and not secret_reveal_requester_items %}
         <div class="rounded-xl border border-dashed border-outline-default bg-surface-card px-4 py-10 text-center">
             <span class="mx-auto flex h-10 w-10 items-center justify-center rounded-lg bg-kaori-soft text-kaori-primary">
                 <i data-lucide="message-square-check" class="h-5 w-5"></i>

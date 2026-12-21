@@ -1489,6 +1489,12 @@ local review flags and the exact disabled connection are required. The
 authenticated maker requests the current source/inventory/access selector.
 A separate authenticated Local Database Super Admin with explicitly assigned
 checker and runtime permissions reviews and acknowledges the current request.
+Once recorded, an unexpired independent request appears in that Super Admin's
+Work Inbox as **Review Runtime**. This bounded, read-only projection shows
+committed pending work only; opening the existing Runtime Preparation route
+requalifies current inventory/access evidence under the security transaction.
+A recorded acknowledgement or withdrawal removes the work item. No second
+approval ledger, provider I/O, raw handoff output or runtime authority is created.
 Both actors must retain explicit existing permissions and a fresh KAORI
 sign-in. If the checker loses this authority, the acknowledgement is no longer
 current. The page distinguishes missing access preparation, pending independent
