@@ -206,3 +206,30 @@ def test_pending_authentication_checker_views_reject_unqualified_context():
     with pytest.raises(RuntimeError, match='not qualified'):
         boundary.install_pending_authentication_checker_views(cursor, checker_id=11)
     assert cursor.execute.call_count == 1
+
+
+def test_pending_authentication_provisioner_refuses_wrong_owner_or_existing_role(monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    import pytest
+
+    from scripts import server_database_boundary as boundary
+
+    cursor = Mock()
+    cursor.connection = SimpleNamespace(autocommit=False)
+    secret = Mock(side_effect=AssertionError('must not generate material'))
+    monkeypatch.setattr(boundary.secrets, 'token_urlsafe', secret)
+    with pytest.raises(RuntimeError, match='protected installer'):
+        boundary.provision_pending_authentication_database(cursor, checker_id=11, database_version=True)
+    cursor.execute.assert_not_called()
+    cursor.fetchone.return_value = (False,)
+    with pytest.raises(RuntimeError, match='bundled database owner'):
+        boundary.provision_pending_authentication_database(cursor, checker_id=11, database_version=4)
+    assert cursor.execute.call_count == 1
+    cursor.reset_mock()
+    cursor.fetchone.side_effect = [(True,), (1,)]
+    with pytest.raises(RuntimeError, match='Preserve the existing'):
+        boundary.provision_pending_authentication_database(cursor, checker_id=11, database_version=4)
+    assert cursor.execute.call_count == 3
+    secret.assert_not_called()
