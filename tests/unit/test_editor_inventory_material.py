@@ -87,3 +87,79 @@ def test_stages_exact_material_atomically_only_on_approved_owner(case, tmp_path,
     monkeypatch.setattr(os, 'fstatvfs', lambda fd: SimpleNamespace(f_flag=real_statvfs(fd).f_flag | os.ST_RDONLY))
     assert launch.read_receiver_request(binding, INTENT.dispatch) == 1
     assert not list(enrollment.glob('.editor-stage-*'))
+
+
+@pytest.mark.parametrize('case', ['first', 'reattach', 'unknown_commit', 'invalid_role'])
+def test_installer_custody_is_durable_before_commit_and_never_reissues(case, tmp_path, monkeypatch):
+    from contextlib import contextmanager
+    from unittest.mock import Mock
+
+    if os.geteuid() != 0:
+        pytest.skip('requires synthetic protected installer fixture')
+    project = 'kaori-dev-fresh-vscode-' + 'e' * 16
+    enrollment = tmp_path / project / 'inventory-publisher' / ('a' * 64)
+    enrollment.mkdir(parents=True, mode=0o755)
+    binding = ReviewerBinding(project, INTENT.cluster, INTENT.connection, 11)
+    pending = enrollment.parent / 'receiver-postgresql.pending.json'
+    raw = json.dumps({'version': 4, 'material': {
+        'schema': 'kaori.inventory.editor_receiver_database.v1',
+        'DATABASE_URL': 'postgresql://kaori_inventory_receiver:fixture-only@db/kaori'
+                        '?sslmode=verify-full&sslrootcert=/run/kaori/postgres-ca.crt',
+    }}).encode()
+    seen = []
+
+    class Owner:
+        def __enter__(self):
+            seen.append('transaction')
+            return self
+
+        def __exit__(self, exc_type, *_):
+            if exc_type is None:
+                assert pending.read_bytes() == raw
+                assert pending.stat().st_mode & 0o777 == 0o600
+                seen.append('commit')
+                if case == 'unknown_commit':
+                    raise RuntimeError('DB commit result unknown')
+
+        @contextmanager
+        def cursor(self):
+            yield 'owner cursor'
+
+    def provision(cursor, *, database_version):
+        assert cursor == 'owner cursor' and not pending.exists()
+        assert database_version == 4
+        return raw
+
+    def verify(value, *, version):
+        assert value == raw and version == 4 and pending.read_bytes() == raw
+        if case == 'invalid_role':
+            raise ValueError('Fixture receiver privileges rejected')
+        seen.append('qualified')
+
+    def stage(root, **kwargs):
+        assert root == enrollment and kwargs['receiver_db'] == raw
+        assert kwargs['expected_request_event_id'] == 1
+        seen.append('staged')
+
+    generate = Mock(side_effect=provision)
+    monkeypatch.setattr(material, 'provision_editor_inventory_receiver', generate, raising=False)
+    monkeypatch.setattr(material, '_verify_prepared_receiver', verify, raising=False)
+    monkeypatch.setattr(material, 'stage_editor_review_material', stage)
+    if case in ('reattach', 'invalid_role'):
+        pending.write_bytes(raw)
+        pending.chmod(0o600)
+    args = dict(owner=Owner(), binding=binding, dispatch=INTENT.dispatch, expected_request_event_id=1,
+                database_version=4, reviewer_db=b'reviewer-fixture', custody={})
+    if case in ('invalid_role', 'unknown_commit'):
+        with pytest.raises((RuntimeError, ValueError)):
+            material.prepare_editor_review_installation(enrollment, **args)
+        assert pending.read_bytes() == raw
+    else:
+        material.prepare_editor_review_installation(enrollment, **args)
+    assert generate.call_count == (0 if case in ('reattach', 'invalid_role') else 1)
+    assert seen == {
+        'first': ['transaction', 'commit', 'qualified', 'staged'],
+        'reattach': ['qualified', 'staged'],
+        'unknown_commit': ['transaction', 'commit'],
+        'invalid_role': [],
+    }[case]

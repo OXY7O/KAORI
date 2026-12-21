@@ -16,6 +16,8 @@ from cryptography import x509
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives.serialization import load_pem_private_key
+from sqlalchemy import create_engine
+from sqlalchemy.exc import SQLAlchemyError
 
 from app.infrastructure_automation.kubernetes.inventory_publication_handoff import PublicationDispatch
 from app.security.protected_startup_material import _unique_object
@@ -25,8 +27,10 @@ from scripts.devcontainer.inventory_editor_launch import (
     REVIEWER_UID,
     qualify_receiver_database_material,
     receiver_request_scope,
+    verify_receiver_privileges,
 )
 from scripts.devcontainer.inventory_editor_reviewer_identity import ReviewerBinding
+from scripts.server_database_boundary import provision_editor_inventory_receiver
 
 _MAXIMUM = {'binding.json': 1024, 'root.pub': 128, 'root.key': 1024, 'reviewer-credential.json': 1024,
             'tls.crt': 8192, 'tls.key': 8192}
@@ -154,5 +158,97 @@ def stage_editor_review_material(
                 _sync_directory(stage / directory)
             stage.rename(destination)
             os.fsync(fd)
+    finally:
+        os.close(fd)
+
+def _read_prepared_receiver(path: Path) -> bytes:
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, 'rb') as stream:
+        info = os.fstat(stream.fileno())
+        if (
+            not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_nlink != 1
+            or stat.S_IMODE(info.st_mode) != 0o600 or not 0 < info.st_size <= 32768
+        ):
+            raise ValueError('Receiver credential custody is not qualified.')
+        raw = stream.read(32769)
+    if len(raw) != info.st_size:
+        raise ValueError('Receiver credential custody changed during read.')
+    return raw
+
+
+def _verify_prepared_receiver(raw: bytes, *, version: int) -> None:
+    envelope = json.loads(raw, object_pairs_hook=_unique_object)
+    if (
+        type(envelope) is not dict or set(envelope) != {'version', 'material'}
+        or type(envelope['version']) is not int or envelope['version'] != version
+    ):
+        raise ValueError('Receiver credential custody does not match the database version.')
+    url = qualify_receiver_database_material(envelope['material'])
+    engine = create_engine(url, connect_args={'connect_timeout': 5, 'options': '-c default_transaction_read_only=on'})
+    try:
+        with engine.connect() as connection:
+            verify_receiver_privileges(connection)
+    except SQLAlchemyError:
+        raise ValueError('Prepared receiver role is unavailable; preserve the installer credential.') from None
+    finally:
+        engine.dispose()
+
+
+def prepare_editor_review_installation(
+    enrollment_root: Path,
+    *,
+    owner,
+    binding: ReviewerBinding,
+    dispatch: PublicationDispatch,
+    expected_request_event_id: int,
+    database_version: int,
+    reviewer_db: bytes,
+    custody: Mapping[str, bytes],
+) -> None:
+    """Installer-only role-to-material handoff; never start or admit a service.
+
+    The trusted caller owns the database connection, enrolled decision and reviewer
+    custody. Persist the private envelope before the database commit. If that
+    result is lost, reconcile using the same role and envelope; never rotate
+    or regenerate credentials in an ambiguous attempt.
+    """
+    parent = enrollment_root.parent
+    if (
+        os.geteuid() != 0 or not enrollment_root.is_absolute()
+        or enrollment_root.resolve(strict=True) != enrollment_root
+        or not re.fullmatch(r'[a-f0-9]{64}', enrollment_root.name)
+        or parent.name != 'inventory-publisher' or parent.parent.name != binding.project
+        or not re.fullmatch(r'kaori-dev-fresh-vscode-[a-f0-9]{16}', binding.project)
+        or (binding.cluster, binding.connection) != (dispatch.scope.cluster, dispatch.scope.connection)
+        or binding.reviewer_id == dispatch.actor
+        or type(expected_request_event_id) is not int or not 0 < expected_request_event_id < dispatch.review_event
+        or type(database_version) is not int or not 0 < database_version < 2**31
+    ):
+        raise ValueError('Protected receiver enrollment is not qualified.')
+
+    marker = parent / 'receiver-postgresql.pending.json'
+    fd = os.open(parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        for info in (os.fstat(fd), enrollment_root.stat()):
+            if not stat.S_ISDIR(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
+                raise ValueError('Protected receiver enrollment is not qualified.')
+        if os.path.lexists(enrollment_root / 'editor-review'):
+            raise ValueError('Preserve the existing editor review installation.')
+        try:
+            raw = _read_prepared_receiver(marker)
+        except FileNotFoundError:
+            with owner, owner.cursor() as cursor:
+                raw = provision_editor_inventory_receiver(cursor, database_version=database_version)
+                with TemporaryDirectory(prefix='.receiver-db-', dir=parent) as temporary:
+                    staged = Path(temporary) / marker.name
+                    _write(staged, raw, 0, 0, 0o600)
+                    os.link(staged, marker, follow_symlinks=False)
+                os.fsync(fd)
+        _verify_prepared_receiver(raw, version=database_version)
+        stage_editor_review_material(
+            enrollment_root, binding=binding, dispatch=dispatch, expected_request_event_id=expected_request_event_id,
+            database_version=database_version, receiver_db=raw, reviewer_db=reviewer_db, custody=custody,
+        )
     finally:
         os.close(fd)
