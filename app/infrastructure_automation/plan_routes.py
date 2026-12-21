@@ -67,7 +67,7 @@ from app.models.integration import IntegrationInstance
 from app.models.openbao import OpenBaoInstance
 from app.platform_operations.jobs.dispatcher import JobWorkerUnavailable
 from app.platform_operations.notifications.service import queue_transient_feedback
-from app.secrets_pki.issuer_web import local_issuer_setup_review_scope
+from app.secrets_pki.issuer_web import issuer_enrollment_entry_available, local_issuer_setup_review_scope
 
 bp = Blueprint('infrastructure_automation_plan', __name__)
 
@@ -828,6 +828,8 @@ def issuer_setup_review(connection_id: int) -> ResponseReturnValue:
             else 'This request changed. Check the current status before trying again.'
         )
     if is_htmx_request():
+        if setup and setup['state'] == 'verified' and setup['receipt_verified']:
+            setup['enrollment_entry_available'] = issuer_enrollment_entry_available(scope)
         return render_template(
             'infrastructure_automation/_issuer_setup_review.html', setup=setup, connection_id=connection_id
         )

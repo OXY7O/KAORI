@@ -192,6 +192,99 @@ def test_local_issuer_owner_delegates_exact_scope_and_session_identity(sqlite_ap
     assert 'fixture-only' not in response.get_data(as_text=True)
 
 
+@pytest.mark.parametrize('receipt_current', [True, False])
+def test_denied_enrollment_preserves_authorized_view(sqlite_app, monkeypatch, receipt_current):
+    from types import SimpleNamespace
+
+    from flask import current_app
+    from werkzeug.exceptions import Conflict
+
+    from app.secrets_pki import issuer_web
+
+    app = current_app
+    app.config.update(SECRET_KEY='fixture-only', WTF_CSRF_ENABLED=False)
+    authority = SimpleNamespace(
+        scope=_SCOPE,
+        source_owner_id=1,
+        checker_id=2,
+        expires_at=datetime.now(UTC) + timedelta(minutes=10),
+    )
+    initial = {
+        'admin': False,
+        'owner': True,
+        'checker': False,
+        'revoker': False,
+        'grants': [],
+        'state': 'not_recorded',
+        'revision': 0,
+        'challenge': None,
+    }
+    refreshed = {**initial, 'state': 'draft', 'revision': 1}
+    receipts = iter([authority, authority if receipt_current else None])
+    projections = iter([initial, refreshed])
+
+    def denied(**kwargs):
+        raise issuer_lifecycle.IssuerLifecycleDenied('fixture denial')
+
+    monkeypatch.setattr(issuer_web, 'local_issuer_workflow_available', lambda: True)
+    monkeypatch.setattr(issuer_web, 'current_user', SimpleNamespace(id=1))
+    monkeypatch.setattr(issuer_web, 'resolve_deployment_reference', lambda *args, **kwargs: next(receipts))
+    monkeypatch.setattr(issuer_web, 'begin_issuer_transaction', lambda: None)
+    monkeypatch.setattr(issuer_web, 'require_local_issuer_preparation', lambda scope: None)
+    monkeypatch.setattr(issuer_web, '_projection', lambda *args: next(projections))
+    monkeypatch.setattr(issuer_web, 'login_fresh', lambda: True)
+    monkeypatch.setattr(issuer_web, 'has_recent_kaori_admission', lambda *args, **kwargs: True)
+    monkeypatch.setattr(issuer_web, 'request_issuer_enrollment', denied)
+    monkeypatch.setattr(issuer_web, '_page', lambda **values: values)
+    data = {
+        'deployment_ref': _SCOPE.deployment_ref,
+        'operation': 'enroll',
+        'revision': '0',
+        'inspection_token': 'fixture-only',
+    }
+    with app.test_request_context('/issuer-preparation', method='POST', data=data, base_url='https://localhost'):
+        if not receipt_current:
+            with pytest.raises(Conflict):
+                issuer_web.issuer_preparation_response()
+        else:
+            response, status = issuer_web.issuer_preparation_response()
+            assert status == 409
+            assert response['projection'] == refreshed
+            assert response['deployment_ref'] == _SCOPE.deployment_ref
+            assert 'Issuer action denied' in response['message']
+            assert 'fixture-only' not in str(response)
+
+
+@pytest.mark.parametrize(
+    ('actor_id', 'permissions', 'workflow', 'reference', 'receipt', 'expected'),
+    [
+        (1, {'secrets_pki.view', 'secrets_pki.request_credential_issuer'}, True, _SCOPE.deployment_ref, True, True),
+        (2, {'secrets_pki.view', 'secrets_pki.approve_credential_issuer'}, True, _SCOPE.deployment_ref, True, True),
+        (2, {'secrets_pki.view', 'roles.manage', 'users.manage'}, True, _SCOPE.deployment_ref, True, True),
+        (2, {'secrets_pki.view'}, True, _SCOPE.deployment_ref, True, False),
+        (2, {'secrets_pki.view', 'secrets_pki.request_credential_issuer'}, True, _SCOPE.deployment_ref, True, False),
+        (1, {'secrets_pki.view', 'secrets_pki.request_credential_issuer'}, False, _SCOPE.deployment_ref, True, False),
+        (1, {'secrets_pki.view', 'secrets_pki.request_credential_issuer'}, True, 'b' * 64, True, False),
+        (1, {'secrets_pki.view', 'secrets_pki.request_credential_issuer'}, True, _SCOPE.deployment_ref, False, False),
+    ],
+)
+def test_issuer_enrollment_entry_requires_exact_local_scope(
+    monkeypatch, actor_id, permissions, workflow, reference, receipt, expected
+):
+    from types import SimpleNamespace
+
+    from app.secrets_pki import issuer_web
+
+    role = SimpleNamespace(is_active=True, permission_keys=lambda: permissions)
+    actor = SimpleNamespace(id=actor_id, is_active=True, is_super_admin=True, role_record=role)
+    authority = SimpleNamespace(source_owner_id=1, checker_id=2) if receipt else None
+    monkeypatch.setattr(issuer_web, 'current_user', actor)
+    monkeypatch.setattr(issuer_web, 'local_issuer_workflow_available', lambda: workflow)
+    monkeypatch.setattr(issuer_web, '_configured_deployment_reference', lambda: reference)
+    monkeypatch.setattr(issuer_web, 'resolve_deployment_authority', lambda *args, **kwargs: authority)
+    assert issuer_web.issuer_enrollment_entry_available(_SCOPE) is expected
+
+
 def test_local_issuer_caller_missing_csrf_denied_before_authority(sqlite_app, monkeypatch):
     from types import SimpleNamespace
 

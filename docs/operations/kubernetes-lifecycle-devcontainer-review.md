@@ -1398,6 +1398,16 @@ The Kubespray modal selects the configured deployment automatically.
 The separately protected enrollment surface is distinct from Setup Review. A missing scope
 and a missing/unverified receipt are separate blockers. Do not repair
 either with fixture data or by changing database records directly.
+After the request is verified, use **Continue to Issuer Enrollment** in
+the setup review to open the existing enrollment surface for the exact
+configured Development scope. KAORI only offers this action when the
+persisted role has applicable permissions and the independent receipt
+remains current. If the entry is unavailable, resolve the configured
+scope or explicit Access permissions without repeating the verified setup.
+The enrollment surface rechecks current authority and scoped grants;
+an enrollment denial returns the refreshed authorized view when the
+receipt remains current, not an unsigned setup request.
+
 After assigning the explicit, applicable issuer permissions in Access,
 each designated owner/checker who is also an authorized Access administrator
 can request the grant for their own role; the other administrator must

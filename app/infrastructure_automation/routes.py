@@ -26,6 +26,7 @@ from app.infrastructure_automation.workspace import (
 )
 from app.models.integration import IntegrationInstance
 from app.secrets_pki.issuer_web import (
+    issuer_enrollment_entry_available,
     issuer_preparation_response,
     issuer_receipt_status_response,
     issuer_setup_entry,
@@ -178,6 +179,8 @@ def index() -> ResponseReturnValue:
                 setup['recent_sign_in_required'] = not (
                     login_fresh() and has_recent_kaori_admission(current_user, now=datetime.now(UTC))
                 )
+            if setup and setup['state'] == 'verified' and setup['receipt_verified']:
+                setup['enrollment_entry_available'] = issuer_enrollment_entry_available(issuer_scope)
             details['issuer_setup_review'] = setup
 
     if (
