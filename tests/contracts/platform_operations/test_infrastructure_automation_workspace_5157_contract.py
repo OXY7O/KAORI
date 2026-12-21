@@ -6,7 +6,6 @@ from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 
-import pytest
 from flask import render_template
 
 from app import create_app
@@ -533,9 +532,9 @@ def test_automation_overview_reuses_tenant_estate_components():
     assert 'data-kaori-automation-oversight' in template
     assert 'xl:grid-cols-2' not in template
     assert 'Needs Attention' not in template
-    assert 'Next Step' in template
-    assert 'Recent Runs' in template
-    assert 'table_ui.table_classes(' in template
+    assert "section_intro.render('Automation at a glance'," in template
+    assert 'operational_section_card.shell_classes()' in template
+    assert 'On the roadmap' in template
     assert 'bg-surface-hover' not in template
     assert 'operational_metric_card' not in template
     assert 'workspace_summary_card' not in template
@@ -604,78 +603,52 @@ def test_planned_capabilities_remain_read_only_after_source_registration():
             assert 'Run Kubespray' not in rendered
 
 
-@pytest.mark.parametrize(
-    ('connections', 'hosts', 'attention', 'expected_title', 'expected_url'),
-    (
-        (1, 3, [], 'Review Kubespray Readiness', '?tab=lifecycle'),
-        (1, 0, [], 'Register Hosts', '?tab=inventory'),
-        (1, 3, [SimpleNamespace(id=11, name='Kubespray Fixture')], 'Validate the Git Source', 'connections/11'),
-        (2, 3, [SimpleNamespace(id=11, name='Kubespray Fixture')], 'Choose a Connection', 'choose_scope=1'),
-    ),
-)
-def test_overview_next_step_uses_visible_scope_and_has_compact_empty_history(
-    connections, hosts, attention, expected_title, expected_url,
-):
+def _render_capability_overview(overview):
     app = create_app('testing')
     with app.test_request_context('/platform-operations/infrastructure-automation/'):
-        rendered = render_template(
-            'infrastructure_automation/_overview.html',
-            total_connections=connections,
-            overview={
-                'host_assignments': hosts,
-                'cluster_bindings': 0,
-                'executions': 0,
-                'attention': attention,
-                'recent_jobs': [],
-            },
-        )
-    assert 'Automation Estate' in rendered
-    assert rendered.count('id="automation-next-step"') == 1
-    assert expected_title in rendered
-    assert expected_url in rendered
+        return render_template('infrastructure_automation/_overview.html', total_connections=1, overview=overview)
+
+
+def test_overview_groups_all_capabilities_in_one_card():
+    rendered = _render_capability_overview(
+        {'host_assignments': 3, 'cluster_bindings': 0, 'executions': 0, 'latest_job': None}
+    )
+    assert rendered.count('id="automation-capability-overview-card"') == 1
+    assert rendered.index('Automation at a glance') < rendered.index('id="automation-capability-overview-card"')
+    for label in ('Inventory &amp; Profiles', 'Plans &amp; Execution', 'On the roadmap', '3 Planned'):
+        assert label in rendered
+    for label in ('Patching', 'Schedules', 'Compliance'):
+        assert label in rendered
+    for tab in ('inventory', 'profiles', 'plans', 'runs-evidence'):
+        assert f'tab={tab}' in rendered
+    for tab in ('patching', 'schedules', 'compliance'):
+        assert f'tab={tab}' not in rendered
     assert 'No runs recorded yet.' in rendered
-    assert 'id="automation-recent-runs"' not in rendered
-    assert 'tab=runs-evidence' not in rendered
+    assert 'Next Step' not in rendered
+    assert 'connection_id=' not in rendered
     assert '<form' not in rendered
-    if connections > 1:
-        assert 'connection_id=' not in rendered
 
 
-def test_overview_shows_recorded_run_status_and_scoped_evidence():
-    app = create_app('testing')
-    with app.test_request_context('/platform-operations/infrastructure-automation/'):
-        rendered = render_template(
-            'infrastructure_automation/_overview.html',
-            total_connections=1,
-            overview={
-                'host_assignments': 3,
-                'cluster_bindings': 0,
-                'executions': 1,
-                'attention': [],
-                'recent_jobs': [
-                    SimpleNamespace(
-                        operation='kubespray_provision',
-                        status='failed',
-                        created_at=datetime(2026, 12, 21, tzinfo=UTC),
-                        plan_public_id='cafebabe-0000-4000-8000-000000000001',
-                        integration_instance_id=11,
-                    ),
-                ],
-            },
-        )
-    assert 'id="automation-recent-runs"' in rendered
+def test_overview_shows_only_the_latest_recorded_run_inline():
+    rendered = _render_capability_overview(
+        {
+            'host_assignments': 3,
+            'cluster_bindings': 0,
+            'executions': 1,
+            'latest_job': SimpleNamespace(
+                operation='kubespray_provision', status='failed', created_at=datetime(2026, 12, 21, tzinfo=UTC)
+            ),
+        }
+    )
     assert 'Kubespray Provision' in rendered
     assert 'Failed' in rendered
-    assert 'cafebabe' in rendered
-    assert 'connection_id=11' in rendered
-    assert 'tab=runs-evidence' in rendered
     assert 'No runs recorded yet.' not in rendered
+    assert '<table' not in rendered
 
 
-def test_overview_binds_plan_reference_to_same_ansible_connection(monkeypatch):
+def test_overview_latest_job_is_permission_gated_and_ansible_scoped(monkeypatch):
     from app.config.testing import TestingConfig
     from app.extensions.db import db
-    from app.infrastructure_automation.kubernetes.plan_review import PLAN_OPERATION
     from app.infrastructure_automation.workspace import build_automation_overview
     from app.models.integration import IntegrationInstance
     from app.models.job import JobExecution
@@ -686,12 +659,12 @@ def test_overview_binds_plan_reference_to_same_ansible_connection(monkeypatch):
     with app.app_context():
         IntegrationInstance.__table__.create(db.engine)
         JobExecution.__table__.create(db.engine)
-        for connection_id in (11, 12):
+        for connection_id, provider in ((11, 'ansible'), (12, 'other')):
             db.session.add(
                 IntegrationInstance(
                     id=connection_id,
                     integration_type='configuration_automation',
-                    provider_key='ansible',
+                    provider_key=provider,
                     adapter_key='ansible',
                     name=f'Lab {connection_id}',
                     environment='development',
@@ -699,9 +672,9 @@ def test_overview_binds_plan_reference_to_same_ansible_connection(monkeypatch):
             )
         db.session.flush()
         for job_id, connection_id, operation, parent_id in (
-            (1, 11, PLAN_OPERATION, None),
-            (2, 11, 'kubespray_provision', 1),
-            (3, 12, 'kubespray_provision', 1),
+            (1, 11, 'older_ansible_run', None),
+            (2, 11, 'latest_ansible_run', None),
+            (3, 12, 'different_provider_run', None),
         ):
             db.session.add(
                 JobExecution(
@@ -715,37 +688,33 @@ def test_overview_binds_plan_reference_to_same_ansible_connection(monkeypatch):
                     integration_instance_id=connection_id,
                     deduplication_key=f'fixture-{job_id}',
                     parameter_fingerprint='a' * 64,
+                    created_at=datetime(2026, 12, job_id, tzinfo=UTC),
                     parent_job_id=parent_id,
                 )
             )
         db.session.commit()
         overview = build_automation_overview(can_jobs=True, can_inventory=False)['overview']
-        children = {
-            row.integration_instance_id: row.plan_public_id
-            for row in overview['recent_jobs']
-            if row.operation == 'kubespray_provision'
+        assert overview['executions'] == 2
+        assert overview['latest_job'].operation == 'latest_ansible_run'
+        restricted = build_automation_overview(can_jobs=False, can_inventory=False)['overview']
+        assert restricted['executions'] is None
+        assert restricted['latest_job'] is None
+
+
+def test_overview_restricted_capabilities_do_not_expose_run_or_inventory_links():
+    rendered = _render_capability_overview(
+        {
+            'host_assignments': None,
+            'cluster_bindings': None,
+            'executions': None,
+            'latest_job': SimpleNamespace(operation='hidden_operation'),
         }
-        assert children == {11: 'fixture-1', 12: None}
-        assert build_automation_overview(can_jobs=False, can_inventory=False)['overview']['recent_jobs'] == []
-
-
-def test_overview_restricted_activity_does_not_expose_job_navigation():
-    app = create_app('testing')
-    with app.test_request_context('/platform-operations/infrastructure-automation/'):
-        rendered = render_template(
-            'infrastructure_automation/_overview.html',
-            total_connections=1,
-            overview={
-                'host_assignments': None,
-                'cluster_bindings': None,
-                'executions': None,
-                'recent_jobs': [SimpleNamespace(operation='hidden_operation')],
-            },
-        )
+    )
     assert 'Jobs view permission is required to see recent runs.' in rendered
-    assert 'id="automation-recent-runs"' not in rendered
     assert 'Hidden Operation' not in rendered
-    assert 'tab=runs-evidence' not in rendered
+    for tab in ('runs-evidence', 'inventory', 'plans'):
+        assert f'tab={tab}' not in rendered
+    assert 'tab=profiles' in rendered
 
 
 def test_automation_hero_keeps_registration_and_execution_admission_independent():

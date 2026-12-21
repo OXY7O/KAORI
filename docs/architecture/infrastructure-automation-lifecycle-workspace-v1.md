@@ -53,11 +53,11 @@ Add/Edit use the same shared Info Flow card header geometry for aligned primary 
 
 Compact Host Add/Edit uses the shared balanced Form + Right Context geometry for aligned outer edges at desktop, with intrinsic context cards and default layout on validation or operation errors. The retirement impact callout uses a concise sentence; retirement remains inventory-only, audit history is preserved, the remote host is unchanged, and previous Plans require re-review after the fingerprint changes.
 
-## Overview: Next Step and Recent Runs
+## Overview: Automation at a glance
 
-Overview keeps the estate summary and shows one read-only next action from committed data: review a known source validation issue, choose a connection when there are several, open inventory when the single source has no hosts, or review readiness. It does not infer execution admission from source validation or host counts. The architecture's existing first-source setup state is unchanged.
+Overview keeps its hero and estate summary. A title and a short instruction sit above one shared operational card. Inventory & Profiles summarizes host assignments and the available profile; Plans & Execution links to the readiness workspace and presents the latest visible committed job. Patching, Schedules, and Compliance share the card's roadmap section and are explicitly planned, not live metrics.
 
-Recent Runs is a compact permission-scoped preview of the latest five committed JobExecution records. It shows a Plan reference only for a canonical parent Plan in the same connection, and links to that connection's Runs & Evidence. If there are no records, one line replaces the table; without jobs permission there is no run detail or navigation. Overview does not call a provider or create any execution.
+Overview remains unscoped. Inventory and job data and links respect existing view permissions; selecting a connection remains with each destination. A count or latest job status never implies execution admission. Overview does not call a provider or create execution.
 
 ## Readiness & Plan presentation
 

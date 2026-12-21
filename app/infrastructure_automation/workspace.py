@@ -10,7 +10,7 @@ from __future__ import annotations
 from typing import Any
 
 from sqlalchemy import select
-from sqlalchemy.orm import aliased, joinedload
+from sqlalchemy.orm import joinedload
 
 from app.common.pagination import paginate_query, paginate_sequence
 from app.extensions.db import db
@@ -21,7 +21,6 @@ from app.infrastructure_automation.kubernetes.execution_compatibility import ass
 from app.infrastructure_automation.kubernetes.inventory_document import is_source_only_inventory_preparation
 from app.infrastructure_automation.kubernetes.inventory_receipt import committed_inventory_receipt_review
 from app.infrastructure_automation.kubernetes.plan_currentness import committed_kubespray_plan_currentness
-from app.infrastructure_automation.kubernetes.plan_review import PLAN_OPERATION
 from app.infrastructure_automation.kubernetes.source_policy import committed_source_state
 from app.infrastructure_automation.pilot_access_progress import committed_pilot_access_progress
 from app.infrastructure_automation.remote_review_posture import committed_remote_review_posture
@@ -350,7 +349,7 @@ def automation_connection_count() -> int:
 
 
 def build_automation_overview(*, can_jobs: bool, can_inventory: bool) -> dict[str, Any]:
-    """Global committed counts and bounded review previews; never choose a connection."""
+    """Global committed counts and latest visible job; never choose a connection."""
     connection_ids = select(IntegrationInstance.id).where(
         IntegrationInstance.integration_type == INTEGRATION_TYPE,
         IntegrationInstance.provider_key == PROVIDER_KEY,
@@ -379,45 +378,16 @@ def build_automation_overview(*, can_jobs: bool, can_inventory: bool) -> dict[st
         if can_jobs
         else None
     )
-    # A bounded preview of the latest registered connections, not an estate-wide
-    # readiness count. Reuse the exact committed source evaluator.
-    recent_connections = (
-        IntegrationInstance.query.filter_by(integration_type=INTEGRATION_TYPE, provider_key=PROVIDER_KEY)
-        .with_entities(IntegrationInstance.id, IntegrationInstance.name, IntegrationInstance.metadata_json)
-        .order_by(IntegrationInstance.id.desc())
-        .limit(5)
-        .all()
-    )
-    attention = [
-        {'id': row.id, 'name': row.name, 'state': committed_source_state(row.metadata_json)}
-        for row in recent_connections
-        if committed_source_state(row.metadata_json) != 'checked'
-    ]
-    plan = aliased(JobExecution)
-    recent_jobs = (
+    latest_job = (
         JobExecution.query.filter(
             JobExecution.integration_instance_id.in_(connection_ids),
             JobExecution.integration_type == INTEGRATION_TYPE,
         )
-        .outerjoin(
-            plan,
-            (plan.id == JobExecution.parent_job_id)
-            & (plan.integration_instance_id == JobExecution.integration_instance_id)
-            & (plan.integration_type == INTEGRATION_TYPE)
-            & (plan.operation == PLAN_OPERATION),
-        )
-        .with_entities(
-            JobExecution.operation,
-            JobExecution.status,
-            JobExecution.created_at,
-            JobExecution.integration_instance_id,
-            plan.public_id.label('plan_public_id'),
-        )
+        .with_entities(JobExecution.operation, JobExecution.status, JobExecution.created_at)
         .order_by(JobExecution.created_at.desc(), JobExecution.id.desc())
-        .limit(_HISTORY_LIMIT)
-        .all()
+        .first()
         if can_jobs
-        else []
+        else None
     )
     return {
         'total_connections': automation_connection_count(),
@@ -427,9 +397,7 @@ def build_automation_overview(*, can_jobs: bool, can_inventory: bool) -> dict[st
             'host_assignments': host_assignments,
             'cluster_bindings': cluster_bindings,
             'executions': executions,
-            'attention': attention,
-            'connections_reviewed': len(recent_connections),
-            'recent_jobs': recent_jobs,
+            'latest_job': latest_job,
         },
         'execution_authorized': False,
     }
