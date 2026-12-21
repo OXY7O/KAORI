@@ -380,6 +380,90 @@ def provision_editor_inventory_receiver(cursor, *, database_version: int) -> byt
     }}, sort_keys=True).encode('ascii')
 
 
+_INVENTORY_REVIEWER_READ = (
+    'users', 'roles', 'permissions', 'role_permissions', 'audit_events',
+    'authentication_action_proofs', 'authentication_mfa_factors',
+    'authentication_security_policies', 'identity_providers', 'external_identity_links',
+    'integration_instances', 'automation_inventory_assignments', 'automation_host_assets',
+    'openbao_instances',
+)
+_INVENTORY_REVIEWER_APPEND = ('audit_events', 'notifications', 'authentication_action_proofs')
+_INVENTORY_REVIEWER_UPDATE = {
+    'users': (
+        'auth_session_version', 'auth_session_issued_at', 'auth_session_activity_at',
+        'last_login_at', 'last_login_ip', 'last_auth_source', 'updated_at',
+    ),
+    'authentication_mfa_factors': ('last_accepted_step', 'updated_at'),
+    'authentication_action_proofs': ('consumed_at',),
+}
+
+
+def provision_editor_inventory_reviewer(cursor, *, database_version: int, connection_id: int) -> bytes:
+    """Issue one protected reviewer identity and its locks in an owner transaction.
+
+    This is a source-only installer primitive. The caller must hold the independent
+    enrollment/custody decision and persist the envelope before committing.
+    No existing credential is adopted, reset, or escalated.
+    """
+    from sqlalchemy.engine import URL
+
+    from app.security.inventory_reviewer_locks import REVIEWER_ROLE
+    from scripts.devcontainer.inventory_reviewer_locks import install_reviewer_lock_boundary
+
+    if (
+        type(database_version) is not int or not 0 < database_version < 2**31
+        or type(connection_id) is not int or not 0 < connection_id < 2**63
+        or cursor.connection.autocommit
+    ):
+        fail('Reviewer provisioning requires the protected installer transaction.')
+    cursor.execute("""
+        SELECT current_database() = 'kaori' AND NOT pg_is_in_recovery()
+           AND EXISTS (
+               SELECT 1 FROM pg_database d JOIN pg_roles r ON r.oid = d.datdba
+               WHERE d.datname = current_database() AND r.rolname = current_user
+           )
+    """)
+    if cursor.fetchone() != (True,):
+        fail('Reviewer provisioning requires the exact bundled database owner.')
+    cursor.execute('SELECT pg_advisory_xact_lock(%s)', (0x4B414F5249525657,))
+    cursor.execute('SELECT 1 FROM pg_roles WHERE rolname = %s', (REVIEWER_ROLE,))
+    if cursor.fetchone() is not None:
+        fail('Preserve the existing reviewer role; reconcile it before continuing.')
+
+    role = sql.Identifier(REVIEWER_ROLE)
+    password = secrets.token_urlsafe(32)
+    cursor.execute(sql.SQL(
+        'CREATE ROLE {} LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD %s'
+    ).format(role), (scram_password_verifier(password),))
+    cursor.execute(sql.SQL('GRANT CONNECT ON DATABASE kaori TO {}').format(role))
+    cursor.execute(sql.SQL('GRANT USAGE ON SCHEMA public TO {}').format(role))
+    for table in _INVENTORY_REVIEWER_READ:
+        cursor.execute(sql.SQL('GRANT SELECT ON TABLE {} TO {}').format(sql.Identifier('public', table), role))
+    cursor.execute(sql.SQL('GRANT SELECT (id) ON TABLE public.notifications TO {}').format(role))
+    for table in _INVENTORY_REVIEWER_APPEND:
+        cursor.execute(sql.SQL('GRANT INSERT ON TABLE {} TO {}').format(sql.Identifier('public', table), role))
+    for table in ('audit_events', 'notifications'):
+        cursor.execute("""
+            SELECT n.nspname, c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+            WHERE c.oid = pg_get_serial_sequence(%s, 'id')::regclass AND n.nspname = 'public'
+        """, (f'public.{table}',))
+        sequence = cursor.fetchone()
+        if sequence is None:
+            fail('Reviewer append sequence is unavailable.')
+        cursor.execute(sql.SQL('GRANT USAGE ON SEQUENCE {} TO {}').format(sql.Identifier(*sequence), role))
+    for table, columns in _INVENTORY_REVIEWER_UPDATE.items():
+        cursor.execute(sql.SQL('GRANT UPDATE ({}) ON TABLE {} TO {}').format(
+            sql.SQL(', ').join(map(sql.Identifier, columns)), sql.Identifier('public', table), role,
+        ))
+    install_reviewer_lock_boundary(cursor, connection_id=connection_id)
+    uri = URL.create('postgresql', username=REVIEWER_ROLE, password=password, host='db', port=5432, database='kaori',
+                     query={'sslmode': 'verify-full', 'sslrootcert': '/run/kaori/postgres-ca.crt'})
+    return json.dumps({'version': database_version, 'material': {
+        'schema': 'kaori.inventory.editor_reviewer_database.v1',
+        'DATABASE_URL': uri.render_as_string(hide_password=False),
+    }}, sort_keys=True).encode('ascii')
+
+
 def fresh_bundled_bootstrap(runtime_url: str, migration_url: str) -> None:
     """Create the two non-elevated identities only on a genuinely virgin DB."""
     admin_user = os.getenv('POSTGRES_USER', '').strip()
