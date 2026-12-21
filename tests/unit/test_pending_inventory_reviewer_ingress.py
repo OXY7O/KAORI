@@ -121,3 +121,81 @@ def test_proof_only_reviewer_accepts_a_decision_without_receiving_credentials(in
         INTENT, checker_id=11, session_generation=7, request_event_id=19,
         expected_request='b' * 64, proof_handle=PROOF,
     )
+
+def test_authentication_hands_off_only_once_to_local_reviewer(ingress, monkeypatch):
+    import os
+    import socket
+    from concurrent.futures import ThreadPoolExecutor
+
+    from scripts.devcontainer import inventory_editor_decision_ipc as ipc
+
+    sent = []
+    def transport(**binding):
+        sent.append(binding)
+
+    auth = ingress.module.create_pending_reviewer_app(
+        database_app=Flask('authentication'), pending=ingress.pending, admit_checker=ingress.identity,
+        handoff_decision=transport,
+    )
+    proxy = SimpleNamespace(app=auth)
+    confirmed = post(proxy, '/inventory-review/confirm-identity', {'password': PASSWORD, 'totp_code': FACTOR})
+    assert confirmed.json == {'proof': PROOF}
+    assert not sent
+    assert post(proxy, '/inventory-review/approve', {'proof': PROOF}).status_code == 200
+    assert sent == [dict(checker_id=11, session_generation=7, request_event_id=19,
+                         expected_request='b' * 64, proof_handle=PROOF)]
+    ingress.commit.assert_not_called()
+
+    monkeypatch.setattr(ipc, 'commit_inventory_approval_with_proof', ingress.commit)
+    client, reviewer = socket.socketpair()
+    with client, reviewer, ThreadPoolExecutor(max_workers=1) as pool:
+        result = pool.submit(ipc.receive_inventory_decision, reviewer, authentication_uid=os.geteuid(),
+                             database_app=Flask('reviewer-local'), pending=ingress.pending)
+        ipc.send_inventory_decision(client, reviewer_uid=os.geteuid(), **sent[0])
+        assert result.result(timeout=3) is True
+    ingress.commit.assert_called_once_with(INTENT, **sent[0])
+
+
+@pytest.mark.parametrize('case', ['wrong-peer', 'wrong-request', 'wrong-checker', 'uncertain'])
+def test_local_decision_handoff_denies_mismatch_or_reports_unknown(ingress, monkeypatch, case):
+    import os
+    import socket
+    from concurrent.futures import ThreadPoolExecutor
+
+    from sqlalchemy.exc import SQLAlchemyError
+
+    from scripts.devcontainer import inventory_editor_decision_ipc as ipc
+
+    monkeypatch.setattr(ipc, 'commit_inventory_approval_with_proof', ingress.commit)
+    uid = os.geteuid()
+    client, reviewer = socket.socketpair()
+    kwargs = dict(checker_id=11, session_generation=7, request_event_id=19,
+                  expected_request='b' * 64, proof_handle=PROOF)
+    if case == 'wrong-request':
+        kwargs['request_event_id'] = 20
+    elif case == 'wrong-checker':
+        kwargs['checker_id'] = 8
+    elif case == 'uncertain':
+        ingress.commit.side_effect = SQLAlchemyError('internal database detail')
+    with client, reviewer, ThreadPoolExecutor(max_workers=1) as pool:
+        if case == 'wrong-peer':
+            assert not ipc.receive_inventory_decision(
+                reviewer, authentication_uid=uid + 1, database_app=Flask('reviewer-local'), pending=ingress.pending,
+            )
+            with pytest.raises(ipc.ActionProofDenied):
+                ipc.send_inventory_decision(client, reviewer_uid=uid + 1, **kwargs)
+        else:
+            result = pool.submit(ipc.receive_inventory_decision, reviewer, authentication_uid=uid,
+                                 database_app=Flask('reviewer-local'), pending=ingress.pending)
+            if case == 'uncertain':
+                with pytest.raises(OSError, match='read committed state') as error:
+                    ipc.send_inventory_decision(client, reviewer_uid=uid, **kwargs)
+                assert 'internal database detail' not in str(error.value)
+            else:
+                with pytest.raises(ipc.ActionProofDenied):
+                    ipc.send_inventory_decision(client, reviewer_uid=uid, **kwargs)
+            assert result.result(timeout=3) is False
+    if case == 'uncertain':
+        ingress.commit.assert_called_once()
+    else:
+        ingress.commit.assert_not_called()

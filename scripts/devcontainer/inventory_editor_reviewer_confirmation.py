@@ -298,11 +298,12 @@ def create_pending_reviewer_app(
     database_app: Flask,
     pending: PendingReviewerRequest,
     admit_checker: Callable[[str], AdmittedChecker | None],
+    handoff_decision: Callable[..., None] | None = None,
 ) -> Flask:
     """Existing Authentication-owned adapter; not for the proof-only reviewer role."""
     return _create_pending_reviewer_app(
         database_app=database_app, pending=pending, admit_checker=admit_checker,
-        confirm_identity=confirm_inventory_approval_identity,
+        confirm_identity=confirm_inventory_approval_identity, handoff_decision=handoff_decision,
     )
 
 
@@ -312,6 +313,7 @@ def _create_pending_reviewer_app(
     pending: PendingReviewerRequest,
     admit_checker: Callable[[str], AdmittedChecker | None],
     confirm_identity: Callable[..., str] | None,
+    handoff_decision: Callable[..., None] | None = None,
 ) -> Flask:
     """Construct only the pending action surface; never start it or publish.
 
@@ -393,8 +395,11 @@ def _create_pending_reviewer_app(
         if re.fullmatch(r'[A-Za-z0-9_-]{43}', proof) is None:
             abort(403)
         try:
-            with database_app.app_context():
-                commit_inventory_approval_with_proof(pending.intent, proof_handle=proof, **bound)
+            if handoff_decision is not None:
+                handoff_decision(proof_handle=proof, **bound)
+            else:
+                with database_app.app_context():
+                    commit_inventory_approval_with_proof(pending.intent, proof_handle=proof, **bound)
         except (ActionProofDenied, InventoryPublicationReviewDenied):
             abort(409)
         except (OSError, SQLAlchemyError):
