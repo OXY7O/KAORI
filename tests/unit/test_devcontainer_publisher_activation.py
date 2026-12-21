@@ -421,3 +421,43 @@ def test_refresh_registered_web_preserves_writer_and_receipt(tmp_path, state):
         assert calls[0][-2:] == ['config', '--quiet']
         assert calls[1][-1] == 'workspace' and '--no-deps' in calls[1]
     assert verified.read_bytes() == actual
+
+
+def test_pending_decision_compose_projects_only_distinct_reviewer_material():
+    from scripts.devcontainer.portable_docker import plan_pending_inventory_reviewer
+
+    plan = plan_pending_inventory_reviewer(
+        _verified_activation_input(), expected_target=TARGET, expected_image=IMAGE, db_version=4,
+    )
+    assert all(plan[key] is False for key in ('reviewer_ingress_authorized', 'publication_authorized',
+                                              'execution_authorized', 'editor_dispatch_authorized'))
+    services = plan['compose']['services']
+    assert set(services) == {'editor-inventory-pending-reviewer'}
+    reviewer = services['editor-inventory-pending-reviewer']
+    assert reviewer['image'] == IMAGE and reviewer['pull_policy'] == 'never'
+    assert reviewer['user'] == '1202:1202' and reviewer['entrypoint'][-1] == 'pending-decision'
+    assert reviewer['read_only'] is True and reviewer['cap_drop'] == ['ALL']
+    assert reviewer['security_opt'] == ['no-new-privileges:true']
+    assert not set(reviewer) & {'ports', 'build', 'privileged', 'env_file', 'cap_add'}
+    assert reviewer['environment']['APP_ENV'] == 'development'
+    assert reviewer['environment']['KAORI_LOCAL_INVENTORY_PROVIDER_ID'] == '1'
+    assert reviewer['environment']['KAORI_LOCAL_INVENTORY_KV_MOUNT'] == 'kaori-automation'
+    assert not set(reviewer['environment']) & {'DATABASE_URL', 'SECRET_KEY', 'INTEGRATION_OPENBAO_ALLOWED_ORIGINS'}
+    mounts = {item['target']: item for item in reviewer['volumes']}
+    channel = '/run/kaori/editor-inventory-decision'
+    assert set(mounts) == {
+        '/run/kaori/editor-inventory-review', '/run/kaori/inventory-publication-authority',
+        '/run/kaori/inventory-database/postgresql-runtime.json', '/run/kaori/postgres-ca.crt', channel,
+    }
+    for target, mount in mounts.items():
+        assert mount['read_only'] is (target != channel)
+        assert mount['type'] == 'volume' and mount['volume']['nocopy'] is True
+    assert mounts[channel]['volume']['subpath'].endswith('/editor-pending-review/decision-channel')
+    assert mounts['/run/kaori/editor-inventory-review']['volume']['subpath'].endswith('/editor-pending-review/config')
+    assert mounts['/run/kaori/inventory-database/postgresql-runtime.json']['volume']['subpath'].endswith(
+        '/editor-pending-review/reviewer-postgresql-runtime.json'
+    )
+    with pytest.raises(ValueError, match='qualified enrollment'):
+        plan_pending_inventory_reviewer(
+            _verified_activation_input(), expected_target=TARGET, expected_image='sha256:' + 'c' * 64, db_version=4,
+        )
