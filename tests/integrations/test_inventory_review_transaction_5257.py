@@ -286,6 +286,69 @@ def test_confirm_identity_does_not_approve_and_denies_throttled_checker(review_s
     assert AuditEvent.query.count() == Notification.query.count() == 2
 
 
+def test_pending_http_reviewer_confirms_then_commits_once(review_store, monkeypatch):
+    from cryptography.fernet import Fernet
+
+    from app.access.authentication.mfa import service as mfa
+    from app.infrastructure_automation.kubernetes import inventory_review_confirmation as confirmation
+    from app.models.authentication_security import AuthenticationMfaFactor
+    from scripts.devcontainer.inventory_editor_reviewer_confirmation import (
+        AdmittedChecker,
+        PendingReviewerRequest,
+        create_pending_reviewer_app,
+    )
+
+    app, expected_request, request_id = review_store
+    monkeypatch.setitem(app.config, 'INTEGRATION_CREDENTIAL_KEY', Fernet.generate_key().decode('ascii'))
+    monkeypatch.setattr(service, '_read_actor', service._current_actor)
+    monkeypatch.setattr(confirmation, 'shared_identity_budget', lambda _: False)
+    db.session.rollback()
+    AuthenticationMfaFactor.__table__.create(db.engine)
+    password = 'Fixture-only-checker-5257!'
+    db.session.get(User, 1).set_password(password)
+    factor = AuthenticationMfaFactor(user_id=1, enabled=True, totp_secret='JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP')
+    db.session.add(factor)
+    db.session.commit()
+    code = mfa._totp(factor.totp_secret).generate(int(datetime.now(UTC).timestamp())).decode('ascii')
+    db.session.rollback()
+
+    pending = PendingReviewerRequest(_INTENT, maker_id=2, checker_id=1, request_event_id=request_id,
+                                     request_fingerprint=expected_request)
+    http = create_pending_reviewer_app(
+        database_app=app, pending=pending,
+        admit_checker=lambda csrf: AdmittedChecker(1, 8) if csrf == 'protected-session-fixture' else None,
+    ).test_client()
+    origin = 'https://reviewer.localhost:5444'
+    headers = {'Origin': origin, 'X-CSRF-Token': 'protected-session-fixture'}
+
+    def post(path, data, *, proof_headers=headers):
+        return http.post('/inventory-review/' + path, data=data, headers=proof_headers, base_url=origin)
+
+    assert post('confirm-identity', {'password': password, 'totp_code': code},
+                proof_headers={**headers, 'X-CSRF-Token': 'wrong'}).status_code == 403
+    assert post('confirm-identity', {'password': 'incorrect', 'totp_code': code}).status_code == 403
+    assert AuthenticationActionProof.query.count() == 0
+    assert AuthenticationMfaFactor.query.one().last_accepted_step is None
+    db.session.rollback()
+
+    confirmed = post('confirm-identity', {'password': password, 'totp_code': code})
+    assert confirmed.status_code == 200
+    assert confirmed.headers['Cache-Control'] == 'no-store'
+    assert AuditEvent.query.count() == 1
+    assert AuthenticationActionProof.query.one().consumed_at is None
+    db.session.rollback()
+    assert post('confirm-identity', {'password': password, 'totp_code': code}).status_code == 403
+
+    payload = {'proof': confirmed.json['proof']}
+    decision = post('approve', payload)
+    assert decision.status_code == 200
+    assert decision.json == {'review': 'approved', 'publication_authorized': False}
+    assert post('approve', payload).status_code == 409
+    assert AuditEvent.query.count() == 2
+    assert AuthenticationActionProof.query.one().consumed_at is not None
+    assert db.session.get(User, 1).auth_session_version == 8
+
+
 def test_receiver_select_only_principal_cannot_reuse_writer_locking_read(review_store):
     """The receiver cannot inherit mutation rights just to take writer locks."""
     from sqlalchemy.exc import ProgrammingError

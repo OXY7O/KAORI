@@ -1,0 +1,103 @@
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import pytest
+from flask import Flask
+
+from app.infrastructure_automation.kubernetes.inventory_store import LocalInventoryStoreIntent
+
+BASE = 'https://reviewer.localhost:5444'
+INTENT = LocalInventoryStoreIntent(2, 1, 'cluster-fixture', 'kaori-automation', '10.0.0.0/16', '10.1.0.0/16')
+PASSWORD = 'fixture-password'
+FACTOR = '123456'
+PROOF = 'a' * 43
+
+
+@pytest.fixture
+def ingress(monkeypatch):
+    from scripts.devcontainer import inventory_editor_reviewer_confirmation as module
+
+    assert hasattr(module, 'create_pending_reviewer_app'), 'missing pending reviewer ingress'
+    pending = module.PendingReviewerRequest(INTENT, maker_id=8, checker_id=11, request_event_id=19,
+                                            request_fingerprint='b' * 64)
+    identity = Mock(return_value=module.AdmittedChecker(11, 7))
+    confirm = Mock(return_value=PROOF)
+    commit = Mock(return_value={'publication_authorized': False})
+    monkeypatch.setattr(module, 'confirm_inventory_approval_identity', confirm)
+    monkeypatch.setattr(module, 'commit_inventory_approval_with_proof', commit)
+    app = module.create_pending_reviewer_app(database_app=Flask('reviewer-db-fixture'), pending=pending, admit_checker=identity)
+    app.config['TESTING'] = True
+    return SimpleNamespace(module=module, app=app, identity=identity, confirm=confirm, commit=commit, pending=pending)
+
+
+def post(ingress, path, data, *, headers=None, base=BASE):
+    return ingress.app.test_client().post(
+        path, base_url=base, data=data, headers={'Origin': BASE, 'X-CSRF-Token': 'fixture-csrf'} if headers is None else headers,
+    )
+
+
+def test_identity_confirmation_and_explicit_commit_are_separate(ingress):
+    response = post(ingress, '/inventory-review/confirm-identity', {'password': PASSWORD, 'totp_code': FACTOR})
+    assert response.status_code == 200
+    assert response.json == {'proof': PROOF}
+    assert response.headers['Cache-Control'] == 'no-store'
+    ingress.commit.assert_not_called()
+    expected = dict(checker_id=11, session_generation=7, request_event_id=19, expected_request='b' * 64)
+    ingress.confirm.assert_called_once_with(INTENT, password=PASSWORD, totp_code=FACTOR, **expected)
+    result = post(ingress, '/inventory-review/approve', {'proof': PROOF})
+    assert result.status_code == 200
+    assert result.json == {'review': 'approved', 'publication_authorized': False}
+    ingress.commit.assert_called_once_with(INTENT, proof_handle=PROOF, **expected)
+    assert [call.args for call in ingress.identity.call_args_list] == [('fixture-csrf',)] * 2
+
+
+@pytest.mark.parametrize('variant', ['wrong-origin', 'missing-origin', 'missing-csrf', 'forwarded', 'insecure', 'actor-in-form'])
+def test_boundary_denies_before_any_approval_work(ingress, variant):
+    data, headers, base = {'proof': PROOF}, {'Origin': BASE, 'X-CSRF-Token': 'fixture-csrf'}, BASE
+    if variant == 'wrong-origin':
+        headers['Origin'] = 'https://localhost:5443'
+    elif variant == 'missing-origin':
+        headers.pop('Origin')
+    elif variant == 'missing-csrf':
+        headers.pop('X-CSRF-Token')
+    elif variant == 'forwarded':
+        headers['X-Forwarded-Host'] = 'reviewer.localhost:5444'
+    elif variant == 'insecure':
+        base = BASE.replace('https:', 'http:')
+    else:
+        data['checker_id'] = '11'
+    assert post(ingress, '/inventory-review/approve', data, headers=headers, base=base).status_code == 403
+    ingress.identity.assert_not_called()
+    ingress.confirm.assert_not_called()
+    ingress.commit.assert_not_called()
+
+
+@pytest.mark.parametrize('variant', ['not-admitted', 'wrong-checker', 'invalid-generation'])
+def test_no_commit_without_current_bound_checker_and_csrf(ingress, variant):
+    if variant == 'not-admitted':
+        ingress.identity.return_value = None
+    elif variant == 'wrong-checker':
+        ingress.identity.return_value = ingress.module.AdmittedChecker(8, 7)
+    else:
+        ingress.identity.return_value = ingress.module.AdmittedChecker(11, 0)
+    assert post(ingress, '/inventory-review/approve', {'proof': PROOF}).status_code == 403
+    ingress.commit.assert_not_called()
+
+
+def test_expired_changed_or_consumed_proof_does_not_authorize_publication(ingress):
+    ingress.commit.side_effect = ingress.module.ActionProofDenied('sensitive internal detail')
+    response = post(ingress, '/inventory-review/approve', {'proof': PROOF})
+    assert response.status_code == 409
+    assert b'sensitive internal detail' not in response.data
+    assert response.json is None
+
+
+def test_unknown_commit_outcome_requires_readback_not_replaying(ingress):
+    from sqlalchemy.exc import SQLAlchemyError
+
+    ingress.commit.side_effect = SQLAlchemyError('private details')
+    response = post(ingress, '/inventory-review/approve', {'proof': PROOF})
+    assert response.status_code == 503
+    assert response.json == {'review': 'unknown', 'next': 'read_committed_status'}
+    assert b'private details' not in response.data
+    ingress.commit.assert_called_once()

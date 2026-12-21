@@ -5,24 +5,36 @@ from __future__ import annotations
 import hmac
 import ipaddress
 import json
+import re
 import secrets
 from collections import deque
 from collections.abc import Callable
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from threading import Lock
 from time import monotonic
+from typing import TypedDict
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives.serialization import load_pem_private_key
 from flask import Flask, abort, render_template_string, request
+from sqlalchemy.exc import SQLAlchemyError
 
+from app.access.authentication.action_proof import ActionProofDenied
+from app.access.authentication.mfa.service import MfaVerificationError
+from app.access.authentication.password_policy import LOCAL_PASSWORD_MAX_LENGTH
 from app.infrastructure_automation.kubernetes.editor_inventory_publish_authority import editor_publication_binding
 from app.infrastructure_automation.kubernetes.inventory_publication_handoff import (
     PublicationDispatch,
     PublicationIntent,
 )
+from app.infrastructure_automation.kubernetes.inventory_publication_review import InventoryPublicationReviewDenied
+from app.infrastructure_automation.kubernetes.inventory_review_confirmation import (
+    commit_inventory_approval_with_proof,
+    confirm_inventory_approval_identity,
+)
+from app.infrastructure_automation.kubernetes.inventory_store import LocalInventoryStoreIntent
 from scripts.devcontainer.inventory_editor_grant import issue_editor_grant, load_current_editor_review
 from scripts.devcontainer.inventory_editor_reviewer_credential import (
     _protected_bytes,
@@ -232,3 +244,133 @@ def create_bound_reviewer_confirmation_app(
         authenticate=lambda password: verify_reviewer_credential(custody, password),
         deliver=deliver,
     )
+
+
+@dataclass(frozen=True, slots=True)
+class PendingReviewerRequest:
+    """Installer-owned binding loaded from the original pending review, not HTTP."""
+    intent: LocalInventoryStoreIntent
+    maker_id: int
+    checker_id: int
+    request_event_id: int
+    request_fingerprint: str
+
+    def __post_init__(self) -> None:
+        if (
+            any(type(value) is not int or not 0 < value < 2**63
+                for value in (self.maker_id, self.checker_id, self.request_event_id))
+            or self.maker_id == self.checker_id
+            or not isinstance(self.request_fingerprint, str)
+            or re.fullmatch(r'[0-9a-f]{64}', self.request_fingerprint) is None
+        ):
+            raise ValueError('Pending reviewer binding is not qualified.')
+
+
+@dataclass(frozen=True, slots=True)
+class AdmittedChecker:
+    """Output of the independently trusted Authentication and CSRF verifier."""
+    user_id: int
+    generation: int
+
+
+class _DecisionBinding(TypedDict):
+    checker_id: int
+    session_generation: int
+    request_event_id: int
+    expected_request: str
+
+
+def create_pending_reviewer_app(
+    *,
+    database_app: Flask,
+    pending: PendingReviewerRequest,
+    admit_checker: Callable[[str], AdmittedChecker | None],
+) -> Flask:
+    """Construct only the pending action surface; never start it or publish.
+
+    Installer callers must provide a separately qualified reviewer database
+    application and a protected-origin verifier. The verifier checks the
+    originating session and submitted CSRF token together on every invocation.
+    It must not accept assertions from the editor, browser actor fields or the
+    post-approval passphrase implementation. There is no default verifier.
+    """
+    app = Flask(__name__, static_folder=None)
+    app.config.update(MAX_CONTENT_LENGTH=4096, MAX_FORM_MEMORY_SIZE=4096)
+
+    @app.after_request
+    def protect_pending_response(response):
+        response.headers.update({
+            'Cache-Control': 'no-store',
+            'Referrer-Policy': 'no-referrer',
+            'X-Content-Type-Options': 'nosniff',
+            'Content-Security-Policy': "default-src 'none'; frame-ancestors 'none'; base-uri 'none'",
+        })
+        return response
+
+    def admit(fields: set[str]) -> _DecisionBinding:
+        try:
+            loopback = ipaddress.ip_address(request.remote_addr or '').is_loopback
+        except ValueError:
+            loopback = False
+        csrf = request.headers.get('X-CSRF-Token', '')
+        if (
+            not loopback or request.host != _HOST or not request.is_secure
+            or request.headers.get('Origin') != _ORIGIN
+            or request.mimetype != 'application/x-www-form-urlencoded'
+            or any(key.lower() == 'forwarded' or key.lower().startswith('x-forwarded-') for key in request.headers.keys())
+            or not 0 < len(csrf) <= 512
+            or request.args
+            or set(request.form) != fields
+            or any(len(request.form.getlist(field)) != 1 for field in fields)
+        ):
+            abort(403)
+        try:
+            checker = admit_checker(csrf)
+        except (ValueError, LookupError):
+            abort(403)
+        except (OSError, SQLAlchemyError):
+            abort(503)
+        if (
+            type(checker) is not AdmittedChecker
+            or type(checker.user_id) is not int or checker.user_id != pending.checker_id
+            or type(checker.generation) is not int or not 0 < checker.generation < 2**63
+        ):
+            abort(403)
+        return {
+            'checker_id': checker.user_id, 'session_generation': checker.generation,
+            'request_event_id': pending.request_event_id, 'expected_request': pending.request_fingerprint,
+        }
+
+    @app.post('/inventory-review/confirm-identity')
+    def confirm_pending_identity():
+        bound = admit({'password', 'totp_code'})
+        password, code = request.form['password'], request.form['totp_code']
+        if not 0 < len(password) <= LOCAL_PASSWORD_MAX_LENGTH or re.fullmatch(r'[0-9]{6}', code) is None:
+            abort(403)
+        try:
+            with database_app.app_context():
+                proof = confirm_inventory_approval_identity(pending.intent, password=password, totp_code=code, **bound)
+        except (ActionProofDenied, MfaVerificationError):
+            abort(403)
+        except InventoryPublicationReviewDenied:
+            abort(409)
+        except (OSError, SQLAlchemyError):
+            abort(503)
+        return {'proof': proof}
+
+    @app.post('/inventory-review/approve')
+    def decide_pending_review():
+        bound = admit({'proof'})
+        proof = request.form['proof']
+        if re.fullmatch(r'[A-Za-z0-9_-]{43}', proof) is None:
+            abort(403)
+        try:
+            with database_app.app_context():
+                commit_inventory_approval_with_proof(pending.intent, proof_handle=proof, **bound)
+        except (ActionProofDenied, InventoryPublicationReviewDenied):
+            abort(409)
+        except (OSError, SQLAlchemyError):
+            return {'review': 'unknown', 'next': 'read_committed_status'}, 503
+        return {'review': 'approved', 'publication_authorized': False}
+
+    return app
