@@ -9,6 +9,7 @@ DEV_COMPOSE = ROOT / '.devcontainer' / 'compose.devcontainer.yml'
 DEVCONTAINER = ROOT / '.devcontainer' / 'devcontainer.json'
 ENSURE_FRONTEND = ROOT / '.devcontainer' / 'ensure-frontend.sh'
 VSCODE_TASKS = ROOT / '.vscode' / 'tasks.json'
+VSCODE_LAUNCH = ROOT / '.vscode' / 'launch.json'
 WAIT_FOR_DB_SCRIPT = ROOT / 'scripts' / 'wait_for_db.py'
 DOCKERFILE = ROOT / 'Dockerfile'
 DEV_REQUIREMENTS = ROOT / 'requirements' / 'dev.txt'
@@ -33,6 +34,34 @@ def test_devcontainer_uses_isolated_project_and_survives_vscode_disconnect() -> 
     assert compose.startswith('name: kaori-dev\n')
     assert config['shutdownAction'] == 'none'
     assert 'restart: unless-stopped' in service_section(compose, 'workspace')
+
+
+def test_devcontainer_defaults_to_explicit_private_https_review() -> None:
+    config = json.loads(read(DEVCONTAINER))
+    launches = json.loads(read(VSCODE_LAUNCH))['configurations']
+    https = launches[0]
+
+    assert config['forwardPorts'] == [5443]
+    assert config['portsAttributes']['5443'] == {
+        'label': 'KAORI HTTPS',
+        'protocol': 'https',
+        'onAutoForward': 'openBrowser',
+        'requireLocalPort': True,
+    }
+    assert config['portsAttributes']['5000']['onAutoForward'] == 'ignore'
+    assert https['name'] == 'KAORI: Flask (HTTPS)'
+    assert https['program'] == '${workspaceFolder}/.vscode/automation-review.py'
+    assert '--host=127.0.0.1' in https['args']
+    assert '--port=5443' in https['args']
+    assert '--no-debugger' in https['args']
+    assert '--reload' in https['args']
+    assert https['env']['KAORI_LOCAL_AUTOMATION_SECURITY_REVIEW'] == '1'
+    assert https['env']['KAORI_LOCAL_REMOTE_PREFLIGHT_REVIEW'] == '1'
+    assert https['env']['FLASK_DEBUG'] == '0'
+    assert {profile['name'] for profile in launches[1:]} == {
+        'KAORI: Flask Debug',
+        'KAORI: Flask Auto Reload',
+    }
 
 
 def test_devcontainer_starts_every_canonical_worker_and_beat() -> None:
