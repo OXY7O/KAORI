@@ -386,3 +386,43 @@ def test_exact_receiver_observation_with_select_only_role(review_store):
         db.session.execute(text(f'DROP OWNED BY {role}'))
         db.session.execute(text(f'DROP ROLE {role}'))
         db.session.commit()
+
+
+@pytest.mark.parametrize('case', ['read_only', 'column_write', 'broad_write', 'inherited', 'credential_read'])
+def test_receiver_effective_database_boundary_on_real_login(review_store, case):
+    from sqlalchemy.engine import make_url
+
+    from scripts.devcontainer.inventory_editor_launch import verify_receiver_privileges
+
+    admin = create_engine(_DSN, connect_args={'connect_timeout': 5})
+    receiver = create_engine(make_url(_DSN).set(username='kaori_inventory_receiver', password='receiver-fixture'),
+                             connect_args={'connect_timeout': 5, 'options': '-c default_transaction_read_only=on'})
+    try:
+        with admin.begin() as session:
+            assert session.scalar(text('SELECT current_database()')) == 'kaori_test'
+            session.execute(text("CREATE ROLE kaori_inventory_receiver LOGIN PASSWORD 'receiver-fixture'"))
+            session.execute(text('CREATE ROLE fixture_receiver_parent NOLOGIN'))
+            session.execute(text('CREATE TABLE public.qa_receiver_privileges (id int, password_hash text)'))
+            session.execute(text('GRANT SELECT (id) ON public.qa_receiver_privileges TO kaori_inventory_receiver'))
+            change = {
+                'column_write': 'GRANT UPDATE (id) ON public.qa_receiver_privileges TO kaori_inventory_receiver',
+                'broad_write': 'GRANT INSERT ON public.qa_receiver_privileges TO kaori_inventory_receiver',
+                'inherited': 'GRANT fixture_receiver_parent TO kaori_inventory_receiver',
+                'credential_read': 'GRANT SELECT (password_hash) ON public.qa_receiver_privileges TO kaori_inventory_receiver',
+            }.get(case)
+            if change:
+                session.execute(text(change))
+        with receiver.connect() as connection:
+            assert connection.scalar(text('SELECT current_user')) == 'kaori_inventory_receiver'
+            if case == 'read_only':
+                verify_receiver_privileges(connection)
+            else:
+                with pytest.raises(ValueError, match='privileges'):
+                    verify_receiver_privileges(connection)
+    finally:
+        receiver.dispose()
+        with admin.begin() as session:
+            session.execute(text('DROP TABLE IF EXISTS public.qa_receiver_privileges'))
+            session.execute(text('DROP ROLE IF EXISTS kaori_inventory_receiver'))
+            session.execute(text('DROP ROLE IF EXISTS fixture_receiver_parent'))
+        admin.dispose()
