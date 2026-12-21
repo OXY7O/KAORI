@@ -760,7 +760,7 @@ def test_kubespray_issuer_setup_keeps_file_export_out_of_daily_modal():
     assert "url_for('platform_operations.infrastructure_automation.issuer_setup', download='setup-request')" in issuer
 
 
-def test_receipt_check_reuses_inline_notice_even_when_modal_is_open():
+def test_receipt_check_reuses_inline_status_even_when_modal_is_open():
     source = (ROOT / 'app/templates/infrastructure_automation/_lifecycle_workspace.html').read_text()
     notice = (ROOT / 'app/templates/infrastructure_automation/_issuer_receipt_status.html').read_text()
     actions = source.split('{% set readiness_actions %}', 1)[1].split('{% endset %}', 1)[0]
@@ -770,20 +770,25 @@ def test_receipt_check_reuses_inline_notice_even_when_modal_is_open():
     assert actions.index('Cluster Mutation Not Admitted') < actions.index('OpenBao Issuer Setup')
     assert 'Check Signed Receipt' in dialog
     assert "action_button.classes('secondary')" in dialog
-    assert 'issuer_setup_scoped_receipt_status' in dialog
+    partial = (ROOT / 'app/templates/infrastructure_automation/_issuer_setup_review.html').read_text()
+    assert "size='compact'" in dialog
+    assert 'issuer_setup_scoped_receipt_status' in partial
+    assert 'hx-target="#automation-issuer-receipt-result"' in partial
+    assert 'aria-atomic="true"' in partial
     assert 'hx-target="#automation-issuer-receipt-result"' in dialog
     assert 'role="status"' in dialog and 'aria-atomic="true"' in dialog
-    assert 'components/operational_callout.html' in notice
-    assert 'KAORI has not verified a receipt' in notice
+    assert '_semantic_status.html' in notice
+    assert 'deployment operator to install the signed receipt' in notice
     assert 'Signed deployment receipt verified' in notice
-    assert 'Enrollment and Run are separate checks.' in notice
+    assert 'Issuer setup does not authorize a Kubespray Run.' in dialog
     assert 'View Setup Status' not in dialog
 
 
 def test_issuer_review_explains_the_out_of_band_deployment_step():
     source = (ROOT / 'app/templates/infrastructure_automation/_issuer_setup_review.html').read_text()
     assert 'does not sign a receipt' in source
-    assert 'No request file is uploaded to OpenBao' in source
+    assert 'Super Admin verification has not been recorded' in source
+    assert 'form_action_bar' not in source
     assert 'Verify Receipt and Notify Requester' in source
     assert 'components/action_button.html' in source
     assert "action_button.classes('primary')" in source
@@ -798,16 +803,16 @@ def test_issuer_review_explains_stale_checker_session_before_submission():
     }
     with app.test_request_context():
         stale = render_template(template, setup={**pending, 'recent_sign_in_required': True}, connection_id=2)
-        assert 'You are still signed in.' in stale
+        assert 'without signing out' in stale
+        assert 'Confirm Identity' in stale
         assert 'within 5 minutes' in stale
-        assert 'The existing request will still be there' in stale
         assert 'data-kaori-issuer-review-form' not in stale
         fresh = render_template(template, setup=pending, connection_id=2)
         assert 'data-kaori-issuer-review-form' in fresh
         assert 'Approve Setup Request' in fresh
         request = render_template(template, setup={'state': None, 'can_request': True}, connection_id=2)
         assert 'Request Setup Review' in request
-        assert 'You are still signed in.' not in request
+        assert 'Confirm Identity' not in request
 
 
 def test_verified_issuer_setup_offers_existing_enrollment_only_for_eligible_scope():
@@ -829,6 +834,10 @@ def test_verified_issuer_setup_offers_existing_enrollment_only_for_eligible_scop
             )
             assert ('Continue to Issuer Enrollment' in html) == (state == 'verified' and verified and available)
             assert 'Download Setup Request' not in html
+            if state == 'verified' and verified and not available:
+                assert 'Receipt Verification Recorded' in html
+                assert 'Development issuer scope and Access permissions' in html
+                assert 'Check Signed Receipt' not in html
 
 
 def test_host_access_panel_explains_next_blocker():

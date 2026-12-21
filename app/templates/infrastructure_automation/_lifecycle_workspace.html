@@ -392,43 +392,28 @@
                         {% include "infrastructure_automation/_ssh_import_review_dialog.html" %}
                     {% endif %}
                     {{ section_intro.render('Readiness & Plan', 'Review technical prerequisites and independent execution governance.', 'automation-readiness-heading') }}
-                    {% if details.checker_available|default(false) or details.runtime_preparation_available|default(false) %}
-                        {% set preparation_actions %}
-                            <div class="flex flex-wrap gap-2">
-                                {% if details.checker_available is defined and details.checker_available %}
-                                    {{ section_link_button.render(url_for('platform_operations.infrastructure_automation_hosts.access_checker', connection_id=details.connection.id), 'Access Checker', icon='arrow-right') }}
-                                {% endif %}
-                                {% if details.runtime_preparation_available is defined and details.runtime_preparation_available %}
-                                    {{ section_link_button.render(url_for('platform_operations.infrastructure_automation_hosts.runtime_preparation', connection_id=details.connection.id), 'Runtime Preparation', icon='arrow-right') }}
-                                {% endif %}
-                            </div>
-                        {% endset %}
-                        <section class="{{ section_card.shell_classes() }}" aria-label="Access and Runtime Preparation">
-                            {{ integration_ui.section_header('shield-check', 'Access and Runtime Preparation', 'Review access and worker readiness for this connection.', action_html=preparation_actions) }}
-                        </section>
-                    {% endif %}
                     {% if details.issuer_setup_available or details.issuer_setup_review %}
-                        {% call record_detail_modal.render('automation-issuer-setup-guide', 'issuer-setup', 'Kubespray · Readiness & Plan', 'OpenBao Issuer Setup', 'Prepare the evidence KAORI needs before you run Kubespray.', icon='key-round', footer_text='A setup request does not authorize a Kubespray Run.', size='standard') %}
+                        {% call record_detail_modal.render('automation-issuer-setup-guide', 'issuer-setup', 'Kubespray · Readiness & Plan', 'OpenBao Issuer Setup', 'Review the deployment receipt for this connection.', icon='key-round', footer_text='Issuer setup does not authorize a Kubespray Run.', size='compact') %}
                             {% if details.issuer_setup_review %}
                                 {% with setup=details.issuer_setup_review, connection_id=details.connection.id %}
                                     {% include "infrastructure_automation/_issuer_setup_review.html" %}
                                 {% endwith %}
-                            {% endif %}
-                            <div id="automation-issuer-receipt-result"
-                                 role="status"
-                                 aria-atomic="true">
-                                {% with receipt_verified=details.issuer_setup_review.receipt_verified if details.issuer_setup_review else details.issuer_setup_available.receipt_verified %}
-                                    {% include "infrastructure_automation/_issuer_receipt_status.html" %}
-                                {% endwith %}
-                            </div>
-                            {% if details.issuer_setup_review or details.issuer_setup_available.can_download %}
-                                {% set receipt_url = url_for('platform_operations.infrastructure_automation.issuer_setup_scoped_receipt_status', connection_id=details.connection.id) if details.issuer_setup_review else url_for('platform_operations.infrastructure_automation.issuer_receipt_status') %}
-                                <button type="button"
-                                        class="{{ action_button.classes('secondary') }} mt-2"
-                                        hx-get="{{ receipt_url }}"
-                                        hx-target="#automation-issuer-receipt-result"
-                                        hx-swap="innerHTML"
-                                        hx-disabled-elt="this">Check Signed Receipt</button>
+                            {% else %}
+                                <div id="automation-issuer-receipt-result"
+                                     role="status"
+                                     aria-atomic="true">
+                                    {% with receipt_verified=details.issuer_setup_available.receipt_verified %}
+                                        {% include "infrastructure_automation/_issuer_receipt_status.html" %}
+                                    {% endwith %}
+                                </div>
+                                {% if details.issuer_setup_available.can_download and not details.issuer_setup_available.receipt_verified %}
+                                    <button type="button"
+                                            class="{{ action_button.classes('secondary') }} mt-3"
+                                            hx-get="{{ url_for('platform_operations.infrastructure_automation.issuer_receipt_status') }}"
+                                            hx-target="#automation-issuer-receipt-result"
+                                            hx-swap="innerHTML"
+                                            hx-disabled-elt="this">Check Signed Receipt</button>
+                                {% endif %}
                             {% endif %}
                         {% endcall %}
                     {% endif %}
@@ -462,6 +447,12 @@
                              aria-label="Readiness Gates">
                         {% set readiness_actions %}
                             <div class="flex flex-wrap items-center justify-end gap-2">
+                                {% if details.checker_available is defined and details.checker_available %}
+                                    {{ section_link_button.render(url_for('platform_operations.infrastructure_automation_hosts.access_checker', connection_id=details.connection.id), 'Access Checker', icon='arrow-right') }}
+                                {% endif %}
+                                {% if details.runtime_preparation_available is defined and details.runtime_preparation_available %}
+                                    {{ section_link_button.render(url_for('platform_operations.infrastructure_automation_hosts.runtime_preparation', connection_id=details.connection.id), 'Runtime Preparation', icon='arrow-right') }}
+                                {% endif %}
                                 {{ integration_status("blocked", "Cluster Mutation Not Admitted", display="text") }}
                                 {% if details.issuer_setup_available or details.issuer_setup_review %}
                                     <span id="automation-issuer-setup-entry"></span>

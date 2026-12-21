@@ -1,46 +1,65 @@
 {% import "components/action_button.html" as action_button %}
-{% import "components/operational_callout.html" as notice %}
-{% import "components/form_action_bar.html" as form_actions %}
-<section id="automation-issuer-setup-review"
-         class="mb-5 border-b border-outline-subtle pb-4"
-         aria-label="Setup Review">
-    <h3 class="text-sm font-semibold text-content-primary">Setup Review</h3>
-    <p class="mt-1 text-sm text-content-secondary">
-        Approval records the Super Admin decision; it does not sign a receipt. No request file is uploaded to OpenBao.
-    </p>
-    {% if setup.message %}<p role="alert" class="text-sm text-content-primary">{{ setup.message }}</p>{% endif %}
-    {% if setup.state == 'expired' %}
-        <p role="status" class="text-sm text-content-secondary">This request expired. Submit a new request to start a new review.</p>
-    {% elif setup.state == 'access_changed' %}
-        <p role="status" class="text-sm text-content-secondary">The requester or Super Admin access changed. Submit a new request.</p>
-    {% elif setup.state == 'receipt_expired' %}
-        <p role="status" class="text-sm text-content-secondary">The previously verified receipt is no longer current. A new review is required.</p>
-    {% elif setup.state == 'verified' %}
-        <p role="status" class="text-sm text-content-secondary">Receipt verification recorded. Enrollment and Run remain separate.</p>
-        {% if setup.receipt_verified and setup.enrollment_entry_available %}
-            <a href="{{ url_for('platform_operations.infrastructure_automation.issuer_setup', deployment_ref=setup.deployment_ref) }}"
-               class="{{ action_button.classes('primary') }} mt-2">Continue to Issuer Enrollment</a>
-        {% elif setup.receipt_verified %}
-            <p class="mt-1 text-sm text-content-secondary">Enrollment requires the configured Development issuer scope and applicable Access permissions. The verified setup request does not need to be submitted again.</p>
+{% from "integrations/components/_semantic_status.html" import integration_status %}
+{% set confirming = setup.recent_sign_in_required and (setup.can_approve or setup.can_verify) %}
+{% set can_enroll = setup.state == 'verified' and setup.receipt_verified and setup.enrollment_entry_available %}
+<section id="automation-issuer-setup-review" aria-label="Setup Review">
+    {% if setup.message %}<p role="alert" class="mb-2 text-sm text-content-primary">{{ setup.message }}</p>{% endif %}
+    <div role="status" class="space-y-1.5">
+        {% if confirming %}
+            {{ integration_status('warning', 'Confirm Your Identity', display='indicator') }}
+            <p class="text-sm leading-5 text-content-secondary">Confirm without signing out. This decision requires sign-in within 5 minutes.</p>
+        {% elif setup.state == 'expired' %}
+            {{ integration_status('warning', 'Request Expired', display='indicator') }}
+            <p class="text-sm leading-5 text-content-secondary">Submit a new request to start another review.</p>
+        {% elif setup.state == 'access_changed' %}
+            {{ integration_status('warning', 'Access Changed', display='indicator') }}
+            <p class="text-sm leading-5 text-content-secondary">Requester or reviewer access changed. Submit a new request.</p>
+        {% elif setup.state == 'receipt_expired' or (setup.state == 'verified' and not setup.receipt_verified) %}
+            {{ integration_status('warning', 'Receipt Not Current', display='indicator') }}
+            <p class="text-sm leading-5 text-content-secondary">A new review is required.</p>
+        {% elif setup.state == 'verified' %}
+            {{ integration_status('normal', 'Receipt Verification Recorded', display='indicator') }}
+            {% if can_enroll %}
+                <p class="text-sm leading-5 text-content-secondary">The signature is valid. You can continue to issuer enrollment.</p>
+            {% else %}
+                <p class="text-sm leading-5 text-content-secondary">The signature is valid. Enrollment needs the configured Development issuer scope and Access permissions.</p>
+            {% endif %}
+        {% elif setup.state == 'approved' %}
+            {{ integration_status('info', 'Setup Review Approved', display='indicator') }}
+            {% if setup.receipt_verified %}
+                <p class="text-sm leading-5 text-content-secondary">The signature is valid. Super Admin verification has not been recorded.</p>
+            {% endif %}
+        {% elif setup.state == 'pending' %}
+            {{ integration_status('info', 'Waiting for Super Admin', display='indicator') }}
+            {% if setup.can_approve %}
+                <p class="text-sm leading-5 text-content-secondary">Approval records the review only; it does not sign a receipt.</p>
+            {% endif %}
+        {% elif setup.reviewer_missing %}
+            {{ integration_status('warning', 'Super Admin Required', display='indicator') }}
+            <p class="text-sm leading-5 text-content-secondary">Assign a single active Local Database Super Admin.</p>
+        {% else %}
+            {{ integration_status('unknown', 'No Setup Review', display='indicator') }}
         {% endif %}
-    {% elif setup.state == 'approved' %}
-        <p role="status" class="text-sm text-content-secondary">Setup Review approved. The Super Admin can record verification and notify the requester once the signed receipt is installed.</p>
-    {% elif setup.state == 'pending' %}
-        <p role="status" class="text-sm text-content-secondary">Request sent to the Super Admin Inbox.</p>
-    {% elif setup.reviewer_missing %}
-        <p role="status" class="text-sm text-content-secondary">Assign a single active Local Database Super Admin before requesting review.</p>
-    {% elif not setup.can_request %}
-        <p role="status" class="text-sm text-content-secondary">No setup request yet. It will appear in your Inbox after an operator submits it.</p>
+    </div>
+    {% if setup.state == 'approved' and not setup.receipt_verified %}
+        <div id="automation-issuer-receipt-result"
+             class="mt-2"
+             role="status"
+             aria-atomic="true">
+            {% with receipt_verified=setup.receipt_verified %}
+                {% include "infrastructure_automation/_issuer_receipt_status.html" %}
+            {% endwith %}
+        </div>
     {% endif %}
     {% if setup.state in ('pending', 'approved') and setup.expires_at %}
-        <p class="mt-1 text-xs text-content-secondary">Request expires <time datetime="{{ setup.expires_at }}">{{ setup.expires_at[:16] | replace('T', ' ') }} UTC</time>.</p>
+        <p class="mt-2 text-xs text-content-muted">Expires <time datetime="{{ setup.expires_at }}">{{ setup.expires_at[:16] | replace('T', ' ') }} UTC</time>.</p>
     {% endif %}
-    {% if setup.recent_sign_in_required and (setup.can_approve or setup.can_verify) %}
-        <div class="mt-3" role="status">
-            {{ notice.render('Confirm Your Identity', 'You are still signed in. Confirm to return to this review without signing out. This decision requires sign-in within the last 5 minutes.', icon='shield-check', tone='warning', variant='semantic', compact_message=true) }}
-            <a href="{{ url_for('auth.login', confirm_issuer=connection_id) }}"
-               class="{{ action_button.classes('secondary') }} mt-2">Confirm Identity</a>
-        </div>
+    {% if confirming %}
+        <a href="{{ url_for('auth.login', confirm_issuer=connection_id) }}"
+           class="{{ action_button.classes('primary') }} mt-3">Confirm Identity</a>
+    {% elif can_enroll %}
+        <a href="{{ url_for('platform_operations.infrastructure_automation.issuer_setup', deployment_ref=setup.deployment_ref) }}"
+           class="{{ action_button.classes('primary') }} mt-3">Continue to Issuer Enrollment</a>
     {% elif setup.can_request or setup.can_approve or setup.can_verify %}
         {% set action = 'request' if setup.can_request else ('approve' if setup.can_approve else 'verify') %}
         {% set endpoint = url_for('platform_operations.infrastructure_automation_plan.issuer_setup_review', connection_id=connection_id) %}
@@ -52,23 +71,20 @@
               hx-swap="outerHTML"
               hx-disabled-elt="find button"
               hx-indicator="#automation-issuer-review-wait"
-              class="mt-2">
+              class="mt-3">
             <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
             <input type="hidden"
                    name="deployment_ref"
                    value="{{ setup.deployment_ref }}">
             <input type="hidden" name="revision" value="{{ setup.revision }}">
             <input type="hidden" name="action" value="{{ action }}">
-            {% set review_helper = 'Send this request to the Super Admin.' if action == 'request' else ('Record the review decision without verifying a receipt.' if action == 'approve' else 'Verify the installed receipt before notifying the requester.') %}
-            {% call form_actions.render(review_helper, aria_label='Setup Review Action', embedded=true) %}
-                <button type="submit"
-                        class="{{ action_button.classes('primary') }}">
-                    {{ 'Request Setup Review' if action == 'request' else ('Approve Setup Request' if action == 'approve' else 'Verify Receipt and Notify Requester') }}
-                </button>
-                <span id="automation-issuer-review-wait"
-                      class="htmx-indicator text-xs text-content-secondary"
-                      role="status">Sending request…</span>
-            {% endcall %}
+            <button type="submit"
+                    class="{{ action_button.classes('primary') }}">
+                {{ 'Request Setup Review' if action == 'request' else ('Approve Setup Request' if action == 'approve' else 'Verify Receipt and Notify Requester') }}
+            </button>
+            <span id="automation-issuer-review-wait"
+                  class="htmx-indicator text-xs text-content-secondary"
+                  role="status">Sending request…</span>
             <p data-kaori-issuer-review-error
                role="alert"
                class="mt-2 text-sm text-status-warning-text"
@@ -80,5 +96,13 @@
                    hidden>Confirm Identity</a>
             {% endif %}
         </form>
+    {% endif %}
+    {% if setup.state == 'approved' and not setup.receipt_verified %}
+        <button type="button"
+                class="{{ action_button.classes('secondary') }} mt-3"
+                hx-get="{{ url_for('platform_operations.infrastructure_automation.issuer_setup_scoped_receipt_status', connection_id=connection_id) }}"
+                hx-target="#automation-issuer-receipt-result"
+                hx-swap="innerHTML"
+                hx-disabled-elt="this">Check Signed Receipt</button>
     {% endif %}
 </section>
