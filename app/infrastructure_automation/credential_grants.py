@@ -41,11 +41,13 @@ from app.infrastructure_automation.kubernetes.source_policy import PROFILE_KEY, 
 from app.infrastructure_automation.remote_preflight_source import REMOTE_CANDIDATE_SHA, REMOTE_PLAYBOOK
 from app.infrastructure_automation.security_review import (
     begin_security_review_transaction,
+    is_local_super_checker,
     local_security_review_enabled,
 )
 from app.models.automation import AutomationHostAccessBinding
 from app.models.scope_access import AutomationCredentialScopeTarget, ScopeAccessPolicy, ScopeAccessPolicyRevision
 from app.models.secrets_pki import SecretProviderRepresentation
+from app.models.user import User
 from app.platform_operations.notifications.service import stage_operational_activity
 from app.secrets_pki.issuer_authority import TypedCredentialEvidence
 
@@ -325,10 +327,12 @@ def _review_credential_grant_approval(
         or not lock_explicit_permissions(approver_user_id, {'roles.manage', 'users.manage'})
     ):
         return None
-    if source_only and not lock_explicit_permissions(
-        approver_user_id, {'integrations.manage', 'inventory.view', 'secrets_pki.view'}
-    ):
-        return None
+    if source_only:
+        if not lock_explicit_permissions(approver_user_id, {'integrations.manage', 'inventory.view', 'secrets_pki.view'}):
+            return None
+        reviewer = db.session.get(User, approver_user_id, populate_existing=True, with_for_update={'of': User})
+        if not is_local_super_checker(reviewer):
+            return None
     policy = db.session.execute(
         select(ScopeAccessPolicy)
         .where(ScopeAccessPolicy.id == policy_id)
@@ -575,6 +579,10 @@ def _review_current_credential_grant(
         or not lock_explicit_permissions(current.requested_by_user_id, {'roles.manage', 'users.manage'})
     ):
         return None
+    if source_only:
+        reviewer = db.session.get(User, checker, populate_existing=True, with_for_update={'of': User})
+        if not is_local_super_checker(reviewer):
+            return None
     target = db.session.get(AutomationCredentialScopeTarget, policy.id, populate_existing=True, with_for_update=True)
     if target is None:
         return None

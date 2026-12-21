@@ -28,13 +28,13 @@ from app.access.scoped_grants import (
 )
 from app.common.http import htmx_target, is_htmx_request
 from app.extensions.db import db
+from app.infrastructure_automation.access_review_inbox import checker_candidates
 from app.infrastructure_automation.credential_grants import (
     CredentialGrantIntent,
     approve_source_only_credential_grant,
     request_automation_credential_grant,
     request_remote_credential_grant_draft,
 )
-from app.infrastructure_automation.credential_scope_target import CREDENTIAL_USE_PERMISSION, READ_ONLY_FACTS_OPERATION
 from app.infrastructure_automation.host_access_binding import (
     HostAccessBindingDenied,
     HostAccessBindingIntent,
@@ -63,7 +63,6 @@ from app.infrastructure_automation.host_registry import (
     require_ansible_connection,
 )
 from app.infrastructure_automation.kubernetes.inventory_document import is_source_only_inventory_preparation
-from app.infrastructure_automation.kubernetes.source_policy import PROFILE_KEY, SOURCE_CANDIDATE_SHA
 from app.infrastructure_automation.pilot_access_progress import draft_selection_guard
 from app.infrastructure_automation.remote_activation_request import (
     RemoteActivationRequestDenied,
@@ -76,6 +75,7 @@ from app.infrastructure_automation.remote_job_review import review_enabled
 from app.infrastructure_automation.security_review import (
     AutomationSecurityReviewDenied,
     begin_security_review_transaction,
+    is_local_super_checker,
     local_security_review_enabled,
 )
 from app.infrastructure_automation.ssh_import_review import (
@@ -92,9 +92,9 @@ from app.infrastructure_automation.ssh_trust_lifecycle import (
 from app.integrations.secrets_management.secrets_pki.providers.openbao.inventory_scope import (
     current_local_inventory_source,
 )
-from app.models.automation import AutomationHostAccessBinding, AutomationHostAsset, AutomationInventoryAssignment
+from app.models.automation import AutomationHostAccessBinding
 from app.models.integration import IntegrationInstance
-from app.models.scope_access import AutomationCredentialScopeTarget, ScopeAccessPolicy, ScopeAccessPolicyRevision
+from app.models.scope_access import ScopeAccessPolicy, ScopeAccessPolicyRevision
 from app.models.secrets_pki import SecretInventoryCollectionState, SecretProviderRepresentation
 from app.models.user import User
 from app.platform_operations.notifications.service import queue_transient_feedback, record_operational_activity
@@ -865,50 +865,15 @@ def credential_draft(connection_id: int, host_id) -> ResponseReturnValue:
         queue_transient_feedback(
             status='success',
             title='Credential draft recorded',
-            message='Independent credential proof and approval remain required. Execution is not admitted.',
+            message=(
+                'Local draft awaits independent Super Admin review in Work Inbox. Credential proof remains required.'
+                if form.operation.data == 'local'
+                else 'Remote draft recorded. It must remain inactive until independent runtime admission.'
+            ),
         )
     return redirect(
         url_for('platform_operations.infrastructure_automation.index', tab='plans', connection_id=connection_id)
     )
-
-
-def _checker_candidates(connection_id: int, checker_id: int):
-    """Only current local-operation records on this exact connection; bounded and metadata-only."""
-    policy, target, revision = ScopeAccessPolicy, AutomationCredentialScopeTarget, ScopeAccessPolicyRevision
-    now = datetime.now(UTC)
-    return db.session.execute(
-        select(policy, target, revision, AutomationHostAsset.name, User.username)
-        .select_from(policy)
-        .join(target, target.policy_id == policy.id)
-        .join(revision, (revision.policy_id == policy.id) & (revision.revision_number == policy.current_revision))
-        .join(AutomationInventoryAssignment, AutomationInventoryAssignment.id == target.assignment_id)
-        .join(AutomationHostAsset, AutomationHostAsset.id == AutomationInventoryAssignment.host_id)
-        .join(AutomationHostAccessBinding, AutomationHostAccessBinding.assignment_id == target.assignment_id)
-        .join(User, User.id == policy.principal_user_id)
-        .where(
-            policy.scope_level == 'automation_credential',
-            policy.permission_key == CREDENTIAL_USE_PERMISSION,
-            policy.principal_user_id != checker_id,
-            revision.requested_by_user_id != checker_id,
-            target.ansible_connection_id == connection_id,
-            AutomationInventoryAssignment.integration_instance_id == connection_id,
-            AutomationInventoryAssignment.enabled.is_(True),
-            AutomationInventoryAssignment.host_id == target.host_id,
-            AutomationHostAsset.lifecycle_status == 'registered',
-            User.account_is_active.is_(True),
-            User.deleted_at.is_(None),
-            target.host_revision == AutomationHostAccessBinding.host_revision,
-            target.reference_fingerprint == AutomationHostAccessBinding.reference_fingerprint,
-            target.profile_key == PROFILE_KEY,
-            target.source_revision == SOURCE_CANDIDATE_SHA,
-            target.operation_key == READ_ONLY_FACTS_OPERATION,
-            revision.lifecycle_status.in_(('draft', 'active')),
-            revision.effective_from <= now,
-            revision.effective_until > now,
-        )
-        .order_by(AutomationHostAsset.name, policy.id)
-        .limit(33)
-    ).all()
 
 
 @bp.route('/<int:connection_id>/access-checker', methods=['GET', 'POST'])
@@ -926,11 +891,14 @@ def access_checker(connection_id: int) -> ResponseReturnValue:
     if connection is None or not is_source_only_inventory_preparation(connection):
         abort(404)
     form = AutomationCredentialCheckerForm()
-    candidates = _checker_candidates(connection_id, checker_id)
+    candidates = checker_candidates(connection_id, checker_id)
+    super_checker = is_local_super_checker(current_user)
     if len(candidates) > 32:
         abort(409)
     rows = []
     for policy, target, revision, host_name, principal_name in candidates:
+        if revision.lifecycle_status == 'draft' and not super_checker:
+            continue
         latest = latest_host_trust_revision(target.assignment_id)
         rows.append(
             {
@@ -964,6 +932,8 @@ def access_checker(connection_id: int) -> ResponseReturnValue:
     if not form.validate_on_submit():
         abort(400)
     if not fresh:
+        abort(403)
+    if form.operation.data == 'approve' and not super_checker:
         abort(403)
     selected = next(
         (row for row in rows if row['policy_id'] == form.policy_id.data and row['revision'] == form.revision.data),

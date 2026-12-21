@@ -1285,7 +1285,15 @@ transaction and locked permissions. Overlapping current records for the same
 principal/host/operation are rejected under the existing transaction lock.
 Draft creation commits the canonical grant and mandatory audit; it never
 approves a grant, retrieves credentials, establishes SSH trust or enables the
-connection. Independent credential proof, issuer, trust and runtime admission
+connection. Unexpired local drafts appear in the existing Work Inbox for an
+independent active Local Database Super Admin with the explicitly assigned
+checker permissions. Open **Review Credentials** to reach the current
+connection's Access Checker; the Inbox groups requests by connection, does
+not create another approval record, and removes expired/decided drafts.
+Remote-operation drafts are never approval work. The existing writer and
+source-only currentness reader requalify the Super Admin checker; an ordinary
+Access administrator cannot approve the local pilot draft. This does not
+substitute issuer evidence, SSH trust, runtime admission or Plan approval. Independent credential proof, issuer, trust and runtime admission
 remain required. No default enablement or production route availability.
 
 ### Source-only independent access preparation (#5184 / #5185)
