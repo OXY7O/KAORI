@@ -161,9 +161,6 @@
                                     <div class="min-w-0 md:col-span-2">
                                         <label for="{{ form.revision.id }}" class="block">{{ form_field.label_row(form.revision.label.text) }}</label>
                                         {{ form.revision(class=form_field.input_classes() ~ ' font-mono', readonly=source_locked, aria_invalid="true" if form.revision.errors else "false") }}
-                                        {% if source_locked %}
-                                            <p class="mt-1.5 text-xs text-content-muted">The Git commit locks the source code used by this connection. You do not need to paste a SHA.</p>
-                                        {% endif %}
                                         {% for error in form.revision.errors %}
                                             <p class="mt-1.5 text-xs text-status-critical-text">{{ error }}</p>
                                         {% endfor %}

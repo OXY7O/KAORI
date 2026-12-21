@@ -124,6 +124,8 @@ def test_choose_validate_save_manage_with_canonical_database(app):
         assert field is not None, field_name
         assert b'value="' + pinned_value + b'"' in field.group()
         assert b'readonly' in field.group()
+    assert b'ansible-git-source-validation-guide' in registration.data
+    assert b'You do not need to paste a SHA.' not in registration.data
     assert b'No image reference recorded' in registration.data
     details = re.search(rb'<details\b[^>]*aria-label="Ansible execution image"[^>]*>', registration.data)
     assert details is not None and not re.search(rb'\sopen(?=\s|>)', details.group())
