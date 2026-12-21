@@ -384,12 +384,6 @@
                     {% endif %}
                 </section>
                 {% if active_tab == 'lifecycle' %}
-                    {% if details.checker_available is defined and details.checker_available %}
-                        {{ section_link_button.render(url_for('platform_operations.infrastructure_automation_hosts.access_checker', connection_id=details.connection.id) , 'Access Checker', icon='arrow-right') }}
-                    {% endif %}
-                    {% if details.runtime_preparation_available is defined and details.runtime_preparation_available %}
-                        {{ section_link_button.render(url_for('platform_operations.infrastructure_automation_hosts.runtime_preparation', connection_id=details.connection.id) , 'Runtime Preparation', icon='arrow-right') }}
-                    {% endif %}
                     {% if details.can_inventory and details.pilot_access is defined and details.pilot_access %}
                         {{ section_intro.render('Host Access & Trust', 'Review host references, credential records and SSH trust before preflight.', 'automation-host-access-heading') }}
                         {% include "infrastructure_automation/_pilot_access_progress.html" %}
@@ -399,37 +393,32 @@
                     {% endif %}
                     {{ section_intro.render('Readiness & Plan', 'Review technical prerequisites and independent execution governance.', 'automation-readiness-heading') }}
                     {% if details.issuer_setup_available or details.issuer_setup_review %}
-                        {% call record_detail_modal.render('automation-issuer-setup-guide', 'issuer-setup', 'Kubespray · Readiness & Plan', 'OpenBao Issuer Setup', 'Prepare the evidence KAORI needs before you run Kubespray.', icon='key-round', footer_text='A setup request does not authorize a Kubespray Run.', size='standard') %}
+                        {% call record_detail_modal.render('automation-issuer-setup-guide', 'issuer-setup', 'Kubespray · Readiness & Plan', 'OpenBao Issuer Setup', 'Review the deployment receipt for this connection.', icon='key-round', footer_text='Issuer setup does not authorize a Kubespray Run.', size='compact') %}
                             {% if details.issuer_setup_review %}
                                 {% with setup=details.issuer_setup_review, connection_id=details.connection.id %}
                                     {% include "infrastructure_automation/_issuer_setup_review.html" %}
                                 {% endwith %}
-                            {% endif %}
-                            <div id="automation-issuer-receipt-result"
-                                 role="status"
-                                 aria-atomic="true">
-                                {% with receipt_verified=details.issuer_setup_review.receipt_verified if details.issuer_setup_review else details.issuer_setup_available.receipt_verified %}
-                                    {% include "infrastructure_automation/_issuer_receipt_status.html" %}
-                                {% endwith %}
-                            </div>
-                            {% if details.issuer_setup_review or details.issuer_setup_available.can_download %}
-                                {% set receipt_url = url_for('platform_operations.infrastructure_automation.issuer_setup_scoped_receipt_status', connection_id=details.connection.id) if details.issuer_setup_review else url_for('platform_operations.infrastructure_automation.issuer_receipt_status') %}
-                                <button type="button"
-                                        class="{{ action_button.classes('secondary') }} mt-2"
-                                        hx-get="{{ receipt_url }}"
-                                        hx-target="#automation-issuer-receipt-result"
-                                        hx-swap="innerHTML"
-                                        hx-disabled-elt="this">Check Signed Receipt</button>
+                            {% else %}
+                                <div id="automation-issuer-receipt-result"
+                                     role="status"
+                                     aria-atomic="true">
+                                    {% with receipt_verified=details.issuer_setup_available.receipt_verified %}
+                                        {% include "infrastructure_automation/_issuer_receipt_status.html" %}
+                                    {% endwith %}
+                                </div>
+                                {% if details.issuer_setup_available.can_download and not details.issuer_setup_available.receipt_verified %}
+                                    <button type="button"
+                                            class="{{ action_button.classes('secondary') }} mt-3"
+                                            hx-get="{{ url_for('platform_operations.infrastructure_automation.issuer_receipt_status') }}"
+                                            hx-target="#automation-issuer-receipt-result"
+                                            hx-swap="innerHTML"
+                                            hx-disabled-elt="this">Check Signed Receipt</button>
+                                {% endif %}
                             {% endif %}
                         {% endcall %}
                     {% endif %}
                     {% if details.preflight_ui is defined %}
-                        <div class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-outline-subtle bg-surface-card p-4"
-                             data-kaori-preflight-controls>
-                            <div class="min-w-0">
-                                <p class="text-sm font-semibold text-content-primary">Preflight Prerequisites</p>
-                                <p class="mt-1 text-xs leading-5 text-content-secondary">Check committed source, inventory, and access evidence. These actions do not connect to hosts.</p>
-                            </div>
+                        {% set preflight_actions %}
                             {% if details.preflight_ui.fresh %}
                                 <form method="post"
                                       action="{{ url_for('platform_operations.infrastructure_automation_plan.preflight_review', connection_id=details.connection.id) }}"
@@ -447,14 +436,25 @@
                                     {% endif %}
                                 </form>
                             {% else %}
-                                <p role="status" class="text-xs text-content-secondary">Sign in again before checking prerequisites.</p>
+                                <p role="status" class="max-w-52 text-xs text-content-secondary">Sign in again before checking prerequisites.</p>
                             {% endif %}
-                        </div>
+                        {% endset %}
+                        <section class="{{ section_card.shell_classes() }}"
+                                 data-kaori-preflight-controls
+                                 aria-label="Preflight Prerequisites">
+                            {{ integration_ui.section_header('clipboard-check', 'Preflight Prerequisites', 'Check committed source, inventory, and access evidence without connecting to hosts.', action_html=preflight_actions) }}
+                        </section>
                     {% endif %}
                     <section class="{{ table_ui.block_classes() }} @container"
                              aria-label="Readiness Gates">
                         {% set readiness_actions %}
                             <div class="flex flex-wrap items-center justify-end gap-2">
+                                {% if details.checker_available is defined and details.checker_available %}
+                                    {{ section_link_button.render(url_for('platform_operations.infrastructure_automation_hosts.access_checker', connection_id=details.connection.id) , 'Access Checker', icon='arrow-right') }}
+                                {% endif %}
+                                {% if details.runtime_preparation_available is defined and details.runtime_preparation_available %}
+                                    {{ section_link_button.render(url_for('platform_operations.infrastructure_automation_hosts.runtime_preparation', connection_id=details.connection.id) , 'Runtime Preparation', icon='arrow-right') }}
+                                {% endif %}
                                 {{ integration_status("blocked", "Cluster Mutation Not Admitted", display="text") }}
                                 {% if details.issuer_setup_available or details.issuer_setup_review %}
                                     <span id="automation-issuer-setup-entry"></span>
@@ -561,11 +561,11 @@
                         <section class="{{ section_card.shell_classes('min-w-0') }}"
                                  aria-label="Immutable Git Source">
                             {{ integration_ui.section_header('git-commit-horizontal', 'Immutable Git Source', 'Reviewed Git revision.') }}
-                            <div class="px-5 py-4">
+                            <div class="min-w-0 space-y-2 px-5 py-4 sm:px-6">
                                 {{ integration_status('normal' if details.source_state == 'checked' else 'warning', 'Source Checked' if details.source_state == 'checked' else 'Validation Required', display='indicator') }}
                                 <p class="mt-2 text-xs font-semibold text-content-secondary">Source Revision</p>
-                                <p class="mt-1 break-all font-mono text-xs text-content-primary">{{ details.source_revision or 'Not Recorded' }}</p>
-                                <p class="mt-2 text-sm leading-5 text-content-secondary">Git validation does not establish worker or SSH admission.</p>
+                                <p class="break-all font-mono text-xs text-content-primary">{{ details.source_revision or 'Not Recorded' }}</p>
+                                <p class="text-sm leading-5 text-content-secondary">Git validation does not establish worker or SSH admission.</p>
                             </div>
                         </section>
                         {% if details.can_jobs and details.remote_review %}
@@ -580,9 +580,9 @@
                                                                         variant='guide') }}
                                 {% endset %}
                                 {{ integration_ui.section_header('server-cog', 'Remote Preflight Review', 'Committed worker review receipt.', title_extra=remote_guide) }}
-                                <div class="px-5 py-4">
+                                <div class="min-w-0 space-y-2 px-5 py-4 sm:px-6">
                                     {{ integration_status(details.remote_review.tone, details.remote_review.label, display='indicator') }}
-                                    <p class="mt-2 text-sm leading-5 text-content-secondary">{{ details.remote_review.description }}</p>
+                                    <p class="text-sm leading-5 text-content-secondary">{{ details.remote_review.description }}</p>
                                 </div>
                             </section>
                         {% endif %}
@@ -590,9 +590,9 @@
                                  id="kubespray-plan-review"
                                  aria-label="Immutable Plan">
                             {{ integration_ui.section_header('file-check-2', 'Immutable Plan', 'Review-only Plan currentness.') }}
-                            <div class="px-5 py-4">
+                            <div class="min-w-0 space-y-2 px-5 py-4 sm:px-6">
                                 {{ integration_status(plan_tone, plan_label, display='indicator') }}
-                                <p class="mt-2 text-sm leading-5 text-content-secondary">{{ details.plan.description }}</p>
+                                <p class="text-sm leading-5 text-content-secondary">{{ details.plan.description }}</p>
                                 <p class="mt-2 text-xs leading-5 text-content-muted">A review-only Plan does not authorize execution.</p>
                                 {% if details.inbox_plan_changed is defined and details.inbox_plan_changed %}
                                     <p role="status" class="mt-3 text-xs font-semibold text-content-primary">This Inbox Plan changed or expired. No decision is available from this link.</p>

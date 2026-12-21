@@ -1,7 +1,7 @@
-{% import "components/operational_callout.html" as notice %}
+{% from "integrations/components/_semantic_status.html" import integration_status %}
 {% if receipt_verified %}
-    {{ notice.render('Signed deployment receipt verified', 'KAORI verified the signature for this OpenBao deployment. Enrollment and Run are separate checks.', icon='circle-check', tone='normal', variant='semantic', compact_message=true) }}
+    {{ integration_status('normal', 'Signed deployment receipt verified', display='indicator') }}
 {% else %}
-    {{ notice.render('Waiting for signed deployment receipt', 'KAORI has not verified a receipt for this deployment. For local Setup Review, the installed evidence must match the approved requester and Super Admin.', icon='clock-3', tone='warning', variant='semantic', compact_message=true) }}
+    <p class="text-sm leading-5 text-content-secondary">KAORI has not verified a receipt. Ask the deployment operator to install the signed receipt.</p>
 {% endif %}
-{% if receipt_checked %}<p class="mt-1 text-xs text-content-secondary">Receipt checked just now.</p>{% endif %}
+{% if receipt_checked %}<p class="mt-1 text-xs text-content-muted">Checked just now.</p>{% endif %}
