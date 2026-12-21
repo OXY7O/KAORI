@@ -203,3 +203,83 @@ def test_real_proof_denies_changed_expired_and_cancelled_actions(review_store, c
         action_proof.stage_consume_inventory_decision_proof(binding, token, now=now)
     assert AuthenticationActionProof.query.one().consumed_at is None
     assert AuditEvent.query.count() == Notification.query.count() == 1
+
+def test_protected_approval_binds_exact_request_and_rolls_back_before_success(review_store, monkeypatch):
+    from app.access.authentication import action_proof
+    from app.infrastructure_automation.kubernetes import inventory_review_confirmation as confirmation
+
+    _, expected_request, request_id = review_store
+    monkeypatch.setattr(service, '_read_actor', service._current_actor)
+    params = {
+        'checker_id': 1,
+        'session_generation': 8,
+        'request_event_id': request_id,
+        'expected_request': expected_request,
+    }
+    with db.session.begin():
+        binding, expires = confirmation.inventory_approval_proof_binding(_INTENT, **params)
+        token = action_proof.stage_verified_inventory_decision_proof(
+            binding, now=datetime.now(UTC), action_expires_at=expires,
+        )
+    with pytest.raises(service.InventoryPublicationReviewDenied):
+        confirmation.commit_inventory_approval_with_proof(
+            _INTENT, proof_handle=token, **{**params, 'request_event_id': request_id + 1},
+        )
+    def fail_notice(*args, **kwargs):
+        raise RuntimeError('fixture notification failure')
+
+    with monkeypatch.context() as patch:
+        patch.setattr(service, '_notify_inventory_review', fail_notice)
+        with pytest.raises(RuntimeError, match='fixture notification failure'):
+            confirmation.commit_inventory_approval_with_proof(_INTENT, proof_handle=token, **params)
+    assert AuthenticationActionProof.query.one().consumed_at is None
+    assert AuditEvent.query.count() == Notification.query.count() == 1
+    db.session.rollback()
+    result = confirmation.commit_inventory_approval_with_proof(_INTENT, proof_handle=token, **params)
+    assert result['request_event_id'] == request_id
+    assert result['publication_authorized'] is False
+    assert AuthenticationActionProof.query.one().consumed_at is not None
+    assert AuditEvent.query.count() == Notification.query.count() == 2
+
+def test_confirm_identity_does_not_approve_and_denies_throttled_checker(review_store, monkeypatch):
+    from app.access.authentication import action_proof
+    from app.infrastructure_automation.kubernetes import inventory_review_confirmation as confirmation
+
+    _, expected_request, request_id = review_store
+    monkeypatch.setattr(service, '_read_actor', service._current_actor)
+    calls = []
+    monkeypatch.setattr(
+        confirmation, 'require_personal_factor_assurance',
+        lambda user, value, **kw: calls.append((user.id, 'password', value, kw['strict_primary'])),
+        raising=False,
+    )
+    monkeypatch.setattr(
+        confirmation, 'stage_admin_totp_assurance',
+        lambda user, value: calls.append((user.id, 'totp', value)),
+        raising=False,
+    )
+    monkeypatch.setattr(confirmation, 'shared_identity_budget', lambda _: True, raising=False)
+    params = {
+        'checker_id': 1, 'session_generation': 8, 'request_event_id': request_id,
+        'expected_request': expected_request,
+    }
+    with pytest.raises(action_proof.ActionProofDenied):
+        confirmation.confirm_inventory_approval_identity(
+            _INTENT, password='synthetic-password', totp_code='synthetic-totp', **params,
+        )
+    assert calls == []
+    assert AuthenticationActionProof.query.count() == 0
+    db.session.rollback()
+    monkeypatch.setattr(confirmation, 'shared_identity_budget', lambda _: False, raising=False)
+    token = confirmation.confirm_inventory_approval_identity(
+        _INTENT, password='synthetic-password', totp_code='synthetic-totp', **params,
+    )
+    assert calls == [(1, 'password', 'synthetic-password', True), (1, 'totp', 'synthetic-totp')]
+    assert AuthenticationActionProof.query.one().consumed_at is None
+    assert AuditEvent.query.count() == Notification.query.count() == 1
+    assert db.session.get(User, 1).auth_session_version == 8
+    db.session.rollback()
+    result = confirmation.commit_inventory_approval_with_proof(_INTENT, proof_handle=token, **params)
+    assert result['publication_authorized'] is False
+    assert AuthenticationActionProof.query.one().consumed_at is not None
+    assert AuditEvent.query.count() == Notification.query.count() == 2
