@@ -1218,6 +1218,19 @@ measurement (#5471), provider inventory, credentials, SSH trust and runtime
 activation remain separate gates. No target SSH, provider material access,
 runtime activation or Kubernetes mutation is authorized by #6394.
 
+The later dedicated publication lane on `kaori/worker-image-build` uses
+`worker-public-publish` as its CI environment, not a Development runtime.
+Run `50623529474` at `060a461cd4c090b7166b43b016cdef51f984f022` reports
+successful package publication and signature/provenance/SPDX verification for
+`ghcr.io/oxy7o/kaori-automation-worker@sha256:b79850ba3ca9516a14812f90178a13800321b96655a40e52a9a9834b255fea67`,
+which matches the current committed portable worker pin. The disposable
+supervised facts and real Celery/PostgreSQL smoke jobs were skipped on that
+run; do not equate publication with runtime qualification. The publisher
+reports no package visibility or deployment changes. The host checks cache
+presence before private lifecycle preparation; use the exact independently
+verified registry digest. No publication, package visibility change or
+execution enablement is needed to reinstall an existing approved image.
+
 ## Initial EE reference after host registration (#6396)
 
 For a checked, disabled, non-production source-only connection with registered

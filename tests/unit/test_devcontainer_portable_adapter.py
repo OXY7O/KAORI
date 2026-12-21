@@ -1034,6 +1034,36 @@ def test_worker_pin_rejects_noncanonical_references(tmp_path, bad):
         TRANSPORT['read_automation_worker_pin'](path)
 
 
+@pytest.mark.parametrize('observed', ['matching', 'missing', 'wrong-digest', 'invalid-json'])
+def test_host_worker_cache_gate_is_read_only_and_requires_exact_pin(monkeypatch, tmp_path, observed):
+    check = HOST['require_cached_worker_for_lifecycle']
+    scope = check.__globals__
+    pin = 'ghcr.io/oxy7o/kaori-automation-worker@sha256:' + 'a' * 64
+    directory = tmp_path / '.devcontainer'
+    directory.mkdir()
+    (directory / 'automation-worker-image').write_text(pin + '\n', encoding='ascii')
+    monkeypatch.setitem(scope, 'ROOT', tmp_path)
+    calls = []
+
+    def docker(context, args, **kwargs):
+        calls.append((context, args))
+        output = {
+            'matching': json.dumps([pin]),
+            'missing': '',
+            'wrong-digest': json.dumps([pin[:-1] + 'b']),
+            'invalid-json': 'not-json',
+        }[observed]
+        return subprocess.CompletedProcess(args, int(observed == 'missing'), stdout=output)
+
+    monkeypatch.setitem(scope, 'docker', docker)
+    if observed == 'matching':
+        check('local')
+    else:
+        with pytest.raises(RuntimeError, match='approved worker digest not cached'):
+            check('local')
+    assert calls == [('local', ['image', 'inspect', '--format', '{{json .RepoDigests}}', pin])]
+
+
 def test_pinned_worker_compose_removes_build_only_from_native_worker():
     fragment = (ROOT / '.devcontainer/compose.fresh-native.yml').read_text()
     pin = 'ghcr.io/oxy7o/kaori-automation-worker@sha256:' + 'b' * 64
@@ -1265,6 +1295,7 @@ def test_private_installer_stages_signer_only_for_fresh_install(tmp_path, monkey
     }))
     monkeypatch.setitem(scope, 'preflight', lambda: ('local', '/var/run/docker.sock', identity, sha))
     monkeypatch.setitem(scope, 'prepare_operator', lambda *_: 'test-operator')
+    monkeypatch.setitem(scope, 'require_cached_worker_for_lifecycle', lambda context: calls.append(('cache', context)))
     monkeypatch.setitem(scope, '_private_signer_directory', lambda path: calls.append(('custody', path.name)))
     monkeypatch.setitem(scope, 'ensure_deployment_signer', lambda _: pin)
     monkeypatch.setitem(scope, 'install_issuer_root', lambda *args: calls.append(('pin', args[-1])))
@@ -1274,7 +1305,7 @@ def test_private_installer_stages_signer_only_for_fresh_install(tmp_path, monkey
     result = tmp_path / 'result'
     assert install(action, result, 'local', identity, sha) == 0
     prefix = [('custody', '.kaori-deployment-signers'), ('pin', pin)] if action == 'install' else []
-    assert calls == [*prefix, ('lifecycle', action)]
+    assert calls == [('cache', 'local'), *prefix, ('lifecycle', action)]
     assert result.read_text() == '0\n'
 
 
