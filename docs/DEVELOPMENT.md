@@ -22,7 +22,8 @@ regression require actual runtime evidence.
 
 Prerequisites: Git, VS Code with Dev Containers, host Python 3.10+ available
 as the executable `python`, a local Linux Docker Engine 29.7.2 or newer with
-Compose, a private desktop terminal, and an unused loopback port 5000.
+Compose, a private desktop terminal, and unused loopback ports 5000 (native lifecycle)
+and 5443 (HTTPS editor review).
 Windows uses Docker Desktop Linux containers and the local named pipe, not
 WSL Remote. macOS uses Docker Desktop and Terminal. Linux/WSL uses the local
 rootful Unix socket, UID/GID 1000 and a supported desktop terminal (Windows
@@ -50,8 +51,18 @@ administrator when needed. It reuses the existing native bootstrap,
 registration, schema and worker-before-Beat admission. No manual project
 or port selection is needed. Do not record the private terminal or start
 a second bootstrap. Only status returns to the editor. Once
-KAORI_DEVCONTAINER_READY=PASS is reported, press F5 (KAORI: Flask Debug)
-and visit http://localhost:5000/auth/login.
+`KAORI_DEVCONTAINER_READY=PASS` is reported, select **KAORI: Flask (HTTPS)**
+in Run and Debug, press F5 and visit `https://localhost:5443/auth/login`.
+VS Code forwards 5443 explicitly as HTTPS; keep the port private and local
+port 5443 unchanged. The HTTP profiles remain available only for explicit
+debugging, not governed automation review. Follow the local certificate
+trust procedure in [RUNNING.md](RUNNING.md#local-https-in-vs-code).
+
+Deleting Docker containers and volumes is not the same as a virgin checkout.
+A previously installed checkout can still contain ignored `.env`, `secrets/`
+and local review scope configuration. Use a clean clone without these files
+for an intentional fresh install; preserve the old checkout and independent
+recovery custody separately. Do not reuse old provider IDs or startup receipts.
 
 ### Portable operator trust and storage
 

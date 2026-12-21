@@ -1418,7 +1418,9 @@ the explicit issuer permissions.
 
 Use **KAORI: Flask (HTTPS)** in VS Code for inventory,
 enrollment, and issuer review. The ordinary Flask Debug and Auto Reload
-profiles do not enable automation review. The deployment operator provisions
+profiles do not enable automation review. After a workspace recreation, the launcher can create a fresh local-only
+self-signed pair if both files are absent; this is not browser trust admission.
+For trusted browser review, the deployment operator provisions
 `~/.config/kaori/dev-tls/localhost.crt` and `localhost.key` in the Dev
 Container user's home, outside Git, with the key readable only by that
 user. The certificate must cover `localhost` and be issued by a CA that
