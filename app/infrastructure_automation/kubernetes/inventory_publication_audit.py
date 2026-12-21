@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from flask import url_for
-from sqlalchemy import select
+from sqlalchemy import select, text
 
 from app.access.scope_policy import lock_explicit_permissions
 from app.extensions.db import db
@@ -29,6 +30,7 @@ from app.infrastructure_automation.security_review import (
 )
 from app.models.audit import AuditEvent
 from app.models.notification import Notification
+from app.models.rbac import Permission, Role, RolePermission
 from app.models.user import User
 from app.platform_operations.notifications.actors import actor_snapshot_for_user
 from app.platform_operations.notifications.writer import NotificationPersistenceEvidence, persist_notification
@@ -53,7 +55,14 @@ def _current_actor(actor_id: int) -> User:
     return actor
 
 
-def _actor_scope(actor: User) -> list[Any]:
+@dataclass(frozen=True, slots=True)
+class _ObservedActor:
+    role_id: int
+    auth_source: str
+    is_super_admin: bool
+
+
+def _actor_scope(actor: User | _ObservedActor) -> list[Any]:
     return [actor.role_id, actor.auth_source, bool(actor.is_super_admin)]
 
 
@@ -420,6 +429,73 @@ def load_inventory_publication_approval(
     This neither grants provider access nor consumes an approval. Keep the
     transaction and actor locks through the caller's bounded publication.
     """
+    return _resolve_committed_inventory_approval(
+        reference, requester_id=requester_id, expected_review_id=expected_review_id,
+        expected_request_event_id=expected_request_event_id, now=now, lock=True,
+    )
+
+
+def observe_committed_inventory_approval(
+    reference: InventoryStoreReference,
+    *,
+    requester_id: int,
+    expected_review_id: int,
+    expected_request_event_id: int,
+    now: datetime,
+) -> tuple[InventoryPublicationRequest, InventoryPublicationReview]:
+    """Observe exact correlation in the caller's consistent read-only snapshot.
+
+    Not a publication capability. The writer must independently take its
+    existing locks and repeat its checks before any provider operation.
+    """
+    session = db.session()
+    if (
+        type(expected_request_event_id) is not int
+        or expected_request_event_id <= 0
+        or not session.in_transaction()
+        or session.new
+        or session.dirty
+        or session.deleted
+        or db.engine.dialect.name != 'postgresql'
+        or session.execute(text('SHOW transaction_read_only')).scalar_one() != 'on'
+        or session.execute(text('SHOW transaction_isolation')).scalar_one() != 'repeatable read'
+    ):
+        raise _deny()
+    return _resolve_committed_inventory_approval(
+        reference, requester_id=requester_id, expected_review_id=expected_review_id,
+        expected_request_event_id=expected_request_event_id, now=now, lock=False,
+    )
+
+
+def _observe_review_actor(actor_id: int) -> _ObservedActor:
+    # A scalar projection prevents ORM relationship loading and does not
+    # require the receiver to read credentials or external identity data.
+    actor = db.session.execute(
+        select(User.role_id, User.auth_source, User.is_super_admin)
+        .join(Role, Role.id == User.role_id)
+        .where(User.id == actor_id, User.account_is_active.is_(True), User.deleted_at.is_(None), Role.is_active.is_(True))
+    ).one_or_none()
+    if actor is None or actor.role_id is None:
+        raise _deny()
+    keys = set(db.session.scalars(
+        select(Permission.key)
+        .join(RolePermission, RolePermission.permission_id == Permission.id)
+        .where(RolePermission.role_id == actor.role_id, Permission.key.in_(_PERMISSIONS))
+    ))
+    if keys != _PERMISSIONS:
+        raise _deny()
+    return _ObservedActor(actor.role_id, actor.auth_source, actor.is_super_admin)
+
+
+def _resolve_committed_inventory_approval(
+    reference: InventoryStoreReference,
+    *,
+    requester_id: int,
+    expected_review_id: int,
+    expected_request_event_id: int | None,
+    now: datetime,
+    lock: bool,
+) -> tuple[InventoryPublicationRequest, InventoryPublicationReview]:
     if (
         type(requester_id) is not int
         or requester_id < 1
@@ -433,7 +509,7 @@ def load_inventory_publication_approval(
         or now.utcoffset() != timedelta(0)
     ):
         raise _deny()
-    event = _latest(reference.connection_id)
+    event = _latest(reference.connection_id, lock=lock)
     if event is None or event.id != expected_review_id or event.action != _REVIEWED:
         raise _deny()
     data = event.metadata_json
@@ -457,7 +533,9 @@ def load_inventory_publication_approval(
         or data.get('execution_authorized') is not False
     ):
         raise _deny()
-    original = db.session.get(AuditEvent, original_id, populate_existing=True, with_for_update=True)
+    original = db.session.get(
+        AuditEvent, original_id, populate_existing=True, with_for_update=True if lock else None,
+    )
     requested_data = {
         key: value for key, value in data.items() if key not in {'reviewer_id', 'reviewed_at', 'request_event_id'}
     }
@@ -471,7 +549,8 @@ def load_inventory_publication_approval(
         or original.metadata_json != requested_data
     ):
         raise _deny()
-    actors = {user_id: _current_actor(user_id) for user_id in sorted({requester_id, reviewer_id})}
+    read_actor = _current_actor if lock else _observe_review_actor
+    actors = {user_id: read_actor(user_id) for user_id in sorted({requester_id, reviewer_id})}
     maker, checker = actors[requester_id], actors[reviewer_id]
     if _actor_scope(maker) != data.get('requester_access') or _actor_scope(checker) != data.get('reviewer_access'):
         raise _deny()
