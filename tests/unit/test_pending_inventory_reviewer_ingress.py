@@ -225,3 +225,48 @@ def test_reviewer_listener_owns_socket_and_cleans_up(tmp_path, monkeypatch):
     with pytest.raises(ValueError, match='directory'):
         with ipc.reviewer_decision_listener(channel, reviewer_uid=uid, authentication_gid=gid):
             pytest.fail('group writable directory must be refused')
+
+
+@pytest.mark.parametrize('case', ['delivered', 'delivery_unknown', 'commit_unknown', 'wrong_request'])
+def test_pending_decision_delivers_only_after_committed_proof(ingress, monkeypatch, case):
+    import os
+    import socket
+    from concurrent.futures import ThreadPoolExecutor
+
+    from sqlalchemy.exc import SQLAlchemyError
+
+    from scripts.devcontainer import inventory_editor_decision_ipc as ipc
+
+    decision = {'review_event_id': 25, 'publication_authorized': False}
+    order = []
+
+    def commit(*args, **kwargs):
+        order.append('commit')
+        if case == 'commit_unknown':
+            raise SQLAlchemyError('fixture')
+        return decision
+
+    def deliver(record):
+        assert record is decision
+        order.append('deliver')
+        if case == 'delivery_unknown':
+            raise OSError('fixture')
+
+    monkeypatch.setattr(ipc, 'commit_inventory_approval_with_proof', commit)
+    uid = os.geteuid()
+    client, reviewer = socket.socketpair()
+    with client, reviewer, ThreadPoolExecutor(max_workers=1) as pool:
+        result = pool.submit(ipc.receive_inventory_decision, reviewer, authentication_uid=uid,
+                             database_app=Flask('reviewer-local'), pending=ingress.pending, after_commit=deliver)
+        fields = dict(reviewer_uid=uid, checker_id=11, session_generation=7,
+                      request_event_id=20 if case == 'wrong_request' else 19,
+                      expected_request='b' * 64, proof_handle=PROOF)
+        if case in ('commit_unknown', 'wrong_request'):
+            with pytest.raises(OSError if case == 'commit_unknown' else ipc.ActionProofDenied):
+                ipc.send_inventory_decision(client, **fields)
+            assert result.result(timeout=3) is False
+        else:
+            ipc.send_inventory_decision(client, **fields)
+            assert result.result(timeout=3) is True
+    assert order == {'delivered': ['commit', 'deliver'], 'delivery_unknown': ['commit', 'deliver'],
+                     'commit_unknown': ['commit'], 'wrong_request': []}[case]

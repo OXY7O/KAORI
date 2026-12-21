@@ -2,20 +2,34 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
+from dataclasses import asdict
 from datetime import UTC, datetime
+from hmac import compare_digest
+from json import loads
 from pathlib import Path
 from time import monotonic
 
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from cryptography.hazmat.primitives.serialization import load_pem_private_key
 from flask import Flask
 
 from app.infrastructure_automation.kubernetes.inventory_publication_handoff import (
     PublicationDispatch,
     PublicationIntent,
+    PublisherScope,
 )
-from scripts.devcontainer.inventory_editor_grant import load_current_editor_review, observe_current_editor_review
-from scripts.devcontainer.inventory_editor_grant_ipc import installer_listener, serve_grants
-from scripts.devcontainer.inventory_editor_reviewer_confirmation import create_bound_reviewer_confirmation_app
+from scripts.devcontainer.inventory_editor_grant import (
+    create_committed_pending_handoff,
+    load_current_editor_review,
+    observe_current_editor_review,
+)
+from scripts.devcontainer.inventory_editor_grant_ipc import deliver_to_installer, installer_listener, serve_grants
+from scripts.devcontainer.inventory_editor_reviewer_confirmation import (
+    PendingReviewerRequest,
+    create_bound_reviewer_confirmation_app,
+)
+from scripts.devcontainer.inventory_editor_reviewer_credential import _protected_bytes
 from scripts.devcontainer.inventory_editor_reviewer_identity import ReviewerBinding
 
 
@@ -91,4 +105,35 @@ def reviewer_for_review(
     return create_bound_reviewer_confirmation_app(
         custody=custody, binding=binding, dispatch=dispatch,
         installer_socket=installer_socket, resolve_review=resolve,
+    )
+
+
+
+def pending_publication_handoff(
+    *,
+    pending: PendingReviewerRequest,
+    scope: PublisherScope,
+    project: str,
+    signer_custody: Path,
+    installer_socket: Path,
+) -> Callable[[Mapping[str, object]], None]:
+    """Use only prequalified, independently installed signer custody."""
+    binding = ReviewerBinding(project, scope.cluster, scope.connection, pending.checker_id)
+    expected = {'schema': 'kaori.inventory.editor_reviewer_binding.v1', **asdict(binding)}
+    record = loads(_protected_bytes(signer_custody, 'binding.json'))
+    if (
+        type(record) is not dict or record.keys() != expected.keys()
+        or any(type(record[k]) is not type(value) or record[k] != value for k, value in expected.items())
+        or not installer_socket.is_absolute()
+    ):
+        raise ValueError('Pending publication signer binding is not qualified.')
+    key = load_pem_private_key(_protected_bytes(signer_custody, 'root.key'), password=None)
+    pin = _protected_bytes(signer_custody, 'root.pub').strip()
+    if not isinstance(key, Ed25519PrivateKey) or not compare_digest(
+        key.public_key().public_bytes_raw().hex().encode('ascii'), pin,
+    ):
+        raise ValueError('Pending publication signer pin is not qualified.')
+    return create_committed_pending_handoff(
+        pending, protected_scope=scope, sign=key.sign,
+        deliver=lambda grant: deliver_to_installer(installer_socket, grant),
     )

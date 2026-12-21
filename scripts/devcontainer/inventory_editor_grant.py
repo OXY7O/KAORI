@@ -8,6 +8,7 @@ import stat
 from collections.abc import Callable, Mapping
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import TYPE_CHECKING
 from uuid import UUID, uuid4
 
 from sqlalchemy import text
@@ -25,6 +26,8 @@ from app.infrastructure_automation.kubernetes.inventory_publication_handoff impo
     PublisherScope,
 )
 
+if TYPE_CHECKING:
+    from scripts.devcontainer.inventory_editor_reviewer_confirmation import PendingReviewerRequest
 
 def issue_editor_grant(
     *,
@@ -169,6 +172,7 @@ def resolve_committed_editor_review(
     *,
     protected_scope: PublisherScope,
     authenticated_reviewer: int,
+    observe: bool = False,
 ) -> PublicationIntent:
     """Resolve a committed checker decision inside the protected reviewer service.
 
@@ -201,10 +205,56 @@ def resolve_committed_editor_review(
         raise ValueError('Committed inventory review decision is not eligible for handoff.')
 
     dispatch = PublicationDispatch(protected_scope, actor, review_event)
-    current, current_reviewer = load_current_editor_review(dispatch, expected_request_event_id=request_event)
+    resolve = observe_current_editor_review if observe else load_current_editor_review
+    current, current_reviewer = resolve(dispatch, expected_request_event_id=request_event)
     if current.dispatch != dispatch or current_reviewer != reviewer or current.fingerprint != fingerprint:
         raise ValueError('Committed inventory review no longer matches the authorized snapshot.')
     return current
+
+
+def create_committed_pending_handoff(
+    pending: PendingReviewerRequest,
+    *,
+    protected_scope: PublisherScope,
+    sign: Callable[[bytes], bytes],
+    deliver: Callable[[bytes], None],
+    clock: Callable[[], datetime] = lambda: datetime.now(UTC),
+) -> Callable[[Mapping[str, object]], None]:
+    """Attach to the protected reviewer's successful proof commit, never an HTTP request."""
+    intent = pending.intent
+    if (intent.connection_id, intent.provider_id, intent.cluster_id, intent.mount) != (
+        protected_scope.connection, protected_scope.provider_id, protected_scope.cluster, 'kaori-automation',
+    ):
+        raise ValueError('Pending review does not match the protected publisher scope.')
+
+    def after_commit(decision: Mapping[str, object]) -> None:
+        if (
+            decision.get('requester_id') != pending.maker_id
+            or decision.get('request_event_id') != pending.request_event_id
+            or decision.get('request_fingerprint') != pending.request_fingerprint
+            or type(decision.get('reviewed_at')) is not str
+        ):
+            raise ValueError('Committed decision differs from the protected pending request.')
+        reviewed_at = datetime.fromisoformat(decision['reviewed_at'])
+
+        def current() -> tuple[PublicationIntent, int]:
+            return resolve_committed_editor_review(
+                decision, protected_scope=protected_scope, authenticated_reviewer=pending.checker_id, observe=True,
+            ), pending.checker_id
+
+        grant = issue_editor_grant(
+            current=current,
+            authenticated_reviewer=pending.checker_id,
+            authenticated_at=reviewed_at,
+            # This callback is reachable only after the explicit one-time checker
+            # decision commits. It must not require a second human confirmation.
+            confirm=lambda _: True,
+            sign=sign,
+            clock=clock,
+        )
+        deliver(grant)
+
+    return after_commit
 
 
 def stage_editor_grant(directory: Path, intent: PublicationIntent, grant: bytes, *, now: datetime) -> None:
