@@ -288,15 +288,14 @@ def test_confirm_identity_does_not_approve_and_denies_throttled_checker(review_s
 
 def test_pending_http_reviewer_confirms_then_commits_once(review_store, monkeypatch):
     from cryptography.fernet import Fernet
+    from flask import session
+    from flask_wtf.csrf import generate_csrf
 
     from app.access.authentication.mfa import service as mfa
     from app.infrastructure_automation.kubernetes import inventory_review_confirmation as confirmation
     from app.models.authentication_security import AuthenticationMfaFactor
-    from scripts.devcontainer.inventory_editor_reviewer_confirmation import (
-        AdmittedChecker,
-        PendingReviewerRequest,
-        create_pending_reviewer_app,
-    )
+    from scripts.devcontainer.inventory_editor_reviewer_confirmation import PendingReviewerRequest
+    from scripts.devcontainer.inventory_editor_reviewer_session import create_authenticated_pending_reviewer_app
 
     app, expected_request, request_id = review_store
     monkeypatch.setitem(app.config, 'INTEGRATION_CREDENTIAL_KEY', Fernet.generate_key().decode('ascii'))
@@ -314,12 +313,24 @@ def test_pending_http_reviewer_confirms_then_commits_once(review_store, monkeypa
 
     pending = PendingReviewerRequest(_INTENT, maker_id=2, checker_id=1, request_event_id=request_id,
                                      request_fingerprint=expected_request)
-    http = create_pending_reviewer_app(
-        database_app=app, pending=pending,
-        admit_checker=lambda csrf: AdmittedChecker(1, 8) if csrf == 'protected-session-fixture' else None,
-    ).test_client()
+    protected = create_authenticated_pending_reviewer_app(
+        database_app=app, pending=pending, session_key=Fernet.generate_key(),
+    )
+
+    @protected.get('/test-session')
+    def issue_fixture_session():
+        # Only issuance is injected. Approval uses the real signed cookie,
+        # session generation/deadlines, CSRF and PostgreSQL decision service.
+        session['_user_id'] = '1:8'
+        session['_fresh'] = True
+        session['auth_source'] = 'database'
+        return {'csrf': generate_csrf()}
+
+    http = protected.test_client()
     origin = 'https://reviewer.localhost:5444'
-    headers = {'Origin': origin, 'X-CSRF-Token': 'protected-session-fixture'}
+    challenge = http.get('/test-session', base_url=origin)
+    assert challenge.status_code == 200
+    headers = {'Origin': origin, 'X-CSRF-Token': challenge.json['csrf']}
 
     def post(path, data, *, proof_headers=headers):
         return http.post('/inventory-review/' + path, data=data, headers=proof_headers, base_url=origin)
