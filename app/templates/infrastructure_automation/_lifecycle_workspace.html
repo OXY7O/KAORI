@@ -415,7 +415,7 @@
                             {% if details.issuer_setup_review or details.issuer_setup_available.can_download %}
                                 {% set receipt_url = url_for('platform_operations.infrastructure_automation.issuer_setup_scoped_receipt_status', connection_id=details.connection.id) if details.issuer_setup_review else url_for('platform_operations.infrastructure_automation.issuer_receipt_status') %}
                                 <button type="button"
-                                        class="mt-2 rounded-md border border-outline-subtle px-3 py-1.5 text-sm font-semibold text-content-primary hover:bg-surface-subtle"
+                                        class="{{ action_button.classes('secondary') }} mt-2"
                                         hx-get="{{ receipt_url }}"
                                         hx-target="#automation-issuer-receipt-result"
                                         hx-swap="innerHTML"

@@ -15,13 +15,13 @@
         'pilot-access-loading', 'Loading pilot access evidence', none, header_actions=pilot_actions,
         result_count=pilot_access.rows|length) }}
     {% set host_count = pilot_access.rows|length %}
-    {% set local_count = pilot_access.rows|selectattr('local_grant', 'in', ['Draft Recorded', 'Active Record'])|list|length %}
-    {% set remote_count = pilot_access.rows|selectattr('remote_grant', 'in', ['Draft Recorded', 'Active Record'])|list|length %}
+    {% set local_count = pilot_access.rows|selectattr('local_grant', 'equalto', 'Active Record')|list|length %}
+    {% set remote_count = pilot_access.rows|selectattr('remote_grant', 'equalto', 'Draft Recorded')|list|length %}
     {% set trust_count = pilot_access.rows|selectattr('trust', 'equalto', 'Active Record')|list|length %}
     {% set access_metrics = [
             ('server', 'Host References', pilot_access.reference_count ~ '/' ~ host_count, 'Current revision recorded', 'info'),
-            ('key-round', 'Local Credential', local_count ~ '/' ~ host_count, 'Draft or active records', 'info' if local_count else 'unknown'),
-            ('key-round', 'Remote Credential', remote_count ~ '/' ~ host_count, 'Draft or active records', 'info' if remote_count else 'unknown'),
+            ('key-round', 'Local Credential', local_count ~ '/' ~ host_count, 'Active records only', 'info' if local_count else 'unknown'),
+            ('key-round', 'Remote Credential', remote_count ~ '/' ~ host_count, 'Draft records only', 'info' if remote_count else 'unknown'),
             ('shield-check', 'SSH Trust', trust_count ~ '/' ~ host_count, 'Active records only', 'info' if trust_count else 'unknown')
         ] %}
     <div class="px-5 py-4" data-kaori-pilot-access-summary>
@@ -39,11 +39,11 @@
                 Each host needs a reference to a credential reviewed by its provider owner.
                 Issuer verification does not link a credential. Do not upload or paste a private key here.
             </p>
-        {% elif pilot_access.rows|rejectattr('local_grant', 'equalto', 'Active Record')|list
-            or pilot_access.rows|rejectattr('remote_grant', 'equalto', 'Active Record')|list %}
+        {% elif local_count < host_count
+            or remote_count < host_count %}
             <p class="mt-1 text-sm font-medium text-content-primary">Request credential review</p>
             <p class="mt-1 text-sm text-content-secondary">
-                Use a draft action where available, or complete review of the existing draft. Drafts do not grant access.
+                Local credential records must be active. Remote credential records must remain drafts until independent runtime admission. Review missing or conflicting records; drafts do not grant access.
             </p>
         {% elif trust_count < host_count %}
             <p class="mt-1 text-sm font-medium text-content-primary">Verify the SSH host keys</p>
@@ -100,7 +100,7 @@
                             {% endif %}
                         </td>
                         <td class="{{ table_ui.cell_classes() }}">
-                            {{ integration_status('info' if host.remote_grant == 'Active Record' else ('warning' if host.remote_grant == 'Review Required' else 'unknown') , host.remote_grant, display='indicator') }}
+                            {{ integration_status('info' if host.remote_grant == 'Draft Recorded' else ('warning' if host.remote_grant in ['Review Required', 'Active Record'] else 'unknown') , host.remote_grant, display='indicator') }}
                             {% if host.draft_guard is defined and host.remote_grant == 'No Current Record' %}
                                 <form method="post"
                                       action="{{ url_for('platform_operations.infrastructure_automation_hosts.credential_draft', connection_id=details.connection.id, host_id=host.host_id) }}"
