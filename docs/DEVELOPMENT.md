@@ -20,69 +20,103 @@ is a review candidate, not admitted platform support. Linux native and macOS
 human UAT are deferred pending device availability; Windows and WSL
 regression require actual runtime evidence.
 
-Prerequisites: Git, VS Code with Dev Containers, host Python 3.10+ available
-as the executable `python`, a local Linux Docker Engine 29.7.2 or newer with
-Compose, a private desktop terminal, and unused loopback ports 5000 (native lifecycle)
-and 5443 (HTTPS editor review).
-Windows uses Docker Desktop Linux containers and the local named pipe, not
-WSL Remote. macOS uses Docker Desktop and Terminal. Linux/WSL uses the local
-rootful Unix socket, UID/GID 1000 and a supported desktop terminal (Windows
-Terminal for WSL). Native x86-64 and ARM64 engine architectures are allowed;
-all pinned image manifests and actual ARM64 execution remain to be qualified.
-Do not force emulation or bypass Docker Desktop socket restrictions.
+### Before opening the Dev Container
 
-Use a new, ordinary, trusted Git clone outside OneDrive, iCloud or other
-shared/synchronized paths. Do not update the checkout of an existing native
-target to adopt this layout; keep its exact source and independent recovery
-custody. The portable candidate has no migration from previous prerelease
-local targets.
+Use Git, VS Code with Dev Containers, host Python 3.10+ available as `python`,
+a local Linux Docker Engine 29.7.2 or newer with Compose, and a private desktop
+terminal. Keep local ports 5000 (native lifecycle prerequisite) and 5443
+(browser HTTPS) available. Windows native uses the Docker Desktop Linux named
+pipe; macOS uses Docker Desktop and Terminal. Linux/WSL uses the local rootful
+Unix socket, UID/GID 1000 and a supported desktop terminal (Windows Terminal
+for WSL). x86-64 and ARM64 are candidate engine architectures; actual platform
+and image qualification remain separate. Do not force emulation or bypass
+Docker access restrictions.
 
-```bash
-git clone --branch kaori/review/staging-uat https://github.com/OXY7O/KAORI.git
-cd KAORI
-code .
-```
+Decide which **one** Development target you are opening:
 
-Select **KAORI Development** and **Reopen in Container**. The host
-initializeCommand binds a unique project to the canonical host checkout,
-builds the temporary trusted Linux operator image and opens a separate
-private terminal for native init/unseal, recovery custody and first
-administrator when needed. It reuses the existing native bootstrap,
-registration, schema and worker-before-Beat admission. No manual project
-or port selection is needed. Do not record the private terminal or start
-a second bootstrap. Only status returns to the editor. Once
-`KAORI_DEVCONTAINER_READY=PASS` is reported, select **KAORI: Flask (HTTPS)**
-in Run and Debug, press F5 and visit `https://localhost:5443/auth/login`.
-VS Code forwards 5443 explicitly as HTTPS; keep the port private and local
-port 5443 unchanged. The HTTP profiles remain available only for explicit
-debugging, not governed automation review. Follow the local certificate
-trust procedure in [RUNNING.md](RUNNING.md#local-https-in-vs-code).
+- **Fresh, only after approval:** use a trusted, clean clone outside
+  synchronized storage. An empty Docker listing does not make a used checkout
+  virgin: ignored configuration, private state and receipts can remain. Do not
+  reuse old provider IDs or startup receipts. Preserve any earlier target and
+  its independent recovery custody; do not run both as a workaround.
+- **Existing:** open its original checkout and local Docker context. Reopen
+  reuses that target; a stopped or sealed target uses the guarded start path and
+  original authorized recovery shares. If the source or target fails the
+  compatibility check, follow the recovery table below rather than reinstalling.
 
-Deleting Docker containers and volumes is not the same as a virgin checkout.
-A previously installed checkout can still contain ignored `.env`, `secrets/`
-and local review scope configuration. Use a clean clone without these files
-for an intentional fresh install; preserve the old checkout and independent
-recovery custody separately. Do not reuse old provider IDs or startup receipts.
-
-When the checkout contains `.devcontainer/automation-worker-image`, the
-portable lifecycle uses that exact committed GHCR digest, not a mutable tag
-or a local rebuild. Before first install or stopped-target startup, verify the
-registry publication's signature, source provenance and SBOM, then fetch the
-approved digest into the same local Docker context. For Linux/WSL, run from
-the trusted checkout:
+If `.devcontainer/automation-worker-image` is present, the exact approved
+digest must be cached in the same Docker context before a portable install or
+guarded start. After verifying the publication's signature, provenance and
+SBOM, users on Linux/WSL can fetch the pinned package from the trusted checkout:
 
 ```bash
 docker pull "$(cat .devcontainer/automation-worker-image)"
 ```
 
-The host checks the cached RepoDigest before private setup/custody and checks
-it again before starting the lifecycle. The operator also checks the image
-before the scoped worker startup; no implicit pull or substitute build is
-allowed. A cache check is not cryptographic verification. This is a separate
-worker package, not an additional KAORI web instance or a grant to run
-Kubespray. A missing image stops setup before provider initialization; preserve
-any existing target and correct the prerequisite rather than retrying partial
-bootstrap.
+The adapter checks the cached digest before opening the private setup
+terminal. This package prerequisite is not a second KAORI instance, a live
+worker measurement, SSH qualification, or permission to use Kubespray.
+
+### Open, wait for readiness, and sign in
+
+1. Open the approved checkout in VS Code. Use **Dev Containers: Reopen in
+   Container** with the **KAORI Development** profile. The initializer selects
+   the project for the checkout; do not start a second installer or select a
+   different project or port to work around a failure.
+2. If the initializer opens a private setup terminal, the deployment operator
+   follows its native OpenBao initialization or unseal and first-admin prompts.
+   Keep recovery material in independent protected custody. The installer owns
+   provisioning, registration, schema and startup order. Do not record prompts,
+   run manual signing or bootstrap commands, or enter deployment material in the
+   KAORI web UI. On an admitted existing target, use the existing administrator.
+3. When the Dev Container reports `KAORI_DEVCONTAINER_READY=PASS`, select
+   **KAORI: Flask (HTTPS)** in Run and Debug and press **F5**. Use the private
+   local listener at `https://localhost:5443/auth/login`. Follow [Local HTTPS in
+   VS Code](RUNNING.md#local-https-in-vs-code) for certificate trust. A recreated
+   workspace can have a new localhost certificate; the launcher does not
+   update trust and does not silently fall back to a different port. Do not
+   proceed through a certificate warning. Port 5000 remains an explicit HTTP
+   debug option, not the automation review path.
+4. On an approved candidate, verify the source and the same private listener.
+   Run Git from the selected checkout and the HTTP probes from a host shell
+   that trusts the local certificate:
+
+    ```bash
+    git status --short
+    git rev-parse HEAD
+    curl --fail --silent --show-error https://localhost:5443/health/live
+    curl --fail --silent --show-error https://localhost:5443/health/ready
+    ```
+
+    Expect no unexpected source changes, the exact reviewed SHA, HTTP 200 with
+    `status: ok` for liveness, and HTTP 200 with `status: ready` and healthy
+    PostgreSQL and configured Redis for readiness. An unavailable dependency
+    yields readiness HTTP 503. Then sign in with the authorized administrator
+    and verify the authenticated KAORI landing page. The post-start marker,
+    health probes and browser login are separate observations; if no target was
+    run, record them as **NOT RUN**.
+
+After login, use the UI for ordinary setup and review. Browser HTTPS protects
+the web session and is required by selected Development review actions; it is
+not SSH transport to a managed host. Optional Kubernetes Lifecycle
+qualification remains separate from application readiness: the dedicated
+automation worker, accepted source, host trust and read-only facts have their
+own checks. Initial setup does not publish an approved issuer deployment
+receipt or enroll the issuer. The [Kubernetes Lifecycle review
+guide](operations/kubernetes-lifecycle-devcontainer-review.md) owns that flow;
+the [governed server guide](../deploy/server/README.md) owns Staging/Production
+TLS and deployment. Do not reuse the Development certificate or local review
+configuration on a governed server target.
+
+### Resume and diagnose the same target
+
+| Observation                                                                         | Safe next step                                                                                                                                                                                                                                                                                        |
+| ----------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Existing target is stopped or sealed                                                | Open the original checkout with **Reopen in Container**. Follow the guarded start/unseal prompt with original authorized custody. Do not initialize again.                                                                                                                                            |
+| Docker/context, approved digest, or required port is unavailable                    | Correct that prerequisite on the selected target. Leave existing state intact; do not use another web instance or an unverified image.                                                                                                                                                                |
+| Initializer or compatibility check stops, or an interrupted transaction is reported | Stop and preserve checkout, containers, volumes and receipts. Record the first non-secret error and phase shown by the installer. Resume only at a boundary the existing lifecycle verifies; incomplete or source-incompatible work needs maintainer review. No ad hoc Compose or bootstrap commands. |
+| Port 5443 has no response or certificate validation fails                           | Check the exact Run and Debug profile and private port forwarding. Follow the existing certificate-trust procedure for the selected target. Do not skip verification or reinstall.                                                                                                                    |
+| Live returns 200 but Ready returns 503, or Ready succeeds but login fails           | For 503, inspect the selected target's dependency readiness. For login, verify the correct browser target and existing authorized account. Record the failing checkpoint without credentials; do not treat an earlier success as login or lifecycle acceptance.                                       |
 
 ### Portable operator trust and storage
 
@@ -197,8 +231,8 @@ manual line-ending conversion.
 
 Start **KAORI: Watch Tailwind CSS** manually only after the workspace
 reports ready. The native lifecycle admits PostgreSQL, Redis, schema,
-admin, all ten workers and Beat before normal debugging. F5 launches
-the Flask debugger at http://localhost:5000. A failed or incomplete
+admin, all ten workers and Beat before normal debugging. For the browser
+review profile, use the HTTPS launch above. A failed or incomplete
 transaction must be preserved; do not use fixed-project migration commands.
 
 ## Daily workflow
