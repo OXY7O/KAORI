@@ -6,6 +6,7 @@ authenticated checker boundary may call this service.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import UTC, datetime
 from hashlib import sha256
 from typing import Any
@@ -27,8 +28,12 @@ from app.extensions.db import db
 from app.infrastructure_automation.kubernetes import inventory_publication_audit as audit
 from app.infrastructure_automation.kubernetes.inventory_publication_review import InventoryPublicationReviewDenied
 from app.infrastructure_automation.kubernetes.inventory_store import LocalInventoryStoreIntent
-from app.infrastructure_automation.security_review import begin_security_review_transaction
+from app.infrastructure_automation.security_review import (
+    begin_security_review_transaction,
+    local_security_review_enabled,
+)
 from app.models.user import User
+from app.security.inventory_reviewer_locks import uses_authentication_lock_boundary, uses_reviewer_lock_boundary
 
 
 def inventory_approval_proof_binding(
@@ -67,6 +72,23 @@ def inventory_approval_proof_binding(
     return InventoryDecisionProofBinding(checker_id, session_generation, digest), expires
 
 
+def observe_inventory_approval_binding(
+    intent: LocalInventoryStoreIntent, *, checker_id: int, session_generation: int,
+    request_event_id: int, expected_request: str,
+) -> tuple[InventoryDecisionProofBinding, datetime]:
+    """Lock and resolve the exact pending event, without approving or issuing a proof."""
+    if not uses_reviewer_lock_boundary():
+        raise ActionProofDenied('Protected reviewer database is required.')
+    try:
+        begin_security_review_transaction()
+        return inventory_approval_proof_binding(
+            intent, checker_id=checker_id, session_generation=session_generation,
+            request_event_id=request_event_id, expected_request=expected_request,
+        )
+    finally:
+        db.session.rollback()
+
+
 def commit_inventory_approval_with_proof(
     intent: LocalInventoryStoreIntent, *, checker_id: int, session_generation: int,
     request_event_id: int, expected_request: str, proof_handle: str,
@@ -94,27 +116,49 @@ def commit_inventory_approval_with_proof(
 def confirm_inventory_approval_identity(
     intent: LocalInventoryStoreIntent, *, checker_id: int, session_generation: int,
     request_event_id: int, expected_request: str, password: str, totp_code: str,
+    observe_binding: Callable[..., tuple[InventoryDecisionProofBinding, datetime]] | None = None,
 ) -> str:
     """Confirm one admitted checker without changing the login or deciding the review.
 
     This is for a protected boundary that already verified the originating
     session and CSRF. Do not mount it on the mutable editor web application.
     """
-    committed = False
-    try:
-        begin_security_review_transaction()
+    arguments = dict(checker_id=checker_id, session_generation=session_generation,
+                     request_event_id=request_event_id, expected_request=expected_request)
+
+    def check_budget() -> User:
         actor = db.session.get(User, checker_id)
         if actor is None or actor.auth_source != 'database' or actor.is_super_admin is not True:
             raise ActionProofDenied('Inventory identity confirmation unavailable.')
-        # The shared budget is mandatory for this operation, including if the
-        # broader login lockout policy is disabled. Unavailable storage denies.
+        # Independent of the login lockout policy; unavailable storage denies.
         if shared_identity_budget(actor.username):
             raise ActionProofDenied('Inventory identity confirmation unavailable.')
-        actor = _lock_mfa_user(actor, session_generation, authenticated=True)
-        binding, expiry = inventory_approval_proof_binding(
-            intent, checker_id=checker_id, session_generation=session_generation,
-            request_event_id=request_event_id, expected_request=expected_request,
-        )
+        return actor
+
+    committed = False
+    try:
+        dedicated = uses_authentication_lock_boundary()
+        if dedicated != (observe_binding is not None):
+            raise ActionProofDenied('Protected confirmation boundary unavailable.')
+        if observe_binding is not None:
+            if not local_security_review_enabled() or db.session().in_transaction():
+                raise ActionProofDenied('Protected confirmation boundary unavailable.')
+            check_budget()
+            db.session.rollback()
+            # Never hold Authentication row/advisory locks while awaiting
+            # the Reviewer. Review resolves the same binding at consumption.
+            binding, expiry = observe_binding(**arguments)
+            if binding.actor_id != checker_id or binding.session_generation != session_generation:
+                raise ActionProofDenied('Inventory identity confirmation unavailable.')
+            begin_security_review_transaction()
+            actor = db.session.get(User, checker_id)
+            if actor is None or actor.auth_source != 'database' or actor.is_super_admin is not True:
+                raise ActionProofDenied('Inventory identity confirmation unavailable.')
+            actor = _lock_mfa_user(actor, session_generation, authenticated=True)
+        else:
+            begin_security_review_transaction()
+            actor = _lock_mfa_user(check_budget(), session_generation, authenticated=True)
+            binding, expiry = inventory_approval_proof_binding(intent, **arguments)
         now = datetime.now(UTC)
         require_personal_factor_assurance(actor, password, now=now, strict_primary=True)
         stage_admin_totp_assurance(actor, totp_code)

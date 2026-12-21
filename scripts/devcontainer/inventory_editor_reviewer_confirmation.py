@@ -22,6 +22,7 @@ from flask import Flask, abort, render_template_string, request
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.access.authentication.action_proof import ActionProofDenied
+from app.access.authentication.login_protection import LoginProtectionUnavailable
 from app.access.authentication.mfa.service import MfaVerificationError
 from app.access.authentication.password_policy import LOCAL_PASSWORD_MAX_LENGTH
 from app.infrastructure_automation.kubernetes.editor_inventory_publish_authority import editor_publication_binding
@@ -35,6 +36,7 @@ from app.infrastructure_automation.kubernetes.inventory_review_confirmation impo
     confirm_inventory_approval_identity,
 )
 from app.infrastructure_automation.kubernetes.inventory_store import LocalInventoryStoreIntent
+from app.infrastructure_automation.security_review import AutomationSecurityReviewDenied
 from scripts.devcontainer.inventory_editor_grant import issue_editor_grant, load_current_editor_review
 from scripts.devcontainer.inventory_editor_reviewer_credential import (
     _protected_bytes,
@@ -299,11 +301,12 @@ def create_pending_reviewer_app(
     pending: PendingReviewerRequest,
     admit_checker: Callable[[str], AdmittedChecker | None],
     handoff_decision: Callable[..., None] | None = None,
+    confirm_identity: Callable[..., str] | None = None,
 ) -> Flask:
     """Existing Authentication-owned adapter; not for the proof-only reviewer role."""
     return _create_pending_reviewer_app(
         database_app=database_app, pending=pending, admit_checker=admit_checker,
-        confirm_identity=confirm_inventory_approval_identity, handoff_decision=handoff_decision,
+        confirm_identity=confirm_identity or confirm_inventory_approval_identity, handoff_decision=handoff_decision,
     )
 
 
@@ -384,7 +387,7 @@ def _create_pending_reviewer_app(
                 abort(403)
             except InventoryPublicationReviewDenied:
                 abort(409)
-            except (OSError, SQLAlchemyError):
+            except (OSError, SQLAlchemyError, LoginProtectionUnavailable, AutomationSecurityReviewDenied):
                 abort(503)
             return {'proof': proof}
 

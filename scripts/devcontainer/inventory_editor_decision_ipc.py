@@ -8,19 +8,24 @@ import socket
 import stat
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
+from datetime import UTC, datetime
 from pathlib import Path
 from time import monotonic
 
 from flask import Flask
 from sqlalchemy.exc import SQLAlchemyError
 
-from app.access.authentication.action_proof import ActionProofDenied
+from app.access.authentication.action_proof import ActionProofDenied, InventoryDecisionProofBinding
 from app.infrastructure_automation.kubernetes.inventory_publication_review import InventoryPublicationReviewDenied
-from app.infrastructure_automation.kubernetes.inventory_review_confirmation import commit_inventory_approval_with_proof
+from app.infrastructure_automation.kubernetes.inventory_review_confirmation import (
+    commit_inventory_approval_with_proof,
+    observe_inventory_approval_binding,
+)
 from app.security.local_publication_ipc import peer_uid, read_frame, send_frame
 from scripts.devcontainer.inventory_editor_reviewer_confirmation import PendingReviewerRequest
 
-_FIELDS = {'checker_id', 'session_generation', 'request_event_id', 'expected_request', 'proof_handle'}
+_BINDING_KEYS = {'checker_id', 'session_generation', 'request_event_id', 'expected_request'}
+_FIELDS = _BINDING_KEYS | {'proof_handle'}
 
 
 def _peer(connection: socket.socket, expected_uid: int) -> bool:
@@ -63,11 +68,34 @@ def receive_inventory_decision(
         return False
     status = 'refused'
     try:
+        connection.settimeout(3)
         frame = read_frame(connection)
         checker = frame.get('checker_id')
         generation = frame.get('session_generation')
         event = frame.get('request_event_id')
         handle = frame.get('proof_handle')
+        scoped = (
+            type(checker) is int and checker == pending.checker_id
+            and type(generation) is int and 0 < generation < 2**63
+            and type(event) is int and event == pending.request_event_id
+            and frame.get('expected_request') == pending.request_fingerprint
+        )
+        if scoped and set(frame) == _BINDING_KEYS | {'operation'} and frame['operation'] == 'observe-binding':
+            assert type(checker) is int and type(generation) is int
+            try:
+                with database_app.app_context():
+                    binding, expiry = observe_inventory_approval_binding(
+                        pending.intent, checker_id=checker, session_generation=generation,
+                        request_event_id=pending.request_event_id, expected_request=pending.request_fingerprint,
+                    )
+                send_frame(connection, {'status': 'binding', 'digest': binding.intent_digest,
+                                        'expires': int(expiry.timestamp())})
+            except (OSError, SQLAlchemyError):
+                try:
+                    send_frame(connection, {'status': 'unknown'})
+                except OSError:
+                    pass
+            return False
         if (
             set(frame) == _FIELDS and type(checker) is int and checker == pending.checker_id
             and type(generation) is int and 0 < generation < 2**63
@@ -165,6 +193,46 @@ def deliver_inventory_decision(
             channel, reviewer_uid=reviewer_uid, checker_id=checker_id, session_generation=session_generation,
             request_event_id=request_event_id, expected_request=expected_request, proof_handle=proof_handle,
         )
+
+
+def observe_pending_inventory_binding(
+    directory: Path, *, reviewer_uid: int, authentication_uid: int, checker_id: int,
+    session_generation: int, request_event_id: int, expected_request: str,
+) -> tuple[InventoryDecisionProofBinding, datetime]:
+    """Obtain only the bounded binding from the independent Reviewer, without approval."""
+    if (
+        not _identity(authentication_uid) or authentication_uid == reviewer_uid
+        or os.geteuid() != authentication_uid or not directory.is_absolute()
+    ):
+        raise ActionProofDenied('Authentication process identity refused.')
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as channel:
+        channel.settimeout(3)
+        channel.connect(str(directory / 'decision.sock'))
+        if not _peer(channel, reviewer_uid):
+            raise ActionProofDenied('Protected reviewer peer was not admitted.')
+        try:
+            send_frame(channel, {'operation': 'observe-binding', 'checker_id': checker_id,
+                                 'session_generation': session_generation, 'request_event_id': request_event_id,
+                                 'expected_request': expected_request})
+            reply = read_frame(channel)
+            if reply == {'status': 'refused'}:
+                raise ActionProofDenied('Protected reviewer refused the binding.')
+            expiry, digest = reply.get('expires'), reply.get('digest')
+            if (
+                set(reply) != {'status', 'digest', 'expires'} or reply['status'] != 'binding'
+                or type(expiry) is not int or not isinstance(digest, str)
+                or re.fullmatch(r'[a-f0-9]{64}', digest) is None
+            ):
+                raise ValueError()
+            expires = datetime.fromtimestamp(expiry, UTC)
+        except (OSError, OverflowError, RecursionError, ValueError) as exc:
+            if isinstance(exc, ActionProofDenied):
+                raise
+            raise OSError('Protected reviewer binding unavailable.') from None
+    if expires <= datetime.now(UTC):
+        raise ActionProofDenied('Protected reviewer binding expired.')
+    return InventoryDecisionProofBinding(checker_id, session_generation, digest), expires
+
 
 def serve_pending_decision(
     *, directory: Path, reviewer_uid: int, authentication_uid: int, authentication_gid: int,
