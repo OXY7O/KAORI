@@ -313,6 +313,74 @@ def record_inventory_review_request(
             db.session.rollback()
 
 
+def _stage_inventory_review_decision(
+    intent: LocalInventoryStoreIntent, *, actor_id: int, expected_request: str
+) -> dict[str, Any]:
+    """Stage the canonical decision and notice in the caller's authorized transaction.
+
+    The caller must establish the review transaction and commit before treating
+    the allocated event ID as durable. This function never grants publication.
+    """
+    reference = reference_for_inventory_review(intent)
+    event = _latest(intent.connection_id)
+    if event is None or event.action != _REQUESTED:
+        raise _deny()
+    pending = event.metadata_json or {}
+    maker_id = pending.get('requester_id')
+    if (
+        type(maker_id) is not int
+        or maker_id == actor_id
+        or maker_id != event.actor_user_id
+        or pending.get('state') != 'pending'
+        or pending.get('request_fingerprint') != expected_request
+        or pending.get('inventory_fingerprint') != reference.fingerprint
+        or pending.get('publication_authorized') is not False
+        or pending.get('execution_authorized') is not False
+    ):
+        raise _deny()
+    actors = {user_id: _current_actor(user_id) for user_id in sorted({actor_id, maker_id})}
+    checker = actors[actor_id]
+    if _actor_scope(actors[maker_id]) != pending.get('requester_access') or (
+        'assigned_reviewer_id' in pending
+        and (pending['assigned_reviewer_id'] != actor_id or pending.get('reviewer_access') != _actor_scope(checker))
+    ):
+        raise _deny()
+    request = make_inventory_publication_request(
+        reference, requester_id=maker_id, now=_utc(pending.get('requested_at'))
+    )
+    if request.fingerprint != expected_request or request.expires_at != _utc(pending.get('expires_at')):
+        raise _deny()
+    review = approve_inventory_publication_request(
+        request,
+        current_reference=reference,
+        reviewer_id=actor_id,
+        reviewer_is_super_admin=checker.is_super_admin is True and checker.auth_source == 'database',
+        now=datetime.now(UTC),
+    )
+    record = {
+        **pending,
+        'state': 'reviewed',
+        'reviewer_id': review.reviewer_id,
+        'reviewed_at': review.reviewed_at.isoformat(),
+        'request_event_id': event.id,
+        'publication_authorized': False,
+        'execution_authorized': False,
+    }
+    audit = AuditEvent(
+        actor_user_id=actor_id,
+        target_type=_TARGET,
+        target_id=str(intent.connection_id),
+        action=_REVIEWED,
+        summary='Reviewed exact inventory snapshot; publication remains disabled.',
+        metadata_json=record,
+    )
+    db.session.add(audit)
+    _notify_inventory_review(
+        audit, actor=checker, recipient_id=maker_id, pending=False, connection_id=intent.connection_id
+    )
+    return {**record, 'review_event_id': audit.id}
+
+
 def record_inventory_review_decision(
     intent: LocalInventoryStoreIntent, *, actor_id: int, expected_request: str
 ) -> dict[str, Any]:
@@ -320,69 +388,12 @@ def record_inventory_review_decision(
     committed = False
     try:
         begin_security_review_transaction()
-        reference = reference_for_inventory_review(intent)
-        event = _latest(intent.connection_id)
-        if event is None or event.action != _REQUESTED:
-            raise _deny()
-        pending = event.metadata_json or {}
-        maker_id = pending.get('requester_id')
-        if (
-            type(maker_id) is not int
-            or maker_id == actor_id
-            or maker_id != event.actor_user_id
-            or pending.get('state') != 'pending'
-            or pending.get('request_fingerprint') != expected_request
-            or pending.get('inventory_fingerprint') != reference.fingerprint
-            or pending.get('publication_authorized') is not False
-            or pending.get('execution_authorized') is not False
-        ):
-            raise _deny()
-        actors = {user_id: _current_actor(user_id) for user_id in sorted({actor_id, maker_id})}
-        checker = actors[actor_id]
-        if _actor_scope(actors[maker_id]) != pending.get('requester_access') or (
-            'assigned_reviewer_id' in pending
-            and (pending['assigned_reviewer_id'] != actor_id or pending.get('reviewer_access') != _actor_scope(checker))
-        ):
-            raise _deny()
-        request = make_inventory_publication_request(
-            reference, requester_id=maker_id, now=_utc(pending.get('requested_at'))
+        decision = _stage_inventory_review_decision(
+            intent, actor_id=actor_id, expected_request=expected_request
         )
-        if request.fingerprint != expected_request or request.expires_at != _utc(pending.get('expires_at')):
-            raise _deny()
-        review = approve_inventory_publication_request(
-            request,
-            current_reference=reference,
-            reviewer_id=actor_id,
-            reviewer_is_super_admin=checker.is_super_admin is True and checker.auth_source == 'database',
-            now=datetime.now(UTC),
-        )
-        record = {
-            **pending,
-            'state': 'reviewed',
-            'reviewer_id': review.reviewer_id,
-            'reviewed_at': review.reviewed_at.isoformat(),
-            'request_event_id': event.id,
-            'publication_authorized': False,
-            'execution_authorized': False,
-        }
-        audit = AuditEvent(
-            actor_user_id=actor_id,
-            target_type=_TARGET,
-            target_id=str(intent.connection_id),
-            action=_REVIEWED,
-            summary='Reviewed exact inventory snapshot; publication remains disabled.',
-            metadata_json=record,
-        )
-        db.session.add(audit)
-        _notify_inventory_review(
-            audit, actor=checker, recipient_id=maker_id, pending=False, connection_id=intent.connection_id
-        )
-        # The notification flush allocates the event ID. Return it only after
-        # the decision and notification commit; this is not publication authority.
-        review_event_id = audit.id
         db.session.commit()
         committed = True
-        return {**record, 'review_event_id': review_event_id}
+        return decision
     finally:
         if not committed:
             db.session.rollback()

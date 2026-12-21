@@ -164,6 +164,15 @@ def test_audit_service_records_request_and_independent_review(monkeypatch):
                 )
         assert AuditEvent.query.count() == Notification.query.count() == 1
         assert service.inventory_review_status(intent, viewer_id=2) == 'pending'
+        staged = service._stage_inventory_review_decision(
+            intent, actor_id=1, expected_request=pending['request_fingerprint']
+        )
+        assert staged['state'] == 'reviewed'
+        assert staged['publication_authorized'] is False
+        assert AuditEvent.query.count() == Notification.query.count() == 2
+        db.session.rollback()
+        assert AuditEvent.query.count() == Notification.query.count() == 1
+        assert service.inventory_review_status(intent, viewer_id=2) == 'pending'
         unrelated = AuditEvent(
             actor_user_id=2, target_type='test_other_target', target_id='3',
             action='test_unrelated_event', summary='Unrelated audit event',
