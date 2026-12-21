@@ -107,6 +107,22 @@ def _stage_source_clean() -> bool:
     return not untracked
 
 
+def _publisher_stage_source_compatible(installed: str, candidate: str) -> bool:
+    result = subprocess.run(
+        [
+            'bash', '-c',
+            'source scripts/devcontainer/fresh-common.sh && publisher_tooling_source_compatible "$1" "$2"',
+            'publisher-stage-source', installed, candidate,
+        ],
+        cwd=ROOT,
+        check=False,
+        timeout=20,
+    )
+    if result.returncode not in (0, 1):
+        raise ValueError('Could not verify publisher stage source.')
+    return result.returncode == 0
+
+
 def local_handoff(connection: int, *, review: bool) -> int:
     from scripts.devcontainer.inventory_publisher_identity import ensure_publisher_identity
 
@@ -159,6 +175,9 @@ def local_handoff(connection: int, *, review: bool) -> int:
     source, cluster = json.loads(receipts)
     if re.fullmatch(r'[a-f0-9]{40}', source) is None or str(UUID(cluster)) != cluster:
         raise ValueError('Exact installation receipt required.')
+    if not _publisher_stage_source_compatible(source, tool_source):
+        print('PUBLISHER_HANDOFF=BLOCKED_PUBLISHER_STAGE_SOURCE', file=sys.stderr)
+        return 44
     workspace = subprocess.check_output(
         [
             *dkr,

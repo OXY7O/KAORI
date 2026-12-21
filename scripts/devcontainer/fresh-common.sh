@@ -111,14 +111,13 @@ portable_editor_source_compatible() {
 # Publisher staging alone may use an exact reviewed installer-tooling revision.
 # The installed source and recovery proof remain the original authority.
 publisher_tooling_source_compatible() {
-  local installed="$1" candidate="$2" policy pair from anchor extra path changed
+  local installed="$1" candidate="$2" policy from anchor extra path changed
   [[ "$installed" =~ ^[a-f0-9]{40}$ && "$candidate" =~ ^[a-f0-9]{40}$ ]] || return 1
   [[ "$installed" != "$candidate" ]] || return 0
   policy=$(git -C "$root" show "$candidate:scripts/devcontainer/publisher-tooling-transition.tsv" 2>/dev/null) ||
     return 1
-  mapfile -t pair <<< "$policy"
-  [[ ${#pair[@]} -eq 1 ]] || return 1
-  read -r from anchor extra <<< "${pair[0]}"
+  [[ -n "$policy" && "$policy" != *$'\n'* ]] || return 1
+  read -r from anchor extra <<< "$policy"
   [[ "$from" = "$installed" && "$anchor" =~ ^[a-f0-9]{40}$ && -z "$extra" ]] || return 1
   git -C "$root" merge-base --is-ancestor "$installed" "$anchor" &&
     git -C "$root" merge-base --is-ancestor "$anchor" "$candidate" || return 1

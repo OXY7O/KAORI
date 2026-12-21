@@ -58,3 +58,42 @@ def test_dirty_worktree_is_rejected_before_any_publisher_preparation(tmp_path, m
     monkeypatch.setattr(handoff, 'ROOT', tmp_path)
     monkeypatch.setattr(handoff.runpy, 'run_path', lambda *_: pytest.fail('publisher preparation started'))
     assert handoff.local_handoff(2, review=False) == 43
+
+
+@pytest.mark.parametrize('review', [False, True])
+def test_unstageable_source_is_reported_before_asking_for_inventory_review(monkeypatch, capsys, review):
+    import json
+
+    from scripts.devcontainer import inventory_publisher_handoff as handoff
+
+    installed, current = 'a' * 40, 'b' * 40
+    cluster = 'c4aaae88-0a9c-49d8-95a3-a38b48f46763'
+    monkeypatch.setattr(handoff, '_stage_source_clean', lambda: True)
+    for stream in (handoff.sys.stdin, handoff.sys.stdout, handoff.sys.stderr):
+        monkeypatch.setattr(stream, 'isatty', lambda: True)
+    monkeypatch.setattr(handoff.runpy, 'run_path', lambda *_: {
+        'preflight': lambda: ('local', '', 'c' * 32, current),
+        'STATE_VOLUME': 'fixture-state',
+        'prepare_operator': lambda *_: 'fixture-helper',
+    })
+
+    def output(command, **kwargs):
+        if 'volume' in command:
+            return 'portable-operator-state-v1'
+        if 'run' in command:
+            return json.dumps([installed, cluster])
+        pytest.fail('live review or workspace inspection started before source compatibility')
+
+    calls = []
+
+    def run(command, **kwargs):
+        if command[:2] == ['bash', '-c'] and command[-2:] == [installed, current]:
+            calls.append(command)
+            return SimpleNamespace(returncode=1)
+        pytest.fail('unexpected command before source qualification')
+
+    monkeypatch.setattr(handoff.subprocess, 'check_output', output)
+    monkeypatch.setattr(handoff.subprocess, 'run', run)
+    assert handoff.local_handoff(2, review=review) == 44
+    assert len(calls) == 1
+    assert 'PUBLISHER_HANDOFF=BLOCKED_PUBLISHER_STAGE_SOURCE' in capsys.readouterr().err
