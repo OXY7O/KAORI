@@ -681,7 +681,7 @@ def test_overview_binds_plan_reference_to_same_ansible_connection(monkeypatch):
     from app.models.job import JobExecution
 
     monkeypatch.setattr(TestingConfig, 'SQLALCHEMY_DATABASE_URI', 'sqlite://')
-    monkeypatch.setattr(TestingConfig, 'SQLALCHEMY_ENGINE_OPTIONS', {})
+    monkeypatch.setattr(TestingConfig, 'SQLALCHEMY_ENGINE_OPTIONS', {}, raising=False)
     app = create_app('testing')
     with app.app_context():
         IntegrationInstance.__table__.create(db.engine)
