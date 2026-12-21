@@ -11,9 +11,15 @@ import sys
 from pathlib import Path
 from threading import Event
 
+from flask import Flask
+from sqlalchemy.engine import URL, make_url
+
+from app.bootstrap.automation_operations import register_automation_provider_operations
+from app.extensions.db import db
 from app.infrastructure_automation.kubernetes.editor_inventory_publish_authority import DIRECTORY as INBOX
 from app.infrastructure_automation.kubernetes.inventory_publication_handoff import PublicationDispatch, publisher_scope
 from app.security.authority_files import read_authority_file
+from app.security.protected_startup_material import parse_version, read_protected_material
 from scripts.devcontainer.inventory_editor_reviewer_identity import ReviewerBinding
 from scripts.devcontainer.inventory_editor_reviewer_tls import _check
 from scripts.devcontainer.inventory_editor_runtime import receiver_for_review, reviewer_for_review
@@ -31,7 +37,7 @@ def read_review() -> tuple[ReviewerBinding, PublicationDispatch, str]:
     scope = publisher_scope()
     if raw is None or scope is None:
         raise ValueError('No isolated inventory review configuration.')
-    record = json.loads(raw)
+    record = json.loads(raw, object_pairs_hook=_unique_pairs)
     ids = ('actor', 'review_event', 'reviewer_id', 'connection', 'provider_id')
     if (
         type(record) is not dict
@@ -51,6 +57,84 @@ def read_review() -> tuple[ReviewerBinding, PublicationDispatch, str]:
         raise ValueError('Protected inventory review configuration does not match the active target.')
     binding = ReviewerBinding(record['project'], scope.cluster, scope.connection, record['reviewer_id'])
     return binding, PublicationDispatch(scope, record['actor'], record['review_event']), record['tls_sha256']
+
+
+def _unique_pairs(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    values: dict[str, object] = {}
+    for key, value in pairs:
+        if key in values:
+            raise ValueError('Duplicate protected receiver field.')
+        values[key] = value
+    return values
+
+
+def read_receiver_request(binding: ReviewerBinding, dispatch: PublicationDispatch) -> int:
+    raw = read_authority_file(CONFIG, 'receiver.json', max_bytes=1024)
+    if raw is None:
+        raise ValueError('Installer has not bound the exact receiver request.')
+    record = json.loads(raw, object_pairs_hook=_unique_pairs)
+    expected = {
+        'schema': 'kaori.inventory.editor_receiver_request.v1',
+        'project': binding.project, 'cluster': dispatch.scope.cluster, 'connection': dispatch.scope.connection,
+        'provider_id': dispatch.scope.provider_id, 'actor': dispatch.actor, 'reviewer_id': binding.reviewer_id,
+        'review_event': dispatch.review_event,
+    }
+    if not isinstance(record, dict) or set(record) != {*expected, 'request_event'} or any(
+        type(record[key]) is not type(value) or record[key] != value for key, value in expected.items()
+    ):
+        raise ValueError('Installer receiver request does not match the protected review.')
+    original = record['request_event']
+    if type(original) is not int or not 0 < original < dispatch.review_event:
+        raise ValueError('Installer receiver request is invalid.')
+    return original
+
+
+def qualify_receiver_database_material(payload: object) -> URL:
+    if (
+        type(payload) is not dict
+        or set(payload) != {'schema', 'DATABASE_URL'}
+        or payload['schema'] != 'kaori.inventory.editor_receiver_database.v1'
+        or not isinstance(payload['DATABASE_URL'], str)
+    ):
+        raise ValueError('Receiver database material is unqualified.')
+    try:
+        url = make_url(payload['DATABASE_URL'])
+        if (
+            url.drivername not in ('postgresql', 'postgresql+psycopg2')
+            or url.username != 'kaori_inventory_receiver'
+            or not url.password or url.host != 'db' or url.port not in (None, 5432) or url.database != 'kaori'
+            or dict(url.query) != {'sslmode': 'verify-full', 'sslrootcert': '/run/kaori/postgres-ca.crt'}
+        ):
+            raise ValueError()
+        return url
+    except Exception:
+        raise ValueError('Receiver database material is unqualified.') from None
+
+
+def create_receiver_app() -> Flask:
+    material = '/run/kaori/inventory-database/postgresql-runtime.json'
+    if (
+        os.getenv('APP_ENV') != 'development'
+        or os.getenv('KAORI_CONFIG_ENV_MODE') != 'process'
+        or os.getenv('DATABASE_URL_SOURCE') != 'protected-file'
+        or os.getenv('DATABASE_MATERIAL_FILE') != material
+        or any(name in os.environ for name in (
+            'DATABASE_URL', 'KAORI_DB_MIGRATION_URL', 'POSTGRES_PASSWORD', 'KAORI_MIGRATOR_PASSWORD',
+        ))
+    ):
+        raise ValueError('Receiver requires a protected Development database context.')
+    value = read_protected_material(material, version=parse_version(os.getenv('DATABASE_OPENBAO_VERSION')))
+    app = Flask(__name__, static_folder=None)
+    app.config.update(
+        APP_ENV='development', SQLALCHEMY_DATABASE_URI=qualify_receiver_database_material(value),
+        SQLALCHEMY_TRACK_MODIFICATIONS=False,
+        SQLALCHEMY_ENGINE_OPTIONS={
+            'pool_pre_ping': True, 'connect_args': {'connect_timeout': 5, 'options': '-c default_transaction_read_only=on'},
+        },
+    )
+    db.init_app(app)
+    register_automation_provider_operations(app)
+    return app
 
 
 def _serve_reviewer(app, certificate: Path, key: Path) -> None:
@@ -77,8 +161,9 @@ def run(role: str) -> int:
     if role not in expected or (os.geteuid(), os.getegid()) != expected[role]:
         raise ValueError('Inventory service process identity refused.')
     binding, dispatch, tls_sha256 = read_review()
-    db_app = create_publisher_app()
     if role == 'receiver':
+        original = read_receiver_request(binding, dispatch)
+        receiver_db = create_receiver_app()
         stopping = Event()
 
         def stop(_signal, _frame):
@@ -87,13 +172,15 @@ def run(role: str) -> int:
         previous = {sig: signal.signal(sig, stop) for sig in (signal.SIGINT, signal.SIGTERM)}
         try:
             return 0 if receiver_for_review(
-                database_app=db_app, dispatch=dispatch, reviewer_id=binding.reviewer_id,
+                database_app=receiver_db, dispatch=dispatch, reviewer_id=binding.reviewer_id,
+                expected_request_event_id=original,
                 reviewer_uid=REVIEWER_UID, reviewer_gid=REVIEWER_GID, socket_directory=CHANNEL,
                 inbox=INBOX, stop_requested=stopping.is_set,
             ) else 2
         finally:
             for sig, handler in previous.items():
                 signal.signal(sig, handler)
+    db_app = create_publisher_app()
     certificate, key = (CUSTODY / 'reviewer-tls' / name for name in ('tls.crt', 'tls.key'))
     openssl = shutil.which('openssl')
     if openssl is None or _check(openssl, certificate, key) != tls_sha256:

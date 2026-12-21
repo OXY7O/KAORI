@@ -54,3 +54,62 @@ def test_reviewer_rejects_unpinned_tls_before_serving(monkeypatch):
     monkeypatch.setattr(launch, '_serve_reviewer', lambda *_: pytest.fail('reviewer must not start'))
     with pytest.raises(ValueError, match='TLS pin'):
         launch.run('reviewer')
+
+
+@pytest.mark.parametrize('bad', [None, 'missing', 'request', 'wrong_review', 'wrong_cluster', 'duplicate'])
+def test_receiver_requires_protected_original_request_binding(monkeypatch, bad):
+    import signal
+
+    binding = launch.ReviewerBinding(PROJECT, INTENT.cluster, INTENT.connection, 11)
+    dispatch = INTENT.dispatch
+    record = dict(schema='kaori.inventory.editor_receiver_request.v1', project=PROJECT,
+                  cluster=INTENT.cluster, connection=INTENT.connection, actor=INTENT.actor,
+                  provider_id=dispatch.scope.provider_id, reviewer_id=11,
+                  review_event=dispatch.review_event, request_event=1)
+    record.update({
+        'request': {'request_event': True}, 'wrong_review': {'review_event': dispatch.review_event + 1},
+        'wrong_cluster': {'cluster': 'wrong'},
+    }.get(bad, {}))
+    raw = json.dumps(record)
+    if bad == 'duplicate':
+        raw = raw[:-1] + ', "request_event": 1}'
+    monkeypatch.setattr(launch, 'read_review', lambda: (binding, dispatch, 'b' * 64))
+    monkeypatch.setattr(launch, 'read_authority_file', lambda *_a, **_kw: None if bad == 'missing' else raw.encode())
+    monkeypatch.setattr(launch.os, 'geteuid', lambda: 0)
+    monkeypatch.setattr(launch.os, 'getegid', lambda: 0)
+    monkeypatch.setattr(signal, 'signal', lambda *_: None)
+    monkeypatch.setattr(launch, 'create_publisher_app', lambda: pytest.fail('shared writer database requested'))
+    calls = []
+    app = object()
+    monkeypatch.setattr(launch, 'create_receiver_app', lambda: app, raising=False)
+
+    def serve(**kwargs):
+        calls.append(kwargs)
+        assert kwargs['expected_request_event_id'] == 1 and kwargs['database_app'] is app
+        return True
+
+    monkeypatch.setattr(launch, 'receiver_for_review', serve)
+    if bad:
+        with pytest.raises(ValueError):
+            launch.run('receiver')
+        assert calls == []
+    else:
+        assert launch.run('receiver') == 0 and len(calls) == 1
+
+
+@pytest.mark.parametrize('principal', ['kaori_inventory_receiver', 'kaori_runtime', 'kaori_migrator'])
+def test_receiver_material_requires_dedicated_principal(principal):
+    from sqlalchemy.engine import URL
+
+    payload = {
+        'schema': 'kaori.inventory.editor_receiver_database.v1',
+        'DATABASE_URL': URL.create(
+            'postgresql', username=principal, password='fixture-only', host='db', database='kaori',
+            query={'sslmode': 'verify-full', 'sslrootcert': '/run/kaori/postgres-ca.crt'},
+        ).render_as_string(hide_password=False),
+    }
+    if principal == 'kaori_inventory_receiver':
+        assert launch.qualify_receiver_database_material(payload).username == principal
+    else:
+        with pytest.raises(ValueError):
+            launch.qualify_receiver_database_material(payload)

@@ -13,7 +13,8 @@ def test_installer_receiver_checks_approval_once_before_binding_and_again_before
     db = Flask('protected-db')
     readings = []
 
-    def resolve(dispatch):
+    def resolve(dispatch, *, expected_request_event_id):
+        assert expected_request_event_id == 1
         assert current_app._get_current_object() is db
         assert dispatch == INTENT.dispatch
         readings.append(dispatch)
@@ -50,10 +51,11 @@ def test_installer_receiver_checks_approval_once_before_binding_and_again_before
         assert kwargs['resolve'](INTENT.dispatch) == (INTENT, 11)
         return True
 
-    monkeypatch.setattr(runtime, 'load_current_editor_review', resolve)
+    monkeypatch.setattr(runtime, 'observe_current_editor_review', resolve)
     monkeypatch.setattr(runtime, 'installer_listener', listener)
     monkeypatch.setattr(runtime, 'serve_grants', serve)
     args = dict(database_app=db, dispatch=INTENT.dispatch, reviewer_id=11, reviewer_uid=1202, reviewer_gid=1202,
+                expected_request_event_id=1,
                 socket_directory=tmp_path / 'private-socket', inbox=tmp_path / 'protected-inbox',
                 stop_requested=lambda: case == 'stopped', clock=lambda: NOW, ticks=lambda: now_tick[0])
     if case in ('wrong_reviewer', 'expired'):
