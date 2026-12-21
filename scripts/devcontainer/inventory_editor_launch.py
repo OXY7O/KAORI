@@ -31,7 +31,7 @@ from app.integrations.secrets_management.secrets_pki.providers.automation_invent
 from app.security.authority_files import read_authority_file
 from app.security.inventory_reviewer_locks import qualify_reviewer_database_material
 from app.security.protected_startup_material import parse_version, read_protected_material
-from scripts.devcontainer.inventory_editor_decision_ipc import serve_pending_decision
+from scripts.devcontainer.inventory_editor_decision_ipc import deliver_inventory_decision, serve_pending_decision
 from scripts.devcontainer.inventory_editor_reviewer_confirmation import PendingReviewerRequest
 from scripts.devcontainer.inventory_editor_reviewer_identity import ReviewerBinding
 from scripts.devcontainer.inventory_editor_reviewer_tls import _check
@@ -287,6 +287,31 @@ def read_pending_decision() -> PendingReviewerRequest:
         LocalInventoryStoreIntent(scope.connection, scope.provider_id, scope.cluster, 'kaori-automation',
                                  str(pod), str(service)),
         record['maker_id'], record['checker_id'], record['request_event_id'], record['request_fingerprint'],
+    )
+
+
+def create_pending_authentication_surface(*, database_app: Flask, session_key: bytes) -> Flask:
+    """Wire the isolated Authentication process to the installed pending reviewer.
+
+    The installer supplies the independently qualified Authentication database
+    app and session material. Approval always crosses the existing protected
+    socket; this adapter has no local decision or publication fallback.
+    """
+    if (os.geteuid(), os.getegid()) != (AUTHENTICATION_UID, AUTHENTICATION_UID):
+        raise ValueError('Pending Authentication process identity refused.')
+    from scripts.devcontainer.inventory_editor_reviewer_session import create_login_enabled_pending_reviewer_app
+
+    pending = read_pending_decision()
+    return create_login_enabled_pending_reviewer_app(
+        database_app=database_app,
+        pending=pending,
+        session_key=session_key,
+        handoff_decision=partial(
+            deliver_inventory_decision,
+            DECISION_CHANNEL,
+            reviewer_uid=REVIEWER_UID,
+            authentication_uid=AUTHENTICATION_UID,
+        ),
     )
 
 
