@@ -103,6 +103,22 @@
     // An Inbox link leads to the same authorized Registry GET with a selected
     // Tenant. Never auto-open an arbitrary ID: the server emits this marker
     // only when the Tenant is present on the authorized registry page.
+    const issuerDeepLinks = new WeakSet()
+    document.addEventListener(
+        'close',
+        (event) => {
+            const dialog = event.target
+            if (!(dialog instanceof HTMLDialogElement) || !issuerDeepLinks.delete(dialog) || dialog.open) return
+            // Deep links didn't focus an opener before showModal(). Don't override native
+            // restoration or steal focus from a new control after a workspace swap.
+            if (document.activeElement !== document.body && !dialog.contains(document.activeElement)) return
+            document
+                .querySelector('[data-kaori-dialog-open][data-dialog-target="automation-issuer-setup-guide"]')
+                ?.focus?.({ preventScroll: true })
+        },
+        true
+    )
+
     const openSelectedDialog = (root = document) => {
         const dialog = root.querySelector?.('dialog[data-kaori-native-dialog][data-kaori-dialog-auto-open]')
         if (dialog instanceof HTMLDialogElement) {
@@ -114,7 +130,10 @@
         if (window.location.hash === '#automation-issuer-setup-entry' &&
             root.querySelector?.('#automation-issuer-setup-entry')) {
             const issuerDialog = root.querySelector?.('dialog#automation-issuer-setup-guide[data-kaori-native-dialog]')
-            if (issuerDialog instanceof HTMLDialogElement) showDialog(issuerDialog)
+            if (issuerDialog instanceof HTMLDialogElement && !issuerDialog.open) {
+                issuerDeepLinks.add(issuerDialog)
+                showDialog(issuerDialog)
+            }
         }
     }
     window.addEventListener('hashchange', () => openSelectedDialog())

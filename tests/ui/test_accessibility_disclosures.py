@@ -352,3 +352,29 @@ def test_side_drawer_controller_contains_and_restores_focus_across_viewports(
         close.click()
         expect(dialog).to_be_hidden()
         expect(trigger).to_be_focused()
+
+
+def test_issuer_deep_link_restores_launcher_after_escape(configured_page: Page) -> None:
+    """Test the shared controller in isolation without issuing an approval or changing a live receipt."""
+    page = configured_page
+    page.goto('about:blank#automation-issuer-setup-entry')
+    page.set_content(
+        '<span id="automation-issuer-setup-entry"></span>'
+        '<button data-kaori-dialog-open data-dialog-target="automation-issuer-setup-guide">Issuer Setup</button>'
+        '<dialog id="automation-issuer-setup-guide" data-kaori-native-dialog>'
+        '<button data-kaori-dialog-close>Close</button></dialog>'
+    )
+    script = Path(__file__).resolve().parents[2] / 'app/static/js/native_dialogs.js'
+    page.add_script_tag(path=str(script))
+    dialog = page.get_by_role('dialog')
+    launcher = page.get_by_role('button', name='Issuer Setup')
+    expect(dialog).to_be_visible()
+    page.keyboard.press('Escape')
+    expect(dialog).to_be_hidden()
+    expect(launcher).to_be_focused()
+
+    launcher.press('Enter')
+    expect(dialog).to_be_visible()
+    dialog.get_by_role('button', name='Close').click()
+    expect(dialog).to_be_hidden()
+    expect(launcher).to_be_focused()
