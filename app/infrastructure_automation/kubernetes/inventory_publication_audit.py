@@ -314,7 +314,11 @@ def record_inventory_review_request(
 
 
 def _stage_inventory_review_decision(
-    intent: LocalInventoryStoreIntent, *, actor_id: int, expected_request: str
+    intent: LocalInventoryStoreIntent,
+    *,
+    actor_id: int,
+    expected_request: str,
+    expected_request_event_id: int | None = None,
 ) -> dict[str, Any]:
     """Stage the canonical decision and notice in the caller's authorized transaction.
 
@@ -324,6 +328,10 @@ def _stage_inventory_review_decision(
     reference = reference_for_inventory_review(intent)
     event = _latest(intent.connection_id)
     if event is None or event.action != _REQUESTED:
+        raise _deny()
+    if expected_request_event_id is not None and (
+        type(expected_request_event_id) is not int or expected_request_event_id < 1 or event.id != expected_request_event_id
+    ):
         raise _deny()
     pending = event.metadata_json or {}
     maker_id = pending.get('requester_id')
