@@ -713,7 +713,7 @@ def _check_preflight_from_ui(
                 return state, (
                     progress['reference_count'],
                     sum(row['local_grant'] == 'Active Record' for row in rows),
-                    sum(row['remote_grant'] in ('Draft Recorded', 'Active Record') for row in rows),
+                    sum(row['remote_grant'] == 'Draft Recorded' for row in rows),
                     sum(row['trust'] == 'Active Record' for row in rows),
                 )
         return state, None
@@ -757,7 +757,7 @@ def preflight_review(connection_id: int) -> ResponseReturnValue:
                 references, local, remote, trust = access_counts
                 message = (
                     f'Host references: {references}/3; active local grants: {local}/3; '
-                    f'remote draft or active records: {remote}/3; active SSH trust records: {trust}/3. '
+                    f'remote draft records: {remote}/3; active SSH trust records: {trust}/3. '
                     'Review Host Access & Trust. No host connection was attempted.'
                 )
                 anchor = 'automation-host-access-heading'

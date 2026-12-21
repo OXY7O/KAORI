@@ -292,6 +292,31 @@ def test_lifecycle_plan_post_never_acks_when_request_not_qualified(scope_http, m
     acknowledge.assert_not_called()
 
 
+def test_preflight_progress_counts_only_remote_drafts(monkeypatch):
+    from app.infrastructure_automation import plan_routes as routes
+
+    connection = object()
+    session = Mock()
+    session.get.return_value = connection
+    monkeypatch.setattr(routes, 'db', SimpleNamespace(session=session))
+    monkeypatch.setattr(routes, 'begin_security_review_transaction', Mock())
+    monkeypatch.setattr(routes, 'lock_explicit_permissions', lambda *_: True)
+    monkeypatch.setattr(routes, 'diagnose_remote_preflight_target', lambda **_: ('access_review_unqualified', None))
+    rows = [
+        {'local_grant': 'Active Record', 'remote_grant': 'Draft Recorded', 'trust': 'Active Record'},
+        {'local_grant': 'Active Record', 'remote_grant': 'Active Record', 'trust': 'Active Record'},
+        {'local_grant': 'Draft Recorded', 'remote_grant': 'No Current Record', 'trust': 'No Record'},
+    ]
+    monkeypatch.setattr(
+        routes, 'committed_pilot_access_progress', lambda *_a, **_k: {'reference_count': 3, 'rows': rows}
+    )
+
+    assert routes._check_preflight_from_ui(7, 12, source_only=True) == (
+        'access_review_unqualified', (3, 2, 1, 2),
+    )
+    session.rollback.assert_called_once()
+
+
 @pytest.mark.parametrize(
     'source_only,action,should_dispatch', [(True, 'check', False), (True, 'review', False), (False, 'review', True)]
 )
@@ -346,7 +371,8 @@ def test_lifecycle_preflight_checks_or_queues_review_without_host_inputs(
             message = feedback.call_args.kwargs['message']
             assert 'Host references: 3/3' in message
             assert 'active local grants: 0/3' in message
-            assert 'remote draft or active records: 1/3' in message
+            assert 'remote draft records: 1/3' in message
+            assert 'remote draft or active' not in message
             assert 'active SSH trust records: 2/3' in message
             assert 'No host connection was attempted' in message
 
