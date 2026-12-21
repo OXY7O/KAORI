@@ -360,6 +360,69 @@ def test_pending_http_reviewer_confirms_then_commits_once(review_store, monkeypa
     assert db.session.get(User, 1).auth_session_version == 8
 
 
+def test_protected_reviewer_login_issues_real_session_only_after_local_mfa(review_store, monkeypatch):
+    from cryptography.fernet import Fernet
+
+    from app.access.authentication.lockout_policy import LockoutMode
+    from app.access.authentication.login_protection import LoginRequestProtection
+    from app.access.authentication.mfa import service as mfa
+    from app.models.authentication_security import AuthenticationMfaFactor
+    from scripts.devcontainer import inventory_editor_reviewer_session as reviewer
+    from scripts.devcontainer.inventory_editor_reviewer_confirmation import PendingReviewerRequest
+
+    app, fingerprint, request_id = review_store
+    monkeypatch.setitem(app.config, 'INTEGRATION_CREDENTIAL_KEY', Fernet.generate_key().decode('ascii'))
+    monkeypatch.setattr(reviewer, 'check_login_request', lambda _: LoginRequestProtection(LockoutMode.DISABLED, 1))
+    monkeypatch.setattr(reviewer, 'bot_token_verified', lambda token, state: True)
+    db.session.rollback()
+    AuthenticationMfaFactor.__table__.create(db.engine)
+    checker = db.session.get(User, 1)
+    password = 'Fixture-only-checker-5257!'
+    checker.set_password(password)
+    policy = db.session.get(AuthenticationSecurityPolicy, 1)
+    if policy is None:
+        policy = AuthenticationSecurityPolicy(id=1)
+        db.session.add(policy)
+    policy.mfa_mode = 'required_privileged'
+    factor = AuthenticationMfaFactor(user_id=1, enabled=True, totp_secret='JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP')
+    db.session.add(factor)
+    db.session.commit()
+    now = datetime.now(UTC)
+    invalid = mfa._totp(factor.totp_secret).generate(int((now - timedelta(hours=1)).timestamp())).decode('ascii')
+    valid = mfa._totp(factor.totp_secret).generate(int(now.timestamp())).decode('ascii')
+    db.session.rollback()
+
+    pending = PendingReviewerRequest(_INTENT, 2, 1, request_id, fingerprint)
+    protected = reviewer.create_login_enabled_pending_reviewer_app(
+        database_app=app, pending=pending, session_key=Fernet.generate_key(),
+    )
+    origin = 'https://reviewer.localhost:5444'
+    client = protected.test_client()
+    challenge = client.get('/inventory-review/session', base_url=origin)
+    assert challenge.json['authenticated'] is False
+    csrf = challenge.json['csrf']
+
+    def login(code):
+        return client.post('/inventory-review/session', base_url=origin,
+                           data={'password': password, 'totp_code': code},
+                           headers={'Origin': origin, 'X-CSRF-Token': csrf})
+
+    assert login(invalid).status_code == 403
+    assert db.session.get(User, 1).auth_session_version == 8
+    db.session.rollback()
+    result = login(valid)
+    assert result.status_code == 200
+    assert result.json['authenticated'] is True
+    assert result.json['csrf'] != csrf
+    assert db.session.get(User, 1).auth_session_version == 9
+    assert AuthenticationActionProof.query.count() == 0
+    assert AuditEvent.query.count() == 1
+    db.session.rollback()
+    assert client.get('/inventory-review/session', base_url=origin).json['authenticated'] is True
+    assert login(valid).status_code == 403
+    assert db.session.get(User, 1).auth_session_version == 9
+
+
 def test_receiver_select_only_principal_cannot_reuse_writer_locking_read(review_store):
     """The receiver cannot inherit mutation rights just to take writer locks."""
     from sqlalchemy.exc import ProgrammingError
