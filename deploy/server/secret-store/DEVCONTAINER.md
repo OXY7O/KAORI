@@ -1,5 +1,10 @@
 # Activate KAORI Internal Secret Store in the existing DevContainer (#5569)
 
+This runbook documents **operator qualification**, not ordinary KAORI use.
+The [OpenBao access standard](ACCESS_STANDARD.md) keeps manual token-based
+tests out of the product UI and requires the installed target and data to
+be preserved when diagnosing missing service authority.
+
 This is the first operator-facing configuration-store delivery. It reuses the
 existing `kaori-dev` project, its PostgreSQL service and the canonical OpenBao
 2.7.3 profile. It does not start OpenBao automatically or alter the application
@@ -104,7 +109,7 @@ use a manual SecretID prompt. External OpenBao AppRole and independently
 scoped inventory metadata inspection are separate capabilities. Native
 registration and recovery qualification remain pending.
 
-## 4. Store actual Ansible/Kubespray inventory/configuration
+## 4. Exceptional scoped inventory qualification (not routine UI)
 
 Register/validate source and three non-production host assignments (one
 control plane, two workers) in the existing KAORI UI. Select actual canonical

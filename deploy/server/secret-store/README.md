@@ -1,5 +1,9 @@
 # KAORI Internal Secret Store — OpenBao PostgreSQL profile (#5202)
 
+The [internal OpenBao access standard](ACCESS_STANDARD.md) defines the supported
+product boundary. The private backend uses its own scoped identities; human
+operator access is separate and is not needed for routine KAORI use.
+
 > **Refined target direction (#5723):** see the [canonical configuration ownership architecture](../../../docs/architecture/internal-secret-configuration-bootstrap.md#native-first-target-architecture). PostgreSQL encrypted static application credentials are the default; OpenBao retains platform startup material, governed Secrets & PKI/automation and native identity where needed. Server candidate procedures below remain historical/current-source operations until admitted successors; no migration or live mutation.
 
 ## Authority and state

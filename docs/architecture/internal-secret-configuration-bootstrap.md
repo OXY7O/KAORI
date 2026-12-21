@@ -1,5 +1,9 @@
 # KAORI internal configuration and secret bootstrap model (#5206)
 
+Use the [internal OpenBao access standard](../../deploy/server/secret-store/ACCESS_STANDARD.md) for normal KAORI
+service access and separate troubleshooting/recovery authority. Operator-only
+qualification and historical evidence do not define the routine UI flow.
+
 Status: maintainer-selected target design (#5723), refined 2026-12-01
 WIB after PR #5725. Source baseline `4841f281ded1b2d92577fc280fae1f61041a9f49` on
 `kaori/review/staging-uat`. This design supersedes the earlier proposal

@@ -1,5 +1,10 @@
 # OpenBao — shared Secrets & PKI provider (#5200/#5201)
 
+The [internal OpenBao access standard](../../../../../../deploy/server/secret-store/ACCESS_STANDARD.md)
+separates production service access from protected initial setup, human
+troubleshooting and recovery. CLI token diagnostics below do not describe
+the regular KAORI UI or grant its runtime an operator credential.
+
 > **Refined target direction (#5723):** see the [canonical configuration ownership architecture](../../../../../../docs/architecture/internal-secret-configuration-bootstrap.md#native-first-target-architecture). OpenBao retains governed Secrets & PKI, SSH/PKI/automation and platform startup material. Ordinary static provider credentials default to existing encrypted PostgreSQL fields, including external provider connection credentials. Native Auto-Auth/Proxy is scoped to actual remaining native consumers; external provider contracts remain unchanged.
 
 The accepted direction is one OpenBao provider for both bundled platform-owned

@@ -1,5 +1,12 @@
 # Native inventory publisher enrollment
 
+> **Historical qualification candidate, not the product path.** The per-snapshot
+> enrollment below is retained as engineering evidence only. Do not ship or
+> extend it as the normal UI flow, and do not reset a target to reproduce it.
+> The [access standard](ACCESS_STANDARD.md) requires a stable scoped service
+> identity and an exact per-operation approval/readback. End-to-end native
+> UI publication is not established by this candidate.
+
 Status: native bundle entry point is implemented for a qualified isolated UAT
 installation. Verify the target bundle and live provider admission before
 using it. A production deployment is not required for local qualification.

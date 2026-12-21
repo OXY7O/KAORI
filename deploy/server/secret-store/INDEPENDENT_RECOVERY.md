@@ -1,5 +1,9 @@
 # Independent native operator recovery (#5968)
 
+This is an exceptional operator recovery runbook, not the routine application
+or troubleshooting path. See the [OpenBao access standard](ACCESS_STANDARD.md)
+for initial-root retirement, independent scoped login, and service identities.
+
 ## Candidate boundary
 
 OpenBao 2.7.3 is authoritative. The independent operator job uses the private
