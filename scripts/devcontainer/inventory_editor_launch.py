@@ -21,7 +21,9 @@ from sqlalchemy.exc import SQLAlchemyError
 from app.bootstrap.automation_operations import register_automation_provider_operations
 from app.extensions.db import db
 from app.infrastructure_automation.kubernetes.editor_inventory_publish_authority import DIRECTORY as INBOX
+from app.infrastructure_automation.kubernetes.inventory_document import pilot_networks
 from app.infrastructure_automation.kubernetes.inventory_publication_handoff import PublicationDispatch, publisher_scope
+from app.infrastructure_automation.kubernetes.inventory_store import LocalInventoryStoreIntent
 from app.infrastructure_automation.provider_operations import AUTOMATION_PROVIDER_OPERATIONS_EXTENSION
 from app.integrations.secrets_management.secrets_pki.providers.automation_inventory_store import (
     resolve_inventory_provider,
@@ -29,6 +31,8 @@ from app.integrations.secrets_management.secrets_pki.providers.automation_invent
 from app.security.authority_files import read_authority_file
 from app.security.inventory_reviewer_locks import qualify_reviewer_database_material
 from app.security.protected_startup_material import parse_version, read_protected_material
+from scripts.devcontainer.inventory_editor_decision_ipc import serve_pending_decision
+from scripts.devcontainer.inventory_editor_reviewer_confirmation import PendingReviewerRequest
 from scripts.devcontainer.inventory_editor_reviewer_identity import ReviewerBinding
 from scripts.devcontainer.inventory_editor_reviewer_tls import _check
 from scripts.devcontainer.inventory_editor_runtime import receiver_for_review, reviewer_for_review
@@ -39,6 +43,8 @@ CHANNEL = Path('/run/kaori/editor-inventory-channel')
 CUSTODY = Path('/run/kaori/editor-inventory-custody')
 REVIEWER_UID = 1202
 REVIEWER_GID = 1202
+AUTHENTICATION_UID = 1203
+DECISION_CHANNEL = Path('/run/kaori/editor-inventory-decision')
 
 
 def read_review() -> tuple[ReviewerBinding, PublicationDispatch, str]:
@@ -253,10 +259,66 @@ def _serve_reviewer(app, certificate: Path, key: Path) -> None:
     ReviewerServer().run()
 
 
+
+def read_pending_decision() -> PendingReviewerRequest:
+    raw = read_authority_file(CONFIG, 'pending.json', max_bytes=1024)
+    scope = publisher_scope()
+    if raw is None or scope is None:
+        raise ValueError('No protected pending inventory review.')
+    record = json.loads(raw, object_pairs_hook=_unique_pairs)
+    fields = {'schema', 'project', 'cluster', 'connection', 'provider_id', 'maker_id', 'checker_id',
+              'request_event_id', 'request_fingerprint', 'pod_cidr', 'service_cidr'}
+    if (
+        type(record) is not dict or set(record) != fields
+        or record['schema'] != 'kaori.inventory.pending_reviewer.v1'
+        or not isinstance(record['project'], str)
+        or not re.fullmatch(r'kaori-dev-fresh-vscode-[a-f0-9]{16}', record['project'])
+        or record['project'] != os.getenv('KAORI_LOCAL_INVENTORY_WRITER_TARGET')
+        or type(record['connection']) is not int or type(record['provider_id']) is not int
+        or (record['cluster'], record['connection'], record['provider_id'])
+        != (scope.cluster, scope.connection, scope.provider_id)
+        or os.getenv('KAORI_LOCAL_INVENTORY_PROVIDER_ID') != str(scope.provider_id)
+        or os.getenv('KAORI_LOCAL_INVENTORY_KV_MOUNT') != 'kaori-automation'
+        or {REVIEWER_UID, AUTHENTICATION_UID}.intersection((scope.web_uid, scope.writer_uid))
+    ):
+        raise ValueError('Pending review does not match the installer scope.')
+    pod, service = pilot_networks(record['pod_cidr'], record['service_cidr'])
+    return PendingReviewerRequest(
+        LocalInventoryStoreIntent(scope.connection, scope.provider_id, scope.cluster, 'kaori-automation',
+                                 str(pod), str(service)),
+        record['maker_id'], record['checker_id'], record['request_event_id'], record['request_fingerprint'],
+    )
+
+
+def _run_pending_decision() -> int:
+    pending = read_pending_decision()
+    database_app = create_pending_reviewer_database_app()
+    stopping = Event()
+
+    def stop(_signal, _frame):
+        stopping.set()
+
+    previous = {sig: signal.signal(sig, stop) for sig in (signal.SIGINT, signal.SIGTERM)}
+    try:
+        return 0 if serve_pending_decision(
+            directory=DECISION_CHANNEL, reviewer_uid=REVIEWER_UID, authentication_uid=AUTHENTICATION_UID,
+            authentication_gid=AUTHENTICATION_UID, database_app=database_app, pending=pending,
+            stop_requested=stopping.is_set,
+        ) else 2
+    finally:
+        for sig, handler in previous.items():
+            signal.signal(sig, handler)
+
+
 def run(role: str) -> int:
-    expected = {'receiver': (0, 0), 'reviewer': (REVIEWER_UID, REVIEWER_GID)}
+    expected = {
+        'receiver': (0, 0), 'reviewer': (REVIEWER_UID, REVIEWER_GID),
+        'pending-decision': (REVIEWER_UID, REVIEWER_GID),
+    }
     if role not in expected or (os.geteuid(), os.getegid()) != expected[role]:
         raise ValueError('Inventory service process identity refused.')
+    if role == 'pending-decision':
+        return _run_pending_decision()
     binding, dispatch, tls_sha256 = read_review()
     if role == 'receiver':
         original = read_receiver_request(binding, dispatch)
