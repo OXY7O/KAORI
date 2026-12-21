@@ -13,6 +13,7 @@ _AUTOMATION_TASKS = frozenset(
         'app.infrastructure_automation.tasks.collect_localhost_facts',
         'app.infrastructure_automation.tasks.materialize_kubespray_plan_review',
         'app.infrastructure_automation.tasks.materialize_remote_preflight_review',
+        'app.infrastructure_automation.tasks.verify_committed_kubespray_inventory_parser',
     }
 )
 
@@ -214,7 +215,7 @@ def validate_automation_pilot(
     errors: list[str] = []
     automation_tasks = {name for name, queue in routes.items() if queue == _AUTOMATION_QUEUE}
     if automation_tasks != _AUTOMATION_TASKS:
-        errors.append('Automation queue must route exactly the three approved Infrastructure Automation tasks.')
+        errors.append('Automation queue must route exactly the four named Infrastructure Automation tasks.')
     if _AUTOMATION_QUEUE in default_worker_queues or 'automation-worker' in default_compose_source:
         errors.append('Automation pilot must not be consumed or started by the default Compose fleet.')
     if 'KAORI_AUTOMATION_LOCALHOST_PILOT_ENABLED' in default_compose_source:
