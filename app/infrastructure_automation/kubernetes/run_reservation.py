@@ -10,8 +10,8 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from uuid import UUID, uuid4
 
-from sqlalchemy import or_, select
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy import or_, select, text
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
 from app.access.scope_policy import lock_explicit_permissions
 from app.common.job_execution_contract import KUBESPRAY_APPLY_OPERATION
@@ -349,7 +349,12 @@ def _require_run_spec(
 
 
 def stage_run_reservation_adoption(
-    *, reservation_id: str, connection_id: int, plan_fingerprint: str, actor_id: int, run_spec: JobCreationSpec
+    *,
+    reservation_id: str,
+    connection_id: int,
+    plan_fingerprint: str,
+    actor_id: int,
+    run_spec: JobCreationSpec | None = None,
 ) -> JobExecution:
     """Stage a NEW child, its subscriber, adoption and audit together.
 
@@ -364,6 +369,25 @@ def stage_run_reservation_adoption(
         plan_fingerprint=plan_fingerprint,
         actor_id=actor_id,
     )
+    if run_spec is None:
+        run_spec = JobCreationSpec(
+            job_type='infrastructure_automation',
+            operation=RUN_OPERATION,
+            queue_name='automation',
+            workload_class='validation',
+            requested_by_user_id=actor_id,
+            integration_type='configuration_automation',
+            integration_instance_id=connection_id,
+            scope_type='ansible_source_connection',
+            scope_key=str(connection_id),
+            parent_job_id=plan.id,
+            parameters={
+                'reservation_id': reservation_id,
+                'plan_job_public_id': plan.public_id,
+                'plan_fingerprint': plan_fingerprint,
+            },
+            max_attempts=1,
+        )
     _require_run_spec(
         run_spec, plan, reservation_id=reservation_id, plan_fingerprint=plan_fingerprint, actor_id=actor_id
     )
@@ -405,6 +429,45 @@ def stage_run_reservation_adoption(
     db.session.flush()
     return child
 
+
+def commit_approved_apply_run(
+    *,
+    reservation_id: str,
+    connection_id: int,
+    plan_fingerprint: str,
+    actor_id: int,
+) -> str | None:
+    """Create the one canonical queued Run for the current approved Plan.
+
+    The existing Super Admin Plan acknowledgement and held target reservation
+    are requalified by the adoption writer. No caller-selected JobSpec, task
+    identity, credentials or playbook is accepted. This private source candidate
+    commits only the Run/adoption/audit, not a broker message or Apply permit.
+    An ambiguous commit is never retried or released here.
+    """
+    session = db.session()
+    if (
+        session.in_transaction()
+        or session.new
+        or session.dirty
+        or session.deleted
+        or session.get_bind().dialect.name != 'postgresql'
+    ):
+        return None
+    try:
+        with session.begin():
+            if session.execute(text('SHOW transaction_isolation')).scalar_one() != 'read committed':
+                raise _deny()
+            child = stage_run_reservation_adoption(
+                reservation_id=reservation_id,
+                connection_id=connection_id,
+                plan_fingerprint=plan_fingerprint,
+                actor_id=actor_id,
+            )
+            public_id = child.public_id
+        return public_id
+    except (TargetReservationDenied, SQLAlchemyError):
+        return None
 
 def release_review_targets(*, reservation_id: str, actor_id: int) -> None:
     """Explicit release of a never-dispatched review reservation by its maker.
