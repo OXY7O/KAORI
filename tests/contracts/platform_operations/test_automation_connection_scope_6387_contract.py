@@ -216,7 +216,9 @@ def test_selector_renders_same_tab_links_cancel_and_paginated_filters(internal_t
     assert 'Separate worker admission' in rendered
     hero_back = rendered.split('data-kaori-automation-scope-back', 1)
     assert len(hero_back) == 2
-    assert hero_back[0].rfind('<h1') > hero_back[0].rfind('data-kaori-automation-navigation')
+    assert hero_back[0].rfind('<aside') > hero_back[0].rfind('<h1')
+    assert 'aria-label="Infrastructure automation context"' in hero_back[0].rsplit('<aside', 1)[1]
+    assert 'Open Ansible Integrations' not in hero_back[1].split('</aside>', 1)[0]
     assert hero_back[1].index('</a>') < hero_back[1].index('data-kaori-automation-selector-summary')
     label = {'inventory': 'Hosts &amp; Inventories', 'plans': 'Plans', 'runs-evidence': 'Runs &amp; Evidence'}[
         public_tab
