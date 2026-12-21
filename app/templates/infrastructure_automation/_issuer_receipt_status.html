@@ -1,6 +1,6 @@
 {% import "components/operational_callout.html" as notice %}
 {% if receipt_verified %}
-    {{ notice.render('Signed deployment receipt verified', 'KAORI verified the signature for this OpenBao deployment. Enrollment and Run are separate checks.', icon='circle-check', tone='normal', variant='semantic', compact_message=true) }}
+    {{ notice.render('Signed deployment receipt verified', 'The installed signature is valid for this deployment. This status does not confirm that the Super Admin recorded verification or that enrollment is complete.', icon='circle-check', tone='normal', variant='semantic', compact_message=true) }}
 {% else %}
     {{ notice.render('Waiting for signed deployment receipt', 'KAORI has not verified a receipt for this deployment. For local Setup Review, the installed evidence must match the approved requester and Super Admin.', icon='clock-3', tone='warning', variant='semantic', compact_message=true) }}
 {% endif %}

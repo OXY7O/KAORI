@@ -1,4 +1,6 @@
 {% import "components/action_button.html" as action_button %}
+{% import "components/operational_callout.html" as notice %}
+{% import "components/form_action_bar.html" as form_actions %}
 <section id="automation-issuer-setup-review"
          class="mb-5 border-b border-outline-subtle pb-4"
          aria-label="Setup Review">
@@ -22,7 +24,7 @@
             <p class="mt-1 text-sm text-content-secondary">Enrollment requires the configured Development issuer scope and applicable Access permissions. The verified setup request does not need to be submitted again.</p>
         {% endif %}
     {% elif setup.state == 'approved' %}
-        <p role="status" class="text-sm text-content-secondary">Approved. The deployment operator still needs to sign and install the deployment receipt outside KAORI. After installation, the Super Admin can verify it here and notify the requester.</p>
+        <p role="status" class="text-sm text-content-secondary">Setup Review approved. The Super Admin can record verification and notify the requester once the signed receipt is installed.</p>
     {% elif setup.state == 'pending' %}
         <p role="status" class="text-sm text-content-secondary">Request sent to the Super Admin Inbox.</p>
     {% elif setup.reviewer_missing %}
@@ -34,17 +36,10 @@
         <p class="mt-1 text-xs text-content-secondary">Request expires <time datetime="{{ setup.expires_at }}">{{ setup.expires_at[:16] | replace('T', ' ') }} UTC</time>.</p>
     {% endif %}
     {% if setup.recent_sign_in_required and (setup.can_approve or setup.can_verify) %}
-        <div class="mt-3 rounded-md border border-outline-subtle bg-surface-subtle px-3 py-2"
-             role="status">
-            <p class="text-sm font-semibold text-content-primary">Confirm your identity before continuing</p>
-            <p class="mt-1 text-sm text-content-secondary">
-                You are still signed in. For security, this decision must be made within 5 minutes of signing in.
-                The existing request will still be there. Confirm your identity to return to this review without signing out.
-            </p>
+        <div class="mt-3" role="status">
+            {{ notice.render('Confirm Your Identity', 'You are still signed in. Confirm to return to this review without signing out. This decision requires sign-in within the last 5 minutes.', icon='shield-check', tone='warning', variant='semantic', compact_message=true) }}
             <a href="{{ url_for('auth.login', confirm_issuer=connection_id) }}"
-               class="{{ action_button.classes('secondary') }} mt-2">
-                Confirm Identity
-            </a>
+               class="{{ action_button.classes('secondary') }} mt-2">Confirm Identity</a>
         </div>
     {% elif setup.can_request or setup.can_approve or setup.can_verify %}
         {% set action = 'request' if setup.can_request else ('approve' if setup.can_approve else 'verify') %}
@@ -64,13 +59,16 @@
                    value="{{ setup.deployment_ref }}">
             <input type="hidden" name="revision" value="{{ setup.revision }}">
             <input type="hidden" name="action" value="{{ action }}">
-            <button type="submit"
-                    class="{{ action_button.classes('primary') }}">
-                {{ 'Request Setup Review' if action == 'request' else ('Approve Setup Request' if action == 'approve' else 'Verify Receipt and Notify Requester') }}
-            </button>
-            <span id="automation-issuer-review-wait"
-                  class="htmx-indicator text-xs text-content-secondary"
-                  role="status">Sending request…</span>
+            {% set review_helper = 'Send this request to the Super Admin.' if action == 'request' else ('Record the review decision without verifying a receipt.' if action == 'approve' else 'Verify the installed receipt before notifying the requester.') %}
+            {% call form_actions.render(review_helper, aria_label='Setup Review Action', embedded=true) %}
+                <button type="submit"
+                        class="{{ action_button.classes('primary') }}">
+                    {{ 'Request Setup Review' if action == 'request' else ('Approve Setup Request' if action == 'approve' else 'Verify Receipt and Notify Requester') }}
+                </button>
+                <span id="automation-issuer-review-wait"
+                      class="htmx-indicator text-xs text-content-secondary"
+                      role="status">Sending request…</span>
+            {% endcall %}
             <p data-kaori-issuer-review-error
                role="alert"
                class="mt-2 text-sm text-status-warning-text"

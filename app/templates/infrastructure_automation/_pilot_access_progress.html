@@ -62,6 +62,7 @@
                     <th scope="col" class="{{ table_ui.header_cell_classes() }}">Local Credential</th>
                     <th scope="col" class="{{ table_ui.header_cell_classes() }}">Remote Credential</th>
                     <th scope="col" class="{{ table_ui.header_cell_classes() }}">SSH Trust Record</th>
+                    <th scope="col" class="{{ table_ui.header_cell_classes(action=true) }}">Actions</th>
                 </tr>
             </thead>
             <tbody class="{{ table_ui.body_classes() }}">
@@ -72,17 +73,6 @@
                         </th>
                         <td class="{{ table_ui.cell_classes() }}">
                             {{ integration_status('info' if host.reference == 'Recorded' else ('unknown' if host.reference == 'Not Recorded' else 'warning') , host.reference, display='indicator') }}
-                            {% if host.link_host_id is defined %}
-                                <a href="{{ url_for('platform_operations.infrastructure_automation_hosts.access_reference_picker', connection_id=details.connection.id, host_id=host.link_host_id) }}"
-                                   class="{{ action_button.classes('secondary') }} mt-2"
-                                   data-kaori-dialog-open
-                                   data-dialog-target="automation-ssh-reference-dialog"
-                                   hx-get="{{ url_for('platform_operations.infrastructure_automation_hosts.access_reference_picker', connection_id=details.connection.id, host_id=host.link_host_id) }}"
-                                   hx-target="#automation-ssh-reference-slot"
-                                   hx-swap="innerHTML"
-                                   hx-select="[data-kaori-ssh-reference-content]"
-                                   hx-sync="#automation-ssh-reference-slot:replace">Choose Reference</a>
-                            {% endif %}
                         </td>
                         <td class="{{ table_ui.cell_classes() }}">
                             {{ integration_status('info' if host.local_grant == 'Active Record' else ('warning' if host.local_grant == 'Review Required' else 'unknown') , host.local_grant, display='indicator') }}
@@ -116,6 +106,19 @@
                         </td>
                         <td class="{{ table_ui.cell_classes() }}">
                             {{ integration_status('info' if host.trust == 'Active Record' else ('unknown' if host.trust in ['No Record', 'Draft Record', 'Reference Required'] else 'warning') , host.trust, display='indicator') }}
+                        </td>
+                        <td class="{{ table_ui.cell_classes(action=true) }}">
+                            {% if host.link_host_id is defined %}
+                                <a href="{{ url_for('platform_operations.infrastructure_automation_hosts.access_reference_picker', connection_id=details.connection.id, host_id=host.link_host_id) }}"
+                                   class="{{ table_ui.action_classes() }}"
+                                   data-kaori-dialog-open
+                                   data-dialog-target="automation-ssh-reference-dialog"
+                                   hx-get="{{ url_for('platform_operations.infrastructure_automation_hosts.access_reference_picker', connection_id=details.connection.id, host_id=host.link_host_id) }}"
+                                   hx-target="#automation-ssh-reference-slot"
+                                   hx-swap="innerHTML"
+                                   hx-select="[data-kaori-ssh-reference-content]"
+                                   hx-sync="#automation-ssh-reference-slot:replace">Choose Reference</a>
+                            {% endif %}
                         </td>
                     </tr>
                 {% endfor %}
