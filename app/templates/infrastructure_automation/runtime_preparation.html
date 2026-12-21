@@ -10,7 +10,7 @@
                 <div class="{{ page_hero.content_classes() }}">
                     {% call page_hero.intro('shield-check', 'Infrastructure Automation', 'server') %}
                         <h1 class="{{ page_hero.title_classes() }}">Runtime Preparation</h1>
-                        <p class="mt-2 {{ page_hero.description_classes() }}">Independent maker/checker review for {{ connection_name }}. Execution remains blocked.</p>
+                        <p class="mt-2 {{ page_hero.description_classes() }}">Review runtime readiness for {{ connection_name }}. Execution remains blocked until independent admission.</p>
                     {% endcall %}
                     <a href="{{ url_for('platform_operations.infrastructure_automation.index', tab='plans', connection_id=connection_id) }}"
                        class="{{ action_button.classes('secondary') }}">Back to Plans</a>
@@ -22,11 +22,31 @@
             {% if not fresh %}
                 <p role="status" class="text-sm text-content-secondary">Sign in again before submitting a decision.</p>
             {% endif %}
+            {% if posture.status == 'authority_handoff_ready' %}
+                <p class="text-sm font-medium text-content-primary">Awaiting independent runtime measurement</p>
+                <p class="text-sm text-content-secondary">The request and Super Admin acknowledgement are current. The deployment authority must measure and admit the exact worker and target before any execution.</p>
+            {% elif posture.status == 'super_review_required' %}
+                <p class="text-sm font-medium text-content-primary">Review the current runtime request</p>
+                <p class="text-sm text-content-secondary">Acknowledgement records independent review only; it does not activate the worker.</p>
+            {% elif posture.status == 'acknowledgement_not_current' %}
+                <p class="text-sm font-medium text-content-primary">Acknowledgement is no longer current</p>
+                <p class="text-sm text-content-secondary">The existing review cannot be reused. Verify current evidence and submit a new request after {{ posture.retry_after|user_datetime }}.</p>
+            {% elif posture.status == 'awaiting_independent_review' %}
+                <p class="text-sm font-medium text-content-primary">Awaiting independent Super Admin review</p>
+                <p class="text-sm text-content-secondary">Return to this request before the review window expires.</p>
+            {% elif posture.status == 'stale_request_window' %}
+                <p class="text-sm font-medium text-content-primary">Previous request is no longer current</p>
+                <p class="text-sm text-content-secondary">Review changed access or inventory evidence. The previous request cannot be replaced before {{ posture.retry_after|user_datetime }}.</p>
+            {% elif posture.status == 'request_ready' %}
+                <p class="text-sm text-content-secondary">Current access evidence qualifies for an independent runtime review request.</p>
+            {% elif posture.status == 'access_preparation_required' %}
+                <p class="text-sm font-medium text-content-primary">Complete access preparation first</p>
+                <p class="text-sm text-content-secondary">Return to Plans and review the current inventory, credential records, and independently verified SSH trust.</p>
+            {% else %}
+                <p class="text-sm text-content-secondary">No current runtime request is available for your review.</p>
+            {% endif %}
             {% if posture.request %}
-                <p class="text-sm text-content-secondary">Maker {{ posture.request.requested_by }} · Expires {{ posture.request.expires_at }}</p>
-                <p class="break-all text-xs text-content-secondary">Source {{ posture.request.profile_sha }} · EE {{ posture.request.execution_environment_digest }}</p>
-            {% elif not posture.selection %}
-                <p class="text-sm text-content-secondary">No eligible current request. Complete independent access preparation or wait for the existing request window to expire.</p>
+                <p class="text-sm text-content-secondary">Review expires {{ posture.request.expires_at|user_datetime }}</p>
             {% endif %}
             {% if fresh and posture.selection %}
                 <form method="post"
@@ -56,12 +76,14 @@
                 </form>
             {% endif %}
             {% if posture.handoff %}
-                <h2 class="text-base font-semibold text-content-primary">Independent Authority Handoff</h2>
-                <p class="text-sm text-content-secondary">Current request and acknowledgement only. Independent worker measurement and admission must still qualify.</p>
-                <textarea readonly
-                          rows="12"
-                          aria-label="Current runtime preparation handoff"
-                          class="w-full rounded-lg border border-outline-default bg-surface-default p-2 font-mono text-xs text-content-primary">{{ posture.handoff|tojson(indent=2) }}</textarea>
+                <details class="rounded-lg border border-outline-subtle p-3">
+                    <summary class="cursor-pointer text-sm font-semibold text-content-primary">Independent authority handoff details</summary>
+                    <p class="mt-2 text-sm text-content-secondary">For the deployment authority only. This is not a receipt or execution permit.</p>
+                    <textarea readonly
+                              rows="8"
+                              aria-label="Current runtime preparation handoff"
+                              class="mt-2 w-full rounded-lg border border-outline-default bg-surface-default p-2 font-mono text-xs text-content-primary">{{ posture.handoff|tojson(indent=2) }}</textarea>
+                </details>
             {% endif %}
         </section>
     </div>

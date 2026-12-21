@@ -1487,9 +1487,14 @@ From Plans, open Runtime Preparation after completing actual local grant,
 remote draft and signed console trust for every pilot host. Both existing
 local review flags and the exact disabled connection are required. The
 authenticated maker requests the current source/inventory/access selector.
-A separate authenticated checker reviews and acknowledges the current
-request. Both actors must retain explicit existing permissions and a fresh
-KAORI sign-in. Request and acknowledgement expire according to their existing
+A separate authenticated Local Database Super Admin with explicitly assigned
+checker and runtime permissions reviews and acknowledges the current request.
+Both actors must retain explicit existing permissions and a fresh KAORI
+sign-in. If the checker loses this authority, the acknowledgement is no longer
+current. The page distinguishes missing access preparation, pending independent
+review, expired/stale request windows and current authority handoff, without
+presenting an acknowledgement as execution admission. Technical handoff details
+remain collapsed unless explicitly opened by an authorized participant. Request and acknowledgement expire according to their existing
 bounded windows; a participant may withdraw the acknowledgement. The
 server rederives the selection under the existing transaction lock before
 committing. The handoff shows only requalified current request and

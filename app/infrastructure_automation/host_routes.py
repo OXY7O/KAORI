@@ -1030,6 +1030,8 @@ def runtime_preparation(connection_id: int) -> ResponseReturnValue:
     current = posture['request']
     if action == 'request' and guard != posture['selection']:
         abort(409)
+    if action == 'acknowledge' and not is_local_super_checker(current_user):
+        abort(403)
     if action == 'acknowledge' and (
         not posture['may_ack'] or current is None or guard != current['request_fingerprint']
     ):
@@ -1062,7 +1064,11 @@ def runtime_preparation(connection_id: int) -> ResponseReturnValue:
         queue_transient_feedback(
             status='success',
             title='Runtime preparation recorded',
-            message='Independent runtime admission remains required. No worker dispatch is authorized.',
+            message=(
+                'Runtime review requested. An independent Super Admin must acknowledge it.'
+                if action == 'request'
+                else 'Decision recorded. Independent runtime admission remains required; no worker dispatch is authorized.'
+            ),
         )
     return redirect(
         url_for('platform_operations.infrastructure_automation_hosts.runtime_preparation', connection_id=connection_id)
