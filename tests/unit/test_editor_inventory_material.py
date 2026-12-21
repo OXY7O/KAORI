@@ -163,3 +163,64 @@ def test_installer_custody_is_durable_before_commit_and_never_reissues(case, tmp
         'unknown_commit': ['transaction', 'commit'],
         'invalid_role': [],
     }[case]
+
+@pytest.mark.parametrize('case', ['valid', 'wrong_scope', 'wrong_db', 'exists', 'write_failure'])
+def test_pending_installer_material(case, tmp_path, monkeypatch):
+    from app.infrastructure_automation.kubernetes.inventory_publication_handoff import PublisherScope
+    from app.infrastructure_automation.kubernetes.inventory_store import LocalInventoryStoreIntent
+    from scripts.devcontainer import inventory_editor_launch as launch
+    from scripts.devcontainer.inventory_editor_reviewer_confirmation import PendingReviewerRequest
+
+    assert os.geteuid() == 0
+    project = 'kaori-dev-fresh-vscode-' + 'e' * 16
+    root = tmp_path / project / 'inventory-publisher' / ('a' * 64)
+    root.mkdir(parents=True)
+    cluster = INTENT.cluster
+    scope = PublisherScope(cluster, 2, 1, 1000, 1201)
+    intent = LocalInventoryStoreIntent(2, 9 if case == 'wrong_scope' else 1, cluster, 'kaori-automation',
+                                       '10.233.64.0/18', '10.233.0.0/18')
+    pending = PendingReviewerRequest(intent, 10, 11, 42, 'b' * 64)
+    role = 'kaori_runtime' if case == 'wrong_db' else 'kaori_inventory_reviewer'
+    envelope = json.dumps({'version': 4, 'material': {
+        'schema': 'kaori.inventory.editor_reviewer_database.v1',
+        'DATABASE_URL': f'postgresql://{role}:fixture-only@db/kaori'
+                        '?sslmode=verify-full&sslrootcert=/run/kaori/postgres-ca.crt',
+    }}).encode()
+    dest = root / 'editor-pending-review'
+    if case == 'exists':
+        dest.mkdir()
+        (dest / 'preserve').touch()
+    if case == 'write_failure':
+        def fail(*args):
+            raise OSError('simulated write failure')
+        monkeypatch.setattr(material, '_write', fail)
+
+    def stage():
+        material.stage_pending_review_material(root, project=project, scope=scope, pending=pending,
+                                               database_version=4, reviewer_db=envelope)
+
+    if case != 'valid':
+        with pytest.raises(OSError if case == 'write_failure' else ValueError):
+            stage()
+        assert sorted(p.name for p in root.iterdir()) == (['editor-pending-review'] if case == 'exists' else [])
+        if case == 'exists':
+            assert (dest / 'preserve').exists()
+        return
+    stage()
+    expectations = {
+        'config/pending.json': (0, 0, 0o444),
+        'reviewer-postgresql-runtime.json': (1202, 1202, 0o600),
+        'decision-channel': (1202, 1203, 0o2710),
+    }
+    for name, expected in expectations.items():
+        info = (dest / name).stat()
+        assert (info.st_uid, info.st_gid, info.st_mode & 0o7777) == expected
+    assert sorted(p.name for p in dest.iterdir()) == ['config', 'decision-channel', 'reviewer-postgresql-runtime.json']
+    monkeypatch.setattr(launch, 'CONFIG', dest / 'config')
+    monkeypatch.setattr(launch, 'publisher_scope', lambda: scope)
+    monkeypatch.setenv('KAORI_LOCAL_INVENTORY_WRITER_TARGET', project)
+    monkeypatch.setenv('KAORI_LOCAL_INVENTORY_PROVIDER_ID', '1')
+    monkeypatch.setenv('KAORI_LOCAL_INVENTORY_KV_MOUNT', 'kaori-automation')
+    fs = os.fstatvfs
+    monkeypatch.setattr(os, 'fstatvfs', lambda fd: SimpleNamespace(f_flag=fs(fd).f_flag | os.ST_RDONLY))
+    assert launch.read_pending_decision() == pending
