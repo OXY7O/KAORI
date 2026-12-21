@@ -1065,7 +1065,7 @@ def runtime_preparation(connection_id: int) -> ResponseReturnValue:
             status='success',
             title='Runtime preparation recorded',
             message=(
-                'Runtime review requested. An independent Super Admin must acknowledge it.'
+                'Runtime review requested. An independent Super Admin can open the request in Work Inbox.'
                 if action == 'request'
                 else 'Decision recorded. Independent runtime admission remains required; no worker dispatch is authorized.'
             ),

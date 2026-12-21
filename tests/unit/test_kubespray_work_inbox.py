@@ -212,3 +212,124 @@ def test_source_only_grant_approval_denies_non_super_before_policy_read(monkeypa
     assert grants._review_credential_grant_approval(
         policy_id='draft', approver_user_id=9, expected_revision=1, now=datetime.now(UTC), source_only=True
     ) is None
+
+
+@pytest.mark.parametrize(
+    'case, expected',
+    [
+        ('pending', 1),
+        ('self', 0),
+        ('expired', 0),
+        ('acknowledged', 0),
+        ('revoked', 0),
+        ('tampered', 0),
+        ('source_changed', 0),
+        ('maker_permissions_lost', 0),
+        ('connection_unqualified', 0),
+    ],
+)
+def test_runtime_inbox_projects_only_pending_recorded_requests(monkeypatch, case, expected):
+    from datetime import UTC, datetime, timedelta
+
+    from app.infrastructure_automation import remote_activation_request as ledger
+    from app.infrastructure_automation import runtime_review_inbox as inbox
+
+    app = Flask(__name__)
+    app.add_url_rule(
+        '/runtime/<int:connection_id>',
+        'platform_operations.infrastructure_automation_hosts.runtime_preparation',
+        lambda connection_id: str(connection_id),
+    )
+    now = datetime.now(UTC)
+    expiry = now + timedelta(minutes=3)
+    if case == 'expired':
+        expiry = now - timedelta(minutes=1)
+    maker_id = 9 if case == 'self' else 7
+    role = Obj(is_active=True, permission_keys=lambda: ledger._PERMISSIONS)
+    maker = Obj(id=maker_id, is_active=True, role_record=role)
+    viewer = Obj(id=9, is_active=True, role_record=role)
+    intent = ledger.SourceOnlyActivationIntent(
+        31,
+        maker_id,
+        ledger.SOURCE_CANDIDATE_SHA,
+        'sha256:' + 'a' * 64,
+        'b' * 64,
+        'c' * 64,
+        'd' * 64,
+        expiry,
+    )
+    record = ledger._record(intent, issued_at=now - timedelta(minutes=2), expires_at=expiry)
+    row = Obj(action=ledger._ACTION, actor_user_id=maker_id, target_id='31', metadata_json=record)
+    connection = Obj(
+        id=31,
+        name='Lab',
+        eligible=case != 'connection_unqualified',
+        metadata_json={
+            'source_sha': intent.source_sha if case != 'source_changed' else '0' * 40,
+            'execution_environment_digest': intent.ee_digest,
+        },
+    )
+    acknowledgement = None
+    if case in ('acknowledged', 'revoked'):
+        ack = ledger._ack_record(record, checker_id=9, acknowledged_at=now)
+        if case == 'revoked':
+            ack = ledger._revocation_record(ack, actor_id=9, now=now)
+        acknowledgement = Obj(
+            action=ledger._ACK_REVOKE if case == 'revoked' else ledger._ACK_ACTION,
+            actor_user_id=9,
+            metadata_json=ack,
+        )
+    if case == 'tampered':
+        row.metadata_json = {**record, 'mutation_authorized': True}
+    if case == 'maker_permissions_lost':
+        maker.role_record = Obj(is_active=True, permission_keys=lambda: set())
+    monkeypatch.setattr(inbox, 'db', Obj(session=Obj(get=lambda *_: viewer)))
+    monkeypatch.setattr(ledger, 'review_enabled', lambda: True)
+    monkeypatch.setattr(inbox, 'is_local_super_checker', lambda _: True)
+    monkeypatch.setattr(inbox, 'is_source_only_inventory_preparation', lambda item: item.eligible)
+    monkeypatch.setattr(inbox, '_candidate_requests', lambda *_: [(row, connection, maker, acknowledgement)])
+    with app.test_request_context():
+        result = inbox.get_runtime_review_work_inbox(user_id=9)
+    assert result['pending_count'] == expected
+    assert result['total_count'] == expected
+    if expected:
+        assert result['items'] == [
+            {'connection_name': 'Lab', 'expires_at': expiry.isoformat(), 'action_url': '/runtime/31'}
+        ]
+    else:
+        assert result['items'] == []
+
+
+@pytest.mark.parametrize(
+    'enabled, super_checker, permissions', [(False, True, True), (True, False, True), (True, True, False)]
+)
+def test_runtime_inbox_denies_before_loading_requests(monkeypatch, enabled, super_checker, permissions):
+    from app.infrastructure_automation import remote_activation_request as ledger
+    from app.infrastructure_automation import runtime_review_inbox as inbox
+
+    monkeypatch.setattr(ledger, 'review_enabled', lambda: enabled)
+    monkeypatch.setattr(inbox, 'db', Obj(session=Obj(get=lambda *_: Obj())))
+    monkeypatch.setattr(inbox, 'is_local_super_checker', lambda _: super_checker)
+    monkeypatch.setattr(inbox, '_runtime_permissions', lambda _: permissions)
+    monkeypatch.setattr(inbox, '_candidate_requests', lambda *_: pytest.fail('Unauthorized reader'))
+    assert inbox.get_runtime_review_work_inbox(user_id=9)['items'] == []
+
+
+def test_runtime_inbox_candidate_query_is_bounded_and_nonlocking(monkeypatch):
+    from datetime import UTC, datetime
+
+    from sqlalchemy.dialects import postgresql
+
+    from app.infrastructure_automation import runtime_review_inbox as inbox
+
+    def execute(statement):
+        sql = str(statement.compile(dialect=postgresql.dialect(), compile_kwargs={'literal_binds': True})).lower()
+        assert 'for update' not in sql
+        assert 'limit 33' in sql
+        assert sql.count('max(') == 2
+        assert 'automation_remote_activation_request' in sql
+        assert 'automation_remote_activation_acknowledgement' in sql
+        return Obj(all=lambda: [])
+
+    monkeypatch.setattr(inbox, 'db', Obj(session=Obj(execute=execute)))
+    assert inbox._candidate_requests(9, datetime.now(UTC)) == []
