@@ -15,6 +15,7 @@ import re
 import secrets
 import stat
 import sys
+from collections.abc import Callable
 from contextlib import redirect_stdout
 from dataclasses import asdict
 from datetime import UTC, datetime, timedelta
@@ -25,7 +26,10 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey,
 from cryptography.hazmat.primitives.serialization import load_pem_private_key
 
 from app.access.scope_policy import CredentialIssuerScope
-from app.common.credential_version_proof import canonical_statement, verify_statement
+from app.common.credential_version_proof import (
+    ProviderCredentialVersionSelector, canonical_statement, verify_statement,
+)
+from app.secrets_pki import issuer_authority
 from app.secrets_pki.issuer_authority import _DEPLOYMENT_SCHEMA, _deployment_fields, _utc_time, inspect_signed_authority
 
 _LIMIT = 16384
@@ -177,6 +181,35 @@ def _read_public_install_file(directory_fd: int, name: str, limit: int) -> bytes
     return data
 
 
+def _write_once_public_receipt(
+    directory_fd: int, name: str, signed: bytes, verify_context: Callable[[], None]
+) -> bytes:
+    try:
+        previous = _read_public_install_file(directory_fd, name, _LIMIT)
+    except FileNotFoundError:
+        previous = None
+    if previous is None:
+        staging = '.issuer-receipt-' + secrets.token_hex(16)
+        fd = os.open(
+            staging, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o400, dir_fd=directory_fd,
+        )
+        try:
+            with os.fdopen(fd, 'wb') as dest:
+                dest.write(signed)
+                dest.flush()
+                os.fchmod(dest.fileno(), 0o444)
+                os.fsync(dest.fileno())
+            verify_context()
+            try:
+                os.link(staging, name, src_dir_fd=directory_fd, dst_dir_fd=directory_fd, follow_symlinks=False)
+                os.fsync(directory_fd)
+            except FileExistsError:
+                pass  # Re-read below; never replace a concurrent publication.
+        finally:
+            os.unlink(staging, dir_fd=directory_fd)
+    return _read_public_install_file(directory_fd, name, _LIMIT)
+
+
 def install_signed_deployment_evidence(signed: bytes, approved: bytes, directory: Path, *, now: datetime) -> str:
     """Installer-only write to the separate authority volume; never call from web or worker."""
     payload, _, _ = _prepare(approved, now)
@@ -195,37 +228,77 @@ def install_signed_deployment_evidence(signed: bytes, approved: bytes, directory
         verified = inspect_signed_authority(signed, pin, schema=_DEPLOYMENT_SCHEMA, now=now)
         if verified is None or signed.strip() != signed or canonical_statement(verified[0]) != approved:
             raise ValueError('Signed deployment evidence does not match current approved bytes.')
-        try:
-            previous = _read_public_install_file(directory_fd, name, _LIMIT)
-        except FileNotFoundError:
-            previous = None
-        if previous is None:
-            staging = '.deployment-receipt-' + secrets.token_hex(16)
-            fd = os.open(
-                staging, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o400, dir_fd=directory_fd,
-            )
-            try:
-                with os.fdopen(fd, 'wb') as dest:
-                    dest.write(signed)
-                    dest.flush()
-                    os.fchmod(dest.fileno(), 0o444)
-                    os.fsync(dest.fileno())
-                if _read_public_install_file(directory_fd, 'root.pub', 66) != pin:
-                    raise ValueError('Issuer pin changed before receipt installation.')
-                try:
-                    os.link(staging, name, src_dir_fd=directory_fd, dst_dir_fd=directory_fd, follow_symlinks=False)
-                    os.fsync(directory_fd)
-                except FileExistsError:
-                    pass  # Re-read below; never replace a concurrent publication.
-            finally:
-                os.unlink(staging, dir_fd=directory_fd)
-        actual = _read_public_install_file(directory_fd, name, _LIMIT)
+        def verify_context() -> None:
+            if _read_public_install_file(directory_fd, 'root.pub', 66) != pin:
+                raise ValueError('Issuer pin changed before receipt installation.')
+
+        actual = _write_once_public_receipt(directory_fd, name, signed, verify_context)
         if (
             actual != signed or _read_public_install_file(directory_fd, 'root.pub', 66) != pin
             or inspect_signed_authority(actual, pin, schema=_DEPLOYMENT_SCHEMA, now=now) != verified
         ):
             raise ValueError('Installed issuer receipt differs; preserve existing evidence.')
         return verified[3]
+    finally:
+        os.close(directory_fd)
+
+
+def install_openbao_credential_evidence(
+    directory: Path,
+    *,
+    selector: ProviderCredentialVersionSelector,
+    deployment: issuer_authority.DeploymentAuthority,
+    verification_key: Ed25519PublicKey,
+    payload: bytes,
+    independent_signature: bytes,
+    issued_at: datetime,
+    expires_at: datetime,
+    now: datetime,
+) -> str:
+    """Installer-only first publication; conflicting files are never replaced."""
+    from app.secrets_pki.credential_evidence_publication import finalize_openbao_credential_evidence
+
+    if os.geteuid() != 0:
+        raise ValueError('The isolated installer must own authority files.')
+
+    def finalize() -> tuple[str, bytes] | None:
+        return finalize_openbao_credential_evidence(
+            selector, deployment=deployment, verification_key=verification_key,
+            payload=payload, independent_signature=independent_signature,
+            issued_at=issued_at, expires_at=expires_at, now=now,
+        )
+
+    artifact = finalize()
+    if artifact is None:
+        raise ValueError('Signed credential evidence is unavailable or unqualified.')
+    name, signed = artifact
+    directory_fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        info = os.fstat(directory_fd)
+        if info.st_uid != os.geteuid() or info.st_mode & 0o022:
+            raise ValueError('Issuer authority directory is not qualified.')
+        pin = _read_public_install_file(directory_fd, 'root.pub', 66)
+
+        def verify_context() -> None:
+            deployment_name = f'deployment-{deployment.scope.deployment_ref}.json'
+            current_pin = _read_public_install_file(directory_fd, 'root.pub', 66)
+            deployed = _read_public_install_file(directory_fd, deployment_name, _LIMIT)
+            if (
+                current_pin != pin
+                or not hmac.compare_digest(sha256(deployed.strip()).hexdigest(), deployment.evidence_ref)
+                or inspect_signed_authority(
+                    signed, pin, schema='kaori.secrets.typed_credential_evidence.v1', now=now,
+                ) is None
+                or finalize() != artifact
+            ):
+                raise ValueError('Issuer authority changed during credential evidence installation.')
+
+        verify_context()
+        actual = _write_once_public_receipt(directory_fd, name, signed, verify_context)
+        verify_context()
+        if actual != signed:
+            raise ValueError('Existing credential evidence differs; preserve existing evidence.')
+        return sha256(actual).hexdigest()
     finally:
         os.close(directory_fd)
 

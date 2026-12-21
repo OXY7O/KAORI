@@ -184,6 +184,22 @@ evidence contract, not a new general signing or secret-inspection API; the
 provider-owned producer and actual native schema inspection require review/UAT.
 Removal, expiry, identity/version/issuer drift deny. No raw secret is read.
 
+The OpenBao publication candidate can prepare the canonical independent
+attestation payload after verifying the exact-version Transit signature,
+then verify the detached independent signature and assemble the existing
+consumer-compatible artifact. It takes no raw credential, token, private
+key or output path. The publisher must still obtain the latest enrolled
+issuer revision from the canonical store, perform a fresh provider-owned
+exact-version inspection, and install the resulting public artifact through
+the existing independent authority workflow. The private Transit adapter
+uses the pinned OpenBao deployment and key version, performs exact native
+readback with a separate inspection token, and rejects extra signing-token
+policies. Finalization checks that the latest issuer is still active and
+verifies the detached independent signature against the existing public pin.
+Provider-owned ACL provisioning, both signing decisions and authority
+installation remain separate. There is no live caller or automatic mount
+write in this candidate.
+
 `review_credential_grant_approval` additionally locks the current policy,
 latest draft revision, maker/checker/principal explicit permissions and target.
 The approver is distinct from both maker and principal; proof must cover the

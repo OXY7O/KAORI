@@ -206,15 +206,21 @@ def test_publisher_installs_only_exact_signed_evidence_and_reads_it_back(tmp_pat
         issuer_receipt.install_signed_deployment_evidence(signed, statement, tmp_path, now=now)
 
 
-def test_receipt_publication_on_real_read_only_runtime_mount():
+def test_receipt_publication_on_real_read_only_runtime_mount(monkeypatch):
     import os
     from pathlib import Path
 
     import pytest
 
-    from app.common.credential_version_proof import canonical_statement
-    from app.secrets_pki.issuer_authority import resolve_deployment_authority
-    from scripts.devcontainer.issuer_receipt import install_signed_deployment_evidence
+    from app.common.credential_version_proof import (
+        CredentialVersionSelector, ProviderCredentialVersionSelector, canonical_statement,
+        provider_credential_version_statement,
+    )
+    from app.secrets_pki import credential_evidence_publication
+    from app.secrets_pki.issuer_authority import resolve_deployment_authority, resolve_typed_credential_evidence
+    from scripts.devcontainer.issuer_receipt import (
+        install_openbao_credential_evidence, install_signed_deployment_evidence,
+    )
 
     if os.getenv('KAORI_TEST_ISOLATED_ISSUER_PUBLICATION') != '1':
         pytest.skip('requires disposable dual-mount issuer volume')
@@ -224,7 +230,8 @@ def test_receipt_publication_on_real_read_only_runtime_mount():
     assert not os.statvfs(publisher).f_flag & os.ST_RDONLY
     assert not list(publisher.iterdir())
     signing = Ed25519PrivateKey.generate()
-    digest = sha256(Ed25519PrivateKey.generate().public_key().public_bytes_raw()).hexdigest()
+    issuer = Ed25519PrivateKey.generate()
+    digest = sha256(issuer.public_key().public_bytes_raw()).hexdigest()
     transit = TransitIssuerBinding(
         'openbao', 'https://secret-store:8200', '00000000-0000-0000-0000-000000000011',
         '', 'kaori-x300-issuer', 'kubespray-issuer', 1, digest,
@@ -246,6 +253,35 @@ def test_receipt_publication_on_real_read_only_runtime_mount():
     receipt = install_signed_deployment_evidence(signed, statement, publisher, now=now)
     installed = resolve_deployment_authority(scope, now=now)
     assert installed is not None and installed.evidence_ref == receipt
+    selector = ProviderCredentialVersionSelector(
+        'openbao', scope.deployment_ref, 1, '11111111-2222-4333-8444-555555555555', 1,
+        CredentialVersionSelector(scope.instance_id, '', scope.mount, 'a' * 64, 1, now.isoformat()),
+    )
+    ref = 'b' * 64
+    monkeypatch.setattr(credential_evidence_publication, '_current_publication_issuer', lambda *a, **k: ref)
+    expires = now + timedelta(minutes=1)
+    version_statement = provider_credential_version_statement(selector, issued_at=now, expires_at=expires)
+    assert version_statement is not None
+    proof_args = dict(
+        deployment=installed, verification_key=issuer.public_key(), issued_at=now, expires_at=expires, now=now,
+    )
+    credential_payload = credential_evidence_publication.prepare_credential_evidence_payload(
+        selector, issuer_evidence_ref=ref, issuer_signature=issuer.sign(version_statement), **proof_args,
+    )
+    assert credential_payload is not None
+    credential_ref = install_openbao_credential_evidence(
+        publisher, selector=selector, payload=credential_payload,
+        independent_signature=signing.sign(credential_payload), **proof_args,
+    )
+    proof = resolve_typed_credential_evidence(
+        selector, deployment=installed, issuer_evidence_ref=ref, verification_key=issuer.public_key(), now=now,
+    )
+    assert proof is not None and proof.evidence_ref == credential_ref
+    assert resolve_typed_credential_evidence(
+        selector, deployment=installed, issuer_evidence_ref=ref,
+        verification_key=issuer.public_key(), now=expires,
+    ) is None
+
     assert resolve_deployment_authority(scope, now=now + timedelta(minutes=3)) is None
     with pytest.raises(OSError):
         (runtime / 'cannot-write').write_text('denied')

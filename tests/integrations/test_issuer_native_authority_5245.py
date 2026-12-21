@@ -254,7 +254,7 @@ def typed_evidence(authority_files):
         2,
         '11111111-2222-4333-8444-555555555555',
         7,
-        CredentialVersionSelector(1, '', 'kv', 'a' * 64, 2, (_NOW - timedelta(days=1)).isoformat()),
+        CredentialVersionSelector(1, '', 'kv', sha256(b'fixture/ssh').hexdigest(), 2, (_NOW - timedelta(days=1)).isoformat()),
     )
     issued, expires = _NOW, _NOW + timedelta(minutes=3)
     statement = provider_credential_version_statement(selector, issued_at=issued, expires_at=expires)
@@ -286,6 +286,224 @@ def _resolve_typed(fixture, *, selector=None, now=_NOW, issuer_ref='e' * 64):
         verification_key=_ISSUER.public_key(),
         now=now,
     )
+
+
+@pytest.mark.parametrize('state', ['active', 'revoked', 'newer', 'wrong_checker'])
+def test_publication_issuer_uses_latest_native_revision(typed_evidence, monkeypatch, state):
+    from contextlib import nullcontext
+    from types import SimpleNamespace
+
+    from app.secrets_pki import credential_evidence_publication as publication
+
+    _, selector, deployment, _, expected = typed_evidence
+    scope = deployment.scope
+    source = SimpleNamespace(
+        id=scope.instance_id, integration_type='secrets_pki', provider_key='openbao',
+        enabled=True, lifecycle_status='active', readiness_status='ready',
+    )
+    row = SimpleNamespace(
+        integration_instance_id=scope.instance_id, provider_key='openbao',
+        provider_namespace=scope.provider_namespace, mount=scope.mount,
+        deployment_ref=scope.deployment_ref, revision_number=selector.issuer_revision + (state == 'newer'),
+        lifecycle_status='revoked' if state == 'revoked' else 'active',
+        algorithm='ed25519', public_key_hex=_PUBLIC.hex(), key_sha256=_KEY_DIGEST,
+        requested_by_user_id=1, approved_by_user_id=3 if state == 'wrong_checker' else 2,
+        recorded_by_user_id=3 if state == 'wrong_checker' else 2,
+        evidence_ref=expected['issuer_evidence_ref'],
+        approved_at=_NOW - timedelta(minutes=1), recorded_at=_NOW - timedelta(minutes=1),
+        effective_from=_NOW - timedelta(minutes=1), effective_until=_NOW + timedelta(minutes=4),
+    )
+    monkeypatch.setattr(publication, 'db', SimpleNamespace(engine=object()))
+    monkeypatch.setattr(publication, 'Session', lambda *args, **kwargs: nullcontext())
+    monkeypatch.setattr(publication, '_latest_issuer', lambda *args: (row, source))
+    ref = publication._current_publication_issuer(
+        selector, deployment, issued_at=_NOW, expires_at=_NOW + timedelta(minutes=3), now=_NOW
+    )
+    assert ref == (expected['issuer_evidence_ref'] if state == 'active' else None)
+
+
+def test_openbao_transit_returns_only_scoped_exact_version_signature(typed_evidence, monkeypatch):
+    from app.secrets_pki import credential_evidence_publication as publication
+
+    files, selector, deployment, _, expected = typed_evidence
+    calls = []
+    policies = [publication._publication_policy(deployment)]
+    from cryptography.hazmat.primitives import serialization
+
+    key = Ed25519PrivateKey.generate().private_bytes(
+        serialization.Encoding.PEM, serialization.PrivateFormat.OpenSSH, serialization.NoEncryption()
+    ).decode('ascii')
+    created = selector.credential.provider_created_time
+    metadata = {'created_time': created, 'deletion_time': '', 'destroyed': False}
+    payload = {'schema': 'kaori.secrets.kv2.ssh_private_key.v1', 'username': 'fixture', 'private_key': key}
+
+
+    class Transport:
+        def _request(self, path, **kwargs):
+            calls.append((path, kwargs))
+            if path == '/v1/kv/metadata/fixture/ssh':
+                assert kwargs['token'] == 'fixture-inspection'
+                return 200, {'data': {
+                    'current_version': 2, 'oldest_version': 2, 'max_versions': 10,
+                    'cas_required': True, 'versions': {'2': metadata},
+                }}
+            if path == '/v1/kv/data/fixture/ssh':
+                assert kwargs == {'token': 'fixture-inspection', 'kv2_version': 2}
+                return 200, {'data': {'metadata': metadata | {'version': 2}, 'data': payload}}
+            if path == '/v1/auth/token/lookup-self':
+                return 200, {'data': {
+                    'policies': policies,
+                    'identity_policies': [], 'ttl': 30, 'renewable': False,
+                }}
+            if path == '/v1/sys/capabilities-self':
+                return 200, {
+                    'transit/keys/issuer': ['read'],
+                    'transit/sign/issuer': ['update'],
+                }
+            if path == '/v1/transit/keys/issuer':
+                return 200, {'data': _metadata()}
+            assert path == '/v1/transit/sign/issuer'
+            assert kwargs['method'] == 'POST'
+            sign_payload = kwargs['payload']
+            assert sign_payload['key_version'] == 1
+            assert base64.b64decode(sign_payload['input']) == provider_credential_version_statement(
+                selector, issued_at=_NOW, expires_at=_NOW + timedelta(minutes=3)
+            )
+            return 200, {'data': {'signature': 'vault:v1:' + base64.b64encode(
+                bytes.fromhex(expected['issuer_signature'])
+            ).decode('ascii')}}
+
+    issuer_refs = [expected['issuer_evidence_ref']]
+    monkeypatch.setattr(publication, '_current_publication_issuer', lambda *args, **kwargs: issuer_refs[-1])
+    monkeypatch.setattr(publication, '_transport', lambda *args, **kwargs: Transport())
+    monkeypatch.setattr(publication, '_active_cluster', lambda *args: None)
+    monkeypatch.setattr(publication, '_qualify_token', lambda *args, **kwargs: None, raising=False)
+    args = dict(
+        deployment=deployment,
+        token='fixture-token', inspection_token='fixture-inspection', credential_path='fixture/ssh',
+        issued_at=_NOW, expires_at=_NOW + timedelta(minutes=3),
+    )
+    prepared = publication._prepare_with_openbao_transit(selector, **args, clock=lambda: _NOW)
+    assert prepared == canonical_statement(expected)
+    name = issuer_authority.credential_evidence_name(selector)
+    original = files.pop(name)
+    finish = dict(
+        deployment=deployment, verification_key=_ISSUER.public_key(),
+        issued_at=_NOW, expires_at=_NOW + timedelta(minutes=3), now=_NOW,
+    )
+    artifact = publication.finalize_openbao_credential_evidence(
+        selector, payload=prepared, independent_signature=_ROOT.sign(prepared), **finish
+    )
+    assert artifact == (name, original)
+    files[name] = artifact[1]
+    assert _resolve_typed(typed_evidence) is not None
+    assert publication.finalize_openbao_credential_evidence(
+        selector, payload=prepared, independent_signature=_ISSUER.sign(prepared), **finish
+    ) is None
+    issuer_refs.append(None)
+    assert publication.finalize_openbao_credential_evidence(
+        selector, payload=prepared, independent_signature=_ROOT.sign(prepared), **finish
+    ) is None
+    issuer_refs.pop()
+    assert sum(path == '/v1/transit/sign/issuer' for path, _ in calls) == 1
+    paths = [path for path, _ in calls]
+    assert paths.index('/v1/kv/data/fixture/ssh') < paths.index('/v1/transit/sign/issuer')
+    calls.clear()
+    payload['schema'] = 'wrong'
+    with pytest.raises(publication.SecretProviderError, match='Credential evidence signing'):
+        publication._prepare_with_openbao_transit(selector, **args, clock=lambda: _NOW)
+    assert not any(path == '/v1/transit/sign/issuer' for path, _ in calls)
+    payload['schema'] = 'kaori.secrets.kv2.ssh_private_key.v1'
+
+    calls.clear()
+    policies.append('default')
+    with pytest.raises(publication.SecretProviderError, match='Credential evidence signing'):
+        publication._prepare_with_openbao_transit(selector, **args, clock=lambda: _NOW)
+    assert not any(path == '/v1/transit/sign/issuer' for path, _ in calls)
+    policies.pop()
+    issuer_refs.append(None)
+    calls.clear()
+    with pytest.raises(publication.SecretProviderError, match='Credential evidence signing'):
+        publication._prepare_with_openbao_transit(selector, **args, clock=lambda: _NOW)
+    assert calls == []
+    issuer_refs.pop()
+    files.pop('root.pub')
+    calls.clear()
+    with pytest.raises(publication.SecretProviderError, match='Credential evidence signing'):
+        publication._prepare_with_openbao_transit(selector, **args, clock=lambda: _NOW)
+    assert calls == []
+
+
+def test_install_openbao_credential_evidence_is_idempotent_and_never_overwrites(
+    typed_evidence, tmp_path, monkeypatch
+):
+    from app.secrets_pki import credential_evidence_publication as publication
+    from scripts.devcontainer import issuer_receipt
+
+    files, selector, deployment, name, expected = typed_evidence
+    monkeypatch.setattr(
+        publication, '_current_publication_issuer',
+        lambda *args, **kwargs: expected['issuer_evidence_ref'],
+    )
+    deployment_name = 'deployment-' + deployment.scope.deployment_ref + '.json'
+    for filename in ('root.pub', deployment_name):
+        (tmp_path / filename).write_bytes(files[filename])
+    payload = canonical_statement(expected)
+    args = dict(
+        selector=selector, deployment=deployment, verification_key=_ISSUER.public_key(),
+        payload=payload, independent_signature=_ROOT.sign(payload),
+        issued_at=_NOW, expires_at=_NOW + timedelta(minutes=3), now=_NOW,
+    )
+    with pytest.raises(ValueError):
+        issuer_receipt.install_openbao_credential_evidence(
+            tmp_path, **(args | {'independent_signature': b'x' * 64})
+        )
+    assert not (tmp_path / name).exists()
+    checksum = issuer_receipt.install_openbao_credential_evidence(tmp_path, **args)
+    assert checksum == sha256(files[name]).hexdigest()
+    assert issuer_receipt.install_openbao_credential_evidence(tmp_path, **args) == checksum
+    assert (tmp_path / name).read_bytes() == files[name]
+    assert (tmp_path / name).stat().st_mode & 0o777 == 0o444
+    (tmp_path / name).chmod(0o644)
+    (tmp_path / name).write_bytes(b'previous authority artifact')
+    with pytest.raises(ValueError):
+        issuer_receipt.install_openbao_credential_evidence(tmp_path, **args)
+    assert (tmp_path / name).read_bytes() == b'previous authority artifact'
+
+
+def test_build_typed_evidence_round_trip(typed_evidence):
+    from app.secrets_pki.credential_evidence_publication import (
+        assemble_credential_evidence,
+        prepare_credential_evidence_payload,
+    )
+
+    files, selector, deployment, name, expected = typed_evidence
+    original = files.pop(name)
+    issuer_signature = bytes.fromhex(expected['issuer_signature'])
+    args = dict(
+        deployment=deployment,
+        issuer_evidence_ref=expected['issuer_evidence_ref'],
+        verification_key=_ISSUER.public_key(),
+        issued_at=_NOW,
+        expires_at=_NOW + timedelta(minutes=3),
+        now=_NOW,
+    )
+    assert prepare_credential_evidence_payload(
+        selector, issuer_signature=b'x' * 64, **args
+    ) is None
+    payload = prepare_credential_evidence_payload(
+        selector, issuer_signature=issuer_signature, **args
+    )
+    assert payload == canonical_statement(expected)
+    assert assemble_credential_evidence(
+        selector, issuer_signature=issuer_signature, independent_signature=b'x' * 64, **args
+    ) is None
+    artifact = assemble_credential_evidence(
+        selector, issuer_signature=issuer_signature, independent_signature=_ROOT.sign(payload), **args
+    )
+    assert artifact == (name, original)
+    files[name] = artifact[1]
+    assert _resolve_typed(typed_evidence) is not None
 
 
 def test_exact_typed_evidence_requires_both_signatures_and_current_files(typed_evidence):
