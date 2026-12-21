@@ -863,6 +863,54 @@ def plan_editor_inventory_services(
     }
 
 
+def plan_pending_inventory_reviewer(
+    verified: dict, *, expected_target: str, expected_image: str, db_version: int,
+) -> dict:
+    """Render the proof-only pending reviewer; it neither starts nor grants access."""
+    plan = render_local_activation(
+        verified, expected_target=expected_target, expected_image=expected_image, db_version=db_version,
+    )
+    material = f"inventory-publisher/{plan['enrollment_sha256']}"
+
+    def volume(name: str, target: str, *, readonly: bool = True) -> dict:
+        return {
+            'type': 'volume', 'source': VOLUME_KEY, 'target': target, 'read_only': readonly,
+            'volume': {'nocopy': True, 'subpath': private_subpath(expected_target, f'{material}/{name}')},
+        }
+
+    database_file = '/run/kaori/inventory-database/postgresql-runtime.json'
+    service = {
+        'image': expected_image, 'pull_policy': 'never', 'profiles': ['local-inventory-pending-review'],
+        'user': '1202:1202', 'working_dir': '/workspace/kaori',
+        'entrypoint': ['python', '-B', '-m', 'scripts.devcontainer.inventory_editor_launch', 'pending-decision'],
+        'environment': {
+            'APP_ENV': 'development', 'FLASK_SKIP_DOTENV': '1', 'KAORI_CONFIG_ENV_MODE': 'process',
+            'KAORI_LOCAL_INVENTORY_WRITER_TARGET': expected_target,
+            'KAORI_LOCAL_INVENTORY_PROVIDER_ID': str(plan['scope']['provider_id']),
+            'KAORI_LOCAL_INVENTORY_KV_MOUNT': 'kaori-automation',
+            'DATABASE_URL_SOURCE': 'protected-file', 'DATABASE_OPENBAO_VERSION': str(db_version),
+            'DATABASE_MATERIAL_FILE': database_file,
+        },
+        'volumes': [
+            volume('authority', '/run/kaori/inventory-publication-authority'),
+            volume('trust/postgres-ca.crt', '/run/kaori/postgres-ca.crt'),
+            volume('editor-pending-review/config', '/run/kaori/editor-inventory-review'),
+            volume('editor-pending-review/reviewer-postgresql-runtime.json', database_file),
+            volume('editor-pending-review/decision-channel', '/run/kaori/editor-inventory-decision', readonly=False),
+        ],
+        'networks': ['default'], 'read_only': True, 'tmpfs': ['/tmp:rw,noexec,nosuid,nodev,size=32m'],
+        'cap_drop': ['ALL'], 'security_opt': ['no-new-privileges:true'], 'restart': 'no',
+    }
+    return {
+        'schema': 'kaori.inventory.publisher.pending_reviewer_preview.v1',
+        'enrollment_sha256': plan['enrollment_sha256'],
+        'scope': plan['scope'],
+        'compose': {'services': {'editor-inventory-pending-reviewer': service}},
+        'reviewer_ingress_authorized': False, 'editor_dispatch_authorized': False,
+        'publication_authorized': False, 'execution_authorized': False,
+    }
+
+
 def start_editor_inventory_services(
     command: list[str],
     *,
