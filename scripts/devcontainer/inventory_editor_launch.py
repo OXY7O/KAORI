@@ -12,7 +12,9 @@ from pathlib import Path
 from threading import Event
 
 from flask import Flask
-from sqlalchemy.engine import URL, make_url
+from sqlalchemy import text
+from sqlalchemy.engine import URL, Connection, make_url
+from sqlalchemy.exc import SQLAlchemyError
 
 from app.bootstrap.automation_operations import register_automation_provider_operations
 from app.extensions.db import db
@@ -111,6 +113,49 @@ def qualify_receiver_database_material(payload: object) -> URL:
         raise ValueError('Receiver database material is unqualified.') from None
 
 
+def verify_receiver_privileges(connection: Connection) -> None:
+    """Check effective DB authority, including grants inherited from PUBLIC."""
+    try:
+        eligible = connection.scalar(text("""
+            SELECT EXISTS (
+                SELECT 1 FROM pg_roles r
+                WHERE r.rolname = 'kaori_inventory_receiver'
+                  AND r.rolname = current_user AND r.rolname = session_user
+                  AND r.rolcanlogin AND NOT (r.rolsuper OR r.rolcreaterole OR r.rolcreatedb
+                                           OR r.rolreplication OR r.rolbypassrls)
+                  AND NOT EXISTS (SELECT 1 FROM pg_auth_members m WHERE m.member = r.oid)
+            )
+            AND current_setting('transaction_read_only') = 'on'
+            AND NOT has_database_privilege(current_database(), 'CREATE')
+            AND NOT EXISTS (
+                SELECT 1 FROM pg_namespace n
+                WHERE n.nspname !~ '^pg_' AND n.nspname <> 'information_schema'
+                  AND has_schema_privilege(n.oid, 'CREATE')
+            )
+            AND NOT EXISTS (
+                SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+                WHERE n.nspname !~ '^pg_' AND n.nspname <> 'information_schema'
+                  AND (
+                    CASE WHEN c.relkind = 'S' THEN has_sequence_privilege(c.oid, 'USAGE,UPDATE')
+                    WHEN c.relkind IN ('r', 'p', 'v', 'm', 'f') THEN
+                         has_table_privilege(c.oid, 'INSERT,UPDATE,DELETE,TRUNCATE,TRIGGER')
+                         OR has_any_column_privilege(c.oid, 'INSERT,UPDATE')
+                         OR EXISTS (
+                             SELECT 1 FROM pg_attribute a
+                             WHERE a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped
+                               AND a.attname ~* '(password|secret|token|credential|private_key)'
+                               AND has_column_privilege(c.oid, a.attnum, 'SELECT')
+                         )
+                    ELSE false END
+                  )
+            )
+        """))
+    except SQLAlchemyError:
+        raise ValueError('Receiver database privileges could not be verified.') from None
+    if eligible is not True:
+        raise ValueError('Receiver database privileges are not permitted.')
+
+
 def create_receiver_app() -> Flask:
     material = '/run/kaori/inventory-database/postgresql-runtime.json'
     if (
@@ -133,6 +178,12 @@ def create_receiver_app() -> Flask:
         },
     )
     db.init_app(app)
+    with app.app_context():
+        try:
+            with db.engine.connect() as connection:
+                verify_receiver_privileges(connection)
+        except SQLAlchemyError:
+            raise ValueError('Receiver database privileges could not be verified.') from None
     register_automation_provider_operations(app)
     return app
 
