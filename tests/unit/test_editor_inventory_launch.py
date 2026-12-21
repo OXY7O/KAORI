@@ -113,3 +113,37 @@ def test_receiver_material_requires_dedicated_principal(principal):
     else:
         with pytest.raises(ValueError):
             launch.qualify_receiver_database_material(payload)
+
+
+@pytest.mark.parametrize('deviation', ['none', 'runtime-role', 'reader-role', 'host', 'database', 'ssl', 'ca', 'extra'])
+def test_reviewer_database_envelope_is_dedicated_and_tls_bound(deviation):
+    from sqlalchemy.engine import URL
+
+    from app.security.inventory_reviewer_locks import qualify_reviewer_database_material
+
+    url = URL.create(
+        'postgresql', username='kaori_inventory_reviewer', password='synthetic-only',
+        host='db', port=5432, database='kaori',
+        query={'sslmode': 'verify-full', 'sslrootcert': '/run/kaori/postgres-ca.crt'},
+    )
+    payload = {'schema': 'kaori.inventory.editor_reviewer_database.v1'}
+    if deviation == 'runtime-role':
+        url = url.set(username='kaori_runtime')
+    elif deviation == 'reader-role':
+        url = url.set(username='kaori_inventory_receiver')
+    elif deviation == 'host':
+        url = url.set(host='other')
+    elif deviation == 'database':
+        url = url.set(database='other')
+    elif deviation == 'ssl':
+        url = url.update_query_dict({'sslmode': 'prefer'})
+    elif deviation == 'ca':
+        url = url.update_query_dict({'sslrootcert': '/tmp/fixture.pem'})
+    elif deviation == 'extra':
+        payload['actor'] = 1
+    payload['DATABASE_URL'] = url.render_as_string(hide_password=False)
+    if deviation != 'none':
+        with pytest.raises(ValueError, match='Reviewer database material is unqualified'):
+            qualify_reviewer_database_material(payload)
+    else:
+        assert qualify_reviewer_database_material(payload) == url

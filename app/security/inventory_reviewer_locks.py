@@ -35,3 +35,28 @@ def reviewer_locked_login_policy():
 
 def reviewer_lock_inventory_review(connection_id: int) -> int | None:
     return db.session.scalar(select(getattr(_functions(), AUDIT_FUNCTION)(connection_id)))
+
+
+def qualify_reviewer_database_material(payload: object):
+    """Accept only the dedicated bundled reviewer login with its pinned TLS CA."""
+    from sqlalchemy.engine import make_url
+
+    if (
+        type(payload) is not dict
+        or set(payload) != {'schema', 'DATABASE_URL'}
+        or payload['schema'] != 'kaori.inventory.editor_reviewer_database.v1'
+        or not isinstance(payload['DATABASE_URL'], str)
+    ):
+        raise ValueError('Reviewer database material is unqualified.')
+    try:
+        url = make_url(payload['DATABASE_URL'])
+        if (
+            url.drivername not in ('postgresql', 'postgresql+psycopg2')
+            or url.username != REVIEWER_ROLE or not url.password or url.host != 'db'
+            or url.port not in (5432, None) or url.database != 'kaori'
+            or dict(url.query) != {'sslmode': 'verify-full', 'sslrootcert': '/run/kaori/postgres-ca.crt'}
+        ):
+            raise ValueError()
+        return url
+    except Exception:
+        raise ValueError('Reviewer database material is unqualified.') from None
