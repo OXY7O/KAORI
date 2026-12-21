@@ -237,3 +237,45 @@ def test_installed_pending_decision_role_has_only_protected_receiver(monkeypatch
         with pytest.raises(ValueError):
             launch.run('pending-decision')
         assert not calls
+
+
+@pytest.mark.parametrize('case', ['valid', 'wrong-uid', 'wrong-gid', 'pending-invalid', 'delivery-unavailable'])
+def test_pending_authentication_launcher_requires_separate_process_and_ipc(monkeypatch, case):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    from flask import Flask
+
+    from scripts.devcontainer import inventory_editor_reviewer_session as protected_session
+
+    identity = (1202 if case == 'wrong-uid' else 1203, 1202 if case == 'wrong-gid' else 1203)
+    monkeypatch.setattr(launch.os, 'geteuid', lambda: identity[0])
+    monkeypatch.setattr(launch.os, 'getegid', lambda: identity[1])
+    auth_database = Flask('protected-auth-fixture')
+    pending = SimpleNamespace(checker_id=11, request_event_id=19, request_fingerprint='b' * 64)
+    read = Mock(side_effect=ValueError('unavailable') if case == 'pending-invalid' else None, return_value=pending)
+    monkeypatch.setattr(launch, 'read_pending_decision', read)
+    monkeypatch.setattr(launch, 'create_pending_reviewer_database_app', Mock(side_effect=AssertionError('wrong DB')))
+    deliver = Mock(side_effect=OSError('unavailable') if case == 'delivery-unavailable' else None)
+    monkeypatch.setattr(launch, 'deliver_inventory_decision', deliver, raising=False)
+    app = Flask('isolated-surface')
+    factory = Mock(return_value=app)
+    monkeypatch.setattr(protected_session, 'create_login_enabled_pending_reviewer_app', factory)
+    if case in ('wrong-uid', 'wrong-gid', 'pending-invalid'):
+        with pytest.raises(ValueError):
+            launch.create_pending_authentication_surface(database_app=auth_database, session_key=b't' * 32)
+        factory.assert_not_called()
+        deliver.assert_not_called()
+        return
+    assert launch.create_pending_authentication_surface(database_app=auth_database, session_key=b't' * 32) is app
+    supplied = factory.call_args.kwargs
+    assert supplied['database_app'] is auth_database and supplied['pending'] is pending
+    assert supplied['session_key'] == b't' * 32
+    proof = dict(checker_id=11, session_generation=7, request_event_id=19,
+                 expected_request='b' * 64, proof_handle='q' * 43)
+    if case == 'delivery-unavailable':
+        with pytest.raises(OSError):
+            supplied['handoff_decision'](**proof)
+    else:
+        supplied['handoff_decision'](**proof)
+    deliver.assert_called_once_with(launch.DECISION_CHANNEL, reviewer_uid=1202, authentication_uid=1203, **proof)
