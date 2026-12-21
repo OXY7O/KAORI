@@ -10,6 +10,9 @@ from sqlalchemy import func, select
 from app.extensions.db import db
 
 REVIEWER_ROLE = 'kaori_inventory_reviewer'
+AUTHENTICATION_ROLE = 'kaori_inventory_authentication'
+AUTHENTICATION_SCHEMA = 'kaori_pending_inventory_auth'
+AUTHENTICATION_POLICY_FUNCTION = 'kaori_authentication_lock_login_policy'
 POLICY_FUNCTION = 'kaori_reviewer_lock_login_policy'
 AUDIT_FUNCTION = 'kaori_reviewer_lock_inventory_review'
 
@@ -30,6 +33,18 @@ def _functions():
 
 def reviewer_locked_login_policy():
     boundary = getattr(_functions(), POLICY_FUNCTION)().table_valued('lockout_mode', 'lockout_revision')
+    return db.session.execute(select(boundary.c.lockout_mode, boundary.c.lockout_revision)).one_or_none()
+
+
+def uses_authentication_lock_boundary() -> bool:
+    engine = db.engine
+    return engine.dialect.name == 'postgresql' and engine.url.username == AUTHENTICATION_ROLE
+
+
+def authentication_locked_login_policy():
+    boundary = getattr(getattr(func, AUTHENTICATION_SCHEMA), AUTHENTICATION_POLICY_FUNCTION)().table_valued(
+        'lockout_mode', 'lockout_revision',
+    )
     return db.session.execute(select(boundary.c.lockout_mode, boundary.c.lockout_revision)).one_or_none()
 
 
