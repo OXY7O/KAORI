@@ -279,7 +279,7 @@ def test_default_native_devcontainer_uses_host_lifecycle_and_existing_f5() -> No
     assert config['runServices'] == ['workspace']
     assert config['waitFor'] == 'postStartCommand'
     assert config['updateRemoteUserUID'] is False
-    assert config['forwardPorts'] == [5000]
+    assert config['forwardPorts'] == [5443]
     assert config['dockerComposeFile'] == ['../secrets/devcontainer/compose.vscode-workspace.json']
     portable = read(ROOT / '.devcontainer/initialize-portable.py')
     assert 'CREATE_NEW_CONSOLE' in portable and 'osascript' in portable
