@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
 from flask import render_template
 
 from app import create_app
@@ -529,10 +531,11 @@ def test_automation_overview_reuses_tenant_estate_components():
     assert 'operational_section_card.render(' in template
     assert 'Operational Attention & Activity' not in template
     assert 'data-kaori-automation-oversight' in template
-    assert 'xl:grid-cols-2' in template
-    assert 'Needs Attention' in template
-    assert 'Recent Execution Activity' in template
-    assert 'components/states/_empty_state.html' in template
+    assert 'xl:grid-cols-2' not in template
+    assert 'Needs Attention' not in template
+    assert 'Next Step' in template
+    assert 'Recent Runs' in template
+    assert 'table_ui.table_classes(' in template
     assert 'bg-surface-hover' not in template
     assert 'operational_metric_card' not in template
     assert 'workspace_summary_card' not in template
@@ -601,38 +604,72 @@ def test_planned_capabilities_remain_read_only_after_source_registration():
             assert 'Run Kubespray' not in rendered
 
 
-def test_overview_attention_and_empty_execution_use_independent_cards():
+@pytest.mark.parametrize(
+    ('connections', 'hosts', 'attention', 'expected_title', 'expected_url'),
+    (
+        (1, 3, [], 'Review Kubespray Readiness', '?tab=lifecycle'),
+        (1, 0, [], 'Register Hosts', '?tab=inventory'),
+        (1, 3, [SimpleNamespace(id=11, name='Kubespray Fixture')], 'Validate the Git Source', 'connections/11'),
+        (2, 3, [SimpleNamespace(id=11, name='Kubespray Fixture')], 'Choose a Connection', 'choose_scope=1'),
+    ),
+)
+def test_overview_next_step_uses_visible_scope_and_has_compact_empty_history(
+    connections, hosts, attention, expected_title, expected_url,
+):
+    app = create_app('testing')
+    with app.test_request_context('/platform-operations/infrastructure-automation/'):
+        rendered = render_template(
+            'infrastructure_automation/_overview.html',
+            total_connections=connections,
+            overview={
+                'host_assignments': hosts,
+                'cluster_bindings': 0,
+                'executions': 0,
+                'attention': attention,
+                'recent_jobs': [],
+            },
+        )
+    assert 'Automation Estate' in rendered
+    assert rendered.count('id="automation-next-step"') == 1
+    assert expected_title in rendered
+    assert expected_url in rendered
+    assert 'No runs recorded yet.' in rendered
+    assert 'id="automation-recent-runs"' not in rendered
+    assert 'tab=runs-evidence' not in rendered
+    assert '<form' not in rendered
+    if connections > 1:
+        assert 'connection_id=' not in rendered
+
+
+def test_overview_shows_recorded_run_status_and_scoped_evidence():
     app = create_app('testing')
     with app.test_request_context('/platform-operations/infrastructure-automation/'):
         rendered = render_template(
             'infrastructure_automation/_overview.html',
             total_connections=1,
             overview={
-                'host_assignments': 0,
+                'host_assignments': 3,
                 'cluster_bindings': 0,
-                'executions': 0,
-                'attention': [SimpleNamespace(id=11, name='Kubespray Fixture')],
-                'connections_reviewed': 1,
-                'recent_jobs': [],
+                'executions': 1,
+                'attention': [],
+                'recent_jobs': [
+                    SimpleNamespace(
+                        operation='kubespray_provision',
+                        status='failed',
+                        created_at=datetime(2026, 12, 21, tzinfo=UTC),
+                        plan_public_id='cafebabe-0000-4000-8000-000000000001',
+                        integration_instance_id=11,
+                    ),
+                ],
             },
         )
-    for label in (
-        'Automation Estate',
-        'Needs Attention',
-        'Kubespray Fixture',
-        'Validation Required',
-        'Review Lifecycle',
-        'Recent Execution Activity',
-        'No Automation Executions',
-        'Runs &amp; Evidence',
-        'not a full readiness assessment',
-    ):
-        assert label in rendered
+    assert 'id="automation-recent-runs"' in rendered
+    assert 'Kubespray Provision' in rendered
+    assert 'Failed' in rendered
+    assert 'cafebabe' in rendered
     assert 'connection_id=11' in rendered
     assert 'tab=runs-evidence' in rendered
-    assert 'data-kaori-empty-state' in rendered
-    assert 'Automation Overview' not in rendered
-    assert 'Operational Attention &amp; Activity' not in rendered
+    assert 'No runs recorded yet.' not in rendered
 
 
 def test_overview_restricted_activity_does_not_expose_job_navigation():
@@ -648,7 +685,8 @@ def test_overview_restricted_activity_does_not_expose_job_navigation():
                 'recent_jobs': [SimpleNamespace(operation='hidden_operation')],
             },
         )
-    assert 'Jobs view permission is required.' in rendered
+    assert 'Jobs view permission is required to see recent runs.' in rendered
+    assert 'id="automation-recent-runs"' not in rendered
     assert 'Hidden Operation' not in rendered
     assert 'tab=runs-evidence' not in rendered
 

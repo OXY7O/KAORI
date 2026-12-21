@@ -10,7 +10,7 @@ from __future__ import annotations
 from typing import Any
 
 from sqlalchemy import select
-from sqlalchemy.orm import joinedload
+from sqlalchemy.orm import aliased, joinedload
 
 from app.common.pagination import paginate_query, paginate_sequence
 from app.extensions.db import db
@@ -21,6 +21,7 @@ from app.infrastructure_automation.kubernetes.execution_compatibility import ass
 from app.infrastructure_automation.kubernetes.inventory_document import is_source_only_inventory_preparation
 from app.infrastructure_automation.kubernetes.inventory_receipt import committed_inventory_receipt_review
 from app.infrastructure_automation.kubernetes.plan_currentness import committed_kubespray_plan_currentness
+from app.infrastructure_automation.kubernetes.plan_review import PLAN_OPERATION
 from app.infrastructure_automation.kubernetes.source_policy import committed_source_state
 from app.infrastructure_automation.pilot_access_progress import committed_pilot_access_progress
 from app.infrastructure_automation.remote_review_posture import committed_remote_review_posture
@@ -392,12 +393,26 @@ def build_automation_overview(*, can_jobs: bool, can_inventory: bool) -> dict[st
         for row in recent_connections
         if committed_source_state(row.metadata_json) != 'checked'
     ]
+    plan = aliased(JobExecution)
     recent_jobs = (
         JobExecution.query.filter(
             JobExecution.integration_instance_id.in_(connection_ids),
             JobExecution.integration_type == INTEGRATION_TYPE,
         )
-        .with_entities(JobExecution.operation, JobExecution.status, JobExecution.created_at)
+        .outerjoin(
+            plan,
+            (plan.id == JobExecution.parent_job_id)
+            & (plan.integration_instance_id == JobExecution.integration_instance_id)
+            & (plan.integration_type == INTEGRATION_TYPE)
+            & (plan.operation == PLAN_OPERATION),
+        )
+        .with_entities(
+            JobExecution.operation,
+            JobExecution.status,
+            JobExecution.created_at,
+            JobExecution.integration_instance_id,
+            plan.public_id.label('plan_public_id'),
+        )
         .order_by(JobExecution.created_at.desc(), JobExecution.id.desc())
         .limit(_HISTORY_LIMIT)
         .all()
