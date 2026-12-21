@@ -528,6 +528,63 @@ def install_pending_authentication_checker_views(cursor, *, checker_id: int) -> 
         cursor.execute(sql.SQL('GRANT {} ON TABLE {} TO {}').format(operation, view, role))
 
 
+    # Preserve canonical Local Database ORM loading without granting access
+    # to any other account's roles or to external identity metadata.
+    projections = (
+        ('roles', 'id IN (SELECT role_id FROM {}.users)'),
+        ('role_permissions', 'role_id IN (SELECT id FROM {}.roles)'),
+        ('permissions', 'id IN (SELECT permission_id FROM {}.role_permissions)'),
+    )
+    for name, predicate in projections:
+        view = sql.Identifier(_PENDING_AUTH_SCHEMA, name)
+        cursor.execute(sql.SQL('CREATE VIEW {} WITH (security_barrier = true) AS SELECT * FROM {} WHERE ').format(
+            view, sql.Identifier('public', name),
+        ) + sql.SQL(predicate).format(schema))
+        cursor.execute(sql.SQL('GRANT SELECT ON TABLE {} TO {}').format(view, role))
+    identity_links = sql.Identifier(_PENDING_AUTH_SCHEMA, 'external_identity_links')
+    cursor.execute(sql.SQL('CREATE VIEW {} WITH (security_barrier = true) AS '
+                           'SELECT * FROM public.external_identity_links WHERE false').format(identity_links))
+    cursor.execute(sql.SQL('GRANT SELECT ON TABLE {} TO {}').format(identity_links, role))
+
+    # The canonical MFA and login audit events must commit atomically with
+    # the checker session generation. Returning the ID does not grant access
+    # to audit payloads, and the view cannot record another actor or decision.
+    activity = sql.Identifier(_PENDING_AUTH_SCHEMA, 'notifications')
+    cursor.execute(sql.SQL('''
+        CREATE VIEW {} WITH (security_barrier = true) AS
+        SELECT id, user_id, event_type, category_key, actor_key, actor_label, actor_snapshot_json,
+               status, title, message, detail, action_url, metadata_json, deck_visible, created_at, read_at
+        FROM public.notifications
+        WHERE user_id = {}
+          AND event_type = 'authentication' AND category_key = 'access'
+          AND status = 'success' AND NOT deck_visible AND read_at IS NOT NULL AND action_url IS NULL
+          AND metadata_json->>'target_user_id' = {}
+          AND metadata_json->>'request_path' = '/inventory-review/session'
+          AND metadata_json->>'request_method' = 'POST'
+          AND metadata_json->>'result' = 'success'
+          AND (
+              (metadata_json->>'audit_schema' = 'authentication.v2'
+                AND metadata_json->>'access_action' = 'login'
+                AND metadata_json->>'auth_source' = 'database' AND actor_key = {})
+              OR
+              (metadata_json->>'audit_schema' = 'authentication.security.v1'
+                AND metadata_json->>'access_action' = 'mfa_challenge_verified'
+                AND actor_key = 'unauthenticated')
+          )
+        WITH LOCAL CHECK OPTION
+    ''').format(activity, sql.Literal(checker_id), sql.Literal(str(checker_id)), sql.Literal(f'user:{checker_id}')))
+    cursor.execute(sql.SQL('''
+        GRANT SELECT (id), INSERT (
+            user_id, event_type, category_key, actor_key, actor_label, actor_snapshot_json,
+            status, title, message, detail, action_url, metadata_json, deck_visible, created_at, read_at
+        ) ON TABLE {} TO {}
+    ''').format(activity, role))
+    cursor.execute("SELECT pg_get_serial_sequence('public.notifications', 'id')")
+    sequence = cursor.fetchone()
+    if not sequence or sequence[0] != 'public.notifications_id_seq':
+        fail('Pending Authentication audit sequence is not qualified.')
+    cursor.execute(sql.SQL('GRANT USAGE ON SEQUENCE public.notifications_id_seq TO {}').format(role))
+
     # Only the canonical singleton and the fields used by the existing
     # Authentication models are visible; grant neither UPDATE nor base access.
     policy_view = sql.Identifier(_PENDING_AUTH_SCHEMA, 'authentication_security_policies')
