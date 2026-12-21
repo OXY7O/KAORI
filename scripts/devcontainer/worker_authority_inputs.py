@@ -24,8 +24,9 @@ _MAX_REVIEW_AGE = timedelta(hours=1)
 @dataclass(frozen=True, slots=True, repr=False)
 class WorkerArtifact:
     platform: str
-    index_digest: str
+    index_digest: str | None
     manifest_digest: str
+    config_digest: str | None = None
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -81,8 +82,21 @@ def _valid_artifact(artifact: object) -> bool:
     return (
         type(artifact) is WorkerArtifact
         and _matches(_PLATFORM, artifact.platform)
-        and _matches(_DIGEST, artifact.index_digest)
         and _matches(_DIGEST, artifact.manifest_digest)
+        and (
+            (artifact.index_digest is None and _matches(_DIGEST, artifact.config_digest))
+            or (
+                _matches(_DIGEST, artifact.index_digest)
+                and artifact.index_digest != artifact.manifest_digest
+            )
+        )
+        and (
+            artifact.config_digest is None
+            or (
+                _matches(_DIGEST, artifact.config_digest)
+                and artifact.config_digest not in (artifact.index_digest, artifact.manifest_digest)
+            )
+        )
     )
 
 
