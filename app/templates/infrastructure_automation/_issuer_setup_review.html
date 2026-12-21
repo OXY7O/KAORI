@@ -15,6 +15,12 @@
         <p role="status" class="text-sm text-content-secondary">The previously verified receipt is no longer current. A new review is required.</p>
     {% elif setup.state == 'verified' %}
         <p role="status" class="text-sm text-content-secondary">Receipt verification recorded. Enrollment and Run remain separate.</p>
+        {% if setup.receipt_verified and setup.enrollment_entry_available %}
+            <a href="{{ url_for('platform_operations.infrastructure_automation.issuer_setup', deployment_ref=setup.deployment_ref) }}"
+               class="{{ action_button.classes('primary') }} mt-2">Continue to Issuer Enrollment</a>
+        {% elif setup.receipt_verified %}
+            <p class="mt-1 text-sm text-content-secondary">Enrollment requires the configured Development issuer scope and applicable Access permissions. The verified setup request does not need to be submitted again.</p>
+        {% endif %}
     {% elif setup.state == 'approved' %}
         <p role="status" class="text-sm text-content-secondary">Approved. The deployment operator still needs to sign and install the deployment receipt outside KAORI. After installation, the Super Admin can verify it here and notify the requester.</p>
     {% elif setup.state == 'pending' %}

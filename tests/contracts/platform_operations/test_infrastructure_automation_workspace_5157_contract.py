@@ -810,6 +810,27 @@ def test_issuer_review_explains_stale_checker_session_before_submission():
         assert 'You are still signed in.' not in request
 
 
+def test_verified_issuer_setup_offers_existing_enrollment_only_for_eligible_scope():
+    app = create_app('testing')
+    template = 'infrastructure_automation/_issuer_setup_review.html'
+    setup = {'deployment_ref': 'a' * 64, 'revision': 2, 'state': 'verified', 'receipt_verified': True}
+    with app.test_request_context():
+        for state, verified, available in (
+            ('pending', False, True),
+            ('approved', True, True),
+            ('verified', False, True),
+            ('verified', True, False),
+            ('verified', True, True),
+        ):
+            html = render_template(
+                template,
+                setup={**setup, 'state': state, 'receipt_verified': verified, 'enrollment_entry_available': available},
+                connection_id=2,
+            )
+            assert ('Continue to Issuer Enrollment' in html) == (state == 'verified' and verified and available)
+            assert 'Download Setup Request' not in html
+
+
 def test_host_access_panel_explains_next_blocker():
     app = create_app('testing')
     template = '_pilot_access_progress.html'

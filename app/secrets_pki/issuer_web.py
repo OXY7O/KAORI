@@ -242,6 +242,32 @@ def _configured_deployment_reference() -> str | None:
     return configured[0].deployment_ref if configured is not None else None
 
 
+def issuer_enrollment_entry_available(scope: CredentialIssuerScope) -> bool:
+    """Offer the existing enrollment surface only for the exact configured local scope."""
+    role = current_user.role_record
+    if (
+        not current_user.is_active
+        or role is None
+        or not role.is_active
+        or not local_issuer_workflow_available()
+        or _configured_deployment_reference() != scope.deployment_ref
+    ):
+        return False
+    permissions = set(role.permission_keys())
+    if 'secrets_pki.view' not in permissions:
+        return False
+    authority = resolve_deployment_authority(scope, now=datetime.now(UTC))
+    if authority is None:
+        return False
+    # The route independently locks and rechecks these persisted permissions.
+    # Super Admin's general break-glass flag alone is not issuer enrollment authority.
+    return (
+        _ADMIN <= permissions
+        or (current_user.id == authority.source_owner_id and _REQUEST in permissions)
+        or (current_user.id == authority.checker_id and bool({_APPROVE, _REVOKE} & permissions))
+    )
+
+
 def _can_download_setup() -> bool:
     return all(current_user.has_permission(key) for key in _ADMIN)
 
@@ -367,6 +393,18 @@ def render_issuer_receipt_status(verified: bool) -> ResponseReturnValue:
     return response
 
 
+def _current_projection(authority: DeploymentAuthority, actor_id: int) -> dict[str, Any]:
+    db.session.rollback()
+    try:
+        begin_issuer_transaction()
+        require_local_issuer_preparation(authority.scope)
+        return _projection(authority, actor_id)
+    except IssuerLifecycleDenied:
+        abort(404)
+    finally:
+        db.session.rollback()
+
+
 def issuer_preparation_response() -> ResponseReturnValue:
     if not local_issuer_workflow_available():
         if request.method != 'GET' or not _native_setup_available():
@@ -405,15 +443,7 @@ def issuer_preparation_response() -> ResponseReturnValue:
                 message='The signed deployment receipt is missing or unverified. Download the setup request if available, then have the deployment operator verify the scope and issue the signed evidence.',
             )
         abort(404)
-    db.session.rollback()
-    try:
-        begin_issuer_transaction()
-        require_local_issuer_preparation(authority.scope)
-        projection = _projection(authority, actor_id)
-    except IssuerLifecycleDenied:
-        abort(404)
-    finally:
-        db.session.rollback()
+    projection = _current_projection(authority, actor_id)
     if request.method == 'GET':
         return _page(deployment_ref=authority.scope.deployment_ref, projection=projection)
     if not login_fresh() or not has_recent_kaori_admission(current_user, now=datetime.now(UTC)):
@@ -507,8 +537,14 @@ def issuer_preparation_response() -> ResponseReturnValue:
             )
     except (IssuerLifecycleDenied, ScopedGrantRejected):
         db.session.rollback()
+        # Do not send the operator back to unsigned setup after a rejected
+        # enrollment action. Requalify the current receipt and authorized view.
+        current_authority = resolve_deployment_reference(authority.scope.deployment_ref, now=datetime.now(UTC))
+        if current_authority is None or current_authority.scope != authority.scope:
+            abort(409, description='The deployment receipt is no longer current. Review the existing setup.')
         return _page(
-            deployment_ref=authority.scope.deployment_ref,
+            deployment_ref=current_authority.scope.deployment_ref,
+            projection=_current_projection(current_authority, actor_id),
             message='Issuer action denied. Review independent authority, exact scoped grants and current challenge.',
         ), 409
     response = redirect(
