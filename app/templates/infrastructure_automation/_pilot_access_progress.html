@@ -132,7 +132,6 @@
         </p>
     </div>
 </section>
-
 {% if pilot_access.rows|selectattr("link_host_id", "defined")|list %}
     {% include "infrastructure_automation/_access_reference_dialog.html" %}
 {% endif %}
