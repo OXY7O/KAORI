@@ -7,11 +7,30 @@ Access review remain separate; do not reuse this gate for worker execution.
 from __future__ import annotations
 
 import os
+from typing import TYPE_CHECKING
 
 from flask import current_app, has_app_context
 from sqlalchemy import text
 
 from app.extensions.db import db
+
+if TYPE_CHECKING:
+    from app.models.user import User
+
+
+_CHECKER_PERMISSIONS = {'integrations.manage', 'inventory.view', 'secrets_pki.view', 'roles.manage', 'users.manage'}
+
+
+def is_local_super_checker(user: User | None) -> bool:
+    return bool(
+        user is not None
+        and user.is_active
+        and user.is_super_admin
+        and user.auth_source == 'database'
+        and user.role_record is not None
+        and user.role_record.is_active
+        and _CHECKER_PERMISSIONS.issubset(user.role_record.permission_keys())
+    )
 
 
 class AutomationSecurityReviewDenied(ValueError):

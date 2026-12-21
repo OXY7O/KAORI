@@ -251,6 +251,20 @@ def get_activity_center_context(
     ):
         raise RuntimeError('Kubespray Plan Work Inbox provider returned an invalid projection.')
 
+    credential_provider = current_app.extensions.get('kaori_local_credential_work_inbox')
+    credential_inbox = (
+        credential_provider(user_id=user_id)
+        if callable(credential_provider)
+        else {'items': [], 'pending_count': 0, 'total_count': 0}
+    )
+    if (
+        not isinstance(credential_inbox, dict)
+        or not isinstance(credential_inbox.get('items'), list)
+        or not isinstance(credential_inbox.get('pending_count'), int)
+        or not isinstance(credential_inbox.get('total_count'), int)
+    ):
+        raise RuntimeError('Local Credential Work Inbox provider returned an invalid projection.')
+
     # Actionable work is derived from committed request state; it is not
     # historical notification unread state and does not create another decision.
     notification_inbox_unread_count = inbox_unread_count
@@ -259,12 +273,14 @@ def get_activity_center_context(
         + secret_reveal_inbox['pending_count']
         + secret_reveal_requester_inbox['ready_count']
         + kubespray_inbox['pending_count']
+        + credential_inbox['pending_count']
     )
     inbox_total_count += (
         tenant_approval_inbox['total_count']
         + secret_reveal_inbox['total_count']
         + secret_reveal_requester_inbox['total_count']
         + kubespray_inbox['total_count']
+        + credential_inbox['total_count']
     )
 
     presented_jobs = [present_job_execution(job) for job in active_jobs]
@@ -287,6 +303,7 @@ def get_activity_center_context(
         'inbox_items': inbox_items,
         'tenant_approval_inbox_items': tenant_approval_inbox['items'],
         'kubespray_plan_inbox_items': kubespray_inbox['items'],
+        'local_credential_inbox_items': credential_inbox['items'],
         'secret_reveal_approval_inbox_items': secret_reveal_inbox['items'],
         'secret_reveal_requester_inbox_items': secret_reveal_requester_inbox['items'],
         'active_jobs': presented_jobs,

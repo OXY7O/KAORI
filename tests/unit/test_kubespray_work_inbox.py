@@ -130,3 +130,85 @@ def test_activity_audit_uses_canonical_plan_events_without_other_targets(sqlite_
         )
         is None
     )
+
+
+@pytest.mark.parametrize(
+    ('super_admin', 'source', 'active', 'explicit', 'eligible'),
+    [
+        (True, 'database', True, True, True),
+        (False, 'database', True, True, False),
+        (True, 'ldap', True, True, False),
+        (True, 'database', False, True, False),
+        (True, 'database', True, False, False),
+    ],
+)
+def test_local_credential_checker_requires_explicit_database_super_admin(
+    super_admin, source, active, explicit, eligible
+):
+    from app.infrastructure_automation.security_review import is_local_super_checker
+
+    permissions = {'integrations.manage', 'inventory.view', 'secrets_pki.view', 'roles.manage', 'users.manage'}
+    role = Obj(is_active=True, permission_keys=lambda: permissions if explicit else {'roles.manage'})
+    user = Obj(is_active=active, is_super_admin=super_admin, auth_source=source, role_record=role)
+    assert is_local_super_checker(user) is eligible
+
+
+def test_local_credential_inbox_groups_current_drafts_by_connection(monkeypatch):
+    from app.infrastructure_automation import access_review_inbox as inbox
+
+    app = Flask(__name__)
+    app.add_url_rule(
+        '/access/<int:connection_id>',
+        'platform_operations.infrastructure_automation_hosts.access_checker',
+        lambda connection_id: str(connection_id),
+    )
+    connections = {2: Obj(name='Lab X300', eligible=True), 3: Obj(name='other', eligible=False)}
+    monkeypatch.setattr(inbox, 'db', Obj(session=Obj(get=lambda model, identity: connections.get(identity))))
+    monkeypatch.setattr(inbox, 'local_security_review_enabled', lambda: True)
+    monkeypatch.setattr(inbox, 'is_local_super_checker', lambda _: True)
+    candidates = [(None, Obj(ansible_connection_id=connection_id), None, None, None) for connection_id in (2, 2, 3)]
+    calls = []
+
+    def current(connection_id, checker_id, *, drafts_only):
+        calls.append((connection_id, checker_id, drafts_only))
+        return candidates
+
+    monkeypatch.setattr(inbox, 'checker_candidates', current)
+    monkeypatch.setattr(inbox, 'is_source_only_inventory_preparation', lambda connection: connection.eligible)
+    with app.test_request_context():
+        result = inbox.get_local_credential_work_inbox(user_id=9)
+    assert calls == [(None, 9, True)]
+    assert result == {
+        'items': [{'connection_name': 'Lab X300', 'pending_count': 2, 'action_url': '/access/2'}],
+        'pending_count': 2,
+        'total_count': 2,
+    }
+
+
+def test_local_credential_inbox_denies_before_loading_drafts(monkeypatch):
+    from app.infrastructure_automation import access_review_inbox as inbox
+
+    monkeypatch.setattr(inbox, 'db', Obj(session=Obj(get=lambda *_: None)))
+    monkeypatch.setattr(inbox, 'local_security_review_enabled', lambda: True)
+    monkeypatch.setattr(inbox, 'checker_candidates', lambda *_a, **_kw: pytest.fail('Unauthorized reader'))
+    assert inbox.get_local_credential_work_inbox(user_id=9)['items'] == []
+
+
+def test_source_only_grant_approval_denies_non_super_before_policy_read(monkeypatch):
+    from datetime import UTC, datetime
+
+    from app.infrastructure_automation import credential_grants as grants
+
+    user = Obj(is_active=True, is_super_admin=False, auth_source='database')
+    monkeypatch.setattr(grants, 'lock_explicit_permissions', lambda *_: True)
+    monkeypatch.setattr(
+        grants,
+        'db',
+        Obj(session=Obj(
+            get=lambda *_a, **_kw: user,
+            execute=lambda *_a, **_kw: pytest.fail('Non-super reached policy query'),
+        )),
+    )
+    assert grants._review_credential_grant_approval(
+        policy_id='draft', approver_user_id=9, expected_revision=1, now=datetime.now(UTC), source_only=True
+    ) is None
