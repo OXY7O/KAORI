@@ -662,3 +662,137 @@ def test_receipt_audit_denies_snapshot_isolation_without_durable_unique_constrai
                 cluster_id=cluster.id,
             )
         db.session.rollback()
+
+
+@pytest.mark.parametrize('case', (
+    'success', 'stale_observation', 'expired_receipt', 'wrong_endpoint', 'changed_authority',
+    'changed_plan', 'changed_inventory', 'cancelled', 'cancelled_after_receipt', 'audit_failure',
+))
+def test_first_registration_caller_is_atomic_and_never_completes_run(prepared_claim, monkeypatch, case):
+    from types import SimpleNamespace
+
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from sqlalchemy.orm import Session
+
+    from app.common.credential_version_proof import canonical_statement
+    from app.infrastructure_automation.kubernetes import provision_registration as registration
+    from app.infrastructure_automation.kubernetes.provision_launch_coordinator import CommittedProvisionEvidence
+    from app.infrastructure_automation.kubernetes.provision_source import ProvisionSourceCandidate
+    from app.infrastructure_automation.kubernetes.verification import ExpectedPilotNode
+    from app.infrastructure_automation.kubernetes.verification_evidence import VerificationEvidenceDenied
+    from app.models.cluster import Cluster
+
+    app, current, task_id, permit = prepared_claim
+    with app.app_context():
+        assert db.engine.url.host == '127.0.0.1'
+        with db.session.begin():
+            claim = service._stage_provision_launch_claim(
+                current=current, task_id=task_id, expected_approver=permit.grant.approved_by,
+            )
+        assert claim is not None
+        evidence = CommittedProvisionEvidence(claim, current, permit)
+        nodes = tuple(
+            ExpectedPilotNode(str(uuid4()), f'node-{i}', f'10.99.0.{i + 1}', role)
+            for i, role in enumerate(('control_plane', 'worker', 'worker'))
+        )
+        # This fixture exercises the transaction, not the already separately
+        # tested Plan/inventory rederivation or a real endpoint trust resolver.
+        monkeypatch.setattr(
+            registration, '_current_provision_launch_binding',
+            lambda **_: None if case == 'changed_plan' else (current, permit.grant.approved_by),
+        )
+        monkeypatch.setattr(
+            registration, '_read_bound_plan_inventory',
+            lambda *_, **__: SimpleNamespace(nodes=nodes[::-1] if case == 'changed_inventory' else nodes),
+        )
+        now = datetime.now(UTC)
+        identity = {
+            'runtime': '3' * 64, 'origin': '4' * 64, 'ca': '5' * 64,
+            'namespace': str(uuid4()), 'credential': '6' * 64,
+        }
+        key = Ed25519PrivateKey.generate()
+        expires = now - timedelta(seconds=1) if case == 'expired_receipt' else now + timedelta(minutes=1)
+        statement = canonical_statement({
+            'schema': 'kaori.kubespray.preregistration_identity.v1',
+            'scope': {**identity, 'plan': current.plan_fingerprint, 'run': current.run_public_id,
+                      'claim': claim.fingerprint},
+            'issued_at': (now - timedelta(seconds=2)).isoformat(),
+            'expires_at': expires.isoformat(),
+        })
+        name = f'qa-registration-caller-{uuid4()}'
+        origin = 'https://kubespray-caller.invalid:6443'
+        authority = registration.PreregistrationAuthority(
+            tuple(sorted(identity.items())), key.public_key().public_bytes_raw(), name, 'laboratory',
+            origin if case != 'wrong_endpoint' else 'https://wrong.invalid:6443',
+            f'clusters: [{{cluster: {{server: "{origin}"}}}}]',
+        )
+        observation = registration.PreregistrationObservation(
+            authority, statement, key.sign(statement), nodes, '7' * 64,
+            now - timedelta(minutes=3) if case == 'stale_observation' else now,
+        )
+
+        def requalify(locked_binding):
+            assert locked_binding == current
+            assert db.session().in_transaction()
+            return replace(authority, environment='sandbox') if case == 'changed_authority' else authority
+
+        if case == 'cancelled':
+            with db.session.begin():
+                db.session.execute(
+                    update(JobExecution).where(JobExecution.public_id == current.run_public_id)
+                    .values(cancel_requested_at=now)
+                )
+        if case == 'cancelled_after_receipt':
+            real_read = registration.read_claim_bound_api_identity
+
+            def cancel_after_receipt(*args, **kwargs):
+                receipt = real_read(*args, **kwargs)
+                assert receipt is not None
+                with db.session.begin():
+                    db.session.execute(
+                        update(JobExecution).where(JobExecution.public_id == current.run_public_id)
+                        .values(cancel_requested_at=now)
+                    )
+                return receipt
+
+            monkeypatch.setattr(registration, 'read_claim_bound_api_identity', cancel_after_receipt)
+        if case == 'audit_failure':
+            def fail_audit(**_):
+                raise VerificationEvidenceDenied('synthetic QA failure')
+
+            monkeypatch.setattr(registration, 'stage_preregistration_consumption_audit', fail_audit)
+        kwargs = dict(
+            evidence=evidence, task_id=task_id,
+            provision_source=ProvisionSourceCandidate('c' * 40, 'd' * 64, 'e' * 40, 'f' * 40),
+            observation=observation, read_locked_authority=requalify,
+        )
+        cluster_id = registration._commit_verified_registration(**kwargs)
+        assert (cluster_id is not None) == (case == 'success')
+        assert not db.session().in_transaction()
+        replay_name = f'qa-replay-{uuid4()}'
+        if case == 'success':
+            replay_authority = replace(authority, name=replay_name)
+            replay_kwargs = {**kwargs, 'observation': replace(observation, authority=replay_authority),
+                             'read_locked_authority': lambda _: replay_authority}
+            assert registration._commit_verified_registration(**replay_kwargs) is None
+        with Session(db.engine) as outsider:
+            assert outsider.scalar(select(Cluster).where(Cluster.name == replay_name)) is None
+            clusters = outsider.scalars(select(Cluster).where(Cluster.name == name)).all()
+            audits = outsider.scalars(
+                select(AuditEvent).where(
+                    AuditEvent.target_type == 'job_execution',
+                    AuditEvent.target_id == current.run_public_id,
+                    AuditEvent.action == 'kubespray_preregistration_receipt_consumed',
+                )
+            ).all()
+            assert len(clusters) == len(audits) == int(case == 'success')
+            if case == 'success':
+                assert clusters[0].id == cluster_id == audits[0].metadata_json['cluster_id']
+                assert registration.canonical_pilot_target(
+                    clusters[0].kubernetes_connection, cluster_id=cluster_id,
+                ) is not None
+                assert audits[0].metadata_json['provisioning_verified'] is False
+            run = outsider.scalar(select(JobExecution).where(JobExecution.public_id == current.run_public_id))
+            assert run.status == 'running'
+            assert run.completed_at is None
+            assert run.active_deduplication_key == current.run_public_id
