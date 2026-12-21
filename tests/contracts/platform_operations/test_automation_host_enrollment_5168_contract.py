@@ -443,7 +443,12 @@ def test_registry_retirement_dialog_renders_committed_target_and_revision():
     assert 'name="expected_revision"' in rendered and 'value="committed-revision"' in rendered
     assert 'Retires inventory only; audit retained, host unchanged; re-review Plans.' in rendered
     assert 'Selected Host' in rendered
+    assert rendered.count(f'id="retire-selected-host-{host.id}"') == 1
     assert 'Confirm Retirement' in rendered
+    assert 'data-kaori-exact-confirmation="control-01"' in rendered
+    assert 'Cancel keeps this host in inventory.' in rendered
+    assert rendered.index('data-kaori-host-retirement-confirmation') < rendered.index('type="submit"')
+    assert rendered.index('type="submit"') < rendered.index('aria-label="Host Retirement Actions"')
     assert 'Retirement Impact' in rendered
     assert 'placeholder="Enter host name"' in rendered
     assert 'max-w-3xl' in rendered
@@ -539,7 +544,11 @@ def test_host_form_and_guidance_use_same_header_geometry_and_no_redundant_field_
     assert 'field.errors' in template
     assert "operational_callout.render('Registration Boundary'" in template
     assert "operational_callout.render('Plan Review Required'" in template
-    assert 'detail_ui.evidence_grid(' in retirement
+    assert 'detail_ui.evidence_grid(' not in retirement
+    assert 'detail_ui.inline_detail_shell_classes()' in retirement
+    assert 'detail_ui.header_identity_row()' in retirement
+    assert 'detail_ui.stacked_detail_row(' in retirement
+    assert 'form_action_bar.render(' in retirement
     assert "operational_callout.render('Retirement Impact'" in retirement
 
 

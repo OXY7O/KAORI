@@ -12,8 +12,24 @@
         return dialog instanceof HTMLDialogElement ? dialog : null
     }
 
+    // Optional client-side affordance only; the server still verifies the exact name.
+    const syncExactConfirmation = (container) => {
+        if (!(container instanceof HTMLElement)) return
+        const input = container.querySelector('[data-kaori-exact-confirmation]')
+        const submit = container.querySelector('[data-kaori-exact-confirm-submit]')
+        if (!(input instanceof HTMLInputElement) || !(submit instanceof HTMLButtonElement)) return
+        submit.disabled = input.value !== input.dataset.kaoriExactConfirmation
+    }
+
+    document.addEventListener('input', (event) => {
+        const input = event.target
+        if (!(input instanceof HTMLInputElement) || !input.matches('[data-kaori-exact-confirmation]')) return
+        syncExactConfirmation(input.closest('[data-kaori-host-retirement-confirmation]'))
+    })
+
     const showDialog = (dialog) => {
         if (!(dialog instanceof HTMLDialogElement) || dialog.open) return
+        syncExactConfirmation(dialog.querySelector('[data-kaori-host-retirement-confirmation]'))
         try {
             if (typeof dialog.showModal === 'function') dialog.showModal()
             else dialog.setAttribute('open', '')
@@ -339,6 +355,7 @@
             }
             dialog.querySelectorAll('form').forEach((form) => {
                 form.reset()
+                syncExactConfirmation(form.querySelector('[data-kaori-host-retirement-confirmation]'))
                 syncStorageTrust(form)
                 const retain = form.querySelector('input[name="historical_handling"][value="retain"]')
                 if (retain instanceof HTMLInputElement) retain.dispatchEvent(new Event('change', { bubbles: true }))
