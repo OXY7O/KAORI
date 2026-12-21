@@ -19,16 +19,20 @@ from cryptography.hazmat.primitives.serialization import load_pem_private_key
 from sqlalchemy import create_engine
 from sqlalchemy.exc import SQLAlchemyError
 
-from app.infrastructure_automation.kubernetes.inventory_publication_handoff import PublicationDispatch
+from app.infrastructure_automation.kubernetes.inventory_document import pilot_networks
+from app.infrastructure_automation.kubernetes.inventory_publication_handoff import PublicationDispatch, PublisherScope
+from app.security.inventory_reviewer_locks import qualify_reviewer_database_material
 from app.security.protected_startup_material import _unique_object
 from app.security.runtime_connection_contract import qualify_database_payload
 from scripts.devcontainer.inventory_editor_launch import (
+    AUTHENTICATION_UID,
     REVIEWER_GID,
     REVIEWER_UID,
     qualify_receiver_database_material,
     receiver_request_scope,
     verify_receiver_privileges,
 )
+from scripts.devcontainer.inventory_editor_reviewer_confirmation import PendingReviewerRequest
 from scripts.devcontainer.inventory_editor_reviewer_identity import ReviewerBinding
 from scripts.server_database_boundary import provision_editor_inventory_receiver
 
@@ -160,6 +164,78 @@ def stage_editor_review_material(
             os.fsync(fd)
     finally:
         os.close(fd)
+
+def stage_pending_review_material(
+    enrollment_root: Path,
+    *,
+    project: str,
+    scope: PublisherScope,
+    pending: PendingReviewerRequest,
+    database_version: int,
+    reviewer_db: bytes,
+) -> None:
+    """Stage an independently resolved pending request without starting services.
+
+    Only the protected installer may supply the verified enrollment, original
+    request, and previously provisioned reviewer database envelope. This
+    function does not authenticate a checker or grant publication authority.
+    """
+    intent = pending.intent
+    if (
+        os.geteuid() != 0
+        or not enrollment_root.is_absolute()
+        or enrollment_root.resolve(strict=True) != enrollment_root
+        or not re.fullmatch(r'[a-f0-9]{64}', enrollment_root.name)
+        or enrollment_root.parent.name != 'inventory-publisher'
+        or enrollment_root.parent.parent.name != project
+        or not re.fullmatch(r'kaori-dev-fresh-vscode-[a-f0-9]{16}', project)
+        or (intent.connection_id, intent.provider_id, intent.cluster_id) != (scope.connection, scope.provider_id, scope.cluster)
+        or intent.mount != 'kaori-automation'
+        or {REVIEWER_UID, AUTHENTICATION_UID}.intersection((scope.web_uid, scope.writer_uid))
+        or type(database_version) is not int or not 0 < database_version <= 2_147_483_647
+        or type(reviewer_db) is not bytes or not 0 < len(reviewer_db) <= 32768
+    ):
+        raise ValueError('Pending reviewer installation material is not qualified.')
+    try:
+        envelope = json.loads(reviewer_db, object_pairs_hook=_unique_object)
+        if (
+            type(envelope) is not dict or set(envelope) != {'version', 'material'}
+            or type(envelope['version']) is not int or envelope['version'] != database_version
+        ):
+            raise ValueError()
+        qualify_reviewer_database_material(envelope['material'])
+    except (ValueError, UnicodeError):
+        raise ValueError('Pending reviewer database material is not qualified.') from None
+    pod, service = pilot_networks(intent.pod_cidr, intent.service_cidr)
+    config = json.dumps({
+        'schema': 'kaori.inventory.pending_reviewer.v1', 'project': project, 'cluster': scope.cluster,
+        'connection': scope.connection, 'provider_id': scope.provider_id, 'maker_id': pending.maker_id,
+        'checker_id': pending.checker_id, 'request_event_id': pending.request_event_id,
+        'request_fingerprint': pending.request_fingerprint, 'pod_cidr': str(pod), 'service_cidr': str(service),
+    }, sort_keys=True).encode('ascii')
+    fd = os.open(enrollment_root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        meta = os.fstat(fd)
+        if meta.st_uid != 0 or stat.S_IMODE(meta.st_mode) & 0o022:
+            raise ValueError('Publisher enrollment is not protected.')
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        destination = enrollment_root / 'editor-pending-review'
+        if os.path.lexists(destination):
+            raise ValueError('Preserve the existing pending reviewer installation.')
+        with TemporaryDirectory(prefix='.editor-pending-stage-', dir=enrollment_root) as temp:
+            stage = Path(temp) / 'editor-pending-review'
+            _directory(stage, 0, 0, 0o711)
+            _directory(stage / 'config', 0, 0, 0o755)
+            _directory(stage / 'decision-channel', REVIEWER_UID, AUTHENTICATION_UID, 0o2710)
+            _write(stage / 'config' / 'pending.json', config, 0, 0, 0o444)
+            _write(stage / 'reviewer-postgresql-runtime.json', reviewer_db, REVIEWER_UID, REVIEWER_GID, 0o600)
+            for directory in ('config', 'decision-channel', '.'):
+                _sync_directory(stage / directory)
+            stage.rename(destination)
+            os.fsync(fd)
+    finally:
+        os.close(fd)
+
 
 def _read_prepared_receiver(path: Path) -> bytes:
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
