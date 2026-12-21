@@ -163,13 +163,16 @@ def test_automation_topology_rejects_missing_or_drifted_isolated_worker(old: str
     [
         {'app.infrastructure_automation.tasks.collect_localhost_facts': 'inventory'},
         {'app.infrastructure_automation.tasks.materialize_kubespray_plan_review': 'default'},
+        {'app.infrastructure_automation.tasks.verify_committed_kubespray_inventory_parser': 'default'},
         {'app.kubernetes.cluster.tasks.sync_all_clusters': 'automation'},
     ],
 )
 def test_automation_topology_rejects_wrong_or_unrelated_task_routes(route_change: dict[str, str]) -> None:
     topology = _pilot_topology()
     topology['routes'].update(route_change)
-    assert validate_automation_pilot(**topology)
+    assert 'Automation queue must route exactly the four named Infrastructure Automation tasks.' in (
+        validate_automation_pilot(**topology)
+    )
 
 
 def test_automation_topology_rejects_default_worker_and_beat_activation() -> None:
