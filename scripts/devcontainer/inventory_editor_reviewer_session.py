@@ -5,6 +5,7 @@ from __future__ import annotations
 import hmac
 import ipaddress
 import re
+from collections.abc import Callable
 from datetime import UTC, datetime
 
 from flask import Flask, abort, request, session
@@ -56,6 +57,7 @@ def _load_checker(user_id: int) -> User | None:
 
 def create_authenticated_pending_reviewer_app(
     *, database_app: Flask, pending: PendingReviewerRequest, session_key: bytes,
+    handoff_decision: Callable[..., None] | None = None,
 ) -> Flask:
     """Bind the approved HTTP adapter to the standard Flask session and CSRF.
 
@@ -97,7 +99,9 @@ def create_authenticated_pending_reviewer_app(
                 return None
         return AdmittedChecker(user_id, generation)
 
-    app = create_pending_reviewer_app(database_app=database_app, pending=pending, admit_checker=admit)
+    app = create_pending_reviewer_app(
+        database_app=database_app, pending=pending, admit_checker=admit, handoff_decision=handoff_decision,
+    )
     app.config.update(
         SECRET_KEY=session_key,
         SESSION_COOKIE_NAME=COOKIE_NAME,
@@ -113,10 +117,11 @@ def create_authenticated_pending_reviewer_app(
 
 def create_login_enabled_pending_reviewer_app(
     *, database_app: Flask, pending: PendingReviewerRequest, session_key: bytes,
+    handoff_decision: Callable[..., None] | None = None,
 ) -> Flask:
     """Add only the bound Local Database login to the protected reviewer app."""
     app = create_authenticated_pending_reviewer_app(
-        database_app=database_app, pending=pending, session_key=session_key,
+        database_app=database_app, pending=pending, session_key=session_key, handoff_decision=handoff_decision,
     )
     LoginManager(app)
 
