@@ -111,16 +111,22 @@ def test_choose_validate_save_manage_with_canonical_database(app):
     registration = client.get('/integrations/ansible/connections/new')
     assert registration.status_code == 200
     assert b'Validate Source' in registration.data
-    # The reviewed source appears as a hint, never as a submitted default.
-    for field_name, placeholder in (
-        (b'name', b'Kubespray Development'),
+    # The profile supplies the pre-reviewed source; name is still operator input.
+    name_field = re.search(rb'<input\b[^>]*\bid="name"[^>]*>', registration.data)
+    assert name_field is not None
+    assert b'placeholder="Kubespray Development"' in name_field.group()
+    assert not re.search(rb'\bvalue="[^"]+"', name_field.group())
+    for field_name, pinned_value in (
         (b'repository', REPOSITORY.encode()),
         (b'revision', SOURCE_CANDIDATE_SHA.encode()),
     ):
         field = re.search(rb'<input\b[^>]*\bid="' + field_name + rb'"[^>]*>', registration.data)
         assert field is not None, field_name
-        assert b'placeholder="' + placeholder + b'"' in field.group()
-        assert not re.search(rb'\bvalue="[^"]+"', field.group()), field_name
+        assert b'value="' + pinned_value + b'"' in field.group()
+        assert b'readonly' in field.group()
+    assert b'No image reference recorded' in registration.data
+    details = re.search(rb'<details\b[^>]*aria-label="Ansible execution image"[^>]*>', registration.data)
+    assert details is not None and not re.search(rb'\sopen(?=\s|>)', details.group())
 
     missing_source = client.post(
         '/integrations/ansible/connections/new',
