@@ -27,6 +27,7 @@ from app.integrations.secrets_management.secrets_pki.providers.automation_invent
     resolve_inventory_provider,
 )
 from app.security.authority_files import read_authority_file
+from app.security.inventory_reviewer_locks import qualify_reviewer_database_material
 from app.security.protected_startup_material import parse_version, read_protected_material
 from scripts.devcontainer.inventory_editor_reviewer_identity import ReviewerBinding
 from scripts.devcontainer.inventory_editor_reviewer_tls import _check
@@ -195,6 +196,36 @@ def create_receiver_app() -> Flask:
                 verify_receiver_privileges(connection)
         except SQLAlchemyError:
             raise ValueError('Receiver database privileges could not be verified.') from None
+    register_automation_provider_operations(app)
+    operations = app.extensions[AUTOMATION_PROVIDER_OPERATIONS_EXTENSION]
+    app.extensions[AUTOMATION_PROVIDER_OPERATIONS_EXTENSION] = replace(
+        operations, resolve_inventory_provider=partial(resolve_inventory_provider, metadata_only=True),
+    )
+    return app
+
+
+
+def create_pending_reviewer_database_app() -> Flask:
+    """Configure only the installed reviewer database, without starting a service."""
+    material = '/run/kaori/inventory-database/postgresql-runtime.json'
+    if (
+        os.getenv('APP_ENV') != 'development'
+        or os.getenv('KAORI_CONFIG_ENV_MODE') != 'process'
+        or os.getenv('DATABASE_URL_SOURCE') != 'protected-file'
+        or os.getenv('DATABASE_MATERIAL_FILE') != material
+        or any(name in os.environ for name in (
+            'DATABASE_URL', 'KAORI_DB_MIGRATION_URL', 'POSTGRES_PASSWORD', 'KAORI_MIGRATOR_PASSWORD',
+        ))
+    ):
+        raise ValueError('Reviewer requires a protected Development database context.')
+    value = read_protected_material(material, version=parse_version(os.getenv('DATABASE_OPENBAO_VERSION')))
+    app = Flask(__name__, static_folder=None)
+    app.config.update(
+        APP_ENV='development', SQLALCHEMY_DATABASE_URI=qualify_reviewer_database_material(value),
+        SQLALCHEMY_TRACK_MODIFICATIONS=False,
+        SQLALCHEMY_ENGINE_OPTIONS={'pool_pre_ping': True, 'connect_args': {'connect_timeout': 5}},
+    )
+    db.init_app(app)
     register_automation_provider_operations(app)
     operations = app.extensions[AUTOMATION_PROVIDER_OPERATIONS_EXTENSION]
     app.extensions[AUTOMATION_PROVIDER_OPERATIONS_EXTENSION] = replace(

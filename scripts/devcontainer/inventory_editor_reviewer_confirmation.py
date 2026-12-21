@@ -280,11 +280,38 @@ class _DecisionBinding(TypedDict):
     expected_request: str
 
 
+def create_proof_only_pending_reviewer_app(
+    *,
+    database_app: Flask,
+    pending: PendingReviewerRequest,
+    admit_checker: Callable[[str], AdmittedChecker | None],
+) -> Flask:
+    """Consume the exact action proof issued at the protected Authentication boundary."""
+    return _create_pending_reviewer_app(
+        database_app=database_app, pending=pending, admit_checker=admit_checker,
+        confirm_identity=None,
+    )
+
+
 def create_pending_reviewer_app(
     *,
     database_app: Flask,
     pending: PendingReviewerRequest,
     admit_checker: Callable[[str], AdmittedChecker | None],
+) -> Flask:
+    """Existing Authentication-owned adapter; not for the proof-only reviewer role."""
+    return _create_pending_reviewer_app(
+        database_app=database_app, pending=pending, admit_checker=admit_checker,
+        confirm_identity=confirm_inventory_approval_identity,
+    )
+
+
+def _create_pending_reviewer_app(
+    *,
+    database_app: Flask,
+    pending: PendingReviewerRequest,
+    admit_checker: Callable[[str], AdmittedChecker | None],
+    confirm_identity: Callable[..., str] | None,
 ) -> Flask:
     """Construct only the pending action surface; never start it or publish.
 
@@ -341,22 +368,23 @@ def create_pending_reviewer_app(
             'request_event_id': pending.request_event_id, 'expected_request': pending.request_fingerprint,
         }
 
-    @app.post('/inventory-review/confirm-identity')
-    def confirm_pending_identity():
-        bound = admit({'password', 'totp_code'})
-        password, code = request.form['password'], request.form['totp_code']
-        if not 0 < len(password) <= LOCAL_PASSWORD_MAX_LENGTH or re.fullmatch(r'[0-9]{6}', code) is None:
-            abort(403)
-        try:
-            with database_app.app_context():
-                proof = confirm_inventory_approval_identity(pending.intent, password=password, totp_code=code, **bound)
-        except (ActionProofDenied, MfaVerificationError):
-            abort(403)
-        except InventoryPublicationReviewDenied:
-            abort(409)
-        except (OSError, SQLAlchemyError):
-            abort(503)
-        return {'proof': proof}
+    if confirm_identity is not None:
+        @app.post('/inventory-review/confirm-identity')
+        def confirm_pending_identity():
+            bound = admit({'password', 'totp_code'})
+            password, code = request.form['password'], request.form['totp_code']
+            if not 0 < len(password) <= LOCAL_PASSWORD_MAX_LENGTH or re.fullmatch(r'[0-9]{6}', code) is None:
+                abort(403)
+            try:
+                with database_app.app_context():
+                    proof = confirm_identity(pending.intent, password=password, totp_code=code, **bound)
+            except (ActionProofDenied, MfaVerificationError):
+                abort(403)
+            except InventoryPublicationReviewDenied:
+                abort(409)
+            except (OSError, SQLAlchemyError):
+                abort(503)
+            return {'proof': proof}
 
     @app.post('/inventory-review/approve')
     def decide_pending_review():
