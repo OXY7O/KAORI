@@ -26,6 +26,7 @@ from app.models.rbac import Permission, Role, RolePermission
 from app.models.scope_access import ScopeAccessPolicy, ScopeAccessPolicyRevision
 from app.models.user import User
 from app.models.vault import VaultInstance
+from app.security.inventory_reviewer_locks import reviewer_lock_access, uses_reviewer_lock_boundary
 
 _SENSITIVE_PERMISSION = 'secrets_pki.view'
 VAULT_CASE_OPERATOR_PERMISSION = 'intelligence.decisions.create'
@@ -469,6 +470,8 @@ def _valid_issuer_scope(scope: CredentialIssuerScope) -> bool:
 
 
 def lock_explicit_permissions(actor_id: int, required: set[str]) -> bool:
+    if uses_reviewer_lock_boundary():
+        return reviewer_lock_access(actor_id, required)
     # Lock actual role membership rows, not only a previously loaded relationship.
     actor = db.session.execute(
         select(User).where(User.id == actor_id).with_for_update(of=User).execution_options(populate_existing=True)
