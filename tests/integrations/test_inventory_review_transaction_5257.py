@@ -21,7 +21,7 @@ from app.models.authentication_action_proof import AuthenticationActionProof
 from app.models.authentication_security import AuthenticationSecurityPolicy
 from app.models.identity import ExternalIdentityLink, IdentityProvider
 from app.models.notification import Notification
-from app.models.rbac import Role
+from app.models.rbac import Permission, Role, RolePermission
 from app.models.user import User
 from app.platform_operations.notifications.actors import system_actor_snapshot
 
@@ -71,7 +71,8 @@ def review_store(monkeypatch):
                 db.Model.metadata.create_all(
                     bind=db.engine,
                     tables=[
-                        Role.__table__, User.__table__, AuditEvent.__table__, Notification.__table__,
+                        Role.__table__, Permission.__table__, RolePermission.__table__,
+                        User.__table__, AuditEvent.__table__, Notification.__table__,
                         AuthenticationActionProof.__table__, AuthenticationSecurityPolicy.__table__,
                         IdentityProvider.__table__, ExternalIdentityLink.__table__,
                     ],
@@ -283,3 +284,105 @@ def test_confirm_identity_does_not_approve_and_denies_throttled_checker(review_s
     assert result['publication_authorized'] is False
     assert AuthenticationActionProof.query.one().consumed_at is not None
     assert AuditEvent.query.count() == Notification.query.count() == 2
+
+
+def test_receiver_select_only_principal_cannot_reuse_writer_locking_read(review_store):
+    """The receiver cannot inherit mutation rights just to take writer locks."""
+    from sqlalchemy.exc import ProgrammingError
+
+    _, expected_request, request_id = review_store
+    decision = service.record_inventory_review_decision(_INTENT, actor_id=1, expected_request=expected_request)
+    audit_id = decision['review_event_id']
+    read_args = dict(requester_id=2, expected_review_id=audit_id, expected_request_event_id=request_id)
+    original, review = service.load_inventory_publication_approval(_REF, now=datetime.now(UTC), **read_args)
+    assert original.requester_id == 2 and review.reviewer_id == 1
+    db.session.rollback()
+
+    role = f'qa_receiver_{uuid4().hex}'
+    schema = db.session.scalar(text('SELECT current_schema()'))
+    assert schema.startswith('qa_review_5257_') and schema.isidentifier()
+    try:
+        db.session.execute(text(f'CREATE ROLE {role} NOLOGIN'))
+        db.session.execute(text(f'GRANT USAGE ON SCHEMA {schema} TO {role}'))
+        db.session.execute(text(f'GRANT SELECT ON TABLE {schema}.audit_events TO {role}'))
+        db.session.execute(text(f'SET LOCAL ROLE {role}'))
+        assert db.session.scalar(text('SELECT current_user')) == role
+        assert service.dispatch_inventory_approval(
+            _REF.connection_id, requester_id=2, expected_review_id=audit_id, now=datetime.now(UTC),
+        )[0] == _REF.fingerprint
+        with pytest.raises(ProgrammingError) as error:
+            service.load_inventory_publication_approval(_REF, now=datetime.now(UTC), **read_args)
+        assert error.value.orig.pgcode == '42501'
+        assert 'FOR UPDATE' in error.value.statement
+    finally:
+        db.session.rollback()
+
+    assert AuditEvent.query.count() == Notification.query.count() == 2
+
+
+def test_exact_receiver_observation_with_select_only_role(review_store):
+    _, expected_request, request_id = review_store
+    decision = service.record_inventory_review_decision(_INTENT, actor_id=1, expected_request=expected_request)
+    audit_id = decision['review_event_id']
+    schema = db.session.scalar(text('SELECT current_schema()'))
+    assert schema.startswith('qa_review_5257_') and schema.isidentifier()
+    role = f'qa_observer_{uuid4().hex}'
+    args = dict(requester_id=2, expected_review_id=audit_id, expected_request_event_id=request_id)
+
+    required = [
+        Permission(key='integrations.manage', module='integrations', action='manage'),
+        Permission(key='inventory.view', module='inventory', action='view'),
+    ]
+    for actor_id in (1, 2):
+        role_row = Role(id=actor_id, name=f'fixture-{actor_id}', display_name=f'Fixture {actor_id}')
+        db.session.add(role_row)
+        role_row.role_permissions = [RolePermission(permission=p) for p in required]
+        db.session.get(User, actor_id).role_record = role_row
+    db.session.execute(text(f'CREATE ROLE {role} NOLOGIN'))
+    db.session.execute(text(f'GRANT USAGE ON SCHEMA {schema} TO {role}'))
+    db.session.execute(text(f'GRANT SELECT ON TABLE {schema}.audit_events TO {role}'))
+    columns = {
+        'users': 'id, role_id, auth_source, is_super_admin, is_active, deleted_at',
+        'roles': 'id, is_active',
+        'permissions': 'id, key',
+        'role_permissions': 'role_id, permission_id',
+    }
+    for table, fields in columns.items():
+        db.session.execute(text(f'GRANT SELECT ({fields}) ON TABLE {schema}.{table} TO {role}'))
+    db.session.commit()
+
+    def begin_read():
+        db.session.execute(text('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY'))
+        db.session.execute(text(f'SET LOCAL ROLE {role}'))
+
+    try:
+        with pytest.raises(service.InventoryPublicationReviewDenied):
+            service.observe_committed_inventory_approval(_REF, now=datetime.now(UTC), **args)
+        db.session.rollback()
+        begin_read()
+        request, review = service.observe_committed_inventory_approval(_REF, now=datetime.now(UTC), **args)
+        assert request.requester_id == 2 and review.reviewer_id == 1
+        assert db.session.scalar(text("SELECT has_table_privilege('audit_events','UPDATE')")) is False
+        assert db.session.scalar(text("SELECT has_table_privilege('audit_events','INSERT')")) is False
+        db.session.rollback()
+
+        begin_read()
+        with pytest.raises(service.InventoryPublicationReviewDenied):
+            service.observe_committed_inventory_approval(
+                _REF, now=datetime.now(UTC), **{**args, 'expected_request_event_id': request_id + 1},
+            )
+        db.session.rollback()
+
+        db.session.execute(text("DELETE FROM role_permissions WHERE role_id = 1"))
+        db.session.commit()
+        begin_read()
+        with pytest.raises(service.InventoryPublicationReviewDenied):
+            service.observe_committed_inventory_approval(_REF, now=datetime.now(UTC), **args)
+        db.session.rollback()
+
+        assert AuditEvent.query.count() == Notification.query.count() == 2
+    finally:
+        db.session.rollback()
+        db.session.execute(text(f'DROP OWNED BY {role}'))
+        db.session.execute(text(f'DROP ROLE {role}'))
+        db.session.commit()
