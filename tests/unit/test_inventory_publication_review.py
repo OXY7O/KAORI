@@ -70,11 +70,15 @@ def test_audit_service_records_request_and_independent_review(monkeypatch):
 
     from app.extensions.db import db
     from app.infrastructure_automation.kubernetes import inventory_publication_audit as service
+    from app.infrastructure_automation.kubernetes import inventory_store
     from app.infrastructure_automation.kubernetes.inventory_store import LocalInventoryStoreIntent
     from app.models.audit import AuditEvent
     from app.models.notification import Notification
     from app.platform_operations.notifications.actors import system_actor_snapshot
     from app.platform_operations.notifications.constants import WORK_INBOX_EVENT_TYPES
+    from scripts import inventory_native_publish
+    from scripts.devcontainer import inventory_editor_grant
+    from tests.unit.test_editor_inventory_publish_authority import INTENT
 
     app = Flask(__name__)
     app.config['SQLALCHEMY_DATABASE_URI'] = 'sqlite://'
@@ -160,6 +164,13 @@ def test_audit_service_records_request_and_independent_review(monkeypatch):
                 )
         assert AuditEvent.query.count() == Notification.query.count() == 1
         assert service.inventory_review_status(intent, viewer_id=2) == 'pending'
+        unrelated = AuditEvent(
+            actor_user_id=2, target_type='test_other_target', target_id='3',
+            action='test_unrelated_event', summary='Unrelated audit event',
+        )
+        db.session.add(unrelated)
+        db.session.commit()
+        unrelated_id = unrelated.id
         reviewed = service.record_inventory_review_decision(
             intent, actor_id=1, expected_request=pending['request_fingerprint']
         )
@@ -181,6 +192,27 @@ def test_audit_service_records_request_and_independent_review(monkeypatch):
         event_id = AuditEvent.query.order_by(AuditEvent.id.desc()).first().id
         assert decision_id == event_id
         assert 'review_event_id' not in db.session.get(AuditEvent, decision_id).metadata_json
+        monkeypatch.setattr(inventory_store, 'reference_for_inventory_review', lambda value: REF)
+        dispatch_scope = replace(
+            INTENT.dispatch.scope,
+            connection=REF.connection_id,
+            provider_id=REF.provider_id,
+            cluster=REF.cluster_id,
+        )
+        monkeypatch.setattr(
+            inventory_native_publish, 'resolve_operation',
+            lambda dispatch: (replace(INTENT, dispatch=dispatch, fingerprint=REF.fingerprint), intent),
+        )
+        assert inventory_editor_grant.resolve_committed_editor_review(
+            reviewed, protected_scope=dispatch_scope, authenticated_reviewer=1
+        ).review_event == decision_id
+        assert reviewed['request_event_id'] < unrelated_id < decision_id
+        with pytest.raises(InventoryPublicationReviewDenied):
+            inventory_editor_grant.resolve_committed_editor_review(
+                {**reviewed, 'request_event_id': unrelated_id},
+                protected_scope=dispatch_scope, authenticated_reviewer=1,
+            )
+        assert AuditEvent.query.count() == 3 and Notification.query.count() == 2
         expected_inputs = (event_id, intent.pod_cidr, intent.service_cidr)
         assert service.inventory_review_status_inputs(3, viewer_id=1) == expected_inputs
         assert service.inventory_review_status_inputs(3, viewer_id=2) == expected_inputs
@@ -202,9 +234,9 @@ def test_audit_service_records_request_and_independent_review(monkeypatch):
             ),
         )
         assert service.inventory_review_status(intent, viewer_id=2) == 'expired'
-        assert AuditEvent.query.count() == 2
+        assert AuditEvent.query.count() == 3
         with pytest.raises(InventoryPublicationReviewDenied):
             service.record_inventory_review_decision(
                 intent, actor_id=1, expected_request=pending['request_fingerprint']
             )
-        assert AuditEvent.query.count() == 2
+        assert AuditEvent.query.count() == 3

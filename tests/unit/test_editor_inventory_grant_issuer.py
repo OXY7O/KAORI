@@ -116,8 +116,8 @@ def test_committed_review_handoff_resolves_only_the_exact_authoritative_decision
 
     calls = []
 
-    def lookup(dispatch):
-        calls.append(dispatch)
+    def lookup(dispatch, *, expected_request_event_id):
+        calls.append((dispatch, expected_request_event_id))
         if case == 'stale':
             raise ValueError('Review expired')
         actual = INTENT
@@ -138,7 +138,7 @@ def test_committed_review_handoff_resolves_only_the_exact_authoritative_decision
             )
             == INTENT
         )
-        assert calls == [INTENT.dispatch]
+        assert calls == [(INTENT.dispatch, result['request_event_id'])]
     else:
         with pytest.raises(ValueError):
             issuer.resolve_committed_editor_review(

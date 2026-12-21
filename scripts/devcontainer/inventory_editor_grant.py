@@ -100,7 +100,9 @@ def issue_editor_grant(
     return canonical_statement({'payload': payload, 'signature': signature.hex()})
 
 
-def load_current_editor_review(dispatch: PublicationDispatch) -> tuple[PublicationIntent, int]:
+def load_current_editor_review(
+    dispatch: PublicationDispatch, *, expected_request_event_id: int | None = None,
+) -> tuple[PublicationIntent, int]:
     """Resolve the independently reviewed DB snapshot; no provider call or write."""
     from app.extensions.db import db
     from app.infrastructure_automation.kubernetes.inventory_publication_audit import load_inventory_publication_approval
@@ -116,6 +118,7 @@ def load_current_editor_review(dispatch: PublicationDispatch) -> tuple[Publicati
             reference,
             requester_id=approved.actor,
             expected_review_id=approved.review_event,
+            expected_request_event_id=expected_request_event_id,
             now=datetime.now(UTC),
         )
         return approved, review.reviewer_id
@@ -160,7 +163,7 @@ def resolve_committed_editor_review(
         raise ValueError('Committed inventory review decision is not eligible for handoff.')
 
     dispatch = PublicationDispatch(protected_scope, actor, review_event)
-    current, current_reviewer = load_current_editor_review(dispatch)
+    current, current_reviewer = load_current_editor_review(dispatch, expected_request_event_id=request_event)
     if current.dispatch != dispatch or current_reviewer != reviewer or current.fingerprint != fingerprint:
         raise ValueError('Committed inventory review no longer matches the authorized snapshot.')
     return current

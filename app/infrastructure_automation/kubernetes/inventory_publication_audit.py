@@ -389,7 +389,12 @@ def record_inventory_review_decision(
 
 
 def load_inventory_publication_approval(
-    reference: InventoryStoreReference, *, requester_id: int, expected_review_id: int, now: datetime
+    reference: InventoryStoreReference,
+    *,
+    requester_id: int,
+    expected_review_id: int,
+    now: datetime,
+    expected_request_event_id: int | None = None,
 ) -> tuple[InventoryPublicationRequest, InventoryPublicationReview]:
     """Resolve a current approval under the caller's canonical connection lock.
 
@@ -401,6 +406,10 @@ def load_inventory_publication_approval(
         or requester_id < 1
         or type(expected_review_id) is not int
         or expected_review_id < 1
+        or (
+            expected_request_event_id is not None
+            and (type(expected_request_event_id) is not int or not 0 < expected_request_event_id < expected_review_id)
+        )
         or not isinstance(now, datetime)
         or now.utcoffset() != timedelta(0)
     ):
@@ -421,6 +430,7 @@ def load_inventory_publication_approval(
         or data.get('assigned_reviewer_id') != reviewer_id
         or type(original_id) is not int
         or not 0 < original_id < event.id
+        or (expected_request_event_id is not None and original_id != expected_request_event_id)
         or data.get('requester_id') != requester_id
         or data.get('state') != 'reviewed'
         or data.get('inventory_fingerprint') != reference.fingerprint
