@@ -215,15 +215,66 @@ def _observe_committed_provision_claim(
             or read_verified_provision_grant(current=current, now=now) != expected_grant
         ):
             return False
-        material = _claim_material(run, current, expected_grant)
-        fingerprint = payload_fingerprint(material)
-        metadata = receipt.metadata_json
-        return (
-            isinstance(metadata, dict)
-            and receipt.action == _ACTION
-            and receipt.actor_user_id == expected_grant.grant.approved_by
-            and claim.fingerprint == fingerprint
-            and metadata.get('claim_fingerprint') == fingerprint
-            and payload_fingerprint({key: value for key, value in metadata.items() if key != 'claim_fingerprint'})
-            == fingerprint
+        return _matches_claim_audit(run, receipt, current, expected_grant, claim)
+
+
+def _matches_claim_audit(
+    run: JobExecution, receipt: AuditEvent, current: ProvisionLaunchBinding,
+    expected_grant: VerifiedProvisionGrant, claim: StagedProvisionLaunchClaim,
+) -> bool:
+    material = _claim_material(run, current, expected_grant)
+    fingerprint = payload_fingerprint(material)
+    metadata = receipt.metadata_json
+    return (
+        isinstance(metadata, dict)
+        and receipt.action == _ACTION
+        and receipt.actor_user_id == expected_grant.grant.approved_by
+        and claim.fingerprint == fingerprint
+        and metadata.get('claim_fingerprint') == fingerprint
+        and payload_fingerprint({key: value for key, value in metadata.items() if key != 'claim_fingerprint'})
+        == fingerprint
+    )
+
+
+def _lock_committed_provision_claim(
+    *, claim: StagedProvisionLaunchClaim, current: ProvisionLaunchBinding,
+    task_id: str, expected_grant: VerifiedProvisionGrant,
+) -> bool:
+    """Recheck the already observed claim under caller-owned Run/target locks."""
+    session = db.session()
+    if (
+        type(claim) is not StagedProvisionLaunchClaim
+        or not _well_formed(current)
+        or claim.run_public_id != current.run_public_id
+        or type(expected_grant) is not VerifiedProvisionGrant
+        or expected_grant.grant.binding != current
+        or type(task_id) is not str
+        or not 1 <= len(task_id) <= 64
+        or not session.in_transaction()
+        or session.new
+        or session.dirty
+        or session.deleted
+        or session.get_bind().dialect.name != 'postgresql'
+        or session.execute(text('SHOW transaction_isolation')).scalar_one() != 'read committed'
+    ):
+        return False
+    entries = session.execute(
+        select(JobExecution, AuditEvent)
+        .join(
+            AuditEvent,
+            (AuditEvent.target_id == JobExecution.public_id) & (AuditEvent.target_type == _TARGET),
         )
+        .where(JobExecution.public_id == current.run_public_id)
+        .limit(2)
+        .with_for_update(of=(JobExecution, AuditEvent))
+        .execution_options(populate_existing=True)
+    ).all()
+    if len(entries) != 1:
+        return False
+    run, receipt = entries[0]
+    now = datetime.now(UTC)
+    return (
+        _qualifies(run, current, task_id, now)
+        and read_verified_provision_grant(current=current, now=now) == expected_grant
+        and _matches_claim_audit(run, receipt, current, expected_grant, claim)
+    )
