@@ -107,6 +107,7 @@ from app.integrations.service import (
     build_metrics_source_page,
 )
 from app.integrations.source_control.source_control.providers.github.public_automation_source import (
+    REPOSITORY,
     SOURCE_CANDIDATE_SHA,
     AutomationSourceRejected,
     verify_public_kubespray_source,
@@ -277,6 +278,9 @@ def _ansible_source_form(connection: IntegrationInstance | None = None) -> Respo
     )
     if connection is not None:
         preserve_historical_source_choices(form, _ansible_connection_form_values(connection))
+    elif request.method == 'GET':
+        form.repository.data = REPOSITORY
+        form.revision.data = SOURCE_CANDIDATE_SHA
     proof = ''
     if request.method == 'POST':
         action = str(request.form.get('action') or '').strip()
