@@ -20,7 +20,12 @@ from cryptography.hazmat.primitives.serialization import load_pem_private_key
 from app.infrastructure_automation.kubernetes.inventory_publication_handoff import PublicationDispatch
 from app.security.protected_startup_material import _unique_object
 from app.security.runtime_connection_contract import qualify_database_payload
-from scripts.devcontainer.inventory_editor_launch import REVIEWER_GID, REVIEWER_UID
+from scripts.devcontainer.inventory_editor_launch import (
+    REVIEWER_GID,
+    REVIEWER_UID,
+    qualify_receiver_database_material,
+    receiver_request_scope,
+)
 from scripts.devcontainer.inventory_editor_reviewer_identity import ReviewerBinding
 
 _MAXIMUM = {'binding.json': 1024, 'root.pub': 128, 'root.key': 1024, 'reviewer-credential.json': 1024,
@@ -55,6 +60,7 @@ def stage_editor_review_material(
     *,
     binding: ReviewerBinding,
     dispatch: PublicationDispatch,
+    expected_request_event_id: int,
     database_version: int,
     receiver_db: bytes,
     reviewer_db: bytes,
@@ -63,6 +69,8 @@ def stage_editor_review_material(
     """Stage caller-qualified material beneath one already admitted enrollment.
 
     The installer owns validating the source of the custody and DB material.
+    The caller supplies the original request ID from its verified committed
+    decision, not operator input. The receiver re-resolves it before binding.
     Nothing here accepts paths or material from the application or browser.
     """
     if (
@@ -78,6 +86,8 @@ def stage_editor_review_material(
             binding.reviewer_id, dispatch.actor, dispatch.review_event, dispatch.scope.provider_id,
         ))
         or binding.reviewer_id == dispatch.actor
+        or type(expected_request_event_id) is not int
+        or not 0 < expected_request_event_id < dispatch.review_event
         or REVIEWER_UID in (dispatch.scope.web_uid, dispatch.scope.writer_uid)
         or type(database_version) is not int or not 0 < database_version <= 2_147_483_647
         or set(custody) != _MAXIMUM.keys()
@@ -85,7 +95,7 @@ def stage_editor_review_material(
                for key, limit in _MAXIMUM.items())
     ):
         raise ValueError('Editor review installation material is not qualified.')
-    for raw in (receiver_db, reviewer_db):
+    for raw, qualify in ((receiver_db, qualify_receiver_database_material), (reviewer_db, qualify_database_payload)):
         if type(raw) is not bytes or not 0 < len(raw) <= 32768:
             raise ValueError('Editor review DB material is not qualified.')
         envelope = json.loads(raw, object_pairs_hook=_unique_object)
@@ -94,7 +104,7 @@ def stage_editor_review_material(
             or type(envelope['version']) is not int or envelope['version'] != database_version
         ):
             raise ValueError('Editor review DB envelope version changed.')
-        qualify_database_payload(envelope['material'])
+        qualify(envelope['material'])
     record = json.loads(custody['binding.json'], object_pairs_hook=_unique_object)
     expected = {'schema': 'kaori.inventory.editor_reviewer_binding.v1', **asdict(binding)}
     if type(record) is not dict or record.keys() != expected.keys() or any(
@@ -128,6 +138,10 @@ def stage_editor_review_material(
             _directory(stage / 'custody', REVIEWER_UID, REVIEWER_GID, 0o700)
             _directory(stage / 'custody' / 'reviewer-tls', REVIEWER_UID, REVIEWER_GID, 0o700)
             _write(stage / 'config' / 'review.json', config, 0, 0, 0o444)
+            receiver_request = json.dumps({
+                **receiver_request_scope(binding, dispatch), 'request_event': expected_request_event_id,
+            }, sort_keys=True).encode('ascii')
+            _write(stage / 'config' / 'receiver.json', receiver_request, 0, 0, 0o444)
             _write(stage / 'authority' / 'editor-publish-reviewer.pub', pin + b'\n', 0, 0, 0o444)
             _write(stage / 'receiver-postgresql-runtime.json', receiver_db, 0, 0, 0o600)
             _write(stage / 'reviewer-postgresql-runtime.json', reviewer_db, REVIEWER_UID, REVIEWER_GID, 0o600)

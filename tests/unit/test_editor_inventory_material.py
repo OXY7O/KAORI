@@ -2,6 +2,7 @@ import json
 import os
 from datetime import timedelta
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from cryptography import x509
@@ -14,7 +15,7 @@ from scripts.devcontainer.inventory_editor_reviewer_identity import ReviewerBind
 from tests.unit.test_editor_inventory_publish_authority import INTENT, NOW
 
 
-@pytest.mark.parametrize('case', ['valid', 'overwrite', 'pin', 'database_version', 'unsafe_directory'])
+@pytest.mark.parametrize('case', ['valid', 'overwrite', 'pin', 'database_version', 'unsafe_directory', 'wrong_request', 'shared_role'])
 def test_stages_exact_material_atomically_only_on_approved_owner(case, tmp_path, monkeypatch):
     if os.geteuid() != 0:
         pytest.skip('requires synthetic protected installer fixture')
@@ -39,13 +40,20 @@ def test_stages_exact_material_atomically_only_on_approved_owner(case, tmp_path,
     }
     db = b'{"version":4,"material":"synthetic"}'
     monkeypatch.setattr(material, 'qualify_database_payload', lambda value: value)
+    receiver_role = 'kaori_runtime' if case == 'shared_role' else 'kaori_inventory_receiver'
+    receiver_db = json.dumps({'version': 4, 'material': {
+        'schema': 'kaori.inventory.editor_receiver_database.v1',
+        'DATABASE_URL': f'postgresql://{receiver_role}:fixture-only@db/kaori'
+                        '?sslmode=verify-full&sslrootcert=/run/kaori/postgres-ca.crt',
+    }}).encode()
     target = enrollment / 'editor-review'
     if case == 'overwrite':
         target.mkdir()
         (target / 'preserve').touch()
     if case == 'unsafe_directory':
         enrollment.chmod(0o777)
-    args = dict(binding=binding, dispatch=INTENT.dispatch, custody=custody, receiver_db=db, reviewer_db=db,
+    args = dict(binding=binding, dispatch=INTENT.dispatch, custody=custody, receiver_db=receiver_db, reviewer_db=db,
+                expected_request_event_id=INTENT.review_event if case == 'wrong_request' else 1,
                 database_version=5 if case == 'database_version' else 4)
     if case != 'valid':
         with pytest.raises(ValueError):
@@ -63,8 +71,19 @@ def test_stages_exact_material_atomically_only_on_approved_owner(case, tmp_path,
 
     assert mode('authority/editor-publish-reviewer.pub') == (0, 0, 0o444)
     assert mode('channel') == (0, 1202, 0o710)
+    assert mode('config/receiver.json') == (0, 0, 0o444)
     assert mode('receiver-postgresql-runtime.json') == (0, 0, 0o600)
     assert mode('reviewer-postgresql-runtime.json') == (1202, 1202, 0o600)
     assert mode('custody/root.key') == (1202, 1202, 0o600)
     assert json.loads((target / 'config/review.json').read_bytes())['review_event'] == INTENT.review_event
+    from scripts.devcontainer import inventory_editor_launch as launch
+
+    monkeypatch.setattr(launch, 'CONFIG', target / 'config')
+    with pytest.raises(ValueError, match='not bound'):
+        launch.read_receiver_request(binding, INTENT.dispatch)
+    # The production projection bind-mounts config read-only; emulate only that
+    # flag here and still exercise the real ownership, format and scope checks.
+    real_statvfs = os.fstatvfs
+    monkeypatch.setattr(os, 'fstatvfs', lambda fd: SimpleNamespace(f_flag=real_statvfs(fd).f_flag | os.ST_RDONLY))
+    assert launch.read_receiver_request(binding, INTENT.dispatch) == 1
     assert not list(enrollment.glob('.editor-stage-*'))

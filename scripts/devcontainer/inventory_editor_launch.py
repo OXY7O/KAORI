@@ -70,17 +70,22 @@ def _unique_pairs(pairs: list[tuple[str, object]]) -> dict[str, object]:
     return values
 
 
-def read_receiver_request(binding: ReviewerBinding, dispatch: PublicationDispatch) -> int:
-    raw = read_authority_file(CONFIG, 'receiver.json', max_bytes=1024)
-    if raw is None:
-        raise ValueError('Installer has not bound the exact receiver request.')
-    record = json.loads(raw, object_pairs_hook=_unique_pairs)
-    expected = {
+def receiver_request_scope(binding: ReviewerBinding, dispatch: PublicationDispatch) -> dict[str, int | str]:
+    """Canonical fields shared by the protected producer and launcher."""
+    return {
         'schema': 'kaori.inventory.editor_receiver_request.v1',
         'project': binding.project, 'cluster': dispatch.scope.cluster, 'connection': dispatch.scope.connection,
         'provider_id': dispatch.scope.provider_id, 'actor': dispatch.actor, 'reviewer_id': binding.reviewer_id,
         'review_event': dispatch.review_event,
     }
+
+
+def read_receiver_request(binding: ReviewerBinding, dispatch: PublicationDispatch) -> int:
+    raw = read_authority_file(CONFIG, 'receiver.json', max_bytes=1024)
+    if raw is None:
+        raise ValueError('Installer has not bound the exact receiver request.')
+    record = json.loads(raw, object_pairs_hook=_unique_pairs)
+    expected = receiver_request_scope(binding, dispatch)
     if not isinstance(record, dict) or set(record) != {*expected, 'request_event'} or any(
         type(record[key]) is not type(value) or record[key] != value for key, value in expected.items()
     ):
