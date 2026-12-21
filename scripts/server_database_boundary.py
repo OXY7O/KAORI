@@ -469,6 +469,65 @@ def provision_editor_inventory_reviewer(cursor, *, database_version: int, connec
     }}, sort_keys=True).encode('ascii')
 
 
+_PENDING_AUTH_SCHEMA = 'kaori_pending_inventory_auth'
+_PENDING_AUTH_ROLE = 'kaori_inventory_authentication'
+
+
+def install_pending_authentication_checker_views(cursor, *, checker_id: int) -> None:
+    """Attach only checker-scoped Auth views to the new installer-owned role.
+
+    The caller must be the bundled database owner in the protected installer
+    transaction. No active installer or application caller uses this primitive.
+    """
+    if type(checker_id) is not int or not 0 < checker_id < 2**31 or cursor.connection.autocommit:
+        fail('Pending Authentication views require the protected checker and owner transaction.')
+    cursor.execute("""
+        SELECT current_database() = 'kaori' AND NOT pg_is_in_recovery()
+            AND EXISTS (
+                SELECT 1 FROM pg_database d JOIN pg_roles r ON r.oid = d.datdba
+                WHERE d.datname = current_database() AND r.rolname = current_user
+            )
+            AND EXISTS (
+                SELECT 1 FROM pg_roles r
+                WHERE r.rolname = 'kaori_inventory_authentication'
+                  AND r.rolcanlogin AND NOT (r.rolinherit OR r.rolsuper OR r.rolcreaterole
+                                           OR r.rolcreatedb OR r.rolreplication OR r.rolbypassrls)
+                  AND NOT EXISTS (SELECT 1 FROM pg_auth_members m WHERE m.member = r.oid)
+            )
+            AND NOT EXISTS (
+                SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+                WHERE n.nspname !~ '^pg_' AND n.nspname <> 'information_schema'
+                  AND c.relkind IN ('r', 'p', 'v', 'm', 'f')
+                  AND (has_any_column_privilege('kaori_inventory_authentication', c.oid, 'SELECT,INSERT,UPDATE')
+                       OR has_table_privilege('kaori_inventory_authentication', c.oid, 'DELETE,TRUNCATE,TRIGGER'))
+            )
+    """)
+    if cursor.fetchone() != (True,):
+        fail('Pending Authentication database role is not qualified.')
+    schema, role = map(sql.Identifier, (_PENDING_AUTH_SCHEMA, _PENDING_AUTH_ROLE))
+    cursor.execute(sql.SQL('CREATE SCHEMA {}').format(schema))
+    cursor.execute(sql.SQL('REVOKE ALL ON SCHEMA {} FROM PUBLIC').format(schema))
+    cursor.execute(sql.SQL('GRANT USAGE ON SCHEMA {} TO {}').format(schema, role))
+    views = (
+        ('users', sql.SQL("id = {} AND auth_source = 'database' AND is_super_admin AND deleted_at IS NULL"),
+         'SELECT, UPDATE ({})', _INVENTORY_REVIEWER_UPDATE['users']),
+        ('authentication_mfa_factors', sql.SQL('user_id = {} AND enabled'),
+         'SELECT, UPDATE ({})', ('last_accepted_step', 'updated_at')),
+        ('authentication_action_proofs', sql.SQL("user_id = {} AND purpose = 'inventory_review_decision'"
+                                                " AND consumed_at IS NULL AND cancelled_at IS NULL"),
+         'INSERT ({})', ('token_digest', 'user_id', 'session_generation', 'purpose', 'intent_digest',
+                         'issued_at', 'expires_at')),
+    )
+    for name, predicate, grants, columns in views:
+        view = sql.Identifier(_PENDING_AUTH_SCHEMA, name)
+        cursor.execute(sql.SQL('CREATE VIEW {} WITH (security_barrier = true) AS '
+                               'SELECT * FROM {} WHERE {} WITH LOCAL CHECK OPTION').format(
+            view, sql.Identifier('public', name), predicate.format(sql.Literal(checker_id)),
+        ))
+        operation = sql.SQL(grants).format(sql.SQL(', ').join(map(sql.Identifier, columns)))
+        cursor.execute(sql.SQL('GRANT {} ON TABLE {} TO {}').format(operation, view, role))
+
+
 def fresh_bundled_bootstrap(runtime_url: str, migration_url: str) -> None:
     """Create the two non-elevated identities only on a genuinely virgin DB."""
     admin_user = os.getenv('POSTGRES_USER', '').strip()
