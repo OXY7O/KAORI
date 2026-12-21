@@ -6,6 +6,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
 from flask import render_template
 
 from app import create_app
@@ -1275,10 +1276,44 @@ def test_inventory_publication_status_modal_is_evidence_only(monkeypatch):
     assert html.count('data-kaori-publication-status-row') == 3
     assert html.count('bg-kaori-soft text-kaori-primary') == 3
     assert 'Inventory review' in html and 'Reviewed' in html
-    assert 'OpenBao receipt' in html and 'Not recorded' in html
-    assert 'Publisher authorization' in html and 'Required' in html
+    assert 'Inventory publication' in html and 'Publisher setup required' in html
+    assert 'Ansible verification' in html and 'Waiting for publication' in html
+    assert html.index('Inventory review') < html.index('Inventory publication') < html.index('Ansible verification')
     assert '<form' not in html and 'hx-post' not in html
     assert '10.233.' not in html
+
+
+@pytest.mark.parametrize(
+    ('receipt_state', 'parser_verified', 'publish_review_id', 'parser_fingerprint', 'expected_badge', 'expected_action'),
+    [
+        ('not_recorded', False, 15, None, 'Ready to publish', 'Publish Inventory'),
+        ('parser_unchecked', False, None, 'a' * 64, 'Pending', 'Verify Ansible Inventory'),
+        ('historical_aligned', True, None, None, 'Verified', None),
+        ('not_recorded', True, None, None, 'Waiting for publication', None),
+    ],
+)
+def test_publication_status_separates_openbao_receipt_and_parser_evidence(
+    receipt_state, parser_verified, publish_review_id, parser_fingerprint, expected_badge, expected_action
+):
+    app = create_app('testing')
+    with app.test_request_context():
+        html = render_template(
+            'infrastructure_automation/_inventory_publication_status.html',
+            connection_id=11,
+            review_status='reviewed',
+            receipt_state=receipt_state,
+            parser_verified=parser_verified,
+            publish_review_id=publish_review_id,
+            parser_fingerprint=parser_fingerprint,
+            reviewed_snapshot_needs_publish=receipt_state == 'not_recorded',
+        )
+    assert html.count('data-kaori-publication-status-row') == 3
+    assert expected_badge in html
+    if expected_action:
+        assert expected_action in html
+    else:
+        assert '<form' not in html
+    assert 'Inventory Ready' not in html
 
 
 def test_reviewed_inventory_opens_read_only_publication_status():
