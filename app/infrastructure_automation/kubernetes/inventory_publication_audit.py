@@ -35,6 +35,7 @@ from app.models.rbac import Permission, Role, RolePermission
 from app.models.user import User
 from app.platform_operations.notifications.actors import actor_snapshot_for_user
 from app.platform_operations.notifications.writer import NotificationPersistenceEvidence, persist_notification
+from app.security.inventory_reviewer_locks import reviewer_lock_inventory_review, uses_reviewer_lock_boundary
 
 _TARGET = 'automation_inventory_publication_review'
 _REQUESTED = 'automation.inventory.publication_requested'
@@ -78,6 +79,9 @@ def _latest(connection_id: int, *, lock: bool = True) -> AuditEvent | None:
         .order_by(AuditEvent.id.desc())
         .populate_existing()
     )
+    if lock and uses_reviewer_lock_boundary():
+        event_id = reviewer_lock_inventory_review(connection_id)
+        return query.filter(AuditEvent.id == event_id).one_or_none() if event_id is not None else None
     return (query.with_for_update() if lock else query.options(_AUDIT_OBSERVATION)).first()
 
 
