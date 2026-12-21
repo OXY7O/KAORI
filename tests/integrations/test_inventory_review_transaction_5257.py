@@ -426,3 +426,72 @@ def test_receiver_effective_database_boundary_on_real_login(review_store, case):
             session.execute(text('DROP ROLE IF EXISTS kaori_inventory_receiver'))
             session.execute(text('DROP ROLE IF EXISTS fixture_receiver_parent'))
         admin.dispose()
+
+
+@pytest.mark.parametrize('case', ['exact', 'existing', 'missing_table'])
+def test_installer_provisions_receiver_with_only_positive_select_allowlist(review_store, case):
+    import json
+    from contextlib import closing
+
+    import psycopg2
+    from psycopg2 import sql
+    from sqlalchemy.engine import make_url
+
+    from scripts.devcontainer.inventory_editor_launch import (
+        qualify_receiver_database_material,
+        verify_receiver_privileges,
+    )
+    from scripts.server_database_boundary import (
+        INVENTORY_RECEIVER_READ_COLUMNS,
+        provision_editor_inventory_receiver,
+    )
+
+    dsn = make_url(_DSN)
+    admin = create_engine(dsn, isolation_level='AUTOCOMMIT')
+    with admin.connect() as connection:
+        assert connection.scalar(text('SELECT current_database()')) == 'kaori_test'
+        connection.execute(text('CREATE DATABASE kaori'))
+    native_dsn = dsn.set(database='kaori').render_as_string(hide_password=False)
+    role = 'kaori_inventory_receiver'
+    try:
+        with closing(psycopg2.connect(native_dsn)) as owner:
+            with owner, owner.cursor() as cursor:
+                for table, columns in INVENTORY_RECEIVER_READ_COLUMNS.items():
+                    if case == 'missing_table' and table == 'users':
+                        continue
+                    fields = [sql.SQL('{} text').format(sql.Identifier(col)) for col in columns]
+                    if table == 'users':
+                        fields.append(sql.SQL('password_hash text'))
+                    cursor.execute(sql.SQL('CREATE TABLE public.{} ({})').format(
+                        sql.Identifier(table), sql.SQL(', ').join(fields),
+                    ))
+                if case == 'existing':
+                    cursor.execute('CREATE ROLE kaori_inventory_receiver NOLOGIN')
+            if case != 'exact':
+                with pytest.raises((RuntimeError, psycopg2.Error)), owner, owner.cursor() as cursor:
+                    provision_editor_inventory_receiver(cursor, database_version=4)
+                with owner, owner.cursor() as cursor:
+                    cursor.execute("SELECT rolcanlogin FROM pg_roles WHERE rolname = %s", (role,))
+                    assert cursor.fetchone() == ((False,) if case == 'existing' else None)
+                return
+            with owner, owner.cursor() as cursor:
+                payload = json.loads(provision_editor_inventory_receiver(cursor, database_version=4))
+        assert payload['version'] == 4
+        url = qualify_receiver_database_material(payload['material'])
+        local = url.set(host='127.0.0.1', port=55432, query={})
+        engine = create_engine(local, connect_args={'options': '-c default_transaction_read_only=on'})
+        try:
+            with engine.connect() as connection:
+                verify_receiver_privileges(connection)
+                assert connection.scalar(text("SELECT current_user")) == role
+                assert connection.scalar(text("SELECT has_column_privilege('users','id','SELECT')")) is True
+                assert connection.scalar(text("SELECT has_column_privilege('users','password_hash','SELECT')")) is False
+                assert connection.scalar(text("SELECT has_any_column_privilege('users','UPDATE')")) is False
+                assert connection.scalar(text("SELECT has_table_privilege('users','SELECT')")) is False
+        finally:
+            engine.dispose()
+    finally:
+        with admin.connect() as connection:
+            connection.execute(text('DROP DATABASE IF EXISTS kaori'))
+            connection.execute(text('DROP ROLE IF EXISTS kaori_inventory_receiver'))
+        admin.dispose()

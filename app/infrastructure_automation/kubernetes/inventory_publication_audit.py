@@ -9,6 +9,7 @@ from typing import Any
 
 from flask import url_for
 from sqlalchemy import select, text
+from sqlalchemy.orm import load_only
 
 from app.access.scope_policy import lock_explicit_permissions
 from app.extensions.db import db
@@ -39,6 +40,11 @@ _TARGET = 'automation_inventory_publication_review'
 _REQUESTED = 'automation.inventory.publication_requested'
 _REVIEWED = 'automation.inventory.publication_reviewed'
 _PERMISSIONS = {'integrations.manage', 'inventory.view'}
+_AUDIT_OBSERVATION = load_only(
+    AuditEvent.id, AuditEvent.actor_user_id, AuditEvent.target_type, AuditEvent.target_id,
+    AuditEvent.action, AuditEvent.metadata_json,
+)
+
 
 
 def _deny() -> InventoryPublicationReviewDenied:
@@ -72,7 +78,7 @@ def _latest(connection_id: int, *, lock: bool = True) -> AuditEvent | None:
         .order_by(AuditEvent.id.desc())
         .populate_existing()
     )
-    return (query.with_for_update() if lock else query).first()
+    return (query.with_for_update() if lock else query.options(_AUDIT_OBSERVATION)).first()
 
 
 def _utc(value: object) -> datetime:
@@ -533,9 +539,11 @@ def _resolve_committed_inventory_approval(
         or data.get('execution_authorized') is not False
     ):
         raise _deny()
-    original = db.session.get(
-        AuditEvent, original_id, populate_existing=True, with_for_update=True if lock else None,
-    )
+    if lock:
+        original = db.session.get(AuditEvent, original_id, populate_existing=True, with_for_update=True)
+    else:
+        original = db.session.get(AuditEvent, original_id, populate_existing=True, options=(_AUDIT_OBSERVATION,))
+
     requested_data = {
         key: value for key, value in data.items() if key not in {'reviewer_id', 'reviewed_at', 'request_event_id'}
     }

@@ -8,6 +8,8 @@ import re
 import shutil
 import signal
 import sys
+from dataclasses import replace
+from functools import partial
 from pathlib import Path
 from threading import Event
 
@@ -20,6 +22,10 @@ from app.bootstrap.automation_operations import register_automation_provider_ope
 from app.extensions.db import db
 from app.infrastructure_automation.kubernetes.editor_inventory_publish_authority import DIRECTORY as INBOX
 from app.infrastructure_automation.kubernetes.inventory_publication_handoff import PublicationDispatch, publisher_scope
+from app.infrastructure_automation.provider_operations import AUTOMATION_PROVIDER_OPERATIONS_EXTENSION
+from app.integrations.secrets_management.secrets_pki.providers.automation_inventory_store import (
+    resolve_inventory_provider,
+)
 from app.security.authority_files import read_authority_file
 from app.security.protected_startup_material import parse_version, read_protected_material
 from scripts.devcontainer.inventory_editor_reviewer_identity import ReviewerBinding
@@ -190,6 +196,10 @@ def create_receiver_app() -> Flask:
         except SQLAlchemyError:
             raise ValueError('Receiver database privileges could not be verified.') from None
     register_automation_provider_operations(app)
+    operations = app.extensions[AUTOMATION_PROVIDER_OPERATIONS_EXTENSION]
+    app.extensions[AUTOMATION_PROVIDER_OPERATIONS_EXTENSION] = replace(
+        operations, resolve_inventory_provider=partial(resolve_inventory_provider, metadata_only=True),
+    )
     return app
 
 

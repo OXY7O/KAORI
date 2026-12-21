@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy.orm import joinedload
+from sqlalchemy.orm import joinedload, load_only
 
 from app.common.kubespray_inventory_contracts import InventoryProviderHandle
 from app.common.local_provider_policy import require_local_inventory_provider_scope
@@ -22,7 +22,7 @@ from app.infrastructure_automation.kubernetes.inventory_kv import InventoryStore
 from app.infrastructure_automation.kubernetes.inventory_parser import verify_ansible_inventory
 from app.infrastructure_automation.kubernetes.source_policy import ANSIBLE_CORE_VERSION
 from app.infrastructure_automation.provider_operations import require_automation_provider_operations
-from app.models.automation import AutomationInventoryAssignment
+from app.models.automation import AutomationHostAsset, AutomationInventoryAssignment
 from app.models.integration import IntegrationInstance
 from app.platform_operations.notifications.service import stage_operational_activity
 
@@ -196,9 +196,28 @@ def reference_for_inventory_observation(intent: LocalInventoryStoreIntent) -> In
     reserve publication, or use this result instead of the writer's locks.
     """
     _require_scope(intent)
-    connection, inventory = _source(intent)
-    if not is_source_only_inventory_preparation(connection):
+    instance = IntegrationInstance
+    connection = db.session.get(instance, intent.connection_id, populate_existing=True, options=(load_only(
+        instance.id, instance.enabled, instance.integration_type, instance.provider_key, instance.environment,
+        instance.lifecycle_status, instance.readiness_status, instance.metadata_json, raiseload=True,
+    ),))
+    if connection is None or not is_source_only_inventory_preparation(connection):
         raise ValueError('An active source-only lab connection is required.')
+    assignment = AutomationInventoryAssignment
+    host = AutomationHostAsset
+    assignments = (
+        assignment.query.options(
+            load_only(assignment.id, assignment.integration_instance_id, assignment.enabled, assignment.host_id,
+                      assignment.role, raiseload=True),
+            joinedload(assignment.host).load_only(host.id, host.name, host.environment, host.address, host.ssh_port,
+                                                  host.lifecycle_status, raiseload=True),
+        )
+        .filter_by(integration_instance_id=connection.id, enabled=True).populate_existing().limit(257).all()
+    )
+    inventory = build_inventory_document(
+        connection, assignments, pod_cidr=intent.pod_cidr, service_cidr=intent.service_cidr,
+        allow_source_only_preparation=True,
+    )
     provider = _provider(intent)
     return _reference(intent, provider.provider_key, inventory)
 
