@@ -189,6 +189,20 @@ def reference_for_inventory_review(intent: LocalInventoryStoreIntent) -> Invento
     return _reference(intent, provider.provider_key, inventory)
 
 
+def reference_for_inventory_observation(intent: LocalInventoryStoreIntent) -> InventoryStoreReference:
+    """Recompute the exact reference inside a receiver-owned read-only snapshot.
+
+    The provider resolver qualifies metadata only. Do not observe the provider,
+    reserve publication, or use this result instead of the writer's locks.
+    """
+    _require_scope(intent)
+    connection, inventory = _source(intent)
+    if not is_source_only_inventory_preparation(connection):
+        raise ValueError('An active source-only lab connection is required.')
+    provider = _provider(intent)
+    return _reference(intent, provider.provider_key, inventory)
+
+
 def plan_inventory_store(intent: LocalInventoryStoreIntent) -> InventoryStoreReference:
     """Derive the exact local ACL path without provider I/O or a committed receipt."""
     try:

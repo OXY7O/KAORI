@@ -90,3 +90,59 @@ def test_reviewer_uses_the_independent_database_app_per_request(monkeypatch, tmp
     app = runtime.reviewer_for_review(database_app=db, custody=tmp_path, binding=binding,
                                       dispatch=INTENT.dispatch, installer_socket=tmp_path / 'grant.sock')
     assert app.test_client().get('/').data == b'only reviewer'
+
+
+@pytest.mark.parametrize('case', ['exact', 'wrong_request', 'changed_inventory', 'dirty_transaction'])
+def test_receiver_observation_adapter_uses_one_readonly_snapshot(case, monkeypatch):
+    from types import SimpleNamespace
+
+    from app.infrastructure_automation.kubernetes import inventory_publication_audit, inventory_store
+    from scripts import inventory_native_publish
+    from scripts.devcontainer import inventory_editor_grant as grant
+
+    calls = []
+    clean = case != 'dirty_transaction'
+    session = SimpleNamespace(
+        in_transaction=lambda: not clean, new=[], dirty=[], deleted=[],
+        execute=lambda statement: calls.append(str(statement)),
+        rollback=lambda: calls.append('rollback'),
+    )
+    monkeypatch.setattr(grant, 'db', SimpleNamespace(session=lambda: session, engine=SimpleNamespace(
+        dialect=SimpleNamespace(name='postgresql'),
+    )), raising=False)
+
+    def resolve(dispatch, *, now):
+        assert dispatch == INTENT.dispatch and now.utcoffset().total_seconds() == 0
+        calls.append('dispatch')
+        return INTENT, 'snapshot inputs'
+
+    def reference(inputs):
+        assert inputs == 'snapshot inputs'
+        calls.append('reference')
+        return SimpleNamespace(fingerprint='b' * 64 if case == 'changed_inventory' else INTENT.fingerprint)
+
+    def observe(ref, *, requester_id, expected_review_id, expected_request_event_id, now):
+        assert requester_id == INTENT.actor and expected_review_id == INTENT.review_event
+        assert ref.fingerprint == INTENT.fingerprint
+        calls.append('exact observation')
+        if expected_request_event_id != 1:
+            raise ValueError('Wrong original request')
+        return None, SimpleNamespace(reviewer_id=11)
+
+    monkeypatch.setattr(inventory_native_publish, 'resolve_operation_snapshot', resolve, raising=False)
+    monkeypatch.setattr(inventory_store, 'reference_for_inventory_observation', reference, raising=False)
+    monkeypatch.setattr(inventory_publication_audit, 'observe_committed_inventory_approval', observe)
+
+    args = dict(expected_request_event_id=2 if case == 'wrong_request' else 1)
+    if case != 'exact':
+        with pytest.raises(ValueError):
+            grant.observe_current_editor_review(INTENT.dispatch, **args)
+    else:
+        assert grant.observe_current_editor_review(INTENT.dispatch, **args) == (INTENT, 11)
+    prefix = ['SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY', 'dispatch', 'reference']
+    assert calls == {
+        'exact': prefix + ['exact observation', 'rollback'],
+        'wrong_request': prefix + ['exact observation', 'rollback'],
+        'changed_inventory': prefix + ['rollback'],
+        'dirty_transaction': [],
+    }[case]

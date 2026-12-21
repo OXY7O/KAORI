@@ -509,7 +509,7 @@ def _resolve_committed_inventory_approval(
         or now.utcoffset() != timedelta(0)
     ):
         raise _deny()
-    event = _latest(reference.connection_id, lock=lock)
+    event = _latest(reference.connection_id) if lock else _latest(reference.connection_id, lock=False)
     if event is None or event.id != expected_review_id or event.action != _REVIEWED:
         raise _deny()
     data = event.metadata_json
