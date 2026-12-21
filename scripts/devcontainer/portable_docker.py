@@ -911,6 +911,66 @@ def plan_pending_inventory_reviewer(
     }
 
 
+def plan_pending_inventory_publication(
+    verified: dict, *, expected_target: str, expected_image: str, db_version: int,
+) -> dict:
+    """Render the prearmed receiver, signing reviewer and native writer only."""
+    plan = plan_pending_inventory_reviewer(
+        verified, expected_target=expected_target, expected_image=expected_image, db_version=db_version,
+    )
+    writer_plan = plan_editor_inventory_writer(
+        verified, expected_target=expected_target, expected_image=expected_image, db_version=db_version,
+    )
+    root = f"inventory-publisher/{plan['enrollment_sha256']}/editor-pending-review"
+
+    def mount(subpath: str, target: str, *, readonly: bool = True) -> dict:
+        return {
+            'type': 'volume', 'source': VOLUME_KEY, 'target': target, 'read_only': readonly,
+            'volume': {'nocopy': True, 'subpath': private_subpath(expected_target, f'{root}/{subpath}')},
+        }
+
+    services = plan['compose']['services']
+    reviewer = services['editor-inventory-pending-reviewer']
+    reviewer['entrypoint'][-1] = 'pending-decision-publication'
+    reviewer['volumes'].extend([
+        mount('signer', '/run/kaori/editor-pending-signer'),
+        mount('grant-channel', '/run/kaori/editor-pending-grant'),
+    ])
+    inbox = '/run/kaori/inventory-editor-publish-authority'
+    db_material = '/run/kaori/inventory-database/postgresql-runtime.json'
+    writer = writer_plan['compose']['services']['native-inventory-publisher']
+    writer['profiles'] = list(reviewer['profiles'])
+    writer['volumes'][-1] = mount('publish-authority', inbox)
+    # Metadata-only resolution still checks the enrolled origin and CA policy.
+    # Only the writer gets provider login material.
+    provider_environment = {
+        key: writer['environment'][key] for key in (
+            'KAORI_INTERNAL_SECRET_STORE_PROVIDER', 'KAORI_INTERNAL_SECRET_STORE_ENDPOINT',
+            'INTEGRATION_OPENBAO_ALLOWED_ORIGINS', 'INTEGRATION_OPENBAO_CA_BUNDLE',
+        )
+    }
+    provider_ca = next(item for item in writer['volumes']
+                       if item['target'] == provider_environment['INTEGRATION_OPENBAO_CA_BUNDLE'])
+    reviewer['environment'].update(provider_environment)
+    reviewer['volumes'].append(provider_ca)
+    receiver = {
+        **reviewer,
+        'entrypoint': [*reviewer['entrypoint'][:-1], 'pending-grant-receiver'],
+        'user': '0:0',
+        'environment': dict(reviewer['environment']),
+        'cap_add': ['CHOWN'],
+        'volumes': [
+            *reviewer['volumes'][:3],
+            provider_ca,
+            mount('receiver-postgresql-runtime.json', db_material),
+            mount('grant-channel', '/run/kaori/editor-pending-grant', readonly=False),
+            mount('publish-authority', inbox, readonly=False),
+        ],
+    }
+    services.update({'editor-inventory-pending-grant-receiver': receiver, 'native-inventory-publisher': writer})
+    return {**plan, 'schema': 'kaori.inventory.publisher.pending_publication_preview.v1'}
+
+
 def start_editor_inventory_services(
     command: list[str],
     *,

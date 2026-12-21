@@ -173,6 +173,8 @@ def stage_pending_review_material(
     pending: PendingReviewerRequest,
     database_version: int,
     reviewer_db: bytes,
+    receiver_db: bytes | None = None,
+    signer_custody: Mapping[str, bytes] | None = None,
 ) -> None:
     """Stage an independently resolved pending request without starting services.
 
@@ -206,6 +208,39 @@ def stage_pending_review_material(
         qualify_reviewer_database_material(envelope['material'])
     except (ValueError, UnicodeError):
         raise ValueError('Pending reviewer database material is not qualified.') from None
+    if (receiver_db is None) != (signer_custody is None):
+        raise ValueError('Pending publication requires both receiver material and independent signer custody.')
+    pin = None
+    if receiver_db is not None and signer_custody is not None:
+        try:
+            if type(receiver_db) is not bytes or not 0 < len(receiver_db) <= 32768:
+                raise ValueError()
+            receiver_envelope = json.loads(receiver_db, object_pairs_hook=_unique_object)
+            if (
+                type(receiver_envelope) is not dict or set(receiver_envelope) != {'version', 'material'}
+                or type(receiver_envelope['version']) is not int or receiver_envelope['version'] != database_version
+            ):
+                raise ValueError()
+            qualify_receiver_database_material(receiver_envelope['material'])
+            if set(signer_custody) != {'binding.json', 'root.key', 'root.pub'} or any(
+                type(value) is not bytes or not 0 < len(value) <= 1024 for value in signer_custody.values()
+            ):
+                raise ValueError()
+            expected_binding = {
+                'schema': 'kaori.inventory.editor_reviewer_binding.v1', 'project': project,
+                'cluster': scope.cluster, 'connection': scope.connection, 'reviewer_id': pending.checker_id,
+            }
+            binding = json.loads(signer_custody['binding.json'], object_pairs_hook=_unique_object)
+            if type(binding) is not dict or binding.keys() != expected_binding.keys() or any(
+                type(binding[k]) is not type(value) or binding[k] != value for k, value in expected_binding.items()
+            ):
+                raise ValueError()
+            signer = load_pem_private_key(signer_custody['root.key'], password=None)
+            pin = signer_custody['root.pub'].strip()
+            if not isinstance(signer, Ed25519PrivateKey) or signer.public_key().public_bytes_raw().hex().encode() != pin:
+                raise ValueError()
+        except (TypeError, ValueError):
+            raise ValueError('Pending publication receiver or signer custody is not qualified.') from None
     pod, service = pilot_networks(intent.pod_cidr, intent.service_cidr)
     config = json.dumps({
         'schema': 'kaori.inventory.pending_reviewer.v1', 'project': project, 'cluster': scope.cluster,
@@ -229,6 +264,16 @@ def stage_pending_review_material(
             _directory(stage / 'decision-channel', REVIEWER_UID, AUTHENTICATION_UID, 0o2710)
             _write(stage / 'config' / 'pending.json', config, 0, 0, 0o444)
             _write(stage / 'reviewer-postgresql-runtime.json', reviewer_db, REVIEWER_UID, REVIEWER_GID, 0o600)
+            if receiver_db is not None and signer_custody is not None and pin is not None:
+                _directory(stage / 'grant-channel', 0, REVIEWER_GID, 0o710)
+                _directory(stage / 'signer', REVIEWER_UID, REVIEWER_GID, 0o700)
+                _directory(stage / 'publish-authority', 0, 0, 0o755)
+                _write(stage / 'receiver-postgresql-runtime.json', receiver_db, 0, 0, 0o600)
+                for name, raw in signer_custody.items():
+                    _write(stage / 'signer' / name, raw, REVIEWER_UID, REVIEWER_GID, 0o600)
+                _write(stage / 'publish-authority' / 'editor-publish-reviewer.pub', pin + b'\n', 0, 0, 0o444)
+                for directory in ('grant-channel', 'signer', 'publish-authority'):
+                    _sync_directory(stage / directory)
             for directory in ('config', 'decision-channel', '.'):
                 _sync_directory(stage / directory)
             stage.rename(destination)

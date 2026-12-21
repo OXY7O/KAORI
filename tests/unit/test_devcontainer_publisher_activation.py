@@ -461,3 +461,41 @@ def test_pending_decision_compose_projects_only_distinct_reviewer_material():
         plan_pending_inventory_reviewer(
             _verified_activation_input(), expected_target=TARGET, expected_image='sha256:' + 'c' * 64, db_version=4,
         )
+
+
+def test_pending_publication_compose_has_one_writable_inbox_and_no_editor_mount():
+    from scripts.devcontainer.portable_docker import plan_pending_inventory_publication
+
+    plan = plan_pending_inventory_publication(
+        _verified_activation_input(), expected_target=TARGET, expected_image=IMAGE, db_version=4,
+    )
+    services = plan['compose']['services']
+    assert set(services) == {
+        'editor-inventory-pending-reviewer', 'editor-inventory-pending-grant-receiver', 'native-inventory-publisher',
+    }
+    reviewer = services['editor-inventory-pending-reviewer']
+    receiver = services['editor-inventory-pending-grant-receiver']
+    writer = services['native-inventory-publisher']
+    assert reviewer['entrypoint'][-1] == 'pending-decision-publication'
+    assert receiver['entrypoint'][-1] == 'pending-grant-receiver'
+    assert writer['entrypoint'][-1] == '--editor-bridge'
+    assert [service['user'] for service in (reviewer, receiver, writer)] == ['1202:1202', '0:0', '1201:1201']
+    mountsets = [{entry['target']: entry for entry in service['volumes']} for service in (reviewer, receiver, writer)]
+    signer = '/run/kaori/editor-pending-signer'
+    channel = '/run/kaori/editor-pending-grant'
+    inbox = '/run/kaori/inventory-editor-publish-authority'
+    db_file = '/run/kaori/inventory-database/postgresql-runtime.json'
+    assert mountsets[0][signer]['read_only'] and all(signer not in mounts for mounts in mountsets[1:])
+    assert mountsets[0][channel]['read_only'] and not mountsets[1][channel]['read_only']
+    assert inbox not in mountsets[0] and not mountsets[1][inbox]['read_only'] and mountsets[2][inbox]['read_only']
+    assert len({mounts[db_file]['volume']['subpath'] for mounts in mountsets}) == 3
+    ca = '/run/kaori/inventory-provider-ca.crt'
+    key = '/run/kaori/inventory-publication-identity/publisher.pem'
+    assert all(mounts[ca]['read_only'] for mounts in mountsets)
+    assert key not in mountsets[0] and key not in mountsets[1] and key in mountsets[2]
+    assert reviewer['environment']['KAORI_INTERNAL_SECRET_STORE_ENDPOINT'] == 'https://secret-store:8200'
+    assert receiver['environment']['INTEGRATION_OPENBAO_CA_BUNDLE'] == ca
+    for service in services.values():
+        assert service['image'] == IMAGE and service['pull_policy'] == 'never'
+        assert not set(service) & {'ports', 'build', 'privileged', 'env_file'}
+    assert plan['reviewer_ingress_authorized'] is plan['publication_authorized'] is plan['execution_authorized'] is False

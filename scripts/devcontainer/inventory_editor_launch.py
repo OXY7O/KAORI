@@ -37,6 +37,7 @@ from scripts.devcontainer.inventory_editor_reviewer_identity import ReviewerBind
 from scripts.devcontainer.inventory_editor_reviewer_tls import _check
 from scripts.devcontainer.inventory_editor_runtime import (
     pending_publication_handoff,
+    receiver_for_pending_review,
     receiver_for_review,
     reviewer_for_review,
 )
@@ -352,7 +353,8 @@ def _run_pending_decision(*, with_publisher_handoff: bool = False) -> int:
 
 def run(role: str) -> int:
     expected = {
-        'receiver': (0, 0), 'reviewer': (REVIEWER_UID, REVIEWER_GID),
+        'receiver': (0, 0),
+        'pending-grant-receiver': (0, 0), 'reviewer': (REVIEWER_UID, REVIEWER_GID),
         'pending-decision': (REVIEWER_UID, REVIEWER_GID),
         'pending-decision-publication': (REVIEWER_UID, REVIEWER_GID),
     }
@@ -360,6 +362,26 @@ def run(role: str) -> int:
         raise ValueError('Inventory service process identity refused.')
     if role in ('pending-decision', 'pending-decision-publication'):
         return _run_pending_decision(with_publisher_handoff=role == 'pending-decision-publication')
+    if role == 'pending-grant-receiver':
+        scope = publisher_scope()
+        if scope is None:
+            raise ValueError('Pending grant receiver requires the installed publisher scope.')
+        pending = read_pending_decision()
+        stopping = Event()
+
+        def stop_pending(_signal, _frame):
+            stopping.set()
+
+        previous = {sig: signal.signal(sig, stop_pending) for sig in (signal.SIGINT, signal.SIGTERM)}
+        try:
+            return 0 if receiver_for_pending_review(
+                database_app=create_receiver_app(), pending=pending, scope=scope,
+                reviewer_uid=REVIEWER_UID, reviewer_gid=REVIEWER_GID, socket_directory=PENDING_GRANT_SOCKET.parent,
+                inbox=INBOX, stop_requested=stopping.is_set,
+            ) else 2
+        finally:
+            for sig, handler in previous.items():
+                signal.signal(sig, handler)
     binding, dispatch, tls_sha256 = read_review()
     if role == 'receiver':
         original = read_receiver_request(binding, dispatch)
