@@ -528,6 +528,53 @@ def install_pending_authentication_checker_views(cursor, *, checker_id: int) -> 
         cursor.execute(sql.SQL('GRANT {} ON TABLE {} TO {}').format(operation, view, role))
 
 
+def provision_pending_authentication_database(cursor, *, checker_id: int, database_version: int) -> bytes:
+    """Prepare the standalone checker-scoped Authentication login and envelope.
+
+    The protected installer owns custody and transaction commit; the returned
+    material must not be logged or shared with the reviewer or the editor.
+    """
+    from sqlalchemy.engine import URL
+
+    if (
+        type(checker_id) is not int or not 0 < checker_id < 2**31
+        or type(database_version) is not int or not 0 < database_version < 2**31
+        or cursor.connection.autocommit
+    ):
+        fail('Pending Authentication provisioning requires the protected installer transaction.')
+    cursor.execute("""
+        SELECT current_database() = 'kaori' AND NOT pg_is_in_recovery()
+           AND EXISTS (
+               SELECT 1 FROM pg_database d JOIN pg_roles r ON r.oid = d.datdba
+               WHERE d.datname = current_database() AND r.rolname = current_user
+           )
+    """)
+    if cursor.fetchone() != (True,):
+        fail('Pending Authentication provisioning requires the bundled database owner.')
+    cursor.execute('SELECT pg_advisory_xact_lock(%s)', (0x4B414F5249415554,))
+    cursor.execute('SELECT 1 FROM pg_roles WHERE rolname = %s', (_PENDING_AUTH_ROLE,))
+    if cursor.fetchone() is not None:
+        fail('Preserve the existing pending Authentication role; reconcile it before continuing.')
+    role = sql.Identifier(_PENDING_AUTH_ROLE)
+    password = secrets.token_urlsafe(32)
+    cursor.execute(sql.SQL(
+        'CREATE ROLE {} LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD %s'
+    ).format(role), (scram_password_verifier(password),))
+    install_pending_authentication_checker_views(cursor, checker_id=checker_id)
+    cursor.execute(sql.SQL('GRANT CONNECT ON DATABASE kaori TO {}').format(role))
+    cursor.execute(sql.SQL('ALTER ROLE {} IN DATABASE kaori SET search_path TO pg_catalog, {}, pg_temp').format(
+        role, sql.Identifier(_PENDING_AUTH_SCHEMA),
+    ))
+    uri = URL.create(
+        'postgresql', username=_PENDING_AUTH_ROLE, password=password, host='db', port=5432, database='kaori',
+        query={'sslmode': 'verify-full', 'sslrootcert': '/run/kaori/postgres-ca.crt'},
+    )
+    return json.dumps({'version': database_version, 'material': {
+        'schema': 'kaori.inventory.editor_authentication_database.v1',
+        'DATABASE_URL': uri.render_as_string(hide_password=False),
+    }}, sort_keys=True).encode('ascii')
+
+
 def fresh_bundled_bootstrap(runtime_url: str, migration_url: str) -> None:
     """Create the two non-elevated identities only on a genuinely virgin DB."""
     admin_user = os.getenv('POSTGRES_USER', '').strip()
