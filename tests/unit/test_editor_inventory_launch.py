@@ -191,3 +191,49 @@ def test_pending_reviewer_database_requires_own_envelope(monkeypatch, invalid):
         assert dict(db.engine.url.query)['sslmode'] == 'verify-full'
     operations = app.extensions[AUTOMATION_PROVIDER_OPERATIONS_EXTENSION]
     assert operations.resolve_inventory_provider.keywords == {'metadata_only': True}
+
+
+@pytest.mark.parametrize('variant', ['valid', 'mutable', 'scope', 'same-actor', 'network'])
+def test_installed_pending_decision_role_has_only_protected_receiver(monkeypatch, variant):
+    import signal
+
+    from app.infrastructure_automation.kubernetes.inventory_publication_handoff import PublisherScope
+
+    cluster = '12345678-1234-4234-8234-123456789abc'
+    scope = PublisherScope(cluster=cluster, connection=2, provider_id=1, web_uid=1000, writer_uid=1201)
+    record = dict(schema='kaori.inventory.pending_reviewer.v1', project=PROJECT, cluster=cluster, connection=2,
+                  provider_id=1, maker_id=8, checker_id=11, request_event_id=19, request_fingerprint='b' * 64,
+                  pod_cidr='10.233.64.0/18', service_cidr='10.233.0.0/18')
+    record.update({
+        'scope': dict(provider_id=2), 'same-actor': dict(checker_id=8), 'network': dict(service_cidr='10.233.64.0/18'),
+    }.get(variant, {}))
+    monkeypatch.setenv('KAORI_LOCAL_INVENTORY_WRITER_TARGET', PROJECT)
+    monkeypatch.setenv('KAORI_LOCAL_INVENTORY_KV_MOUNT', 'kaori-automation')
+    monkeypatch.setenv('KAORI_LOCAL_INVENTORY_PROVIDER_ID', '1')
+    monkeypatch.setattr(launch, 'publisher_scope', lambda: scope)
+    monkeypatch.setattr(launch, 'read_authority_file', lambda _directory, name, **_kwargs:
+                        json.dumps(record).encode() if name == 'pending.json' and variant != 'mutable' else None)
+    monkeypatch.setattr(launch.os, 'geteuid', lambda: 1202)
+    monkeypatch.setattr(launch.os, 'getegid', lambda: 1202)
+    monkeypatch.setattr(signal, 'signal', lambda *_: None)
+    monkeypatch.setattr(launch, 'read_review', lambda: pytest.fail('pending review must not require committed approval'))
+    monkeypatch.setattr(launch, 'create_publisher_app', lambda: pytest.fail('pending reviewer must not use writer DB'))
+    database = object()
+    monkeypatch.setattr(launch, 'create_pending_reviewer_database_app', lambda: database)
+    calls = []
+
+    def serve(**kwargs):
+        assert kwargs['database_app'] is database
+        assert kwargs['pending'].request_event_id == 19 and kwargs['pending'].checker_id == 11
+        assert kwargs['pending'].intent.connection_id == 2 and kwargs['pending'].intent.mount == 'kaori-automation'
+        assert kwargs['authentication_uid'] == 1203 and kwargs['reviewer_uid'] == 1202
+        calls.append(kwargs)
+        return True
+
+    monkeypatch.setattr(launch, 'serve_pending_decision', serve, raising=False)
+    if variant == 'valid':
+        assert launch.run('pending-decision') == 0 and len(calls) == 1
+    else:
+        with pytest.raises(ValueError):
+            launch.run('pending-decision')
+        assert not calls

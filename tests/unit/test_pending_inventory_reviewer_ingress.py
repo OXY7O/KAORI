@@ -199,3 +199,29 @@ def test_local_decision_handoff_denies_mismatch_or_reports_unknown(ingress, monk
         ingress.commit.assert_called_once()
     else:
         ingress.commit.assert_not_called()
+
+def test_reviewer_listener_owns_socket_and_cleans_up(tmp_path, monkeypatch):
+    import os
+    import socket
+    import stat
+
+    from scripts.devcontainer import inventory_editor_decision_ipc as ipc
+
+    uid, gid = os.geteuid(), os.getegid()
+    channel = tmp_path / 'private'
+    channel.mkdir(mode=0o700)
+    channel.chmod(0o2710)
+    path = channel / 'decision.sock'
+    with ipc.reviewer_decision_listener(channel, reviewer_uid=uid, authentication_gid=gid) as listener:
+        assert listener.getsockopt(socket.SOL_SOCKET, socket.SO_ACCEPTCONN)
+        mode = path.lstat()
+        assert (mode.st_uid, mode.st_gid, stat.S_IMODE(mode.st_mode)) == (uid, gid, 0o660)
+        with pytest.raises(OSError):
+            with ipc.reviewer_decision_listener(channel, reviewer_uid=uid, authentication_gid=gid):
+                pytest.fail('existing installer socket must be preserved')
+        assert path.is_socket()
+    assert not path.exists()
+    channel.chmod(0o2770)
+    with pytest.raises(ValueError, match='directory'):
+        with ipc.reviewer_decision_listener(channel, reviewer_uid=uid, authentication_gid=gid):
+            pytest.fail('group writable directory must be refused')

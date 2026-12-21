@@ -2,8 +2,14 @@
 
 from __future__ import annotations
 
+import os
 import re
 import socket
+import stat
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from pathlib import Path
+from time import monotonic
 
 from flask import Flask
 from sqlalchemy.exc import SQLAlchemyError
@@ -87,3 +93,90 @@ def receive_inventory_decision(
     except OSError:
         pass
     return status == 'committed'
+
+def _identity(value: int) -> bool:
+    return type(value) is int and 0 < value < 2**32 - 1
+
+
+@contextmanager
+def reviewer_decision_listener(
+    directory: Path, *, reviewer_uid: int, authentication_gid: int,
+) -> Iterator[socket.socket]:
+    """Bind as the reviewer so the listening peer has the reviewer's kernel identity."""
+    if (
+        not _identity(reviewer_uid) or os.geteuid() != reviewer_uid
+        or not _identity(authentication_gid) or not directory.is_absolute()
+        or directory.resolve(strict=True) != directory
+    ):
+        raise ValueError('Protected decision socket directory is not qualified.')
+    fd = os.open(directory, os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY)
+    name = 'decision.sock'
+    identity = None
+    try:
+        info = os.fstat(fd)
+        if (info.st_uid, info.st_gid, stat.S_IMODE(info.st_mode)) != (reviewer_uid, authentication_gid, 0o2710):
+            raise ValueError('Protected decision socket directory is not qualified.')
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
+            listener.bind(f'/proc/self/fd/{fd}/{name}')
+            info = os.stat(name, dir_fd=fd, follow_symlinks=False)
+            identity = (info.st_dev, info.st_ino)
+            if not stat.S_ISSOCK(info.st_mode) or (info.st_uid, info.st_gid) != (reviewer_uid, authentication_gid):
+                raise ValueError('Protected decision socket ownership is not qualified.')
+            os.chmod(name, 0o660, dir_fd=fd)
+            listener.listen(2)
+            yield listener
+    finally:
+        try:
+            if identity is not None:
+                try:
+                    info = os.stat(name, dir_fd=fd, follow_symlinks=False)
+                except FileNotFoundError:
+                    pass
+                else:
+                    if (info.st_dev, info.st_ino) == identity and stat.S_ISSOCK(info.st_mode):
+                        os.unlink(name, dir_fd=fd)
+        finally:
+            os.close(fd)
+
+
+def deliver_inventory_decision(
+    directory: Path, *, reviewer_uid: int, authentication_uid: int, checker_id: int,
+    session_generation: int, request_event_id: int, expected_request: str, proof_handle: str,
+) -> None:
+    """Authentication connects to an installer-selected path and checks its peer before transmission."""
+    if (
+        not _identity(authentication_uid) or authentication_uid == reviewer_uid
+        or os.geteuid() != authentication_uid or not directory.is_absolute()
+    ):
+        raise ActionProofDenied('Authentication process identity refused.')
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as channel:
+        channel.settimeout(3)
+        channel.connect(str(directory / 'decision.sock'))
+        send_inventory_decision(
+            channel, reviewer_uid=reviewer_uid, checker_id=checker_id, session_generation=session_generation,
+            request_event_id=request_event_id, expected_request=expected_request, proof_handle=proof_handle,
+        )
+
+def serve_pending_decision(
+    *, directory: Path, reviewer_uid: int, authentication_uid: int, authentication_gid: int,
+    database_app: Flask, pending: PendingReviewerRequest, stop_requested: Callable[[], bool],
+) -> bool:
+    """Serve one committed decision, for at most one short installer-owned window."""
+    if not _identity(authentication_uid) or authentication_uid == reviewer_uid:
+        raise ValueError('Distinct Authentication process identity required.')
+    deadline = monotonic() + 300
+    with reviewer_decision_listener(directory, reviewer_uid=reviewer_uid, authentication_gid=authentication_gid) as listener:
+        listener.settimeout(0.5)
+        while not stop_requested() and monotonic() < deadline:
+            try:
+                connection, _ = listener.accept()
+            except TimeoutError:
+                continue
+            with connection:
+                if stop_requested() or monotonic() >= deadline:
+                    break
+                if receive_inventory_decision(
+                    connection, authentication_uid=authentication_uid, database_app=database_app, pending=pending,
+                ):
+                    return True
+    return False
