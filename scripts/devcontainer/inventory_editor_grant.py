@@ -10,7 +10,10 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from uuid import UUID, uuid4
 
+from sqlalchemy import text
+
 from app.common.credential_version_proof import canonical_statement
+from app.extensions.db import db
 from app.infrastructure_automation.kubernetes.editor_inventory_publish_authority import (
     editor_publication_binding,
     editor_publication_grant_name,
@@ -104,7 +107,6 @@ def load_current_editor_review(
     dispatch: PublicationDispatch, *, expected_request_event_id: int | None = None,
 ) -> tuple[PublicationIntent, int]:
     """Resolve the independently reviewed DB snapshot; no provider call or write."""
-    from app.extensions.db import db
     from app.infrastructure_automation.kubernetes.inventory_publication_audit import load_inventory_publication_approval
     from app.infrastructure_automation.kubernetes.inventory_store import reference_for_inventory_review
     from scripts.inventory_native_publish import resolve_operation
@@ -124,6 +126,42 @@ def load_current_editor_review(
         return approved, review.reviewer_id
     finally:
         db.session.rollback()
+
+
+def observe_current_editor_review(
+    dispatch: PublicationDispatch, *, expected_request_event_id: int,
+) -> tuple[PublicationIntent, int]:
+    """Recheck the installer-bound decision and topology without write grants."""
+    from app.infrastructure_automation.kubernetes.inventory_publication_audit import (
+        observe_committed_inventory_approval,
+    )
+    from app.infrastructure_automation.kubernetes.inventory_store import reference_for_inventory_observation
+    from scripts.inventory_native_publish import resolve_operation_snapshot
+
+    session = db.session()
+    if (
+        type(expected_request_event_id) is not int
+        or not 0 < expected_request_event_id < dispatch.review_event
+        or session.in_transaction()
+        or session.new
+        or session.dirty
+        or session.deleted
+        or db.engine.dialect.name != 'postgresql'
+    ):
+        raise ValueError('Protected inventory observation requires a clean snapshot and exact request.')
+    try:
+        session.execute(text('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY'))
+        approved, store = resolve_operation_snapshot(dispatch, now=datetime.now(UTC))
+        reference = reference_for_inventory_observation(store)
+        if reference.fingerprint != approved.fingerprint:
+            raise ValueError('Current inventory fingerprint changed.')
+        _, review = observe_committed_inventory_approval(
+            reference, requester_id=approved.actor, expected_review_id=approved.review_event,
+            expected_request_event_id=expected_request_event_id, now=datetime.now(UTC),
+        )
+        return approved, review.reviewer_id
+    finally:
+        session.rollback()
 
 
 def resolve_committed_editor_review(

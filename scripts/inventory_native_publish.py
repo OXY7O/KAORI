@@ -47,16 +47,22 @@ PUBLISHER_KEY = '/run/kaori/inventory-publication-identity/publisher.pem'
 def resolve_operation(
     dispatch: handoff.PublicationDispatch,
 ) -> tuple[handoff.PublicationIntent, LocalInventoryStoreIntent]:
-    if handoff.publisher_scope() != dispatch.scope:
-        raise ValueError('Publisher scope unavailable')
-    now = datetime.now(UTC)
-    scoped = dispatch.scope
     try:
-        fingerprint, pod, service, expiry = dispatch_inventory_approval(
-            scoped.connection, requester_id=dispatch.actor, expected_review_id=dispatch.review_event, now=now
-        )
+        return resolve_operation_snapshot(dispatch, now=datetime.now(UTC))
     finally:
         db.session.rollback()
+
+
+def resolve_operation_snapshot(
+    dispatch: handoff.PublicationDispatch, *, now: datetime,
+) -> tuple[handoff.PublicationIntent, LocalInventoryStoreIntent]:
+    """Derive candidate inputs in the caller-owned transaction; not authorization."""
+    if handoff.publisher_scope() != dispatch.scope:
+        raise ValueError('Publisher scope unavailable')
+    scoped = dispatch.scope
+    fingerprint, pod, service, expiry = dispatch_inventory_approval(
+        scoped.connection, requester_id=dispatch.actor, expected_review_id=dispatch.review_event, now=now
+    )
     pods, services = ipaddress.IPv4Network(pod), ipaddress.IPv4Network(service)
     if (
         not pods.is_private
