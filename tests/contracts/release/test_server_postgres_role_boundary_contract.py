@@ -183,3 +183,26 @@ def test_capsule_proof_tables_have_write_once_effective_acl() -> None:
         for operation in ('UPDATE', 'DELETE', 'TRUNCATE'):
             assert f"has_table_privilege(current_user, 'public.{table}', '{operation}')" in guard
             assert f"has_table_privilege('kaori_runtime', 'public.{table}', '{operation}')" in guard
+
+
+def test_pending_authentication_checker_views_reject_unqualified_context():
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    import pytest
+
+    from scripts import server_database_boundary as boundary
+
+    cursor = Mock()
+    cursor.connection = SimpleNamespace(autocommit=True)
+    with pytest.raises(RuntimeError, match='owner transaction'):
+        boundary.install_pending_authentication_checker_views(cursor, checker_id=11)
+    cursor.execute.assert_not_called()
+    cursor.connection.autocommit = False
+    with pytest.raises(RuntimeError, match='owner transaction'):
+        boundary.install_pending_authentication_checker_views(cursor, checker_id=True)
+    cursor.execute.assert_not_called()
+    cursor.fetchone.return_value = (False,)
+    with pytest.raises(RuntimeError, match='not qualified'):
+        boundary.install_pending_authentication_checker_views(cursor, checker_id=11)
+    assert cursor.execute.call_count == 1
