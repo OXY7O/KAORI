@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 import re
 import stat
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from uuid import UUID, uuid4
@@ -19,6 +19,7 @@ from app.infrastructure_automation.kubernetes.editor_inventory_publish_authority
 from app.infrastructure_automation.kubernetes.inventory_publication_handoff import (
     PublicationDispatch,
     PublicationIntent,
+    PublisherScope,
 )
 
 
@@ -120,6 +121,49 @@ def load_current_editor_review(dispatch: PublicationDispatch) -> tuple[Publicati
         return approved, review.reviewer_id
     finally:
         db.session.rollback()
+
+
+def resolve_committed_editor_review(
+    decision: Mapping[str, object],
+    *,
+    protected_scope: PublisherScope,
+    authenticated_reviewer: int,
+) -> PublicationIntent:
+    """Resolve a committed checker decision inside the protected reviewer service.
+
+    The decision supplies correlation only. The operator, reviewer, snapshot,
+    currentness and scope must agree with the authoritative readback. This
+    helper never issues a grant or dispatches a write.
+    """
+    actor = decision.get('requester_id')
+    reviewer = decision.get('reviewer_id')
+    request_event = decision.get('request_event_id')
+    review_event = decision.get('review_event_id')
+    fingerprint = decision.get('inventory_fingerprint')
+    if (
+        type(actor) is not int
+        or not 0 < actor < 2**63
+        or type(reviewer) is not int
+        or type(authenticated_reviewer) is not int
+        or not 0 < reviewer < 2**63
+        or reviewer != authenticated_reviewer
+        or reviewer == actor
+        or type(request_event) is not int
+        or type(review_event) is not int
+        or not 0 < request_event < review_event < 2**63
+        or not isinstance(fingerprint, str)
+        or re.fullmatch(r'[a-f0-9]{64}', fingerprint) is None
+        or decision.get('state') != 'reviewed'
+        or decision.get('publication_authorized') is not False
+        or decision.get('execution_authorized') is not False
+    ):
+        raise ValueError('Committed inventory review decision is not eligible for handoff.')
+
+    dispatch = PublicationDispatch(protected_scope, actor, review_event)
+    current, current_reviewer = load_current_editor_review(dispatch)
+    if current.dispatch != dispatch or current_reviewer != reviewer or current.fingerprint != fingerprint:
+        raise ValueError('Committed inventory review no longer matches the authorized snapshot.')
+    return current
 
 
 def stage_editor_grant(directory: Path, intent: PublicationIntent, grant: bytes, *, now: datetime) -> None:
