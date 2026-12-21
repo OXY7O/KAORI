@@ -1,7 +1,6 @@
 {% import "components/operational_section_card.html" as operational_section_card %}
 {% import "components/resource_posture_grid.html" as resource_posture_grid %}
-{% import "components/action_button.html" as action_button %}
-{% import "components/table.html" as table_ui %}
+{% import "components/section_intro.html" as section_intro %}
 {% import "components/table_label.html" as table_label %}
 {% set estate_metrics = [
     ('plug', 'Connections', total_connections, 'Registered source connections', 'info'),
@@ -18,94 +17,81 @@
         {{ resource_posture_grid.render(estate_metrics, columns=5) }}
     {% endcall %}
     <section class="space-y-4"
-             aria-label="Automation next step and recent runs"
+             aria-labelledby="automation-capability-overview-heading"
              data-kaori-automation-oversight>
-        {% set source_issue = overview.attention|default([])|first|default(none) %}
-        {% if total_connections == 0 %}
-            {% set next_title = "Register an Automation Source" %}
-            {% set next_detail = "Add a source to start configuring an automation connection." %}
-            {% set next_label = "Add Connection" %}
-            {% set next_url = url_for('integrations.ansible_new_connection') %}
-        {% elif total_connections == 1 and source_issue %}
-            {% set next_title = "Validate the Git Source" %}
-            {% set next_detail = source_issue.name ~ ' needs source validation before readiness can be reviewed.' %}
-            {% set next_label = "Review Source" %}
-            {% set next_url = url_for('integrations.ansible_connection_detail', instance_id=source_issue.id, tab='validation') %}
-        {% elif overview.host_assignments is none %}
-            {% set next_title = "Review Automation Connections" %}
-            {% set next_detail = "Inventory details require inventory view permission." %}
-            {% set next_label = "View Connections" %}
-            {% set next_url = url_for('platform_operations.infrastructure_automation.index', tab='connections') %}
-        {% elif total_connections > 1 %}
-            {% set next_title = "Choose a Connection" %}
-            {% set next_detail = "Select a connection to review its readiness." %}
-            {% set next_label = "Choose Connection" %}
-            {% set next_url = url_for('platform_operations.infrastructure_automation.index', tab='lifecycle', choose_scope='1') %}
-        {% elif overview.host_assignments == 0 %}
-            {% set next_title = "Register Hosts" %}
-            {% set next_detail = "Add hosts to the connection before reviewing readiness." %}
-            {% set next_label = "Open Hosts & Inventories" %}
-            {% set next_url = url_for('platform_operations.infrastructure_automation.index', tab='inventory') %}
-        {% else %}
-            {% set next_title = "Review Kubespray Readiness" %}
-            {% set next_detail = table_label.count_text(total_connections, 'source')|trim ~ ' registered · ' ~ table_label.count_text(overview.host_assignments, 'host assignment')|trim %}
-            {% set next_label = "Review Readiness" %}
-            {% set next_url = url_for('platform_operations.infrastructure_automation.index', tab='lifecycle') %}
-        {% endif %}
-        {% call operational_section_card.render('Next Step', '', 'arrow-right', id='automation-next-step', aria_label='Automation next step') %}
-            <div class="flex min-w-0 flex-wrap items-center justify-between gap-4">
-                <div class="min-w-0">
-                    <h4 class="break-words text-sm font-semibold text-content-primary">{{ next_title }}</h4>
-                    <p class="mt-1 break-words text-xs text-content-secondary">{{ next_detail }}</p>
-                </div>
-                <a href="{{ next_url }}" class="{{ action_button.classes('primary') }}">
-                    {{ next_label }}
-                    <i data-lucide="arrow-right" class="h-4 w-4" aria-hidden="true"></i>
-                </a>
-            </div>
-        {% endcall %}
-        {% if overview.executions is none %}
-            <p class="text-xs text-content-muted">Jobs view permission is required to see recent runs.</p>
-        {% elif overview.recent_jobs %}
-            {% call operational_section_card.render(
-                'Recent Runs', 'Latest recorded automation jobs.', 'history', id='automation-recent-runs',
-                body_classes='p-0', aria_label='Recent automation runs') %}
-                <div class="overflow-x-auto">
-                    <table class="{{ table_ui.table_classes('min-w-[540px]') }}">
-                        <thead class="{{ table_ui.head_classes() }}">
-                            <tr>
-                                <th scope="col" class="{{ table_ui.header_cell_classes() }}">Operation</th>
-                                <th scope="col" class="{{ table_ui.header_cell_classes() }}">Plan</th>
-                                <th scope="col" class="{{ table_ui.header_cell_classes() }}">Status</th>
-                                <th scope="col" class="{{ table_ui.header_cell_classes() }}">Created</th>
-                                <th scope="col" class="{{ table_ui.header_cell_classes(true) }}">Evidence</th>
-                            </tr>
-                        </thead>
-                        <tbody class="{{ table_ui.body_classes() }}">
-                            {% for job in overview.recent_jobs %}
-                                <tr class="{{ table_ui.row_classes() }}">
-                                    <th scope="row" class="{{ table_ui.cell_classes() }}">{{ job.operation|replace('_', ' ') |title }}</th>
-                                    <td class="{{ table_ui.cell_classes() }}">
-                                        {% if job.plan_public_id %}
-                                            <code title="{{ job.plan_public_id }}">{{ job.plan_public_id[:8] }}</code>
+        {{ section_intro.render('Automation at a glance', 'Review hosts and profiles, check plans, and follow execution results.', 'automation-capability-overview-heading') }}
+        {% set endpoint = "platform_operations.infrastructure_automation.index" %}
+        {% set inventory_visible = overview.host_assignments is not none %}
+        {% set runs_visible = overview.executions is not none %}
+        {% set job = overview.latest_job|default(none) %}
+        {% set groups = [
+                    ('Inventory & Profiles', 'layers-3', [
+                        ('Hosts & Inventories', 'inventory',
+                        (table_label.count_text(overview.host_assignments, 'host assignment')|trim ~ ' across ' ~ table_label.count_text(total_connections, 'connection')|trim) if inventory_visible else 'Inventory details require permission.',
+                        ('Registered' if overview.host_assignments else 'No hosts') if inventory_visible else 'Restricted',
+                        'info' if inventory_visible and overview.host_assignments else 'unknown', inventory_visible),
+                        ('Profiles', 'profiles', 'Kubernetes Lifecycle · Kubespray', 'Available', 'info', true)
+                    ]),
+                    ('Plans & Execution', 'list-checks', [
+                        ('Plans', 'plans', 'Review readiness and plan evidence.' if inventory_visible else 'Readiness details require inventory permission.',
+                        'Review' if inventory_visible else 'Restricted', 'info' if inventory_visible else 'unknown', inventory_visible),
+                        ('Runs & Evidence', 'runs-evidence',
+                        (job.operation|replace('_', ' ')|title ~ ' · ' ~ (job.created_at|user_datetime)) if runs_visible and job else ('No runs recorded yet.' if runs_visible else 'Jobs view permission is required to see recent runs.'),
+                        (job.status|replace('_', ' ')|title) if runs_visible and job else ('No runs' if runs_visible else 'Restricted'),
+                        job.status if runs_visible and job else 'unknown', runs_visible)
+                    ])
+                ] %}
+        <div id="automation-capability-overview-card"
+             class="{{ operational_section_card.shell_classes() }}">
+            <div class="grid divide-y divide-outline-subtle lg:grid-cols-2 lg:divide-x lg:divide-y-0">
+                {% for title, icon, rows in groups %}
+                    <div class="min-w-0 px-5 py-4">
+                        <div class="flex items-center gap-3 border-b border-outline-subtle pb-3">
+                            <span class="flex h-8 w-8 shrink-0 items-center justify-center rounded-md bg-kaori-soft text-kaori-primary dark:text-kaori-accent">
+                                <i data-lucide="{{ icon }}" class="h-4 w-4" aria-hidden="true"></i>
+                            </span>
+                            <h3 class="text-sm font-semibold text-content-primary">{{ title }}</h3>
+                        </div>
+                        <ul class="divide-y divide-outline-subtle">
+                            {% for label, tab, summary, status, tone, may_navigate in rows %}
+                                <li class="flex min-w-0 flex-wrap items-start justify-between gap-2 py-3">
+                                    <div class="min-w-0">
+                                        {% if may_navigate %}
+                                            <a href="{{ url_for(endpoint, tab=tab) }}"
+                                               class="inline-flex items-center gap-1 rounded-sm text-sm font-semibold text-kaori-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-outline-focus dark:text-kaori-accent">
+                                                {{ label }}
+                                                <i data-lucide="chevron-right" class="h-3.5 w-3.5" aria-hidden="true"></i>
+                                            </a>
                                         {% else %}
-                                            <span class="text-content-muted">Not linked</span>
+                                            <span class="text-sm font-semibold text-content-primary">{{ label }}</span>
                                         {% endif %}
-                                    </td>
-                                    <td class="{{ table_ui.cell_classes() }}">{{ table_label.status_label(job.status|replace('_', ' ') |title, job.status) }}</td>
-                                    <td class="{{ table_ui.cell_classes() }}">{{ job.created_at|user_datetime }}</td>
-                                    <td class="{{ table_ui.cell_classes(true) }}">
-                                        <a href="{{ url_for('platform_operations.infrastructure_automation.index', tab='runs-evidence', connection_id=job.integration_instance_id) }}"
-                                           class="{{ table_ui.action_classes() }}">Runs &amp; Evidence</a>
-                                    </td>
-                                </tr>
+                                        <p class="mt-1 break-words text-xs text-content-secondary">{{ summary }}</p>
+                                    </div>
+                                    {{ table_label.status_label(status, tone) }}
+                                </li>
                             {% endfor %}
-                        </tbody>
-                    </table>
+                        </ul>
+                    </div>
+                {% endfor %}
+            </div>
+            <div class="border-t border-outline-subtle px-5 py-4">
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                    <h3 class="text-sm font-semibold text-content-primary">On the roadmap</h3>
+                    {{ table_label.status_label('3 Planned', 'unknown') }}
                 </div>
-            {% endcall %}
-        {% else %}
-            <p class="text-xs text-content-muted">No runs recorded yet.</p>
-        {% endif %}
+                <ul class="mt-3 grid gap-3 sm:grid-cols-3">
+                    {% for label, summary in [
+                        ('Patching', 'Patch discovery and review.'),
+                        ('Schedules', 'Recurring automation.'),
+                        ('Compliance', 'Baseline evaluation.')
+                        ] %}
+                        <li class="min-w-0">
+                            <p class="text-sm font-medium text-content-primary">{{ label }}</p>
+                            <p class="mt-0.5 text-xs text-content-secondary">{{ summary }}</p>
+                        </li>
+                    {% endfor %}
+                </ul>
+            </div>
+        </div>
     </section>
 </div>
