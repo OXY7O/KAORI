@@ -51,7 +51,7 @@
                         {{ table_label.metadata_label(host.role | replace('_', ' ') | title) }}
                     {% endcall %}
                     <div class="mt-3 grid gap-3 sm:grid-cols-2">
-                        {{ detail_ui.stacked_detail_row('Connection', connection.name ~ ' · ' ~ (connection.environment | environment_name)) }}
+                        {{ detail_ui.stacked_detail_row('Connection', connection.name ~ ' · ' ~ (connection.environment | environment_name) ) }}
                         {{ detail_ui.stacked_detail_row('Management Endpoint', host.address ~ ':' ~ host.ssh_port ~ ' · SSH') }}
                     </div>
                 </section>
