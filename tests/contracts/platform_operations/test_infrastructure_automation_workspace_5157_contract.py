@@ -562,13 +562,12 @@ def test_primary_navigation_precedes_hero_and_covers_foundation_surfaces():
     chooser = workspace[:hero_index] if 'Add Connection' in workspace[:hero_index] else workspace[hero_index:]
     import re
 
-    for label in ('Cancel', 'Add Connection'):
-        assert re.search(
-            r'class="{{ table_ui.action_classes\(\) }} shrink-0 whitespace-nowrap">\s*<i[^>]+></i>\s*'
-            + label
-            + r'\s*</a>',
-            chooser,
-        ), label
+    assert re.search(
+        r'class="{{ table_ui.action_classes\(\) }} shrink-0 whitespace-nowrap">\s*<i[^>]+></i>\s*Add Connection\s*</a>',
+        chooser,
+    )
+    hero = (ROOT / 'app/templates/infrastructure_automation/_hero.html').read_text()
+    assert 'Back to {{ destination_label }}' in hero
     for label in (
         'Overview',
         'Hosts & Inventories',
@@ -1273,9 +1272,11 @@ def test_inventory_publication_status_modal_is_evidence_only(monkeypatch):
     headers = {'HX-Request': 'true', 'HX-Target': 'automation-inventory-publication-status-content-11'}
     with app.test_request_context(headers=headers):
         html = handler(11)
-    assert 'Snapshot reviewed' in html
-    assert 'Receipt not recorded' in html
-    assert 'Separate publication authority required' in html
+    assert html.count('data-kaori-publication-status-row') == 3
+    assert html.count('bg-kaori-soft text-kaori-primary') == 3
+    assert 'Inventory review' in html and 'Reviewed' in html
+    assert 'OpenBao receipt' in html and 'Not recorded' in html
+    assert 'Publisher authorization' in html and 'Required' in html
     assert '<form' not in html and 'hx-post' not in html
     assert '10.233.' not in html
 

@@ -10,6 +10,14 @@
                     {{ page_hero.meta_label('plug', '1 Supported Provider') }}
                     {{ page_hero.meta_label('layers-3', '1 Available Profile') }}
                 </div>
+                {% if selecting_scope and selected_connection_id %}
+                    <a href="{{ url_for(endpoint, tab=active_workspace, connection_id=selected_connection_id) }}"
+                       class="mt-4 {{ page_hero.primary_action_classes() }}"
+                       data-kaori-automation-scope-back>
+                        <i data-lucide="arrow-left" class="h-4 w-4 shrink-0" aria-hidden="true"></i>
+                        Back to {{ destination_label }}
+                    </a>
+                {% endif %}
             {% endcall %}
         </div>
         <aside class="{{ page_hero.aside_classes() }}"

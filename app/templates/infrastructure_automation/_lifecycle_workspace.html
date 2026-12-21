@@ -18,6 +18,7 @@
 {% set active_workspace = 'profiles' if active_tab == 'connections' else ('plans' if active_tab == 'lifecycle' else ('runs-evidence' if active_tab == 'executions' else active_tab)) %}
 {% set endpoint = "platform_operations.infrastructure_automation.index" %}
 {% set selecting_scope = selecting_scope|default(false) %}
+{% set destination_label = 'Hosts & Inventories' if active_workspace == 'inventory' else ('Plans' if active_workspace == 'plans' else 'Runs & Evidence') %}
 {% set top_tabs = [
     ('overview', 'Overview', 'layout-dashboard', none, url_for(endpoint, tab='overview')),
     ('inventory', 'Hosts & Inventories', 'server', none, url_for(endpoint, tab='inventory', connection_id=scope_id)),
@@ -70,7 +71,6 @@
             {% set destination_tab = active_workspace if selecting_scope else 'lifecycle' %}
             {% set registry_params = {'tab': registry_tab, 'connection_id': selected_connection_id, 'choose_scope': '1' if selecting_scope else none} %}
             {% set registry_environment = selected_environment|default('') %}
-            {% set destination_label = 'Hosts & Inventories' if active_tab == 'inventory' else ('Plans' if active_tab == 'lifecycle' else 'Runs & Evidence') %}
             {% set registry_description = 'Select a connection to review ' ~ destination_label ~ ' in the chosen automation scope.' if selecting_scope else 'Review registered Ansible connections and their Kubernetes Lifecycle scope.' %}
             {% if selecting_scope %}
                 <section class="{{ section_card.shell_classes() }}"
@@ -116,13 +116,7 @@
                     {{ registry_ui.clear_filters_link(endpoint, 'infrastructure-automation-results', 'infrastructure-automation-connections-loading',
                                         pagination.per_page, action_button.classes('secondary') , query_params=registry_params, sync='#infrastructure-automation-results:replace') }}
                 {% endif %}
-                {% if selecting_scope and selected_connection_id %}
-                    <a href="{{ url_for(endpoint, tab=destination_tab, connection_id=selected_connection_id) }}"
-                       class="{{ table_ui.action_classes() }} shrink-0 whitespace-nowrap">
-                        <i data-lucide="arrow-left" class="h-4 w-4" aria-hidden="true"></i>
-                        Cancel
-                    </a>
-                {% elif not selecting_scope %}
+                {% if not selecting_scope %}
                     <a href="{{ url_for(endpoint, tab='profiles') }}"
                        class="{{ action_button.classes('secondary') }}">
                         <i data-lucide="arrow-left" class="h-4 w-4" aria-hidden="true"></i>
