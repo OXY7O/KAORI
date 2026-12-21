@@ -81,20 +81,20 @@ worker measurement, SSH qualification, or permission to use Kubespray.
    Run Git from the selected checkout and the HTTP probes from a host shell
    that trusts the local certificate:
 
-   ```bash
-   git status --short
-   git rev-parse HEAD
-   curl --fail --silent --show-error https://localhost:5443/health/live
-   curl --fail --silent --show-error https://localhost:5443/health/ready
-   ```
+    ```bash
+    git status --short
+    git rev-parse HEAD
+    curl --fail --silent --show-error https://localhost:5443/health/live
+    curl --fail --silent --show-error https://localhost:5443/health/ready
+    ```
 
-   Expect no unexpected source changes, the exact reviewed SHA, HTTP 200 with
-   `status: ok` for liveness, and HTTP 200 with `status: ready` and healthy
-   PostgreSQL and configured Redis for readiness. An unavailable dependency
-   yields readiness HTTP 503. Then sign in with the authorized administrator
-   and verify the authenticated KAORI landing page. The post-start marker,
-   health probes and browser login are separate observations; if no target was
-   run, record them as **NOT RUN**.
+    Expect no unexpected source changes, the exact reviewed SHA, HTTP 200 with
+    `status: ok` for liveness, and HTTP 200 with `status: ready` and healthy
+    PostgreSQL and configured Redis for readiness. An unavailable dependency
+    yields readiness HTTP 503. Then sign in with the authorized administrator
+    and verify the authenticated KAORI landing page. The post-start marker,
+    health probes and browser login are separate observations; if no target was
+    run, record them as **NOT RUN**.
 
 After login, use the UI for ordinary setup and review. Browser HTTPS protects
 the web session and is required by selected Development review actions; it is
@@ -110,13 +110,13 @@ configuration on a governed server target.
 
 ### Resume and diagnose the same target
 
-| Observation | Safe next step |
-| --- | --- |
-| Existing target is stopped or sealed | Open the original checkout with **Reopen in Container**. Follow the guarded start/unseal prompt with original authorized custody. Do not initialize again. |
-| Docker/context, approved digest, or required port is unavailable | Correct that prerequisite on the selected target. Leave existing state intact; do not use another web instance or an unverified image. |
+| Observation                                                                         | Safe next step                                                                                                                                                                                                                                                                                        |
+| ----------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Existing target is stopped or sealed                                                | Open the original checkout with **Reopen in Container**. Follow the guarded start/unseal prompt with original authorized custody. Do not initialize again.                                                                                                                                            |
+| Docker/context, approved digest, or required port is unavailable                    | Correct that prerequisite on the selected target. Leave existing state intact; do not use another web instance or an unverified image.                                                                                                                                                                |
 | Initializer or compatibility check stops, or an interrupted transaction is reported | Stop and preserve checkout, containers, volumes and receipts. Record the first non-secret error and phase shown by the installer. Resume only at a boundary the existing lifecycle verifies; incomplete or source-incompatible work needs maintainer review. No ad hoc Compose or bootstrap commands. |
-| Port 5443 has no response or certificate validation fails | Check the exact Run and Debug profile and private port forwarding. Follow the existing certificate-trust procedure for the selected target. Do not skip verification or reinstall. |
-| Live returns 200 but Ready returns 503, or Ready succeeds but login fails | For 503, inspect the selected target's dependency readiness. For login, verify the correct browser target and existing authorized account. Record the failing checkpoint without credentials; do not treat an earlier success as login or lifecycle acceptance. |
+| Port 5443 has no response or certificate validation fails                           | Check the exact Run and Debug profile and private port forwarding. Follow the existing certificate-trust procedure for the selected target. Do not skip verification or reinstall.                                                                                                                    |
+| Live returns 200 but Ready returns 503, or Ready succeeds but login fails           | For 503, inspect the selected target's dependency readiness. For login, verify the correct browser target and existing authorized account. Record the failing checkpoint without credentials; do not treat an earlier success as login or lifecycle acceptance.                                       |
 
 ### Portable operator trust and storage
 
