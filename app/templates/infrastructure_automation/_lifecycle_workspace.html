@@ -439,7 +439,9 @@
                                 <p role="status" class="max-w-52 text-xs text-content-secondary">Sign in again before checking prerequisites.</p>
                             {% endif %}
                         {% endset %}
-                        <section class="{{ section_card.shell_classes() }}" data-kaori-preflight-controls aria-label="Preflight Prerequisites">
+                        <section class="{{ section_card.shell_classes() }}"
+                                 data-kaori-preflight-controls
+                                 aria-label="Preflight Prerequisites">
                             {{ integration_ui.section_header('clipboard-check', 'Preflight Prerequisites', 'Check committed source, inventory, and access evidence without connecting to hosts.', action_html=preflight_actions) }}
                         </section>
                     {% endif %}
@@ -448,10 +450,10 @@
                         {% set readiness_actions %}
                             <div class="flex flex-wrap items-center justify-end gap-2">
                                 {% if details.checker_available is defined and details.checker_available %}
-                                    {{ section_link_button.render(url_for('platform_operations.infrastructure_automation_hosts.access_checker', connection_id=details.connection.id), 'Access Checker', icon='arrow-right') }}
+                                    {{ section_link_button.render(url_for('platform_operations.infrastructure_automation_hosts.access_checker', connection_id=details.connection.id) , 'Access Checker', icon='arrow-right') }}
                                 {% endif %}
                                 {% if details.runtime_preparation_available is defined and details.runtime_preparation_available %}
-                                    {{ section_link_button.render(url_for('platform_operations.infrastructure_automation_hosts.runtime_preparation', connection_id=details.connection.id), 'Runtime Preparation', icon='arrow-right') }}
+                                    {{ section_link_button.render(url_for('platform_operations.infrastructure_automation_hosts.runtime_preparation', connection_id=details.connection.id) , 'Runtime Preparation', icon='arrow-right') }}
                                 {% endif %}
                                 {{ integration_status("blocked", "Cluster Mutation Not Admitted", display="text") }}
                                 {% if details.issuer_setup_available or details.issuer_setup_review %}

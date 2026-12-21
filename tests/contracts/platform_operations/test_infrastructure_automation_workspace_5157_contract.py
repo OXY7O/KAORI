@@ -329,7 +329,7 @@ def test_selected_source_only_connection_renders_lifecycle_only():
     assert 'data-kaori-pilot-access-summary' in rendered
     assert rendered.count('border-t border-outline-subtle md:border-t-0 md:border-l') == 3
     assert rendered.count('0/3') == 3
-    assert 'Draft or active records' in rendered
+    assert 'Draft records only' in rendered
     assert 'Active records only' in rendered
     assert 'No Current Record' in rendered
     assert 'No Record' in rendered

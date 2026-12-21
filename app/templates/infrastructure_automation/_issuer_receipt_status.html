@@ -2,6 +2,6 @@
 {% if receipt_verified %}
     {{ integration_status('normal', 'Signed deployment receipt verified', display='indicator') }}
 {% else %}
-    <p class="text-sm leading-5 text-content-secondary">Waiting for the deployment operator to install the signed receipt.</p>
+    <p class="text-sm leading-5 text-content-secondary">KAORI has not verified a receipt. Ask the deployment operator to install the signed receipt.</p>
 {% endif %}
 {% if receipt_checked %}<p class="mt-1 text-xs text-content-muted">Checked just now.</p>{% endif %}

@@ -78,8 +78,7 @@
                    value="{{ setup.deployment_ref }}">
             <input type="hidden" name="revision" value="{{ setup.revision }}">
             <input type="hidden" name="action" value="{{ action }}">
-            <button type="submit"
-                    class="{{ action_button.classes('primary') }}">
+            <button type="submit" class="{{ action_button.classes('primary') }}">
                 {{ 'Request Setup Review' if action == 'request' else ('Approve Setup Request' if action == 'approve' else 'Verify Receipt and Notify Requester') }}
             </button>
             <span id="automation-issuer-review-wait"
