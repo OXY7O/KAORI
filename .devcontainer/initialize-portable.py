@@ -147,6 +147,26 @@ def docker(context: str, args: list[str], **kwargs) -> subprocess.CompletedProce
     return subprocess.run(['docker', '--context', context, *args], cwd=ROOT, check=False, **kwargs)
 
 
+def require_cached_worker_for_lifecycle(context: str) -> None:
+    """Fail before private setup/custody when the committed worker digest is absent."""
+    path = ROOT / '.devcontainer/automation-worker-image'
+    require(not path.is_symlink(), 'invalid automation worker image pin')
+    if not path.exists():
+        return  # Older source without a registry pin retains its local build.
+    require(path.is_file() and path.stat().st_size <= 140, 'invalid automation worker image pin')
+    pin = path.read_text(encoding='ascii').removesuffix('\n')
+    require(re.fullmatch(r'ghcr\.io/oxy7o/kaori-automation-worker@sha256:[a-f0-9]{64}', pin) is not None,
+            'invalid automation worker image pin')
+    try:
+        observed = docker(context, ['image', 'inspect', '--format', '{{json .RepoDigests}}', pin],
+                          capture_output=True, text=True, timeout=15)
+        digests = json.loads(observed.stdout) if observed.returncode == 0 else None
+    except (OSError, ValueError, subprocess.SubprocessError):
+        digests = None
+    require(isinstance(digests, list) and pin in digests,
+            f'approved worker digest not cached; after verifying registry evidence, pull {pin} on the local Docker context before reopening')
+
+
 def prepare_operator(context: str, sha: str) -> str:
     image = 'kaori-dev-portable-operator:' + sha
     label = 'org.opencontainers.image.revision=' + sha
@@ -240,6 +260,7 @@ def private_main(action: str, result: Path, expected_context: str, identity: str
         require(sys.stdin.isatty() and sys.stdout.isatty() and sys.stderr.isatty(), 'private console required')
         context, socket_source, actual_identity, actual_sha = preflight()
         require((context, actual_identity, actual_sha) == (expected_context, identity, sha), 'host identity changed')
+        require_cached_worker_for_lifecycle(context)
         image = prepare_operator(context, sha)
         if action == 'install' and os.name == 'posix':
             custody = Path.home() / '.kaori-deployment-signers' / identity
@@ -509,6 +530,7 @@ def main() -> int:
         return 0
     require(observed in {42, 43}, 'native target observation failed; preserve state')
     action = 'install' if observed == 42 else 'start'
+    require_cached_worker_for_lifecycle(context)
     if action == 'install':
         with socket.socket() as listener:
             listener.bind(('127.0.0.1', 5000))

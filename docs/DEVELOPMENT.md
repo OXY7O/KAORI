@@ -64,6 +64,26 @@ and local review scope configuration. Use a clean clone without these files
 for an intentional fresh install; preserve the old checkout and independent
 recovery custody separately. Do not reuse old provider IDs or startup receipts.
 
+When the checkout contains `.devcontainer/automation-worker-image`, the
+portable lifecycle uses that exact committed GHCR digest, not a mutable tag
+or a local rebuild. Before first install or stopped-target startup, verify the
+registry publication's signature, source provenance and SBOM, then fetch the
+approved digest into the same local Docker context. For Linux/WSL, run from
+the trusted checkout:
+
+```bash
+docker pull "$(cat .devcontainer/automation-worker-image)"
+```
+
+The host checks the cached RepoDigest before private setup/custody and checks
+it again before starting the lifecycle. The operator also checks the image
+before the scoped worker startup; no implicit pull or substitute build is
+allowed. A cache check is not cryptographic verification. This is a separate
+worker package, not an additional KAORI web instance or a grant to run
+Kubespray. A missing image stops setup before provider initialization; preserve
+any existing target and correct the prerequisite rather than retrying partial
+bootstrap.
+
 ### Portable operator trust and storage
 
 The temporary setup operator has local Docker daemon authority. A socket
