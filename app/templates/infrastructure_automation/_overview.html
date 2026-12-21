@@ -20,27 +20,27 @@
              aria-labelledby="automation-capability-overview-heading"
              data-kaori-automation-oversight>
         {{ section_intro.render('Automation at a glance', 'Review hosts and profiles, check plans, and follow execution results.', 'automation-capability-overview-heading') }}
-        {% set endpoint = 'platform_operations.infrastructure_automation.index' %}
+        {% set endpoint = "platform_operations.infrastructure_automation.index" %}
         {% set inventory_visible = overview.host_assignments is not none %}
         {% set runs_visible = overview.executions is not none %}
         {% set job = overview.latest_job|default(none) %}
         {% set groups = [
-            ('Inventory & Profiles', 'layers-3', [
-                ('Hosts & Inventories', 'inventory',
-                    (table_label.count_text(overview.host_assignments, 'host assignment')|trim ~ ' across ' ~ table_label.count_text(total_connections, 'connection')|trim) if inventory_visible else 'Inventory details require permission.',
-                    ('Registered' if overview.host_assignments else 'No hosts') if inventory_visible else 'Restricted',
-                    'info' if inventory_visible and overview.host_assignments else 'unknown', inventory_visible),
-                ('Profiles', 'profiles', 'Kubernetes Lifecycle · Kubespray', 'Available', 'info', true)
-            ]),
-            ('Plans & Execution', 'list-checks', [
-                ('Plans', 'plans', 'Review readiness and plan evidence.' if inventory_visible else 'Readiness details require inventory permission.',
-                    'Review' if inventory_visible else 'Restricted', 'info' if inventory_visible else 'unknown', inventory_visible),
-                ('Runs & Evidence', 'runs-evidence',
-                    (job.operation|replace('_', ' ')|title ~ ' · ' ~ (job.created_at|user_datetime)) if runs_visible and job else ('No runs recorded yet.' if runs_visible else 'Jobs view permission is required to see recent runs.'),
-                    (job.status|replace('_', ' ')|title) if runs_visible and job else ('No runs' if runs_visible else 'Restricted'),
-                    job.status if runs_visible and job else 'unknown', runs_visible)
-            ])
-        ] %}
+                    ('Inventory & Profiles', 'layers-3', [
+                        ('Hosts & Inventories', 'inventory',
+                        (table_label.count_text(overview.host_assignments, 'host assignment')|trim ~ ' across ' ~ table_label.count_text(total_connections, 'connection')|trim) if inventory_visible else 'Inventory details require permission.',
+                        ('Registered' if overview.host_assignments else 'No hosts') if inventory_visible else 'Restricted',
+                        'info' if inventory_visible and overview.host_assignments else 'unknown', inventory_visible),
+                        ('Profiles', 'profiles', 'Kubernetes Lifecycle · Kubespray', 'Available', 'info', true)
+                    ]),
+                    ('Plans & Execution', 'list-checks', [
+                        ('Plans', 'plans', 'Review readiness and plan evidence.' if inventory_visible else 'Readiness details require inventory permission.',
+                        'Review' if inventory_visible else 'Restricted', 'info' if inventory_visible else 'unknown', inventory_visible),
+                        ('Runs & Evidence', 'runs-evidence',
+                        (job.operation|replace('_', ' ')|title ~ ' · ' ~ (job.created_at|user_datetime)) if runs_visible and job else ('No runs recorded yet.' if runs_visible else 'Jobs view permission is required to see recent runs.'),
+                        (job.status|replace('_', ' ')|title) if runs_visible and job else ('No runs' if runs_visible else 'Restricted'),
+                        job.status if runs_visible and job else 'unknown', runs_visible)
+                    ])
+                ] %}
         <div id="automation-capability-overview-card"
              class="{{ operational_section_card.shell_classes() }}">
             <div class="grid divide-y divide-outline-subtle lg:grid-cols-2 lg:divide-x lg:divide-y-0">
@@ -84,7 +84,7 @@
                         ('Patching', 'Patch discovery and review.'),
                         ('Schedules', 'Recurring automation.'),
                         ('Compliance', 'Baseline evaluation.')
-                    ] %}
+                        ] %}
                         <li class="min-w-0">
                             <p class="text-sm font-medium text-content-primary">{{ label }}</p>
                             <p class="mt-0.5 text-xs text-content-secondary">{{ summary }}</p>
