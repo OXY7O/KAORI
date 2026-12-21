@@ -60,3 +60,15 @@ def qualify_reviewer_database_material(payload: object):
         return url
     except Exception:
         raise ValueError('Reviewer database material is unqualified.') from None
+
+
+def reviewer_lock_access(actor_id: int, required: set[str]) -> bool:
+    if required != {'integrations.manage', 'inventory.view'} or type(actor_id) is not int or not 0 < actor_id < 2**31:
+        return False
+    return db.session.scalar(select(_functions().kaori_reviewer_lock_access(actor_id))) is True
+
+
+def reviewer_lock_source(connection_id: int) -> bool:
+    if type(connection_id) is not int or not 0 < connection_id < 2**63:
+        return False
+    return db.session.scalar(select(_functions().kaori_reviewer_lock_source(connection_id))) is True

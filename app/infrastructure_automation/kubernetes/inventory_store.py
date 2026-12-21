@@ -25,6 +25,7 @@ from app.infrastructure_automation.provider_operations import require_automation
 from app.models.automation import AutomationHostAsset, AutomationInventoryAssignment
 from app.models.integration import IntegrationInstance
 from app.platform_operations.notifications.service import stage_operational_activity
+from app.security.inventory_reviewer_locks import reviewer_lock_source, uses_reviewer_lock_boundary
 
 
 @dataclass(frozen=True, slots=True)
@@ -44,6 +45,10 @@ def _require_scope(intent: LocalInventoryStoreIntent) -> None:
 
 
 def _source(intent: LocalInventoryStoreIntent, *, lock: bool = False) -> tuple[IntegrationInstance, dict[str, Any]]:
+    if lock and uses_reviewer_lock_boundary():
+        if not reviewer_lock_source(intent.connection_id):
+            raise SecretProviderError('Ansible connection is unavailable.')
+        lock = False  # The fixed SQL boundary already holds the same canonical row lock.
     connection = db.session.get(IntegrationInstance, intent.connection_id, populate_existing=True, with_for_update=lock)
     if connection is None:
         raise SecretProviderError('Ansible connection is unavailable.')

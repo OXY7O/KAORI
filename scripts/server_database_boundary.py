@@ -398,7 +398,7 @@ _INVENTORY_REVIEWER_UPDATE = {
 }
 
 
-def provision_editor_inventory_reviewer(cursor, *, database_version: int, connection_id: int) -> bytes:
+def provision_editor_inventory_reviewer(cursor, *, database_version: int, connection_id: int, maker_id: int, checker_id: int) -> bytes:
     """Issue one protected reviewer identity and its locks in an owner transaction.
 
     This is a source-only installer primitive. The caller must hold the independent
@@ -408,7 +408,10 @@ def provision_editor_inventory_reviewer(cursor, *, database_version: int, connec
     from sqlalchemy.engine import URL
 
     from app.security.inventory_reviewer_locks import REVIEWER_ROLE
-    from scripts.devcontainer.inventory_reviewer_locks import install_reviewer_lock_boundary
+    from scripts.devcontainer.inventory_reviewer_locks import (
+        install_reviewer_context_locks,
+        install_reviewer_lock_boundary,
+    )
 
     if (
         type(database_version) is not int or not 0 < database_version < 2**31
@@ -456,6 +459,7 @@ def provision_editor_inventory_reviewer(cursor, *, database_version: int, connec
             sql.SQL(', ').join(map(sql.Identifier, columns)), sql.Identifier('public', table), role,
         ))
     install_reviewer_lock_boundary(cursor, connection_id=connection_id)
+    install_reviewer_context_locks(cursor, connection_id=connection_id, maker_id=maker_id, checker_id=checker_id)
     uri = URL.create('postgresql', username=REVIEWER_ROLE, password=password, host='db', port=5432, database='kaori',
                      query={'sslmode': 'verify-full', 'sslrootcert': '/run/kaori/postgres-ca.crt'})
     return json.dumps({'version': database_version, 'material': {
