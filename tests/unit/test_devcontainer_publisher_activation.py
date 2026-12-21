@@ -325,7 +325,13 @@ def test_editor_service_preview_separates_provider_signer_inbox_and_reviewer_cus
     assert custody not in w and custody not in r and v[custody]['read_only']
     assert w[inbox]['read_only'] and not r[inbox]['read_only'] and inbox not in v
     assert channel not in w and not r[channel]['read_only'] and v[channel]['read_only']
-    assert not any('provider-ca' in key or 'publisher.pem' in key for entries in (r, v) for key in entries)
+    assert not any('publisher.pem' in key for entries in (r, v) for key in entries)
+    assert r['/run/kaori/inventory-provider-ca.crt']['read_only']
+    assert '/run/kaori/inventory-provider-ca.crt' not in v
+    assert receiver['environment']['APP_ENV'] == 'development'
+    assert reviewer['environment']['APP_ENV'] == 'production'
+    assert receiver['environment']['KAORI_LOCAL_INVENTORY_PROVIDER_ID'] == str(result['scope']['provider_id'])
+    assert receiver['environment']['KAORI_LOCAL_INVENTORY_KV_MOUNT'] == 'kaori-automation'
     db = '/run/kaori/inventory-database/postgresql-runtime.json'
     assert len({entries[db]['volume']['subpath'] for entries in by_role}) == 3
 

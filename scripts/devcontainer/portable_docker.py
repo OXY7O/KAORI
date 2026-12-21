@@ -837,9 +837,19 @@ def plan_editor_inventory_services(
         }
 
     receiver = service('receiver', 0)
-    receiver['volumes'].append(
+    receiver['environment'].update({
+        **{key: writer['environment'][key] for key in (
+            'KAORI_INTERNAL_SECRET_STORE_PROVIDER', 'KAORI_INTERNAL_SECRET_STORE_ENDPOINT',
+            'INTEGRATION_OPENBAO_ALLOWED_ORIGINS', 'INTEGRATION_OPENBAO_CA_BUNDLE',
+        )},
+        'APP_ENV': 'development',
+        'KAORI_LOCAL_INVENTORY_PROVIDER_ID': str(writer_plan['scope']['provider_id']),
+        'KAORI_LOCAL_INVENTORY_KV_MOUNT': 'kaori-automation',
+    })
+    receiver['volumes'].extend([
         volume('editor-review/authority', '/run/kaori/inventory-editor-publish-authority', readonly=False),
-    )
+        volume('trust/openbao-ca.crt', '/run/kaori/inventory-provider-ca.crt'),
+    ])
     writer['volumes'][-1] = volume('editor-review/authority', '/run/kaori/inventory-editor-publish-authority')
     # Required only to assign the freshly created directory entry to the installer-selected reviewer group.
     receiver['cap_add'] = ['CHOWN']
