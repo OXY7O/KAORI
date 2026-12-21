@@ -270,3 +270,46 @@ def test_pending_decision_delivers_only_after_committed_proof(ingress, monkeypat
             assert result.result(timeout=3) is True
     assert order == {'delivered': ['commit', 'deliver'], 'delivery_unknown': ['commit', 'deliver'],
                      'commit_unknown': ['commit'], 'wrong_request': []}[case]
+
+
+@pytest.mark.parametrize('case', ['valid', 'other-request', 'other-snapshot', 'unknown'])
+def test_reviewer_observation_is_bound_and_cannot_approve(ingress, monkeypatch, case):
+    import os
+    import socket
+    from concurrent.futures import ThreadPoolExecutor
+    from datetime import UTC, datetime, timedelta
+
+    from sqlalchemy.exc import SQLAlchemyError
+
+    from app.access.authentication.action_proof import InventoryDecisionProofBinding
+    from scripts.devcontainer import inventory_editor_decision_ipc as ipc
+
+    expires = datetime.now(UTC) + timedelta(seconds=30)
+    observe = Mock(return_value=(InventoryDecisionProofBinding(11, 7, 'd' * 64), expires))
+    if case == 'unknown':
+        observe.side_effect = SQLAlchemyError('fixture unavailable')
+    monkeypatch.setattr(ipc, 'observe_inventory_approval_binding', observe)
+    monkeypatch.setattr(ipc, 'commit_inventory_approval_with_proof', ingress.commit)
+    after_commit = Mock()
+    client, reviewer = socket.socketpair()
+    with client, reviewer, ThreadPoolExecutor(max_workers=1) as pool:
+        client.settimeout(3)
+        result = pool.submit(
+            ipc.receive_inventory_decision, reviewer, authentication_uid=os.geteuid(),
+            database_app=Flask('reviewer-local'), pending=ingress.pending, after_commit=after_commit,
+        )
+        ipc.send_frame(client, dict(operation='observe-binding', checker_id=11, session_generation=7,
+                                   request_event_id=18 if case == 'other-request' else 19,
+                                   expected_request='a' * 64 if case == 'other-snapshot' else 'b' * 64))
+        expected = {'status': 'binding', 'digest': 'd' * 64, 'expires': int(expires.timestamp())}
+        if case != 'valid':
+            expected = {'status': 'unknown' if case == 'unknown' else 'refused'}
+        assert ipc.read_frame(client) == expected
+        assert result.result(timeout=3) is False
+    if case in ('valid', 'unknown'):
+        observe.assert_called_once_with(INTENT, checker_id=11, session_generation=7, request_event_id=19,
+                                        expected_request='b' * 64)
+    else:
+        observe.assert_not_called()
+    ingress.commit.assert_not_called()
+    after_commit.assert_not_called()

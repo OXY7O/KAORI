@@ -31,7 +31,11 @@ from app.integrations.secrets_management.secrets_pki.providers.automation_invent
 from app.security.authority_files import read_authority_file
 from app.security.inventory_reviewer_locks import qualify_reviewer_database_material
 from app.security.protected_startup_material import parse_version, read_protected_material
-from scripts.devcontainer.inventory_editor_decision_ipc import deliver_inventory_decision, serve_pending_decision
+from scripts.devcontainer.inventory_editor_decision_ipc import (
+    deliver_inventory_decision,
+    observe_pending_inventory_binding,
+    serve_pending_decision,
+)
 from scripts.devcontainer.inventory_editor_reviewer_confirmation import PendingReviewerRequest
 from scripts.devcontainer.inventory_editor_reviewer_identity import ReviewerBinding
 from scripts.devcontainer.inventory_editor_reviewer_tls import _check
@@ -306,6 +310,9 @@ def create_pending_authentication_surface(*, database_app: Flask, session_key: b
     """
     if (os.geteuid(), os.getegid()) != (AUTHENTICATION_UID, AUTHENTICATION_UID):
         raise ValueError('Pending Authentication process identity refused.')
+    from app.infrastructure_automation.kubernetes.inventory_review_confirmation import (
+        confirm_inventory_approval_identity,
+    )
     from scripts.devcontainer.inventory_editor_reviewer_session import create_login_enabled_pending_reviewer_app
 
     pending = read_pending_decision()
@@ -313,6 +320,13 @@ def create_pending_authentication_surface(*, database_app: Flask, session_key: b
         database_app=database_app,
         pending=pending,
         session_key=session_key,
+        confirm_identity=partial(
+            confirm_inventory_approval_identity,
+            observe_binding=partial(
+                observe_pending_inventory_binding, DECISION_CHANNEL, reviewer_uid=REVIEWER_UID,
+                authentication_uid=AUTHENTICATION_UID,
+            ),
+        ),
         handoff_decision=partial(
             deliver_inventory_decision,
             DECISION_CHANNEL,

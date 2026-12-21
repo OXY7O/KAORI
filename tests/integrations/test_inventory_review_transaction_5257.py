@@ -1023,3 +1023,31 @@ def test_connected_checker_login_proof_ipc_and_inventory_readback(review_store, 
         version_status, version = raw_transport._request(reference.path, token=provider_token, kv2_version=1)
         assert version_status == 200 and adapter._exact_readback(version, document)
         print('OPENBAO_FIXTURE_VERSION=1 EXACT_READBACK=PASS OUT_OF_SCOPE=DENIED')
+
+
+def test_independent_binding_observation_leaves_review_and_proofs_unchanged(review_store, monkeypatch):
+    from cryptography.fernet import Fernet
+
+    from app.infrastructure_automation.kubernetes.inventory_publication_review import InventoryPublicationReviewDenied
+    from app.infrastructure_automation.kubernetes.inventory_review_confirmation import (
+        observe_inventory_approval_binding,
+    )
+
+    app, fingerprint, request_id = review_store
+    monkeypatch.setitem(app.config, 'INTEGRATION_CREDENTIAL_KEY', Fernet.generate_key().decode('ascii'))
+    from app.models.authentication_security import AuthenticationMfaFactor
+
+    monkeypatch.setattr(service, '_read_actor', service._current_actor)
+    db.session.rollback()
+    AuthenticationMfaFactor.__table__.create(db.engine)
+    with _scoped_reviewer_login_app(app, with_login=False) as reviewer_db, reviewer_db.app_context():
+        args = dict(checker_id=1, session_generation=8, request_event_id=request_id, expected_request=fingerprint)
+        binding, expiry = observe_inventory_approval_binding(_INTENT, **args)
+        assert (binding.actor_id, binding.session_generation) == (1, 8)
+        assert len(binding.intent_digest) == 64 and expiry > datetime.now(UTC)
+        assert not db.session().in_transaction()
+        with pytest.raises(InventoryPublicationReviewDenied):
+            observe_inventory_approval_binding(_INTENT, **(args | {'request_event_id': request_id + 1}))
+        assert not db.session().in_transaction()
+    assert AuditEvent.query.one().action == service._REQUESTED
+    assert AuthenticationActionProof.query.count() == 0

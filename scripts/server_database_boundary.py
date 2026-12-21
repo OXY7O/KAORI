@@ -559,20 +559,26 @@ def install_pending_authentication_checker_views(cursor, *, checker_id: int) -> 
           AND event_type = 'authentication' AND category_key = 'access'
           AND status = 'success' AND NOT deck_visible AND read_at IS NOT NULL AND action_url IS NULL
           AND metadata_json->>'target_user_id' = {}
-          AND metadata_json->>'request_path' = '/inventory-review/session'
           AND metadata_json->>'request_method' = 'POST'
           AND metadata_json->>'result' = 'success'
           AND (
-              (metadata_json->>'audit_schema' = 'authentication.v2'
+              (metadata_json->>'request_path' = '/inventory-review/session'
+                AND metadata_json->>'audit_schema' = 'authentication.v2'
                 AND metadata_json->>'access_action' = 'login'
                 AND metadata_json->>'auth_source' = 'database' AND actor_key = {})
               OR
               (metadata_json->>'audit_schema' = 'authentication.security.v1'
                 AND metadata_json->>'access_action' = 'mfa_challenge_verified'
-                AND actor_key = 'unauthenticated')
+                AND ((metadata_json->>'request_path' = '/inventory-review/session'
+                       AND actor_key = 'unauthenticated')
+                     OR (metadata_json->>'request_path' = '/inventory-review/confirm-identity'
+                         AND actor_key = {})))
           )
         WITH LOCAL CHECK OPTION
-    ''').format(activity, sql.Literal(checker_id), sql.Literal(str(checker_id)), sql.Literal(f'user:{checker_id}')))
+    ''').format(
+        activity, sql.Literal(checker_id), sql.Literal(str(checker_id)),
+        sql.Literal(f'user:{checker_id}'), sql.Literal(f'user:{checker_id}'),
+    ))
     cursor.execute(sql.SQL('''
         GRANT SELECT (id), INSERT (
             user_id, event_type, category_key, actor_key, actor_label, actor_snapshot_json,
