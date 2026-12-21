@@ -53,6 +53,12 @@ Add/Edit use the same shared Info Flow card header geometry for aligned primary 
 
 Compact Host Add/Edit uses the shared balanced Form + Right Context geometry for aligned outer edges at desktop, with intrinsic context cards and default layout on validation or operation errors. The retirement impact callout uses a concise sentence; retirement remains inventory-only, audit history is preserved, the remote host is unchanged, and previous Plans require re-review after the fingerprint changes.
 
+## Overview: Next Step and Recent Runs
+
+Overview keeps the estate summary and shows one read-only next action from committed data: review a known source validation issue, choose a connection when there are several, open inventory when the single source has no hosts, or review readiness. It does not infer execution admission from source validation or host counts. The architecture's existing first-source setup state is unchanged.
+
+Recent Runs is a compact permission-scoped preview of the latest five committed JobExecution records. It shows a Plan reference only for a canonical parent Plan in the same connection, and links to that connection's Runs & Evidence. If there are no records, one line replaces the table; without jobs permission there is no run detail or navigation. Overview does not call a provider or create any execution.
+
 ## Readiness & Plan presentation
 
 The Plans tab reuses the selected-connection header, resource posture grid and next operational action band from Hosts & Inventories. The posture separates technical review count, execution governance count, Plan currentness and execution admission. Readiness Gates use the canonical table header, Guide, identity cell and status presentation. All gates are shown together without search or pagination because the bounded eight-plus-two checklist must remain visible; their ordering and reason are canonical. Source revision, Plan description and permission-scoped remote preflight receipt belong to Readiness Evidence, not nested summary tiles. No new mutation or trust authority is introduced. Scoped tabs preserve the explicit connection ID; Overview and Profiles remain estate-level. Connection switching follows the explicit same-tab scope selection contract below.
