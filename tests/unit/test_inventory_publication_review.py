@@ -152,10 +152,20 @@ def test_audit_service_records_request_and_independent_review(monkeypatch):
                 intent, actor_id=2, expected_request=pending['request_fingerprint']
             )
         assert AuditEvent.query.count() == 1
+        with monkeypatch.context() as local:
+            local.setattr(service, 'persist_notification', notification_fails)
+            with pytest.raises(RuntimeError, match='test writer failure'):
+                service.record_inventory_review_decision(
+                    intent, actor_id=1, expected_request=pending['request_fingerprint']
+                )
+        assert AuditEvent.query.count() == Notification.query.count() == 1
+        assert service.inventory_review_status(intent, viewer_id=2) == 'pending'
         reviewed = service.record_inventory_review_decision(
             intent, actor_id=1, expected_request=pending['request_fingerprint']
         )
         assert reviewed['state'] == 'reviewed'
+        decision_id = reviewed['review_event_id']
+        assert type(decision_id) is int and decision_id > reviewed['request_event_id']
         notices = Notification.query.order_by(Notification.id).all()
         assert [(n.user_id, n.event_type) for n in notices] == [
             (1, 'automation_inventory_review_pending'),
@@ -169,6 +179,8 @@ def test_audit_service_records_request_and_independent_review(monkeypatch):
         assert reviewed['execution_authorized'] is False
         assert service.inventory_review_status(intent, viewer_id=2) == 'reviewed'
         event_id = AuditEvent.query.order_by(AuditEvent.id.desc()).first().id
+        assert decision_id == event_id
+        assert 'review_event_id' not in db.session.get(AuditEvent, decision_id).metadata_json
         expected_inputs = (event_id, intent.pod_cidr, intent.service_cidr)
         assert service.inventory_review_status_inputs(3, viewer_id=1) == expected_inputs
         assert service.inventory_review_status_inputs(3, viewer_id=2) == expected_inputs

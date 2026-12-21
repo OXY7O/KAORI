@@ -316,7 +316,7 @@ def record_inventory_review_request(
 def record_inventory_review_decision(
     intent: LocalInventoryStoreIntent, *, actor_id: int, expected_request: str
 ) -> dict[str, Any]:
-    """Append an independent local Super Admin decision; never publish inventory."""
+    """Append an independent local Super Admin decision and return its committed event ID."""
     committed = False
     try:
         begin_security_review_transaction()
@@ -377,9 +377,12 @@ def record_inventory_review_decision(
         _notify_inventory_review(
             audit, actor=checker, recipient_id=maker_id, pending=False, connection_id=intent.connection_id
         )
+        # The notification flush allocates the event ID. Return it only after
+        # the decision and notification commit; this is not publication authority.
+        review_event_id = audit.id
         db.session.commit()
         committed = True
-        return record
+        return {**record, 'review_event_id': review_event_id}
     finally:
         if not committed:
             db.session.rollback()
