@@ -224,3 +224,51 @@ def test_pending_installer_material(case, tmp_path, monkeypatch):
     fs = os.fstatvfs
     monkeypatch.setattr(os, 'fstatvfs', lambda fd: SimpleNamespace(f_flag=fs(fd).f_flag | os.ST_RDONLY))
     assert launch.read_pending_decision() == pending
+
+
+@pytest.mark.parametrize('case', ['qualified', 'missing_receiver', 'wrong_pin', 'wrong_version'])
+def test_pending_material_separates_signer_receiver_and_publisher(case, tmp_path):
+    from app.infrastructure_automation.kubernetes.inventory_publication_handoff import PublisherScope
+    from app.infrastructure_automation.kubernetes.inventory_store import LocalInventoryStoreIntent
+    from scripts.devcontainer.inventory_editor_reviewer_confirmation import PendingReviewerRequest
+
+    assert os.geteuid() == 0
+    project = 'kaori-dev-fresh-vscode-' + 'e' * 16
+    root = tmp_path / project / 'inventory-publisher' / ('a' * 64)
+    root.mkdir(parents=True)
+    scope = PublisherScope(INTENT.cluster, 2, 1, 1000, 1201)
+    pending = PendingReviewerRequest(LocalInventoryStoreIntent(
+        2, 1, INTENT.cluster, 'kaori-automation', '10.233.64.0/18', '10.233.0.0/18',
+    ), 10, 11, 42, 'b' * 64)
+    signer = Ed25519PrivateKey.generate()
+    pin = signer.public_key().public_bytes_raw().hex().encode()
+    custody = {'binding.json': json.dumps(dict(
+        schema='kaori.inventory.editor_reviewer_binding.v1', project=project, cluster=INTENT.cluster,
+        connection=2, reviewer_id=11,
+    )).encode(), 'root.key': signer.private_bytes(Encoding.PEM, PrivateFormat.PKCS8, NoEncryption()),
+        'root.pub': b'0' * 64 if case == 'wrong_pin' else pin}
+
+    def db_material(role, version=4):
+        return json.dumps({'version': version, 'material': {
+            'schema': f'kaori.inventory.editor_{role}_database.v1',
+            'DATABASE_URL': f'postgresql://kaori_inventory_{role}:fixture@db/kaori'
+                            '?sslmode=verify-full&sslrootcert=/run/kaori/postgres-ca.crt',
+        }}).encode()
+
+    args = dict(project=project, scope=scope, pending=pending, database_version=4, reviewer_db=db_material('reviewer'),
+                signer_custody=custody, receiver_db=None if case == 'missing_receiver' else
+                db_material('receiver', 5 if case == 'wrong_version' else 4))
+    final = root / 'editor-pending-review'
+    if case != 'qualified':
+        with pytest.raises(ValueError):
+            material.stage_pending_review_material(root, **args)
+        assert not final.exists()
+        return
+    material.stage_pending_review_material(root, **args)
+    assert (final / 'publish-authority' / 'editor-publish-reviewer.pub').read_bytes() == pin + b'\n'
+    assert not (final / 'publish-authority' / 'root.key').exists()
+    assert (final / 'signer' / 'root.key').stat().st_uid == 1202
+    assert (final / 'signer' / 'root.key').stat().st_mode & 0o777 == 0o600
+    assert (final / 'receiver-postgresql-runtime.json').stat().st_uid == 0
+    assert (final / 'grant-channel').stat().st_gid == 1202
+    assert (final / 'grant-channel').stat().st_mode & 0o777 == 0o710

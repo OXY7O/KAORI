@@ -257,6 +257,39 @@ def create_committed_pending_handoff(
     return after_commit
 
 
+def observe_committed_pending_dispatch(
+    pending: PendingReviewerRequest, *, scope: PublisherScope,
+) -> tuple[PublicationIntent, int]:
+    """Find the committed candidate by the installer-owned request, never by a grant frame."""
+    from app.infrastructure_automation.kubernetes.inventory_publication_audit import _REVIEWED, _latest
+
+    source = pending.intent
+    if (source.connection_id, source.provider_id, source.cluster_id, source.mount) != (
+        scope.connection, scope.provider_id, scope.cluster, 'kaori-automation',
+    ):
+        raise ValueError('Pending review does not match the installed publisher scope.')
+    session = db.session()
+    if session.in_transaction() or session.new or session.dirty or session.deleted:
+        raise ValueError('Pending receiver requires a clean observation transaction.')
+    try:
+        session.execute(text('SET TRANSACTION READ ONLY'))
+        latest = _latest(scope.connection, lock=False)
+        record = latest.metadata_json if latest is not None else None
+        if (
+            latest is None or latest.action != _REVIEWED or latest.actor_user_id != pending.checker_id
+            or not isinstance(record, dict) or record.get('request_event_id') != pending.request_event_id
+            or record.get('request_fingerprint') != pending.request_fingerprint
+            or record.get('requester_id') != pending.maker_id or record.get('reviewer_id') != pending.checker_id
+        ):
+            raise ValueError('No committed decision for this pending inventory review.')
+        dispatch = PublicationDispatch(scope, pending.maker_id, latest.id)
+    finally:
+        session.rollback()
+    # Re-resolve the exact event and topology in a new consistent snapshot; a
+    # changed latest review cannot adopt the earlier event ID.
+    return observe_current_editor_review(dispatch, expected_request_event_id=pending.request_event_id)
+
+
 def stage_editor_grant(directory: Path, intent: PublicationIntent, grant: bytes, *, now: datetime) -> None:
     """Deliver one verified grant from the installer side, never from the editor."""
     if os.geteuid() != 0:

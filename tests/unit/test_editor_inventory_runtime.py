@@ -148,3 +148,150 @@ def test_receiver_observation_adapter_uses_one_readonly_snapshot(case, monkeypat
         'changed_inventory': prefix + ['rollback'],
         'dirty_transaction': [],
     }[case]
+
+
+@pytest.mark.parametrize('case', ['committed', 'wrong_peer', 'stale', 'drift', 'stopped'])
+def test_pending_receiver_listens_before_review_and_rechecks_exact_decision(case, monkeypatch, tmp_path):
+    from threading import Event
+    from unittest.mock import Mock
+
+    from app.infrastructure_automation.kubernetes.inventory_store import LocalInventoryStoreIntent
+    from scripts.devcontainer.inventory_editor_reviewer_confirmation import PendingReviewerRequest
+
+    scope = INTENT.dispatch.scope
+    pending = PendingReviewerRequest(
+        LocalInventoryStoreIntent(scope.connection, scope.provider_id, scope.cluster, 'kaori-automation',
+                                  '10.233.64.0/18', '10.233.0.0/18'),
+        INTENT.actor, 11, 1, 'b' * 64,
+    )
+    state = Event()
+    if case == 'stopped':
+        state.set()
+    events = []
+    active_db = Flask('protected-receiver')
+    channel = Mock()
+    channel.__enter__ = Mock(return_value=channel)
+    channel.__exit__ = Mock(return_value=False)
+    listener = Mock()
+    listener.accept.return_value = (channel, '')
+    inbox = tmp_path / 'authority'
+
+    @contextmanager
+    def open_socket(path, *, reviewer_gid):
+        assert (path, reviewer_gid) == (tmp_path / 'grant-channel', 1202)
+        events.append('listening')
+        yield listener
+
+    def observe(request, **opts):
+        assert events and events[0] == 'listening'
+        assert request is pending and opts['scope'] == scope
+        assert current_app._get_current_object() is active_db
+        events.append('observed')
+        if case == 'stale':
+            raise ValueError('fixture stale decision')
+        if case == 'drift' and events.count('observed') == 2:
+            return replace(INTENT, fingerprint='d' * 64), 11
+        return INTENT, 11
+
+    def receive(connection, **kwargs):
+        assert connection is channel
+        assert (kwargs['dispatch'], kwargs['reviewer_id'], kwargs['directory']) == (INTENT.dispatch, 11, inbox)
+        try:
+            assert kwargs['resolve'](INTENT.dispatch) == (INTENT, 11)
+        except ValueError:
+            state.set()
+            return False
+        events.append('staged')
+        return True
+
+    def refused(_socket, reply):
+        assert reply == {'status': 'refused'}
+        state.set()
+
+    monkeypatch.setattr(runtime, 'installer_listener', open_socket)
+    monkeypatch.setattr(runtime, 'observe_committed_pending_dispatch', observe, raising=False)
+    monkeypatch.setattr(runtime, 'receive_grant', receive, raising=False)
+    monkeypatch.setattr(runtime, 'peer_uid', lambda _: 1203 if case == 'wrong_peer' else 1202, raising=False)
+    monkeypatch.setattr(runtime, 'send_frame', refused, raising=False)
+    monkeypatch.setattr(runtime, 'os', Mock(**{'geteuid.return_value': 0}), raising=False)
+    result = runtime.receiver_for_pending_review(database_app=active_db, pending=pending, scope=scope,
+                                                 reviewer_uid=1202, reviewer_gid=1202,
+                                                 socket_directory=tmp_path / 'grant-channel', inbox=inbox,
+                                                 stop_requested=state.is_set, clock=lambda: NOW, ticks=lambda: 0)
+    assert result is (case == 'committed')
+    assert events == {
+        'committed': ['listening', 'observed', 'observed', 'staged'],
+        'wrong_peer': ['listening'], 'stale': ['listening', 'observed'],
+        'drift': ['listening', 'observed', 'observed'], 'stopped': [],
+    }[case]
+
+
+def test_pending_receiver_delivers_signed_grant_over_real_distinct_uid_socket(monkeypatch):
+    import os
+    from pathlib import Path
+    from tempfile import TemporaryDirectory
+    from time import monotonic, sleep
+
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+    from app.infrastructure_automation.kubernetes.editor_inventory_publish_authority import (
+        editor_publication_grant_name,
+    )
+    from app.infrastructure_automation.kubernetes.inventory_store import LocalInventoryStoreIntent
+    from scripts.devcontainer.inventory_editor_grant import issue_editor_grant
+    from scripts.devcontainer.inventory_editor_reviewer_confirmation import PendingReviewerRequest
+
+    if os.geteuid() != 0 or not hasattr(os, 'fork'):
+        pytest.skip('requires isolated root with Linux Unix peer credentials')
+    scope = INTENT.dispatch.scope
+    pending = PendingReviewerRequest(LocalInventoryStoreIntent(
+        scope.connection, scope.provider_id, scope.cluster, 'kaori-automation', '10.233.64.0/18', '10.233.0.0/18',
+    ), INTENT.actor, 11, 1, 'b' * 64)
+    key = Ed25519PrivateKey.generate()
+    grant = issue_editor_grant(current=lambda: (INTENT, 11), authenticated_reviewer=11, authenticated_at=NOW,
+                               confirm=lambda _: True, sign=key.sign, clock=lambda: NOW)
+    observed = []
+
+    def find(request, *, scope):
+        assert request is pending and scope == INTENT.dispatch.scope
+        observed.append(True)
+        return INTENT, 11
+
+    monkeypatch.setattr(runtime, 'observe_committed_pending_dispatch', find)
+    with TemporaryDirectory(prefix='kaori-pending-peer-fixture-') as folder:
+        root = Path(folder)
+        root.chmod(0o711)
+        channel, inbox = root / 'channel', root / 'authority'
+        channel.mkdir()
+        os.chown(channel, 0, 1202)
+        channel.chmod(0o710)
+        inbox.mkdir(mode=0o755)
+        pin = inbox / 'editor-publish-reviewer.pub'
+        pin.write_bytes(key.public_key().public_bytes_raw().hex().encode())
+        pin.chmod(0o444)
+        endpoint = channel / 'grant.sock'
+        deadline = monotonic() + 6
+        child = os.fork()
+        if child == 0:
+            try:
+                os.setgroups([])
+                os.setgid(1202)
+                os.setuid(1202)
+                while monotonic() < deadline and (not endpoint.exists() or endpoint.stat().st_mode & 0o777 != 0o660):
+                    sleep(0.01)
+                runtime.deliver_to_installer(endpoint, grant)
+            except BaseException:
+                os._exit(1)
+            os._exit(0)
+        try:
+            assert runtime.receiver_for_pending_review(
+                database_app=Flask('fixture-receiver'), pending=pending, scope=scope, reviewer_uid=1202,
+                reviewer_gid=1202, socket_directory=channel, inbox=inbox,
+                stop_requested=lambda: monotonic() >= deadline, clock=lambda: NOW,
+            )
+        finally:
+            _, status = os.waitpid(child, 0)
+        assert os.waitstatus_to_exitcode(status) == 0
+        assert observed == [True, True]
+        assert (inbox / editor_publication_grant_name(INTENT)).read_bytes() == grant
+        assert not endpoint.exists()
