@@ -6,7 +6,7 @@ import os
 import re
 import socket
 import stat
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from pathlib import Path
 from time import monotonic
@@ -56,6 +56,7 @@ def send_inventory_decision(
 
 def receive_inventory_decision(
     connection: socket.socket, *, authentication_uid: int, database_app: Flask, pending: PendingReviewerRequest,
+    after_commit: Callable[[Mapping[str, object]], None] | None = None,
 ) -> bool:
     """Consume one proof against installer-owned scope, without passwords, MFA or publishing."""
     if not _peer(connection, authentication_uid):
@@ -76,7 +77,7 @@ def receive_inventory_decision(
         ):
             try:
                 with database_app.app_context():
-                    commit_inventory_approval_with_proof(
+                    decision = commit_inventory_approval_with_proof(
                         pending.intent, checker_id=checker, session_generation=generation,
                         request_event_id=pending.request_event_id, expected_request=pending.request_fingerprint,
                         proof_handle=handle,
@@ -85,6 +86,14 @@ def receive_inventory_decision(
                 status = 'unknown'
             else:
                 status = 'committed'
+                if after_commit is not None:
+                    try:
+                        with database_app.app_context():
+                            after_commit(decision)
+                    except (OSError, ValueError, SQLAlchemyError):
+                        # The proof and review already committed. Do not retry
+                        # delivery or pretend the review did not happen.
+                        database_app.logger.warning('Inventory review committed; publisher evidence not confirmed.')
     except (ActionProofDenied, InventoryPublicationReviewDenied, OSError, ValueError, RecursionError):
         pass
     try:
@@ -160,6 +169,7 @@ def deliver_inventory_decision(
 def serve_pending_decision(
     *, directory: Path, reviewer_uid: int, authentication_uid: int, authentication_gid: int,
     database_app: Flask, pending: PendingReviewerRequest, stop_requested: Callable[[], bool],
+    after_commit: Callable[[Mapping[str, object]], None] | None = None,
 ) -> bool:
     """Serve one committed decision, for at most one short installer-owned window."""
     if not _identity(authentication_uid) or authentication_uid == reviewer_uid:
@@ -177,6 +187,7 @@ def serve_pending_decision(
                     break
                 if receive_inventory_decision(
                     connection, authentication_uid=authentication_uid, database_app=database_app, pending=pending,
+                    after_commit=after_commit,
                 ):
                     return True
     return False

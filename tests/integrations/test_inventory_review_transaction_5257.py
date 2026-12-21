@@ -27,12 +27,12 @@ from app.models.user import User
 from app.platform_operations.notifications.actors import system_actor_snapshot
 
 _DSN = 'postgresql://postgres:postgres@127.0.0.1:55432/kaori_test'
-_REF = InventoryStoreReference(1, 'openbao', 'cluster-fixture', 'kaori-automation', 3, 'a' * 64)
-_INTENT = LocalInventoryStoreIntent(3, 1, 'cluster-fixture', 'kaori-automation', '10.0.0.0/16', '10.1.0.0/16')
+_REF = InventoryStoreReference(1, 'openbao', '12345678-1234-4234-8234-123456789abc', 'kaori-automation', 3, 'a' * 64)
+_INTENT = LocalInventoryStoreIntent(3, 1, '12345678-1234-4234-8234-123456789abc', 'kaori-automation', '10.0.0.0/16', '10.1.0.0/16')
 
 
 @pytest.fixture
-def review_store(monkeypatch):
+def review_store(monkeypatch, request):
     if (
         os.environ.get('APP_ENV') != 'testing'
         or os.environ.get('TEST_DATABASE_URL') != _DSN
@@ -59,7 +59,8 @@ def review_store(monkeypatch):
         db.init_app(app)
         monkeypatch.setenv('APP_ENV', 'development')
         monkeypatch.setenv('KAORI_LOCAL_AUTOMATION_SECURITY_REVIEW', '1')
-        monkeypatch.setattr(service, 'reference_for_inventory_review', lambda _: _REF)
+        reference = getattr(request, 'param', _REF)
+        monkeypatch.setattr(service, 'reference_for_inventory_review', lambda _: reference)
         monkeypatch.setattr(
             service, '_current_actor',
             lambda actor_id: SimpleNamespace(role_id=actor_id, auth_source='database', is_super_admin=actor_id == 1),
@@ -91,7 +92,7 @@ def review_store(monkeypatch):
                 db.session.execute(text('CREATE TABLE qa_caller_marker (id integer PRIMARY KEY, consumed boolean NOT NULL)'))
                 db.session.execute(text('INSERT INTO qa_caller_marker VALUES (1, false)'))
                 db.session.commit()
-                pending = service.record_inventory_review_request(_INTENT, actor_id=2, expected_snapshot=_REF.fingerprint)
+                pending = service.record_inventory_review_request(_INTENT, actor_id=2, expected_snapshot=reference.fingerprint)
                 request_id = AuditEvent.query.one().id
                 db.session.rollback()
                 yield app, pending['request_fingerprint'], request_id
@@ -770,3 +771,255 @@ def test_installer_provisions_receiver_with_only_positive_select_allowlist(revie
             connection.execute(text('DROP DATABASE IF EXISTS kaori'))
             connection.execute(text('DROP ROLE IF EXISTS kaori_inventory_receiver'))
         admin.dispose()
+
+
+def _connected_inventory_fixture():
+    from dataclasses import replace
+
+    from app.infrastructure_automation.kubernetes.inventory_document import digest
+    from app.infrastructure_automation.kubernetes.inventory_kv import stored_document
+
+    inventory = {'schema': 'fixture', 'connection_id': _INTENT.connection_id, 'execution_authorized': False}
+    reference = replace(_REF, fingerprint=digest(stored_document(_REF, inventory)))
+    return reference, inventory
+
+
+@pytest.mark.parametrize('review_store', [_connected_inventory_fixture()[0]], indirect=True)
+def test_connected_checker_login_proof_ipc_and_inventory_readback(review_store, monkeypatch, tmp_path):
+    """Join the canonical review transaction to provider read-back in one fixture.
+
+    PostgreSQL and Unix frames are real. Bot/Redis policy and OpenBao HTTP are
+    fixtures here; this is not installed-role or live provider admission.
+    """
+    import json
+    import os
+    import socket
+    from threading import Thread
+    from unittest.mock import Mock
+
+    from cryptography.fernet import Fernet
+    from cryptography.hazmat.primitives import serialization
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+    from app.access.authentication.lockout_policy import LockoutMode
+    from app.access.authentication.login_protection import LoginRequestProtection
+    from app.access.authentication.mfa import service as mfa
+    from app.infrastructure_automation.kubernetes import editor_inventory_publish_authority as authority
+    from app.infrastructure_automation.kubernetes import inventory_publication_handoff as publication
+    from app.infrastructure_automation.kubernetes import inventory_review_confirmation as confirmation
+    from app.infrastructure_automation.kubernetes import inventory_store
+    from app.infrastructure_automation.kubernetes.inventory_kv import (
+        render_inventory_publication_policy,
+        stored_document,
+    )
+    from app.integrations.secrets_management.secrets_pki.providers import automation_inventory_store as adapter
+    from app.integrations.secrets_management.secrets_pki.providers.kv2_http import KV2HTTPTransport, KV2TransportPolicy
+    from app.models.authentication_security import AuthenticationMfaFactor
+    from scripts import inventory_native_publish as writer
+    from scripts.devcontainer import inventory_editor_decision_ipc as ipc
+    from scripts.devcontainer import inventory_editor_reviewer_session as reviewer
+    from scripts.devcontainer import inventory_editor_runtime as review_runtime
+    from scripts.devcontainer.inventory_editor_reviewer_confirmation import PendingReviewerRequest
+
+    app, request_fingerprint, request_id = review_store
+    monkeypatch.setitem(app.config, 'INTEGRATION_CREDENTIAL_KEY', Fernet.generate_key().decode('ascii'))
+    monkeypatch.setattr(reviewer, 'check_login_request', lambda _: LoginRequestProtection(LockoutMode.DISABLED, 1))
+    monkeypatch.setattr(reviewer, 'bot_token_verified', lambda token, state: True)
+    monkeypatch.setattr(service, '_read_actor', service._current_actor)
+    monkeypatch.setattr(service, '_observe_review_actor', service._current_actor)
+    monkeypatch.setattr(confirmation, 'shared_identity_budget', lambda _: False)
+    secret = 'JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP'
+    password = 'Fixture-only-checker-5257!'
+    db.session.rollback()
+    AuthenticationMfaFactor.__table__.create(db.engine)
+    db.session.get(User, 1).set_password(password)
+    db.session.add(AuthenticationSecurityPolicy(id=1, mfa_mode='required_privileged'))
+    db.session.add(AuthenticationMfaFactor(user_id=1, enabled=True, totp_secret=secret))
+    db.session.commit()
+    reference, inventory = _connected_inventory_fixture()
+    document = stored_document(reference, inventory)
+    readback = {'data': {'data': {'document': document},
+                        'metadata': {'version': 1, 'destroyed': False, 'deletion_time': ''}}}
+    pending = PendingReviewerRequest(_INTENT, 2, 1, request_id, request_fingerprint)
+    uid = os.geteuid()
+    assert uid > 0
+    completed = []
+    scope = publication.PublisherScope(_INTENT.cluster_id, _INTENT.connection_id, _INTENT.provider_id, 1000, 1201)
+    monkeypatch.setattr(publication, 'publisher_scope', lambda: scope)
+    monkeypatch.setattr(inventory_store, 'reference_for_inventory_review', lambda _: reference)
+    monkeypatch.setattr(inventory_store, 'reference_for_inventory_observation', lambda _: reference)
+    key = Ed25519PrivateKey.generate()
+    grant_inbox = []
+
+    def deliver_once(grant):
+        grant_inbox.append(grant)
+        if os.environ.get('KAORI_FIXTURE_DROP_GRANT_ACK') == '1':
+            raise OSError('fixture grant acknowledgement lost')
+
+    custody = tmp_path / 'reviewer-custody'
+    custody.mkdir(mode=0o700)
+    project = 'kaori-dev-fresh-vscode-' + 'c' * 16
+    for name, content in {
+        'binding.json': json.dumps({
+            'schema': 'kaori.inventory.editor_reviewer_binding.v1', 'project': project,
+            'cluster': scope.cluster, 'connection': scope.connection, 'reviewer_id': 1,
+        }).encode(),
+        'root.key': key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                                      serialization.NoEncryption()),
+        'root.pub': key.public_key().public_bytes_raw().hex().encode(),
+    }.items():
+        material = custody / name
+        material.write_bytes(content)
+        material.chmod(0o600)
+    installer_socket = tmp_path / 'grant.sock'
+
+    def receive_fixture(path, grant):
+        assert path == installer_socket
+        deliver_once(grant)
+
+    monkeypatch.setattr(review_runtime, 'deliver_to_installer', receive_fixture)
+    with pytest.raises(ValueError, match='signer binding'):
+        review_runtime.pending_publication_handoff(
+            pending=pending, scope=scope, project='different', signer_custody=custody, installer_socket=installer_socket,
+        )
+    handoff = review_runtime.pending_publication_handoff(
+        pending=pending, scope=scope, project=project, signer_custody=custody, installer_socket=installer_socket,
+    )
+    delivery_warnings = []
+
+    def after_commit(decision):
+        try:
+            handoff(decision)
+        except (OSError, ValueError) as exc:
+            delivery_warnings.append(str(exc))
+            raise
+    fixture_ca = os.environ.get('KAORI_QA_OPENBAO_CA')
+    raw_transport = None
+    if fixture_ca:
+        endpoint = 'https://127.0.0.1:58200'
+        monkeypatch.setenv('KAORI_QA_OPENBAO_ORIGIN', endpoint)
+        raw_transport = KV2HTTPTransport(endpoint=endpoint, policy=KV2TransportPolicy(
+            'OpenBao disposable fixture', 'KAORI_QA_OPENBAO_ORIGIN', 'KAORI_QA_OPENBAO_CA',
+        ))
+        root_fixture = os.environ['KAORI_QA_OPENBAO_SYNTHETIC_ROOT']
+        # The pinned loopback deployment and fixture-only token are created by the
+        # networkless test runner; do not connect to any configured KAORI provider.
+        assert raw_transport._request('/v1/sys/mounts/kaori-automation', method='POST',
+                                      token=root_fixture, payload={'type': 'kv', 'options': {'version': '2'}})[0] == 204
+        assert raw_transport._request('/v1/sys/policies/acl/fixture-publisher', method='PUT', token=root_fixture,
+                                      payload={'policy': render_inventory_publication_policy(reference)})[0] == 204
+        status, minted = raw_transport._request('/v1/auth/token/create', method='POST', token=root_fixture,
+                                               payload={'policies': ['fixture-publisher'], 'no_default_policy': True,
+                                                        'ttl': '2m', 'renewable': False})
+        assert status == 200 and isinstance(minted.get('auth', {}).get('client_token'), str)
+        provider_token = minted['auth']['client_token']
+        assert raw_transport._request('/v1/kaori-automation/data/unrelated', token=provider_token)[0] == 403
+        transport = SimpleNamespace(_request=Mock(wraps=raw_transport._request))
+    else:
+        provider_token = 'fixture'
+        transport = Mock()
+        transport._request.side_effect = [(404, {}), (200, {'data': {'version': 1}}), (200, readback)]
+
+    with _scoped_reviewer_login_app(app, with_login=True) as fixture_db:
+        def roundtrip(**frame):
+            sender, receiver_socket = socket.socketpair()
+            with sender, receiver_socket:
+                def receive():
+                    completed.append(ipc.receive_inventory_decision(
+                        receiver_socket, authentication_uid=uid, database_app=fixture_db, pending=pending,
+                        after_commit=after_commit,
+                    ))
+
+                thread = Thread(target=receive, daemon=True)
+                thread.start()
+                try:
+                    ipc.send_inventory_decision(sender, reviewer_uid=uid, **frame)
+                finally:
+                    thread.join(timeout=4)
+                    assert not thread.is_alive()
+
+        protected = reviewer.create_login_enabled_pending_reviewer_app(
+            database_app=fixture_db, pending=pending, session_key=Fernet.generate_key(), handoff_decision=roundtrip,
+        )
+        client = protected.test_client()
+        origin = 'https://reviewer.localhost:5444'
+
+        def post(action, csrf, data):
+            return client.post('/inventory-review/' + action, base_url=origin,
+                               headers={'Origin': origin, 'X-CSRF-Token': csrf}, data=data)
+
+        challenge = client.get('/inventory-review/session', base_url=origin)
+        assert challenge.json['authenticated'] is False
+        csrf = challenge.json['csrf']
+        now = datetime.now(UTC)
+        old_code = mfa._totp(secret).generate(int((now - timedelta(hours=1)).timestamp())).decode()
+        login_code = mfa._totp(secret).generate(int(now.timestamp())).decode()
+        assert post('session', csrf, {'password': password, 'totp_code': old_code}).status_code == 403
+        signed_in = post('session', csrf, {'password': password, 'totp_code': login_code})
+        assert signed_in.status_code == 200 and signed_in.json['authenticated'] is True
+        csrf = signed_in.json['csrf']
+        with app.app_context():
+            assert db.session.get(User, 1).auth_session_version == 9
+            db.session.rollback()
+        assert post('confirm-identity', csrf, {'password': password, 'totp_code': login_code}).status_code == 403
+        next_step = now + timedelta(seconds=31)
+
+        class StepClock(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return next_step if tz is not None else next_step.replace(tzinfo=None)
+
+        monkeypatch.setattr(mfa, 'datetime', StepClock)
+        step_code = mfa._totp(secret).generate(int(next_step.timestamp())).decode()
+        confirmed = post('confirm-identity', csrf, {'password': password, 'totp_code': step_code})
+        assert confirmed.status_code == 200
+        assert not transport._request.called
+        assert completed == [] and not grant_inbox
+        with app.app_context():
+            assert AuthenticationActionProof.query.one().consumed_at is None
+            audit_before = AuditEvent.query.count()
+            notices_before = Notification.query.count()
+            db.session.rollback()
+        body = {'proof': confirmed.json['proof']}
+        approved = post('approve', csrf, body)
+        assert approved.status_code == 200 and approved.json['publication_authorized'] is False
+        assert completed == [True] and len(grant_inbox) == 1, delivery_warnings
+        assert not transport._request.called
+        assert post('approve', csrf, body).status_code == 409 and completed == [True, False]
+        assert len(grant_inbox) == 1
+        with app.app_context():
+            assert db.session.get(User, 1).auth_session_version == 9
+            assert AuthenticationActionProof.query.one().consumed_at is not None
+            assert AuditEvent.query.count() == audit_before + 1
+            assert Notification.query.count() == notices_before + 1
+            decision_id = AuditEvent.query.order_by(AuditEvent.id.desc()).first().id
+            db.session.rollback()
+            original, committed = service.load_inventory_publication_approval(
+                reference, now=datetime.now(UTC), requester_id=2, expected_review_id=decision_id,
+                expected_request_event_id=request_id,
+            )
+            assert original.requester_id == 2 and committed.reviewer_id == 1
+            db.session.rollback()
+
+    def publish(approved, intent, http):
+        assert approved.fingerprint == reference.fingerprint and intent == _INTENT
+        adapter._verify_or_publish(
+            http, reference.path, document, reference.fingerprint, token=provider_token, publish=True,
+        )
+
+    pin = key.public_key().public_bytes_raw().hex().encode()
+    monkeypatch.setattr(writer, 'editor_publication_deadline', lambda approved, *, now:
+                        authority.verify_editor_publication_grant(approved, raw=grant_inbox[0], pin=pin, now=now))
+    monkeypatch.setattr(writer, 'publish_once', publish)
+    dispatch = publication.PublicationDispatch(scope, 2, decision_id)
+    with app.app_context():
+        writer.process_dispatch(dispatch, tmp_path, transport, require_editor_grant=True)
+        with pytest.raises(FileExistsError):
+            writer.process_dispatch(dispatch, tmp_path, transport, require_editor_grant=True)
+    assert transport._request.call_count == 3
+    assert transport._request.call_args_list[1].kwargs['payload']['options'] == {'cas': 0}
+
+    if raw_transport is not None:
+        version_status, version = raw_transport._request(reference.path, token=provider_token, kv2_version=1)
+        assert version_status == 200 and adapter._exact_readback(version, document)
+        print('OPENBAO_FIXTURE_VERSION=1 EXACT_READBACK=PASS OUT_OF_SCOPE=DENIED')

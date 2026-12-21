@@ -279,3 +279,39 @@ def test_pending_authentication_launcher_requires_separate_process_and_ipc(monke
     else:
         supplied['handoff_decision'](**proof)
     deliver.assert_called_once_with(launch.DECISION_CHANNEL, reviewer_uid=1202, authentication_uid=1203, **proof)
+
+
+@pytest.mark.parametrize('option', ['writable', 'qualified'])
+def test_pending_publication_role_requires_readonly_signer_custody(monkeypatch, option):
+    import signal
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    db_view, pending, scope = object(), object(), object()
+    monkeypatch.setattr(launch.os, 'geteuid', lambda: 1202)
+    monkeypatch.setattr(launch.os, 'getegid', lambda: 1202)
+    monkeypatch.setattr(launch.os, 'statvfs', lambda _: SimpleNamespace(
+        f_flag=launch.os.ST_RDONLY if option == 'qualified' else 0,
+    ))
+    monkeypatch.setattr(launch, 'publisher_scope', lambda: scope)
+    monkeypatch.setattr(launch, 'read_pending_decision', lambda: pending)
+    monkeypatch.setattr(launch, 'create_pending_reviewer_database_app', lambda: db_view)
+    monkeypatch.setenv('KAORI_LOCAL_INVENTORY_WRITER_TARGET', PROJECT)
+    monkeypatch.setattr(signal, 'signal', lambda *_: None)
+    wired = Mock()
+    factory = Mock(return_value=wired)
+    serve = Mock(return_value=True)
+    monkeypatch.setattr(launch, 'pending_publication_handoff', factory)
+    monkeypatch.setattr(launch, 'serve_pending_decision', serve)
+    if option == 'writable':
+        with pytest.raises(ValueError, match='read-only signer custody'):
+            launch.run('pending-decision-publication')
+        factory.assert_not_called()
+        serve.assert_not_called()
+        return
+    assert launch.run('pending-decision-publication') == 0
+    factory.assert_called_once_with(pending=pending, scope=scope, project=PROJECT,
+                                    signer_custody=launch.PENDING_SIGNER_CUSTODY,
+                                    installer_socket=launch.PENDING_GRANT_SOCKET)
+    assert serve.call_args.kwargs['database_app'] is db_view
+    assert serve.call_args.kwargs['after_commit'] is wired

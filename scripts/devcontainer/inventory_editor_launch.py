@@ -35,7 +35,11 @@ from scripts.devcontainer.inventory_editor_decision_ipc import deliver_inventory
 from scripts.devcontainer.inventory_editor_reviewer_confirmation import PendingReviewerRequest
 from scripts.devcontainer.inventory_editor_reviewer_identity import ReviewerBinding
 from scripts.devcontainer.inventory_editor_reviewer_tls import _check
-from scripts.devcontainer.inventory_editor_runtime import receiver_for_review, reviewer_for_review
+from scripts.devcontainer.inventory_editor_runtime import (
+    pending_publication_handoff,
+    receiver_for_review,
+    reviewer_for_review,
+)
 from scripts.inventory_native_publish import create_publisher_app
 
 CONFIG = Path('/run/kaori/editor-inventory-review')
@@ -45,6 +49,8 @@ REVIEWER_UID = 1202
 REVIEWER_GID = 1202
 AUTHENTICATION_UID = 1203
 DECISION_CHANNEL = Path('/run/kaori/editor-inventory-decision')
+PENDING_SIGNER_CUSTODY = Path('/run/kaori/editor-pending-signer')
+PENDING_GRANT_SOCKET = Path('/run/kaori/editor-pending-grant/grant.sock')
 
 
 def read_review() -> tuple[ReviewerBinding, PublicationDispatch, str]:
@@ -315,9 +321,18 @@ def create_pending_authentication_surface(*, database_app: Flask, session_key: b
     )
 
 
-def _run_pending_decision() -> int:
+def _run_pending_decision(*, with_publisher_handoff: bool = False) -> int:
     pending = read_pending_decision()
     database_app = create_pending_reviewer_database_app()
+    handoff = None
+    if with_publisher_handoff:
+        scope = publisher_scope()
+        if scope is None or not os.statvfs(PENDING_SIGNER_CUSTODY).f_flag & os.ST_RDONLY:
+            raise ValueError('Pending publication requires independent read-only signer custody.')
+        handoff = pending_publication_handoff(
+            pending=pending, scope=scope, project=os.environ['KAORI_LOCAL_INVENTORY_WRITER_TARGET'],
+            signer_custody=PENDING_SIGNER_CUSTODY, installer_socket=PENDING_GRANT_SOCKET,
+        )
     stopping = Event()
 
     def stop(_signal, _frame):
@@ -328,7 +343,7 @@ def _run_pending_decision() -> int:
         return 0 if serve_pending_decision(
             directory=DECISION_CHANNEL, reviewer_uid=REVIEWER_UID, authentication_uid=AUTHENTICATION_UID,
             authentication_gid=AUTHENTICATION_UID, database_app=database_app, pending=pending,
-            stop_requested=stopping.is_set,
+            stop_requested=stopping.is_set, after_commit=handoff,
         ) else 2
     finally:
         for sig, handler in previous.items():
@@ -339,11 +354,12 @@ def run(role: str) -> int:
     expected = {
         'receiver': (0, 0), 'reviewer': (REVIEWER_UID, REVIEWER_GID),
         'pending-decision': (REVIEWER_UID, REVIEWER_GID),
+        'pending-decision-publication': (REVIEWER_UID, REVIEWER_GID),
     }
     if role not in expected or (os.geteuid(), os.getegid()) != expected[role]:
         raise ValueError('Inventory service process identity refused.')
-    if role == 'pending-decision':
-        return _run_pending_decision()
+    if role in ('pending-decision', 'pending-decision-publication'):
+        return _run_pending_decision(with_publisher_handoff=role == 'pending-decision-publication')
     binding, dispatch, tls_sha256 = read_review()
     if role == 'receiver':
         original = read_receiver_request(binding, dispatch)
