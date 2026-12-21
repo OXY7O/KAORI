@@ -147,3 +147,47 @@ def test_reviewer_database_envelope_is_dedicated_and_tls_bound(deviation):
             qualify_reviewer_database_material(payload)
     else:
         assert qualify_reviewer_database_material(payload) == url
+
+@pytest.mark.parametrize('invalid', ['runtime', 'receiver', 'owner', 'tls', 'override', 'no-envelope', None])
+def test_pending_reviewer_database_requires_own_envelope(monkeypatch, invalid):
+    path = '/run/kaori/inventory-database/postgresql-runtime.json'
+    env = {
+        'APP_ENV': 'development', 'KAORI_CONFIG_ENV_MODE': 'process',
+        'DATABASE_URL_SOURCE': 'protected-file', 'DATABASE_MATERIAL_FILE': path,
+        'DATABASE_OPENBAO_VERSION': '1',
+    }
+    for name in ('DATABASE_URL', 'KAORI_DB_MIGRATION_URL', 'POSTGRES_PASSWORD', 'KAORI_MIGRATOR_PASSWORD'):
+        monkeypatch.delenv(name, raising=False)
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    role = {'runtime': 'kaori_runtime', 'receiver': 'kaori_inventory_receiver', 'owner': 'postgres'}.get(
+        invalid, 'kaori_inventory_reviewer',
+    )
+    query = 'sslmode=verify-full&sslrootcert=/run/kaori/postgres-ca.crt'
+    if invalid == 'tls':
+        query = 'sslmode=require'
+    if invalid == 'override':
+        monkeypatch.setenv('DATABASE_URL', 'should-not-be-read')
+
+    def material(actual, *, version):
+        assert (actual, version) == (path, 1)
+        assert invalid != 'override'
+        if invalid == 'no-envelope':
+            raise ValueError('Protected envelope unavailable')
+        return {'schema': 'kaori.inventory.editor_reviewer_database.v1',
+                'DATABASE_URL': f'postgresql://{role}:placeholder@db/kaori?{query}'}
+
+    monkeypatch.setattr(launch, 'read_protected_material', material)
+    if invalid is not None:
+        with pytest.raises(ValueError):
+            launch.create_pending_reviewer_database_app()
+        return
+    from app.extensions.db import db
+    from app.infrastructure_automation.provider_operations import AUTOMATION_PROVIDER_OPERATIONS_EXTENSION
+
+    app = launch.create_pending_reviewer_database_app()
+    with app.app_context():
+        assert db.engine.url.username == 'kaori_inventory_reviewer'
+        assert dict(db.engine.url.query)['sslmode'] == 'verify-full'
+    operations = app.extensions[AUTOMATION_PROVIDER_OPERATIONS_EXTENSION]
+    assert operations.resolve_inventory_provider.keywords == {'metadata_only': True}

@@ -101,3 +101,23 @@ def test_unknown_commit_outcome_requires_readback_not_replaying(ingress):
     assert response.json == {'review': 'unknown', 'next': 'read_committed_status'}
     assert b'private details' not in response.data
     ingress.commit.assert_called_once()
+
+def test_proof_only_reviewer_accepts_a_decision_without_receiving_credentials(ingress):
+    ingress.app = ingress.module.create_proof_only_pending_reviewer_app(
+        database_app=Flask('proof-only-db'), pending=ingress.pending, admit_checker=ingress.identity,
+    )
+    assert post(ingress, '/inventory-review/session', {'password': PASSWORD, 'totp_code': FACTOR}).status_code == 404
+    assert post(ingress, '/inventory-review/confirm-identity',
+                {'password': PASSWORD, 'totp_code': FACTOR}).status_code == 404
+    assert post(ingress, '/inventory-review/approve',
+                {'proof': PROOF, 'totp_code': FACTOR}).status_code == 403
+    ingress.identity.assert_not_called()
+    ingress.confirm.assert_not_called()
+    ingress.commit.assert_not_called()
+    allowed = post(ingress, '/inventory-review/approve', {'proof': PROOF})
+    assert allowed.status_code == 200
+    assert allowed.json == {'review': 'approved', 'publication_authorized': False}
+    ingress.commit.assert_called_once_with(
+        INTENT, checker_id=11, session_generation=7, request_event_id=19,
+        expected_request='b' * 64, proof_handle=PROOF,
+    )

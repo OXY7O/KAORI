@@ -382,18 +382,16 @@ def provision_editor_inventory_receiver(cursor, *, database_version: int) -> byt
 
 _INVENTORY_REVIEWER_READ = (
     'users', 'roles', 'permissions', 'role_permissions', 'audit_events',
-    'authentication_action_proofs', 'authentication_mfa_factors',
+    'authentication_action_proofs',
     'authentication_security_policies', 'identity_providers', 'external_identity_links',
     'integration_instances', 'automation_inventory_assignments', 'automation_host_assets',
-    'openbao_instances',
 )
-_INVENTORY_REVIEWER_APPEND = ('audit_events', 'notifications', 'authentication_action_proofs')
+_INVENTORY_REVIEWER_APPEND = ('audit_events', 'notifications')
 _INVENTORY_REVIEWER_UPDATE = {
     'users': (
         'auth_session_version', 'auth_session_issued_at', 'auth_session_activity_at',
         'last_login_at', 'last_login_ip', 'last_auth_source', 'updated_at',
     ),
-    'authentication_mfa_factors': ('last_accepted_step', 'updated_at'),
     'authentication_action_proofs': ('consumed_at',),
 }
 
@@ -442,6 +440,9 @@ def provision_editor_inventory_reviewer(cursor, *, database_version: int, connec
     cursor.execute(sql.SQL('GRANT USAGE ON SCHEMA public TO {}').format(role))
     for table in _INVENTORY_REVIEWER_READ:
         cursor.execute(sql.SQL('GRANT SELECT ON TABLE {} TO {}').format(sql.Identifier('public', table), role))
+    cursor.execute(sql.SQL('GRANT SELECT ({}) ON TABLE public.openbao_instances TO {}').format(
+        sql.SQL(', ').join(map(sql.Identifier, INVENTORY_RECEIVER_READ_COLUMNS['openbao_instances'])), role,
+    ))
     cursor.execute(sql.SQL('GRANT SELECT (id) ON TABLE public.notifications TO {}').format(role))
     for table in _INVENTORY_REVIEWER_APPEND:
         cursor.execute(sql.SQL('GRANT INSERT ON TABLE {} TO {}').format(sql.Identifier('public', table), role))
