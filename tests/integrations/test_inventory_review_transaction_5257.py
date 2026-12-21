@@ -2,6 +2,7 @@
 
 import os
 from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime, timedelta
 from threading import Barrier
 from types import SimpleNamespace
 from uuid import uuid4
@@ -16,6 +17,9 @@ from app.infrastructure_automation.kubernetes import inventory_publication_audit
 from app.infrastructure_automation.kubernetes.inventory_kv import InventoryStoreReference
 from app.infrastructure_automation.kubernetes.inventory_store import LocalInventoryStoreIntent
 from app.models.audit import AuditEvent
+from app.models.authentication_action_proof import AuthenticationActionProof
+from app.models.authentication_security import AuthenticationSecurityPolicy
+from app.models.identity import ExternalIdentityLink, IdentityProvider
 from app.models.notification import Notification
 from app.models.rbac import Role
 from app.models.user import User
@@ -66,10 +70,19 @@ def review_store(monkeypatch):
             try:
                 db.Model.metadata.create_all(
                     bind=db.engine,
-                    tables=[Role.__table__, User.__table__, AuditEvent.__table__, Notification.__table__],
+                    tables=[
+                        Role.__table__, User.__table__, AuditEvent.__table__, Notification.__table__,
+                        AuthenticationActionProof.__table__, AuthenticationSecurityPolicy.__table__,
+                        IdentityProvider.__table__, ExternalIdentityLink.__table__,
+                    ],
                 )
+                now = datetime.now(UTC)
                 db.session.add_all([
-                    User(id=1, username='checker-fixture', email='checker@test.invalid'),
+                    User(
+                        id=1, username='checker-fixture', email='checker@test.invalid', is_super_admin=True,
+                        auth_source='database', auth_session_version=8,
+                        auth_session_issued_at=now, auth_session_activity_at=now,
+                    ),
                     User(id=2, username='maker-fixture', email='maker@test.invalid'),
                 ])
                 # Marker only: models a caller write, not an Authentication proof or schema.
@@ -130,3 +143,63 @@ def test_concurrent_inventory_decisions_commit_only_once(review_store):
         outcomes = list(pool.map(lambda _: decide(), range(2)))
     assert sum(y is not None for y in outcomes) == 1
     assert AuditEvent.query.count() == Notification.query.count() == 2
+
+
+def test_real_proof_and_inventory_decision_rollback_and_replay(review_store):
+    from app.access.authentication import action_proof
+
+    _, expected_request, request_id = review_store
+    now = datetime.now(UTC)
+    binding = action_proof.InventoryDecisionProofBinding(1, 8, _REF.fingerprint)
+    with db.session.begin():
+        token = action_proof.stage_verified_inventory_decision_proof(
+            binding, now=now, action_expires_at=now + timedelta(minutes=1),
+        )
+    service.begin_security_review_transaction()
+    action_proof.stage_consume_inventory_decision_proof(binding, token, now=now)
+    service._stage_inventory_review_decision(
+        _INTENT, actor_id=1, expected_request=expected_request, expected_request_event_id=request_id,
+    )
+    db.session.rollback()
+    assert AuthenticationActionProof.query.one().consumed_at is None
+    assert AuditEvent.query.count() == Notification.query.count() == 1
+    db.session.rollback()
+    service.begin_security_review_transaction()
+    action_proof.stage_consume_inventory_decision_proof(binding, token, now=now)
+    service._stage_inventory_review_decision(
+        _INTENT, actor_id=1, expected_request=expected_request, expected_request_event_id=request_id,
+    )
+    db.session.commit()
+    assert AuthenticationActionProof.query.one().consumed_at is not None
+    assert AuditEvent.query.count() == Notification.query.count() == 2
+    db.session.rollback()
+    service.begin_security_review_transaction()
+    with pytest.raises(action_proof.ActionProofDenied):
+        action_proof.stage_consume_inventory_decision_proof(binding, token, now=now)
+    db.session.rollback()
+    assert AuditEvent.query.count() == Notification.query.count() == 2
+
+
+@pytest.mark.parametrize('case', ['wrong_intent', 'wrong_generation', 'expired', 'cancelled'])
+def test_real_proof_denies_changed_expired_and_cancelled_actions(review_store, case):
+    from app.access.authentication import action_proof
+
+    now = datetime.now(UTC)
+    binding = action_proof.InventoryDecisionProofBinding(1, 8, _REF.fingerprint)
+    with db.session.begin():
+        token = action_proof.stage_verified_inventory_decision_proof(
+            binding, now=now, action_expires_at=now + timedelta(minutes=1),
+        )
+    if case == 'cancelled':
+        with db.session.begin():
+            action_proof.stage_cancel_inventory_decision_proof(binding, token, now=now)
+    if case == 'wrong_intent':
+        binding = action_proof.InventoryDecisionProofBinding(1, 8, 'b' * 64)
+    if case == 'wrong_generation':
+        binding = action_proof.InventoryDecisionProofBinding(1, 9, _REF.fingerprint)
+    if case == 'expired':
+        now += timedelta(minutes=1)
+    with pytest.raises(action_proof.ActionProofDenied), db.session.begin():
+        action_proof.stage_consume_inventory_decision_proof(binding, token, now=now)
+    assert AuthenticationActionProof.query.one().consumed_at is None
+    assert AuditEvent.query.count() == Notification.query.count() == 1
