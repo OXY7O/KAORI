@@ -233,3 +233,22 @@ def test_pending_authentication_provisioner_refuses_wrong_owner_or_existing_role
         boundary.provision_pending_authentication_database(cursor, checker_id=11, database_version=4)
     assert cursor.execute.call_count == 3
     secret.assert_not_called()
+
+
+def test_pending_authentication_policy_lock_uses_only_dedicated_boundary(monkeypatch):
+    import pytest
+
+    from app.access.authentication import login_protection as policy
+
+    monkeypatch.setattr(policy, 'uses_authentication_lock_boundary', lambda: True)
+
+    def refuse_reviewer():
+        pytest.fail('Dedicated Authentication role must not use Reviewer authority.')
+
+    monkeypatch.setattr(policy, 'uses_reviewer_lock_boundary', refuse_reviewer)
+    monkeypatch.setattr(policy, 'authentication_locked_login_policy', lambda: ('enforced', 33))
+    assert policy.read_login_policy(lock=True) == (policy.LockoutMode.ENFORCED, 33)
+
+    monkeypatch.setattr(policy, 'authentication_locked_login_policy', lambda: None)
+    with pytest.raises(policy.LoginProtectionUnavailable, match='Protected Authentication'):
+        policy.read_login_policy(lock=True)

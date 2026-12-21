@@ -528,6 +528,38 @@ def install_pending_authentication_checker_views(cursor, *, checker_id: int) -> 
         cursor.execute(sql.SQL('GRANT {} ON TABLE {} TO {}').format(operation, view, role))
 
 
+    # Only the canonical singleton and the fields used by the existing
+    # Authentication models are visible; grant neither UPDATE nor base access.
+    policy_view = sql.Identifier(_PENDING_AUTH_SCHEMA, 'authentication_security_policies')
+    cursor.execute(sql.SQL('''
+        CREATE VIEW {} WITH (security_barrier = true) AS
+        SELECT id, lockout_mode, lockout_revision, mfa_mode,
+               bot_mode, bot_provider_key, bot_site_key, bot_secret_key, bot_hostname, bot_tested_at,
+               session_privileged_idle_minutes, session_privileged_absolute_hours,
+               session_regular_idle_minutes, session_regular_absolute_hours,
+               session_warning_minutes, session_regular_remember, updated_at
+        FROM public.authentication_security_policies WHERE id = 1
+    ''').format(policy_view))
+    cursor.execute(sql.SQL('GRANT SELECT ON TABLE {} TO {}').format(policy_view, role))
+
+    # Keep the same policy lock as the canonical login, without granting the
+    # Authentication principal any ability to edit security policy.
+    lock = sql.Identifier(_PENDING_AUTH_SCHEMA, 'kaori_authentication_lock_login_policy')
+    cursor.execute(sql.SQL('''
+        CREATE FUNCTION {}()
+        RETURNS TABLE(lockout_mode text, lockout_revision bigint)
+        LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog
+        AS $body$
+            SELECT p.lockout_mode::text, p.lockout_revision::bigint
+            FROM public.authentication_security_policies AS p
+            WHERE p.id = 1 AND session_user = {}
+            FOR SHARE OF p
+        $body$
+    ''').format(lock, sql.Literal(_PENDING_AUTH_ROLE)))
+    cursor.execute(sql.SQL('REVOKE ALL ON FUNCTION {}() FROM PUBLIC').format(lock))
+    cursor.execute(sql.SQL('GRANT EXECUTE ON FUNCTION {}() TO {}').format(lock, role))
+
+
 def provision_pending_authentication_database(cursor, *, checker_id: int, database_version: int) -> bytes:
     """Prepare the standalone checker-scoped Authentication login and envelope.
 
