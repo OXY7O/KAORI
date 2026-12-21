@@ -1,3 +1,4 @@
+{% import "components/action_button.html" as action_button %}
 <section id="automation-issuer-setup-review"
          class="mb-5 border-b border-outline-subtle pb-4"
          aria-label="Setup Review">
@@ -35,7 +36,7 @@
                 The existing request will still be there. Confirm your identity to return to this review without signing out.
             </p>
             <a href="{{ url_for('auth.login', confirm_issuer=connection_id) }}"
-               class="mt-2 inline-flex rounded-md border border-outline-subtle px-3 py-1.5 text-sm font-semibold text-content-primary hover:bg-surface-card">
+               class="{{ action_button.classes('secondary') }} mt-2">
                 Confirm Identity
             </a>
         </div>
@@ -58,7 +59,7 @@
             <input type="hidden" name="revision" value="{{ setup.revision }}">
             <input type="hidden" name="action" value="{{ action }}">
             <button type="submit"
-                    class="rounded-md border border-outline-subtle px-3 py-1.5 text-sm font-semibold text-content-primary hover:bg-surface-subtle">
+                    class="{{ action_button.classes('primary') }}">
                 {{ 'Request Setup Review' if action == 'request' else ('Approve Setup Request' if action == 'approve' else 'Verify Receipt and Notify Requester') }}
             </button>
             <span id="automation-issuer-review-wait"
@@ -71,7 +72,7 @@
             {% if action != 'request' %}
                 <a href="{{ url_for('auth.login', confirm_issuer=connection_id) }}"
                    data-kaori-issuer-confirmation
-                   class="mt-2 rounded-md border border-outline-subtle px-3 py-1.5 text-sm font-semibold text-content-primary"
+                   class="{{ action_button.classes('secondary') }} mt-2"
                    hidden>Confirm Identity</a>
             {% endif %}
         </form>

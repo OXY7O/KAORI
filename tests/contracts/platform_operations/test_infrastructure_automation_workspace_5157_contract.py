@@ -769,6 +769,7 @@ def test_receipt_check_reuses_inline_notice_even_when_modal_is_open():
     ]
     assert actions.index('Cluster Mutation Not Admitted') < actions.index('OpenBao Issuer Setup')
     assert 'Check Signed Receipt' in dialog
+    assert "action_button.classes('secondary')" in dialog
     assert 'issuer_setup_scoped_receipt_status' in dialog
     assert 'hx-target="#automation-issuer-receipt-result"' in dialog
     assert 'role="status"' in dialog and 'aria-atomic="true"' in dialog
@@ -784,6 +785,9 @@ def test_issuer_review_explains_the_out_of_band_deployment_step():
     assert 'does not sign a receipt' in source
     assert 'No request file is uploaded to OpenBao' in source
     assert 'Verify Receipt and Notify Requester' in source
+    assert 'components/action_button.html' in source
+    assert "action_button.classes('primary')" in source
+    assert "action_button.classes('secondary')" in source
 
 
 def test_issuer_review_explains_stale_checker_session_before_submission():
@@ -810,11 +814,20 @@ def test_host_access_panel_explains_next_blocker():
     app = create_app('testing')
     template = '_pilot_access_progress.html'
     with app.test_request_context():
-        for reference, grant, trust, expected in (
-            ('Not Recorded', 'Reference Required', 'Reference Required', 'Link an approved SSH credential'),
-            ('Recorded', 'No Current Record', 'No Record', 'Request credential review'),
-            ('Recorded', 'Active Record', 'No Record', 'Verify the SSH host keys'),
-            ('Recorded', 'Active Record', 'Active Record', 'Review preflight requirements'),
+        for reference, local_grant, remote_grant, trust, expected in (
+            (
+                'Not Recorded',
+                'Reference Required',
+                'Reference Required',
+                'Reference Required',
+                'Link an approved SSH credential',
+            ),
+            ('Recorded', 'No Current Record', 'No Current Record', 'No Record', 'Request credential review'),
+            ('Recorded', 'Draft Recorded', 'Draft Recorded', 'Active Record', 'Request credential review'),
+            ('Recorded', 'Active Record', 'No Current Record', 'Active Record', 'Request credential review'),
+            ('Recorded', 'Active Record', 'Active Record', 'Active Record', 'Request credential review'),
+            ('Recorded', 'Active Record', 'Draft Recorded', 'No Record', 'Verify the SSH host keys'),
+            ('Recorded', 'Active Record', 'Draft Recorded', 'Active Record', 'Review preflight requirements'),
         ):
             html = render_template(
                 f'infrastructure_automation/{template}',
@@ -826,8 +839,8 @@ def test_host_access_panel_explains_next_blocker():
                                 'name': f'pilot-{index}',
                                 'role': 'control_plane' if index == 1 else 'worker',
                                 'reference': reference,
-                                'local_grant': grant,
-                                'remote_grant': grant,
+                                'local_grant': local_grant,
+                                'remote_grant': remote_grant,
                                 'trust': trust,
                             }
                             for index in range(1, 4)
@@ -836,6 +849,7 @@ def test_host_access_panel_explains_next_blocker():
                 },
             )
             assert expected in html
+            assert 'Draft records only' in html
             assert 'Execution Not Admitted' in html
             assert 'name="private_key"' not in html
 
