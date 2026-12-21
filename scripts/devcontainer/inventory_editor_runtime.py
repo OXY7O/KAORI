@@ -13,7 +13,7 @@ from app.infrastructure_automation.kubernetes.inventory_publication_handoff impo
     PublicationDispatch,
     PublicationIntent,
 )
-from scripts.devcontainer.inventory_editor_grant import load_current_editor_review
+from scripts.devcontainer.inventory_editor_grant import load_current_editor_review, observe_current_editor_review
 from scripts.devcontainer.inventory_editor_grant_ipc import installer_listener, serve_grants
 from scripts.devcontainer.inventory_editor_reviewer_confirmation import create_bound_reviewer_confirmation_app
 from scripts.devcontainer.inventory_editor_reviewer_identity import ReviewerBinding
@@ -24,6 +24,7 @@ def receiver_for_review(
     database_app: Flask,
     dispatch: PublicationDispatch,
     reviewer_id: int,
+    expected_request_event_id: int,
     reviewer_uid: int,
     reviewer_gid: int,
     socket_directory: Path,
@@ -39,7 +40,7 @@ def receiver_for_review(
     """
     def current(candidate: PublicationDispatch) -> tuple[PublicationIntent, int]:
         with database_app.app_context():
-            return load_current_editor_review(candidate)
+            return observe_current_editor_review(candidate, expected_request_event_id=expected_request_event_id)
 
     original, reviewer = current(dispatch)
     remaining = (original.expires - clock()).total_seconds()
