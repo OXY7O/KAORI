@@ -367,7 +367,7 @@ def test_overview_has_no_connection_selector_or_scoped_details():
         )
     assert 'Automation Overview' not in rendered
     assert 'Automation Estate' in rendered
-    assert 'Execution Activity Restricted' in rendered
+    assert 'Jobs view permission is required to see recent runs.' in rendered
     assert 'Host Assignments' in rendered
     assert 'Restricted' in rendered
     assert 'data-kaori-automation-selected-scope' not in rendered
@@ -670,6 +670,63 @@ def test_overview_shows_recorded_run_status_and_scoped_evidence():
     assert 'connection_id=11' in rendered
     assert 'tab=runs-evidence' in rendered
     assert 'No runs recorded yet.' not in rendered
+
+
+def test_overview_binds_plan_reference_to_same_ansible_connection(monkeypatch):
+    from app.config.testing import TestingConfig
+    from app.extensions.db import db
+    from app.infrastructure_automation.kubernetes.plan_review import PLAN_OPERATION
+    from app.infrastructure_automation.workspace import build_automation_overview
+    from app.models.integration import IntegrationInstance
+    from app.models.job import JobExecution
+
+    monkeypatch.setattr(TestingConfig, 'SQLALCHEMY_DATABASE_URI', 'sqlite://')
+    monkeypatch.setattr(TestingConfig, 'SQLALCHEMY_ENGINE_OPTIONS', {})
+    app = create_app('testing')
+    with app.app_context():
+        IntegrationInstance.__table__.create(db.engine)
+        JobExecution.__table__.create(db.engine)
+        for connection_id in (11, 12):
+            db.session.add(
+                IntegrationInstance(
+                    id=connection_id,
+                    integration_type='configuration_automation',
+                    provider_key='ansible',
+                    adapter_key='ansible',
+                    name=f'Lab {connection_id}',
+                    environment='development',
+                )
+            )
+        db.session.flush()
+        for job_id, connection_id, operation, parent_id in (
+            (1, 11, PLAN_OPERATION, None),
+            (2, 11, 'kubespray_provision', 1),
+            (3, 12, 'kubespray_provision', 1),
+        ):
+            db.session.add(
+                JobExecution(
+                    id=job_id,
+                    public_id=f'fixture-{job_id}',
+                    job_type=operation,
+                    operation=operation,
+                    queue_name='automation',
+                    status='queued',
+                    integration_type='configuration_automation',
+                    integration_instance_id=connection_id,
+                    deduplication_key=f'fixture-{job_id}',
+                    parameter_fingerprint='a' * 64,
+                    parent_job_id=parent_id,
+                )
+            )
+        db.session.commit()
+        overview = build_automation_overview(can_jobs=True, can_inventory=False)['overview']
+        children = {
+            row.integration_instance_id: row.plan_public_id
+            for row in overview['recent_jobs']
+            if row.operation == 'kubespray_provision'
+        }
+        assert children == {11: 'fixture-1', 12: None}
+        assert build_automation_overview(can_jobs=False, can_inventory=False)['overview']['recent_jobs'] == []
 
 
 def test_overview_restricted_activity_does_not_expose_job_navigation():
