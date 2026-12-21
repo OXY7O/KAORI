@@ -111,3 +111,53 @@ def test_incomplete_or_noncurrent_evidence_denies(evidence, case):
     observations = () if case == 'absent-observer' else (observation,) * (2 if case == 'two-observers' else 1)
     attestations = () if case == 'absent-provenance' else (provenance,) * (2 if case == 'two-provenance' else 1)
     assert compare_worker_authority_inputs(current, observations, attestations, now=NOW) is None
+
+
+def test_single_platform_manifest_with_exact_config_is_comparable(evidence):
+    current, observation, provenance = evidence
+    artifact = WorkerArtifact('linux/amd64', None, 'sha256:' + '7' * 64, 'sha256:' + '8' * 64)
+    result = compare_worker_authority_inputs(
+        replace(current, artifact=artifact),
+        (replace(observation, artifact=artifact),),
+        (replace(provenance, artifact=artifact),),
+        now=NOW,
+    )
+    assert result is not None
+    assert result.execution_authorized is False
+
+
+@pytest.mark.parametrize('changes', [
+    {'index_digest': None},
+    {'index_digest': ''},
+    {'index_digest': 'sha256:' + '7' * 64},
+    {'index_digest': None, 'config_digest': ''},
+    {'index_digest': None, 'config_digest': 'sha256:' + '7' * 64},
+    {'config_digest': 'sha256:' + '6' * 64},
+    {'config_digest': 'invalid'},
+])
+def test_matching_but_invalid_artifact_shape_denies(evidence, changes):
+    current, observation, provenance = evidence
+    artifact = replace(current.artifact, **changes)
+    assert compare_worker_authority_inputs(
+        replace(current, artifact=artifact),
+        (replace(observation, artifact=artifact),),
+        (replace(provenance, artifact=artifact),),
+        now=NOW,
+    ) is None
+
+
+@pytest.mark.parametrize('changes', [
+    {'config_digest': None},
+    {'config_digest': 'sha256:' + 'c' * 64},
+    {'index_digest': 'sha256:' + '6' * 64},
+    {'platform': 'linux/arm64'},
+])
+def test_single_platform_manifest_drift_denies(evidence, changes):
+    current, observation, provenance = evidence
+    artifact = WorkerArtifact('linux/amd64', None, 'sha256:' + '7' * 64, 'sha256:' + '8' * 64)
+    assert compare_worker_authority_inputs(
+        replace(current, artifact=artifact),
+        (replace(observation, artifact=artifact),),
+        (replace(provenance, artifact=replace(artifact, **changes)),),
+        now=NOW,
+    ) is None
