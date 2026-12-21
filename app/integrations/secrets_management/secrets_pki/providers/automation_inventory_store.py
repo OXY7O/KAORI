@@ -6,7 +6,7 @@ import os
 from collections.abc import Callable
 from typing import Any
 
-from sqlalchemy.orm import defer
+from sqlalchemy.orm import defer, load_only, noload
 
 from app.common.kubespray_inventory_contracts import (
     InventoryProviderHandle,
@@ -32,8 +32,17 @@ from app.models.openbao import OpenBaoInstance
 from app.models.vault import VaultInstance
 
 
-def _qualified_transport(provider_id: int, *, cluster_id: str, mount: str) -> tuple[str, KV2HTTPTransport]:
-    identity = db.session.get(IntegrationInstance, provider_id, populate_existing=True)
+def _qualified_transport(
+    provider_id: int, *, cluster_id: str, mount: str, metadata_only: bool = False,
+) -> tuple[str, KV2HTTPTransport]:
+    if metadata_only:
+        identity = db.session.get(IntegrationInstance, provider_id, populate_existing=True, options=(load_only(
+            IntegrationInstance.id, IntegrationInstance.integration_type, IntegrationInstance.enabled,
+            IntegrationInstance.lifecycle_status, IntegrationInstance.provider_key, IntegrationInstance.adapter_key,
+            raiseload=True,
+        ),))
+    else:
+        identity = db.session.get(IntegrationInstance, provider_id, populate_existing=True)
     if (
         identity is None
         or identity.integration_type != 'secrets_pki'
@@ -42,12 +51,16 @@ def _qualified_transport(provider_id: int, *, cluster_id: str, mount: str) -> tu
     ):
         raise SecretProviderError('The exact registered provider is not active.')
     if identity.provider_key == 'openbao' and identity.adapter_key == 'openbao_http_v1':
-        row = (
-            OpenBaoInstance.query.options(defer(OpenBaoInstance.secret_id))
-            .filter_by(integration_instance_id=identity.id)
-            .populate_existing()
-            .one_or_none()
-        )
+        query = OpenBaoInstance.query
+        if metadata_only:
+            query = query.options(
+                noload(OpenBaoInstance.integration_instance),
+                load_only(OpenBaoInstance.id, OpenBaoInstance.integration_instance_id, OpenBaoInstance.cluster_id,
+                          OpenBaoInstance.ownership, OpenBaoInstance.endpoint, raiseload=True),
+            )
+        else:
+            query = query.options(defer(OpenBaoInstance.secret_id))
+        row = query.filter_by(integration_instance_id=identity.id).populate_existing().one_or_none()
         if row is None or row.cluster_id != cluster_id:
             raise SecretProviderError('OpenBao cluster identity does not match.')
         if row.ownership == 'internal' and (
@@ -57,7 +70,7 @@ def _qualified_transport(provider_id: int, *, cluster_id: str, mount: str) -> tu
         ):
             raise SecretProviderError('Internal OpenBao deployment ownership changed.')
         provider, endpoint, namespace = OpenBaoClient, row.endpoint, ''
-    elif identity.provider_key == 'vault' and identity.adapter_key == 'vault_http_v1':
+    elif not metadata_only and identity.provider_key == 'vault' and identity.adapter_key == 'vault_http_v1':
         vault = (
             VaultInstance.query.options(defer(VaultInstance.secret_id))
             .filter_by(integration_instance_id=identity.id)
@@ -85,11 +98,18 @@ def _qualified_transport(provider_id: int, *, cluster_id: str, mount: str) -> tu
     return identity.provider_key, transport
 
 
-def resolve_inventory_provider(provider_id: int, *, cluster_id: str, mount: str) -> InventoryProviderHandle:
+def resolve_inventory_provider(
+    provider_id: int, *, cluster_id: str, mount: str, metadata_only: bool = False,
+) -> InventoryProviderHandle:
     _require_local_provider_scope(provider_id, cluster_id=cluster_id, mount=mount)
-    provider_key, transport = _qualified_transport(provider_id, cluster_id=cluster_id, mount=mount)
+    provider_key, transport = (
+        _qualified_transport(provider_id, cluster_id=cluster_id, mount=mount, metadata_only=True)
+        if metadata_only else _qualified_transport(provider_id, cluster_id=cluster_id, mount=mount)
+    )
 
     def observe(connection_id: int, fingerprint: str, document: dict[str, Any], *, token: str, publish: bool) -> None:
+        if metadata_only:
+            raise SecretProviderError('Inventory receiver cannot contact the provider.')
         _require_local_provider_scope(provider_id, cluster_id=cluster_id, mount=mount)
         if (
             type(connection_id) is not int

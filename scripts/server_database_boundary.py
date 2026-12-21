@@ -9,8 +9,10 @@ from __future__ import annotations
 import base64
 import hashlib
 import hmac
+import json
 import os
 import re
+import secrets
 import sys
 from contextlib import closing
 from pathlib import Path
@@ -311,6 +313,71 @@ def scram_password_verifier(password: str) -> str:
     stored_b64 = base64.b64encode(stored_key).decode('ascii')
     server_b64 = base64.b64encode(server_key).decode('ascii')
     return f'SCRAM-SHA-256${iterations}:{salt_b64}${stored_b64}:{server_b64}'
+
+
+INVENTORY_RECEIVER_READ_COLUMNS = {
+    'audit_events': ('id', 'actor_user_id', 'target_type', 'target_id', 'action', 'metadata_json'),
+    'users': ('id', 'role_id', 'auth_source', 'is_super_admin', 'is_active', 'deleted_at'),
+    'roles': ('id', 'is_active'),
+    'permissions': ('id', 'key'),
+    'role_permissions': ('role_id', 'permission_id'),
+    'integration_instances': (
+        'id', 'integration_type', 'provider_key', 'adapter_key', 'enabled',
+        'environment', 'lifecycle_status', 'readiness_status', 'metadata_json',
+    ),
+    'automation_inventory_assignments': ('id', 'integration_instance_id', 'host_id', 'role', 'enabled'),
+    'automation_host_assets': ('id', 'name', 'environment', 'address', 'ssh_port', 'lifecycle_status'),
+    'openbao_instances': ('id', 'integration_instance_id', 'cluster_id', 'ownership', 'endpoint'),
+}
+
+
+def provision_editor_inventory_receiver(cursor, *, database_version: int) -> bytes:
+    """Create the receiver once in the trusted installer's owned transaction.
+
+    Commit before staging the returned protected envelope. Never print it or
+    pass it to editable workspace code. A preexisting role requires reconciliation,
+    not a password reset or a change to its privileges.
+    """
+    from sqlalchemy.engine import URL
+
+    if type(database_version) is not int or not 0 < database_version < 2**31:
+        fail('Receiver database material version is invalid')
+    if cursor.connection.autocommit:
+        fail('Receiver role provisioning requires the installer transaction')
+    cursor.execute("""
+        SELECT current_database() = 'kaori' AND NOT pg_is_in_recovery()
+           AND EXISTS (
+               SELECT 1 FROM pg_database d JOIN pg_roles r ON r.oid = d.datdba
+               WHERE d.datname = current_database()
+                 AND (r.rolname = current_user OR EXISTS (
+                     SELECT 1 FROM pg_roles a WHERE a.rolname = current_user AND a.rolsuper
+                 ))
+           )
+    """)
+    if cursor.fetchone() != (True,):
+        fail('Receiver role provisioning requires the protected bundled database owner')
+    role_name = 'kaori_inventory_receiver'
+    cursor.execute('SELECT pg_advisory_xact_lock(%s)', (0x4B414F5249524356,))
+    cursor.execute('SELECT 1 FROM pg_roles WHERE rolname = %s', (role_name,))
+    if cursor.fetchone() is not None:
+        fail('Preserve the existing receiver role; reconcile it before continuing')
+    role = sql.Identifier(role_name)
+    password = secrets.token_urlsafe(32)
+    cursor.execute(sql.SQL(
+        'CREATE ROLE {} LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD %s'
+    ).format(role), (scram_password_verifier(password),))
+    cursor.execute(sql.SQL('GRANT CONNECT ON DATABASE kaori TO {}').format(role))
+    cursor.execute(sql.SQL('GRANT USAGE ON SCHEMA public TO {}').format(role))
+    for table, columns in INVENTORY_RECEIVER_READ_COLUMNS.items():
+        cursor.execute(sql.SQL('GRANT SELECT ({}) ON TABLE public.{} TO {}').format(
+            sql.SQL(', ').join(map(sql.Identifier, columns)), sql.Identifier(table), role,
+        ))
+    uri = URL.create('postgresql', username=role_name, password=password, host='db', port=5432, database='kaori',
+                     query={'sslmode': 'verify-full', 'sslrootcert': '/run/kaori/postgres-ca.crt'})
+    return json.dumps({'version': database_version, 'material': {
+        'schema': 'kaori.inventory.editor_receiver_database.v1',
+        'DATABASE_URL': uri.render_as_string(hide_password=False),
+    }}, sort_keys=True).encode('ascii')
 
 
 def fresh_bundled_bootstrap(runtime_url: str, migration_url: str) -> None:
