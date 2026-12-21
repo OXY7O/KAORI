@@ -16,6 +16,7 @@ from sqlalchemy import select
 from app.access.authentication.lockout_policy import LockoutMode
 from app.extensions.db import db
 from app.models.authentication_security import AuthenticationSecurityPolicy
+from app.security.inventory_reviewer_locks import reviewer_locked_login_policy, uses_reviewer_lock_boundary
 
 # Bounded keyed buckets across known and unknown identities. Collisions can
 # temporarily throttle unrelated identities; they cannot lock their accounts.
@@ -143,9 +144,14 @@ def read_login_policy(*, lock: bool = False) -> tuple[LockoutMode, int]:
     statement = select(AuthenticationSecurityPolicy.lockout_mode, AuthenticationSecurityPolicy.lockout_revision).where(
         AuthenticationSecurityPolicy.id == 1
     )
-    if lock:
-        statement = statement.with_for_update(read=True, of=AuthenticationSecurityPolicy)
-    row = db.session.execute(statement).one_or_none()
+    if lock and uses_reviewer_lock_boundary():
+        row = reviewer_locked_login_policy()
+        if row is None:
+            raise LoginProtectionUnavailable('Protected reviewer login policy is unavailable.')
+    else:
+        if lock:
+            statement = statement.with_for_update(read=True, of=AuthenticationSecurityPolicy)
+        row = db.session.execute(statement).one_or_none()
     mode = LockoutMode(row[0]) if row is not None else LockoutMode.DISABLED
     revision = int(row[1]) if row is not None else 1
     if revision < 1:

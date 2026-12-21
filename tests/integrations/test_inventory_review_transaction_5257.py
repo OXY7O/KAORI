@@ -2,6 +2,7 @@
 
 import os
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from threading import Barrier
 from types import SimpleNamespace
@@ -286,6 +287,111 @@ def test_confirm_identity_does_not_approve_and_denies_throttled_checker(review_s
     assert AuditEvent.query.count() == Notification.query.count() == 2
 
 
+@contextmanager
+def _scoped_reviewer_login_app(owner_app, *, with_login):
+    """Disposable login only; use real PostgreSQL grants, not an owner or SET ROLE."""
+    import secrets
+
+    from psycopg2 import sql
+    from sqlalchemy.engine import make_url
+
+    from scripts.devcontainer.inventory_reviewer_locks import install_reviewer_lock_boundary
+
+    role = 'kaori_inventory_reviewer'
+    password = secrets.token_urlsafe(24)
+    owner_engine = db.engine
+    assert owner_engine.url == make_url(_DSN)
+    with owner_engine.begin() as connection:
+        schema = connection.scalar(text('SELECT current_schema()'))
+        assert isinstance(schema, str) and schema.startswith('qa_review_5257_')
+        assert connection.scalar(text("SELECT current_database() = 'kaori_test'"))
+        cursor = connection.connection.cursor()
+        role_id = sql.Identifier(role)
+        schema_id = sql.Identifier(schema)
+        cursor.execute(sql.SQL('CREATE ROLE {} LOGIN NOINHERIT PASSWORD %s').format(role_id), (password,))
+        cursor.execute(sql.SQL('GRANT USAGE ON SCHEMA {} TO {}').format(schema_id, role_id))
+        allowed = (
+            User, Role, Permission, RolePermission, AuditEvent, Notification, AuthenticationActionProof,
+            AuthenticationSecurityPolicy, IdentityProvider, ExternalIdentityLink,
+        )
+        from app.models.authentication_security import AuthenticationMfaFactor
+
+        for relation in (*allowed, AuthenticationMfaFactor):
+            cursor.execute(sql.SQL('GRANT SELECT ON TABLE {}.{} TO {}').format(
+                schema_id, sql.Identifier(relation.__tablename__), role_id,
+            ))
+
+        writers = {
+            AuthenticationMfaFactor.__tablename__: ('last_accepted_step', 'updated_at'),
+            AuthenticationActionProof.__tablename__: ('consumed_at',),
+        }
+        if with_login:
+            writers[User.__tablename__] = (
+                'auth_session_version', 'auth_session_issued_at', 'auth_session_activity_at', 'last_login_at',
+                'last_login_ip', 'last_auth_source', 'updated_at',
+            )
+        for relation, cols in writers.items():
+            cursor.execute(sql.SQL('GRANT UPDATE ({}) ON TABLE {}.{} TO {}').format(
+                sql.SQL(', ').join(map(sql.Identifier, cols)), schema_id, sql.Identifier(relation), role_id,
+            ))
+        for relation in (AuditEvent, Notification, AuthenticationActionProof):
+            tablename = relation.__tablename__
+            cursor.execute(sql.SQL('GRANT INSERT ON TABLE {}.{} TO {}').format(
+                schema_id, sql.Identifier(tablename), role_id,
+            ))
+            if 'id' not in relation.__table__.columns:
+                continue
+            seq = connection.scalar(text('SELECT pg_get_serial_sequence(:rel, :col)'),
+                                    {'rel': f'{schema}.{tablename}', 'col': 'id'})
+            if seq:
+                seq_schema, seq_name = seq.split('.')
+                cursor.execute(sql.SQL('GRANT USAGE ON SEQUENCE {}.{} TO {}').format(
+                    sql.Identifier(seq_schema), sql.Identifier(seq_name), role_id,
+                ))
+        install_reviewer_lock_boundary(cursor, connection_id=_INTENT.connection_id, schema=schema)
+        cursor.close()
+        assert connection.scalar(text('''
+            SELECT count(*) FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+            CROSS JOIN LATERAL aclexplode(p.proacl) a
+            WHERE n.nspname = :schema AND p.proname LIKE 'kaori_reviewer_lock_%'
+            AND a.grantee = 0 AND a.privilege_type = 'EXECUTE'
+        '''), {'schema': schema}) == 0
+    reviewer = Flask('disposable-reviewer')
+    reviewer.config.update(
+        APP_ENV='development', TESTING=True, KAORI_REVIEWER_LOCK_SCHEMA=schema,
+        INTEGRATION_CREDENTIAL_KEY=owner_app.config['INTEGRATION_CREDENTIAL_KEY'],
+        SQLALCHEMY_DATABASE_URI=make_url(_DSN).set(username=role, password=password),
+        SQLALCHEMY_ENGINE_OPTIONS={'connect_args': {'options': f'-c search_path={schema}', 'connect_timeout': 5}},
+    )
+    db.init_app(reviewer)
+    try:
+        with reviewer.app_context(), db.engine.connect() as connection:
+            actual, bound = connection.execute(text('SELECT current_user, session_user')).one()
+            assert actual == bound == role
+            assert connection.scalar(text("SELECT has_column_privilege('users','password_hash','UPDATE')")) is False
+            assert connection.scalar(text("SELECT has_column_privilege('users','is_super_admin','UPDATE')")) is False
+            assert connection.scalar(text("SELECT has_table_privilege('audit_events','DELETE')")) is False
+            assert connection.scalar(text("SELECT has_any_column_privilege('audit_events','UPDATE')")) is False
+            assert connection.scalar(text(
+                "SELECT has_any_column_privilege('authentication_security_policies','UPDATE')"
+            )) is False
+            assert connection.scalar(text("SELECT has_schema_privilege(current_schema(),'CREATE')")) is False
+            from app.security.inventory_reviewer_locks import reviewer_lock_inventory_review
+
+            assert reviewer_lock_inventory_review(_INTENT.connection_id + 1) is None
+            db.session.rollback()
+        yield reviewer
+    finally:
+        with reviewer.app_context():
+            db.session.remove()
+            db.engine.dispose()
+        with owner_engine.begin() as connection:
+            cursor = connection.connection.cursor()
+            cursor.execute(sql.SQL('DROP OWNED BY {}').format(role_id))
+            cursor.execute(sql.SQL('DROP ROLE {}').format(role_id))
+            cursor.close()
+
+
 def test_pending_http_reviewer_confirms_then_commits_once(review_store, monkeypatch):
     from cryptography.fernet import Fernet
     from flask import session
@@ -313,51 +419,52 @@ def test_pending_http_reviewer_confirms_then_commits_once(review_store, monkeypa
 
     pending = PendingReviewerRequest(_INTENT, maker_id=2, checker_id=1, request_event_id=request_id,
                                      request_fingerprint=expected_request)
-    protected = create_authenticated_pending_reviewer_app(
-        database_app=app, pending=pending, session_key=Fernet.generate_key(),
-    )
+    with _scoped_reviewer_login_app(app, with_login=True) as reviewer_db:
+        protected = create_authenticated_pending_reviewer_app(
+            database_app=reviewer_db, pending=pending, session_key=Fernet.generate_key(),
+        )
 
-    @protected.get('/test-session')
-    def issue_fixture_session():
-        # Only issuance is injected. Approval uses the real signed cookie,
-        # session generation/deadlines, CSRF and PostgreSQL decision service.
-        session['_user_id'] = '1:8'
-        session['_fresh'] = True
-        session['auth_source'] = 'database'
-        return {'csrf': generate_csrf()}
+        @protected.get('/test-session')
+        def issue_fixture_session():
+            # Only issuance is injected. Approval uses the real signed cookie,
+            # session generation/deadlines, CSRF and PostgreSQL decision service.
+            session['_user_id'] = '1:8'
+            session['_fresh'] = True
+            session['auth_source'] = 'database'
+            return {'csrf': generate_csrf()}
 
-    http = protected.test_client()
-    origin = 'https://reviewer.localhost:5444'
-    challenge = http.get('/test-session', base_url=origin)
-    assert challenge.status_code == 200
-    headers = {'Origin': origin, 'X-CSRF-Token': challenge.json['csrf']}
+        http = protected.test_client()
+        origin = 'https://reviewer.localhost:5444'
+        challenge = http.get('/test-session', base_url=origin)
+        assert challenge.status_code == 200
+        headers = {'Origin': origin, 'X-CSRF-Token': challenge.json['csrf']}
 
-    def post(path, data, *, proof_headers=headers):
-        return http.post('/inventory-review/' + path, data=data, headers=proof_headers, base_url=origin)
+        def post(path, data, *, proof_headers=headers):
+            return http.post('/inventory-review/' + path, data=data, headers=proof_headers, base_url=origin)
 
-    assert post('confirm-identity', {'password': password, 'totp_code': code},
-                proof_headers={**headers, 'X-CSRF-Token': 'wrong'}).status_code == 403
-    assert post('confirm-identity', {'password': 'incorrect', 'totp_code': code}).status_code == 403
-    assert AuthenticationActionProof.query.count() == 0
-    assert AuthenticationMfaFactor.query.one().last_accepted_step is None
-    db.session.rollback()
+        assert post('confirm-identity', {'password': password, 'totp_code': code},
+                    proof_headers={**headers, 'X-CSRF-Token': 'wrong'}).status_code == 403
+        assert post('confirm-identity', {'password': 'incorrect', 'totp_code': code}).status_code == 403
+        assert AuthenticationActionProof.query.count() == 0
+        assert AuthenticationMfaFactor.query.one().last_accepted_step is None
+        db.session.rollback()
 
-    confirmed = post('confirm-identity', {'password': password, 'totp_code': code})
-    assert confirmed.status_code == 200
-    assert confirmed.headers['Cache-Control'] == 'no-store'
-    assert AuditEvent.query.count() == 1
-    assert AuthenticationActionProof.query.one().consumed_at is None
-    db.session.rollback()
-    assert post('confirm-identity', {'password': password, 'totp_code': code}).status_code == 403
+        confirmed = post('confirm-identity', {'password': password, 'totp_code': code})
+        assert confirmed.status_code == 200
+        assert confirmed.headers['Cache-Control'] == 'no-store'
+        assert AuditEvent.query.count() == 1
+        assert AuthenticationActionProof.query.one().consumed_at is None
+        db.session.rollback()
+        assert post('confirm-identity', {'password': password, 'totp_code': code}).status_code == 403
 
-    payload = {'proof': confirmed.json['proof']}
-    decision = post('approve', payload)
-    assert decision.status_code == 200
-    assert decision.json == {'review': 'approved', 'publication_authorized': False}
-    assert post('approve', payload).status_code == 409
-    assert AuditEvent.query.count() == 2
-    assert AuthenticationActionProof.query.one().consumed_at is not None
-    assert db.session.get(User, 1).auth_session_version == 8
+        payload = {'proof': confirmed.json['proof']}
+        decision = post('approve', payload)
+        assert decision.status_code == 200
+        assert decision.json == {'review': 'approved', 'publication_authorized': False}
+        assert post('approve', payload).status_code == 409
+        assert AuditEvent.query.count() == 2
+        assert AuthenticationActionProof.query.one().consumed_at is not None
+        assert db.session.get(User, 1).auth_session_version == 8
 
 
 def test_protected_reviewer_login_issues_real_session_only_after_local_mfa(review_store, monkeypatch):
@@ -393,34 +500,65 @@ def test_protected_reviewer_login_issues_real_session_only_after_local_mfa(revie
     db.session.rollback()
 
     pending = PendingReviewerRequest(_INTENT, 2, 1, request_id, fingerprint)
-    protected = reviewer.create_login_enabled_pending_reviewer_app(
-        database_app=app, pending=pending, session_key=Fernet.generate_key(),
-    )
-    origin = 'https://reviewer.localhost:5444'
-    client = protected.test_client()
-    challenge = client.get('/inventory-review/session', base_url=origin)
-    assert challenge.json['authenticated'] is False
-    csrf = challenge.json['csrf']
+    with _scoped_reviewer_login_app(app, with_login=True) as reviewer_db:
+        protected = reviewer.create_login_enabled_pending_reviewer_app(
+            database_app=reviewer_db, pending=pending, session_key=Fernet.generate_key(),
+        )
+        origin = 'https://reviewer.localhost:5444'
+        client = protected.test_client()
+        challenge = client.get('/inventory-review/session', base_url=origin)
+        assert challenge.json['authenticated'] is False
+        csrf = challenge.json['csrf']
 
-    def login(code):
-        return client.post('/inventory-review/session', base_url=origin,
-                           data={'password': password, 'totp_code': code},
-                           headers={'Origin': origin, 'X-CSRF-Token': csrf})
+        def login(code):
+            return client.post('/inventory-review/session', base_url=origin,
+                               data={'password': password, 'totp_code': code},
+                               headers={'Origin': origin, 'X-CSRF-Token': csrf})
 
-    assert login(invalid).status_code == 403
-    assert db.session.get(User, 1).auth_session_version == 8
+        assert login(invalid).status_code == 403
+        assert db.session.get(User, 1).auth_session_version == 8
+        db.session.rollback()
+        result = login(valid)
+        assert result.status_code == 200
+        assert result.json['authenticated'] is True
+        assert result.json['csrf'] != csrf
+        assert db.session.get(User, 1).auth_session_version == 9
+        assert AuthenticationActionProof.query.count() == 0
+        assert AuditEvent.query.count() == 1
+        db.session.rollback()
+        assert client.get('/inventory-review/session', base_url=origin).json['authenticated'] is True
+        assert login(valid).status_code == 403
+        assert db.session.get(User, 1).auth_session_version == 9
+
+
+def test_reviewer_lock_boundary_retains_the_canonical_database_locks(review_store, monkeypatch):
+    from cryptography.fernet import Fernet
+    from sqlalchemy.exc import OperationalError
+
+    from app.models.authentication_security import AuthenticationMfaFactor
+    from app.security.inventory_reviewer_locks import reviewer_lock_inventory_review, reviewer_locked_login_policy
+
+    owner_app, _, request_id = review_store
+    monkeypatch.setitem(owner_app.config, 'INTEGRATION_CREDENTIAL_KEY', Fernet.generate_key().decode('ascii'))
     db.session.rollback()
-    result = login(valid)
-    assert result.status_code == 200
-    assert result.json['authenticated'] is True
-    assert result.json['csrf'] != csrf
-    assert db.session.get(User, 1).auth_session_version == 9
-    assert AuthenticationActionProof.query.count() == 0
-    assert AuditEvent.query.count() == 1
-    db.session.rollback()
-    assert client.get('/inventory-review/session', base_url=origin).json['authenticated'] is True
-    assert login(valid).status_code == 403
-    assert db.session.get(User, 1).auth_session_version == 9
+    AuthenticationMfaFactor.__table__.create(db.engine)
+    db.session.add(AuthenticationSecurityPolicy(id=1))
+    db.session.commit()
+    owner_engine = db.engine
+
+    with _scoped_reviewer_login_app(owner_app, with_login=True) as reviewer_db:
+        with reviewer_db.app_context():
+            assert reviewer_locked_login_policy() is not None
+            assert reviewer_lock_inventory_review(_INTENT.connection_id) == request_id
+            for table, row in (('authentication_security_policies', 1), ('audit_events', request_id)):
+                with pytest.raises(OperationalError) as blocked, owner_engine.begin() as owner:
+                    owner.execute(text("SET LOCAL lock_timeout = '200ms'"))
+                    owner.execute(text(f'SELECT id FROM {table} WHERE id = :id FOR UPDATE'), {'id': row})
+                assert blocked.value.orig.pgcode == '55P03'
+            db.session.rollback()
+        with owner_engine.begin() as owner:
+            assert owner.scalar(text('SELECT id FROM audit_events WHERE id = :id FOR UPDATE'),
+                                {'id': request_id}) == request_id
 
 
 def test_receiver_select_only_principal_cannot_reuse_writer_locking_read(review_store):
