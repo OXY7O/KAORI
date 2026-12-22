@@ -76,3 +76,85 @@ verify_ready_publisher_workspace() { [[ "$mode" != image_drift && "$1 $2" = "$im
             assert result.stdout.strip() == 'sha256:' + 'b' * 64
         elif mode == 'legacy':
             assert not result.stdout.strip()
+
+
+def test_existing_native_recovery_requalification_preserves_receipt_until_proof(tmp_path):
+    import subprocess
+
+    import pytest
+
+    if not Path('/bin/bash').exists():
+        pytest.skip('native lifecycle fixture requires Bash')
+    content = (ROOT / 'scripts/devcontainer/local-recovery-bootstrap.sh').read_text()
+    assert '\nrequalify_local_install_recovery()' in content
+    for mode in ('valid', 'proof_failed', 'identity_drift', 'wrong_cluster', 'already_current'):
+        target = tmp_path / mode
+        target.mkdir()
+        result = subprocess.run(
+            ['bash', '-c', r"""
+set -eu -o pipefail
+umask 077
+state=$1; mode=$2
+root=$state; project=kaori-dev-fresh-vscode-0123456789abcdef
+installed_sha=$(printf 'a%.0s' {1..40}); old_sha=$(printf 'b%.0s' {1..40})
+source_sha=$(printf 'c%.0s' {1..40})
+cluster_id=aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee
+image=sha256:$(printf 'd%.0s' {1..64})
+expected_workspace=$(printf 'e%.0s' {1..64})
+proof=$state/native-local-recovery-verified
+case "$mode" in
+  wrong_cluster) printf '%s %s\n' "$old_sha" 00000000-0000-0000-0000-000000000000 > "$proof" ;;
+  already_current) printf '%s %s\n' "$installed_sha" "$cluster_id" > "$proof" ;;
+  *) printf '%s %s\n' "$old_sha" "$cluster_id" > "$proof" ;;
+esac
+chmod 600 "$proof"
+printf '%s\n' native > "$state/install-mode"
+cp "$proof" "$state/before"
+abort() { echo "$*" >&2; exit 1; }
+require_publisher_stage_source() { :; }
+require_clean() { :; }
+verify_native_ready() { :; }
+verify_peer_inactive() { :; }
+require_checkpoint_publisher_inactive() { :; }
+confirm() { :; }
+verify_recovery_terminal() { :; }
+git() {
+  if [[ "$3" = merge-base ]]; then return 0; fi
+  if [[ "$3" = rev-parse ]]; then printf '%s\n' "$source_sha"; fi
+}
+stat() {
+  if [[ "$2" = %u:%a:%h ]]; then printf '1000:%s\n' "$(command stat -c %a:%h "$3")"
+  else command stat "$@"; fi
+}
+publisher_workspace_identity() {
+  if [[ "$mode" = identity_drift && -e "$state/called" ]]; then
+    echo changed
+  else
+    printf '%s %s %s true\n' "$expected_workspace" "$image" '2026-12-22T00:00:00Z'
+  fi
+}
+docker_local() {
+  case "$1" in
+    publisher-workspace-image-check) [[ "$2 $3" = "$image $installed_sha" ]];;
+    run)
+      touch "$state/called"
+      [[ "$mode" != proof_failed ]] || return 42
+      [[ "$*" = *"--read-only"* && "$*" = *"verify-install-recovery $cluster_id" ]]
+      [[ "$*" != *"/workspace/kaori/app"* && "$*" != *"/workspace/kaori/scripts"* ]]
+      ;;
+    *) return 1 ;;
+  esac
+}
+""" + content + '\nrequalify_local_install_recovery\n',
+             'fixture', str(target), mode],
+            capture_output=True, text=True, check=False,
+        )
+        actual = (target / 'native-local-recovery-verified').read_text()
+        previous = (target / 'before').read_text()
+        assert (result.returncode == 0) == (mode in {'valid', 'already_current'}), (mode, result.stderr)
+        if mode == 'valid':
+            assert actual.startswith('a' * 40)
+            assert (target / ('native-local-recovery-verified.pre-' + 'b' * 40)).read_text() == previous
+        else:
+            assert actual == previous
+        assert (target / 'called').exists() == (mode in {'valid', 'proof_failed', 'identity_drift'})

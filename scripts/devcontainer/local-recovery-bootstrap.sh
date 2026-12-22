@@ -30,6 +30,81 @@ prove_local_install_recovery() {
     abort 'independent recovery proof failed; preserve installation and custody'
 }
 
+
+# Existing-native identity proof is deliberately separate from fresh bootstrap.
+# No mutable editor mounts, reenrollment or migration; commit only after the
+# isolated installed image proves real original custody.
+requalify_local_install_recovery() (
+  require_publisher_stage_source
+  verify_recovery_terminal
+  [[ "$(cat "$state/install-mode")" = native ]] || abort 'existing native target required'
+  local proof="$state/native-local-recovery-verified"
+  [[ -f "$proof" && ! -L "$proof" && "$(stat -c %u:%a:%h "$proof")" = 1000:600:1 &&
+     "$(stat -c %s "$proof")" = 78 ]] || abort 'protected previous recovery receipt required'
+  local previous previous_sha previous_cluster extra observed workspace image_id backup tmp
+  previous=$(cat "$proof")
+  read -r previous_sha previous_cluster extra <<< "$previous"
+  [[ "$previous_sha" =~ ^[a-f0-9]{40}$ && "$previous_cluster" = "$cluster_id" && -z "$extra" ]] &&
+    printf '%s %s\n' "$previous_sha" "$cluster_id" | cmp -s - "$proof" ||
+    abort 'previous recovery receipt does not match the native cluster'
+  if [[ "$previous_sha" = "$installed_sha" ]]; then
+    printf '%s\n' 'LOCAL_NATIVE_RECOVERY_REQUALIFICATION=ALREADY_CURRENT'
+    return
+  fi
+  git -C "$root" merge-base --is-ancestor "$previous_sha" "$installed_sha" ||
+    abort 'previous independent recovery source is not an ancestor'
+  verify_native_ready
+  verify_peer_inactive
+  require_checkpoint_publisher_inactive
+  observed=$(publisher_workspace_identity) || abort 'unique existing workspace required'
+  read -r workspace image_id _ <<< "$observed"
+  [[ "$workspace" =~ ^[a-f0-9]{64}$ && "$image_id" =~ ^sha256:[a-f0-9]{64}$ ]] ||
+    abort 'invalid existing workspace identity'
+  docker_local publisher-workspace-image-check "$image_id" "$installed_sha" ||
+    abort 'installed recovery image is not qualified'
+  confirm "Prove independent custody for existing source $installed_sha, cluster $cluster_id, image $image_id; no enrollment or publication"
+  [[ "$(publisher_workspace_identity)" = "$observed" &&
+     "$(git -C "$root" rev-parse HEAD)" = "$source_sha" ]] || abort 'target drift before custody proof'
+  require_clean
+  docker_local run --rm -it --no-healthcheck --pull never --network "${project}_default" --user 1000:1000 \
+    --workdir /workspace/kaori --entrypoint python --read-only \
+    --tmpfs /tmp:rw,noexec,nosuid,nodev,size=32m --cap-drop ALL --security-opt no-new-privileges:true \
+    --mount "type=bind,source=$state/public-ca.crt,target=/run/kaori/operator-ca.crt,readonly" \
+    -e APP_ENV=production -e FLASK_SKIP_DOTENV=1 -e "KAORI_LOCAL_RECOVERY_TARGET=$project" \
+    -e INTEGRATION_OPENBAO_ALLOWED_ORIGINS=https://secret-store:8200 \
+    -e INTEGRATION_OPENBAO_CA_BUNDLE=/run/kaori/operator-ca.crt \
+    "$image_id" -B -m scripts.openbao_native_recovery verify-install-recovery "$cluster_id" ||
+    abort 'independent custody proof failed; preserve original recovery receipt'
+  verify_native_ready
+  verify_peer_inactive
+  require_checkpoint_publisher_inactive
+  [[ "$(publisher_workspace_identity)" = "$observed" &&
+     "$(git -C "$root" rev-parse HEAD)" = "$source_sha" &&
+     -f "$proof" && ! -L "$proof" && "$(stat -c %u:%a:%h "$proof")" = 1000:600:1 ]] &&
+    printf '%s\n' "$previous" | cmp -s - "$proof" || abort 'target or prior receipt drift after custody proof'
+  require_clean
+  backup="$state/native-local-recovery-verified.pre-$previous_sha"
+  tmp=$(mktemp -d "$state/.recovery-requalify.XXXXXXXX")
+  trap 'rm -f -- "$tmp/previous" "$tmp/current"; rmdir -- "$tmp"' EXIT
+  printf '%s\n' "$previous" > "$tmp/previous"
+  printf '%s %s\n' "$installed_sha" "$cluster_id" > "$tmp/current"
+  chmod 0600 "$tmp/previous" "$tmp/current"
+  if [[ -e "$backup" || -L "$backup" ]]; then
+    [[ -f "$backup" && ! -L "$backup" && "$(stat -c %u:%a:%h "$backup")" = 1000:600:1 ]] &&
+      cmp -s "$tmp/previous" "$backup" || abort 'preserved recovery receipt differs'
+  else
+    ln -T "$tmp/previous" "$backup" || abort 'cannot preserve previous recovery receipt'
+    rm -- "$tmp/previous"
+  fi
+  sync -f "$backup"
+  sync -f "$tmp/current"
+  mv -T -- "$tmp/current" "$proof"
+  sync -f "$state"
+  printf '%s %s\n' "$installed_sha" "$cluster_id" | cmp -s - "$proof" ||
+    abort 'requalified recovery receipt readback failed'
+  printf '%s\n' 'LOCAL_NATIVE_RECOVERY_REQUALIFICATION=PASS; no enrollment or publication performed.'
+)
+
 enroll_local_inventory_writer_with_recovery() {
   local admission_source publisher_admitted_workspace_image=''
   if [[ -n "${KAORI_PORTABLE_PROJECT:-}" ]]; then

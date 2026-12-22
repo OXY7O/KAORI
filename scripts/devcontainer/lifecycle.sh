@@ -1693,6 +1693,15 @@ assert os.getenv("KAORI_LOCAL_REMOTE_PREFLIGHT_REVIEW") == "0"
     )
     printf '%s\n' 'LOCAL_INVENTORY_PUBLISHER_INTAKE_STAGED=PASS; no enrollment or publication performed.'
     ;;
+  inventory-publisher-requalify-recovery)
+    [[ $# = 0 && "$project" = "${KAORI_PORTABLE_PROJECT:-}" && "$project" =~ ^kaori-dev-fresh-vscode-[a-f0-9]{16}$ ]] ||
+      abort 'exact portable native installer required'
+    verify_recovery_terminal() {
+      [[ -t 0 && -t 1 && -t 2 && "$(id -u)" = 1000 ]] || abort 'private custodian terminal required'
+    }
+    requalify_local_install_recovery
+    ;;
+
   inventory-publisher-recovery)
     [[ $# -eq 0 ]] || abort 'inventory publisher recovery takes no additional arguments'
     enroll_local_inventory_writer_with_recovery

@@ -1466,3 +1466,15 @@ def test_native_transition_image_prepares_only_exact_development_candidate(monke
     monkeypatch.setitem(namespace, 'docker', docker)
     assert prepare('fixture', sha) == image
     assert [call[0] for call in calls] == (['image'] if cached else ['image', 'build', 'image'])
+
+
+def test_existing_recovery_requalification_is_private_bound_operator_action():
+    args = HOST['operator_args']('/var/run/docker.sock', 'a' * 64, 'operator:sha', 'publisher-requalify-recovery')
+    assert '--interactive' in args and '--tty' in args
+    assert args[args.index('--network') + 1] == 'none'
+    assert args[-3:] == [PROJECT, 'a' * 64, 'publisher-requalify-recovery']
+    with pytest.raises(RuntimeError):
+        HOST['operator_args']('/var/run/docker.sock', 'a' * 64, 'operator:sha',
+                              'publisher-requalify-recovery', workspace_image='sha256:'+'b'*64)
+    shell = (ROOT / '.devcontainer/portable-operator.sh').read_text()
+    assert 'inventory-publisher-requalify-recovery "$project"' in shell
