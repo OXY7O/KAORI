@@ -1110,6 +1110,235 @@ def plan_pending_inventory_publication(
     return {**plan, 'schema': 'kaori.inventory.publisher.pending_publication_preview.v1'}
 
 
+
+PENDING_DEV_SERVICES = (
+    'native-inventory-publisher', 'editor-inventory-pending-grant-receiver',
+    'editor-inventory-pending-reviewer', 'editor-inventory-pending-authentication',
+)
+
+
+def activate_native_pending_inventory_services(
+    command: list[str], *, verified: dict, target: str, image: str, db_version: int,
+    mode: str, fragment: Path, pending: Path, started: Path,
+    compose_call: Callable[[list[str]], int], verify_material: Callable[[dict], bool],
+    ready: Callable[[str, dict], bool],
+) -> None:
+    """One protected startup transaction, without recreating the VS Code workspace."""
+    require(mode in {'plan', 'apply'}, 'invalid pending activation operation')
+    require(not os.path.lexists(pending) and not os.path.lexists(started),
+            'preserve existing pending activation receipts')
+    plan = plan_pending_inventory_publication(
+        verified, expected_target=target, expected_image=image, db_version=db_version,
+    )
+    authentication = plan_pending_inventory_authentication(
+        verified, expected_target=target, expected_image=image, db_version=db_version,
+    )
+    require(plan['scope'] == authentication['scope']
+            and plan['enrollment_sha256'] == authentication['enrollment_sha256'],
+            'pending Authentication and publication material differ')
+    services = plan['compose']['services']
+    services.update(authentication['compose']['services'])
+    require(set(services) == set(PENDING_DEV_SERVICES), 'unqualified pending service projection')
+    require_publisher_workspace_image(image, verified['installed_source'])
+    require(verify_material(plan) is True, 'protected pending role/material or Authentication evidence unavailable')
+    with fragment.open('x', encoding='utf-8') as stream:
+        json.dump(plan['compose'], stream, sort_keys=True)
+    argv = [*command, '-f', str(fragment), '--profile', 'local-inventory-pending-review',
+            '--profile', 'local-inventory-pending-authentication']
+    require(compose_call([*argv, 'config', '--quiet']) == 0, 'pending activation Compose preflight refused')
+    if mode == 'plan':
+        return
+    receipt = {
+        'schema': 'kaori.inventory.publisher.native_pending_start.v1', 'target': target,
+        'installed_source': verified['installed_source'], 'image': image,
+        'enrollment_sha256': plan['enrollment_sha256'], 'scope': plan['scope'],
+        'services': list(PENDING_DEV_SERVICES), 'editor_dispatch_authorized': False,
+        'publication_authorized': False, 'execution_authorized': False,
+    }
+    fd = os.open(pending, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, 'w', encoding='ascii') as stream:
+        json.dump(receipt, stream, sort_keys=True)
+        stream.flush()
+        os.fsync(stream.fileno())
+    directory = os.open(pending.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        os.fsync(directory)
+        for name in PENDING_DEV_SERVICES:
+            operation = ['up', '-d', '--no-deps', '--no-build', '--pull', 'never', '--no-recreate', name]
+            require(compose_call([*argv, *operation]) == 0, f'{name} startup unconfirmed; preserve pending receipt')
+            require(ready(name, plan) is True, f'{name} readiness unconfirmed; preserve pending receipt')
+        os.link(pending, started, follow_symlinks=False)
+        os.fsync(directory)
+        pending.unlink()
+        os.fsync(directory)
+    finally:
+        os.close(directory)
+
+
+
+def qualified_native_pending_material(project: str, image: str, plan: dict, db_version: int) -> bool:
+    digest = plan['enrollment_sha256']
+    scope = plan['scope']
+    root = private_subpath(project, f'inventory-publisher/{digest}')
+    probe = """
+import json, os, stat, sys
+from pathlib import Path
+from time import time
+from app.security.protected_startup_material import _unique_object
+from scripts.devcontainer.inventory_editor_launch import _pending_authentication_startup
+
+def qualify_native_pending_installation(root: Path, *, project: str, enrollment_sha256: str,
+                                        scope: dict, database_version: int) -> bool:
+    # Read back committed material inside a one-shot read-only installer image.
+    if os.geteuid() != 0 or root != Path('/pending-install') or root.resolve(strict=True) != root:
+        raise ValueError('Unqualified pending installation readback.')
+
+    def protected_json(relative, *, uid, gid, mode):
+        path = root / relative
+        if path.resolve(strict=True) != path:
+            raise ValueError('Unqualified pending receipt path.')
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, 'rb') as stream:
+            info = os.fstat(stream.fileno())
+            if (
+                not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or not 0 < info.st_size <= 4096
+                or (info.st_uid, info.st_gid, stat.S_IMODE(info.st_mode)) != (uid, gid, mode)
+                or not os.fstatvfs(stream.fileno()).f_flag & os.ST_RDONLY
+            ):
+                raise ValueError('Unqualified pending receipt ownership.')
+            return json.loads(stream.read(4097), object_pairs_hook=_unique_object)
+
+    if os.path.lexists(root / 'editor-pending-install.pending'):
+        raise ValueError('Pending role installation requires independent reconciliation.')
+    receipt = protected_json('editor-pending-install.verified', uid=0, gid=0, mode=0o600)
+    config = protected_json('editor-pending-review/config/pending.json', uid=0, gid=0, mode=0o444)
+    required = {
+        'schema': 'kaori.inventory.editor_pending_install.v1', 'project': project,
+        'enrollment_sha256': enrollment_sha256, 'request_event_id': config['request_event_id'],
+        'request_fingerprint': config['request_fingerprint'], 'scope': scope,
+        'database_version': database_version, 'publication_authorized': False, 'execution_authorized': False,
+    }
+    if receipt != required or config['project'] != project or any(config[k] != scope[k] for k in (
+        'cluster', 'connection', 'provider_id',
+    )):
+        raise ValueError('Pending installation does not match current protected request.')
+    startup = 'editor-pending-review/authentication-startup/'
+    auth = protected_json(startup + 'authentication.json', uid=1203, gid=1203, mode=0o600)
+    proof = protected_json(startup + 'overlap-observation.json', uid=0, gid=1203, mode=0o440)
+    if set(auth) != {'version', 'material'} or auth['version'] != database_version:
+        raise ValueError('Pending Authentication material version differs.')
+    _pending_authentication_startup(material=auth['material'], observation=proof, project=project,
+                                    request_fingerprint=config['request_fingerprint'], now=int(time()))
+    return True
+
+assert qualify_native_pending_installation(Path("/pending-install"), project=sys.argv[1],
+    enrollment_sha256=sys.argv[2], scope=json.loads(sys.argv[3]), database_version=int(sys.argv[4]))
+"""
+    result = subprocess.run(
+        ['docker', 'run', '--rm', '--pull', 'never', '--network', 'none', '--read-only', '--user', '0:0',
+         '--cap-drop', 'ALL', '--cap-add', 'DAC_OVERRIDE', '--security-opt', 'no-new-privileges:true',
+         '--mount', f'type=volume,source={VOLUME},target=/pending-install,readonly,volume-nocopy,volume-subpath={root}',
+         '--entrypoint', 'python', image, '-B', '-c', probe, project, digest, json.dumps(scope), str(db_version)],
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=20, check=False,
+    )
+    return result.returncode == 0
+
+
+def _native_pending_service_ready(project: str, image: str, service: str, plan: dict) -> bool:
+    if service == PENDING_DEV_SERVICES[0]:
+        return _activation_service_ready(project, service, image, plan['scope'], '')
+    expected = plan['compose']['services'][service]
+    for _ in range(10):
+        listed = subprocess.run(
+            ['docker', 'ps', '-q', '--no-trunc', '--filter', f'label=com.docker.compose.project={project}',
+             '--filter', f'label=com.docker.compose.service={service}'],
+            capture_output=True, text=True, timeout=5, check=False,
+        )
+        cid = listed.stdout.strip()
+        if listed.returncode or re.fullmatch(r'[a-f0-9]{64}', cid) is None:
+            time.sleep(1)
+            continue
+        observed = subprocess.run(['docker', 'inspect', '--type', 'container', cid], capture_output=True,
+                                  text=True, timeout=5, check=False)
+        if observed.returncode:
+            return False
+        records = json.loads(observed.stdout)
+        if len(records) != 1:
+            return False
+        record = records[0]
+        host, config = record['HostConfig'], record['Config']
+        mounts = host.get('Mounts') or []
+        expected_mounts = {(item['target'], item['volume']['subpath'], item['read_only']) for item in expected['volumes']}
+        actual_mounts = {(item.get('Target'), (item.get('VolumeOptions') or {}).get('Subpath'), item.get('ReadOnly'))
+                         for item in mounts if item.get('Type') == 'volume' and item.get('Source') == VOLUME}
+        if (
+            record['Image'] != image or not record['State']['Running']
+            or config['User'] != expected['user'] or config['Entrypoint'] != expected['entrypoint']
+            or host.get('ReadonlyRootfs') is not True or host.get('Privileged') is not False
+            or host.get('NetworkMode') != f'{project}_default' or host.get('PortBindings')
+            or set(host.get('CapDrop') or []) != {'ALL'}
+            or set(host.get('CapAdd') or []) != set(expected.get('cap_add', []))
+            or actual_mounts != expected_mounts
+            or any(item.get('Type') not in ('volume', 'tmpfs') for item in mounts)
+            or len([item for item in mounts if item.get('Type') == 'volume']) != len(expected_mounts)
+        ):
+            return False
+        if service == PENDING_DEV_SERVICES[-1]:
+            from scripts.devcontainer.inventory_editor_browser_bridge import qualify_reviewer_endpoint
+
+            if qualify_reviewer_endpoint(records, project=project, image=image, pending_authentication=True) != cid:
+                return False
+            probe = (
+                'import socket,ssl; '
+                'ctx=ssl.create_default_context(cafile="/run/kaori/inventory-authentication/startup/tls.crt"); '
+                'raw=socket.create_connection(("127.0.0.1",5444),timeout=3); '
+                'c=ctx.wrap_socket(raw,server_hostname="reviewer.localhost"); '
+                'c.sendall(b"GET /inventory-review/session HTTP/1.1\\r\\nHost: reviewer.localhost:5444\\r\\nConnection: close\\r\\n\\r\\n"); '
+                'assert c.recv(128).startswith(b"HTTP/1.1 200 "); c.close()'
+            )
+        else:
+            path, uid, gid = (
+                ('/run/kaori/editor-pending-grant/grant.sock', 0, 1202)
+                if service == PENDING_DEV_SERVICES[1]
+                else ('/run/kaori/editor-inventory-decision/decision.sock', 1202, 1203)
+            )
+            probe = (f'import stat; from pathlib import Path; p=Path({path!r}).lstat(); '
+                     f'assert stat.S_ISSOCK(p.st_mode) and (p.st_uid,p.st_gid,stat.S_IMODE(p.st_mode)) == ({uid},{gid},0o660)')
+        checked = subprocess.run(['docker', 'exec', '-u', expected['user'], cid, 'python', '-B', '-c', probe],
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5, check=False)
+        if checked.returncode == 0:
+            return True
+        time.sleep(1)
+    return False
+
+
+def combine_native_pending_activation(command: list[str], project: str, *, mode: str,
+                                      image: str, installed: str, cluster: str, temporary: Path) -> int:
+    require_publisher_workspace_image(image, installed)
+    metadata = qualified_activation_metadata(project, image, installed, cluster)
+    version = metadata['version']
+    state = PARENT / project
+    # No generic --force-recreate and no editor overlay. Require a clean
+    # protected launch; ambiguous existing service starts remain for review.
+    for name in PENDING_DEV_SERVICES:
+        seen = subprocess.run(['docker', 'ps', '-a', '-q', '--filter', f'label=com.docker.compose.project={project}',
+                               '--filter', f'label=com.docker.compose.service={name}'],
+                              capture_output=True, text=True, timeout=5, check=False)
+        require(seen.returncode == 0 and not seen.stdout.strip(), 'preserve existing pending publication service')
+    activate_native_pending_inventory_services(
+        command, verified=metadata['verified'], target=project, image=image, db_version=version,
+        mode=mode, fragment=temporary / 'pending-publication.json',
+        pending=state / 'local-pending-publication-activation.pending',
+        started=state / 'local-pending-publication-activation.verified',
+        compose_call=subprocess.call,
+        verify_material=lambda plan: qualified_native_pending_material(project, image, plan, version),
+        ready=lambda service, plan: _native_pending_service_ready(project, image, service, plan),
+    )
+    print('PENDING_DEV_PUBLICATION_PROJECTION_VERIFIED=PASS' if mode == 'plan' else
+          'PENDING_DEV_PUBLICATION_SERVICES_STARTED=PASS; no publication or editor dispatch authorized.')
+    return 0
+
+
 def start_editor_inventory_services(
     command: list[str],
     *,
@@ -1596,6 +1825,22 @@ def compose(args: list[str], project: str, source: str) -> int:
             authority = tmp / 'issuer-authority.json'
             authority.write_text(json.dumps(issuer_authority_fragment(project)), encoding='utf-8')
             command.extend(['-f', str(authority)])
+        if pending := os.environ.get('KAORI_PORTABLE_PENDING_PUBLICATION'):
+            require(not profile and operation == ['config', '--quiet']
+                    and os.environ.get('KAORI_PORTABLE_EDITOR') != '1'
+                    and not any(os.environ.get(key) for key in (
+                        'KAORI_PORTABLE_PUBLISHER_ACTIVATION', 'KAORI_PORTABLE_PUBLISHER_SWITCH',
+                        'KAORI_PORTABLE_PUBLISHER_PLAN', 'KAORI_PORTABLE_NATIVE_TRANSITION_IMAGE',
+                    )), 'invalid pending publisher activation transport')
+            parts = pending.split()
+            require(len(parts) == 4 and parts[0] in {'plan', 'apply'}
+                    and re.fullmatch(r'sha256:[a-f0-9]{64}', parts[1]) is not None
+                    and re.fullmatch(r'[a-f0-9]{40}', parts[2]) is not None
+                    and NATIVE_CLUSTER.fullmatch(parts[3]) is not None, 'invalid pending publisher bindings')
+            mode, image, installed, cluster = parts
+            return combine_native_pending_activation(
+                command, project, mode=mode, image=image, installed=installed, cluster=cluster, temporary=tmp,
+            )
         if transition := os.environ.get('KAORI_PORTABLE_NATIVE_TRANSITION_IMAGE'):
             require(not profile and operation == ['config', '--quiet']
                     and os.environ.get('KAORI_PORTABLE_EDITOR') != '1'

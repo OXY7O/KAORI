@@ -299,3 +299,74 @@ def test_pending_material_separates_signer_receiver_and_publisher(case, tmp_path
     assert (final / 'receiver-postgresql-runtime.json').stat().st_uid == 0
     assert (final / 'grant-channel').stat().st_gid == 1202
     assert (final / 'grant-channel').stat().st_mode & 0o777 == 0o710
+
+
+@pytest.mark.parametrize('case', ['commit', 'ambiguous_commit', 'request_drift', 'role_error'])
+def test_native_pending_install_receipt_waits_for_roles_and_exact_request(case, tmp_path, monkeypatch):
+    from contextlib import contextmanager
+    from types import SimpleNamespace
+
+    from app.infrastructure_automation.kubernetes.inventory_publication_handoff import PublisherScope
+    from app.infrastructure_automation.kubernetes.inventory_store import LocalInventoryStoreIntent
+    from scripts.devcontainer.inventory_editor_reviewer_confirmation import PendingReviewerRequest
+
+    if os.geteuid() != 0:
+        pytest.skip('requires synthetic protected installer fixture')
+    project = 'kaori-dev-fresh-vscode-' + 'e' * 16
+    root = tmp_path / project / 'inventory-publisher' / ('a' * 64)
+    root.mkdir(parents=True, mode=0o700)
+    scope = PublisherScope(INTENT.cluster, 2, 1, 1000, 1201)
+    pending = PendingReviewerRequest(LocalInventoryStoreIntent(
+        2, 1, INTENT.cluster, 'kaori-automation', '10.233.64.0/18', '10.233.0.0/18',
+    ), 10, 11, 42, 'b' * 64)
+    reservation = root / 'editor-pending-install.pending'
+    verified = root / 'editor-pending-install.verified'
+    observed = []
+
+    class Owner:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, *_):
+            if exc_type is None:
+                assert reservation.is_file() and not verified.exists()
+                observed.append('commit')
+                if case == 'ambiguous_commit':
+                    raise RuntimeError('ambiguous commit')
+
+        @contextmanager
+        def cursor(self):
+            yield SimpleNamespace()
+
+    def observe(cursor):
+        observed.append('request')
+        return None if case == 'request_drift' and observed.count('request') == 2 else pending
+
+    def provision(cursor, **kwargs):
+        assert reservation.is_file() and not verified.exists()
+        assert kwargs == dict(database_version=4, connection_id=2, maker_id=10, checker_id=11)
+        observed.append('roles')
+        if case == 'role_error':
+            raise RuntimeError('role error')
+        return {'receiver_db': b'receiver', 'reviewer_db': b'reviewer', 'authentication_db': b'auth'}
+
+    def stage(target, **kwargs):
+        assert target == root and kwargs['pending'] == pending
+        assert kwargs['receiver_db'] == b'receiver' and kwargs['authentication_db'] == b'auth'
+        assert reservation.is_file() and not verified.exists()
+        observed.append('stage')
+
+    monkeypatch.setattr(material, 'provision_native_pending_inventory_roles', provision)
+    monkeypatch.setattr(material, 'stage_pending_review_material', stage)
+    args = dict(owner=Owner(), project=project, scope=scope, pending=pending, database_version=4,
+                authentication_startup={}, signer_custody={}, observe_pending=observe)
+    if case == 'commit':
+        material.prepare_native_pending_review_installation(root, **args)
+        assert verified.is_file() and not reservation.exists()
+        assert observed == ['request', 'roles', 'stage', 'request', 'commit']
+    else:
+        with pytest.raises((RuntimeError, ValueError)):
+            material.prepare_native_pending_review_installation(root, **args)
+        assert reservation.is_file() and not verified.exists()
+        with pytest.raises(ValueError, match='Preserve'):
+            material.prepare_native_pending_review_installation(root, **args)

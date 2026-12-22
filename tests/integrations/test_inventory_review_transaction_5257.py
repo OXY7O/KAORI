@@ -1051,3 +1051,92 @@ def test_independent_binding_observation_leaves_review_and_proofs_unchanged(revi
         assert not db.session().in_transaction()
     assert AuditEvent.query.one().action == service._REQUESTED
     assert AuthenticationActionProof.query.count() == 0
+
+
+@pytest.mark.parametrize('case', ['commit', 'rollback', 'unqualified_owner'])
+def test_native_pending_roles_preserve_nocreaterole_migrator(review_store, case):
+    """Exercise actual native role split on the existing disposable QA server."""
+    from contextlib import closing
+
+    import psycopg2
+    from sqlalchemy.engine import make_url
+
+    from scripts.server_database_boundary import (
+        INVENTORY_RECEIVER_READ_COLUMNS,
+        provision_native_pending_inventory_roles,
+    )
+
+    dsn = make_url(_DSN)
+    admin = create_engine(dsn, isolation_level='AUTOCOMMIT')
+    names = ('kaori_inventory_receiver', 'kaori_inventory_reviewer', 'kaori_inventory_authentication')
+    with admin.connect() as connection:
+        assert connection.scalar(text('SELECT current_database()')) == 'kaori_test'
+        for role in ('kaori_migrator', 'kaori_runtime'):
+            connection.execute(text(f'CREATE ROLE {role} LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE '
+                                    'NOREPLICATION NOBYPASSRLS NOINHERIT'))
+        connection.execute(text('CREATE DATABASE kaori OWNER kaori_migrator'))
+    native = dsn.set(database='kaori')
+    engine = create_engine(native)
+    try:
+        with engine.begin() as connection:
+            connection.execute(text('ALTER SCHEMA public OWNER TO kaori_migrator'))
+            connection.execute(text('REVOKE ALL ON SCHEMA public FROM PUBLIC'))
+            connection.execute(text('REVOKE ALL ON DATABASE kaori FROM PUBLIC'))
+            connection.execute(text('SET LOCAL ROLE kaori_migrator'))
+            tables = db.Model.metadata.tables
+            required = set(INVENTORY_RECEIVER_READ_COLUMNS) | {
+                'users', 'roles', 'permissions', 'role_permissions', 'audit_events', 'notifications',
+                'authentication_action_proofs', 'authentication_security_policies', 'identity_providers',
+                'external_identity_links', 'authentication_mfa_factors', 'integration_instances',
+                'automation_inventory_assignments', 'automation_host_assets', 'openbao_instances',
+            }
+            while True:
+                more = {fk.column.table.name for name in required for fk in tables[name].foreign_keys}
+                if more <= required:
+                    break
+                required |= more
+            db.Model.metadata.create_all(bind=connection, tables=[tables[name] for name in required])
+        with closing(psycopg2.connect(native.render_as_string(hide_password=False))) as owner:
+            if case == 'unqualified_owner':
+                with pytest.raises(RuntimeError, match='bundled native bootstrap'), owner, owner.cursor() as cursor:
+                    cursor.execute('SET LOCAL ROLE kaori_migrator')
+                    provision_native_pending_inventory_roles(cursor, database_version=4, connection_id=2,
+                                                            maker_id=10, checker_id=11)
+            elif case == 'rollback':
+                with pytest.raises(RuntimeError, match='simulated custody failure'), owner, owner.cursor() as cursor:
+                    provision_native_pending_inventory_roles(cursor, database_version=4, connection_id=2,
+                                                            maker_id=10, checker_id=11)
+                    raise RuntimeError('simulated custody failure')
+            else:
+                with owner, owner.cursor() as cursor:
+                    result = provision_native_pending_inventory_roles(cursor, database_version=4, connection_id=2,
+                                                                      maker_id=10, checker_id=11)
+                    assert set(result) == {'receiver_db', 'reviewer_db', 'authentication_db'}
+                    cursor.execute('SELECT current_user')
+                    assert cursor.fetchone() == ('postgres',)
+            with owner, owner.cursor() as cursor:
+                cursor.execute("SELECT count(*) FROM pg_roles WHERE rolname = ANY(%s)", (list(names),))
+                assert cursor.fetchone() == (3 if case == 'commit' else 0,)
+                cursor.execute("SELECT bool_and(NOT (rolsuper OR rolcreaterole OR rolcreatedb OR rolbypassrls)) "
+                               "FROM pg_roles WHERE rolname IN ('kaori_migrator','kaori_runtime')")
+                assert cursor.fetchone() == (True,)
+                if case == 'commit':
+                    cursor.execute("SELECT count(*) FROM pg_proc p JOIN pg_roles r ON p.proowner=r.oid "
+                                   "WHERE (p.proname LIKE 'kaori_reviewer_lock_%%' "
+                                   "OR p.proname='kaori_authentication_lock_login_policy') "
+                                   "AND r.rolname='kaori_migrator' AND p.prosecdef")
+                    assert cursor.fetchone()[0] >= 3
+                    cursor.execute("SELECT bool_and(NOT (rolsuper OR rolcreaterole OR rolcreatedb OR rolbypassrls "
+                                   "OR rolinherit)) FROM pg_roles WHERE rolname=ANY(%s)", (list(names),))
+                    assert cursor.fetchone() == (True,)
+                    cursor.execute("SELECT has_table_privilege('kaori_inventory_authentication',"
+                                   "'public.audit_events','INSERT'), "
+                                   "has_table_privilege('kaori_inventory_receiver','public.audit_events','UPDATE')")
+                    assert cursor.fetchone() == (False, False)
+    finally:
+        engine.dispose()
+        with admin.connect() as connection:
+            connection.execute(text('DROP DATABASE IF EXISTS kaori'))
+            for role in (*names, 'kaori_runtime', 'kaori_migrator'):
+                connection.execute(text(f'DROP ROLE IF EXISTS {role}'))
+        admin.dispose()

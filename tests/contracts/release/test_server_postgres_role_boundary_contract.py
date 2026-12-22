@@ -252,3 +252,23 @@ def test_pending_authentication_policy_lock_uses_only_dedicated_boundary(monkeyp
     monkeypatch.setattr(policy, 'authentication_locked_login_policy', lambda: None)
     with pytest.raises(policy.LoginProtectionUnavailable, match='Protected Authentication'):
         policy.read_login_policy(lock=True)
+
+
+def test_native_pending_role_installer_denies_unqualified_bootstrap_before_provisioning(monkeypatch):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    import pytest
+
+    from scripts import server_database_boundary as boundary
+
+    cursor = Mock()
+    cursor.connection = SimpleNamespace(autocommit=False)
+    cursor.fetchone.return_value = (False,)
+    denied = Mock(side_effect=AssertionError('unqualified installer must not provision'))
+    monkeypatch.setattr(boundary, 'provision_editor_inventory_receiver', denied)
+    with pytest.raises(RuntimeError, match='bundled native bootstrap'):
+        boundary.provision_native_pending_inventory_roles(cursor, database_version=4,
+                                                           connection_id=2, maker_id=10, checker_id=11)
+    denied.assert_not_called()
+    assert cursor.execute.call_count == 1

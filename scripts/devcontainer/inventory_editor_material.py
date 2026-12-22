@@ -7,8 +7,9 @@ import json
 import os
 import re
 import stat
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import asdict
+from datetime import UTC, datetime
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import time
@@ -22,6 +23,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from app.infrastructure_automation.kubernetes.inventory_document import pilot_networks
 from app.infrastructure_automation.kubernetes.inventory_publication_handoff import PublicationDispatch, PublisherScope
+from app.infrastructure_automation.kubernetes.inventory_store import LocalInventoryStoreIntent
 from app.security.inventory_reviewer_locks import qualify_reviewer_database_material
 from app.security.protected_startup_material import _unique_object
 from app.security.runtime_connection_contract import qualify_database_payload
@@ -37,7 +39,10 @@ from scripts.devcontainer.inventory_editor_launch import (
 )
 from scripts.devcontainer.inventory_editor_reviewer_confirmation import PendingReviewerRequest
 from scripts.devcontainer.inventory_editor_reviewer_identity import ReviewerBinding
-from scripts.server_database_boundary import provision_editor_inventory_receiver
+from scripts.server_database_boundary import (
+    provision_editor_inventory_receiver,
+    provision_native_pending_inventory_roles,
+)
 
 _MAXIMUM = {'binding.json': 1024, 'root.pub': 128, 'root.key': 1024, 'reviewer-credential.json': 1024,
             'tls.crt': 8192, 'tls.key': 8192}
@@ -492,5 +497,130 @@ def prepare_editor_review_installation(
             enrollment_root, binding=binding, dispatch=dispatch, expected_request_event_id=expected_request_event_id,
             database_version=database_version, receiver_db=raw, reviewer_db=reviewer_db, custody=custody,
         )
+    finally:
+        os.close(fd)
+
+def observe_native_pending_review(cursor, *, scope: PublisherScope) -> PendingReviewerRequest:
+    """Load the exact pending intent from the bundled DB; never accept a browser actor.
+
+    This observation is only a preparation gate. The independent reviewer still
+    re-resolves the inventory fingerprint and authorization when it decides.
+    """
+    cursor.execute("""
+        SELECT id, actor_user_id, action, metadata_json
+          FROM public.audit_events
+         WHERE target_type = 'automation_inventory_publication_review'
+           AND target_id = %s
+         ORDER BY id DESC LIMIT 1
+    """, (str(scope.connection),))
+    row = cursor.fetchone()
+    if not row:
+        raise ValueError('No current pending installer review.')
+    event, maker, action, record = row
+    if (
+        type(record) is not dict or action != 'automation.inventory.publication_requested'
+        or record.get('state') != 'pending' or record.get('requester_id') != maker
+        or record.get('publication_authorized') is not False
+        or record.get('execution_authorized') is not False
+        or type(maker) is not int or type(record.get('assigned_reviewer_id')) is not int
+        or maker == record['assigned_reviewer_id']
+    ):
+        raise ValueError('No current pending installer review.')
+    checker = record['assigned_reviewer_id']
+    try:
+        requested = datetime.fromisoformat(record['requested_at'])
+        expires = datetime.fromisoformat(record['expires_at'])
+        if requested.utcoffset() != UTC.utcoffset(None) or expires.utcoffset() != UTC.utcoffset(None):
+            raise ValueError()
+        if not requested <= datetime.now(UTC) < expires:
+            raise ValueError()
+        pod, service = pilot_networks(record['pod_cidr'], record['service_cidr'])
+        pending = PendingReviewerRequest(
+            LocalInventoryStoreIntent(scope.connection, scope.provider_id, scope.cluster,
+                                      'kaori-automation', str(pod), str(service)),
+            maker, checker, event, record['request_fingerprint'],
+        )
+    except (KeyError, TypeError, ValueError) as exc:
+        raise ValueError('No current pending installer review.') from exc
+    cursor.execute("""
+        SELECT id, role_id, auth_source, is_super_admin, is_active, deleted_at
+          FROM public.users WHERE id = ANY(%s) ORDER BY id
+    """, ([maker, checker],))
+    actors = {item[0]: item[1:] for item in cursor.fetchall()}
+    if set(actors) != {maker, checker} or any(not item[3] or item[4] is not None for item in actors.values()):
+        raise ValueError('Pending installer actors are not current.')
+    if (actors[checker][1:3] != ('database', True)
+            or list(actors[maker][:3]) != record.get('requester_access')
+            or list(actors[checker][:3]) != record.get('reviewer_access')):
+        raise ValueError('Pending installer actors are not current.')
+    return pending
+
+
+def prepare_native_pending_review_installation(
+    enrollment_root: Path, *, owner, project: str, scope: PublisherScope,
+    pending: PendingReviewerRequest, database_version: int,
+    authentication_startup: Mapping[str, bytes], signer_custody: Mapping[str, bytes],
+    observe_pending: Callable | None = None,
+) -> None:
+    """Bind one protected role/material installation to one current review request.
+
+    Persist a private reservation before creating roles, prepare all restricted
+    envelopes inside the same transaction, and expose a committed marker only
+    after its commit succeeds. An ambiguous result must never rotate/reissue.
+    """
+    if (
+        os.geteuid() != 0 or not enrollment_root.is_absolute()
+        or enrollment_root.resolve(strict=True) != enrollment_root
+        or not re.fullmatch(r'[a-f0-9]{64}', enrollment_root.name)
+        or enrollment_root.parent.name != 'inventory-publisher'
+        or enrollment_root.parent.parent.name != project
+        or not re.fullmatch(r'kaori-dev-fresh-vscode-[a-f0-9]{16}', project)
+        or (pending.intent.connection_id, pending.intent.provider_id, pending.intent.cluster_id)
+        != (scope.connection, scope.provider_id, scope.cluster)
+        or type(database_version) is not int or not 0 < database_version < 2**31
+    ):
+        raise ValueError('Native pending review installation is not qualified.')
+    resolve = observe_pending or (lambda cursor: observe_native_pending_review(cursor, scope=scope))
+    reservation = enrollment_root / 'editor-pending-install.pending'
+    committed = enrollment_root / 'editor-pending-install.verified'
+    payload = json.dumps({
+        'schema': 'kaori.inventory.editor_pending_install.v1', 'project': project,
+        'enrollment_sha256': enrollment_root.name, 'request_event_id': pending.request_event_id,
+        'request_fingerprint': pending.request_fingerprint, 'scope': asdict(scope),
+        'database_version': database_version, 'publication_authorized': False,
+        'execution_authorized': False,
+    }, sort_keys=True).encode('ascii')
+    # Parent lock serializes preparation without recursively taking the staging
+    # function's enrollment-root directory lock.
+    fd = os.open(enrollment_root.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        for info in (os.fstat(fd), enrollment_root.stat()):
+            if not stat.S_ISDIR(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
+                raise ValueError('Native pending enrollment storage is not protected.')
+        if any(os.path.lexists(path) for path in (reservation, committed, enrollment_root / 'editor-pending-review')):
+            raise ValueError('Preserve existing pending installation for independent reconciliation.')
+        with owner, owner.cursor() as cursor:
+            if resolve(cursor) != pending:
+                raise ValueError('Pending review changed before role installation.')
+            _write(reservation, payload, 0, 0, 0o600)
+            _sync_directory(enrollment_root)
+            credentials = provision_native_pending_inventory_roles(
+                cursor, database_version=database_version, connection_id=scope.connection,
+                maker_id=pending.maker_id, checker_id=pending.checker_id,
+            )
+            stage_pending_review_material(
+                enrollment_root, project=project, scope=scope, pending=pending,
+                database_version=database_version, authentication_startup=authentication_startup,
+                signer_custody=signer_custody, **credentials,
+            )
+            if resolve(cursor) != pending:
+                raise ValueError('Pending review changed during role installation.')
+        # The transaction context above returned normally. Preserve a pending
+        # reservation if the final receipt cannot be committed or fsynced.
+        os.link(reservation, committed, follow_symlinks=False)
+        _sync_directory(enrollment_root)
+        reservation.unlink()
+        _sync_directory(enrollment_root)
     finally:
         os.close(fd)

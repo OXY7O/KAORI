@@ -1,3 +1,4 @@
+import json
 from datetime import UTC, datetime
 from hashlib import sha256
 from pathlib import Path
@@ -566,3 +567,50 @@ def test_web_overlap_fragment_is_exact_private_optional_mount(tmp_path, monkeypa
         'target': '/run/kaori/startup/login-budget-overlap.json', 'read_only': True,
         'volume': {'nocopy': True, 'subpath': TARGET + '/startup/login-budget-overlap.json'},
     }]
+
+
+@pytest.mark.parametrize('case', ['plan', 'apply', 'unqualified', 'auth_failure', 'receipt_exists'])
+def test_pending_dev_activation_starts_only_protected_services_in_order(case, tmp_path, monkeypatch):
+    from scripts.devcontainer import portable_docker as transport
+
+    verified = _verified_activation_input()
+    services = ('native-inventory-publisher', 'editor-inventory-pending-grant-receiver',
+                'editor-inventory-pending-reviewer', 'editor-inventory-pending-authentication')
+    pending = tmp_path / 'pending'
+    started = tmp_path / 'started'
+    fragment = tmp_path / 'compose.json'
+    calls = []
+    monkeypatch.setattr(transport, 'require_publisher_workspace_image', lambda image, revision: None)
+    if case == 'receipt_exists':
+        pending.write_text('previous')
+
+    def compose(argv):
+        calls.append(tuple(argv))
+        assert 'workspace' not in argv
+        return 0
+
+    def ready(service, plan):
+        assert service in services and sorted(plan['compose']['services']) == sorted(services)
+        return not (case == 'auth_failure' and service == services[-1])
+
+    args = dict(command=['docker', 'compose'], verified=verified, target=TARGET, image=IMAGE, db_version=4,
+                fragment=fragment, pending=pending, started=started, compose_call=compose,
+                verify_material=lambda plan: case != 'unqualified', ready=ready,
+                mode='plan' if case == 'plan' else 'apply')
+    if case in ('unqualified', 'auth_failure', 'receipt_exists'):
+        with pytest.raises(transport.TransportRefusal):
+            transport.activate_native_pending_inventory_services(**args)
+        assert not started.exists()
+        assert pending.exists() == (case != 'unqualified')
+        if case != 'auth_failure':
+            assert calls == []
+    else:
+        transport.activate_native_pending_inventory_services(**args)
+        assert set(json.loads(fragment.read_text())['services']) == set(services)
+        if case == 'plan':
+            assert len(calls) == 1 and not started.exists() and not pending.exists()
+        else:
+            assert [entry[-1] for entry in calls[1:]] == list(services)
+            assert started.exists() and not pending.exists()
+            receipt = json.loads(started.read_text())
+            assert receipt['publication_authorized'] is receipt['execution_authorized'] is False

@@ -1621,6 +1621,38 @@ assert os.getenv("KAORI_LOCAL_REMOTE_PREFLIGHT_REVIEW") == "0"
     [[ "$(cat "$state/install-mode")" = native &&
        -z "$(git -C "$root" ls-files --others --exclude-standard -- app scripts)" ]] ||
       abort 'publisher activation requires exact native installer source'
+    if [[ ! -e "$state/publisher-web-switch.verified" && ! -L "$state/publisher-web-switch.verified" ]]; then
+      # The protected DEV services are separate from the mutable web. They
+      # require real pending material and independently measured Auth evidence;
+      # no editor-supplied proof or implicit immutable workspace switch.
+      require_publisher_stage_source
+      recovery="$state/native-local-recovery-verified"
+      [[ -f "$recovery" && ! -L "$recovery" && "$(stat -c %u:%a:%h "$recovery")" = 1000:600:1 ]] &&
+        printf '%s %s\n' "$installed_sha" "$cluster_id" | cmp -s - "$recovery" ||
+        abort 'current independent native recovery proof required'
+      verify_native_ready >&2
+      verify_peer_inactive
+      require_checkpoint_publisher_inactive
+      observed=$(publisher_workspace_identity) || abort 'unique Development workspace required'
+      read -r workspace candidate _ <<< "$observed"
+      docker_local publisher-workspace-image-check "$candidate" "$installed_sha" ||
+        abort 'exact installed image required for pending publisher'
+      publisher_original_workspace_intact "$observed" || abort 'existing Development HTTPS workspace must be healthy'
+      projected=$("${compose[@]}" publisher-pending-activation plan "$candidate" "$installed_sha" "$cluster_id") ||
+        abort 'protected pending publisher projection failed'
+      [[ "$projected" = 'PENDING_DEV_PUBLICATION_PROJECTION_VERIFIED=PASS' ]] ||
+        abort 'pending projection did not verify'
+      if [[ "$mode" = apply ]]; then
+        confirm 'Start only independently qualified pending publication services; no workspace switch, Publish or Apply'
+        [[ "$(publisher_workspace_identity)" = "$observed" &&
+           "$(git -C "$root" rev-parse HEAD)" = "$source_sha" ]] || abort 'workspace or source changed during confirmation'
+        require_clean
+        "${compose[@]}" publisher-pending-activation apply "$candidate" "$installed_sha" "$cluster_id"
+      else
+        printf '%s\n' 'PENDING_DEV_PUBLICATION_PROJECTION_VERIFIED=PASS'
+      fi
+      exit 0
+    fi
     read_verified_publisher_runtime_source || abort 'publisher activation requires a signed and verified web workspace'
     verify_native_ready >&2
     activation_receipt="$state/local-inventory-activation.verified"
