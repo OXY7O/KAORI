@@ -73,10 +73,11 @@ def copy_tls(
             os.set_blocking(n, blocking)
 
 
-def main() -> None:
+def main(*, pending_authentication: bool = False) -> None:
     # Docker exec is deliberately run without a PTY and with the dedicated
     # reviewer identity; no forwarded host/port or shell input is accepted.
-    if os.geteuid() != 1202 or os.getegid() != 1202:
+    uid = 1203 if pending_authentication else 1202
+    if (os.geteuid(), os.getegid()) != (uid, uid):
         raise SystemExit(2)
     try:
         with socket.create_connection(('127.0.0.1', REVIEW_PORT), timeout=3) as upstream:
@@ -88,6 +89,6 @@ def main() -> None:
 if __name__ == '__main__':
     import sys
 
-    if len(sys.argv) != 1:
+    if sys.argv[1:] not in ([], ['pending-authentication']):
         raise SystemExit(2)
-    main()
+    main(pending_authentication=bool(sys.argv[1:]))

@@ -87,3 +87,90 @@ def test_pair_budget_and_probe_share_bounded_redis_script(monkeypatch: pytest.Mo
         client.eval.side_effect = RedisError('fixture')
         with pytest.raises(LoginProtectionUnavailable):
             protection.shared_origin_identity_budget('fixture', '192.0.2.1')
+
+
+@pytest.mark.parametrize('origin', (None, '192.0.2.4'))
+def test_dedicated_budget_cutover_keeps_existing_denial(monkeypatch, origin):
+    web = Flask('budget-fixture-web')
+    isolated = Flask('budget-fixture-auth')
+    key = bytes(range(32))
+    for app in (web, isolated):
+        app.config.update(RATELIMIT_ENABLED=True, RATELIMIT_STORAGE_URI='redis://fixture:6379/1',
+                          AUTH_LOGIN_BUDGET_KEY=key)
+    web.config.update(SECRET_KEY=SECRET, AUTH_LOGIN_BUDGET_PHASE='overlap')
+    isolated.config['AUTH_LOGIN_BUDGET_PHASE'] = 'dedicated'
+
+    def bucket(secret):
+        if origin is None:
+            return protection.identity_bucket('fixture', secret)
+        return protection.origin_identity_bucket('fixture', origin, secret)
+
+    def check():
+        if origin is None:
+            return protection.shared_identity_budget('fixture')
+        return protection.shared_origin_identity_budget('fixture', origin)
+
+    limit = protection.REQUEST_LIMIT if origin is None else protection.ORIGIN_REQUEST_LIMIT
+    old, new = bucket(SECRET), bucket(key)
+    data = {old: limit, new: limit - 1}
+
+    def increment(uri, name, *, limit):
+        assert uri == 'redis://fixture:6379/1'
+        data[name] += 1
+        return data[name] > limit
+
+    monkeypatch.setattr(protection, '_shared_budget', increment)
+    with web.app_context():
+        assert check() is True
+    assert data == {old: limit + 1, new: limit}
+    with isolated.app_context():
+        assert isolated.config['SECRET_KEY'] is None
+        assert check() is True
+    assert data == {old: limit + 1, new: limit + 1}
+
+
+@pytest.mark.parametrize('phase,key', [
+    ('dedicated', None), ('dedicated', b'invalid'), ('overlap', b'short'),
+    ('unknown', bytes(range(32))), ('legacy', bytes(range(32))),
+])
+def test_invalid_dedicated_budget_material_refuses_before_redis(monkeypatch, phase, key):
+    app = Flask('budget-fixture-invalid')
+    app.config.update(SECRET_KEY=SECRET, RATELIMIT_ENABLED=True, RATELIMIT_STORAGE_URI='redis://fixture:6379/1',
+                      AUTH_LOGIN_BUDGET_PHASE=phase, AUTH_LOGIN_BUDGET_KEY=key)
+    access = Mock()
+    monkeypatch.setattr(protection, '_shared_budget', access)
+    with app.app_context(), pytest.raises(LoginProtectionUnavailable):
+        protection.shared_identity_budget('fixture')
+    access.assert_not_called()
+
+
+def test_dedicated_budget_cutover_with_disposable_redis():
+    import os
+    from uuid import uuid4
+
+    uri = 'redis://127.0.0.1:56379/15'
+    if os.getenv('KAORI_QA_DISPOSABLE_LOGIN_REDIS') != uri:
+        pytest.skip('requires isolated loopback Redis fixture; not the KAORI runtime')
+    from redis import Redis
+
+    actor = 'fixture-' + uuid4().hex
+    key = uuid4().bytes + uuid4().bytes
+    web = Flask('fixture-budget-redis-web')
+    auth = Flask('fixture-budget-redis-auth')
+    for app in (web, auth):
+        app.config.update(RATELIMIT_ENABLED=True, RATELIMIT_STORAGE_URI=uri)
+    web.config['SECRET_KEY'] = SECRET
+    with web.app_context():
+        for _ in range(protection.REQUEST_LIMIT):
+            assert protection.shared_identity_budget(actor) is False
+    web.config.update(AUTH_LOGIN_BUDGET_PHASE='overlap', AUTH_LOGIN_BUDGET_KEY=key)
+    with web.app_context():
+        for _ in range(protection.REQUEST_LIMIT):
+            assert protection.shared_identity_budget(actor) is True
+    auth.config.update(AUTH_LOGIN_BUDGET_PHASE='dedicated', AUTH_LOGIN_BUDGET_KEY=key)
+    with auth.app_context():
+        assert protection.shared_identity_budget(actor) is True
+    new = protection.identity_bucket(actor, key)
+    with Redis.from_url(uri) as client:
+        assert 0 < client.ttl(new) <= protection.WINDOW_SECONDS
+        assert int(client.get(new)) == protection.REQUEST_LIMIT + 1
