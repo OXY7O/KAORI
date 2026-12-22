@@ -6,9 +6,33 @@ source "$(dirname -- "${BASH_SOURCE[0]}")/fresh-common.sh"
 
 usage() {
   echo 'Usage: kaori native-transition-check PROJECT INSTALLED_SHA CANDIDATE_SHA INSTALLED_IMAGE_ID CANDIDATE_IMAGE_ID WORKER_DIGEST CHECKPOINT_MANIFEST_SHA256'
+  echo '       kaori native-transition-check --source-contract INSTALLED_SHA CANDIDATE_SHA'
   echo 'Read-only local evidence. This does not authorize or perform a transition.'
 }
 if [[ $# = 1 && "$1" = --help ]]; then usage; exit 0; fi
+# #6307: a code-review scope decision is not an activation packet.
+# This offline preflight does not read private material or touch Docker.
+if [[ "${1:-}" = --source-contract ]]; then
+  [[ $# = 3 ]] || { usage >&2; exit 2; }
+  old="$2" new="$3"
+  [[ "$old" = 1e4157df21d690cda219b921b8f5b3319ec2db05 &&
+     "$new" = 17dad6aadf3a60499213841abe849501853205e8 ]] ||
+    abort 'no reviewed portable source contract for this pair'
+  git -C "$root" merge-base --is-ancestor "$old" "$new" || abort 'portable source ancestry unavailable'
+  git -C "$root" diff --quiet "$old" "$new" -- \
+    compose.yml '.devcontainer/compose*.yml' .devcontainer/Dockerfile.postgres \
+    .devcontainer/postgres-init .devcontainer/postgres-ready.sh deploy docker Dockerfile .env.example ||
+    abort 'portable infrastructure inputs differ'
+  [[ "$(git -C "$root" diff --name-status --no-renames "$old" "$new" -- migrations)" = \
+     $'A	migrations/versions/20261221_auth_action_proofs.py' ]] ||
+    abort 'portable migration change differs from the reviewed revision'
+  printf '%s\n' "PORTABLE_TRANSITION_INSTALLED=$old" "PORTABLE_TRANSITION_CANDIDATE=$new" \
+    'PORTABLE_TRANSITION_MIGRATION_FROM=20261203_integration_origins' \
+    'PORTABLE_TRANSITION_MIGRATION_TO=20261221_auth_action_proofs' \
+    'PORTABLE_TRANSITION_SOURCE_CONTRACT=PASS' \
+    'PORTABLE_TRANSITION_ACTIVATION_AUTHORIZED=false'
+  exit 0
+fi
 [[ $# = 7 ]] || { usage >&2; exit 2; }
 fresh_context "$1"
 old="$2" new="$3" old_image="$4" new_image="$5" worker_digest="$6" manifest="$7"

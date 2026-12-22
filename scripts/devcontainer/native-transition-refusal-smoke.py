@@ -1,15 +1,34 @@
 """Exercise the real local upgrade guard in a synthetic Git tree and HOME."""
 
-import os
-from pathlib import Path
 import shlex
 import shutil
 import subprocess
+import sys
+from pathlib import Path
 from tempfile import TemporaryDirectory
 
 ROOT = Path(__file__).resolve().parents[2]
 PROJECT = "kaori-dev-fresh-upgrade-qa"
 REFUSAL = "native upgrade changes deployment or startup authority; separate admission required"
+
+
+def check_exact_portable_source_contract():
+    installed = "1e4157df21d690cda219b921b8f5b3319ec2db05"
+    candidate = "17dad6aadf3a60499213841abe849501853205e8"
+    command = ["bash", "scripts/devcontainer/native-transition-check.sh", "--source-contract"]
+    for old, new, valid in ((installed, candidate, True), (candidate, installed, False),
+                            (installed, "0" * 40, False)):
+        check = subprocess.run(
+            [*command, old, new], cwd=ROOT, capture_output=True, text=True, timeout=15, check=False,
+        )
+        if valid:
+            assert check.returncode == 0, check.stderr
+            assert "PORTABLE_TRANSITION_SOURCE_CONTRACT=PASS" in check.stdout
+            assert "PORTABLE_TRANSITION_ACTIVATION_AUTHORIZED=false" in check.stdout
+        else:
+            assert check.returncode != 0
+            assert "PORTABLE_TRANSITION_SOURCE_CONTRACT=PASS" not in check.stdout
+    print("PASS: exact portable source contract, reverse and unreviewed candidate refused")
 
 
 def main():
@@ -83,3 +102,5 @@ def main():
 
 if __name__ == "__main__":
     main()
+    if sys.argv[1:] == ["--exact-portable-source"]:
+        check_exact_portable_source_contract()

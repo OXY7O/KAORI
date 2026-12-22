@@ -2,10 +2,12 @@
 
 import hashlib
 import json
+import subprocess
+import sys
+import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
-import unittest
 
 from native_transition_evidence import MANIFEST, TransitionRefused, checkpoint_evidence
 
@@ -134,6 +136,52 @@ class TransitionFenceTest(CheckpointFixture):
         with self.assertRaises(TransitionRefused):
             self.fence()
         self.assertEqual(marker.read_bytes(), before)
+
+    def check_fence(self, candidate=None):
+        import native_transition_evidence as evidence
+
+        readback = getattr(evidence, "verify_transition_fence", None)
+        self.assertIsNotNone(readback, "migration must read back the exact paired fence")
+        return readback(self.state, self.path, self.binding, self.pin, self.operation,
+                        self.approval_digest, candidate or self.candidate)
+
+    def test_migration_fence_readback_checks_exact_checkpoint_without_mutation(self):
+        self.fence()
+        marker = self.state / "upgrade-pending"
+        before = marker.read_bytes()
+        self.check_fence()
+        self.assertEqual(marker.read_bytes(), before)
+
+    def test_migration_fence_readback_refuses_drift(self):
+        self.fence()
+        with self.assertRaises(TransitionRefused):
+            self.check_fence(candidate="f" * 40)
+        self.put("instance.tar", "drifted archive")
+        with self.assertRaises(TransitionRefused):
+            self.check_fence()
+
+    def test_installer_cli_reads_back_exact_fence_then_rejects_replaced_pointer(self):
+        self.fence()
+        script = Path(__file__).with_name("native_transition_evidence.py")
+        cmd = [sys.executable, "-I", "-B", str(script), "--verify-transition-state", str(self.state),
+               "--checkpoint", str(self.path), "--manifest-sha256", self.pin,
+               "--operation", self.operation, "--approval-sha256", self.approval_digest,
+               "--candidate-sha", self.candidate]
+        for field, value in self.binding.items():
+            cmd.extend((f"--{field}", value))
+        ok = subprocess.run(cmd, capture_output=True, text=True, check=False)
+        self.assertEqual(ok.returncode, 0, ok.stderr)
+        self.assertIn("NATIVE_TRANSITION_FENCE_READBACK=PASS", ok.stdout)
+        self.write_receipt("latest-checkpoint", self.prior)
+        rejected = subprocess.run(cmd, capture_output=True, text=True, check=False)
+        self.assertNotEqual(rejected.returncode, 0)
+        self.assertNotIn("NATIVE_TRANSITION_FENCE_READBACK=PASS", rejected.stdout)
+
+    def test_migration_fence_readback_refuses_other_consumed_packet(self):
+        self.fence()
+        self.write_receipt(f"native-transition-{self.operation}.spent", "native-transition-v1 " + "b" * 64)
+        with self.assertRaises(TransitionRefused):
+            self.check_fence()
 
     def test_unchanged_checkpoint_cannot_fence(self):
         self.prior = str(self.path)
