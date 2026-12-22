@@ -191,12 +191,32 @@ def prepare_operator(context: str, sha: str) -> str:
     return image
 
 
+def prepare_native_transition_image(context: str, sha: str) -> str:
+    """Prepare only the exact Development editor dependency image; never start a target."""
+    require(re.fullmatch(r'[a-f0-9]{40}', sha) is not None, 'exact transition source required')
+    tag = 'kaori-dev-native-transition:' + sha
+    check = ['image', 'inspect', '--format', '{{.Id}} {{index .Config.Labels "org.opencontainers.image.revision"}}', tag]
+    existing = docker(context, check, capture_output=True, text=True)
+    if existing.returncode:
+        build = docker(context, [
+            'build', '--target', 'development-editor', '--label', 'org.opencontainers.image.revision=' + sha,
+            '--tag', tag, '-f', str(ROOT / 'Dockerfile'), str(ROOT),
+        ])
+        require(build.returncode == 0, 'bounded Development image build failed')
+        existing = docker(context, check, capture_output=True, text=True)
+    require(existing.returncode == 0, 'transition image identity unavailable')
+    observed = re.fullmatch(r'(sha256:[a-f0-9]{64}) ([a-f0-9]{40})', existing.stdout.strip())
+    require(observed is not None and observed.group(2) == sha, 'transition image revision differs')
+    assert observed is not None
+    return observed.group(1)
+
+
 def operator_args(
     socket_source: str, identity: str, image: str, action: str, connection: str | None = None,
     *, workspace_image: str | None = None, observation_fingerprints: tuple[str, str] | None = None,
 ) -> list[str]:
     require(re.fullmatch(r'[a-f0-9]{64}', identity) is not None and
-            action in {'observe', 'install', 'start', 'ssh-check', 'worker-refresh', 'issuer-prepare', 'publisher-stage', 'publisher-recover', 'publisher-web-switch', 'publisher-web-reconcile', 'publisher-web-resume', 'publisher-web-repair-review', 'publisher-activate-plan', 'publisher-activate', 'publisher-web-stage-decision', 'publisher-web-review-decision', 'prepare-transition-checkpoint', 'publisher-authentication-overlap-observe'},
+            action in {'observe', 'install', 'start', 'ssh-check', 'worker-refresh', 'issuer-prepare', 'publisher-stage', 'publisher-recover', 'publisher-web-switch', 'publisher-web-reconcile', 'publisher-web-resume', 'publisher-web-repair-review', 'publisher-activate-plan', 'publisher-activate', 'publisher-web-stage-decision', 'publisher-web-review-decision', 'prepare-transition-checkpoint', 'publisher-authentication-overlap-observe', 'apply-native-transition'},
             'invalid portable action')
     require(
         (connection is None and action != 'issuer-prepare') or (
@@ -204,7 +224,7 @@ def operator_args(
         ), 'invalid portable issuer connection',
     )
     require(
-        (action in {'publisher-web-switch', 'publisher-web-stage-decision', 'publisher-web-review-decision'}) == (workspace_image is not None)
+        (action in {'publisher-web-switch', 'publisher-web-stage-decision', 'publisher-web-review-decision', 'apply-native-transition'}) == (workspace_image is not None)
         and (workspace_image is None or re.fullmatch(r'sha256:[a-f0-9]{64}', workspace_image) is not None),
         'exact publisher workspace image required',
     )
@@ -218,7 +238,7 @@ def operator_args(
     project = 'kaori-dev-fresh-vscode-' + identity[:16]
     # BuildKit can request registry tokens from the Docker client session.
     # Only interactive lifecycle operations need that client egress.
-    network = 'none' if action in {'observe', 'ssh-check', 'worker-refresh', 'publisher-stage', 'publisher-web-switch', 'publisher-web-reconcile', 'publisher-web-resume', 'publisher-web-repair-review', 'publisher-activate-plan', 'publisher-activate', 'publisher-web-stage-decision', 'publisher-web-review-decision', 'prepare-transition-checkpoint', 'publisher-authentication-overlap-observe'} else 'bridge'
+    network = 'none' if action in {'observe', 'ssh-check', 'worker-refresh', 'publisher-stage', 'publisher-web-switch', 'publisher-web-reconcile', 'publisher-web-resume', 'publisher-web-repair-review', 'publisher-activate-plan', 'publisher-activate', 'publisher-web-stage-decision', 'publisher-web-review-decision', 'prepare-transition-checkpoint', 'publisher-authentication-overlap-observe', 'apply-native-transition'} else 'bridge'
     args = ['run', '--rm', '--name', 'kaori-portable-operator-' + identity[:16], '--network', network,
             '--cap-drop', 'ALL', '--cap-add', 'CHOWN', '--cap-add', 'DAC_OVERRIDE',
             '--cap-add', 'SETUID', '--cap-add', 'SETGID',
@@ -227,7 +247,7 @@ def operator_args(
             '--mount', 'type=bind,source=' + str(ROOT) + ',target=/workspace/kaori',
             '--mount', 'type=bind,source=' + socket_source + ',target=/var/run/docker.sock',
             '--mount', 'type=volume,source=' + STATE_VOLUME + ',target=/home/vscode/.kaori-dev/fresh,volume-nocopy']
-    if action in {'install', 'start', 'publisher-recover', 'publisher-web-switch', 'publisher-web-reconcile', 'publisher-web-resume', 'publisher-web-repair-review', 'publisher-activate', 'prepare-transition-checkpoint'}:
+    if action in {'install', 'start', 'publisher-recover', 'publisher-web-switch', 'publisher-web-reconcile', 'publisher-web-resume', 'publisher-web-repair-review', 'publisher-activate', 'prepare-transition-checkpoint', 'apply-native-transition'}:
         args.extend(['--interactive', '--tty'])
     elif action in {'publisher-stage', 'publisher-web-stage-decision', 'publisher-authentication-overlap-observe'}:
         args.append('--interactive')
@@ -645,6 +665,34 @@ if __name__ == '__main__':
             args = operator_args(socket_source, identity, operator, 'publisher-authentication-overlap-observe',
                                  observation_fingerprints=fingerprints)
             raise SystemExit(docker(context, args, input=payload).returncode)
+        if sys.argv[1:] == ['--prepare-native-transition-image']:
+            context, _, _, sha = preflight()
+            existing = docker(context, ['volume', 'inspect', '--format', '{{index .Labels "io.kaori.role"}}',
+                                        STATE_VOLUME], capture_output=True, text=True)
+            require(existing.returncode == 0 and existing.stdout.strip() == VOLUME_LABEL.split('=', 1)[1],
+                    'existing portable state volume is required')
+            candidate = prepare_native_transition_image(context, sha)
+            print('NATIVE_TRANSITION_IMAGE=' + candidate)
+            raise SystemExit(0)
+        if len(sys.argv) == 3 and sys.argv[1] == '--apply-native-transition':
+            candidate = sys.argv[2]
+            require(re.fullmatch(r'sha256:[a-f0-9]{64}', candidate) is not None,
+                    'exact reviewed candidate image ID required')
+            require(all(stream.isatty() for stream in (sys.stdin, sys.stdout, sys.stderr)),
+                    'confirm native Development recovery in a private terminal')
+            context, socket_source, identity, sha = preflight()
+            existing = docker(context, ['volume', 'inspect', '--format', '{{index .Labels "io.kaori.role"}}',
+                                        STATE_VOLUME], capture_output=True, text=True)
+            require(existing.returncode == 0 and existing.stdout.strip() == VOLUME_LABEL.split('=', 1)[1],
+                    'existing portable state volume is required')
+            image = docker(context, ['image', 'inspect', '--format',
+                                     '{{.Id}} {{index .Config.Labels "org.opencontainers.image.revision"}}', candidate],
+                           capture_output=True, text=True)
+            require(image.returncode == 0 and image.stdout.strip() == f'{candidate} {sha}',
+                    'candidate image must identify exact reviewed source')
+            operator = prepare_operator(context, sha)
+            args = operator_args(socket_source, identity, operator, 'apply-native-transition', workspace_image=candidate)
+            raise SystemExit(docker(context, args).returncode)
         if sys.argv[1:] == ['--prepare-native-transition-checkpoint']:
             require(all(stream.isatty() for stream in (sys.stdin, sys.stdout, sys.stderr)),
                     'confirm first transition checkpoint in a private terminal')

@@ -1,9 +1,7 @@
 """Bind transition ordering to the same locks as the native local installer."""
 
-import fcntl
 import hashlib
 import os
-import stat
 import subprocess
 import sys
 from collections.abc import Callable
@@ -15,6 +13,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
 from scripts.devcontainer.native_transition_approval import Binding, verify_approval
 from scripts.devcontainer.native_transition_consumption import consume_approval
+from scripts.devcontainer.native_transition_lock import lock_file
 from scripts.devcontainer.native_transition_order import TransitionBackend, TransitionState, run_transition
 
 
@@ -25,30 +24,6 @@ class ApprovalPacket:
     reviewer_signature: bytes
 
 
-def _lock_file(directory: Path) -> int:
-    if not directory.is_absolute() or directory.resolve(strict=True) != directory:
-        raise ValueError("noncanonical lifecycle directory")
-    owner = os.getuid()
-    parent = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-    try:
-        info = os.fstat(parent)
-        if info.st_uid != owner or stat.S_IMODE(info.st_mode) != 0o700:
-            raise ValueError("nonprivate lifecycle directory")
-        lock = os.open("lifecycle.lock", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
-        try:
-            info = os.fstat(lock)
-            if (
-                info.st_uid != owner or not stat.S_ISREG(info.st_mode)
-                or stat.S_IMODE(info.st_mode) != 0o600 or info.st_nlink != 1
-            ):
-                raise ValueError("lifecycle lock not qualified")
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BaseException:
-            os.close(lock)
-            raise
-        return lock
-    finally:
-        os.close(parent)
 
 
 class InstallerGate:
@@ -86,7 +61,7 @@ class InstallerGate:
             raise ValueError("gate already locked")
         try:
             for directory in (self._state.parent, self._state):
-                self._locks.append(_lock_file(directory))
+                self._locks.append(lock_file(directory))
         except BaseException:
             self.unlock()
             raise

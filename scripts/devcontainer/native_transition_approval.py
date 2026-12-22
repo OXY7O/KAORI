@@ -1,14 +1,13 @@
 """Verify exact, short-lived local installer authorization; no IO or mutation."""
 
-from dataclasses import asdict, dataclass
-from datetime import datetime, timedelta
 import json
-import re
-from uuid import UUID
+from dataclasses import asdict
+from datetime import datetime, timedelta
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
 from app.common.credential_version_proof import canonical_statement, verify_statement
+from scripts.devcontainer.native_transition_binding import Binding, validate_binding
 
 CUSTODIAN = b"kaori:native-transition:v1:custodian\0"
 REVIEWER = b"kaori:native-transition:v1:reviewer\0"
@@ -19,33 +18,6 @@ class ApprovalRefused(ValueError):
     """The supplied packet cannot authorize this local transition."""
 
 
-@dataclass(frozen=True)
-class Binding:
-    project: str
-    cluster: str
-    operation: str
-    installed_source: str
-    candidate_source: str
-    installed_image: str
-    candidate_image: str
-    worker_image: str
-    provider_image: str
-    reviewed_checkpoint_sha256: str
-
-
-def _validate_binding(binding: Binding) -> None:
-    if (
-        not re.fullmatch(r"kaori-dev-fresh-[a-z0-9][a-z0-9-]{0,23}", binding.project)
-        or any(str(UUID(value)) != value or UUID(value).int == 0 for value in (binding.cluster, binding.operation))
-        or not all(re.fullmatch(r"[a-f0-9]{40}", value) for value in (binding.installed_source, binding.candidate_source))
-        or binding.installed_source == binding.candidate_source
-        or not all(re.fullmatch(r"sha256:[a-f0-9]{64}", value) for value in (
-            binding.installed_image, binding.candidate_image, binding.worker_image, binding.provider_image
-        ))
-        or binding.installed_image == binding.candidate_image
-        or not re.fullmatch(r"[a-f0-9]{64}", binding.reviewed_checkpoint_sha256)
-    ):
-        raise ApprovalRefused
 
 
 def _timestamp(value: str) -> datetime:
@@ -66,7 +38,7 @@ def verify_approval(
     consumption, lifecycle locking and current checkpoint capture are separate.
     """
     try:
-        _validate_binding(expected)
+        validate_binding(expected)
         if (
             type(payload) is not bytes or not 0 < len(payload) <= 4096 or not payload.isascii()
             or not isinstance(custodian_key, Ed25519PublicKey)
