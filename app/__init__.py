@@ -248,6 +248,7 @@ def create_app(
     if (
         app.config.get('DATABASE_URL_SOURCE', 'env') != 'env'
         or app.config.get('REDIS_CONNECTION_SOURCE', 'env') != 'env'
+        or app.config.get('AUTH_LOGIN_BUDGET_MATERIAL_FILE') not in (None, '')
     ):
         from app.security.runtime_connection_material import init_runtime_connections
 

@@ -10,10 +10,15 @@ import signal
 import sys
 from dataclasses import replace
 from functools import partial
+from hashlib import sha256
 from pathlib import Path
 from threading import Event
+from time import time
+from urllib.parse import urlsplit
 
 from flask import Flask
+from redis import Redis
+from redis.exceptions import RedisError
 from sqlalchemy import text
 from sqlalchemy.engine import URL, Connection, make_url
 from sqlalchemy.exc import SQLAlchemyError
@@ -53,6 +58,7 @@ CUSTODY = Path('/run/kaori/editor-inventory-custody')
 REVIEWER_UID = 1202
 REVIEWER_GID = 1202
 AUTHENTICATION_UID = 1203
+AUTHENTICATION_STARTUP = Path('/run/kaori/inventory-authentication/startup')
 AUTHENTICATION_DATABASE_MATERIAL = '/run/kaori/inventory-authentication/postgresql-runtime.json'
 DECISION_CHANNEL = Path('/run/kaori/editor-inventory-decision')
 PENDING_SIGNER_CUSTODY = Path('/run/kaori/editor-pending-signer')
@@ -421,6 +427,95 @@ def create_pending_authentication_surface(*, database_app: Flask, session_key: b
     )
 
 
+def _pending_authentication_startup(
+    *, material: object, observation: object, project: str, request_fingerprint: str, now: int,
+) -> tuple[bytes, bytes, str, str, bool]:
+    from app.access.authentication.login_protection import WINDOW_SECONDS
+
+    error = 'Pending Authentication startup or independent overlap observation is not qualified.'
+    if (
+        type(material) is not dict
+        or set(material) != {'schema', 'session_key', 'budget_key', 'redis_uri'}
+        or material['schema'] != 'kaori.inventory.editor_authentication_startup.v1'
+        or any(type(material[k]) is not str for k in ('session_key', 'budget_key', 'redis_uri'))
+        or re.fullmatch(r'[0-9a-f]{64}', material['session_key']) is None
+        or re.fullmatch(r'[0-9a-f]{64}', material['budget_key']) is None
+        or material['session_key'] == material['budget_key']
+    ):
+        raise ValueError(error)
+    try:
+        uri = urlsplit(material['redis_uri'])
+        if (
+            uri.scheme != 'redis' or uri.hostname != 'redis' or uri.port != 6379 or uri.path != '/2'
+            or uri.username != 'kaori_inventory_authentication_budget' or not uri.password
+            or uri.query or uri.fragment or len(material['redis_uri']) > 1024
+        ):
+            raise ValueError()
+    except ValueError:
+        raise ValueError(error) from None
+    fields = {'schema', 'project', 'request_fingerprint', 'budget_sha256', 'redis_uri_sha256',
+              'started_at', 'finished_at', 'web_overlap_verified', 'restricted_acl_verified',
+              'tls_sha256', 'origin_budget'}
+    budget_key = bytes.fromhex(material['budget_key'])
+    if (
+        type(observation) is not dict or set(observation) != fields
+        or observation['schema'] != 'kaori.inventory.editor_authentication_overlap_observation.v1'
+        or observation['project'] != project or observation['request_fingerprint'] != request_fingerprint
+        or observation['budget_sha256'] != sha256(budget_key).hexdigest()
+        or observation['redis_uri_sha256'] != sha256(material['redis_uri'].encode()).hexdigest()
+        or type(observation['started_at']) is not int or type(observation['finished_at']) is not int
+        or observation['finished_at'] - observation['started_at'] < WINDOW_SECONDS
+        or not 0 <= now - observation['finished_at'] <= WINDOW_SECONDS
+        or observation['web_overlap_verified'] is not True or observation['restricted_acl_verified'] is not True
+        or type(observation['tls_sha256']) is not str
+        or re.fullmatch(r'[a-f0-9]{64}', observation['tls_sha256']) is None
+        or type(observation['origin_budget']) is not bool
+    ):
+        raise ValueError(error)
+    return (bytes.fromhex(material['session_key']), budget_key, material['redis_uri'],
+            observation['tls_sha256'], observation['origin_budget'])
+
+
+def _run_pending_authentication() -> int:
+    from app.access.authentication.login_protection import probe_shared_login_protection
+
+    pending = read_pending_decision()
+    proof = read_authority_file(AUTHENTICATION_STARTUP, 'overlap-observation.json', max_bytes=4096)
+    if proof is None:
+        raise ValueError('No independently measured pending Authentication overlap.')
+    material = read_protected_material(
+        str(AUTHENTICATION_STARTUP / 'authentication.json'),
+        version=parse_version(os.getenv('DATABASE_OPENBAO_VERSION')),
+    )
+    project = os.environ['KAORI_LOCAL_INVENTORY_WRITER_TARGET']
+    session_key, budget_key, redis_uri, tls_sha256, origin_enabled = _pending_authentication_startup(
+        material=material, observation=json.loads(proof, object_pairs_hook=_unique_pairs),
+        project=project, request_fingerprint=pending.request_fingerprint, now=int(time()),
+    )
+    certificate, key = (AUTHENTICATION_STARTUP / name for name in ('tls.crt', 'tls.key'))
+    openssl = shutil.which('openssl')
+    if openssl is None or _check(openssl, certificate, key) != tls_sha256:
+        raise ValueError('Independent Authentication TLS pin was not qualified.')
+    database_app = create_pending_authentication_database_app()
+    database_app.config.update(
+        RATELIMIT_STORAGE_URI=redis_uri, RATELIMIT_ENABLED=True,
+        RATELIMIT_SWALLOW_ERRORS=False, RATELIMIT_IN_MEMORY_FALLBACK_ENABLED=False,
+        AUTH_LOGIN_BUDGET_PHASE='dedicated', AUTH_LOGIN_BUDGET_KEY=budget_key,
+        AUTH_LOGIN_ORIGIN_BUDGET_ENABLED=origin_enabled,
+    )
+    try:
+        with Redis.from_url(redis_uri, socket_connect_timeout=2, socket_timeout=2) as redis:
+            if redis.acl_whoami() not in ('kaori_inventory_authentication_budget', b'kaori_inventory_authentication_budget'):
+                raise ValueError('Pending Authentication Redis identity did not qualify.')
+        with database_app.app_context():
+            probe_shared_login_protection()
+    except RedisError:
+        raise ValueError('Pending Authentication Redis check failed.') from None
+    app = create_pending_authentication_surface(database_app=database_app, session_key=session_key)
+    _serve_reviewer(app, certificate, key)
+    return 0
+
+
 def _run_pending_decision(*, with_publisher_handoff: bool = False) -> int:
     pending = read_pending_decision()
     database_app = create_pending_reviewer_database_app()
@@ -454,11 +549,14 @@ def run(role: str) -> int:
     expected = {
         'receiver': (0, 0),
         'pending-grant-receiver': (0, 0), 'reviewer': (REVIEWER_UID, REVIEWER_GID),
+        'pending-authentication': (AUTHENTICATION_UID, AUTHENTICATION_UID),
         'pending-decision': (REVIEWER_UID, REVIEWER_GID),
         'pending-decision-publication': (REVIEWER_UID, REVIEWER_GID),
     }
     if role not in expected or (os.geteuid(), os.getegid()) != expected[role]:
         raise ValueError('Inventory service process identity refused.')
+    if role == 'pending-authentication':
+        return _run_pending_authentication()
     if role in ('pending-decision', 'pending-decision-publication'):
         return _run_pending_decision(with_publisher_handoff=role == 'pending-decision-publication')
     if role == 'pending-grant-receiver':

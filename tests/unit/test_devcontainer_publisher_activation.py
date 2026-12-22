@@ -518,3 +518,51 @@ def test_pending_publication_compose_has_one_writable_inbox_and_no_editor_mount(
         assert service['image'] == IMAGE and service['pull_policy'] == 'never'
         assert not set(service) & {'ports', 'build', 'privileged', 'env_file'}
     assert plan['reviewer_ingress_authorized'] is plan['publication_authorized'] is plan['execution_authorized'] is False
+
+
+
+def test_pending_authentication_compose_matches_bridge_and_custody_contract():
+    from scripts.devcontainer.inventory_editor_browser_bridge import _AUTH_MOUNTS
+    from scripts.devcontainer.portable_docker import plan_pending_inventory_authentication
+
+    plan = plan_pending_inventory_authentication(
+        _verified_activation_input(), expected_target=TARGET, expected_image=IMAGE, db_version=4,
+    )
+    assert all(plan[k] is False for k in ('reviewer_ingress_authorized', 'publication_authorized',
+                                          'execution_authorized', 'editor_dispatch_authorized'))
+    service, = plan['compose']['services'].values()
+    assert service['user'] == '1203:1203'
+    assert service['entrypoint'][-1] == 'pending-authentication'
+    assert service['profiles'] == ['local-inventory-pending-authentication']
+    assert service['read_only'] is True and service['cap_drop'] == ['ALL']
+    assert not set(service) & {'ports', 'privileged', 'env_file', 'cap_add'}
+    assert all(m['read_only'] is True and m['volume']['nocopy'] is True for m in service['volumes'])
+    assert {m['target'] for m in service['volumes']} == _AUTH_MOUNTS
+    assert not set(service['environment']) & {'SECRET_KEY', 'DATABASE_URL', 'RATELIMIT_STORAGE_URI'}
+
+
+def test_web_overlap_fragment_is_exact_private_optional_mount(tmp_path, monkeypatch):
+    from scripts.devcontainer import portable_docker
+
+    monkeypatch.setattr(portable_docker, 'PARENT', tmp_path)
+    startup = tmp_path / TARGET / 'startup'
+    startup.mkdir(parents=True, mode=0o700)
+    assert not portable_docker.web_login_budget_overlap_available(TARGET)
+    target = startup / 'login-budget-overlap.json'
+    target.write_text('fixture')
+    target.chmod(0o644)
+    with pytest.raises(portable_docker.TransportRefusal):
+        portable_docker.web_login_budget_overlap_available(TARGET)
+    target.chmod(0o600)
+    assert portable_docker.web_login_budget_overlap_available(TARGET)
+    fragment = portable_docker.web_login_budget_overlap_fragment(TARGET)
+    assert set(fragment['services']) == {'workspace'}
+    entry = fragment['services']['workspace']
+    assert entry['environment'] == {
+        'AUTH_LOGIN_BUDGET_MATERIAL_FILE': '/run/kaori/startup/login-budget-overlap.json',
+    }
+    assert entry['volumes'] == [{
+        'type': 'volume', 'source': portable_docker.VOLUME_KEY,
+        'target': '/run/kaori/startup/login-budget-overlap.json', 'read_only': True,
+        'volume': {'nocopy': True, 'subpath': TARGET + '/startup/login-budget-overlap.json'},
+    }]

@@ -17,6 +17,19 @@ if [[ "${1:-}" = --source-contract ]]; then
   [[ $# = 3 ]] || { usage >&2; exit 2; }
   old="$2" new="$3"
   reviewed=79dd969dbe47edd71a699e1f6392c940ad4c5f30
+  # Exact independently approved Authentication source (#6525). Its merge
+  # into the native recovery lineage must not invalidate the gate or create
+  # a blanket allowlist for future application/security changes.
+  auth_reviewed=3dd3c2aa050ed4dc9f6bcacf285805dd4fec117e
+  if git -C "$root" merge-base --is-ancestor "$auth_reviewed" "$new" 2>/dev/null; then
+    reviewed="$auth_reviewed"
+  fi
+  # Exact measured-observer source as part of the same independently reviewed
+  # Authentication candidate. Do not admit additional runtime path changes.
+  observer_reviewed=d6aa1f9ef66a2825469c7ef8b5fa5ec73f5c9fb9
+  if git -C "$root" merge-base --is-ancestor "$observer_reviewed" "$new" 2>/dev/null; then
+    reviewed="$observer_reviewed"
+  fi
   [[ "$old" = 1e4157df21d690cda219b921b8f5b3319ec2db05 &&
      "$new" =~ ^[a-f0-9]{40}$ ]] || abort 'no reviewed portable source contract for this pair'
   git -C "$root" merge-base --is-ancestor "$old" "$reviewed" &&
