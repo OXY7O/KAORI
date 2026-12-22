@@ -665,6 +665,35 @@ def require_publisher_workspace_image(image: str, revision: str) -> None:
     )
 
 
+# The reviewed native migration uses the very same cached development image
+# for its restricted one-shot migrator and then the ordinary editor workspace.
+# Preserve the canonical Compose mounts and environment; only image/build
+# overrides are permitted. No publisher, provider or storage override.
+NATIVE_TRANSITION_IMAGE_OPERATIONS = {
+    'migrate': ['run', '--rm', '--no-deps', '--pull', 'never', '-T', 'db-bootstrap',
+                'sh', 'scripts/devcontainer/bootstrap-db.sh', '--portable-6307'],
+    'workspace': ['up', '-d', '--no-deps', '--no-build', '--pull', 'never',
+                  '--force-recreate', 'workspace'],
+}
+
+
+def render_native_transition_image_fragment(image: str, phase: str) -> str:
+    require(re.fullmatch(r'sha256:[a-f0-9]{64}', image) is not None, 'exact transition image required')
+    require(phase in NATIVE_TRANSITION_IMAGE_OPERATIONS, 'unreviewed transition phase')
+    service = 'db-bootstrap' if phase == 'migrate' else 'workspace'
+    return f'services:\n  {service}:\n    image: {image}\n    build: !reset null\n'
+
+
+def apply_native_transition_image(
+    command: list[str], *, image: str, revision: str, phase: str, fragment: Path,
+) -> int:
+    require_publisher_workspace_image(image, revision)
+    content = render_native_transition_image_fragment(image, phase)
+    with fragment.open('x', encoding='utf-8') as stream:
+        stream.write(content)
+    return subprocess.call([*command, '-f', str(fragment), *NATIVE_TRANSITION_IMAGE_OPERATIONS[phase]])
+
+
 def apply_publisher_workspace(
     command: list[str], project: str, source: str, host_root: str, image: str, *,
     issuer_authority: bool, revision: str, fragment: Path,
@@ -1470,6 +1499,19 @@ def compose(args: list[str], project: str, source: str) -> int:
             authority = tmp / 'issuer-authority.json'
             authority.write_text(json.dumps(issuer_authority_fragment(project)), encoding='utf-8')
             command.extend(['-f', str(authority)])
+        if transition := os.environ.get('KAORI_PORTABLE_NATIVE_TRANSITION_IMAGE'):
+            require(not profile and operation == ['config', '--quiet']
+                    and os.environ.get('KAORI_PORTABLE_EDITOR') != '1'
+                    and not any(os.environ.get(key) for key in (
+                        'KAORI_PORTABLE_PUBLISHER_ACTIVATION', 'KAORI_PORTABLE_PUBLISHER_SWITCH',
+                        'KAORI_PORTABLE_PUBLISHER_PLAN',
+                    )), 'invalid native transition image transport')
+            identity = re.fullmatch(r'(migrate|workspace) (sha256:[a-f0-9]{64}) ([a-f0-9]{40})', transition)
+            require(identity is not None, 'invalid native transition phase or image')
+            phase, image, revision = identity.groups()
+            return apply_native_transition_image(
+                command, image=image, revision=revision, phase=phase, fragment=tmp / 'native-transition-image.yml',
+            )
         if activation := os.environ.get('KAORI_PORTABLE_PUBLISHER_ACTIVATION'):
             require(not profile and operation == ['config', '--quiet']
                     and os.environ.get('KAORI_PORTABLE_EDITOR') != '1'

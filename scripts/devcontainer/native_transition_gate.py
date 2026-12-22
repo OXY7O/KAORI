@@ -5,9 +5,10 @@ import hashlib
 import os
 import stat
 import subprocess
+import sys
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
@@ -67,6 +68,7 @@ class InstallerGate:
         self._now = now
         self._locks: list[int] = []
         self._checked = False
+        self._consumed = False
 
     def approve(self) -> bool:
         if self._state.name != self._expected.project or self._state.parent.name != "fresh":
@@ -102,9 +104,16 @@ class InstallerGate:
         consume_approval(
             self._state, self._expected.operation, hashlib.sha256(self._packet.payload).hexdigest()
         )
+        self._consumed = True
+
+    def locked_descriptors(self) -> tuple[int, int]:
+        if len(self._locks) != 2 or not self._consumed:
+            raise ValueError("Native operation has not consumed exact authority under both locks.")
+        return self._locks[0], self._locks[1]
 
     def unlock(self) -> None:
         self._checked = False
+        self._consumed = False
         while self._locks:
             os.close(self._locks.pop())
 
@@ -144,5 +153,37 @@ def run_portable_transition(
     gate = InstallerGate(
         state=state, expected=expected, packet=packet, custodian_key=custodian_key,
         reviewer_key=reviewer_key, observe=observe_source_and_runtime, now=now,
+    )
+    return run_transition(backend, gate=gate)
+
+
+def run_installed_portable_transition(
+    *, state: Path, expected: Binding, packet: ApprovalPacket,
+    custodian_key: Ed25519PublicKey, reviewer_key: Ed25519PublicKey,
+) -> TransitionState:
+    """Concrete installed driver; caller owns existing trusted public-key selection.
+
+    This is not a public command or packet producer. Never admit unattended
+    maintenance or invent approval from a GitHub source review.
+    """
+    from scripts.devcontainer.native_transition_backend import PortableTransitionBackend, observe_prepared_transition
+
+    if (
+        state != Path.home() / '.kaori-dev' / 'fresh' / expected.project
+        or os.environ.get('KAORI_PORTABLE_PROJECT') != expected.project
+        or not all(stream.isatty() for stream in (sys.stdin, sys.stdout, sys.stderr))
+    ):
+        return TransitionState.REFUSED
+
+    def observe_source_and_runtime() -> Binding:
+        _verify_portable_source(expected)
+        return observe_prepared_transition(expected)
+
+    gate = InstallerGate(
+        state=state, expected=expected, packet=packet, custodian_key=custodian_key,
+        reviewer_key=reviewer_key, observe=observe_source_and_runtime, now=lambda: datetime.now(UTC),
+    )
+    backend = PortableTransitionBackend(
+        binding=expected, payload=packet.payload, locked_descriptors=gate.locked_descriptors,
     )
     return run_transition(backend, gate=gate)
