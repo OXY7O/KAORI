@@ -15,10 +15,26 @@ if [[ $# = 1 && "$1" = --help ]]; then usage; exit 0; fi
 if [[ "${1:-}" = --source-contract ]]; then
   [[ $# = 3 ]] || { usage >&2; exit 2; }
   old="$2" new="$3"
+  reviewed=ade04dd75765979235c7a743f8baead82c3df7e3
   [[ "$old" = 1e4157df21d690cda219b921b8f5b3319ec2db05 &&
-     "$new" = 17dad6aadf3a60499213841abe849501853205e8 ]] ||
-    abort 'no reviewed portable source contract for this pair'
-  git -C "$root" merge-base --is-ancestor "$old" "$new" || abort 'portable source ancestry unavailable'
+     "$new" =~ ^[a-f0-9]{40}$ ]] || abort 'no reviewed portable source contract for this pair'
+  git -C "$root" merge-base --is-ancestor "$old" "$reviewed" &&
+    git -C "$root" merge-base --is-ancestor "$reviewed" "$new" ||
+    abort 'candidate must include the reviewed migrator and Authentication source'
+  # Later review tooling and tests may advance without changing the admitted
+  # application/deployment inputs. The signed activation packet still binds
+  # the exact candidate and independently observed image.
+  git -C "$root" diff --quiet "$reviewed" "$new" -- . \
+    ':(exclude)scripts/devcontainer/native-transition-check.sh' \
+    ':(exclude)scripts/devcontainer/native-transition-refusal-smoke.py' \
+    ':(exclude)scripts/devcontainer/native_transition_gate.py' \
+    ':(exclude)scripts/devcontainer/native-transition-gate-smoke.py' \
+    ':(exclude)docs/**' ':(exclude)tests/**' ||
+    abort 'candidate contains additional runtime changes requiring independent transition review'
+  git -C "$root" show "$new:scripts/init_db.sh" | grep -Fq -- '--portable-6307' ||
+    abort 'candidate is missing the bounded migrator'
+  git -C "$root" show "$new:scripts/devcontainer/bootstrap-db.sh" | grep -Fq -- '--portable-6307' ||
+    abort 'candidate is missing the bounded bootstrap delegation'
   git -C "$root" diff --quiet "$old" "$new" -- \
     compose.yml '.devcontainer/compose*.yml' .devcontainer/Dockerfile.postgres \
     .devcontainer/postgres-init .devcontainer/postgres-ready.sh deploy docker Dockerfile .env.example ||
@@ -29,6 +45,7 @@ if [[ "${1:-}" = --source-contract ]]; then
   printf '%s\n' "PORTABLE_TRANSITION_INSTALLED=$old" "PORTABLE_TRANSITION_CANDIDATE=$new" \
     'PORTABLE_TRANSITION_MIGRATION_FROM=20261203_integration_origins' \
     'PORTABLE_TRANSITION_MIGRATION_TO=20261221_auth_action_proofs' \
+    'PORTABLE_TRANSITION_MIGRATION_PHASE_PRESENT=true' \
     'PORTABLE_TRANSITION_SOURCE_CONTRACT=PASS' \
     'PORTABLE_TRANSITION_ACTIVATION_AUTHORIZED=false'
   exit 0

@@ -14,7 +14,7 @@ REFUSAL = "native upgrade changes deployment or startup authority; separate admi
 
 def check_exact_portable_source_contract():
     installed = "1e4157df21d690cda219b921b8f5b3319ec2db05"
-    candidate = "17dad6aadf3a60499213841abe849501853205e8"
+    candidate = "ade04dd75765979235c7a743f8baead82c3df7e3"
     command = ["bash", "scripts/devcontainer/native-transition-check.sh", "--source-contract"]
     for old, new, valid in ((installed, candidate, True), (candidate, installed, False),
                             (installed, "0" * 40, False)):
@@ -25,6 +25,7 @@ def check_exact_portable_source_contract():
             assert check.returncode == 0, check.stderr
             assert "PORTABLE_TRANSITION_SOURCE_CONTRACT=PASS" in check.stdout
             assert "PORTABLE_TRANSITION_ACTIVATION_AUTHORIZED=false" in check.stdout
+            assert "PORTABLE_TRANSITION_MIGRATION_PHASE_PRESENT=true" in check.stdout
         else:
             assert check.returncode != 0
             assert "PORTABLE_TRANSITION_SOURCE_CONTRACT=PASS" not in check.stdout
