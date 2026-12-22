@@ -315,3 +315,68 @@ def test_pending_publication_role_requires_readonly_signer_custody(monkeypatch, 
                                     installer_socket=launch.PENDING_GRANT_SOCKET)
     assert serve.call_args.kwargs['database_app'] is db_view
     assert serve.call_args.kwargs['after_commit'] is wired
+
+
+@pytest.mark.parametrize('suffix', [
+    '?sslmode=require&sslrootcert=/run/kaori/postgres-ca.crt',
+    '?sslmode=verify-full&sslrootcert=/tmp/other.crt',
+    '?sslmode=verify-full&sslrootcert=/run/kaori/postgres-ca.crt&options=other',
+    '?sslmode=verify-full&sslmode=verify-full&sslrootcert=/run/kaori/postgres-ca.crt',
+])
+def test_pending_authentication_database_rejects_noncanonical_tls(suffix):
+    from scripts.devcontainer.inventory_editor_launch import qualify_pending_authentication_database_material
+
+    payload = {'schema': 'kaori.inventory.editor_authentication_database.v1',
+               'DATABASE_URL': 'postgresql://kaori_inventory_authentication:fake@db:5432/kaori' + suffix}
+    with pytest.raises(ValueError, match='material is unqualified'):
+        qualify_pending_authentication_database_material(payload)
+
+
+def test_pending_authentication_database_exact_material():
+    from scripts.devcontainer.inventory_editor_launch import qualify_pending_authentication_database_material
+
+    payload = {
+        'schema': 'kaori.inventory.editor_authentication_database.v1',
+        'DATABASE_URL': 'postgresql://kaori_inventory_authentication:fake@db:5432/kaori'
+                        '?sslmode=verify-full&sslrootcert=/run/kaori/postgres-ca.crt',
+    }
+    assert qualify_pending_authentication_database_material(payload).username == 'kaori_inventory_authentication'
+    for other_role in ('kaori_inventory_reviewer', 'kaori_inventory_receiver', 'kaori_runtime'):
+        with pytest.raises(ValueError, match='material is unqualified'):
+            qualify_pending_authentication_database_material({
+                **payload, 'DATABASE_URL': payload['DATABASE_URL'].replace('kaori_inventory_authentication', other_role),
+            })
+    with pytest.raises(ValueError, match='material is unqualified'):
+        qualify_pending_authentication_database_material({**payload, 'unexpected': True})
+
+
+@pytest.mark.parametrize('eligible', [True, False])
+def test_pending_authentication_database_app_requires_live_qualification(monkeypatch, eligible):
+    from unittest.mock import Mock
+
+    from sqlalchemy.engine import make_url
+
+    material = make_url(
+        'postgresql://kaori_inventory_authentication:fixture@db:5432/kaori'
+        '?sslmode=verify-full&sslrootcert=/run/kaori/postgres-ca.crt'
+    )
+    monkeypatch.setattr(launch, 'read_pending_authentication_database_url', lambda: material)
+    context = Mock()
+    engine = Mock()
+    engine.connect.return_value = context
+    context.__enter__ = Mock(return_value=context)
+    context.__exit__ = Mock(return_value=False)
+    context.scalar.return_value = eligible
+    fake_db = Mock(engine=engine)
+    monkeypatch.setattr(launch, 'db', fake_db)
+    if eligible:
+        app = launch.create_pending_authentication_database_app()
+        assert app.config['SQLALCHEMY_DATABASE_URI'] == material
+        assert app.static_folder is None
+    else:
+        with pytest.raises(ValueError, match='database privileges'):
+            launch.create_pending_authentication_database_app()
+    sql = str(context.scalar.call_args.args[0])
+    assert 'pg_stat_ssl' in sql and 'pg_auth_members' in sql
+    assert "c.relname = 'audit_events'" in sql and 'kaori_pending_inventory_auth' in sql
+    context.__exit__.assert_called_once()
