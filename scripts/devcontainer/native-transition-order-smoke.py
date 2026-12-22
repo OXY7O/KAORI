@@ -20,7 +20,7 @@ class TransitionOrderTest(unittest.TestCase):
         self.assertEqual(run_transition(self.backend, gate=self.backend), TransitionState.COMPLETE)
         self.assertEqual(self.backend.mock_calls, [
             call.approve(), call.lock(), call.recheck(), call.consume(), call.drain(), call.checkpoint(),
-            call.fence(), call.apply_candidate(), call.verify_candidate(), call.commit(), call.unlock()
+            call.fence(), call.verify_fence(), call.apply_candidate(), call.verify_candidate(), call.commit(), call.unlock()
         ])
 
     def test_apply_failure_attempts_exact_rollback_without_commit(self):
@@ -64,6 +64,13 @@ class TransitionOrderTest(unittest.TestCase):
         self.backend.checkpoint.side_effect = RuntimeError("capture incomplete")
         self.assertEqual(run_transition(self.backend, gate=self.backend), TransitionState.HOLD)
         self.backend.fence.assert_not_called()
+        self.backend.apply_candidate.assert_not_called()
+        self.backend.restore_original.assert_not_called()
+
+    def test_changed_fence_readback_never_dispatches_migration(self):
+        self.backend.verify_fence.side_effect = RuntimeError("checkpoint changed after capture")
+        self.assertEqual(run_transition(self.backend, gate=self.backend), TransitionState.HOLD)
+        self.backend.verify_fence.assert_called_once()
         self.backend.apply_candidate.assert_not_called()
         self.backend.restore_original.assert_not_called()
 

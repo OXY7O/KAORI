@@ -658,6 +658,13 @@ checkpoint_and_fence_native_transition() {
     --checkpoint "$captured" --manifest-sha256 "${manifest_pin%% *}" \
     --source-project "$project" --source-sha "$installed_sha" --cluster-id "$cluster_id" \
     --web-port "$web_port" --provider-image "$image"
+  # Read back the exact durable fence before handing the operation to a migrator.
+  python3 -I -B "$root/scripts/devcontainer/native_transition_evidence.py" \
+    --verify-transition-state "$state" \
+    --operation "$operation" --approval-sha256 "$approval_pin" --candidate-sha "$candidate" \
+    --checkpoint "$captured" --manifest-sha256 "${manifest_pin%% *}" \
+    --source-project "$project" --source-sha "$installed_sha" --cluster-id "$cluster_id" \
+    --web-port "$web_port" --provider-image "$image"
 }
 
 restore_payloads() {

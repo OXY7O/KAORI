@@ -1,13 +1,13 @@
 """Validate a native checkpoint and record the internal transition fence."""
 
 import argparse
-from contextlib import contextmanager
 import hashlib
 import json
 import os
-from pathlib import Path
 import re
 import stat
+from contextlib import contextmanager
+from pathlib import Path
 from uuid import UUID
 
 MANIFEST = (
@@ -79,6 +79,58 @@ def checkpoint_evidence(path, binding, pin, *, sync=False):
         raise TransitionRefused("checkpoint unavailable or not private") from exc
 
 
+def _fence_receipt(path, binding, pin, operation, approval_pin, candidate):
+    receipt = {
+        "format": "native-transition-pending-v1",
+        "operation": operation,
+        "approval_sha256": approval_pin,
+        "checkpoint": path.name,
+        "checkpoint_manifest_sha256": pin,
+        "installed_sha": binding["source-sha"],
+        "candidate_sha": candidate,
+        "project": binding["source-project"],
+    }
+    return (json.dumps(receipt, sort_keys=True, separators=(",", ":")) + "\n").encode("ascii")
+
+
+def verify_transition_fence(state, path, binding, pin, operation, approval_pin, candidate):
+    """Requalify the spent packet and paired checkpoint before mutation under the installer locks."""
+    try:
+        identity = UUID(operation)
+        if (
+            str(identity) != operation or not identity.int
+            or not re.fullmatch(r"[a-f0-9]{64}", approval_pin)
+            or not re.fullmatch(r"[a-f0-9]{40}", candidate)
+            or candidate == binding.get("source-sha")
+            or not state.is_absolute() or state.resolve(strict=True) != state
+            or state.name != binding.get("source-project")
+            or path.parent != state / "backups"
+            or not re.fullmatch(r"checkpoint\.[A-Za-z0-9]+", path.name)
+        ):
+            raise TransitionRefused("exact transition fence binding required")
+        directory = os.open(state, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            if not _private(os.fstat(directory), stat.S_ISDIR, 0o700):
+                raise TransitionRefused("transition state must be private")
+            with _member(directory, f"native-transition-{operation}.spent") as spent:
+                if spent.read(128) != f"native-transition-v1 {approval_pin}\n".encode("ascii"):
+                    raise TransitionRefused("transition operation consumption differs")
+            with _member(directory, "latest-checkpoint") as pointer:
+                if pointer.read(4097) != (str(path) + "\n").encode("ascii"):
+                    raise TransitionRefused("published checkpoint pointer differs")
+            expected = _fence_receipt(path, binding, pin, operation, approval_pin, candidate)
+            with _member(directory, "upgrade-pending") as marker:
+                if marker.read(len(expected) + 1) != expected:
+                    raise TransitionRefused("transition fence differs from expected operation")
+            checkpoint_evidence(path, binding, pin)
+        finally:
+            os.close(directory)
+    except TransitionRefused:
+        raise
+    except (OSError, UnicodeError, ValueError, KeyError) as exc:
+        raise TransitionRefused("transition fence readback unavailable") from exc
+
+
 def publish_transition_fence(state, path, binding, pin, previous, operation, approval_pin, candidate):
     """Fence normal lifecycle commands after a fresh capture, under caller-owned locks.
 
@@ -119,21 +171,11 @@ def publish_transition_fence(state, path, binding, pin, previous, operation, app
                 if pointer.read(4097) != (str(path) + "\n").encode():
                     raise TransitionRefused("published checkpoint pointer differs")
             checkpoint_evidence(path, binding, pin)
-            receipt = {
-                "format": "native-transition-pending-v1",
-                "operation": operation,
-                "approval_sha256": approval_pin,
-                "checkpoint": path.name,
-                "checkpoint_manifest_sha256": pin,
-                "installed_sha": binding["source-sha"],
-                "candidate_sha": candidate,
-                "project": binding["source-project"],
-            }
+            receipt = _fence_receipt(path, binding, pin, operation, approval_pin, candidate)
             fd = os.open("upgrade-pending", os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
                          0o600, dir_fd=directory)
-            with os.fdopen(fd, "w", encoding="ascii") as stream:
-                json.dump(receipt, stream, sort_keys=True, separators=(",", ":"))
-                stream.write("\n")
+            with os.fdopen(fd, "wb") as stream:
+                stream.write(receipt)
                 stream.flush()
                 os.fsync(stream.fileno())
             os.fsync(directory)
@@ -150,7 +192,9 @@ def main():
     parser.add_argument("--checkpoint", required=True, type=Path)
     parser.add_argument("--manifest-sha256", required=True)
     parser.add_argument("--sync-capture", action="store_true", help="Sync verified installer capture before publication.")
-    parser.add_argument("--fence-transition-state", type=Path, help=argparse.SUPPRESS)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--fence-transition-state", type=Path, help=argparse.SUPPRESS)
+    mode.add_argument("--verify-transition-state", type=Path, help=argparse.SUPPRESS)
     parser.add_argument("--prior-checkpoint", help=argparse.SUPPRESS)
     parser.add_argument("--operation", help=argparse.SUPPRESS)
     parser.add_argument("--approval-sha256", help=argparse.SUPPRESS)
@@ -167,6 +211,15 @@ def main():
             publish_transition_fence(args["fence_transition_state"], args["checkpoint"], binding,
                                      args["manifest_sha256"], *(args[field] for field in fields))
             print("NATIVE_TRANSITION_FENCE=PASS; services not switched")
+            return
+        if args["verify_transition_state"] is not None:
+            if args["sync_capture"] or args["prior_checkpoint"] is not None or any(
+                args[field] is None for field in fields[1:]
+            ):
+                raise TransitionRefused("complete internal fence readback parameters required")
+            verify_transition_fence(args["verify_transition_state"], args["checkpoint"], binding,
+                                    args["manifest_sha256"], *(args[field] for field in fields[1:]))
+            print("NATIVE_TRANSITION_FENCE_READBACK=PASS; no services switched")
             return
         if any(args[field] is not None for field in fields):
             raise TransitionRefused("fence state is required")
