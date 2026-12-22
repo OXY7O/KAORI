@@ -7,7 +7,7 @@ import subprocess
 from collections.abc import Callable
 from pathlib import Path
 
-from scripts.devcontainer.native_transition_approval import Binding
+from scripts.devcontainer.native_transition_binding import Binding
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -32,10 +32,16 @@ def observe_prepared_transition(binding: Binding) -> Binding:
 class PortableTransitionBackend:
     """Invoke only fixed existing installer phases, carrying both consumed gate locks."""
 
-    def __init__(self, *, binding: Binding, payload: bytes, locked_descriptors: Callable[[], tuple[int, int]]):
+    def __init__(
+        self, *, binding: Binding, payload: bytes, locked_descriptors: Callable[[], tuple[int, int]],
+        authority_kind: str = "signed",
+    ):
         self._binding = binding
         self._approval_pin = hashlib.sha256(payload).hexdigest()
         self._locked_descriptors = locked_descriptors
+        if authority_kind not in {"signed", "local-dev"}:
+            raise ValueError("Unknown transition authority kind.")
+        self._authority_kind = authority_kind
 
     def _step(self, phase: str) -> None:
         opened = []
@@ -54,7 +60,7 @@ class PortableTransitionBackend:
                     str(ROOT / 'scripts/devcontainer/lifecycle.sh'), 'native-transition-step',
                     binding.project, phase, binding.installed_source, binding.candidate_source,
                     binding.candidate_image, binding.operation, self._approval_pin,
-                    binding.reviewed_checkpoint_sha256,
+                    binding.reviewed_checkpoint_sha256, self._authority_kind,
                 ],
                 pass_fds=tuple(opened), check=True,
             )

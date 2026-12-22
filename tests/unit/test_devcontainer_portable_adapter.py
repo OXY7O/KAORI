@@ -1411,3 +1411,38 @@ def test_first_transition_checkpoint_uses_private_bound_operator():
             '/var/run/docker.sock', 'a' * 64, 'operator:sha', 'prepare-transition-checkpoint',
             workspace_image='sha256:' + 'a' * 64,
         )
+
+
+def test_private_development_transition_needs_exact_candidate_and_does_not_create_installation():
+    image = 'sha256:' + 'a' * 64
+    args = HOST['operator_args'](
+        '/var/run/docker.sock', 'a' * 64, 'operator:sha',
+        'apply-native-transition', workspace_image=image,
+    )
+    assert '--interactive' in args and '--tty' in args
+    assert args[args.index('--network') + 1] == 'none'
+    assert args[-4:] == [PROJECT, 'a' * 64, 'apply-native-transition', image]
+    with pytest.raises(RuntimeError):
+        HOST['operator_args']('/var/run/docker.sock', 'a' * 64, 'operator:sha', 'apply-native-transition')
+
+
+@pytest.mark.parametrize('cached', [True, False])
+def test_native_transition_image_prepares_only_exact_development_candidate(monkeypatch, cached):
+    from types import SimpleNamespace
+
+    prepare = HOST['prepare_native_transition_image']
+    namespace = prepare.__globals__
+    sha, image = 'a' * 40, 'sha256:' + 'b' * 64
+    calls = []
+
+    def docker(context, args, **kwargs):
+        calls.append(args)
+        if args[0] == 'build':
+            assert args[1:3] == ['--target', 'development-editor']
+            assert 'org.opencontainers.image.revision=' + sha in args
+            return SimpleNamespace(returncode=0)
+        return SimpleNamespace(returncode=0 if cached or len(calls) > 1 else 1, stdout=image + ' ' + sha)
+
+    monkeypatch.setitem(namespace, 'docker', docker)
+    assert prepare('fixture', sha) == image
+    assert [call[0] for call in calls] == (['image'] if cached else ['image', 'build', 'image'])

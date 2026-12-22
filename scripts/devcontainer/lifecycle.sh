@@ -664,7 +664,7 @@ checkpoint() {
 # the approval, drained writers, and qualified the live startup references.
 # No ordinary lifecycle command can invoke this path.
 checkpoint_and_fence_native_transition() {
-  local operation="$1" approval_pin="$2" candidate="$3" previous='' captured manifest_pin web_port
+  local operation="$1" approval_pin="$2" candidate="$3" authority_kind="${4:-signed}" previous='' captured manifest_pin web_port
   if [[ -e "$state/latest-checkpoint" || -L "$state/latest-checkpoint" ]]; then
     [[ -f "$state/latest-checkpoint" && ! -L "$state/latest-checkpoint" ]] || abort 'invalid prior checkpoint pointer'
     previous=$(cat -- "$state/latest-checkpoint")
@@ -679,21 +679,21 @@ checkpoint_and_fence_native_transition() {
   ensure_quiescent
   python3 -I -B "$root/scripts/devcontainer/native_transition_evidence.py" \
     --fence-transition-state "$state" --prior-checkpoint "$previous" \
-    --operation "$operation" --approval-sha256 "$approval_pin" --candidate-sha "$candidate" \
+    --operation "$operation" --approval-sha256 "$approval_pin" --candidate-sha "$candidate" --authority-kind "$authority_kind" \
     --checkpoint "$captured" --manifest-sha256 "${manifest_pin%% *}" \
     --source-project "$project" --source-sha "$installed_sha" --cluster-id "$cluster_id" \
     --web-port "$web_port" --provider-image "$image"
   # Read back the exact durable fence before handing the operation to a migrator.
   python3 -I -B "$root/scripts/devcontainer/native_transition_evidence.py" \
     --verify-transition-state "$state" \
-    --operation "$operation" --approval-sha256 "$approval_pin" --candidate-sha "$candidate" \
+    --operation "$operation" --approval-sha256 "$approval_pin" --candidate-sha "$candidate" --authority-kind "$authority_kind" \
     --checkpoint "$captured" --manifest-sha256 "${manifest_pin%% *}" \
     --source-project "$project" --source-sha "$installed_sha" --cluster-id "$cluster_id" \
     --web-port "$web_port" --provider-image "$image"
 }
 
 verify_native_transition_current_fence() {
-  local operation="$1" approval_pin="$2" candidate="$3" captured manifest_pin
+  local operation="$1" approval_pin="$2" candidate="$3" authority_kind="${4:-signed}" captured manifest_pin
   [[ -f "$state/latest-checkpoint" && ! -L "$state/latest-checkpoint" ]] ||
     abort 'native transition checkpoint pointer unavailable'
   captured=$(cat "$state/latest-checkpoint")
@@ -702,7 +702,7 @@ verify_native_transition_current_fence() {
   manifest_pin=$(sha256sum -- "$captured/SHA256SUMS")
   python3 -I -B "$root/scripts/devcontainer/native_transition_evidence.py" \
     --verify-transition-state "$state" --operation "$operation" --approval-sha256 "$approval_pin" \
-    --candidate-sha "$candidate" --checkpoint "$captured" --manifest-sha256 "${manifest_pin%% *}" \
+    --candidate-sha "$candidate" --authority-kind "$authority_kind" --checkpoint "$captured" --manifest-sha256 "${manifest_pin%% *}" \
     --source-project "$project" --source-sha "$installed_sha" --cluster-id "$cluster_id" \
     --web-port "$(cat "$state/web-port")" --provider-image "$image"
 }
@@ -1700,13 +1700,18 @@ assert os.getenv("KAORI_LOCAL_REMOTE_PREFLIGHT_REVIEW") == "0"
     printf '%s' "$result"
     ;;
   native-transition-step)
-    [[ $# = 7 && "${KAORI_PORTABLE_PROJECT:-}" = "$project" &&
+    [[ $# = 8 && "${KAORI_PORTABLE_PROJECT:-}" = "$project" &&
        "$2" =~ ^[0-9a-f]{40}$ && "$3" =~ ^[0-9a-f]{40}$ &&
        "$4" =~ ^sha256:[0-9a-f]{64}$ && "$5" =~ ^[0-9a-f-]{36}$ &&
-       "$6" =~ ^[0-9a-f]{64}$ && "$7" =~ ^[0-9a-f]{64}$ ]] ||
+       "$6" =~ ^[0-9a-f]{64}$ && "$7" =~ ^[0-9a-f]{64}$ && ( "$8" = signed || "$8" = local-dev ) ]] ||
       abort 'exact verified internal transition arguments required'
     phase="$1"; installed_sha="$2"; candidate="$3"; candidate_image="$4"
-    operation="$5"; approval_pin="$6"; prior_pin="$7"
+    operation="$5"; approval_pin="$6"; prior_pin="$7"; authority_kind="$8"
+    marker_format=native-transition-v1
+    if [[ "$authority_kind" = local-dev ]]; then
+      [[ "$project" =~ ^kaori-dev-fresh-vscode-[0-9a-f]{16}$ ]] || abort "local authority is limited to portable Development"
+      marker_format=native-transition-local-dev-v1
+    fi
     [[ "$(cat "$state/install-mode")" = native && "$(cat "$state/installed-source")" = "$installed_sha" &&
        "$source_sha" = "$candidate" ]] || abort 'native transition source or installation drift'
     require_clean
@@ -1714,7 +1719,7 @@ assert os.getenv("KAORI_LOCAL_REMOTE_PREFLIGHT_REVIEW") == "0"
     [[ "$cluster_id" =~ ^[0-9a-f-]{36}$ ]] || abort 'invalid native transition cluster'
     spent="$state/native-transition-$operation.spent"
     [[ -f "$spent" && ! -L "$spent" && "$(stat -c %u:%a:%h "$spent")" = "$(id -u):600:1" &&
-       "$(cat "$spent")" = "native-transition-v1 $approval_pin" ]] ||
+       "$(cat "$spent")" = "$marker_format $approval_pin" ]] ||
       abort 'native transition approval consumption differs'
     case "$phase" in
       drain|checkpoint)
@@ -1732,27 +1737,27 @@ assert os.getenv("KAORI_LOCAL_REMOTE_PREFLIGHT_REVIEW") == "0"
           abort 'prepared database migration head changed'
         if [[ "$phase" = checkpoint ]]; then
           native_versions=$(cat "$old_checkpoint/startup-versions")
-          checkpoint_and_fence_native_transition "$operation" "$approval_pin" "$candidate"
+          checkpoint_and_fence_native_transition "$operation" "$approval_pin" "$candidate" "$authority_kind"
         fi
         ;;
       verify-fence)
-        verify_native_transition_current_fence "$operation" "$approval_pin" "$candidate"
+        verify_native_transition_current_fence "$operation" "$approval_pin" "$candidate" "$authority_kind"
         ;;
       apply)
-        verify_native_transition_current_fence "$operation" "$approval_pin" "$candidate"
+        verify_native_transition_current_fence "$operation" "$approval_pin" "$candidate" "$authority_kind"
         ensure_quiescent
         [[ -t 0 && -t 1 && -t 2 ]] || abort 'private transition terminal required for original provider'
         "${compose[@]}" up -d --no-deps --no-recreate secret-store
         unseal_existing_native
-        "${compose[@]}" native-transition-image migrate "$candidate_image" "$candidate" "$operation" "$approval_pin"
-        "${compose[@]}" native-transition-image workspace "$candidate_image" "$candidate" "$operation" "$approval_pin"
+        "${compose[@]}" native-transition-image migrate "$candidate_image" "$candidate" "$operation" "$approval_pin" "$authority_kind"
+        "${compose[@]}" native-transition-image workspace "$candidate_image" "$candidate" "$operation" "$approval_pin" "$authority_kind"
         ;;
       verify-candidate)
-        verify_native_transition_current_fence "$operation" "$approval_pin" "$candidate"
+        verify_native_transition_current_fence "$operation" "$approval_pin" "$candidate" "$authority_kind"
         verify_native_transition_candidate "$candidate_image"
         ;;
       commit)
-        verify_native_transition_current_fence "$operation" "$approval_pin" "$candidate"
+        verify_native_transition_current_fence "$operation" "$approval_pin" "$candidate" "$authority_kind"
         verify_native_transition_candidate "$candidate_image"
         # Preserve the fence until every admission write is durable. The
         # normal resume action recreates/qualifies workers before Beat.
@@ -1771,7 +1776,7 @@ assert os.getenv("KAORI_LOCAL_REMOTE_PREFLIGHT_REVIEW") == "0"
         echo 'NATIVE_PORTABLE_MIGRATION_COMMITTED=PASS; resume workers then verify HTTPS/UAT.'
         ;;
       stop-candidate)
-        verify_native_transition_current_fence "$operation" "$approval_pin" "$candidate"
+        verify_native_transition_current_fence "$operation" "$approval_pin" "$candidate" "$authority_kind"
         "${compose[@]}" stop workspace
         ;;
       *) abort 'unreviewed internal native transition phase' ;;

@@ -34,6 +34,12 @@ if [[ "${1:-}" = --source-contract ]]; then
     ':(exclude)scripts/devcontainer/fresh-compose.sh' \
     ':(exclude)scripts/devcontainer/portable_docker.py' \
     ':(exclude)scripts/devcontainer/native_transition_backend.py' \
+    ':(exclude)scripts/devcontainer/native_transition_local.py' \
+    ':(exclude)scripts/devcontainer/native_transition_binding.py' \
+    ':(exclude)scripts/devcontainer/native_transition_lock.py' \
+    ':(exclude)scripts/devcontainer/native_transition_approval.py' \
+    ':(exclude)scripts/devcontainer/native_transition_consumption.py' \
+    ':(exclude)scripts/devcontainer/native_transition_evidence.py' \
     ':(exclude).devcontainer/initialize-portable.py' \
     ':(exclude).devcontainer/portable-operator.sh' \
     ':(exclude)scripts/devcontainer/native-transition-gate-smoke.py' \
