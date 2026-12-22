@@ -17,8 +17,10 @@ def check_exact_portable_source_contract():
     candidate = "79dd969dbe47edd71a699e1f6392c940ad4c5f30"
     command = ["bash", "scripts/devcontainer/native-transition-check.sh", "--source-contract"]
     reviewed_auth = "3dd3c2aa050ed4dc9f6bcacf285805dd4fec117e"
+    reviewed_observer = "d6aa1f9ef66a2825469c7ef8b5fa5ec73f5c9fb9"
     for old, new, valid in ((installed, candidate, True), (installed, reviewed_auth, True),
-                            (candidate, installed, False), (installed, "0" * 40, False)):
+                            (installed, reviewed_observer, True), (candidate, installed, False),
+                            (installed, "0" * 40, False)):
         check = subprocess.run(
             [*command, old, new], cwd=ROOT, capture_output=True, text=True, timeout=15, check=False,
         )

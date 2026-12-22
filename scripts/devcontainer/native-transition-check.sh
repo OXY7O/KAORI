@@ -24,6 +24,12 @@ if [[ "${1:-}" = --source-contract ]]; then
   if git -C "$root" merge-base --is-ancestor "$auth_reviewed" "$new" 2>/dev/null; then
     reviewed="$auth_reviewed"
   fi
+  # Exact measured-observer source as part of the same independently reviewed
+  # Authentication candidate. Do not admit additional runtime path changes.
+  observer_reviewed=d6aa1f9ef66a2825469c7ef8b5fa5ec73f5c9fb9
+  if git -C "$root" merge-base --is-ancestor "$observer_reviewed" "$new" 2>/dev/null; then
+    reviewed="$observer_reviewed"
+  fi
   [[ "$old" = 1e4157df21d690cda219b921b8f5b3319ec2db05 &&
      "$new" =~ ^[a-f0-9]{40}$ ]] || abort 'no reviewed portable source contract for this pair'
   git -C "$root" merge-base --is-ancestor "$old" "$reviewed" &&
